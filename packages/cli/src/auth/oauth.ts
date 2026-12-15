@@ -50,6 +50,7 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  logoutEpochOf,
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
@@ -562,13 +563,18 @@ function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens):
 }
 
 function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined): StoreFence {
+  const expectedEpoch = logoutEpochOf(expected);
   return {
     expected,
-    allowIf: async (read) => {
+    allowIf: async (read, currentGen) => {
       try {
         const { credentials } = await read();
         if (!priorOAuth) {
-          return credentials.oauth === undefined && credentials.api_key !== undefined;
+          return (
+            logoutEpochOf(currentGen) === expectedEpoch &&
+            credentials.oauth === undefined &&
+            credentials.api_key !== undefined
+          );
         }
         return sameOAuthSession(credentials.oauth, priorOAuth);
       } catch {
@@ -891,13 +897,22 @@ export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
   expected?: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens } = {},
+  opts: {
+    signal?: AbortSignal;
+    priorOAuth?: OAuthTokens;
+    verifyOwnership?: () => Promise<boolean>;
+  } = {},
 ): Promise<string> {
   const loginId = randomUUID();
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
   await updateStore(
     fence,
-    (read) => verifiedSession({ ...tokens, login_id: loginId }, user, read),
+    async (read) => {
+      if (opts.verifyOwnership && !(await opts.verifyOwnership())) {
+        throw ErrLoginChanged();
+      }
+      return verifiedSession({ ...tokens, login_id: loginId }, user, read);
+    },
     undefined,
     opts,
   );

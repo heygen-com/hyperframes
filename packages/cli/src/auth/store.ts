@@ -218,11 +218,19 @@ export async function readStoreSnapshotOrCorrupt(
   }
 }
 
+export function logoutEpochOf(generation: string): string {
+  if (generation === "absent" || generation.startsWith("legacy:")) return "0";
+  const colon = generation.indexOf(":");
+  const id = colon === -1 ? generation : generation.slice(0, colon);
+  const slash = id.indexOf("/");
+  return slash === -1 ? "0" : id.slice(0, slash);
+}
+
 export type StoreFence =
   | string
   | {
       expected: string;
-      allowIf?: (read: () => Promise<ReadResult>) => Promise<boolean>;
+      allowIf?: (read: () => Promise<ReadResult>, currentGen: string) => Promise<boolean>;
     };
 
 type StoreChange = (read: () => Promise<ReadResult>) => Promise<Credentials | null | undefined>;
@@ -231,7 +239,9 @@ async function verifyFence(fence: StoreFence, currentGen: string, path: string):
   const expected = typeof fence === "string" ? fence : fence.expected;
   if (currentGen === expected) return;
   const allowed =
-    typeof fence !== "string" && fence.allowIf ? await fence.allowIf(() => readStore(path)) : false;
+    typeof fence !== "string" && fence.allowIf
+      ? await fence.allowIf(() => readStore(path), currentGen)
+      : false;
   if (!allowed) throw ErrLoginChanged();
 }
 
@@ -249,7 +259,8 @@ export async function updateStore(
       await verifyFence(fence, currentGen, path);
       const next = await change(() => readStore(path));
       if (next === undefined) return currentGen;
-      const newId = randomUUID();
+      const epoch = next === null ? randomUUID() : logoutEpochOf(currentGen);
+      const newId = `${epoch}/${randomUUID()}`;
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
       await writeRecordAtomic(path, body, opts.signal);
@@ -443,7 +454,7 @@ const storeLockUnsupported = (lock: string, code: string) => {
 
 export async function deleteStore(path = credentialPath()): Promise<void> {
   await withStoreLock(path, async () => {
-    const body = serializeStoreRecord(null, randomUUID());
+    const body = serializeStoreRecord(null, `${randomUUID()}/${randomUUID()}`);
     await writeRecordAtomic(path, body);
   });
 }
@@ -454,7 +465,7 @@ export async function clearUnreadableStore(path = credentialPath()): Promise<voi
       await fs.readFile(path);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code === "ENOENT") throw ErrLoginChanged();
-      const body = serializeStoreRecord(null, randomUUID());
+      const body = serializeStoreRecord(null, `${randomUUID()}/${randomUUID()}`);
       await writeRecordAtomic(path, body);
       return;
     }

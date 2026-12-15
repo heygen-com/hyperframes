@@ -1504,5 +1504,37 @@ describe("auth/oauth", () => {
       ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
       expect((await readStore()).source).toBe("absent");
     });
+
+    it("refuses an OAuth commit after a logout even when a later API-key-only write landed", async () => {
+      // Absent -> logout -> API-key write must still reject an OAuth flow that started before logout.
+      const absentStart = await storeGeneration();
+      await deleteStore();
+      await writeStore({ api_key: "hg_after_logout" });
+      await expect(
+        persistVerifiedOAuthSession(
+          { access_token: "stale_crossed_logout" },
+          { email: "a@example.com" },
+          absentStart,
+        ),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      const afterAbsent = await readStore();
+      expect(afterAbsent.credentials.oauth).toBeUndefined();
+      expect(afterAbsent.credentials.api_key).toBe("hg_after_logout");
+
+      // API-key-only -> logout -> API-key write must also reject an OAuth flow started before logout.
+      const keyStart = await storeGeneration();
+      await deleteStore();
+      await writeStore({ api_key: "hg_after_second_logout" });
+      await expect(
+        persistVerifiedOAuthSession(
+          { access_token: "stale_crossed_logout_2" },
+          { email: "b@example.com" },
+          keyStart,
+        ),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      const afterKey = await readStore();
+      expect(afterKey.credentials.oauth).toBeUndefined();
+      expect(afterKey.credentials.api_key).toBe("hg_after_second_logout");
+    });
   });
 });

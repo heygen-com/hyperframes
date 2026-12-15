@@ -803,6 +803,7 @@ describe("auth login", () => {
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "alice@example.com" }),
       started,
+      expect.objectContaining({ verifyOwnership: expect.any(Function) }),
     );
     expect(deviceAuth.revoke).toHaveBeenCalledWith(
       "device-at",
@@ -1040,5 +1041,58 @@ describe("auth login", () => {
       await expect(runLogin("hg_badkey123")).rejects.toThrow(CliRuntimeError);
       expectShown(console.error, "HeyGen rejected the API key.");
     });
+  });
+
+  it("refuses and revokes a pending device redemption when ownership is lost before credential commit", async () => {
+    const { savePendingDeviceLogin, readPendingDeviceLogin } =
+      await import("../../auth/devicePending.js");
+    const started = await storeGeneration();
+    await savePendingDeviceLogin({
+      deviceCode: "code-1",
+      userCode: "AAAA-1111",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      interval: 5,
+      expiresAt: Date.now() + 600_000,
+      started,
+    });
+    deviceAuth.poll.mockImplementationOnce(async () => {
+      // Another device login replaces the pending file while code-1 is polling (store generation unchanged).
+      await savePendingDeviceLogin({
+        deviceCode: "code-2",
+        userCode: "BBBB-2222",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() + 600_000,
+        started,
+      });
+      return {
+        access_token: "stale-code1-at",
+        refresh_token: "stale-code1-rt",
+        token_type: "Bearer",
+      };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
+    expect((await readStore()).source).toBe("absent");
+    expect((await readPendingDeviceLogin())?.deviceCode).toBe("code-2");
+  });
+
+  it("leaves the previous credential and user block untouched when API-key verification fails with a server error", async () => {
+    await writeStore({ api_key: "hg_previous_good", user: { email: "alice@example.com" } });
+    const spy = vi
+      .spyOn((await import("../../auth/index.js")).AuthClient.prototype, "getCurrentUser")
+      .mockRejectedValueOnce(new Error("HTTP 503 Service Unavailable"));
+    try {
+      await expect(runLogin("hg_unverified_503")).rejects.toThrow(/503/);
+    } finally {
+      spy.mockRestore();
+    }
+    const { credentials } = await readStore();
+    expect(credentials.api_key).toBe("hg_previous_good");
+    expect(credentials.user).toEqual({ email: "alice@example.com" });
   });
 });

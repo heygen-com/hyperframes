@@ -41,6 +41,7 @@ export {
 export type { IssuedDeviceAuthorization } from "./oauth.js";
 export {
   clearPendingDeviceLogin,
+  ownsPendingDeviceLogin,
   readPendingDeviceLogin,
   savePendingDeviceLogin,
   type PendingDeviceLogin,

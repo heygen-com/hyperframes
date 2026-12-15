@@ -87,6 +87,16 @@ function matchesPendingOwner(
   }
 }
 
+export async function ownsPendingDeviceLogin(
+  expected: Pick<PendingDeviceLogin, "deviceCode" | "started">,
+): Promise<boolean> {
+  const path = pendingPath();
+  return withStoreLock(path, async () => {
+    const raw = await fs.readFile(path, "utf8").catch(() => null);
+    return raw !== null && matchesPendingOwner(raw, expected);
+  });
+}
+
 export async function clearPendingDeviceLogin(
   expected?: Pick<PendingDeviceLogin, "deviceCode" | "started">,
 ): Promise<void> {

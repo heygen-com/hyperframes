@@ -38,6 +38,7 @@ import {
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
   issueDeviceAuthorization,
+  ownsPendingDeviceLogin,
   pollIssuedDeviceAuthorization,
   readPendingDeviceLogin,
   readStoreSnapshotOrCorrupt,
@@ -129,9 +130,15 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     return failCommand();
   }
   if (!tokens) return;
-  if (pending) await clearPendingDeviceLogin(pending);
 
-  const user = await verifyAndSaveDeviceSession(tokens, started, priorOAuth, trackAuthLoginFailed);
+  const user = await verifyAndSaveDeviceSession(
+    tokens,
+    started,
+    priorOAuth,
+    pending,
+    trackAuthLoginFailed,
+  );
+  if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("device", who?.distinctId);
@@ -174,6 +181,7 @@ async function verifyAndSaveDeviceSession(
   tokens: OAuthTokens,
   started: string,
   priorOAuth: OAuthTokens | undefined,
+  pending: PendingDeviceLogin | null,
   trackFailure: (method: "device", reason: "rejected" | "flow_error") => void,
 ): Promise<UserInfo> {
   let user: UserInfo;
@@ -181,6 +189,7 @@ async function verifyAndSaveDeviceSession(
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
     await revokeDeviceTokens(tokens);
+    if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "rejected");
     console.error(
       c.error(
@@ -191,8 +200,15 @@ async function verifyAndSaveDeviceSession(
   }
 
   try {
-    if (priorOAuth) {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, { priorOAuth });
+    if (pending && !(await ownsPendingDeviceLogin(pending))) {
+      throw new Error("Another device sign-in replaced or cleared this pending code.");
+    }
+    const persistOpts = {
+      ...(priorOAuth ? { priorOAuth } : {}),
+      ...(pending ? { verifyOwnership: () => ownsPendingDeviceLogin(pending) } : {}),
+    };
+    if (Object.keys(persistOpts).length > 0) {
+      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, persistOpts);
     } else {
       await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
     }
@@ -398,7 +414,7 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const user = await fetchVerifiedUser(key, started);
+  const user = await fetchVerifiedUser(key);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
     failCommand();
@@ -438,10 +454,7 @@ async function persistVerifiedApiKey(key: string, user: UserInfo, started: strin
   );
 }
 
-// Returns the verified user on success, or null when the backend rejects the
-// key (disk untouched). Transient network/5xx errors still save the key when
-// no newer login intervened, then propagate.
-async function fetchVerifiedUser(key: string, started: string): Promise<UserInfo | null> {
+async function fetchVerifiedUser(key: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
     return await client.getCurrentUser({
@@ -458,13 +471,6 @@ async function fetchVerifiedUser(key: string, started: string): Promise<UserInfo
       );
       return null;
     }
-    await updateStore(started, async (read) => ({
-      ...(await snapshot(read)),
-      api_key: key,
-    })).catch((saveErr) => {
-      if (isAuthError(saveErr) && saveErr.code === "LOGIN_CHANGED") return;
-      throw saveErr;
-    });
     throw err;
   }
 }
