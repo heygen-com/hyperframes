@@ -426,6 +426,10 @@ jobs:
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
+      # Downloaded once here, before any shard starts; each shard restores it from the cache.
+      - uses: ./.github/actions/prepare-chrome
+        with:
+          save: "true"
 
   # The merge queue's base, sealed: a sealed case that misses is measured on it as often as on the head.
   # Outside the queue it does nothing; a failed build leaves the sealed gate judging the head alone, as before.
@@ -1680,7 +1684,7 @@ jobs:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
       # Studio and the producer both run in the engine's pinned headless shell.
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
@@ -1776,7 +1780,7 @@ jobs:
         with:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json

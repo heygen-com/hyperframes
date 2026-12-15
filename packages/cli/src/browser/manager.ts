@@ -742,21 +742,32 @@ function wrapDownloadFailureWithBrowserPathHint(
 
 const DOWNLOAD_STALL_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 3;
+const RATE_LIMIT_FIRST_WAIT_MS = 5_000;
 
+/** Chrome for Testing answers 429 when many installs start at once (a CI matrix); a later try gets through. */
+function isRateLimited(err: unknown): boolean {
+  return /\bcode 429\b/.test(normalizeErrorMessage(err));
+}
+
+/** Retries a stalled download at once and a rate-limited one after 5 s, then 10 s; anything else is thrown. */
 export async function retryOnStall<T>(
   run: () => Promise<T>,
   clear: () => void,
   attempts = DOWNLOAD_ATTEMPTS,
+  wait: (ms: number) => Promise<void> = sleep,
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await run();
     } catch (err) {
-      if (!(err instanceof BrowserDownloadStalledError) || attempt >= attempts) throw err;
+      const limited = isRateLimited(err);
+      if (!(err instanceof BrowserDownloadStalledError || limited) || attempt >= attempts)
+        throw err;
       console.warn(
-        `[hyperframes] ${terminalLines(err.message)} Retrying (${attempt}/${attempts - 1}).`,
+        `[hyperframes] ${terminalLines(normalizeErrorMessage(err))} Retrying (${attempt}/${attempts - 1}).`,
       );
       clear();
+      if (limited) await wait(RATE_LIMIT_FIRST_WAIT_MS * 2 ** (attempt - 1));
     }
   }
 }
