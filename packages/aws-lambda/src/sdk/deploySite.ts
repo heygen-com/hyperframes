@@ -21,7 +21,7 @@ import {
   buildAudioSidecar,
   buildProbeFacts,
   hashProjectDir,
-  isPrivateSiteFile,
+  siteSelectsFile,
   listSiteFilesForUpload,
   wantsAudioSidecar,
   wantsProbeFacts,
@@ -141,7 +141,7 @@ export async function ensureSiteStored(
 
 async function restorable(projectDir: string, path: string, sha256: string): Promise<boolean> {
   const localPath = join(projectDir, path);
-  if (!existsSync(localPath) || isPrivateSiteFile(projectDir, path)) return false;
+  if (!existsSync(localPath) || !siteSelectsFile(projectDir, path, "include")) return false;
   return (await sha256File(localPath)) === sha256;
 }
 

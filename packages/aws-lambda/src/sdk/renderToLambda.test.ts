@@ -361,6 +361,27 @@ describe("renderToLambda", () => {
       }
     });
 
+    // fails without the fix: restore judged only the file's own name, not the skipped folder an upload never walks.
+    it("never re-uploads a file under a folder an upload skips", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const site = await deploySite({ projectDir, bucketName: "test-bucket", s3: asS3Client(s3) });
+      const script = "module.exports = 1;";
+      mkdirSync(join(projectDir, "node_modules", "pkg"), { recursive: true });
+      writeFileSync(join(projectDir, "node_modules", "pkg", "index.js"), script);
+      const manifestId = `test-bucket/sites/${site.siteId}/files.json`;
+      const files = parseSiteManifest(s3.bodies.get(manifestId)!.toString());
+      const sha256 = createHash("sha256").update(script).digest("hex");
+      files.push({ path: "node_modules/pkg/index.js", sha256, sizeBytes: script.length });
+      s3.bodies.set(manifestId, Buffer.from(serializeSiteManifest(files)));
+      s3.ops.length = 0;
+
+      await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
+        name: "SITE_FILES_MISSING",
+      });
+      expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+    });
+
     it("without a project dir, refuses with the missing-file count before starting", async () => {
       const s3 = new FakeS3();
       const sfn = new FakeSFN();

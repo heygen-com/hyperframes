@@ -315,6 +315,25 @@ const CREDENTIAL_FOLDERS = new Set([
   ".idea",
 ]);
 const CREDENTIAL_CONFIG_FOLDERS = new Set(["gcloud", "gh"]);
+const KEY_FOLDERS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".docker",
+  ".kube",
+  ".azure",
+  ".oci",
+  ".password-store",
+  ".config/gcloud",
+  ".config/gh",
+  ".config/op",
+  ".config/rclone",
+  ".local/share/keyrings",
+].map((folder) => folder.split("/"));
+const inKeyFolder = (segments) =>
+  KEY_FOLDERS.some((folder) =>
+    segments.some((_, at) => folder.every((name, i) => segments[at + i] === name)),
+  );
 const KEY_FILE =
   /^(?:id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx))$/;
 const SECRET_STORE_FILE = /\.(?:tfstate(?:\.backup)?|tfvars(?:\.json)?)$/;
@@ -366,6 +385,7 @@ function isStudioOwnFile(path) {
 export function isStudioPrivatePath(relPath) {
   if (isVcsOrSecretPath(relPath) || isCredentialOrToolStatePath(relPath)) return true;
   const segments = pathSegments(relPath);
+  if (inKeyFolder(segments)) return true;
   const inside = !isAbsolute(relPath) && !/^\.\.[. ]*$/.test(relPath.split(/[\\/]/, 1)[0] ?? "");
   const name = segments.at(-1) ?? "";
   const loadedType = !name.startsWith(".") && LOADED_ASSET_TYPE.test(name);

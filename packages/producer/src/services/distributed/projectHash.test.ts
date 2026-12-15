@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   hashProjectDir,
-  isPrivateSiteFile,
   listSiteFiles,
   listSiteFilesForUpload,
+  siteSelectsFile,
 } from "./projectHash.js";
 
 const dirs: string[] = [];
@@ -146,10 +146,39 @@ describe("listSiteFiles / hashProjectDir", () => {
     process.chdir(join(home, ".ssh"));
     try {
       expect(listSiteFiles("project", undefined, "include")).toEqual(["index.html"]);
-      expect(isPrivateSiteFile("project", "clip.txt")).toBe(true);
+      expect(siteSelectsFile("project", "clip.txt", "include")).toBe(false);
     } finally {
       process.chdir(cwd);
     }
+  });
+
+  // fails without the fix: restore judged only the file's own name, so a skipped or key folder above it was missed.
+  it("selects a file for restore only when an upload would walk to it", () => {
+    const home = tempDir();
+    const dir = join(home, "project");
+    for (const folder of ["assets", "node_modules/pkg"])
+      mkdirSync(join(dir, folder), { recursive: true });
+    mkdirSync(join(home, ".ssh", "shared"), { recursive: true });
+    writeFileSync(join(dir, "assets", "logo.png"), "png");
+    writeFileSync(join(dir, "node_modules", "pkg", "index.js"), "js");
+    writeFileSync(join(home, ".ssh", "shared", "clip.mp4"), "mp4");
+    symlinkSync(join(home, ".ssh", "shared"), join(dir, "linked"));
+
+    expect(siteSelectsFile(dir, "assets/logo.png", "exclude")).toBe(true);
+    expect(siteSelectsFile(dir, "node_modules/pkg/index.js", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "linked/clip.mp4", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "assets/../assets/logo.png", "include")).toBe(false);
+    expect(listSiteFiles(dir, undefined, "include")).toEqual(["assets/logo.png"]);
+  });
+
+  it("keeps an approved outside file for restore only under the include policy", () => {
+    const home = tempDir();
+    const dir = join(home, "project");
+    mkdirSync(dir);
+    writeFileSync(join(home, "clip.mp4"), "mp4");
+    symlinkSync(join(home, "clip.mp4"), join(dir, "clip.mp4"));
+    expect(siteSelectsFile(dir, "clip.mp4", "include")).toBe(true);
+    expect(siteSelectsFile(dir, "clip.mp4", "exclude")).toBe(false);
   });
 
   it("names the private files an upload left out in one line, and says nothing when none was", () => {

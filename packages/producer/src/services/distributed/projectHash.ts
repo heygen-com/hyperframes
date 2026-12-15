@@ -20,12 +20,44 @@ import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
 const SITE_ID_SCHEME = "site-v2\0";
 const READ_CHUNK_BYTES = 256 * 1024;
 
-/** Whether a site upload leaves `relPath` under `projectDir` out as private now, as {@link listSiteFiles} does. */
-export function isPrivateSiteFile(projectDir: string, relPath: string): boolean {
+/** Whether a site's `/`-separated project path is one no upload ships: env, Git, credentials, tool or app state. */
+export const isPrivateSitePath = (relPath: string): boolean => isStudioPrivatePath(relPath);
+
+/**
+ * Whether {@link listSiteFiles} would select `relPath` today: every folder on its way, then the file. `outside` is
+ * the outside-file policy, "include" for files an older manifest listed once its deploy approved them.
+ */
+export function siteSelectsFile(
+  projectDir: string,
+  relPath: string,
+  outside: "include" | "exclude",
+): boolean {
+  const parts = relPath.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(parts[0]!)) return false;
   const lexical = resolve(projectDir);
-  const full = join(lexical, relPath);
-  if (isPrivateFileUnder(lexical, full, isStudioPrivatePath)) return true;
-  return keyFolderLink(realpathSync(lexical), full, realpathSync(full));
+  const root = realpathSync(lexical);
+  return parts.every((_, at) => {
+    const rel = parts.slice(0, at + 1).join("/");
+    const entry = siteEntry(lexical, root, join(lexical, rel), rel);
+    if (entry.kind === "private" || entry.kind === "skipped") return false;
+    if (entry.outside && outside === "exclude") return false;
+    return entry.kind === (at === parts.length - 1 ? "file" : "folder");
+  });
+}
+
+type SiteEntry =
+  | { kind: "private" }
+  | { kind: "skipped" }
+  | { kind: "file" | "folder"; real: string; outside: boolean };
+
+function siteEntry(lexical: string, root: string, full: string, relPath: string): SiteEntry {
+  if (isPrivateFileUnder(lexical, full, isStudioPrivatePath)) return { kind: "private" };
+  const stat = statEntry(full, relPath);
+  if (!stat.isFile() && !stat.isDirectory()) return { kind: "skipped" };
+  const real = realpathSync(full);
+  if (keyFolderLink(root, full, real)) return { kind: "private" };
+  return { kind: stat.isFile() ? "file" : "folder", real, outside: outsideFolder(root, real) };
 }
 
 function statEntry(full: string, relPath: string) {
@@ -53,23 +85,16 @@ export function listSiteFiles(
   const root = realpathSync(lexical);
   const ancestors = new Set([root]);
   function visit(full: string, relPath: string): void {
-    if (isPrivateFileUnder(lexical, full, isStudioPrivatePath)) return void onPrivate?.(relPath);
-    const stat = statEntry(full, relPath);
-    if (!stat.isFile() && !stat.isDirectory()) return;
-    const real = realpathSync(full);
-    if (leftOutside(full, real, relPath)) return;
-    if (stat.isFile()) return void files.push(relPath);
+    const entry = siteEntry(lexical, root, full, relPath);
+    if (entry.kind === "private") return void onPrivate?.(relPath);
+    if (entry.kind === "skipped") return;
+    if (entry.outside && onOutside !== "include") return void onOutside(relPath);
+    if (entry.kind === "file") return void files.push(relPath);
     // A folder linking back to an ancestor is skipped rather than walked forever.
-    if (ancestors.has(real)) return;
-    ancestors.add(real);
+    if (ancestors.has(entry.real)) return;
+    ancestors.add(entry.real);
     walk(full, relPath);
-    ancestors.delete(real);
-  }
-  function leftOutside(full: string, real: string, relPath: string): boolean {
-    if (keyFolderLink(root, full, real)) onPrivate?.(relPath);
-    else if (onOutside !== "include" && outsideFolder(root, real)) onOutside(relPath);
-    else return false;
-    return true;
+    ancestors.delete(entry.real);
   }
   function walk(dir: string, rel: string): void {
     for (const name of readdirSync(dir).sort()) {
