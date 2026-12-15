@@ -1688,8 +1688,9 @@ test("both tarball checks pass before the release tag or anything else is writte
 test("a tag publishes only a commit already on main, next or alpha, before any job builds it", () => {
   const source = config.jobs["release-source"];
   assert.ok(source, "missing the release-source job");
+  assert.deepEqual(config.jobs["cli-auth-stack"].needs, ["release-source"]);
   for (const name of ["lambda-arm64-ffmpeg", "lambda-handler-zip"]) {
-    assert.deepEqual(config.jobs[name].needs, ["release-source"], name);
+    assert.deepEqual(config.jobs[name].needs, ["release-source", "cli-auth-stack"], name);
   }
   assert.deepEqual([...config.jobs["lambda-video-image"].needs].sort(), [
     "lambda-arm64-ffmpeg",
@@ -1776,7 +1777,9 @@ const FIXTURE_MANIFEST = {
     },
   },
 };
-const GATE_STEP = "Verify integrated CLI credential-store stack";
+const HISTORY_STEP = "Verify the CLI credential-store stack history";
+const SUITES_STEP = "Run the CLI credential-store suites";
+const ci = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
 
 /** A repo that is its own origin, with this publish workflow, the stack's files and a recording Vitest. */
 function rolloutRepo() {
@@ -1844,17 +1847,20 @@ if (report) writeFileSync(report, JSON.stringify({ testResults }));
     git(repo, "commit", "-q", "-m", `commit ${n}`);
     return git(repo, "rev-parse", "HEAD");
   };
-  /** Run the gate step of the workflow `head` itself carries, as a tag on `head` would, with main at `mainTip`. */
+  /** Run the gate steps of the workflow `head` itself carries, as a tag on `head` would, with main at `mainTip`. */
   const gate = (head, mainTip, expected = head, env = {}) => {
     rmSync(vitestLog, { force: true });
     git(repo, "checkout", "-q", "--detach", head);
     git(repo, "update-ref", "refs/heads/main", mainTip);
     const tagged = parse(git(repo, "show", `${head}:.github/workflows/publish.yml`));
-    const res = runStep(stepOf(tagged.jobs.pack, GATE_STEP), {
-      cwd: repo,
-      env: { EXPECTED_RELEASE_SHA: expected, RUNNER_TEMP: root, ...env },
-      path: `${bin}:${process.env.PATH}`,
-    });
+    const run = (step) =>
+      runStep(step, {
+        cwd: repo,
+        env: { EXPECTED_RELEASE_SHA: expected, RUNNER_TEMP: root, ...env },
+        path: `${bin}:${process.env.PATH}`,
+      });
+    const history = run(stepOf(tagged.jobs["cli-auth-stack"], HISTORY_STEP));
+    const res = history.status === 0 ? run(stepOf(tagged.jobs.pack, SUITES_STEP)) : history;
     return { ...res, vitest: existsSync(vitestLog) ? readFileSync(vitestLog, "utf8") : null };
   };
   return { root, repo, commit, gate, git: (...args) => git(repo, ...args) };
@@ -1875,22 +1881,44 @@ function assertRefused(res, rule, why) {
   assert.equal(res.vitest, null, `${why}: Vitest must not start`);
 }
 
-test("pack runs the CLI credential-store gate first, fetching trusted main just before the verifier", () => {
-  const step = stepOf(pack, "Verify integrated CLI credential-store stack");
-  assert.equal(step.if, undefined, "rollout gate must not be conditionally disabled");
-  assert.ok(
-    stepIndex(pack, "Verify integrated CLI credential-store stack") <
-      stepIndex(pack, "Pin Lambda handler zip"),
-    "rollout gate must run before packing",
-  );
+const needsOf = (name, jobs = config.jobs) =>
+  new Set((jobs[name].needs ?? []).flatMap((need) => [need, ...needsOf(need, jobs)]));
+
+// fails without the fix: the history check ran after the arm64 build and the workspace build had spent their time.
+test("the CLI credential-store history check runs before any release build, fetching trusted main first", () => {
+  const job = config.jobs["cli-auth-stack"];
+  assert.equal(job.if, "needs.release-source.outputs.sha != ''");
+  assert.equal(job.steps[0].with["fetch-depth"], 0, "landings need the full history");
+  const step = stepOf(job, HISTORY_STEP);
+  assert.equal(step.if, undefined, "the history check must not be conditionally disabled");
   const lines = step.run.split("\n").map((line) => line.trim());
   const fetch = lines.indexOf("git fetch --no-tags origin +refs/heads/main:refs/gate/main");
   assert.ok(fetch >= 0, "trusted main comes from origin's refs/heads/main");
   assert.ok(fetch < lines.indexOf("node scripts/verify-cli-auth-stack-rollout.mjs"));
+  for (const name of Object.keys(config.jobs)) {
+    if (name === "release-source" || name === "cli-auth-stack") continue;
+    assert.ok(needsOf(name).has("cli-auth-stack"), `${name} waits for the history check`);
+  }
+  assert.ok(stepIndex(pack, SUITES_STEP) < stepIndex(pack, "Pin Lambda handler zip"));
   assert.doesNotMatch(
-    step.run,
+    stepOf(pack, SUITES_STEP).run,
     /bunx\s+--cwd/,
-    "bunx --cwd fails on Bun 1.3.9 before Vitest starts",
+    "bunx --cwd fails before Vitest starts",
+  );
+});
+
+// fails without the fix: a release could land while the rework was partial and pin a commit that never publishes.
+test("a release pull request, in review and in the queue, is refused while the CLI rework is incomplete", () => {
+  const job = ci.jobs["release-checks"];
+  assert.match(String(job.if), /merge_group/, "the queue runs the release checks too");
+  assert.equal(job.steps[0].with["fetch-depth"], 0);
+  const step = stepOf(job, "Refuse a release while the CLI sign-in rework is incomplete");
+  assert.equal(step.if, undefined);
+  const lines = step.run.split("\n").map((line) => line.trim());
+  assert.equal(lines[0], "git fetch --no-tags origin +refs/heads/main:refs/gate/main");
+  assert.match(
+    lines[1],
+    /^EXPECTED_RELEASE_SHA="\$\(git rev-parse HEAD\)" node scripts\/verify-cli-auth-stack-rollout\.mjs$/,
   );
 });
 
@@ -1977,7 +2005,12 @@ test("the CLI credential-store gate accepts only each part's own landing on main
     ]) {
       assert.ok(args.includes(file), `Vitest runs ${file}`);
     }
-    assert.match(pass.stdout, /All 12 required CLI suites ran\./);
+    assert.match(pass.stdout, /All 15 required CLI suites ran\./);
+
+    // A release merged right after the pinning commit, in the same push, publishes.
+    g("checkout", "-q", "-B", "release", C);
+    const R = commit(ALL, { [STORE]: A, [OAUTH]: B, [FINAL]: D });
+    assert.equal(gate(R, R).status, 0, "F13 a release right after the pinning commit passes");
 
     // fails without the fix: Vitest exited green while a required suite never ran.
     for (const [env, why] of [
@@ -1997,7 +2030,7 @@ test("the CLI credential-store gate accepts only each part's own landing on main
     g("checkout", "-q", "--detach", C);
     g("update-ref", "-d", "refs/heads/main");
     assert.notEqual(
-      runStep(stepOf(pack, GATE_STEP), {
+      runStep(stepOf(config.jobs["cli-auth-stack"], HISTORY_STEP), {
         cwd: join(root, "work"),
         env: { EXPECTED_RELEASE_SHA: C },
       }).status,
