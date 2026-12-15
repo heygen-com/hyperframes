@@ -45,8 +45,6 @@ export function parseFrameSelection(value: string, fps: string): FrameSelection 
   }
   return {
     fps: num / den,
-    // Keep the rational timebase until the final divide. A rounded millisecond
-    // can select the other side of a cut.
     samples: Array.from(frames, (frame) => ({ frame, time: (frame * den) / num })),
   };
 }
