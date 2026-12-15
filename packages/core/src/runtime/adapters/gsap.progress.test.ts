@@ -32,5 +32,5 @@ it("reports progress to the render after every step of a seek or redraw", () => 
 
   // One report after each step the runtime takes. The first step holds GSAP's own tween setup and the landing
   // render, whose setter calls vary with GSAP's lazy-render timing (three or four), so only that count is open.
-  expect(events.join(",")).toMatch(/^(draw,)+progress,draw,progress,progress,draw,progress$/);
+  expect(events.join(",")).toMatch(/^(draw,)+progress,draw,progress,draw,progress$/);
 });
