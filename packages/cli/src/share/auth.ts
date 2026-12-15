@@ -18,7 +18,6 @@ function storeSessionKey(credential: ShareOAuth): string {
   return JSON.stringify([credential.loginId ?? "", epoch]);
 }
 
-// A fenced refresh of a grant saved before login IDs existed backfills its ID: same login, new session key.
 function isFencedNoIdGrant(credential: ShareOAuth): boolean {
   return credential.loginId === undefined && credential.storeGeneration !== undefined;
 }
