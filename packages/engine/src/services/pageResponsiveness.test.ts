@@ -119,6 +119,43 @@ describe("watchPageResponsive", () => {
     watch.stop();
   });
 
+  it("ends a failed step's settle on elapsed time when the wall clock goes back", async () => {
+    const { page, redraw } = redrawingPage(
+      () =>
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("Runtime.evaluate timed out.")), 5_000),
+        ),
+    );
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    const redraws = setInterval(redraw, 10_000);
+    let settled = false;
+    void watch.settle().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    await vi.advanceTimersByTimeAsync(34_000);
+    expect(settled).toBe(true);
+    clearInterval(redraws);
+    watch.stop();
+  });
+
+  it("leaves no timer behind when stopped while a failed step settles", async () => {
+    const { page } = redrawingPage(() => new Promise<never>(() => {}));
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(6_000);
+    let settled = false;
+    void watch.settle().then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(6_000);
+    watch.stop();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("does not call the page silent when a redraw lands while it waits for the ping", async () => {
     const { page, redraw } = redrawingPage(() => new Promise<never>(() => {}));
     const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
