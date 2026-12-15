@@ -53,6 +53,8 @@ Elements that move quickly in 2D: position, scale and rotation changes from GSAP
 - A mover sliding into an `overflow: hidden` or clipped card drags the clip edge along, two overlapping movers carry each other's pixels, and content past the frame edge leaves a thin band.
 - In preview, the first frame after every play shows black for a moment.
 
+Capture copies a mover once per frame when only its position, turn or scale changes. A mover whose own pixels change within the shutter (a counter ticking inside a sliding card, a fade or colour tween on the mover, a child moving inside it) is copied again at several times across the shutter, so its trail shows the in-between content: 4 extra paints per frame in preview and 8 in a render, only on frames where such a mover moves. `repaintedMovers` in the capture report counts the movers that took this path. Content set from a timeline callback is only seen with `data-motion-blur-events="on"`.
+
 Capture needs a browser with HTML in Canvas. Chrome 157 and 158 builds exposed it without a flag in headless and Chrome-for-Testing builds; whether stable Chrome does is unverified. Chrome 155 and earlier need `chrome://flags/#html-in-canvas`.
 
 A page that asks for capture gets the filter tier instead when capture cannot run:

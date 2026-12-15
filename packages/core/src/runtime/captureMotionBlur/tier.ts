@@ -44,6 +44,8 @@ export interface Report {
   movers: number;
   /** The blurred elements, as `tag#id.class`, for diagnosing what was (not) picked. */
   moverNames: string[];
+  /** Movers whose own pixels changed within a shutter, so they were captured at each still. */
+  repaintedMovers: number;
   scanMs: number;
   shutterDeg: number;
   phaseDeg: number | null;
