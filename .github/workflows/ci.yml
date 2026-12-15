@@ -287,6 +287,7 @@ jobs:
               - "scripts/ci/edit-accuracy-shard.sh"
               - "scripts/ci/install-workspace-dependencies.sh"
               - ".github/actions/prepare-ffmpeg-bin/**"
+              - ".github/actions/prepare-chrome/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
