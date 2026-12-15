@@ -4333,12 +4333,24 @@ export function initSandboxRuntimeModular(): void {
     postState(true);
   };
 
-  let lastGsapDiscoverSeek: { time: number; timeline: WeakRef<RuntimeTimelineLike> } | null = null;
-  // GSAP's discover finds nothing new, so its re-seek to where the bound timeline still stands redraws the same frame.
-  const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean =>
-    lastGsapDiscoverSeek?.time === timeSeconds &&
-    lastGsapDiscoverSeek.timeline.deref() === state.capturedTimeline &&
-    Number(state.capturedTimeline?.totalTime?.()) === timeSeconds;
+  let lastGsapDiscoverSeek: {
+    time: number;
+    timeline: WeakRef<RuntimeTimelineLike>;
+    content: string;
+  } | null = null;
+  const gsapContentOf = (timeline: RuntimeTimelineLike) =>
+    `${compositionTimingRevision}:${timeline.getChildren?.(true, true, true).length ?? 0}`;
+  // GSAP's discover finds nothing new: re-seeking an unchanged timeline to where it stands redraws the same frame.
+  const gsapDiscoverSeekRepeats = (timeSeconds: number): boolean => {
+    const timeline = state.capturedTimeline;
+    return (
+      !!timeline &&
+      lastGsapDiscoverSeek?.time === timeSeconds &&
+      lastGsapDiscoverSeek.timeline.deref() === timeline &&
+      lastGsapDiscoverSeek.content === gsapContentOf(timeline) &&
+      Number(timeline.totalTime?.()) === timeSeconds
+    );
+  };
 
   const runAdapters = (
     method: "discover" | "pause" | "play",
@@ -4360,14 +4372,20 @@ export function initSandboxRuntimeModular(): void {
       ) {
         try {
           adapter.seek({ time: timeSeconds, suppressEvents: true });
+          if (adapter.name === "gsap") {
+            const timeline = state.capturedTimeline;
+            lastGsapDiscoverSeek = timeline
+              ? {
+                  time: timeSeconds,
+                  timeline: new WeakRef(timeline),
+                  content: gsapContentOf(timeline),
+                }
+              : null;
+          }
         } catch (err) {
+          lastGsapDiscoverSeek = null;
           // ignore seek bootstrap failures
           swallow("runtime.init.site9", err);
-        }
-        if (adapter.name === "gsap") {
-          lastGsapDiscoverSeek = state.capturedTimeline
-            ? { time: timeSeconds, timeline: new WeakRef(state.capturedTimeline) }
-            : null;
         }
       }
     }
