@@ -333,7 +333,7 @@ test("test-server runs server and cloud tests in parallel with test-support with
     true,
   );
   const checkout = server.steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
-  assert.equal(checkout.with["fetch-depth"], undefined, "test-server uses shallow checkout");
+  assert.equal(checkout.with?.["fetch-depth"], undefined, "test-server uses shallow checkout");
   const setup = server.steps.find((step) => step.uses === "./.github/actions/setup-test-workspace");
   assert.equal(setup.with, undefined, "test-server skips Chrome setup");
   assert.equal(rollup.needs.includes("test-server"), true);
@@ -467,4 +467,29 @@ test("the BuildKit builder skips its end-of-job removal, which only GitHub-hoste
   assert.ok(callers.length > 0);
   for (const { id, runsOn } of callers)
     assert.match(String(runsOn), /^(ubuntu|windows|macos)-/, `${id} runs on a discarded runner`);
+});
+
+// fails without the fix: 16 non-producer jobs in ci.yml downloaded all 224 LFS files (~13-34s each).
+test("ci.yml skips full LFS checkouts outside producer-source-tests and pulls only Engine's HDR PNG", () => {
+  const jobs = load(join(workflowsDir, "ci.yml")).jobs;
+  for (const [name, job] of Object.entries(jobs)) {
+    if (name === "producer-source-tests") continue;
+    for (const step of job.steps ?? []) {
+      if (String(step.uses ?? "").startsWith("actions/checkout@")) {
+        assert.notEqual(
+          step.with?.lfs,
+          true,
+          `${name} must not download all 224 LFS files on checkout`,
+        );
+      }
+    }
+  }
+  const enginePull = jobs["test-engine"].steps.find((step) =>
+    String(step.run ?? "").includes("git lfs pull"),
+  );
+  assert.ok(enginePull, "test-engine must selectively pull Engine's single HDR PNG");
+  assert.match(
+    String(enginePull.run ?? ""),
+    /--include="packages\/producer\/tests\/hdr-regression\/src\/hdr-photo-pq\.png"/,
+  );
 });
