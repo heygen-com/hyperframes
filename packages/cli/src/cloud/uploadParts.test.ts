@@ -19,6 +19,8 @@ let received: Map<number, number>;
 let puts: number[];
 let cutAfterMs: number | undefined;
 let cutOnce: Set<number>;
+let throttle: boolean;
+let holdPut: (() => Promise<void>) | undefined;
 const saved = { ...putTimings };
 
 beforeEach(async () => {
@@ -29,15 +31,19 @@ beforeEach(async () => {
   puts = [];
   cutAfterMs = undefined;
   cutOnce = new Set();
+  throttle = false;
+  holdPut = undefined;
   server = createServer((req, res) => {
     const part = Number(req.url?.split("/").pop()) || 0;
     puts.push(part);
     const cutAt = cutOnce.delete(part) ? 100 : cutAfterMs;
+    const paced = throttle || cutAt !== undefined;
     let size = 0;
     const startedAt = Date.now();
     req.on("error", () => undefined);
     req.on("data", (chunk: Buffer) => {
       size += chunk.length;
+      if (!paced) return;
       req.pause();
       setTimeout(
         () => {
@@ -48,8 +54,18 @@ beforeEach(async () => {
       );
     });
     req.on("end", () => {
-      received.set(part, size);
-      res.writeHead(200, { etag: `"e${part}"` }).end();
+      const finish = () => {
+        if (res.destroyed) return;
+        received.set(part, size);
+        res.writeHead(200, { etag: `"e${part}"` }).end();
+      };
+      const gate = holdPut;
+      if (gate) {
+        holdPut = undefined;
+        void gate().then(finish);
+      } else {
+        finish();
+      }
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -226,6 +242,19 @@ describe("a big file goes up in parts", () => {
   it("two parallel sends of one file each finish on their own upload", async () => {
     const open = new Set<string>();
     let made = 0;
+    let listCalls = 0;
+    let markFirstInFlight!: () => void;
+    const firstInFlight = new Promise<void>((resolve) => {
+      markFirstInFlight = resolve;
+    });
+    let releaseFirst!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    holdPut = () => {
+      markFirstInFlight();
+      return secondStarted;
+    };
     const closed = () =>
       new HyperframesApiError({ status: 400, code: "invalid_parameter", message: "upload closed" });
     const live = (id: string) => {
@@ -235,6 +264,7 @@ describe("a big file goes up in parts", () => {
     shared.mocks.createAssetUpload.mockImplementation(async () => {
       const id = `mp${++made}`;
       open.add(id);
+      if (made >= 2) releaseFirst();
       return {
         asset_id: `a${made}`,
         upload_url: `${base}/single`,
@@ -246,6 +276,7 @@ describe("a big file goes up in parts", () => {
       };
     });
     shared.mocks.listAssetUploadParts.mockImplementation(async (args?: unknown) => {
+      if (++listCalls >= 2) releaseFirst();
       live((args as { multipart_upload_id: string }).multipart_upload_id);
       return { parts: [] };
     });
@@ -275,15 +306,20 @@ describe("a big file goes up in parts", () => {
         contentType: "video/mp4",
       });
 
-    const first = send();
-    await vi.waitFor(() => expect(puts.length).toBeGreaterThan(0), { timeout: 10_000 });
-    const second = send();
+    try {
+      const first = send();
+      await Promise.race([firstInFlight, first]);
+      const second = send();
 
-    await expect(Promise.all([first, second])).resolves.toHaveLength(2);
-    expect(shared.mocks.createAssetUpload).toHaveBeenCalledTimes(2);
+      await expect(Promise.all([first, second])).resolves.toHaveLength(2);
+      expect(shared.mocks.createAssetUpload).toHaveBeenCalledTimes(2);
+    } finally {
+      releaseFirst();
+    }
   }, 60_000);
 
   it("reports bytes from the parts done plus the live ones", async () => {
+    throttle = true;
     const events: UploadProgressEvent[] = [];
     const { client } = cloud();
 
