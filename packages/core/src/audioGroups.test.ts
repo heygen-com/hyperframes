@@ -2,7 +2,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   audioGroupOf,
   ensureAudioGroupInertStyle,
-  HF_AUDIO_GROUP_ATTR,
   isMemberGroupHidden,
   readMasterFxChain,
   resolveAudioGroups,
@@ -178,12 +177,6 @@ describe("resolveCarveSourceIds", () => {
       <audio id="vo-2" data-audio-group="voiceover"></audio>
     `;
     expect(resolveCarveSourceIds(document, ["voiceover", "vo-1"])).toEqual(["vo-1", "vo-2"]);
-  });
-});
-
-describe(HF_AUDIO_GROUP_ATTR, () => {
-  it("is the attribute name membership is keyed on", () => {
-    expect(HF_AUDIO_GROUP_ATTR).toBe("data-audio-group");
   });
 });
 

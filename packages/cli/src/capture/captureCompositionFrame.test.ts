@@ -564,8 +564,12 @@ describe("installPageFunctionGuard", () => {
 });
 
 describe("SCREENSHOT_SEEK_OPTIONS", () => {
-  it("waits for image decodes before a screenshot, not for a fixed sleep", async () => {
+  it("waits up to 3 s for image decodes before a screenshot and schedules no fixed sleep", async () => {
     vi.useFakeTimers();
+    const sleeps = vi.spyOn(globalThis, "setTimeout");
+    onTestFinished(() => {
+      sleeps.mockRestore();
+    });
     const { page, evaluate } = fakeSeekPage();
     let done = false;
     void seekCompositionTimeline(page, 2, SCREENSHOT_SEEK_OPTIONS).then(() => {
@@ -574,10 +578,8 @@ describe("SCREENSHOT_SEEK_OPTIONS", () => {
     await vi.advanceTimersByTimeAsync(0);
 
     expect(done).toBe(true);
-    expect(evaluate).toHaveBeenLastCalledWith(
-      expect.any(Function),
-      SCREENSHOT_SEEK_OPTIONS.waitForImagesMs,
-    );
+    expect(sleeps).not.toHaveBeenCalled();
+    expect(evaluate).toHaveBeenLastCalledWith(expect.any(Function), 3_000);
   });
 });
 

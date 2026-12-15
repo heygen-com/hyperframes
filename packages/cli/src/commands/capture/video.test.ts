@@ -89,6 +89,30 @@ describe("VIDEO_CONTENT_TYPE_RE", () => {
 });
 
 describe("runVideoMode download cap", () => {
+  const MP4_HEAD = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom\0\0\0\0")]);
+
+  it("downloads a video that declares exactly 250 MiB", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-video-cap-at-"));
+    onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));
+    mkdirSync(join(projectDir, "extracted"));
+    writeFileSync(join(projectDir, "extracted", "video-manifest.json"), JSON.stringify([ENTRY(0)]));
+    vi.mocked(publicRequest).mockResolvedValue(
+      new Response(MP4_HEAD, {
+        headers: { "content-type": "video/mp4", "content-length": String(250 * 1024 * 1024) },
+      }),
+    );
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+    });
+
+    await runVideoMode({ project: projectDir, index: "0" });
+
+    expect(error).not.toHaveBeenCalled();
+    expect(readdirSync(join(projectDir, "assets", "videos"))).toEqual(["video-0.mp4"]);
+  });
+
   it("refuses a video over 250 MB from its declared length", async () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-video-cap-"));
     onTestFinished(() => rmSync(projectDir, { recursive: true, force: true }));
