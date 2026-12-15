@@ -123,9 +123,9 @@ describe("getEncoderPreset quality tiers", () => {
     const standard = getEncoderPreset("standard", "mp4");
     const high = getEncoderPreset("high", "mp4");
 
-    expect(draft).toMatchObject({ preset: "ultrafast", codec: "h264" });
-    expect(standard).toMatchObject({ preset: "faster", codec: "h264" });
-    expect(high).toMatchObject({ preset: "fast", codec: "h264" });
+    expect(draft).toMatchObject({ preset: "ultrafast", quality: 28, codec: "h264" });
+    expect(standard).toMatchObject({ preset: "faster", quality: 18, codec: "h264" });
+    expect(high).toMatchObject({ preset: "fast", quality: 15, codec: "h264" });
     expect(draft.quality).toBeGreaterThan(standard.quality);
     expect(standard.quality).toBeGreaterThan(high.quality);
   });
@@ -880,8 +880,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("preserves quality values across formats", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
-      expect(getEncoderPreset(q, "webm").quality).toBe(getEncoderPreset(q, "mp4").quality);
+    for (const [q, expectedQuality] of [
+      ["draft", 28],
+      ["standard", 18],
+      ["high", 15],
+    ] as const) {
+      expect(getEncoderPreset(q, "mp4").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "webm").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "mov").quality).toBe(expectedQuality);
     }
   });
 
