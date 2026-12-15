@@ -114,12 +114,19 @@ describe
       return { result, out, sum };
     }
 
+    async function settlePair<A, B>(first: Promise<A>, second: Promise<B>): Promise<[A, B]> {
+      const [a, b] = await Promise.allSettled([first, second]);
+      if (a.status === "rejected") throw a.reason;
+      if (b.status === "rejected") throw b.reason;
+      return [a.value, b.value];
+    }
+
     it("mixes 200 clips in one group at the level of a short group", async () => {
       await withDirs(async (dirs) => {
-        const [small, many] = await Promise.all([
+        const [small, many] = await settlePair(
           mix(dirs, 8, "sfx", "sequence"),
           mix(dirs, 200, "sfx", "sequence"),
-        ]);
+        );
         expect(many.result.failures ?? []).toEqual([]);
         expect(many.result.success).toBe(true);
         expect(Math.abs(meanVolumeDb(many.out) - meanVolumeDb(small.out))).toBeLessThan(1);
@@ -128,10 +135,10 @@ describe
 
     it("mixes 200 ungrouped clips at the level of a short mix", async () => {
       await withDirs(async (dirs) => {
-        const [small, many] = await Promise.all([
+        const [small, many] = await settlePair(
           mix(dirs, 8, undefined, "sequence"),
           mix(dirs, 200, undefined, "sequence"),
-        ]);
+        );
         expect(many.result.failures ?? []).toEqual([]);
         expect(many.result.success).toBe(true);
         expect(Math.abs(meanVolumeDb(many.out) - meanVolumeDb(small.out))).toBeLessThan(1);
@@ -150,10 +157,10 @@ describe
         await withDirs(async (dirs) => {
           // Stacked coherent clips add, so 120 at gain g and 60 at gain 2g have the same sum.
           // 60 is one flat graph; 120 is staged. The float sums must peak alike.
-          const [flat, staged] = await Promise.all([
+          const [flat, staged] = await settlePair(
             mix(dirs, 60, groupId, { stackGain: 0.1 }),
             mix(dirs, MAX_MIX_INPUTS + 24, groupId, { stackGain: 0.05 }),
-          ]);
+          );
           expect(flat.result.success).toBe(true);
           expect(staged.result.success).toBe(true);
           expect(Math.abs(peakDb(staged.sum) - peakDb(flat.sum))).toBeLessThan(0.1);

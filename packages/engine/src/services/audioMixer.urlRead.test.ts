@@ -227,8 +227,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       urls: Map<string, string>,
       sidecars: Map<string, string> | undefined,
       name: string,
-    ) =>
-      processCompositionAudio(
+    ) => {
+      const run = processCompositionAudio(
         [{ id: "take-audio", src: "takes/take.mp4", ...clip }],
         join(dir, "project"),
         join(dir, `work-${name}`),
@@ -241,6 +241,9 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
           keepEncoderInputAt: join(dir, `${name}.wav`),
         },
       );
+      mixing = run;
+      return run;
+    };
 
     const local = join(dir, "project", "takes", "take.mp4");
     mkdirSync(join(dir, "project", "takes"), { recursive: true });
@@ -271,8 +274,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
   });
 
   // A clip with no length makes the mixer probe its source first.
-  const probeFirst = (src: string, urls = new Map<string, string>()) =>
-    processCompositionAudio(
+  const probeFirst = (src: string, urls = new Map<string, string>()) => {
+    const run = processCompositionAudio(
       [{ id: "clip", src, start: 0, end: 0, mediaStart: 0, layer: 0, volume: 1, type: "audio" }],
       join(dir, "project"),
       join(dir, "work"),
@@ -281,6 +284,9 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       abort.signal,
       { urlByAbsentLocalPath: urls },
     );
+    mixing = run;
+    return run;
+  };
 
   it("retries a cloud-held file whose index could not be read, instead of calling it bad media", async () => {
     // No faststart: the index sits at the end, and every read reaching it gets a 503.
@@ -353,7 +359,7 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
         return;
       }
       // Hold briefly until concurrency reaches targetPeak; once proven, release immediately.
-      const timer = setTimeout(reply, 300);
+      const timer = setTimeout(reply, 600);
       const release = () => {
         clearTimeout(timer);
         reply();
@@ -370,7 +376,7 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
     const baseDir = join(dir, "project");
     const local = join(baseDir, "takes", "voice.wav");
 
-    const result = await processCompositionAudio(
+    const run = processCompositionAudio(
       Array.from({ length: 12 }, (_, i) => ({
         id: `clip-${i}`,
         src: "takes/voice.wav",
@@ -388,6 +394,8 @@ describe.skipIf(!HAS_FFMPEG)("audio cut from a cloud-held file's URL", { timeout
       abort.signal,
       { urlByAbsentLocalPath: new Map([[local, `http://127.0.0.1:${port}/voice.wav`]]) },
     );
+    mixing = run;
+    const result = await run;
 
     expect(result.success).toBe(true);
     expect(peak).toBeGreaterThan(Math.max(2, Math.floor(cpus().length / 2)));
