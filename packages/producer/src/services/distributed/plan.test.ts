@@ -29,11 +29,9 @@ import {
   buildChunkSlices,
   CHUNK_EXCEEDS_WORKER_TIMEOUT,
   ChunkExceedsWorkerTimeoutError,
-  DEFAULT_CHUNK_SIZE,
   DEFAULT_MAX_PARALLEL_CHUNKS,
   chunkSizingUsesFrameCost,
   estimateChunkSeconds,
-  MIN_CHUNK_SIZE,
   plan,
   resolveDistributedEngineConfig,
   resolveChunkPlan,
@@ -261,8 +259,8 @@ describe("resolveMaxParallelChunks", () => {
     const worker = { workerTimeoutSeconds: LAMBDA_LIMIT, workerConcurrency: 200 };
     const args = [THIRTY_MIN_30FPS, MP_1080P] as const;
     expect(resolveMaxParallelChunks({ ...worker, maxParallelChunks: 4 }, ...args)).toBe(4);
-    expect(resolveMaxParallelChunks({}, ...args)).toBe(DEFAULT_MAX_PARALLEL_CHUNKS);
-    expect(resolveMaxParallelChunks({ chunkSize: 240 }, ...args)).toBe(DEFAULT_MAX_PARALLEL_CHUNKS);
+    expect(resolveMaxParallelChunks({}, ...args)).toBe(16);
+    expect(resolveMaxParallelChunks({ chunkSize: 240 }, ...args)).toBe(16);
   });
 
   it("caps pinned chunking at one wave across the worker concurrency", () => {
@@ -427,7 +425,7 @@ describe("resolveChunkPlan", () => {
     // chunkSize at 10, producing ceil(50/10) = 5 chunks instead.
     const result = resolveChunkPlan(50, undefined, 16);
     expect(result.chunkCount).toBe(5);
-    expect(result.effectiveChunkSize).toBe(MIN_CHUNK_SIZE);
+    expect(result.effectiveChunkSize).toBe(10);
   });
 
   it("tightens chunkCount so an explicit small chunkSize leaves no empty trailing slice", () => {
@@ -610,12 +608,6 @@ describe("buildChunkSlices", () => {
 });
 
 describe("plan() defaults", () => {
-  it("exports the documented chunking defaults", () => {
-    expect(DEFAULT_CHUNK_SIZE).toBe(240);
-    expect(DEFAULT_MAX_PARALLEL_CHUNKS).toBe(16);
-    expect(MIN_CHUNK_SIZE).toBe(10);
-  });
-
   it("sizes chunks from the worker inputs the adapter passes", async () => {
     const config = { fps: 30, width: 320, height: 240, format: "mp4" } as const;
     const fixed = await plan(projectDir, config, join(runRoot, "plan-fixed-16"));

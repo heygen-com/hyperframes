@@ -4,11 +4,7 @@
  */
 
 import { describe, expect, it } from "bun:test";
-import {
-  applyRuntimeEnvSnapshot,
-  RUNTIME_ENV_PREFIXES,
-  snapshotRuntimeEnv,
-} from "./runtimeEnvSnapshot.js";
+import { applyRuntimeEnvSnapshot, snapshotRuntimeEnv } from "./runtimeEnvSnapshot.js";
 
 describe("snapshotRuntimeEnv", () => {
   it("captures PRODUCER_RUNTIME_* keys", () => {
@@ -94,13 +90,6 @@ describe("snapshotRuntimeEnv", () => {
     } finally {
       delete process.env[key];
     }
-  });
-
-  it("exports the prefix list for chunk-worker materialization", () => {
-    // Chunk workers must apply the SAME prefix filter when reading the
-    // snapshot back; asymmetric handling would let stale controller env
-    // leak into chunk-worker behavior.
-    expect(RUNTIME_ENV_PREFIXES).toEqual(["PRODUCER_RUNTIME_", "PRODUCER_RENDER_"]);
   });
 });
 
