@@ -1,5 +1,14 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { parse } from "yaml";
@@ -560,4 +569,77 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
     "test-windows-lane must run matrix.extra_packages under run-with-deadline.ps1",
   );
   assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
+});
+
+// fails without the fix: studio build ran vite build (~61s) and tsup (~41s) serially instead of in parallel.
+test("studio build stages vite app and tsup library builds concurrently before publishing dist", async () => {
+  const studioPkg = JSON.parse(readFileSync(join(root, "packages/studio/package.json"), "utf8"));
+  assert.equal(studioPkg.scripts.build, "node scripts/build.mjs");
+  assert.match(String(studioPkg.scripts["build:app"] ?? ""), /vite build.*--emptyOutDir=false/);
+  assert.equal(studioPkg.scripts["build:lib"], "tsup");
+
+  const { BUILD_SCRIPTS, runStudioBuild } = await import("../packages/studio/scripts/build.mjs");
+  assert.deepEqual(BUILD_SCRIPTS, ["build:app", "build:lib"]);
+
+  const scratch = mkdtempSync(join(tmpdir(), "hf-studio-build-"));
+  const distDir = join(scratch, "dist");
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, "stale.txt"), "old");
+  let inFlight = 0;
+  let maxInFlight = 0;
+  try {
+    await runStudioBuild({
+      distDir,
+      runScript: async (script, outDir) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        writeFileSync(join(outDir, script === "build:app" ? "index.html" : "index.js"), script);
+        inFlight -= 1;
+        return { stdout: "", stderr: "" };
+      },
+    });
+    assert.equal(maxInFlight, 2, "build:app and build:lib must run concurrently");
+    assert.equal(readFileSync(join(distDir, "index.html"), "utf8"), "build:app");
+    assert.equal(readFileSync(join(distDir, "index.js"), "utf8"), "build:lib");
+    assert.equal(
+      existsSync(join(distDir, "stale.txt")),
+      false,
+      "published dist must drop stale files",
+    );
+    assert.deepEqual(readdirSync(scratch), ["dist"], "staging directories must be cleaned up");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// fails without the fix: an early Vite failure removed the prior dist/index.html and left partial output.
+test("studio build preserves prior dist and cleans staging when either branch fails", async () => {
+  const { runStudioBuild } = await import("../packages/studio/scripts/build.mjs");
+  const scratch = mkdtempSync(join(tmpdir(), "hf-studio-build-fail-"));
+  const distDir = join(scratch, "dist");
+  mkdirSync(distDir, { recursive: true });
+  writeFileSync(join(distDir, "index.html"), "working-app");
+  let settledOther = false;
+  try {
+    await assert.rejects(
+      runStudioBuild({
+        distDir,
+        runScript: async (script, outDir) => {
+          if (script === "build:app") throw new Error("vite boom");
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          writeFileSync(join(outDir, "index.d.ts"), "partial");
+          settledOther = true;
+          return { stdout: "", stderr: "" };
+        },
+      }),
+      /vite boom/,
+    );
+    assert.equal(settledOther, true, "runStudioBuild must wait for sibling script to settle");
+    assert.equal(readFileSync(join(distDir, "index.html"), "utf8"), "working-app");
+    assert.equal(existsSync(join(distDir, "index.d.ts")), false);
+    assert.deepEqual(readdirSync(scratch), ["dist"], "failed build must clean staging directories");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
