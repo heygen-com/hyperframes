@@ -1536,5 +1536,105 @@ describe("auth/oauth", () => {
       expect(afterKey.credentials.oauth).toBeUndefined();
       expect(afterKey.credentials.api_key).toBe("hg_after_second_logout");
     });
+
+    it("enforces same logout epoch at refresh entry and commit, and returns assigned login_id on legacy refresh", async () => {
+      // 1. Entry epoch check: logout + re-install of identical tokens fails closed before fetch.
+      await persistVerifiedOAuthSession(
+        { access_token: "same-at", refresh_token: "same-rt" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+      );
+      const before = await readStore();
+      const genEpoch1 = await storeGeneration();
+      const loginId1 = before.credentials.oauth!.login_id!;
+
+      await deleteStore();
+      await writeStore({
+        oauth: {
+          access_token: "same-at",
+          refresh_token: "same-rt",
+          login_id: loginId1,
+          client_id: before.credentials.oauth!.client_id,
+          token_endpoint: before.credentials.oauth!.token_endpoint,
+        },
+      });
+      const entryFetch = vi.fn(
+        async () =>
+          new Response(JSON.stringify({ access_token: "should-not-run", expires_in: 3600 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      );
+      await expect(
+        refreshTokens("same-rt", {
+          expectedGeneration: genEpoch1,
+          expectedAccessToken: "same-at",
+          expectedLoginId: loginId1,
+          fetchImpl: entryFetch,
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(entryFetch).not.toHaveBeenCalled();
+
+      // 2. Commit epoch check: logout + re-install during /oauth/token fails closed at commit.
+      const genEpoch2 = await storeGeneration();
+      const commitFetch = vi.fn(async () => {
+        await deleteStore();
+        await writeStore({
+          oauth: {
+            access_token: "same-at",
+            refresh_token: "same-rt",
+            login_id: loginId1,
+            client_id: before.credentials.oauth!.client_id,
+            token_endpoint: before.credentials.oauth!.token_endpoint,
+          },
+        });
+        return new Response(
+          JSON.stringify({
+            access_token: "stale-refresh",
+            refresh_token: "stale-rt",
+            expires_in: 3600,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      });
+      await expect(
+        refreshTokens("same-rt", {
+          expectedGeneration: genEpoch2,
+          expectedAccessToken: "same-at",
+          expectedLoginId: loginId1,
+          fetchImpl: commitFetch,
+        }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect((await readStore()).credentials.oauth?.access_token).toBe("same-at");
+
+      // 3. Legacy refresh (no login_id on disk): returns the newly assigned login_id matching disk.
+      await writeStore({
+        oauth: {
+          access_token: "legacy-at",
+          refresh_token: "legacy-rt",
+          client_id: before.credentials.oauth!.client_id,
+          token_endpoint: before.credentials.oauth!.token_endpoint,
+        },
+      });
+      const legacyGen = await storeGeneration();
+      const refreshed = await refreshTokens("legacy-rt", {
+        expectedGeneration: legacyGen,
+        expectedAccessToken: "legacy-at",
+        fetchImpl: vi.fn(
+          async () =>
+            new Response(
+              JSON.stringify({
+                access_token: "legacy-refreshed",
+                refresh_token: "legacy-rt2",
+                expires_in: 3600,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+        ),
+      });
+      const diskLoginId = (await readStore()).credentials.oauth?.login_id;
+      expect(diskLoginId).toBeTruthy();
+      expect(refreshed.login_id).toBe(diskLoginId);
+    });
   });
 });

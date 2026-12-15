@@ -78,6 +78,7 @@ function applyRefreshedOAuth(
     expires_at: parseDateOrUndef(fresh.expires_at),
     refreshable: false,
     ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
+    ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
     ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
   };
 }
@@ -93,6 +94,7 @@ async function refreshOAuthCredential(
       ? await refreshTokens(credential.refresh_token, {
           expectedGeneration: credential.storeGeneration,
           expectedAccessToken: credential.access_token,
+          expectedLoginId: credential.loginId,
           onPersisted: (gen) => {
             nextGeneration = gen;
           },

@@ -435,28 +435,136 @@ it("logout --keep-api-key fails with INVALID_STORE on a corrupt credential file 
   ).rejects.toMatchObject({ code: "INVALID_STORE" });
 });
 
-it("full logout still clears the unchanged API key when a concurrent --keep-api-key removes the same OAuth mid-revoke", async () => {
+it.each([false, true])(
+  "leaves the store and newer logout epoch untouched when another logout clears OAuth mid-revoke (keepApiKey=%s)",
+  async (keepApiKey) => {
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+    await writeStore({ api_key: "hg_old_key" });
+    await persistVerifiedOAuthSession(
+      { access_token: "at_1", refresh_token: "rt_1" },
+      { email: "u@example.com" },
+      await storeGeneration(),
+    );
+    const { clearOAuth } = await import("../../auth/store.js");
+    let genAfterOtherLogout = "";
+    let ranOnce = false;
+    revokeHook.whileRevoking = async () => {
+      if (ranOnce) return;
+      ranOnce = true;
+      await clearOAuth(credentialPath());
+      genAfterOtherLogout = await storeGeneration();
+    };
+
+    const cmd = (await import("./logout.js")).default;
+    await expect(
+      (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+        args: { yes: true, ...(keepApiKey ? { "keep-api-key": true } : {}) },
+      }),
+    ).rejects.toThrow(CliRuntimeError);
+    expect(await storeGeneration()).toBe(genAfterOtherLogout);
+    expect((await readStore()).credentials.api_key).toBe("hg_old_key");
+  },
+);
+
+it.each([false, true])(
+  "leaves an unrelated logout epoch's tombstone and same-value re-saved API key untouched (keepApiKey=%s)",
+  async (keepApiKey) => {
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+    await writeStore({ api_key: "hg_same_key" });
+    await persistVerifiedOAuthSession(
+      { access_token: "at_1", refresh_token: "rt_1" },
+      { email: "u@example.com" },
+      await storeGeneration(),
+    );
+    const { deleteStore } = await import("../../auth/store.js");
+    let genAfterResave = "";
+    let ranOnce = false;
+    revokeHook.whileRevoking = async () => {
+      if (ranOnce) return;
+      ranOnce = true;
+      await deleteStore();
+      await writeStore({ api_key: "hg_same_key" });
+      genAfterResave = await storeGeneration();
+    };
+
+    const cmd = (await import("./logout.js")).default;
+    await expect(
+      (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+        args: { yes: true, ...(keepApiKey ? { "keep-api-key": true } : {}) },
+      }),
+    ).rejects.toThrow(CliRuntimeError);
+    expect(await storeGeneration()).toBe(genAfterResave);
+    expect((await readStore()).credentials.api_key).toBe("hg_same_key");
+  },
+);
+
+it("does not overwrite a newer tombstone generation when an unrelated full logout empties the store mid-revoke", async () => {
   process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
-  await writeStore({ api_key: "hg_old_key" });
   await persistVerifiedOAuthSession(
     { access_token: "at_1", refresh_token: "rt_1" },
     { email: "u@example.com" },
     await storeGeneration(),
   );
-  const { clearOAuth } = await import("../../auth/store.js");
-  let clearedOnce = false;
+  const { deleteStore } = await import("../../auth/store.js");
+  let genAfterOtherLogout = "";
+  let ranOnce = false;
   revokeHook.whileRevoking = async () => {
-    if (!clearedOnce) {
-      clearedOnce = true;
-      await clearOAuth(credentialPath());
-    }
+    if (ranOnce) return;
+    ranOnce = true;
+    await deleteStore();
+    genAfterOtherLogout = await storeGeneration();
   };
 
   const cmd = (await import("./logout.js")).default;
-  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true },
+    }),
+  ).rejects.toThrow(CliRuntimeError);
+  expect(await storeGeneration()).toBe(genAfterOtherLogout);
+});
+
+it("refuses full logout when an API-key-only store is re-saved with the same key value before the lock is taken", async () => {
+  await writeStore({ api_key: "hg_same_only" });
+  const started = await storeGeneration();
+  let lockHeld!: () => void;
+  const held = new Promise<void>((r) => {
+    lockHeld = r;
+  });
+  let releaseLock!: () => void;
+  const done = new Promise<void>((r) => {
+    releaseLock = r;
+  });
+  const blocker = updateStore(started, async () => {
+    lockHeld();
+    await done;
+    return { api_key: "hg_same_only" };
+  });
+  await held;
+
+  const realOpen = fs.open.bind(fs);
+  let contenderWaiting!: () => void;
+  const waitingForLock = new Promise<void>((r) => {
+    contenderWaiting = r;
+  });
+  const openSpy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+    if (String(target) === `${credentialPath()}.lock` && flags === "wx") contenderWaiting();
+    return await realOpen(target, flags, mode);
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  const logoutRun = (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
     args: { yes: true },
   });
-  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  try {
+    await waitingForLock;
+    releaseLock();
+    await blocker;
+    await expect(logoutRun).rejects.toThrow(CliRuntimeError);
+  } finally {
+    openSpy.mockRestore();
+  }
+  expect((await readStore()).credentials.api_key).toBe("hg_same_only");
 });
 
 it("does not double-revoke tokens when no rotation occurred during logout", async () => {

@@ -12,6 +12,7 @@ export {
   isHeaderSafe,
   pinOAuthLoginId,
   readStoreSnapshot,
+  sameLogoutEpoch,
   sameOAuthSession,
   storeGeneration,
   updateStore,

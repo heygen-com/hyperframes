@@ -35,6 +35,7 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
       ? refreshTokens(refreshToken, {
           expectedGeneration: prior.storeGeneration,
           expectedAccessToken: prior.access_token,
+          expectedLoginId: prior.loginId,
           onPersisted: (gen) => {
             nextGeneration = gen;
           },
@@ -49,6 +50,7 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
           refreshable: false,
           expires_at: expiresAt && !Number.isNaN(expiresAt.getTime()) ? expiresAt : undefined,
           ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
+          ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
           ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
         };
       },

@@ -108,4 +108,27 @@ describe("HttpAsker 401 retry account continuity", () => {
     expect(answer.text).toBe("{}");
     expect(askHeaders).toEqual(["Bearer account-a-at", "Bearer account-a-refreshed"]);
   });
+
+  it("refuses to switch a bound 401 ask retry to HEYGEN_API_KEY when HeyGen refuses the OAuth refresh", async () => {
+    await persistFreshOAuth({ access_token: "account-a-at", refresh_token: "account-a-rt" });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+
+    const askHeaders: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const headers = new Headers(init?.headers);
+        if (url.includes("/oauth/token")) {
+          return new Response("invalid_grant", { status: 400 });
+        }
+        askHeaders.push(headers.get("authorization") ?? headers.get("x-api-key") ?? "");
+        return new Response("unauthorized", { status: 401 });
+      }),
+    );
+
+    const asker = new HttpAsker("https://auto.test");
+    await expect(asker.ask(sampleRequest)).rejects.toMatchObject({ code: "REFRESH_FAILED" });
+    expect(askHeaders).toEqual(["Bearer account-a-at"]);
+  });
 });

@@ -50,6 +50,7 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  logoutEpochOf,
   readStore,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
@@ -112,6 +113,7 @@ export interface RefreshOptions {
   fetchImpl?: typeof fetch;
   expectedGeneration?: string;
   expectedAccessToken?: string;
+  expectedLoginId?: string;
   onPersisted?: (generation: string) => void;
 }
 
@@ -510,8 +512,9 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
 
 const refreshing = new Map<string, Promise<{ tokens: OAuthTokens; storeGeneration: string }>>();
 
-function refreshCoalesceKey(refresh_token: string): string {
-  return `${credentialPath()}\0${refresh_token}`;
+function refreshCoalesceKey(target: RefreshTarget, refresh_token: string): string {
+  const epoch = logoutEpochOf(target.started) ?? target.started;
+  return `${credentialPath()}\0${epoch}\0${target.grant.login_id ?? ""}\0${target.grant.access_token}\0${refresh_token}`;
 }
 
 /** Refresh the stored login. Calls that overlap in this process share one request, since the server rotates the token. */
@@ -520,7 +523,7 @@ export async function refreshTokens(
   opts: RefreshOptions = {},
 ): Promise<OAuthTokens> {
   const target = await readRefreshTarget(refresh_token, opts);
-  const key = refreshCoalesceKey(refresh_token);
+  const key = refreshCoalesceKey(target, refresh_token);
   let pending = refreshing.get(key);
   if (!pending) {
     pending = refreshOnce(refresh_token, target, opts).finally(() => refreshing.delete(key));
@@ -586,6 +589,20 @@ interface RefreshTarget {
   clientId: string;
 }
 
+function matchesRefreshTarget(
+  grant: OAuthTokens | undefined,
+  generation: string,
+  started: string,
+  refresh_token: string,
+  opts: RefreshOptions,
+): grant is OAuthTokens {
+  if (!grant || grant.refresh_token !== refresh_token) return false;
+  if (opts.expectedLoginId !== undefined && grant.login_id !== opts.expectedLoginId) return false;
+  if (generation === started) return true;
+  if (!sameLogoutEpoch(generation, started)) return false;
+  return opts.expectedAccessToken !== undefined && grant.access_token === opts.expectedAccessToken;
+}
+
 async function readRefreshTarget(
   refresh_token: string,
   opts: RefreshOptions,
@@ -593,9 +610,7 @@ async function readRefreshTarget(
   const { generation, store } = await readStoreSnapshot();
   const started = opts.expectedGeneration ?? generation;
   const grant = store.credentials.oauth;
-  const unchangedGrant =
-    opts.expectedAccessToken !== undefined && grant?.access_token === opts.expectedAccessToken;
-  if (grant?.refresh_token !== refresh_token || (generation !== started && !unchangedGrant)) {
+  if (!matchesRefreshTarget(grant, generation, started, refresh_token, opts)) {
     throw ErrLoginChanged();
   }
   assertOAuthIdentity(grant);
@@ -630,8 +645,8 @@ async function refreshOnce(
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
   // Refresh grant → preserve a refresh_token the server didn't rotate.
-  const nextGen = await persistOAuth(tokens, target.started, { refreshed: target.grant });
-  return { tokens, storeGeneration: nextGen };
+  const committed = await persistOAuth(tokens, target.started, { refreshed: target.grant });
+  return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
 }
 
 export interface RevokeOptions extends RefreshOptions {
@@ -840,12 +855,13 @@ async function persistOAuth(
   tokens: OAuthTokens,
   expected: string,
   opts: { refreshed?: OAuthTokens; priorOAuth?: OAuthTokens; signal?: AbortSignal } = {},
-): Promise<string> {
+): Promise<{ storeGeneration: string; oauth: OAuthTokens }> {
   const refreshed = opts.refreshed;
   const fence: StoreFence = refreshed
     ? {
         expected,
-        allowIf: async (read) => {
+        allowIf: async (read, currentGen) => {
+          if (!sameLogoutEpoch(currentGen, expected)) return false;
           try {
             return sameOAuthGrant((await read()).credentials.oauth, refreshed);
           } catch {
@@ -854,7 +870,8 @@ async function persistOAuth(
         },
       }
     : oauthSignInFence(expected, opts.priorOAuth);
-  return await updateStore(
+  let committedOAuth: OAuthTokens = tokens;
+  const committedGen = await updateStore(
     fence,
     async (read) => {
       let existing: Credentials = {};
@@ -876,11 +893,13 @@ async function persistOAuth(
               login_id: existing.oauth?.login_id ?? randomUUID(),
             }
           : { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+      committedOAuth = oauth;
       return { ...existing, oauth };
     },
     undefined,
     { signal: opts.signal },
   );
+  return { storeGeneration: committedGen, oauth: committedOAuth };
 }
 
 /** Persist a verified fresh OAuth login while preserving cross-CLI fields. */
