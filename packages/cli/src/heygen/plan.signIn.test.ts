@@ -1,0 +1,138 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setupTempAuthEnv } from "../auth/_test-utils.js";
+import { persistFreshOAuth } from "../auth/oauth.js";
+import { readStore, storeGeneration } from "../auth/store.js";
+
+const startFlow = vi.hoisted(() => vi.fn());
+
+vi.mock("../auth/oauth.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../auth/oauth.js")>();
+  return {
+    ...actual,
+    startAuthorizationCodeFlow: startFlow,
+  };
+});
+
+const { signInToOwnSpace } = await import("./plan.js");
+
+const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+describe("signInToOwnSpace with real refresh and store modules", () => {
+  let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
+
+  beforeEach(async () => {
+    fixture = await setupTempAuthEnv("hf-plan-signin-");
+    startFlow.mockReset();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await fixture.restore();
+  });
+
+  it("persists the workspace login after refreshing an expired saved token", async () => {
+    await persistFreshOAuth(
+      { access_token: "expired_at", refresh_token: "saved_rt", expires_at: anHourAgo() },
+      await storeGeneration(),
+    );
+    startFlow.mockResolvedValueOnce({
+      tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 },
+      user: { username: "me0123" },
+    });
+
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        urls.push(url);
+        if (url.includes("/token")) {
+          return new Response(
+            JSON.stringify({
+              access_token: "refreshed_at",
+              refresh_token: "rotated_rt",
+              expires_in: 3600,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/users/me")) {
+          return new Response(JSON.stringify({ code: 100, data: { username: "me0123" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (url.includes("/v1/pacific/account.get")) {
+          return new Response(
+            JSON.stringify({ code: 100, data: { space_info: { space_id: "me0123" } } }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const switched = vi.fn();
+    const ok = await signInToOwnSpace(5000, new AbortController().signal, switched);
+    expect(ok).toBe(true);
+    expect(switched).toHaveBeenCalledOnce();
+    expect(urls.filter((u) => u.includes("/token"))).toHaveLength(1);
+    expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(0);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("own_at");
+  });
+
+  it("still refuses and revokes if another login lands during the browser wait after refresh", async () => {
+    await persistFreshOAuth(
+      { access_token: "expired_at", refresh_token: "saved_rt", expires_at: anHourAgo() },
+      await storeGeneration(),
+    );
+    startFlow.mockImplementationOnce(async () => {
+      await persistFreshOAuth(
+        { access_token: "concurrent_at", refresh_token: "concurrent_rt" },
+        await storeGeneration(),
+      );
+      return {
+        tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 },
+        user: { username: "me0123" },
+      };
+    });
+
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        urls.push(url);
+        if (url.includes("/token")) {
+          return new Response(
+            JSON.stringify({
+              access_token: "refreshed_at",
+              refresh_token: "rotated_rt",
+              expires_in: 3600,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("/users/me")) {
+          return new Response(JSON.stringify({ code: 100, data: { username: "me0123" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+
+    const switched = vi.fn();
+    await expect(
+      signInToOwnSpace(5000, new AbortController().signal, switched),
+    ).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
+    expect(switched).not.toHaveBeenCalled();
+    expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(2);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("concurrent_at");
+  });
+});

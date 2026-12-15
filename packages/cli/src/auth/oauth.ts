@@ -107,6 +107,7 @@ export interface AuthorizeFlowResult {
 
 export interface RefreshOptions {
   fetchImpl?: typeof fetch;
+  onPersisted?: (generation: string) => void;
 }
 
 export interface DeviceAuthorizationChallenge {
@@ -500,18 +501,26 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
   return Math.min(Math.max(Math.ceil((retryAt - nowMs) / 1000), 0), MAX_DEVICE_POLL_SECONDS);
 }
 
-const refreshing = new Map<string, Promise<OAuthTokens>>();
+interface RefreshOutcome {
+  tokens: OAuthTokens;
+  storeGeneration: string;
+}
+
+const refreshing = new Map<string, Promise<RefreshOutcome>>();
 
 /** Refresh the stored login. Calls that overlap in this process share one request, since the server rotates the token. */
-export function refreshTokens(
+export async function refreshTokens(
   refresh_token: string,
   opts: RefreshOptions = {},
 ): Promise<OAuthTokens> {
-  const pending = refreshing.get(refresh_token);
-  if (pending) return pending;
-  const request = refreshOnce(refresh_token, opts).finally(() => refreshing.delete(refresh_token));
-  refreshing.set(refresh_token, request);
-  return request;
+  let pending = refreshing.get(refresh_token);
+  if (!pending) {
+    pending = refreshOnce(refresh_token, opts).finally(() => refreshing.delete(refresh_token));
+    refreshing.set(refresh_token, pending);
+  }
+  const outcome = await pending;
+  opts.onPersisted?.(outcome.storeGeneration);
+  return outcome.tokens;
 }
 
 async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParams) {
@@ -528,7 +537,7 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
   });
 }
 
-async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<OAuthTokens> {
+async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise<RefreshOutcome> {
   const {
     generation,
     store: { credentials },
@@ -564,8 +573,8 @@ async function refreshOnce(refresh_token: string, opts: RefreshOptions): Promise
       }
     },
   };
-  await persistOAuth(tokens, fence, { refreshed: refresh_token });
-  return tokens;
+  const storeGeneration = await persistOAuth(tokens, fence, { refreshed: refresh_token });
+  return { tokens, storeGeneration };
 }
 
 export interface RevokeOptions extends RefreshOptions {
@@ -768,8 +777,8 @@ async function persistOAuth(
   tokens: OAuthTokens,
   fence: StoreFence,
   opts: { refreshed?: string; signal?: AbortSignal } = {},
-): Promise<void> {
-  await updateStore(
+): Promise<string> {
+  return await updateStore(
     fence,
     async (read) => {
       let existing: Credentials = {};
