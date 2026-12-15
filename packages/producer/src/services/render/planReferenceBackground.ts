@@ -47,13 +47,20 @@ export async function readPlanReferenceBackground(
       fps: input.options.fps,
       captureOverrides: input.cfg.captureOverrides,
     });
-    const videoHold = await probeVideoHold(
-      input.compositionVideos,
-      input.html,
-      input.projectDir,
-      join(input.workDir, "compiled"),
-      input.signal,
-    );
+    const videoHold = input.signal
+      ? await probeVideoHold(
+          input.compositionVideos,
+          input.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+          input.signal,
+        )
+      : await probeVideoHold(
+          input.compositionVideos,
+          input.html,
+          input.projectDir,
+          join(input.workDir, "compiled"),
+        );
     if (input.signal?.aborted) return referenceBackgroundResult(undefined);
     session = await createCaptureSession(
       server.url,

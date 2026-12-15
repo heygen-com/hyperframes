@@ -457,7 +457,7 @@ export class ArtifactTransaction {
     signal?: AbortSignal,
   ): Promise<ArtifactDurationProbeResult> {
     try {
-      return await this.durationProbe(probePath, signal);
+      return await (signal ? this.durationProbe(probePath, signal) : this.durationProbe(probePath));
     } catch (error) {
       // Probe failure means we cannot assert; do not silently pass a gate the
       // caller asked for. Surfacing the probe error keeps the truncate-then-

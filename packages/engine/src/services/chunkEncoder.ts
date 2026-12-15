@@ -150,9 +150,16 @@ async function shouldCopyAacSidecar(
   if (KNOWN_NON_AAC_AUDIO_EXTENSIONS.has(audioExtension)) return false;
 
   try {
-    const metadata = options?.audioContainer
-      ? await extractAudioMetadata(audioPath, { inputContainer: options.audioContainer, signal })
-      : await extractAudioMetadata(audioPath, { signal });
+    const probeOptions =
+      options?.audioContainer || signal
+        ? {
+            ...(options?.audioContainer && { inputContainer: options.audioContainer }),
+            ...(signal && { signal }),
+          }
+        : undefined;
+    const metadata = probeOptions
+      ? await extractAudioMetadata(audioPath, probeOptions)
+      : await extractAudioMetadata(audioPath);
     return metadata.audioCodec === "aac";
   } catch (error) {
     if (signal?.aborted) throw error;
