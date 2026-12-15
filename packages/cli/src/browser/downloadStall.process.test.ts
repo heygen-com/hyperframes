@@ -81,3 +81,21 @@ it("gives up after the first stall when not on a terminal, naming the env var an
   expect(run.stderr).toContain("HYPERFRAMES_BROWSER_PATH");
   expect(run.stderr).toContain("hyperframes doctor");
 }, 120_000);
+
+it("retries a rate-limited download when not on a terminal, waiting 5 s then 10 s", async () => {
+  const requests: number[] = [];
+  const run = await runFixture((socket) => {
+    socket.once("data", () => {
+      requests.push(Date.now());
+      socket.end(
+        "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+      );
+    });
+  });
+
+  expect(run.code).toBe(1);
+  expect(run.stderr).toContain("code 429");
+  expect(requests).toHaveLength(3);
+  expect(requests[1]! - requests[0]!).toBeGreaterThanOrEqual(5_000);
+  expect(requests[2]! - requests[1]!).toBeGreaterThanOrEqual(10_000);
+}, 120_000);

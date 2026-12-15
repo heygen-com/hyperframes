@@ -427,10 +427,11 @@ jobs:
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
-      # Downloaded once here, before any shard starts; each shard restores it from the cache.
+      # Fetched once per run, before any shard starts; every shard takes it from this artifact.
       - uses: ./.github/actions/prepare-chrome
+        if: matrix.preview == 'unsealed'
         with:
-          save: "true"
+          seed: "true"
 
   # The merge queue's base, sealed: a sealed case that misses is measured on it as often as on the head.
   # Outside the queue it does nothing; a failed build leaves the sealed gate judging the head alone, as before.
