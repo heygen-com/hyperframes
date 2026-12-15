@@ -52,8 +52,6 @@ export default defineCommand({
       failCommand();
     }
 
-    // Best-effort revoke before we wipe local state. RFC 7009 says
-    // success is empty 200 — we ignore failure either way.
     await bestEffortRevoke(signedIn);
     const { keptConcurrentApiKey } = await wipeStoredCredentials(started, signedIn, keepApiKey);
     if (keepApiKey) {
