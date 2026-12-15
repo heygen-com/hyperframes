@@ -769,7 +769,9 @@ export async function retryOnStall<T>(
       const kind = retryKind(err);
       if (!kind || ++tried[kind] > budget[kind]) throw err;
       console.warn(
-        `[hyperframes] ${terminalLines(normalizeErrorMessage(err))} Retrying (${tried[kind]}/${budget[kind]}).`,
+        terminalLines(
+          `[hyperframes] ${normalizeErrorMessage(err)} Retrying (${tried[kind]}/${budget[kind]}).`,
+        ),
       );
       clear();
       if (kind === "limited") await wait(RATE_LIMIT_FIRST_WAIT_MS * 2 ** (tried.limited - 1));
