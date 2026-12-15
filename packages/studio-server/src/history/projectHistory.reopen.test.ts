@@ -295,27 +295,22 @@ describe("openProjectHistory: reopen, ownership, and budget", () => {
       "c.html": "c1",
     });
     await history.close();
-    // Only the clock sets ctime, so the window is placed from the writes' own times: a slow pause only widens a gap.
-    const fileTime = (name: string) => {
-      const { mtimeMs, ctimeMs } = statSync(join(projectDir, name));
-      return Math.max(mtimeMs, ctimeMs);
+    // A write's time is max(mtime, ctime): mtimes an hour ahead and whole seconds apart outlast any coarse timestamp.
+    const lastWriteAt = (Math.ceil(Date.now() / 1000) + 3600) * 1000;
+    const writeAt = (path: string, at: number) => {
+      write(path, "2");
+      utimesSync(join(projectDir, path), at / 1000, at / 1000);
     };
-    write("a.html", "2");
-    await pause(50);
-    write("b.html", "2");
-    const gap = fileTime("b.html") - fileTime("a.html");
-    const idleMs = 2 * gap;
-    await pause(idleMs + 50);
-    write("c.html", "2"); // more than idleMs without a write: the window had ended
-    // b.html is 2.5 gaps after the window's last write, past its limit, but one gap after a.html: still the window's
-    const lastWriteAt = fileTime("a.html") - 1.5 * gap;
+    writeAt("a.html", lastWriteAt + 3_000);
+    writeAt("b.html", lastWriteAt + 6_000); // 6 s after the window's last write but 3 s after a.html: the window's
+    writeAt("c.html", lastWriteAt + 13_000); // 7 s without a write: the window had ended
     const closedWindow = {
       ...{ id: "turn-1", who: agent, label: "Turn", startedAt: 1, lastWriteAt },
       lastWriteFileTime: lastWriteAt,
     };
 
     const reopened = await open(projectDir, historyRoot, {
-      closedWindow: { ...closedWindow, idleMs },
+      closedWindow: { ...closedWindow, idleMs: 4_000 },
     });
     const [turn, outside] = reopened.list();
     expect([turn, outside].map((entry) => entry?.files.map((file) => file.path))).toEqual([
