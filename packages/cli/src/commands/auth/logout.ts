@@ -154,7 +154,7 @@ async function clearAllAfterRevoke(
     );
     return { keptConcurrentApiKey: false };
   }
-  const priorApiKey = snapshot.store.credentials.api_key;
+  const priorApiKey = snapshot.baselineApiKey;
   const fence = buildFullLogoutFence(snapshot.generation, targetOAuth, priorApiKey);
   let keptConcurrentApiKey = false;
   let removedOAuth: OAuthTokens | undefined;

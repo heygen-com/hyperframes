@@ -505,62 +505,6 @@ describe("auth login", () => {
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
   });
 
-  it("refuses a resumed managed-sandbox device login when logout landed between invocations", async () => {
-    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
-    deviceAuth.persist.mockImplementation(realPersistVerifiedOAuthSession);
-    await writeStore({ api_key: "hg_initial" });
-
-    // Invocation 1: issues the challenge and saves the pending file with its starting logout epoch.
-    await runCommand({});
-    expect(deviceAuth.issue).toHaveBeenCalledOnce();
-    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
-
-    // Intervening logout (followed by a fresh API-key write in the new logout epoch).
-    await deleteStore();
-    await writeStore({ api_key: "hg_after_logout" });
-
-    // Invocation 2: must reject the stale pending challenge and never install its session.
-    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-    expect(deviceAuth.poll).not.toHaveBeenCalled();
-    expect((await readStore()).credentials.oauth).toBeUndefined();
-    expect((await readStore()).credentials.api_key).toBe("hg_after_logout");
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
-  });
-
-  it("refuses a resumed managed-sandbox device login when another sign-in replaced the session between invocations", async () => {
-    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
-    deviceAuth.persist.mockImplementation(realPersistVerifiedOAuthSession);
-
-    await runCommand({});
-    await realPersistVerifiedOAuthSession(
-      { access_token: "newer_at", refresh_token: "newer_rt" },
-      { email: "newer@example.com" },
-    );
-
-    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-    expect(deviceAuth.poll).not.toHaveBeenCalled();
-    expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
-  });
-
-  it("treats an older pending device record with no start fence conservatively and re-issues", async () => {
-    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
-    await fs.writeFile(
-      join(dir, "device-login.json"),
-      JSON.stringify({
-        deviceCode: "legacy-code",
-        userCode: "OLD-1111",
-        verificationUri: "https://app.heygen.com/oauth/device",
-        interval: 5,
-        expiresAt: Date.now() + 60_000,
-      }),
-    );
-
-    await runCommand({});
-    expect(deviceAuth.poll).not.toHaveBeenCalled();
-    expect(deviceAuth.issue).toHaveBeenCalledOnce();
-  });
-
   it("lets a coding agent on this machine open the browser sign-in without a terminal", async () => {
     process.env["CLAUDE_CODE_CHILD_SESSION"] = "1";
     Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: undefined });

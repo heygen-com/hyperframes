@@ -12,7 +12,7 @@
  */
 
 import { terminalText } from "@hyperframes/core/terminal-text";
-import { isHeaderSafe, readStore, readStoreSnapshot } from "./store.js";
+import { isHeaderSafe, readStore, readStoreSnapshot, sameLogoutEpoch } from "./store.js";
 import {
   ErrGatewayNeedsKey,
   ErrInvalidStore,
@@ -53,6 +53,7 @@ interface OAuthCredential {
   /** True when the access_token is expired but a refresh_token exists. */
   refreshable: boolean;
   storeGeneration?: string;
+  loginId?: string;
 }
 
 export type ResolvedCredential = ApiKeyCredential | OAuthCredential;
@@ -178,25 +179,82 @@ function boundToThisClient(tokens: Parameters<typeof assertOAuthIdentity>[0]): b
 
 let loginRefreshFailed = false;
 
+export interface RefreshRecoveryPrior {
+  accessToken?: string;
+  refreshToken?: string;
+  loginId?: string;
+  storeGeneration?: string;
+}
+
+export interface RefreshRecoveryOptions {
+  /** Explicit opt-in for callers that may switch to a shell env API key on same-grant refusal. Defaults to false. */
+  envFallback?: boolean;
+}
+
+function isSameRefreshedGrant(
+  snapshot: Awaited<ReturnType<typeof readStoreSnapshot>>,
+  prior: RefreshRecoveryPrior,
+): boolean {
+  const oauth = snapshot.store.credentials.oauth;
+  if (!oauth || prior.storeGeneration === undefined || prior.loginId === undefined) return false;
+  if (snapshot.generation === prior.storeGeneration) return false;
+  if (!sameLogoutEpoch(snapshot.generation, prior.storeGeneration)) return false;
+  if (oauth.login_id !== prior.loginId) return false;
+  return prior.accessToken === undefined || oauth.access_token !== prior.accessToken;
+}
+
+function recoverSameLogin(
+  snapshot: Awaited<ReturnType<typeof readStoreSnapshot>> | null,
+  prior: RefreshRecoveryPrior,
+): OAuthCredential | null {
+  if (!snapshot || !isSameRefreshedGrant(snapshot, prior)) return null;
+  const currentOAuth = snapshot.store.credentials.oauth;
+  if (!currentOAuth || !boundToThisClient(currentOAuth)) return null;
+  const fileSource: CredentialSource =
+    snapshot.store.source === "file_legacy" ? "file_legacy" : "file_json";
+  const recovered = pickOAuth(currentOAuth, new Date(), fileSource, snapshot.generation);
+  return recovered && !recovered.refreshable ? recovered : null;
+}
+
+function storeStillMatchesPrior(
+  snapshot: Awaited<ReturnType<typeof readStoreSnapshot>> | null,
+  prior: RefreshRecoveryPrior,
+): boolean {
+  if (!snapshot) return false;
+  if (
+    prior.storeGeneration !== undefined &&
+    !sameLogoutEpoch(snapshot.generation, prior.storeGeneration)
+  ) {
+    return false;
+  }
+  const currentOAuth = snapshot.store.credentials.oauth;
+  if (!currentOAuth) return false;
+  if (prior.loginId !== undefined) return currentOAuth.login_id === prior.loginId;
+  return (
+    snapshot.generation === prior.storeGeneration ||
+    (prior.refreshToken !== undefined && currentOAuth.refresh_token === prior.refreshToken)
+  );
+}
+
 /**
- * After refreshing `refreshToken` failed: a login another process stored since, else the shell's env key when HeyGen
- * refused the grant (it then replaces the login for this process), else the error. A network or server error, or a
- * reply the CLI couldn't read, throws: the login may still work, and the next call refreshes again.
+ * After refreshing `prior` failed: adopts a fresh token only for the same `loginId` in the same logout epoch;
+ * otherwise falls back to the shell env key only when `opts.envFallback === true`, HeyGen refused the grant,
+ * and the store has not moved to another login or logout epoch.
  */
 export async function afterRefreshFailure(
   err: unknown,
-  refreshToken: string | undefined,
+  prior: RefreshRecoveryPrior,
+  opts: RefreshRecoveryOptions = {},
 ): Promise<ResolvedCredential> {
   if (!isAuthError(err)) throw err;
+  const snapshot = await readStoreSnapshot().catch(() => null);
   if (err.code === "LOGIN_CHANGED" || err.code === "REFRESH_FAILED") {
-    const stored = await readStore().catch(() => null);
-    const current = stored?.credentials.oauth?.refresh_token;
-    if (current && (current !== refreshToken || err.code === "LOGIN_CHANGED")) {
-      const next = await resolveCredential();
-      if (next.type !== "oauth" || !next.refreshable) return next;
-    }
+    const recovered = recoverSameLogin(snapshot, prior);
+    if (recovered) return recovered;
   }
+  if (opts.envFallback !== true) throw err;
   if (!err.refused && err.code !== "LOGIN_EXPIRED") throw err;
+  if (!storeStillMatchesPrior(snapshot, prior)) throw err;
   const key = envApiKey(false);
   if (!key) throw err;
   loginRefreshFailed = true;
@@ -251,6 +309,7 @@ function pickOAuth(
   if (expiresAt) out.expires_at = expiresAt;
   if (tokens.scope) out.scope = tokens.scope;
   if (generation) out.storeGeneration = generation;
+  if (tokens.login_id) out.loginId = tokens.login_id;
   return out;
 }
 

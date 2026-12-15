@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
 import { persistFreshOAuth as persistOAuthFenced } from "../auth/oauth.js";
 import { resolveCredential } from "../auth/resolver.js";
-import { storeGeneration, type OAuthTokens } from "../auth/store.js";
+import {
+  deleteStore,
+  readStore,
+  storeGeneration,
+  updateStore,
+  type OAuthTokens,
+} from "../auth/store.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudAuthHeaders } from "./auth.js";
 
 const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
@@ -150,7 +156,7 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     expect((await resolveCloudAuthHeaders())["authorization"]).toBe("Bearer refreshed");
   });
 
-  it("uses the login another process stored instead of the env key", async () => {
+  it("adopts a sibling refresh of the same login instead of the env key, but refuses a different saved login", async () => {
     await persistFreshOAuth({
       access_token: "stale",
       refresh_token: "rt",
@@ -160,13 +166,35 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     const fetchMock = vi.fn(async () => new Response("invalid_grant", { status: 400 }));
     vi.stubGlobal("fetch", fetchMock);
     const credential = await resolveCredential();
-    await persistFreshOAuth({ access_token: "other-process", refresh_token: "rt2" });
+    const sameLoginId = (await readStore()).credentials.oauth?.login_id;
+    expect(sameLoginId).toBeTruthy();
+
+    // Same login_id refreshed by another process in the same logout epoch -> adopted.
+    await updateStore(await storeGeneration(), async (read) => {
+      const cur = (await read()).credentials;
+      return {
+        ...cur,
+        oauth: {
+          ...cur.oauth!,
+          access_token: "other-process-same-login",
+          refresh_token: "rt2",
+          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+        },
+      };
+    });
     expect(await refreshIfNeeded(credential)).toMatchObject({
       type: "oauth",
-      access_token: "other-process",
+      access_token: "other-process-same-login",
+      loginId: sameLoginId,
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect((await resolveCloudAuthHeaders())["authorization"]).toBe("Bearer other-process");
+
+    // A different login_id installed by another process -> refused (neither adopted nor env fallback).
+    await persistFreshOAuth({ access_token: "different-account", refresh_token: "rt-other" });
+    await expect(refreshIfNeeded(credential, { envFallback: true })).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
+    expect((await resolveCloudAuthHeaders())["authorization"]).toBe("Bearer different-account");
   });
 
   it("surfaces the refresh error when no env key is set", async () => {
@@ -182,7 +210,7 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     await expect(resolveCloudAuthHeaders()).rejects.toMatchObject({ code: "REFRESH_FAILED" });
   });
 
-  it("does not fall back when the caller opts out", async () => {
+  it("does not fall back to HEYGEN_API_KEY unless the caller explicitly opts in", async () => {
     await persistFreshOAuth({
       access_token: "stale",
       refresh_token: "rt",
@@ -194,21 +222,46 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
       vi.fn(async () => new Response("invalid_grant", { status: 400 })),
     );
     const credential = await resolveCredential();
+    await expect(refreshIfNeeded(credential)).rejects.toMatchObject({
+      code: "REFRESH_FAILED",
+    });
     await expect(refreshIfNeeded(credential, { envFallback: false })).rejects.toMatchObject({
       code: "REFRESH_FAILED",
     });
+    expect(await refreshIfNeeded(credential, { envFallback: true })).toEqual({
+      type: "api_key",
+      key: "env-key",
+      source: "env",
+    });
   });
 
-  it("switches to HEYGEN_API_KEY after the server refuses a login that cannot refresh", async () => {
+  it("switches to HEYGEN_API_KEY after explicit opt-in forceRefreshCredentials, and refuses after account switch or logout", async () => {
     await persistFreshOAuth({ access_token: "revoked", refresh_token: "rt" });
     process.env["HEYGEN_API_KEY"] = "env-key";
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => new Response("invalid_grant", { status: 400 })),
     );
+    const prior = await resolveCredential();
+    // Omitted envFallback does not switch credentials.
+    await expect(forceRefreshCredentials(prior)).rejects.toMatchObject({
+      code: "REFRESH_FAILED",
+    });
     expect((await resolveCloudAuthHeaders())["authorization"]).toBe("Bearer revoked");
-    await forceRefreshCredentials();
+
+    // Explicit opt-in switches to HEYGEN_API_KEY when the same login is still on disk.
+    expect(await forceRefreshCredentials(prior, { envFallback: true })).toEqual({
+      type: "api_key",
+      key: "env-key",
+      source: "env",
+    });
     expect((await resolveCloudAuthHeaders())["x-api-key"]).toBe("env-key");
+
+    // After logout, forceRefreshCredentials refuses env fallback for the prior login.
+    await deleteStore();
+    await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
   });
 
   it("returns the post-refresh storeGeneration so a fenced follow-up write succeeds", async () => {

@@ -520,19 +520,166 @@ it.each([false, true])(
     await held;
 
     const cmd = (await import("./logout.js")).default;
+    const realOpen = fs.open.bind(fs);
+    let contenderWaiting!: () => void;
+    const waitingForLock = new Promise<void>((r) => {
+      contenderWaiting = r;
+    });
+    const openSpy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+      if (String(target) === `${credentialPath()}.lock` && flags === "wx") {
+        contenderWaiting();
+      }
+      return await realOpen(target, flags, mode);
+    });
     const logoutRun = (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
       args: { yes: true, ...(keepApiKey ? { "keep-api-key": true } : {}) },
     });
-    // Yield so logout reads the legacy snapshot and blocks waiting for the lock.
-    await new Promise((r) => setTimeout(r, 40));
-    releaseLock();
-    await blocker;
-
-    await expect(logoutRun).rejects.toThrow(CliRuntimeError);
+    try {
+      await waitingForLock;
+      releaseLock();
+      await blocker;
+      await expect(logoutRun).rejects.toThrow(CliRuntimeError);
+    } finally {
+      openSpy.mockRestore();
+    }
     expect(revokeHook.tokens).toEqual([]);
     expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
   },
 );
+
+it("preserves a newer API key saved while pinOAuthLoginId waits for the lock on a legacy record", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_old_key",
+      oauth: {
+        access_token: "legacy_at",
+        refresh_token: "legacy_rt",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+
+  let lockHeld!: () => void;
+  const held = new Promise<void>((r) => {
+    lockHeld = r;
+  });
+  let releaseLock!: () => void;
+  const done = new Promise<void>((r) => {
+    releaseLock = r;
+  });
+  const started = await storeGeneration();
+  const blocker = updateStore(started, async (read) => {
+    lockHeld();
+    await done;
+    const cur = (await read()).credentials;
+    return { ...cur, api_key: "hg_new_concurrent_key" };
+  });
+  await held;
+
+  const realOpen = fs.open.bind(fs);
+  let contenderWaiting!: () => void;
+  const waitingForLock = new Promise<void>((r) => {
+    contenderWaiting = r;
+  });
+  const openSpy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+    if (String(target) === `${credentialPath()}.lock` && flags === "wx") {
+      contenderWaiting();
+    }
+    return await realOpen(target, flags, mode);
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  const logoutRun = (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  try {
+    await waitingForLock;
+    releaseLock();
+    await blocker;
+    await logoutRun;
+  } finally {
+    openSpy.mockRestore();
+  }
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_new_concurrent_key");
+});
+
+it("refuses to clear a newer API key written after a partial logout while pinOAuthLoginId waits for the lock", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await fs.writeFile(
+    credentialPath(),
+    JSON.stringify({
+      api_key: "hg_old_key",
+      oauth: {
+        access_token: "legacy_at",
+        refresh_token: "legacy_rt",
+        client_id: "hf-test-client",
+        token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+      },
+    }),
+    { mode: 0o600 },
+  );
+
+  const oauthMod = await import("../../auth/oauth.js");
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+
+  let lockHeld!: () => void;
+  const held = new Promise<void>((r) => {
+    lockHeld = r;
+  });
+  let releaseLock!: () => void;
+  const done = new Promise<void>((r) => {
+    releaseLock = r;
+  });
+  const started = await storeGeneration();
+  const blocker = updateStore(
+    started,
+    async () => {
+      lockHeld();
+      await done;
+      return { api_key: "hg_new_after_partial_logout" };
+    },
+    undefined,
+    { bumpLogoutEpoch: true },
+  );
+  await held;
+
+  const realOpen = fs.open.bind(fs);
+  let contenderWaiting!: () => void;
+  const waitingForLock = new Promise<void>((r) => {
+    contenderWaiting = r;
+  });
+  const openSpy = vi.spyOn(fs, "open").mockImplementation(async (target, flags, mode) => {
+    if (String(target) === `${credentialPath()}.lock` && flags === "wx") {
+      contenderWaiting();
+    }
+    return await realOpen(target, flags, mode);
+  });
+
+  const cmd = (await import("./logout.js")).default;
+  const logoutRun = (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  try {
+    await waitingForLock;
+    releaseLock();
+    await blocker;
+    await expect(logoutRun).rejects.toThrow(CliRuntimeError);
+  } finally {
+    openSpy.mockRestore();
+  }
+  const after = await readStore();
+  expect(after.credentials.oauth).toBeUndefined();
+  expect(after.credentials.api_key).toBe("hg_new_after_partial_logout");
+});
 
 it("validates captured OAuth client_id and token_endpoint before sending post-clear rotated token revocations", async () => {
   process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";

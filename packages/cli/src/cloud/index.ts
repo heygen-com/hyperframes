@@ -12,26 +12,51 @@ export { downloadToFile } from "./download.js";
 export type { HyperframesCloudClient } from "./_gen/client.js";
 export type { CreateHyperframesRenderRequest, HyperframesRenderDetail } from "./_gen/types.js";
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { buildAuthHeaders } from "../auth/client.js";
+import type { ResolvedCredential } from "../auth/resolver.js";
 import { HyperframesApiError, HyperframesCloudClient } from "./_gen/client.js";
-import { forceRefreshCredentials, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "./auth.js";
+import { forceRefreshCredentials, resolveCloudBaseUrl, resolveCloudCredential } from "./auth.js";
+
+interface AttemptAuthState {
+  credential?: ResolvedCredential;
+  retryHeaders?: Record<string, string>;
+}
+
+const attemptAuth = new AsyncLocalStorage<AttemptAuthState>();
 
 /**
  * Convenience factory that wires the generated client to the standard
- * credential resolver and adds a 401-retry-with-refresh decorator.
- *
- * The decorator catches `HyperframesApiError(status=401)` thrown from
- * any method on the client, force-refreshes the OAuth token, and
- * retries the call exactly once. This mirrors `auth/client.ts`'s
- * `onUnauthenticatedRefresh` behavior so server-side revocations or
- * clock-skew rejections don't fail the cloud command outright when a
- * refresh would have fixed them.
+ * credential resolver and adds a 401-retry-with-refresh decorator bound
+ * to attempt 1's single-snapshot credential identity.
  */
 export async function createCloudClient(): Promise<HyperframesCloudClient> {
   const client = new HyperframesCloudClient({
     baseUrl: resolveCloudBaseUrl(),
-    getAuthHeaders: resolveCloudAuthHeaders,
+    getAuthHeaders: async () => {
+      const state = attemptAuth.getStore();
+      if (state?.retryHeaders) return state.retryHeaders;
+      const credential = await resolveCloudCredential({ envFallback: true });
+      if (state) state.credential = credential;
+      return buildAuthHeaders(credential);
+    },
   });
   return wrapWith401Retry(client);
+}
+
+async function refreshAttemptCredential(
+  state: AttemptAuthState,
+  originalErr: unknown,
+): Promise<void> {
+  const prior = state.credential;
+  if (!prior || prior.type !== "oauth" || prior.source === "env_oauth") throw originalErr;
+  try {
+    const refreshed = await forceRefreshCredentials(prior, { envFallback: true });
+    if (!refreshed) throw originalErr;
+    state.retryHeaders = buildAuthHeaders(refreshed);
+  } catch {
+    throw originalErr;
+  }
 }
 
 function wrapWith401Retry(client: HyperframesCloudClient): HyperframesCloudClient {
@@ -39,29 +64,20 @@ function wrapWith401Retry(client: HyperframesCloudClient): HyperframesCloudClien
     get(target, prop, receiver) {
       const value = Reflect.get(target, prop, receiver);
       if (typeof value !== "function") return value;
-      // Bind so internal `this`-references in the generated client
-      // resolve back to the original instance, not the Proxy.
       const original = value.bind(target) as (...args: unknown[]) => Promise<unknown>;
-      // Only wrap the public endpoint methods (return Promises). Don't
-      // gate on method name — the generated client has stable shape,
-      // and a future endpoint would otherwise be missed.
-      // fallow-ignore-next-line complexity
       return async (...args: unknown[]): Promise<unknown> => {
-        try {
-          return await original(...args);
-        } catch (err) {
-          if (err instanceof HyperframesApiError && err.status === 401) {
-            // Best-effort refresh; if it fails, surface the original
-            // 401 not the refresh error.
-            try {
-              await forceRefreshCredentials();
-            } catch {
-              throw err;
-            }
+        const state: AttemptAuthState = {};
+        return await attemptAuth.run(state, async () => {
+          try {
             return await original(...args);
+          } catch (err) {
+            if (err instanceof HyperframesApiError && err.status === 401) {
+              await refreshAttemptCredential(state, err);
+              return await original(...args);
+            }
+            throw err;
           }
-          throw err;
-        }
+        });
       };
     },
   });

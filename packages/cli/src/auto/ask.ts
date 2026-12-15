@@ -106,9 +106,14 @@ export class HttpAsker implements Asker {
   constructor(private readonly base = autoBaseUrl()) {}
 
   async ask(request: AskRequest, signal?: AbortSignal): Promise<Answer> {
+    let credential = await refreshIfNeeded(await resolveCredential(), { envFallback: true });
     for (const retry of [false, true]) {
-      if (retry) await forceRefreshCredentials();
-      const headers = buildAuthHeaders(await refreshIfNeeded(await resolveCredential()));
+      if (retry) {
+        const refreshed = await forceRefreshCredentials(credential, { envFallback: true });
+        if (!refreshed) break;
+        credential = refreshed;
+      }
+      const headers = buildAuthHeaders(credential);
       const res = await whenFree(
         this.gate,
         () =>
