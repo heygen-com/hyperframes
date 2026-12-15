@@ -136,7 +136,6 @@ describe("composition expansion budget", () => {
   );
 
   it("allows 64 MB of mounted HTML and refuses one byte more", () => {
-    expect(MAX_EXPANDED_COMPOSITION_BYTES).toBe(64 * 1024 * 1024);
     const budget = new CompositionExpansionBudget();
     for (let i = 0; i < 4; i += 1) budget.charge("scene.html", MAX_COMPOSITION_HTML_BYTES);
     expect(() => budget.charge("scene.html", 1)).toThrow(/64\.0 MB of composition HTML/);

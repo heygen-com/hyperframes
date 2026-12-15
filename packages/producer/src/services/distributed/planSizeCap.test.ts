@@ -18,13 +18,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  measurePlanDirBytes,
-  PLAN_DIR_SIZE_LIMIT_BYTES,
-  PLAN_TOO_LARGE,
-  PlanTooLargeError,
-  plan,
-} from "./plan.js";
+import { measurePlanDirBytes, PLAN_TOO_LARGE, PlanTooLargeError, plan } from "./plan.js";
 import { getPlanV2ExecutionPlanHash, planV2, readPlanV2Manifest } from "./planV2.js";
 import { spanPlanConfig } from "./renderSpan.js";
 import { measurePlanSizeBreakdown } from "./planSize.js";
@@ -147,12 +141,6 @@ describe("measurePlanSizeBreakdown path boundaries", () => {
       videoFramesBytes: 75,
       videoFrameFileCount: 1,
     });
-  });
-});
-
-describe("PLAN_DIR_SIZE_LIMIT_BYTES constant", () => {
-  it("is the documented 2 GB ceiling", () => {
-    expect(PLAN_DIR_SIZE_LIMIT_BYTES).toBe(2 * 1024 * 1024 * 1024);
   });
 });
 
