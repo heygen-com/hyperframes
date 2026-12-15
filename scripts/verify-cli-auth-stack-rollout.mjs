@@ -83,15 +83,7 @@ function verifyLanding(root, name, landed, firstParentMain) {
   }
 }
 
-function main() {
-  const root = process.cwd();
-  verifyHead(root);
-
-  const manifest = manifestAt(root, "HEAD");
-  if (!manifest) fail("R1", `missing ${MANIFEST}`);
-  for (const name of [...LANDED_PARTS, FINAL_PART])
-    verifySealed(root, name, manifest.parts?.[name]);
-
+function landingsOf(manifest) {
   const landings = LANDED_PARTS.map((name) => manifest.parts[name].landedAs);
   for (const [i, landed] of landings.entries()) {
     if (typeof landed !== "string" || !SHA_RE.test(landed)) {
@@ -102,28 +94,40 @@ function main() {
   if (manifest.parts[FINAL_PART].landedAs !== undefined) {
     fail("R6", `'${FINAL_PART}' carries this manifest and cannot name its own landing`);
   }
+  return landings;
+}
 
+function trustedFirstParentMain(root) {
   if (!gitSucceeds(root, "rev-parse", "--verify", `${TRUSTED_MAIN}^{commit}`)) {
     fail("R3a", `${TRUSTED_MAIN} is missing; the pack step fetches it from origin`);
   }
-  const firstParentMain = new Set(
-    git(root, "rev-list", "--first-parent", TRUSTED_MAIN).split("\n").filter(Boolean),
-  );
+  return new Set(git(root, "rev-list", "--first-parent", TRUSTED_MAIN).split("\n").filter(Boolean));
+}
+
+function verifyOrder(root, landings) {
+  for (let i = 1; i < landings.length; i++) {
+    const [earlier, later] = [landings[i - 1], landings[i]];
+    const earlierName = LANDED_PARTS[i - 1];
+    const inOrder =
+      sealedAt(root, later, earlierName) &&
+      gitSucceeds(root, "merge-base", "--is-ancestor", earlier, later);
+    if (!inOrder) fail("R5", `'${LANDED_PARTS[i]}' landed before '${earlierName}'`);
+  }
+}
+
+function main() {
+  const root = process.cwd();
+  verifyHead(root);
+  const manifest = manifestAt(root, "HEAD");
+  if (!manifest) fail("R1", `missing ${MANIFEST}`);
+  for (const name of [...LANDED_PARTS, FINAL_PART])
+    verifySealed(root, name, manifest.parts?.[name]);
+  const landings = landingsOf(manifest);
+  const firstParentMain = trustedFirstParentMain(root);
   for (const [i, landed] of landings.entries()) {
     verifyLanding(root, LANDED_PARTS[i], landed, firstParentMain);
   }
-
-  for (const [i, later] of landings.entries()) {
-    if (i === 0) continue;
-    const earlier = landings[i - 1];
-    const earlierName = LANDED_PARTS[i - 1];
-    if (
-      !sealedAt(root, later, earlierName) ||
-      !gitSucceeds(root, "merge-base", "--is-ancestor", earlier, later)
-    ) {
-      fail("R5", `'${LANDED_PARTS[i]}' landed before '${earlierName}'`);
-    }
-  }
+  verifyOrder(root, landings);
   console.log("CLI credential-store rollout manifest verified.");
 }
 
