@@ -1425,7 +1425,41 @@ export function handleMetadataForProxy(el: HTMLMediaElement): void {
 export function handleErrorForProxy(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
   if (!isVideoElement(el)) return;
+  if (swappedElements.has(el) && rewaitForCopy(el)) return;
   swapOrDiagnose(el, "tertiary");
+}
+
+// Studio answers an old-revision copy 202 after a restart or sweep; bounded so a dead copy still gets reported.
+const MAX_COPY_REWAITS = 3;
+const copyRewaits = new WeakMap<
+  HTMLMediaElement,
+  { href: string; count: number; waiting: boolean }
+>();
+
+/** Waits for the clip's copy again and reloads it once served; false past the bound or off a copy. */
+function rewaitForCopy(el: HTMLMediaElement): boolean {
+  const href = el.getAttribute("src");
+  if (href === null || !isCopyAddress(href)) return false;
+  const past = copyRewaits.get(el);
+  if (past?.href === href && past.waiting) return true;
+  const count = past?.href === href ? past.count : 0;
+  if (count >= MAX_COPY_REWAITS) return false;
+  const rewait = { href, count: count + 1, waiting: true };
+  copyRewaits.set(el, rewait);
+  const live = () => el.isConnected && el.getAttribute("src") === href;
+  void waitForServedProxy(
+    href,
+    live,
+    undefined,
+    () => isActiveAtPlayhead(el),
+    false,
+    undefined,
+    isPreviewPlaying,
+  ).then((served) => {
+    rewait.waiting = false;
+    if (served && live()) runtimeLoad(el);
+  });
+  return true;
 }
 
 function swapOrDiagnose(el: HTMLMediaElement, trigger: ProxyTrigger): void {

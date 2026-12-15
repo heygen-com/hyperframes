@@ -557,17 +557,65 @@ describe("handleErrorForProxy (tertiary trigger)", () => {
     expect(postRuntimeMessageMock).not.toHaveBeenCalled();
   });
 
-  it("the proxy URL itself erroring: no second swap, diagnostic reports the failure instead", async () => {
+  // fails without the fix: a clip on its copy whose own read failed (Studio answered it 202 because a restart lost the
+  // copy it had given, or the file changed) only reported the failure and never asked for its copy again.
+  it("a clip on its copy that errors waits for that copy again and reloads it once served, as after a Studio restart", async () => {
+    vi.useFakeTimers();
+    const el = createVideo("/video.mp4");
+    swapToProxy(el, HEVC_ENTRY, "proactive");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(el.load).toHaveBeenCalledTimes(1);
+    const copy = el.getAttribute("src");
+    // Restarted, Studio makes the copy again: two asks are answered 202 before it is served.
+    let asks = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        ++asks <= 2
+          ? new Response(null, { status: 202, headers: { "Retry-After": "2" } })
+          : new Response("x", { status: 206 }),
+      ),
+    );
+    postRuntimeMessageMock.mockClear();
+
+    handleErrorForProxy(el);
+    handleErrorForProxy(el); // the same failure heard twice waits once
+    await vi.advanceTimersByTimeAsync(0);
+    expect(el.load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    expect(asks).toBe(3);
+    expect(el.getAttribute("src")).toBe(copy);
+    expect(el.load).toHaveBeenCalledTimes(2);
+    expect(postRuntimeMessageMock).not.toHaveBeenCalledWith(
+      expect.objectContaining({ code: "runtime_media_proxy_unavailable" }),
+    );
+
+    // A clip that moves to another file before its copy is served again is left on that file.
+    asks = 0;
+    handleErrorForProxy(el);
+    await vi.advanceTimersByTimeAsync(0);
+    el.setAttribute("src", "/other.mp4");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(el.getAttribute("src")).toBe("/other.mp4");
+    expect(el.load).toHaveBeenCalledTimes(2);
+  });
+
+  it("a copy that keeps erroring once served is asked for again at most 3 times, then its failure is reported", async () => {
     const el = createVideo("/video.mp4");
     swapToProxy(el, HEVC_ENTRY, "proactive");
     await settle();
     expect(el.load).toHaveBeenCalledTimes(1);
     postRuntimeMessageMock.mockClear();
 
-    handleErrorForProxy(el);
-    await settle();
+    for (let i = 0; i < 5; i += 1) {
+      handleErrorForProxy(el);
+      await settle();
+    }
 
-    expect(el.load).toHaveBeenCalledTimes(1); // no second load()/swap
+    expect(isProxied(el)).toBe(true);
+    expect(el.load).toHaveBeenCalledTimes(4); // its first load and 3 more, never a second swap
+    expect(postRuntimeMessageMock).toHaveBeenCalledTimes(1);
     expect(postRuntimeMessageMock).toHaveBeenCalledWith(
       expect.objectContaining({
         code: "runtime_media_proxy_unavailable",
