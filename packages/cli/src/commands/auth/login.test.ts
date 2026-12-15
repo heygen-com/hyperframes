@@ -1196,14 +1196,14 @@ describe("auth login", () => {
 
   it("lets a live poll owner finish verification and commit past expiresAt while a second run sees in_progress", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
-    const shortExpiry = Date.now() + 200;
+    const codeExpiry = Date.now() + 600_000;
     deviceAuth.issue.mockResolvedValueOnce({
       deviceCode: "expiring-code",
       userCode: "EXPI-1234",
       verificationUri: "https://app.heygen.com/oauth/device",
       verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=EXPI-1234",
       interval: 5,
-      expiresAt: shortExpiry,
+      expiresAt: codeExpiry,
     });
     await runCommand({});
 
@@ -1227,7 +1227,7 @@ describe("auth login", () => {
     await verifying;
 
     // Past expiresAt: second run must see live claimer and leave device-login.json intact.
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(shortExpiry + 5_000);
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(codeExpiry + 5_000);
     try {
       await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
       await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
@@ -1244,14 +1244,14 @@ describe("auth login", () => {
 
   it("revokes late tokens arriving at/after commitDeadline and retires timed-out poll claims", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
-    const shortExpiry = Date.now() + 200;
+    const codeExpiry = Date.now() + 600_000;
     deviceAuth.issue.mockResolvedValueOnce({
       deviceCode: "late-code",
       userCode: "LATE-1234",
       verificationUri: "https://app.heygen.com/oauth/device",
       verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=LATE-1234",
       interval: 5,
-      expiresAt: shortExpiry,
+      expiresAt: codeExpiry,
     });
     await runCommand({});
 
@@ -1259,7 +1259,7 @@ describe("auth login", () => {
     const nowSpy = vi.spyOn(Date, "now");
     deviceAuth.poll.mockImplementationOnce(async () => {
       // Advance past commitDeadline (expiresAt + 60s) before verification/commit completes.
-      nowSpy.mockReturnValue(shortExpiry + 61_000);
+      nowSpy.mockReturnValue(codeExpiry + 61_000);
       return { access_token: "too-late-at", refresh_token: "too-late-rt", token_type: "Bearer" };
     });
     deviceAuth.persist.mockImplementationOnce((...args) =>
