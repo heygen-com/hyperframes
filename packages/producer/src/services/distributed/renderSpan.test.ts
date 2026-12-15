@@ -99,4 +99,87 @@ describe("renderSpan capture modes", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  // fails without the fix: renderSpan drops config.abortSignal when calling renderChunk.
+  it("forwards config.abortSignal into renderChunk", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-span-signal-"));
+    const planned = spyOn(planModule, "plan").mockImplementation((async (
+      _project: string,
+      _config: unknown,
+      planDir: string,
+    ) => {
+      mkdirSync(join(planDir, "meta"), { recursive: true });
+      writeFileSync(
+        join(planDir, "meta", "chunks.json"),
+        JSON.stringify([{ index: 0, startFrame: 0, endFrame: 15 }]),
+      );
+      return { totalFrames: 15 };
+    }) as unknown as typeof planModule.plan);
+    const seenOptions: Array<{ frameRange?: unknown; signal?: AbortSignal } | undefined> = [];
+    const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async (
+      _planDir: string,
+      _index: number,
+      _out: string,
+      options?: { frameRange?: unknown; signal?: AbortSignal },
+    ) => {
+      seenOptions.push(options);
+      return { captureMode: "beginframe", launchCaptureMode: "beginframe" };
+    }) as unknown as typeof renderChunkModule.renderChunk);
+    const stitched = spyOn(mp4Stitch, "writeStitchedMp4").mockImplementation(async () => {});
+    const cancel = new AbortController();
+    try {
+      await renderSpan(
+        root,
+        { fps: 30, width: 160, height: 90, format: "mp4", abortSignal: cancel.signal },
+        { startSeconds: 0 },
+        join(root, "out.mp4"),
+      );
+      expect(seenOptions).toHaveLength(1);
+      expect(seenOptions[0]?.signal).toBe(cancel.signal);
+    } finally {
+      planned.mockRestore();
+      rendered.mockRestore();
+      stitched.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // fails without the fix: an AbortError raised mid-renderChunk leaks instead of RenderCancelledError.
+  it("normalizes a mid-chunk abort rejection to RenderCancelledError", async () => {
+    const { RenderCancelledError } = await import("../renderOrchestrator.js");
+    const root = mkdtempSync(join(tmpdir(), "hf-span-abort-"));
+    const planned = spyOn(planModule, "plan").mockImplementation((async (
+      _project: string,
+      _config: unknown,
+      planDir: string,
+    ) => {
+      mkdirSync(join(planDir, "meta"), { recursive: true });
+      writeFileSync(
+        join(planDir, "meta", "chunks.json"),
+        JSON.stringify([{ index: 0, startFrame: 0, endFrame: 15 }]),
+      );
+      return { totalFrames: 15 };
+    }) as unknown as typeof planModule.plan);
+    const cancel = new AbortController();
+    const rendered = spyOn(renderChunkModule, "renderChunk").mockImplementation((async () => {
+      cancel.abort();
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }) as unknown as typeof renderChunkModule.renderChunk);
+    const stitched = spyOn(mp4Stitch, "writeStitchedMp4").mockImplementation(async () => {});
+    try {
+      const err = await renderSpan(
+        root,
+        { fps: 30, width: 160, height: 90, format: "mp4", abortSignal: cancel.signal },
+        { startSeconds: 0 },
+        join(root, "out.mp4"),
+      ).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(RenderCancelledError);
+      expect(stitched).not.toHaveBeenCalled();
+    } finally {
+      planned.mockRestore();
+      rendered.mockRestore();
+      stitched.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

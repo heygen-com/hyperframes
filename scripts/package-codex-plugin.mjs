@@ -52,8 +52,9 @@ execFileSync(
     "HEAD",
     "--",
     ...PLUGIN_PATHS,
-    // Community skills install on demand by name, so the plugin leaves them out.
+    // Community skills install on demand by name, and Claude's subfolder manifest is not for Codex.
     ":(exclude)skills/community",
+    ":(exclude)skills/.claude-plugin",
   ],
   { cwd: REPO_ROOT, stdio: "inherit" },
 );

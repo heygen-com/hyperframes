@@ -1,5 +1,6 @@
 import {cpSync,mkdirSync,readFileSync,writeFileSync} from 'node:fs'
 import {placeHosted} from './hosted.mjs'
+import {cliScripts} from './cli-spec.mjs'
 import {join} from 'node:path'
 
 // The 16 positions are stable IDs for the painter, guide and shot cues.
@@ -118,8 +119,9 @@ export async function claudeFilm({d,owner,esc,fmt,clean,validate,count,base,out,
  }
  if(d.favorite){
    grid.push(['Signature prompt',d.favorite])
+   const caret='<svg aria-hidden="true" width="11" height="7" viewBox="0 0 11 7" fill="none" style="display:inline-block;vertical-align:middle"><path d="M1 1.2L5.5 5.6L10 1.2" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
    add(10,at(267,'label paper','Your signature prompt','padding:11px 22px;width:fit-content;border-radius:26px;transform:rotate(-4deg)')+
-     at(368,'composer paper',`<div style="font:500 64px/1 var(--ui);letter-spacing:-.04em;white-space:nowrap">${one('verb',384,64,mark('signature',d.favorite))}<i style="border-right:3px solid var(--edge);margin-left:5px;height:.84em;display:inline-block;vertical-align:-.05em"></i></div><div class="uirow"><span class="plus">＋</span>Sonnet ⌄<span class="send">↑</span></div>`)+
+     at(368,'composer paper',`<div style="font:500 64px/1 var(--ui);letter-spacing:-.04em;white-space:nowrap">${one('verb',384,64,mark('signature',d.favorite))}<i style="border-right:3px solid var(--edge);margin-left:5px;height:.84em;display:inline-block;vertical-align:-.05em"></i></div><div class="uirow"><span class="plus">+</span><span style="display:inline-flex;align-items:center;gap:5px">Sonnet${caret}</span><span class="send">↑</span></div>`)+
      at(657,'under glass',phrase(28,98,esc(d.favoriteAside)),'width:418px;border-radius:var(--r);transform:rotate(3deg)'))
  }
 
@@ -221,7 +223,7 @@ ${tracks.join('\n')}
 </div>
 <script>window.__timelines=window.__timelines||{};window.__timelines.main=gsap.timeline({paused:true})</script></body></html>`)
  write('hyperframes.json',JSON.stringify({paths:{blocks:'compositions',assets:'assets'},authoringSkill:'agent-wrapped'},null,2))
- write('package.json',JSON.stringify({name:'claude-wrapped',version,private:true,scripts:Object.fromEntries(['preview','check','render'].map(k=>[k,'npx --yes hyperframes@0.10.43 '+k]))},null,2))
+ write('package.json',JSON.stringify({name:'claude-wrapped',version,private:true,scripts:cliScripts({base})},null,2))
  console.log(`agent-wrapped ${version} · Claude orange film · ${ids.length} scenes · ${frames.at(-1)} frames · ${fixed(length)}s`)
 }
 
