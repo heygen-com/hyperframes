@@ -9,7 +9,10 @@ import { stubAdapter } from "./stubAdapter.test-helpers";
 import { withPrivateFilesAndStudioPreparedFile } from "./privateMedia.test-helpers";
 
 const dirs: string[] = [];
-afterEach(() => {
+const pendingCacheWrites: Promise<void>[] = [];
+const cache = { track: (done: Promise<void>) => void pendingCacheWrites.push(done) };
+afterEach(async () => {
+  await Promise.allSettled(pendingCacheWrites.splice(0));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -20,7 +23,7 @@ function setup(decode: (path: string) => Promise<number[]>) {
   mkdirSync(join(dir, "media"));
   writeFileSync(join(dir, "media", "talk.mp4"), "video");
   const app = new Hono();
-  registerPeakRoutes(app, stubAdapter(dir), decode);
+  registerPeakRoutes(app, stubAdapter(dir), decode, cache);
   return app;
 }
 
@@ -78,7 +81,7 @@ describe("GET /projects/:id/peaks/*", () => {
     const files = Array.from({ length: AUDIO_DECODE_LIMIT * 2 }, (_, i) => `clip-${i}.wav`);
     for (const file of files) writeFileSync(join(dir, file), "audio");
     const app = new Hono();
-    registerPeakRoutes(app, stubAdapter(dir), decode);
+    registerPeakRoutes(app, stubAdapter(dir), decode, cache);
 
     const gone = files.map(() => new AbortController());
     const requests = files.map((file, i) =>
@@ -130,7 +133,7 @@ describe("GET /projects/:id/peaks/*", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-peaks-private-"));
     dirs.push(dir);
     const app = new Hono();
-    registerPeakRoutes(app, stubAdapter(dir), decode);
+    registerPeakRoutes(app, stubAdapter(dir), decode, cache);
     const missing = await app.request("http://localhost/projects/p/peaks/nothing.wav");
     const missingBody = await missing.json();
     for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
