@@ -27,6 +27,8 @@ export function useTimelineEditContextValue(): TimelineEditCallbacks | null {
 
 const EDIT_CALLBACK_KEY_SET: Record<keyof TimelineEditCallbacks, true> = {
   onMoveElement: true,
+  onGestureStart: true,
+  onGestureEnd: true,
   onMoveElements: true,
   onResizeElement: true,
   onResizeElements: true,

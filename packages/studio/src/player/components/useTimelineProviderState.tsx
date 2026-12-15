@@ -213,6 +213,8 @@ export function useTimelineProviderState({
     blockedClipRef,
     suppressClickRef,
   } = useTimelineClipDrag({
+    onGestureStart: editContext.onGestureStart,
+    onGestureEnd: editContext.onGestureEnd,
     scrollRef,
     ppsRef,
     durationRef,
