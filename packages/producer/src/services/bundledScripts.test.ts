@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, mock } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +7,7 @@ import { GSAP_CDN_VERSION, gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { _setDownloadFetchForTests } from "@hyperframes/engine";
 import { inlineExternalScripts } from "./htmlCompiler.js";
 import { GSAP_VENDOR_DIR_ENV } from "./bundledScripts.js";
+import { defaultLogger } from "../logger.js";
 
 const URL_ = `${gsapCdnDist()}gsap.min.js`;
 const BYTES = "var gsap = 1;";
@@ -104,6 +105,40 @@ describe("a GSAP 3 file the CDN cannot bring", () => {
       page(`https://mirror.example.com/gsap@3.12.5/dist/gsap.min.js`),
     ]) {
       expect(await inlineExternalScripts(html)).not.toContain(BYTES);
+    }
+  });
+
+  const floating = ["3", "3.12"].map(
+    (version) => `https://cdn.jsdelivr.net/npm/gsap@${version}/dist/gsap.min.js`,
+  );
+
+  // fails without the fix: a tag that names only GSAP's major or minor version got no stand-in, so the render failed.
+  it("is inlined as the host's own GSAP when its tag names only a major or minor version", async () => {
+    const warn = spyOn(defaultLogger, "warn").mockImplementation(() => {});
+    _setDownloadFetchForTests(failingFetch());
+    for (const src of floating) {
+      expect(await inlineExternalScripts(page(src))).toContain(BYTES);
+      expect(warn.mock.calls.at(-1)?.[0]).toContain(`Could not download ${src}`);
+    }
+    warn.mockRestore();
+  });
+
+  it("stays the CDN's file for a major or minor version when the CDN answers", async () => {
+    const fetch = mock(async () => new Response("var gsap = 3999;"));
+    _setDownloadFetchForTests(fetch);
+    for (const src of floating) {
+      const html = await inlineExternalScripts(page(src));
+      expect(html).toContain("var gsap = 3999;");
+      expect(html).not.toContain(BYTES);
+    }
+    expect(fetch).toHaveBeenCalledTimes(floating.length);
+  });
+
+  it("is never replaced for a major or minor version whose tag pins its bytes", async () => {
+    _setDownloadFetchForTests(failingFetch());
+    for (const src of floating) {
+      const html = await inlineExternalScripts(page(src, ' integrity="sha384-AAAA"'));
+      expect(html).not.toContain(BYTES);
     }
   });
 
