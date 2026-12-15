@@ -23,6 +23,20 @@ function verifyHeadMatchesExpected(root) {
   }
 }
 
+function verifyFileCheck(root, name, check) {
+  const filePath = resolve(root, check.file);
+  if (!existsSync(filePath)) {
+    fail(`CLI credential-store rollout part '${name}' missing file: ${check.file}`);
+  }
+  if (typeof check.contains !== "string" || check.contains.length === 0) return;
+  const content = readFileSync(filePath, "utf8");
+  if (!content.includes(check.contains)) {
+    fail(
+      `CLI credential-store rollout part '${name}' missing '${check.contains}' in ${check.file}`,
+    );
+  }
+}
+
 function verifyPart(root, name, part) {
   if (!part || typeof part !== "object") {
     fail(`CLI credential-store rollout manifest is missing part '${name}'`);
@@ -33,20 +47,7 @@ function verifyPart(root, name, part) {
   if (!Array.isArray(part.checks) || part.checks.length === 0) {
     fail(`CLI credential-store rollout part '${name}' has no file checks`);
   }
-  for (const check of part.checks) {
-    const filePath = resolve(root, check.file);
-    if (!existsSync(filePath)) {
-      fail(`CLI credential-store rollout part '${name}' missing file: ${check.file}`);
-    }
-    if (typeof check.contains === "string" && check.contains.length > 0) {
-      const content = readFileSync(filePath, "utf8");
-      if (!content.includes(check.contains)) {
-        fail(
-          `CLI credential-store rollout part '${name}' missing '${check.contains}' in ${check.file}`,
-        );
-      }
-    }
-  }
+  for (const check of part.checks) verifyFileCheck(root, name, check);
 }
 
 function verifyAncestors(root, ancestors) {

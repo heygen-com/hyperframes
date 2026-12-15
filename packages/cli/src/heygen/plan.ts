@@ -1,8 +1,8 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
-import { AuthClient } from "../auth/client.js";
+import { AuthClient, buildAuthHeaders } from "../auth/client.js";
 import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
-import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
+import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
 import { readStoreSnapshot } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
@@ -41,18 +41,22 @@ async function authHeadersUnlessStopped(stop?: AbortSignal): Promise<Record<stri
   return headers;
 }
 
-async function getBilling(route: string, stop?: AbortSignal) {
+async function getBilling(route: string, stop?: AbortSignal, credential?: ResolvedCredential) {
+  const headers = credential ? buildAuthHeaders(credential) : await authHeadersUnlessStopped(stop);
   const res = await fetch(`${billingBaseUrl()}/v1/payment/hyperframes/${route}`, {
-    headers: { ...(await authHeadersUnlessStopped(stop)), accept: "application/json" },
+    headers: { ...headers, accept: "application/json" },
     signal: timeoutOrStop(15_000, stop),
   });
   const body: unknown = await res.json().catch(() => null);
   return { res, data: isRecord(body) && isRecord(body.data) ? body.data : body };
 }
 
-export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
+export async function readPlan(
+  stop?: AbortSignal,
+  credential?: ResolvedCredential,
+): Promise<Plan | null> {
   try {
-    const { res, data } = await getBilling("subscription", stop);
+    const { res, data } = await getBilling("subscription", stop, credential);
     if (!res.ok || !isRecord(data)) return null;
     const usage = isRecord(data.usage) ? data.usage : {};
     // studio-contracts' BillingSubscription: `subscription` is null on Free; an unpaid placeholder still names a plan.

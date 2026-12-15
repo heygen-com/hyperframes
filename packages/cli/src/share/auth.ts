@@ -54,10 +54,13 @@ function assertPinnedIdentity(
   boundSession: string | undefined,
   ownerKey: string,
   session: string,
-  upgradedLegacy: boolean,
+  preRefreshSession: string | undefined,
 ): void {
   if (!pinIdentity || bound === undefined) return;
-  if (bound !== ownerKey || (!upgradedLegacy && boundSession !== session)) {
+  const sessionAllowed =
+    boundSession === session ||
+    (preRefreshSession !== undefined && boundSession === preRefreshSession);
+  if (bound !== ownerKey || !sessionAllowed) {
     throw ErrLoginChanged();
   }
 }
@@ -68,14 +71,14 @@ export function createShareAccess(pinIdentity = true) {
   let identity: VerifiedAccount | undefined;
   const userClient = new AuthClient();
   const access = async (refused?: string, verifyIdentity = false) => {
-    const { credential, upgradedLegacy } = await shareCredential(
+    const { credential, preRefreshSession } = await shareCredential(
       refused,
       pinIdentity ? boundSession : undefined,
     );
     const account = await resolveAccount(userClient, credential, identity, verifyIdentity);
     const session = storeSessionKey(credential);
     const ownerKey = JSON.stringify([account.owner, new URL(tokenEndpoint()).origin, apiBaseUrl()]);
-    assertPinnedIdentity(pinIdentity, bound, boundSession, ownerKey, session, upgradedLegacy);
+    assertPinnedIdentity(pinIdentity, bound, boundSession, ownerKey, session, preRefreshSession);
     bound = ownerKey;
     boundSession = session;
     identity = account;
@@ -131,19 +134,20 @@ async function refreshShareOAuth(credential: ShareOAuth): Promise<ShareOAuth> {
 async function shareCredential(
   refused?: string,
   expectedSession?: string,
-): Promise<{ credential: ShareOAuth; upgradedLegacy: boolean }> {
+): Promise<{ credential: ShareOAuth; preRefreshSession?: string }> {
   const initial = await resolveCredential();
   if (initial.type !== "oauth") throw loginRequired();
-  if (expectedSession !== undefined && storeSessionKey(initial) !== expectedSession) {
+  const initialSession = storeSessionKey(initial);
+  if (expectedSession !== undefined && initialSession !== expectedSession) {
     throw ErrLoginChanged();
   }
   let credential = initial;
-  let upgradedLegacy = false;
+  let preRefreshSession: string | undefined;
   if (credential.refreshable || credential.access_token === refused) {
     const wasLegacy = isLegacySession(credential);
     credential = await refreshShareOAuth(credential);
-    upgradedLegacy = wasLegacy;
+    if (wasLegacy) preRefreshSession = initialSession;
   }
   if (credential.access_token === refused) throw loginRequired();
-  return { credential, upgradedLegacy };
+  return { credential, preRefreshSession };
 }

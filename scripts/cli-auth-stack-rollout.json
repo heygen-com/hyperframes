@@ -9,7 +9,7 @@
       ]
     },
     "oauth-flows": {
-      "sealed": false,
+      "sealed": true,
       "checks": [
         { "file": "packages/cli/src/cloud/index.continuity.test.ts" },
         { "file": "packages/cli/src/auto/ask.continuity.test.ts" },

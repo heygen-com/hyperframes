@@ -112,6 +112,66 @@ describe("share OAuth identity", () => {
     await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
+  it("does not let a delayed legacy refresh overwrite a newer binding established concurrently for the same owner", async () => {
+    const auth = createShareAccess(true);
+    let releaseFirstUser!: () => void;
+    const firstUserGate = new Promise<void>((r) => {
+      releaseFirstUser = r;
+    });
+    let firstUserEntered!: () => void;
+    const waitingForFirstUser = new Promise<void>((r) => {
+      firstUserEntered = r;
+    });
+
+    mocks.resolve
+      .mockResolvedValueOnce({
+        ...oauth("legacy-old"),
+        refresh_token: "legacy-rt",
+        refreshable: true,
+        storeGeneration: "legacy:aaaa",
+      })
+      .mockResolvedValueOnce({
+        ...oauth("newer-same-owner"),
+        loginId: "login-2",
+        storeGeneration: "epoch-2/write-1:cccc",
+      })
+      .mockResolvedValueOnce({
+        ...oauth("newer-same-owner"),
+        loginId: "login-2",
+        storeGeneration: "epoch-2/write-1:cccc",
+      });
+    mocks.refresh.mockImplementationOnce(
+      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+        opts?.onPersisted?.("epoch-1/write-1:bbbb");
+        return { access_token: "legacy-upgraded", refresh_token: "rt-1", login_id: "login-1" };
+      },
+    );
+    mocks.user
+      .mockImplementationOnce(async () => {
+        firstUserEntered();
+        await firstUserGate;
+        return { username: "owner", email: "owner@example.com" };
+      })
+      .mockResolvedValue({ username: "owner", email: "owner@example.com" });
+
+    const delayedLegacy = auth.access();
+    await waitingForFirstUser;
+
+    // Concurrent access binds login-2 for the same owner while delayedLegacy awaits profile check.
+    await expect(auth.access()).resolves.toMatchObject({
+      owner: "owner",
+      token: "newer-same-owner",
+    });
+
+    // Resuming delayedLegacy must fail closed and leave login-2 as the bound session.
+    releaseFirstUser();
+    await expect(delayedLegacy).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    await expect(auth.access()).resolves.toMatchObject({
+      owner: "owner",
+      token: "newer-same-owner",
+    });
+  });
+
   it("does not retry a refused environment token", async () => {
     mocks.resolve.mockResolvedValue(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({
