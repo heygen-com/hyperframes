@@ -17,7 +17,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isCredentialOrToolStatePath } from "@hyperframes/core/safe-path";
-import { CREDENTIAL_FOLDERS } from "@hyperframes/parsers/private-path";
+import { CREDENTIAL_FOLDERS, isStudioPrivatePath } from "@hyperframes/parsers/private-path";
 import {
   RECEIVED_STATE_ENV,
   isEnvOrGitPath,
@@ -106,10 +106,10 @@ describe("isCredentialOrToolStatePath", () => {
   });
 
   // fails without the fix: the project rule named only some of the key folders the outside rule leaves out.
-  it("names every key and credentials folder the outside rule names, at the root and deeper", () => {
+  it("keeps even media private in every key and credentials folder, at the root and deeper", () => {
     for (const folder of CREDENTIAL_FOLDERS) {
-      for (const path of [`${folder}/config`, `sub/${folder}/config`]) {
-        expect(isCredentialOrToolStatePath(path), path).toBe(true);
+      for (const path of [`${folder}/logo.png`, `sub/${folder}/logo.png`]) {
+        expect(isStudioPrivatePath(path), path).toBe(true);
       }
     }
   });

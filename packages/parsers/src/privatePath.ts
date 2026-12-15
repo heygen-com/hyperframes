@@ -71,7 +71,9 @@ const toolFolders = [".claude", ".codex", ".cursor", ".agents", ".gemini", ".vsc
 const alternatives = (names: string[]) =>
   names.map((name) => name.replaceAll(".", "\\.")).join("|");
 const keyOrStore = String.raw`id_(?:rsa|dsa|ecdsa|ed25519)[^/]*|[^/]*\.(?:pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx|tfstate(?:\.backup)?|tfvars(?:\.json)?)`;
-const folders = String.raw`(?:${alternatives([...CREDENTIAL_FOLDERS, ...toolFolders])})(?:/.*)?`;
+// The sync path contract's folders, versioned with the server: widen them only in a new policy version.
+const contractFolders = [".ssh", ".aws", ".gnupg", ".docker", ".kube", ".azure", ...toolFolders];
+const folders = String.raw`(?:${alternatives(contractFolders)}|\.config/(?:gcloud|gh))(?:/.*)?`;
 const credentials = [alternatives(credentialNames), keyOrStore, folders].join("|");
 
 export const portablePrivatePattern = `${anyDepth}(?:${vcsOrEnv}|${credentials})`;
@@ -108,6 +110,7 @@ export function isCredentialOrToolStatePath(relPath: string): boolean {
 /** Files no composition loads, in any spelling Windows opens: git, env, credentials, tool state, app records. */
 export function isStudioPrivatePath(relPath: string): boolean {
   if (isVcsOrSecretPath(relPath) || isCredentialOrToolStatePath(relPath)) return true;
+  if (inCredentialFolder(relPath)) return true;
   const segments = projectPathSegments(relPath);
   const inside = !isAbsolute(relPath) && !/^\.\.[. ]*$/.test(relPath.split(/[\\/]/, 1)[0] ?? "");
   const name = segments.at(-1) ?? "";
