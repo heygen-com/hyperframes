@@ -64,6 +64,44 @@ describe("editAnimationsInScript", () => {
     );
   });
 
+  it("moves tweens by the ids it was given when a global set moves too", () => {
+    const script = `const tl = gsap.timeline({ paused: true });\ntl.to("#a", { x: 1 }, 0);\ntl.to("#a", { x: 2 }, 1);\ngsap.set("#b", { x: 5 });\nwindow.__timelines = { main: tl };`;
+    const [first, second, set] = parseGsapScriptAcorn(script).animations;
+    const out = editAnimationsInScript(script, {
+      positions: new Map([
+        [first!.id, 1],
+        [second!.id, 2],
+        [set!.id, 3],
+      ]),
+    });
+    const positions = parseGsapScriptAcorn(out).animations.map((tween) => [
+      tween.vars?.x ?? tween.properties?.x,
+      tween.position,
+    ]);
+    expect(positions).toEqual(
+      expect.arrayContaining([
+        [1, 1],
+        [2, 2],
+      ]),
+    );
+    expect(out.indexOf('gsap.set("#b"')).toBeLessThan(out.indexOf("const tl"));
+  });
+
+  it("removes tweens that share a position when a global set moves too", () => {
+    const script = `const tl = gsap.timeline({ paused: true });\ntl.to("#a", { x: 1 }, 0);\ntl.to("#a", { x: 2 }, 0);\ntl.to("#a", { x: 3 }, 2);\ngsap.set("#b", { x: 5 });\nwindow.__timelines = { main: tl };`;
+    const all = parseGsapScriptAcorn(script).animations;
+    const twins = all.filter((tween) => tween.targetSelector === "#a" && tween.position === 0);
+    const set = all.find((tween) => tween.global)!;
+    expect(twins.map((tween) => tween.id)).toEqual(["#a-to-0-position", "#a-to-0-position-2"]);
+    const out = editAnimationsInScript(script, {
+      remove: twins.map((tween) => tween.id),
+      positions: new Map([[set.id, 1]]),
+    });
+    expect(
+      parseGsapScriptAcorn(out).animations.filter((tween) => tween.targetSelector === "#a"),
+    ).toHaveLength(1);
+  });
+
   it("moves later tweens forward when a stretch is given back", () => {
     const script = timeline(tweens("#a", 8));
     expect(batched(script, "#a", 2, 2, 1.5)).toBe(oneAtATime(script, "#a", 2, 2, 1.5).out);

@@ -445,27 +445,31 @@ export function updateAnimationInScript(
     overwritePosition(ms, call, updates.position);
   }
 
-  // Heal legacy scripts: a global `gsap.set` sitting after the timeline
-  // declaration is subject to the from()-init revert wipe (see
-  // findGlobalSetInsertionPoint) — relocate it above the declaration whenever
-  // it's touched, so the next nudge fixes files written before the reorder.
-  if (target.animation.method === "set" && target.animation.global) {
-    const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
-    const exprStmt = findEnclosingExpressionStatement(call.ancestors);
-    if (globalSetPoint !== null && exprStmt && exprStmt.start > globalSetPoint) {
-      const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
-      const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
-        ? lineStart
-        : exprStmt.start;
-      const moveEnd =
-        exprStmt.end < script.length && script[exprStmt.end] === "\n"
-          ? exprStmt.end + 1
-          : exprStmt.end;
-      ms.move(moveStart, moveEnd, globalSetPoint);
-    }
-  }
-
+  relocateGlobalSet(ms, parsed, target, script);
   return ms.toString();
+}
+
+// Heal legacy scripts: a global `gsap.set` sitting after the timeline
+// declaration is subject to the from()-init revert wipe (see
+// findGlobalSetInsertionPoint) — relocate it above the declaration whenever
+// it's touched, so the next nudge fixes files written before the reorder.
+function relocateGlobalSet(
+  ms: MagicString,
+  parsed: ParsedGsapAcornForWrite,
+  { animation, call }: ParsedGsapAcornForWrite["located"][number],
+  script: string,
+): void {
+  if (animation.method !== "set" || !animation.global) return;
+  const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
+  const exprStmt = findEnclosingExpressionStatement(call.ancestors);
+  if (globalSetPoint === null || !exprStmt || exprStmt.start <= globalSetPoint) return;
+  const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
+  const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
+    ? lineStart
+    : exprStmt.start;
+  const moveEnd =
+    exprStmt.end < script.length && script[exprStmt.end] === "\n" ? exprStmt.end + 1 : exprStmt.end;
+  ms.move(moveStart, moveEnd, globalSetPoint);
 }
 
 /**
@@ -932,21 +936,16 @@ export function editAnimationsInScript(
     const target = locateTween(parsed, id);
     return target ? [{ target, position }] : [];
   });
-  // Moving a global set also relocates it above the timeline: that rare edit keeps updateAnimationInScript.
-  if (moved.some(({ target }) => target.animation.global)) {
-    const out = remove.reduce(removeAnimationFromScript, script);
-    return [...positions].reduce(
-      (text, [id, position]) => updateAnimationInScript(text, id, { position }),
-      out,
-    );
-  }
   const ms = new MagicString(script);
   removeCallsInMagicString(
     ms,
     removed.map(({ call }) => call),
     script,
   );
-  for (const { target, position } of moved) overwritePosition(ms, target.call, position);
+  for (const { target, position } of moved) {
+    overwritePosition(ms, target.call, position);
+    relocateGlobalSet(ms, parsed, target, script);
+  }
   return ms.toString();
 }
 
