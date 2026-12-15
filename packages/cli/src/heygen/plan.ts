@@ -110,6 +110,7 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
+    switching();
     await persistFreshOAuth(tokens, started, { signal: stop });
   } catch (err) {
     await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
@@ -118,7 +119,6 @@ export async function signInToOwnSpace(
     }
     throw err;
   }
-  switching();
   return (await signedInSpace()) === username;
 }
 

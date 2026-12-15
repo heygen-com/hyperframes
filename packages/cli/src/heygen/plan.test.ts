@@ -349,7 +349,7 @@ describe("a team member's checkout", () => {
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     expect(signIn.persistOpts).toEqual([{ signal: stop }]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).not.toHaveBeenCalled();
+    expect(switching).toHaveBeenCalledOnce();
   });
 });
 
