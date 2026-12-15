@@ -13,6 +13,7 @@ export {
   pinOAuthLoginId,
   readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
+  sameLogoutEpoch,
   sameOAuthSession,
   updateStore,
 } from "./store.js";
