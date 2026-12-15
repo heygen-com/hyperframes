@@ -2406,7 +2406,11 @@ does not.
   only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
   60 s by default): set that window lower and a blocked page is retried once
   before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit.
+  retry before this limit. The failure output names where the script was stuck,
+  as `page script busy in:` and up to five frames of `script:line:column`, the
+  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
+  composition's own code, whose file and function names are left out. Reading
+  that line takes up to 2 s more before the page is closed.
 
 #### Long renders and the capture path
 

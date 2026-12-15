@@ -1,4 +1,4 @@
-import type { CDPSession, Page } from "puppeteer-core";
+import type { CDPSession, Page, Protocol } from "puppeteer-core";
 import { createStallClock } from "../utils/stallClock.js";
 
 function isPingTimeout(error: unknown): boolean {
@@ -86,15 +86,42 @@ export async function settlePageResponsivenessFailure(
 // Below the capture stall window (60 s), so the watchdog names a page that never answers first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
+const BUSY_STACK_WAIT_MS = 2_000;
+const BUSY_STACK_FRAMES = 5;
+// Only the engine's own injected scripts are named. Any other frame is "page", with no URL or function name,
+// because the page's script and file names are the customer's.
+const ENGINE_SCRIPT_URL =
+  /^hyperframes:\/\/(injected\/\d{1,3}|after-fonts-fallback|position-edits|position-seek-reapply)$/;
+
+type StackFrame = Pick<Protocol.Debugger.CallFrame, "location">;
+
+function formatBusyStack(
+  frames: readonly StackFrame[],
+  engineScripts: ReadonlyMap<string, string>,
+): string {
+  if (frames.length === 0) return "busy in: unavailable";
+  const top = frames.slice(0, BUSY_STACK_FRAMES).map(({ location }) => {
+    const script = engineScripts.get(location.scriptId) ?? "page";
+    return `${script}:${location.lineNumber + 1}:${(location.columnNumber ?? 0) + 1}`;
+  });
+  return `busy in: ${top.join(" < ")} (${top.length} of ${frames.length} frames)`;
+}
 
 /**
  * Pings the page's main thread on its own CDP session. An answer or an error (no context during a navigation)
- * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once. `silence` says how long the page
- * has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
+ * means the thread is free; no answer for `timeoutMs` calls `onUnresponsive` once, at that moment. `silence` says
+ * how long the page has left a ping unanswered, asking it once when none is out; 0 means it answered within one ping
+ * interval. The debugger is on from attach, because a busy page never takes `Debugger.enable`, with breakpoints off so
+ * a page's `debugger;` statement does nothing. On a trip it pauses the page, and the stack `onUnresponsive` gets
+ * resolves, as `formatBusyStack` writes it, within `BUSY_STACK_WAIT_MS`.
  */
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
-  options: { timeoutMs: number; pingEveryMs?: number; onUnresponsive: () => void },
+  options: {
+    timeoutMs: number;
+    pingEveryMs?: number;
+    onUnresponsive: (busyStack: Promise<string>) => void;
+  },
 ): { stop: () => void; silence: () => Promise<number>; settle: () => Promise<void> } {
   const { timeoutMs, onUnresponsive } = options;
   if (!(timeoutMs > 0)) {
@@ -107,6 +134,9 @@ export function watchPageResponsive(
   const clock = createStallClock();
   let stopped = false;
   const waiters: Array<() => void> = [];
+  const engineScripts = new Map<string, string>();
+  let debuggerOn = false;
+  let readingStack = false;
   const notify = () => {
     while (waiters.length > 0) waiters.pop()!();
   };
@@ -123,9 +153,13 @@ export function watchPageResponsive(
   const check = (session: CDPSession) => {
     if (pinging) {
       if (clock.idle(pingEveryMs) < timeoutMs) return;
-      detach();
-      onUnresponsive();
-      notify();
+      clearInterval(timer);
+      const busyStack = readBusyStack(session);
+      onUnresponsive(busyStack);
+      void busyStack.then(() => {
+        detach();
+        notify();
+      });
       return;
     }
     ping(session);
@@ -144,7 +178,8 @@ export function watchPageResponsive(
         },
       )
       .finally(() => {
-        if (pinging !== current) return;
+        // A page paused to read its stack answers the ping, but its verdict is already busy.
+        if (pinging !== current || readingStack) return;
         if (timedOut && !stopped) {
           ping(session, false);
           return;
@@ -153,6 +188,28 @@ export function watchPageResponsive(
         notify();
       });
     pinging = current;
+  };
+  const readBusyStack = async (session: CDPSession): Promise<string> => {
+    if (!debuggerOn) return formatBusyStack([], engineScripts);
+    readingStack = true;
+    let onPaused = (_event: Protocol.Debugger.PausedEvent) => {};
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    const frames = await Promise.race([
+      new Promise<readonly StackFrame[]>((resolve) => {
+        onPaused = (event) => resolve(event.callFrames);
+        session.on("Debugger.paused", onPaused);
+        void session.send("Debugger.pause").catch(() => {});
+      }),
+      new Promise<readonly StackFrame[]>((resolve) => {
+        waitTimer = setTimeout(() => resolve([]), BUSY_STACK_WAIT_MS);
+      }),
+    ]);
+    clearTimeout(waitTimer);
+    session.off("Debugger.paused", onPaused);
+    // A pause that lands after the wait gave up is resumed by the handler set at attach.
+    readingStack = false;
+    void session.send("Debugger.resume").catch(() => {});
+    return formatBusyStack(frames, engineScripts);
   };
   const silence = async (): Promise<number> => {
     // A short real wait reads an answer already on the socket first, so Node's own lag never counts as the page's.
@@ -183,6 +240,22 @@ export function watchPageResponsive(
           return;
         }
         client = session;
+        session.on("Debugger.scriptParsed", (event) => {
+          const engineScript = ENGINE_SCRIPT_URL.exec(event.url);
+          if (engineScript) engineScripts.set(event.scriptId, `hf:${engineScript[1]}`);
+        });
+        // Only a pause this watcher stopped waiting for can land here; it would hold the page until resumed.
+        session.on("Debugger.paused", () => {
+          if (!readingStack) void session.send("Debugger.resume").catch(() => {});
+        });
+        void session.send("Debugger.enable").then(
+          () => {
+            debuggerOn = true;
+          },
+          () => {},
+        );
+        // `Debugger.pause` still stops the page with breakpoints off.
+        void session.send("Debugger.setBreakpointsActive", { active: false }).catch(() => {});
         timer = setInterval(() => check(session), pingEveryMs);
         timer.unref?.();
       },
