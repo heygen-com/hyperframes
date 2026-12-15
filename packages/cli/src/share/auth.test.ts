@@ -14,7 +14,7 @@ vi.mock("../auth/client.js", () => ({
   },
 }));
 import { createShareAccess } from "./auth.js";
-const oauth = (token: string): ResolvedCredential => ({
+const oauth = (token: string): Extract<ResolvedCredential, { type: "oauth" }> => ({
   type: "oauth",
   access_token: token,
   source: "file_json",
@@ -53,6 +53,65 @@ describe("share OAuth identity", () => {
     expect((await auth.access()).owner).toBe("first");
     await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
+  it("uses refreshTokens' committed tokens directly without re-reading the store", async () => {
+    mocks.resolve
+      .mockResolvedValueOnce({
+        ...oauth("old"),
+        refresh_token: "rt-1",
+        refreshable: true,
+        loginId: "login-1",
+        storeGeneration: "epoch-1/write-1:aaaa",
+      })
+      .mockResolvedValueOnce({
+        ...oauth("replacement-owner-token"),
+        loginId: "login-2",
+        storeGeneration: "epoch-2/write-1:bbbb",
+      });
+    mocks.refresh.mockImplementationOnce(
+      async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+        opts?.onPersisted?.("epoch-1/write-2:cccc");
+        return { access_token: "fresh-1", refresh_token: "rt-2", login_id: "login-1" };
+      },
+    );
+    const result = await createShareAccess().access();
+    expect(result.token).toBe("fresh-1");
+    expect(mocks.resolve).toHaveBeenCalledTimes(1);
+    expect(mocks.refresh).toHaveBeenCalledWith(
+      "rt-1",
+      expect.objectContaining({
+        expectedGeneration: "epoch-1/write-1:aaaa",
+        expectedAccessToken: "old",
+        expectedLoginId: "login-1",
+      }),
+    );
+  });
+
+  it("rejects a replacement login for the same owner across logout and re-sign-in", async () => {
+    const auth = createShareAccess(true);
+    mocks.resolve.mockResolvedValueOnce({
+      ...oauth("first"),
+      loginId: "login-1",
+      storeGeneration: "epoch-1/write-1:aaaa",
+    });
+    await expect(auth.access()).resolves.toMatchObject({ owner: "owner", token: "first" });
+
+    // Same loginId and logout epoch with a rotated token stays allowed.
+    mocks.resolve.mockResolvedValueOnce({
+      ...oauth("rotated"),
+      loginId: "login-1",
+      storeGeneration: "epoch-1/write-2:bbbb",
+    });
+    await expect(auth.access()).resolves.toMatchObject({ owner: "owner", token: "rotated" });
+
+    // Logout + re-login as the exact same owner (new loginId and logout epoch) must fail closed.
+    mocks.resolve.mockResolvedValueOnce({
+      ...oauth("relogged"),
+      loginId: "login-2",
+      storeGeneration: "epoch-2/write-1:cccc",
+    });
+    await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
   it("does not retry a refused environment token", async () => {
     mocks.resolve.mockResolvedValue(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({

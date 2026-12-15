@@ -221,19 +221,19 @@ function storeStillMatchesPrior(
   prior: RefreshRecoveryPrior,
 ): boolean {
   if (!snapshot) return false;
+  const currentOAuth = snapshot.store.credentials.oauth;
+  if (!currentOAuth) return false;
+  if (prior.storeGeneration !== undefined && snapshot.generation === prior.storeGeneration) {
+    return true;
+  }
   if (
     prior.storeGeneration !== undefined &&
     !sameLogoutEpoch(snapshot.generation, prior.storeGeneration)
   ) {
     return false;
   }
-  const currentOAuth = snapshot.store.credentials.oauth;
-  if (!currentOAuth) return false;
   if (prior.loginId !== undefined) return currentOAuth.login_id === prior.loginId;
-  return (
-    snapshot.generation === prior.storeGeneration ||
-    (prior.refreshToken !== undefined && currentOAuth.refresh_token === prior.refreshToken)
-  );
+  return prior.refreshToken !== undefined && currentOAuth.refresh_token === prior.refreshToken;
 }
 
 /**
