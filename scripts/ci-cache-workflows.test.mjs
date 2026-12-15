@@ -595,6 +595,63 @@ test("windows-render skips full LFS checkouts, pulls only Engine's HDR PNG, and 
   assert.match(String(extraStep.run ?? ""), /run-with-deadline\.ps1/);
 });
 
+// fails without the fix: player-safari ran all 9 heavy films serially (~17.5m) and rebuilt dist on macOS.
+test("player-safari builds player dist once on Linux and retains it across the rerun window", () => {
+  const doc = load(join(workflowsDir, "player-safari.yml"));
+  const changes = doc.jobs.changes;
+  assert.equal(changes["runs-on"], "ubuntu-latest");
+  assert.ok(
+    changes.steps.some((step) => String(step.run || "").includes("@hyperframes/player")),
+    "changes job must build player dist once on Ubuntu",
+  );
+  const uploadDist = changes.steps.find((step) => step.with?.name === "player-safari-dist");
+  assert.ok(uploadDist, "changes job must upload player-safari-dist artifact");
+  assert.ok(
+    Number(uploadDist.with["retention-days"]) >= 30,
+    "player-safari-dist retention-days must cover GitHub's 30-day rerun window",
+  );
+});
+
+test("player-safari shards heavy films 3-way with 45m budget, media cache, and attempt-scoped artifacts", () => {
+  const doc = load(join(workflowsDir, "player-safari.yml"));
+  const heavy = doc.jobs["heavy-films"];
+  assert.equal(heavy["timeout-minutes"], 45, "heavy-films keeps its 45-minute repeat budget");
+  assert.match(String(heavy.strategy.matrix.shard), /needs\.changes\.outputs\.shards/);
+  assert.equal(heavy.strategy["fail-fast"], false);
+  assert.ok(
+    heavy.steps.some((step) => step.with?.name === "player-safari-dist"),
+    "heavy-films must reuse the Linux-built player-safari-dist artifact",
+  );
+  assert.equal(
+    heavy.steps.some((step) =>
+      String(step.run || "").includes("bun run --filter @hyperframes/player build"),
+    ),
+    false,
+    "heavy-films must not rebuild player dist on macOS",
+  );
+  const mediaSteps = heavy.steps.filter((step) =>
+    String(step.with?.path || "").includes("fixtures/_media"),
+  );
+  const mediaSave = mediaSteps.find((step) =>
+    String(step.uses || "").startsWith("actions/cache/save@"),
+  );
+  assert.equal(
+    mediaSteps.length,
+    2,
+    "heavy-films must restore and save generated heavy media cache",
+  );
+  assert.match(String(mediaSave.if), /github\.event_name == 'schedule'/);
+  assert.match(String(mediaSave.if), /matrix\.shard == 1/);
+  const uploadResults = heavy.steps.find((step) =>
+    String(step.with?.name || "").startsWith("player-safari-heavy-films-"),
+  );
+  assert.match(String(uploadResults.with.name), /github\.run_attempt/);
+  assert.ok(
+    heavy.steps.some((step) => String(step.run || "").includes("--shard")),
+    "heavy-films must pass --shard to tests/perf/browsers/run.ts",
+  );
+});
+
 // fails without the fix: studio build ran vite build (~61s) and tsup (~41s) serially instead of in parallel.
 test("studio build stages vite app and tsup library builds concurrently before publishing dist", async () => {
   const studioPkg = JSON.parse(readFileSync(join(root, "packages/studio/package.json"), "utf8"));
