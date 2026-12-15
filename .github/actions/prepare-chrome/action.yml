@@ -33,7 +33,8 @@ runs:
       run: node packages/cli/dist/cli.js browser ensure
     - if: inputs.seed != 'true'
       shell: bash
-      run: node --import tsx packages/cli/scripts/require-cached-browser.mjs
+      # Bun resolves the workspace packages to their sources, which a shard has not built.
+      run: bun packages/cli/scripts/require-cached-browser.mjs
     - if: inputs.seed == 'true'
       shell: bash
       run: mkdir -p "$RUNNER_TEMP/edit-accuracy-chrome" && tar -C ~/.cache/hyperframes -cf "$RUNNER_TEMP/edit-accuracy-chrome/chrome.tar" chrome
