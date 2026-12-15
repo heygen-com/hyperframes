@@ -48,6 +48,7 @@ export interface ReadCachedPeaksOptions {
 interface CacheDirSlot {
   done: Promise<void>;
   wedged: boolean;
+  released: boolean;
 }
 
 interface InFlightWrite {
@@ -227,10 +228,12 @@ async function createStagingDirAsync(
   parent: string,
   prefix: string,
   mkdtempOp: typeof mkdtemp,
+  signal: AbortSignal,
+  deadline: number,
 ): Promise<string> {
   const requested = join(parent, prefix);
   const long = toWin32LongPath(requested);
-  const created = await mkdtempOp(long);
+  const created = await submitBeforeDeadline(signal, deadline, () => mkdtempOp(long));
   if (long === requested) return created;
   const unc = "\\\\?\\UNC\\";
   return created.startsWith(unc) ? `\\\\${created.slice(unc.length)}` : created.slice(4);
@@ -274,12 +277,47 @@ function notifyGlobalSlotWaiters(): void {
   for (const wake of waiters) wake();
 }
 
+function computeDeadline(timeoutMs: number): number {
+  return Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? performance.now() + timeoutMs
+    : Number.POSITIVE_INFINITY;
+}
+
 function isExpired(signal: AbortSignal, deadline: number): boolean {
   return signal.aborted || (Number.isFinite(deadline) && performance.now() >= deadline);
 }
 
 function assertNotExpired(signal: AbortSignal, deadline: number): void {
   if (isExpired(signal, deadline)) throw new Error("Waveform cache write timed out");
+}
+
+function submitBeforeDeadline<T>(
+  signal: AbortSignal,
+  deadline: number,
+  submit: () => Promise<T>,
+  sameDir = true,
+): Promise<T> {
+  assertNotExpired(signal, deadline);
+  if (!sameDir) throw new Error("Waveform cache directory was replaced");
+  return submit();
+}
+
+async function awaitBeforeDeadline<T>(
+  promise: Promise<T>,
+  deadline: number,
+  onTimeout?: () => void,
+): Promise<T> {
+  if (!Number.isFinite(deadline)) return promise;
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) {
+    onTimeout?.();
+    throw new Error("Waveform cache write timed out");
+  }
+  const value = await raceTimeout(promise, remaining, onTimeout);
+  if (performance.now() >= deadline) {
+    throw new Error("Waveform cache write timed out");
+  }
+  return value;
 }
 
 function remainingTimeout(deadline: number, timeoutMs: number): number {
@@ -293,6 +331,7 @@ async function acquireCacheSlot(
   slotKey: string,
   deadline: number,
   timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<{ slot: CacheDirSlot; release: () => void }> {
   while (true) {
     const existing = activeCacheDirs.get(slotKey);
@@ -308,18 +347,21 @@ async function acquireCacheSlot(
       await waitForGlobalSlot(remainingTimeout(deadline, timeoutMs));
       continue;
     }
+    assertNotExpired(signal, deadline);
     let releaseDone: () => void = () => {};
     const slot: CacheDirSlot = {
       done: new Promise<void>((resolveSlot) => {
         releaseDone = resolveSlot;
       }),
       wedged: false,
+      released: false,
     };
     activeCacheDirs.set(slotKey, slot);
     activeGlobalWrites += 1;
     return {
       slot,
       release: () => {
+        slot.released = true;
         activeGlobalWrites -= 1;
         if (slot.wedged) wedgedGlobalWrites -= 1;
         if (activeCacheDirs.get(slotKey) === slot) activeCacheDirs.delete(slotKey);
@@ -333,9 +375,11 @@ async function acquireCacheSlot(
 async function ensureCacheDirIdentity(
   cacheDir: string,
   fsOps: WaveformCacheFs,
+  signal: AbortSignal,
+  deadline: number,
 ): Promise<DirIdentity> {
   try {
-    await fsOps.mkdir(cacheDir, { mode: 0o700 });
+    await submitBeforeDeadline(signal, deadline, () => fsOps.mkdir(cacheDir, { mode: 0o700 }));
   } catch (error) {
     if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
   }
@@ -347,18 +391,6 @@ async function ensureCacheDirIdentity(
     throw new Error("Waveform cache directory identity unavailable");
   }
   return { dev: stats.dev, ino: stats.ino };
-}
-
-async function assertDirOwnedAndActive(
-  cacheDir: string,
-  dirIdentity: DirIdentity,
-  fsOps: WaveformCacheFs,
-  signal: AbortSignal,
-  deadline: number,
-): Promise<void> {
-  const same = await sameCacheDirectory(cacheDir, dirIdentity, fsOps);
-  assertNotExpired(signal, deadline);
-  if (!same) throw new Error("Waveform cache directory was replaced");
 }
 
 async function cleanupStagingAndPrune(
@@ -390,17 +422,30 @@ async function writeWaveformCacheUnlocked(
   signal: AbortSignal,
   deadline: number,
 ): Promise<void> {
-  assertNotExpired(signal, deadline);
-  const dirIdentity = await ensureCacheDirIdentity(cacheDir, fsOps);
-  assertNotExpired(signal, deadline);
-  const stagingDir = await createStagingDirAsync(cacheDir, ".waveform-", fsOps.mkdtemp);
+  const dirIdentity = await ensureCacheDirIdentity(cacheDir, fsOps, signal, deadline);
+  const stagingDir = await createStagingDirAsync(
+    cacheDir,
+    ".waveform-",
+    fsOps.mkdtemp,
+    signal,
+    deadline,
+  );
   let published = false;
   try {
-    await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal, deadline);
     const stagingPath = join(stagingDir, "peaks.json");
-    await fsOps.writeFile(stagingPath, JSON.stringify(peaks), { flag: "wx" });
-    await assertDirOwnedAndActive(cacheDir, dirIdentity, fsOps, signal, deadline);
-    await fsOps.rename(stagingPath, cachePath);
+    const payload = JSON.stringify(peaks);
+    await submitBeforeDeadline(
+      signal,
+      deadline,
+      () => fsOps.writeFile(stagingPath, payload, { flag: "wx" }),
+      await sameCacheDirectory(cacheDir, dirIdentity, fsOps),
+    );
+    await submitBeforeDeadline(
+      signal,
+      deadline,
+      () => fsOps.rename(stagingPath, cachePath),
+      await sameCacheDirectory(cacheDir, dirIdentity, fsOps),
+    );
     published = true;
   } finally {
     await cleanupStagingAndPrune(
@@ -425,11 +470,12 @@ export async function writeWaveformCache(
 ): Promise<void> {
   const pathKey = resolve(cachePath);
   const timeoutMs = options?.timeoutMs ?? WAVEFORM_CACHE_WRITE_TIMEOUT_MS;
+  const callerDeadline = computeDeadline(timeoutMs);
   const existingWrite = inFlightByPath.get(pathKey);
   if (existingWrite) {
     if (existingWrite.isWedged()) throw new Error("Waveform cache folder is busy");
     options?.track?.(existingWrite.promise.catch(() => {}));
-    return raceTimeout(existingWrite.promise, timeoutMs);
+    return awaitBeforeDeadline(existingWrite.promise, callerDeadline);
   }
 
   const cacheDir = dirname(cachePath);
@@ -443,15 +489,11 @@ export async function writeWaveformCache(
     rm,
     writeFile,
   };
-  const deadline =
-    Number.isFinite(timeoutMs) && timeoutMs > 0
-      ? performance.now() + timeoutMs
-      : Number.POSITIVE_INFINITY;
   const controller = new AbortController();
   let acquiredSlot: CacheDirSlot | undefined;
 
   const work = (async () => {
-    const acquired = await acquireCacheSlot(slotKey, deadline, timeoutMs);
+    const acquired = await acquireCacheSlot(slotKey, callerDeadline, timeoutMs, controller.signal);
     acquiredSlot = acquired.slot;
     try {
       await writeWaveformCacheUnlocked(
@@ -461,7 +503,7 @@ export async function writeWaveformCache(
         limits,
         fsOps,
         controller.signal,
-        deadline,
+        callerDeadline,
       );
     } finally {
       acquired.release();
@@ -474,12 +516,9 @@ export async function writeWaveformCache(
 
   inFlightByPath.set(pathKey, { promise: work, isWedged: () => acquiredSlot?.wedged ?? false });
 
-  const remaining = Number.isFinite(deadline)
-    ? Math.max(1, deadline - performance.now())
-    : timeoutMs;
-  return raceTimeout(work, remaining, () => {
+  return awaitBeforeDeadline(work, callerDeadline, () => {
     controller.abort();
-    if (acquiredSlot && !acquiredSlot.wedged) {
+    if (acquiredSlot && !acquiredSlot.released && !acquiredSlot.wedged) {
       acquiredSlot.wedged = true;
       wedgedGlobalWrites += 1;
     }
@@ -594,9 +633,12 @@ async function dropEntriesPastCacheLimit(
   let bytes = entries.reduce((sum, entry) => sum + entry.size, 0);
   for (const entry of entries) {
     if (count <= limits.entries && bytes <= limits.bytes) return;
-    const same = await sameCacheDirectory(cacheDir, dirIdentity, fsOps);
-    if (isExpired(signal, deadline) || !same) return;
-    await fsOps.rm(entry.path, { force: true });
+    await submitBeforeDeadline(
+      signal,
+      deadline,
+      () => fsOps.rm(entry.path, { force: true }),
+      await sameCacheDirectory(cacheDir, dirIdentity, fsOps),
+    );
     count--;
     bytes -= entry.size;
   }

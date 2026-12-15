@@ -540,4 +540,184 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
       releaseWrite?.();
     }
   });
+
+  // fails on 5ae66c28: advancing the clock after the async identity check still started rename past deadline.
+  it("never starts rename after deadline when the clock advances after the identity read", async () => {
+    const { cacheDir, cachePath } = tempCachePath("microtask-gap.json");
+    let now = 1_000;
+    const deadline = now + 5_000;
+    let wroteFile = false;
+    let scheduledAdvance = false;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => {
+      if (wroteFile && !scheduledAdvance) {
+        scheduledAdvance = true;
+        queueMicrotask(() => {
+          now += 5_075;
+        });
+      }
+      return now;
+    });
+    let renameStartedAt: number | undefined;
+    const ops = {
+      ...fsp,
+      writeFile: async (...args: Parameters<typeof fsp.writeFile>) => {
+        await fsp.writeFile(...args);
+        wroteFile = true;
+      },
+      rename: async (...args: Parameters<typeof fsp.rename>) => {
+        renameStartedAt = now;
+        return fsp.rename(...args);
+      },
+    };
+    let tracked: Promise<void> | undefined;
+    try {
+      await expect(
+        writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+          ops,
+          timeoutMs: 5_000,
+          track: (done) => {
+            tracked = done;
+          },
+        }),
+      ).rejects.toThrow(/timed out/i);
+      await tracked;
+      if (renameStartedAt !== undefined) expect(renameStartedAt).toBeLessThan(deadline);
+      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  // fails on 5ae66c28: JSON.stringify ran after the deadline check, so writeFile still started past deadline.
+  it("serializes peaks before the final writeFile deadline check so slow serialization cannot start writeFile", async () => {
+    const { cacheDir, cachePath } = tempCachePath("serialize-past-deadline.json");
+    let now = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    const writeFileSpy = vi.fn(fsp.writeFile);
+    const renameSpy = vi.fn(fsp.rename);
+    const slowPeaks = [
+      {
+        toJSON() {
+          now += 5_075;
+          return 0.5;
+        },
+      } as unknown as number,
+    ];
+    let tracked: Promise<void> | undefined;
+    try {
+      await expect(
+        writeWaveformCache(cachePath, slowPeaks, WAVEFORM_CACHE_LIMITS, {
+          ops: { ...fsp, writeFile: writeFileSpy, rename: renameSpy },
+          timeoutMs: 5_000,
+          track: (done) => {
+            tracked = done;
+          },
+        }),
+      ).rejects.toThrow(/timed out/i);
+      await tracked;
+      expect(writeFileSpy).not.toHaveBeenCalled();
+      expect(renameSpy).not.toHaveBeenCalled();
+      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  // fails on 5ae66c28: an already-submitted rename finishing after deadline before the timer ran resolved ok.
+  it("rejects primary and coalesced callers when a submitted rename finishes after their deadlines", async () => {
+    const { cacheDir, cachePath } = tempCachePath("late-rename-finish.json");
+    let now = 1_000;
+    const nowSpy = vi.spyOn(performance, "now").mockImplementation(() => now);
+    let releaseRename!: () => void;
+    let renameEntered = false;
+    const ops = {
+      ...fsp,
+      rename: async (...args: Parameters<typeof fsp.rename>) => {
+        renameEntered = true;
+        await new Promise<void>((resolve) => {
+          releaseRename = resolve;
+        });
+        now += 5_075;
+        return fsp.rename(...args);
+      },
+    };
+    let tracked: Promise<void> | undefined;
+    try {
+      const primary = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+        ops,
+        timeoutMs: 5_000,
+        track: (done) => {
+          tracked = done;
+        },
+      });
+      await vi.waitFor(() => expect(renameEntered).toBe(true));
+      const joiner = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+        ops,
+        timeoutMs: 2_000,
+      });
+      releaseRename();
+      await expect(primary).rejects.toThrow(/timed out/i);
+      await expect(joiner).rejects.toThrow(/timed out/i);
+      await tracked;
+      expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
+      // Verify the late-settling write released its slot cleanly without leaking wedgedGlobalWrites.
+      await expect(
+        writeWaveformCache(join(cacheDir, "next.json"), [0.25], WAVEFORM_CACHE_LIMITS, {
+          ops: fsp,
+          timeoutMs: 5_000,
+        }),
+      ).resolves.toBeUndefined();
+    } finally {
+      releaseRename?.();
+      nowSpy.mockRestore();
+    }
+  });
+
+  // fails on 5ae66c28: a shorter-deadline coalesced joiner resolved late or could disturb the shared write.
+  it("times out a shorter-deadline coalesced joiner while letting the primary succeed without wedging the slot", async () => {
+    const { cacheDir, cachePath } = tempCachePath("joiner-timeout-primary-ok.json");
+    let releaseRename!: () => void;
+    let renameEntered = false;
+    const ops = {
+      ...fsp,
+      rename: async (...args: Parameters<typeof fsp.rename>) => {
+        renameEntered = true;
+        await new Promise<void>((resolve) => {
+          releaseRename = resolve;
+        });
+        return fsp.rename(...args);
+      },
+    };
+    let tracked: Promise<void> | undefined;
+    try {
+      const primary = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+        ops,
+        timeoutMs: 5_000,
+        track: (done) => {
+          tracked = done;
+        },
+      });
+      await vi.waitFor(() => expect(renameEntered).toBe(true));
+      // Joiner has a short real timer and times out while the primary's rename is still in flight.
+      const joiner = writeWaveformCache(cachePath, [0.5], WAVEFORM_CACHE_LIMITS, {
+        ops,
+        timeoutMs: 20,
+      });
+      await expect(joiner).rejects.toThrow(/timed out/i);
+
+      releaseRename();
+      await expect(primary).resolves.toBeUndefined();
+      await tracked;
+      expect(JSON.parse(readFileSync(cachePath, "utf-8"))).toEqual([0.5]);
+      // Confirm the folder slot is not wedged after the joiner timed out.
+      await expect(
+        writeWaveformCache(join(cacheDir, "after-joiner.json"), [0.75], WAVEFORM_CACHE_LIMITS, {
+          ops: fsp,
+          timeoutMs: 5_000,
+        }),
+      ).resolves.toBeUndefined();
+    } finally {
+      releaseRename?.();
+    }
+  });
 });
