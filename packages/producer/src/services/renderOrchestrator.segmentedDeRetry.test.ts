@@ -218,26 +218,35 @@ vi.mock("./render/stages/captureSegmentedStage.js", async (importOriginal) => ({
     const failure = state.failures.shift();
     if (failure === undefined) throw new Error(RETRY_REACHED);
     // A segment finished before the failing frame, as it would mid-render.
-    mkdirSync(input.segmentDir, { recursive: true });
-    const path = join(input.segmentDir, "segment_00000.mp4");
-    const contents = "segment fixture";
-    writeFileSync(path, contents);
-    const forcedScreenshot = input.plan.forceScreenshot && process.env.HF_FORCE_DRAWELEMENT !== "1";
-    input.onSegmentComplete?.({
-      index: 0,
-      startFrame: 0,
-      endFrame: input.segmentFrames,
-      path,
-      bytes: Buffer.byteLength(contents),
-      sha256: createHash("sha256").update(contents).digest("hex"),
-      captureMode: forcedScreenshot ? "screenshot" : state.probeMode,
-      launchCaptureMode: forcedScreenshot ? "screenshot" : (state.probeLaunchMode ?? "screenshot"),
-    });
+    const entry = writeFixtureSegment(
+      input.segmentDir,
+      input.segmentFrames,
+      input.plan.forceScreenshot,
+    );
+    input.onSegmentComplete?.(entry);
     // The real stage throws a mixed-mode refusal after its sessions closed, outside the capture wrapper.
     if (failure instanceof MixedCaptureModesError) throw failure;
     throw new CaptureStageError({ cause: failure, browserConsole: [] });
   },
 }));
+
+function writeFixtureSegment(segmentDir: string, segmentFrames: number, forceScreenshot: boolean) {
+  mkdirSync(segmentDir, { recursive: true });
+  const path = join(segmentDir, "segment_00000.mp4");
+  const contents = "segment fixture";
+  writeFileSync(path, contents);
+  const forcedScreenshot = forceScreenshot && process.env.HF_FORCE_DRAWELEMENT !== "1";
+  return {
+    index: 0,
+    startFrame: 0,
+    endFrame: segmentFrames,
+    path,
+    bytes: Buffer.byteLength(contents),
+    sha256: createHash("sha256").update(contents).digest("hex"),
+    captureMode: forcedScreenshot ? "screenshot" : state.probeMode,
+    launchCaptureMode: forcedScreenshot ? "screenshot" : (state.probeLaunchMode ?? "screenshot"),
+  };
+}
 
 /** The real stage resolves its candidates once its first session has opened in `state.stageModes`. */
 function resolveLikeTheStage(
