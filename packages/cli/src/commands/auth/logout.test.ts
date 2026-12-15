@@ -339,3 +339,118 @@ it("does not double-revoke tokens when no rotation occurred during logout", asyn
   expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
   expect(revoked).toEqual(["rt_static", "at_static"]);
 });
+
+it.each([false, true])(
+  "preserves a newer sign-in that replaces a legacy record while pinOAuthLoginId waits for the lock (keepApiKey=%s)",
+  async (keepApiKey) => {
+    process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+    await fs.writeFile(
+      credentialPath(),
+      JSON.stringify({
+        api_key: "hg_keep",
+        oauth: {
+          access_token: "legacy_at",
+          refresh_token: "legacy_rt",
+          client_id: "hf-test-client",
+          token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+        },
+      }),
+      { mode: 0o600 },
+    );
+
+    const revoked: string[] = [];
+    const oauthMod = await import("../../auth/oauth.js");
+    vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
+      revoked.push(token);
+    });
+
+    // Hold the store lock while logout enters pinOAuthLoginId and install a newer login before releasing.
+    let lockHeld!: () => void;
+    const held = new Promise<void>((r) => {
+      lockHeld = r;
+    });
+    let releaseLock!: () => void;
+    const done = new Promise<void>((r) => {
+      releaseLock = r;
+    });
+    const started = await storeGeneration();
+    const blocker = updateStore(started, async () => {
+      lockHeld();
+      await done;
+      return {
+        api_key: "hg_keep",
+        oauth: {
+          access_token: "newer_at",
+          refresh_token: "newer_rt",
+          client_id: "hf-test-client",
+          token_endpoint: "https://api2.heygen.com/v1/oauth/token",
+          login_id: "login-new",
+        },
+      };
+    });
+    await held;
+
+    const cmd = (await import("./logout.js")).default;
+    const logoutRun = (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true, ...(keepApiKey ? { "keep-api-key": true } : {}) },
+    });
+    // Yield so logout reads the legacy snapshot and blocks waiting for the lock.
+    await new Promise((r) => setTimeout(r, 40));
+    releaseLock();
+    await blocker;
+
+    await expect(logoutRun).rejects.toThrow(CliRuntimeError);
+    expect(revoked).toEqual([]);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
+  },
+);
+
+it("validates captured OAuth client_id and token_endpoint before sending post-clear rotated token revocations", async () => {
+  process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
+  await persistVerifiedOAuthSession(
+    { access_token: "at_1", refresh_token: "rt_1" },
+    { email: "u@example.com" },
+    await storeGeneration(),
+  );
+  const installed = (await readStore()).credentials.oauth!;
+  const posted: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/revoke")) {
+        const body = String(init?.body ?? "");
+        posted.push(body);
+        if (body.includes("rt_1")) {
+          // Simulate a mid-revoke rotation that carried a mismatched client_id on the rotated record.
+          await updateStore(await storeGeneration(), async (read) => {
+            const cur = (await read()).credentials;
+            return {
+              ...cur,
+              oauth: {
+                ...installed,
+                access_token: "at_other_env",
+                refresh_token: "rt_other_env",
+                client_id: "foreign-client-id",
+              },
+            };
+          });
+        }
+      }
+      return new Response("", { status: 200 });
+    }),
+  );
+
+  try {
+    const cmd = (await import("./logout.js")).default;
+    await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true },
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+  expect(posted.some((b) => b.includes("rt_1"))).toBe(true);
+  expect(posted.some((b) => b.includes("rt_other_env"))).toBe(false);
+  expect(posted.some((b) => b.includes("at_other_env"))).toBe(false);
+});
