@@ -103,6 +103,26 @@ describe("a tween's keys are judged on every object its target can be", () => {
       ),
     ],
     [
+      "a list handed through a parameter",
+      ...after(`function g(t) {\n    gsap.set(t, { color: ${FAR_CSS} });\n  }\n  g([P]);`),
+    ],
+    [
+      "a list built by a constructor",
+      ...after(`const A = [P];\n  gsap.set(new Array(A), { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a list mapped from a list holding a name",
+      ...after(`const A = [P];\n  gsap.set([A].map((x) => x), { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a list made by Array.from",
+      ...after(`const A = [P];\n  gsap.set(Array.from([A]), { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a list made by gsap's toArray",
+      ...after(`const A = [P];\n  gsap.set(gsap.utils.toArray([A]), { color: ${FAR_CSS} });`),
+    ],
+    [
       "a copy of a named list",
       ...after(
         `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,
@@ -120,6 +140,10 @@ describe("a tween's keys are judged on every object its target can be", () => {
   it.each([
     ["a written-out colour on a list target", ...after('gsap.set([P], { color: "#ff3355" });')],
     ["a written-out move on a named list", ...after("const L = [P];\n  gsap.to(L, { x: 10 });")],
+    [
+      "a written-out move on a list handed through a parameter",
+      ...after("function g(t) {\n    gsap.to(t, { x: 10 });\n  }\n  g([P]);"),
+    ],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
   });
