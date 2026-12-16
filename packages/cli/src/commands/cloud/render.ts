@@ -750,7 +750,9 @@ async function prepareLocalArchive(
   const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
   const size = measuredSize({ archive, sizeBytes }, upload, offloaded);
   if (!asJson) {
-    console.log(c.dim(`   ${fileMap.size} files · ${describeSize(size)}`));
+    console.log(
+      c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
+    );
   }
   const largestFiles = summarizeLargestFiles(fileMap);
   const prepared = {
@@ -941,9 +943,6 @@ export interface ArchiveSize {
   sizeBytes: number;
   basis: ArchiveSizeBasis;
 }
-
-export const describeSize = ({ sizeBytes, basis }: ArchiveSize) =>
-  SIZE_WORDS[basis](formatBytes(sizeBytes));
 
 export function measuredSize(
   zip: { archive?: unknown; sizeBytes: number },

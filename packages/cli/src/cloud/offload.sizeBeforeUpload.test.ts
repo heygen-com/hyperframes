@@ -200,7 +200,7 @@ async function renderJson(dir: string, extra: string[] = []) {
       CI: "1",
       HEYGEN_API_KEY: "test_key",
       HEYGEN_API_URL: `http://127.0.0.1:${port}`,
-      // Every HeyGen address the CLI reads, so one inherited from a shell can't take a request past the recorder.
+      // The API addresses cloud render sends to, so a shell's own can't bypass the recorder.
       HEYGEN_API_BASE: `http://127.0.0.1:${port}`,
       HYPERFRAMES_PUBLISHED_PROJECTS_API_URL: `http://127.0.0.1:${port}`,
       HYPERFRAMES_NO_UPDATE_CHECK: "1",

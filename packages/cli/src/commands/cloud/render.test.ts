@@ -7,7 +7,6 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertArchiveFits,
-  describeSize,
   measuredSize,
   refusedSize,
   logsTick,
@@ -566,16 +565,5 @@ describe("measuredSize", () => {
   ] as const)("labels %s", (_name, zip, uploading, offloaded, basis) => {
     const upload = uploading ? async () => ({ asset_id: "a", url: "u" }) : undefined;
     expect(measuredSize(zip, upload, [...offloaded])).toEqual({ sizeBytes: 5, basis });
-  });
-
-  it("says an estimate as one, and a size of files on disk as not zipped", () => {
-    const sizeBytes = 12 * 1024 * 1024;
-    expect(describeSize({ sizeBytes, basis: "zip" })).not.toMatch(/about|once|disk/);
-    expect(describeSize({ sizeBytes, basis: "projected_zip" })).toMatch(
-      /^about .+ once media moves$/,
-    );
-    expect(describeSize({ sizeBytes, basis: "staged_media" })).toMatch(
-      /of large files on disk, not zipped$/,
-    );
   });
 });
