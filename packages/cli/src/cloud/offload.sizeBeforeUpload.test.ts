@@ -120,7 +120,9 @@ describe("cloud render size check before upload", () => {
     expect(result.stderr).toContain("raw/stay.mov");
     expect(result.stderr).not.toContain("Media upload failed");
     expect(requests).toEqual([]);
-    expect(JSON.parse(result.stdout).error.details.size_basis).toBe("staged_media");
+    const { error } = JSON.parse(result.stdout);
+    expect(error.details.size_basis).toBe("staged_media");
+    expect(error.hint).toContain("The large files kept on disk alone come to");
   });
 
   it.each([
@@ -128,7 +130,7 @@ describe("cloud render size check before upload", () => {
     ["zip", "nothing to move, checked on the final zip", "The zip is"],
   ])(
     "labels a built zip over the limit %s (%s)",
-    async (basis, _when, words) => {
+    async (basis, _checked, words) => {
       const dir = makeOverLimitProject();
       if (basis === "zip") {
         rmSync(join(dir, "hero.png"));
@@ -146,7 +148,7 @@ describe("cloud render size check before upload", () => {
       expect(error.code).toBe("archive_too_large");
       expect(error.details.size_basis).toBe(basis);
       expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
-      expect(result.stdout + result.stderr).toContain(words);
+      expect(error.hint).toContain(words);
     },
     60_000,
   );
