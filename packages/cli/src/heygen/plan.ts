@@ -1,6 +1,7 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
 import { AuthClient } from "../auth/client.js";
+import { oauthIdentity } from "../auth/config.js";
 import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
 import { storeGeneration } from "../auth/store.js";
@@ -76,11 +77,12 @@ const PAGES = { plans: plansUrl, credits: creditsUrl, manage: manageUrl };
 
 export const MANAGE_LABEL = "Manage or cancel your plan:";
 
-async function signedInSpace(): Promise<string | undefined> {
+async function signedInSpace(stop?: AbortSignal): Promise<string | undefined> {
   try {
+    const bound = AbortSignal.timeout(5_000);
     const res = await fetch(`${billingBaseUrl()}/v1/pacific/account.get`, {
       headers: { ...(await resolveCloudAuthHeaders()), accept: "application/json" },
-      signal: AbortSignal.timeout(5_000),
+      signal: stop ? AbortSignal.any([stop, bound]) : bound,
     });
     const body: unknown = await res.json().catch(() => null);
     const data = isRecord(body) && isRecord(body.data) ? body.data : null;
@@ -103,6 +105,7 @@ export async function signInToOwnSpace(
   const started = credential.storeGeneration ?? (await storeGeneration());
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return false;
+  const issuer = oauthIdentity();
   const { tokens } = await startAuthorizationCodeFlow({
     workspaceHint: username,
     timeoutMs,
@@ -114,13 +117,13 @@ export async function signInToOwnSpace(
     await persistFreshOAuth(tokens, started, { signal: stop, onAccepted: switching });
   } catch (err) {
     saveFailed?.();
-    await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
+    await revokeTokens(tokens.access_token, { token_type_hint: "access_token", oauth: issuer });
     if (tokens.refresh_token) {
-      await revokeTokens(tokens.refresh_token, { token_type_hint: "refresh_token" });
+      await revokeTokens(tokens.refresh_token, { token_type_hint: "refresh_token", oauth: issuer });
     }
     throw err;
   }
-  return (await signedInSpace()) === username;
+  return (await signedInSpace(stop)) === username;
 }
 
 export function checkoutSkill(named?: unknown, projectDir = process.cwd()): string | undefined {
@@ -142,6 +145,7 @@ export async function pageUrl(
     skill?: string;
     base?: string;
   } = {},
+  stop?: AbortSignal,
 ): Promise<string> {
   const url = new URL(fields.base ?? PAGES[kind]());
   url.searchParams.set("from", "cli");
@@ -153,7 +157,7 @@ export async function pageUrl(
   if (fields.feature) url.searchParams.set("feature", fields.feature);
   if (fields.rs) url.searchParams.set("rs", fields.rs);
   if (kind === "credits" && !fields.base) url.hash = "packs";
-  const space = await signedInSpace();
+  const space = await signedInSpace(stop);
   if (space) url.searchParams.set("workspace_hint", space);
   return url.toString();
 }
