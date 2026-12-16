@@ -94,7 +94,13 @@
 .hf-trim:hover .hf-trim-heat {
   opacity: 1;
 }
-/* A pill that cannot be pressed shows no hover: no glow, no shine sweep, no rim heat. */
+/* A pill that cannot be pressed shows no hand, no press and no hover: no glow, no shine sweep, no rim heat. */
+.hf-trim:is(:disabled, [aria-disabled="true"]) {
+  cursor: default;
+}
+.hf-trim:is(:disabled, [aria-disabled="true"]):active {
+  transform: none;
+}
 .hf-trim:is(:disabled, [aria-disabled="true"]):hover {
   text-shadow: none;
 }
