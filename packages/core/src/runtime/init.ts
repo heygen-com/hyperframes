@@ -6598,12 +6598,12 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
-              !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
-              !webAudio.ownsElement(el),
+              !webAudio.ownsElement(el) &&
+              !stoppedReceivingData(el),
           )
           .map(({ el }) => el);
 
