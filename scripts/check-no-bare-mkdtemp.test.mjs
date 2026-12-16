@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { after, it } from "node:test";
 import { checkNoBareMkdtemp } from "./check-no-bare-mkdtemp.mjs";
 
-const root = mkdtempSync(join(tmpdir(), "no-bare-mkdtemp.test.dist."));
+const root = mkdtempSync(join(tmpdir(), "no-bare-mkdtemp.test."));
 after(() => rmSync(root, { recursive: true, force: true }));
 
 function tree(files) {
@@ -20,9 +20,7 @@ function tree(files) {
 
 const BARE = "const dir = mkdtempSync(join(projectDir, '.stage-'));";
 
-// fails without the fix: the rule lived in core's unit suite, where walking every package timed out on a busy machine.
-// Each path below is one that a looser pattern in the check (comment, tmpdir, folder, file name, call, allow list)
-// would stop reporting.
+// Each path pins one edge of the rule: a looser pattern in the check stops reporting it.
 it("reports mkdtemp beside a project path in any package, with its line", () => {
   assert.deepEqual(
     tree({
