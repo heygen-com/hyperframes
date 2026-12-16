@@ -476,6 +476,20 @@ describe("a team member's checkout", () => {
     }
   });
 
+  // fails without the fix: the sign-in started for whichever login was saved by then, not the run's.
+  it("starts no sign-in once the run's bound login is no longer saved", async () => {
+    signedInAs("me0123");
+    signIn.storeNow = { access_token: "t", login_id: "login-now" };
+    try {
+      expect(
+        await signInToOwnSpace(60_000, stop, vi.fn(), undefined, { loginId: "login-run" }),
+      ).toBeNull();
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(signIn.hints).toEqual([]);
+  });
+
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");

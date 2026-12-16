@@ -175,7 +175,9 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       stop?: AbortSignal,
       switching?: () => void,
       saveFailed?: () => void,
+      bound?: unknown,
     ) => {
+      if (bound !== TEAM_LOGIN || held.replaced) return null;
       terminal.switches++;
       if (terminal.signInWaits) await saveCancelledBy(stop, saveFailed);
       if (terminal.saveFails) await failSave(switching, saveFailed);

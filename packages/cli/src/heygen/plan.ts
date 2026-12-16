@@ -175,10 +175,12 @@ export async function signInToOwnSpace(
   stop: AbortSignal,
   switching: () => void,
   saveFailed?: () => void,
+  bound?: ReadAs,
 ): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
   const started = credential.storeGeneration ?? (await storeGeneration());
+  if (!(await isLoginCurrent(bound))) return null;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
   const issuer = oauthIdentity();
