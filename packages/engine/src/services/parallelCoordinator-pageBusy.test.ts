@@ -5,10 +5,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
-/** The pool's failure when every worker, once all are capturing, throws what `failures` names for it. `inOrder`: the
- * last worker first, each other once the one after it is closed, as a fatal failure stops a worker that has not failed
- * yet; only for a non-fatal failure first, as a fatal one may hold its close until every worker ends. */
-async function poolFailure(failures: readonly Error[], inOrder = false): Promise<unknown> {
+/** The pool's failure for `failures`, one per worker. "setup": worker 0's setup throws its own, as the peer-abort test
+ * does, and stops its peers. "capture": every worker captures, then throws, the last first and each other once the
+ * one after it is closed, so a non-fatal failure is in before a fatal one stops the rest. */
+async function poolFailure(
+  failures: readonly Error[],
+  stage: "setup" | "capture",
+): Promise<unknown> {
   const root = mkdtempSync(join(tmpdir(), "hf-page-busy-"));
   let release = () => {};
   const allCapturing = new Promise<void>((done) => (release = done));
@@ -20,11 +23,14 @@ async function poolFailure(failures: readonly Error[], inOrder = false): Promise
       workerId: Number(outputDir.slice(-1)),
       browserConsoleBuffer: [],
     })),
-    initializeSession: vi.fn().mockResolvedValue(undefined),
+    initializeSession: vi.fn(async (session: CaptureSession & { workerId: number }) => {
+      if (stage === "setup" && session.workerId === 0) throw failures[0];
+      await Promise.resolve();
+    }),
     captureFrame: vi.fn(async (session: CaptureSession & { workerId: number }) => {
       if (++capturing === failures.length) release();
       await allCapturing;
-      if (inOrder) await closed[session.workerId + 1]?.promise;
+      await closed[session.workerId + 1]?.promise;
       throw failures[session.workerId];
     }),
     captureFrameToBuffer: vi.fn(),
@@ -64,17 +70,17 @@ describe("a pool whose page script kept a page busy", () => {
   });
 
   it("says the busy page is the whole failure when every worker failed of it", async () => {
-    const failure = await poolFailure([
-      new PageScriptBusyError(5_000),
-      new PageScriptBusyError(5_000),
-    ]);
+    const failure = await poolFailure(
+      [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],
+      "setup",
+    );
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 
   it("does not when another worker failed of something else", async () => {
     const failure = await poolFailure(
       [new PageScriptBusyError(5_000), new Error("Target closed")],
-      true,
+      "capture",
     );
     expect((failure as Error).message).toContain("Target closed");
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
