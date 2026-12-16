@@ -7,7 +7,11 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExtractCacheDir } from "@hyperframes/engine";
-import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
+import {
+  findTrustedExecutable,
+  getSkippedX86Binary,
+  skippedFfBinaryPath,
+} from "@hyperframes/parsers/ff-binaries";
 import type { Example } from "./_examples.js";
 import { CONFIG_PATH } from "../telemetry/config.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
@@ -43,6 +47,7 @@ export const examples: Example[] = [
 interface Check {
   name: string;
   run: () => CheckResult | Promise<CheckResult>;
+  optional?: boolean;
 }
 
 interface CheckResult {
@@ -307,11 +312,25 @@ function checkEnvironment(): CheckResult {
   return { ok: true, detail: parts.join(" \u00B7 ") };
 }
 
-async function checkWhisper(): Promise<CheckResult> {
-  const { findWhisper, getInstallInstructions } = await import("../whisper/manager.js");
+export async function checkWhisper(): Promise<CheckResult> {
+  const { findWhisper, getInstallInstructions, whisperAutoInstallMethod } =
+    await import("../whisper/manager.js");
   const result = findWhisper();
   if (result) {
     return { ok: true, detail: result.executablePath };
+  }
+  const autoInstall = whisperAutoInstallMethod();
+  if (autoInstall === "brew") {
+    return {
+      ok: true,
+      detail: "Not installed yet (installs via Homebrew on first transcription)",
+    };
+  }
+  if (autoInstall === "build") {
+    return {
+      ok: true,
+      detail: "Not installed yet (auto-builds whisper.cpp on first transcription)",
+    };
   }
   return {
     ok: false,
@@ -361,6 +380,16 @@ export interface CheckOutcome {
   ok: boolean;
   detail: string;
   hint?: string;
+  /** Present (true) on a check only some features need: its failure is a warning, not a failure. */
+  optional?: true;
+}
+
+function isWarning(o: CheckOutcome): boolean {
+  return !o.ok && o.optional === true;
+}
+
+function requiredOk(outcomes: CheckOutcome[]): boolean {
+  return outcomes.every((o) => o.ok || o.optional === true);
 }
 
 /**
@@ -380,6 +409,7 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
     ok: o.ok,
     detail: redactHome(o.detail),
     ...(o.hint ? { hint: redactHome(o.hint) } : {}),
+    ...(o.optional ? { optional: true } : {}),
   };
 }
 
@@ -393,36 +423,69 @@ function redactOutcome(o: CheckOutcome): CheckOutcome {
  *   with the literal `$HOME`. Default off so tests can assert on raw values;
  *   the CLI turns it on for `--json` output.
  */
-export function buildDoctorReport(outcomes: CheckOutcome[], options: { redact?: boolean } = {}) {
+export function buildDoctorReport(
+  outcomes: CheckOutcome[],
+  options: { redact?: boolean; renderToolsReady?: boolean } = {},
+) {
   const checks = options.redact ? outcomes.map(redactOutcome) : outcomes;
+  const ok = requiredOk(checks);
   return withMeta({
-    ok: checks.every((o) => o.ok),
+    ok,
+    renderReady: ok && options.renderToolsReady === true,
+    warnings: checks.filter(isWarning).map((o) => o.name),
     platform: process.platform,
     arch: process.arch,
     checks,
   });
 }
 
+const FF_BINARY_OF_CHECK: Record<string, "ffmpeg" | "ffprobe"> = {
+  FFmpeg: "ffmpeg",
+  FFprobe: "ffprobe",
+};
+
+function skippedCopyLines(outcome: CheckOutcome): string[] {
+  const binary = FF_BINARY_OF_CHECK[outcome.name];
+  if (!binary || outcome.ok) return [];
+  const project = skippedFfBinaryPath(binary);
+  const x86 = getSkippedX86Binary(binary);
+  return [
+    ...(project ? [`Skipped (not a trusted folder): "${project}"`] : []),
+    ...(x86 ? [`Ignored (x86_64 only): "${x86}"`] : []),
+  ];
+}
+
 export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
-  const allOk = outcomes.every((o) => o.ok);
+  const allOk = requiredOk(outcomes);
+  const warnings = outcomes.filter(isWarning);
   console.log();
   console.log(c.bold("hyperframes doctor"));
   console.log();
 
   for (const outcome of outcomes) {
-    const icon = outcome.ok ? c.success("\u2713") : c.error("\u2717");
+    const warning = isWarning(outcome);
+    const icon = outcome.ok ? c.success("\u2713") : warning ? c.warn("!") : c.error("\u2717");
     const name = terminalText(outcome.name).padEnd(16);
+    const detail = terminalLines(outcome.detail);
     console.log(
-      `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(terminalLines(outcome.detail)) : c.error(terminalLines(outcome.detail))}`,
+      `  ${icon} ${c.bold(name)} ${outcome.ok ? c.dim(detail) : warning ? c.warn(detail) : c.error(detail)}`,
     );
     if (!outcome.ok && outcome.hint) {
       console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
     }
+    for (const skipped of skippedCopyLines(outcome)) {
+      console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
+    }
   }
 
   console.log();
-  if (allOk) {
+  if (allOk && warnings.length === 0) {
     console.log(`  ${c.success("\u25C7")}  ${c.success("All checks passed")}`);
+  } else if (allOk) {
+    const n = warnings.length;
+    console.log(
+      `  ${c.success("\u25C7")}  ${c.success("Required checks passed")} ${c.warn(`\u2014 ${n} optional ${n === 1 ? "check" : "checks"} not met, see hints above`)}`,
+    );
   } else {
     console.log(`  ${c.warn("\u25C7")}  ${c.warn("Some checks failed \u2014 see hints above")}`);
   }
@@ -437,7 +500,7 @@ export default defineCommand({
   async run({ args }) {
     const environment = await runEnvironmentChecks({ includeBrowser: true });
     const checks: Check[] = [
-      { name: "Version", run: checkVersion },
+      { name: "Version", run: checkVersion, optional: true },
       { name: "CLI binary", run: checkInstall },
       { name: "Node.js", run: checkNode },
       { name: "CPU", run: checkCPU },
@@ -454,11 +517,11 @@ export default defineCommand({
     }
 
     checks.push({ name: "Environment", run: checkEnvironment });
-    checks.push({ name: "whisper-cpp", run: checkWhisper });
-    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice });
-    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic });
+    checks.push({ name: "whisper-cpp", run: checkWhisper, optional: true });
+    checks.push({ name: "TTS (Kokoro)", run: checkLocalVoice, optional: true });
+    checks.push({ name: "BGM (MusicGen)", run: checkLocalMusic, optional: true });
     for (const name of Object.keys(OPTIONAL_PACKAGES) as OptionalPackage[]) {
-      checks.push({ name, run: () => checkOptionalPackage(name) });
+      checks.push({ name, run: () => checkOptionalPackage(name), optional: true });
     }
 
     const outcomes: CheckOutcome[] = [];
@@ -469,6 +532,7 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        ...(check.optional ? { optional: true } : {}),
       });
     }
     for (const result of environment.outcomes) {
@@ -490,16 +554,15 @@ export default defineCommand({
         ok: result.ok,
         detail: result.detail,
         ...(result.hint ? { hint: result.hint } : {}),
+        optional: true,
       });
     }
     if (args.json) {
-      // Exit code intentionally reflects command success, not environment
-      // health — `checkVersion` returns ok:false when an npm update is
-      // available, which would poison any CI pipeline doing
-      // `hyperframes doctor --json || fail` the next time a new version is
-      // published. Consumers who want a gate can do:
-      //   hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
-      console.log(JSON.stringify(buildDoctorReport(outcomes, { redact: true }), null, 2));
+      const report = buildDoctorReport(outcomes, {
+        redact: true,
+        renderToolsReady: environment.renderToolsReady,
+      });
+      console.log(JSON.stringify(report, null, 2));
       return;
     }
 

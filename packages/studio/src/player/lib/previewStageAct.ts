@@ -60,11 +60,11 @@ export async function holdPreviewStage(
   const keys = acts.map((act) => act.key);
   const reply = await replyOf(
     iframe,
-    { op: "hold", acts: [...acts], deferred, caretColor },
+    { op: "hold", acts: [...acts], deferred, caretColor, expiresAt: Date.now() + timeoutMs },
     timeoutMs,
   );
   const held = reply && readHeld(reply.held, new Set(keys));
-  // A hold answered late, or off shape, may still have held: the port keeps order, so this restore lands after it.
+  // One done in time but answered late, or off shape, has held: the port keeps order, so this restore lands after it.
   if (!held) void restorePreviewStage(iframe, keys);
   return held;
 }

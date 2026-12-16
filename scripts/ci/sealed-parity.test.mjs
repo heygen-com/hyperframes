@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
@@ -11,6 +13,7 @@ import {
   EDIT_ACCURACY,
   filesByPackage,
   gate,
+  mergeReports,
   readManifest,
   sealedDefault,
   UNSEALED_DEFAULT,
@@ -24,6 +27,9 @@ const read = (path) => readFileSync(`${REPO}/${path}`, "utf8");
 const STUDIO = DEFAULT_READERS[0].file;
 const sealedStudio = (path) =>
   read(path).replace(/(\["VITE_STUDIO_OPAQUE_PREVIEW_ENABLED"\],\s*)false/, "$1true");
+const unsealedStudio = (path) =>
+  read(path).replace(/(\["VITE_STUDIO_OPAQUE_PREVIEW_ENABLED"\],\s*)true/, "$1false");
+const unsealedRead = (path) => (path === STUDIO ? unsealedStudio(path) : read(path));
 
 const select = { package: "studio", file: "src/a.test.ts", kind: "vitest", name: "selects" };
 const rows = [
@@ -100,8 +106,8 @@ test("a listed test that is skipped or did not run fails whatever the default", 
   ]);
 });
 
-test("today's Studio default reads as unsealed and the gate lets a PR through with rows not at parity", () => {
-  const defaults = sealedDefaults(read);
+test("an unsealed Studio default lets a PR through with rows not at parity", () => {
+  const defaults = sealedDefaults(unsealedRead);
   assert.deepEqual(
     defaults.map((d) => d.sealed),
     [false],
@@ -123,7 +129,7 @@ test("the gate refuses a sealed Studio default while any behaviour is not at par
 });
 
 test("a sealed or unreadable default counts as sealed for the required bench gate", () => {
-  assert.equal(sealedDefault(sealedDefaults(read)).sealed, false);
+  assert.equal(sealedDefault(sealedDefaults(unsealedRead)).sealed, false);
   const sealed = sealedDefaults((path) => (path === STUDIO ? sealedStudio(path) : read(path)));
   assert.equal(sealedDefault(sealed).sealed, true);
   const unreadable = sealedDefaults((path) =>
@@ -132,10 +138,11 @@ test("a sealed or unreadable default counts as sealed for the required bench gat
   assert.equal(sealedDefault(unreadable).sealed, true);
 });
 
-test("sealed-default exits 3 only when every default reads as unsealed, which today's do", () => {
+test("sealed-default exits 0 for today's sealed default (3 is the all-unsealed answer)", () => {
   const script = fileURLToPath(new URL("./sealed-parity.mjs", import.meta.url));
   const result = spawnSync(process.execPath, [script, "sealed-default"], { encoding: "utf8" });
-  assert.equal(result.status, UNSEALED_DEFAULT);
+  assert.equal(sealedDefault(sealedDefaults(read)).sealed, true);
+  assert.equal(result.status, 0);
   assert.equal(UNSEALED_DEFAULT, 3);
 });
 
@@ -176,8 +183,10 @@ const scaled = [
     tests: [{ kind: EDIT_ACCURACY, cases: "^resize-scale-" }],
   },
 ];
-const scaledIn = (results) =>
-  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, results });
+// The case ids the head's baseline.json lists.
+const LISTED = ["resize-scale-a", "resize-scale-b", "move-x"];
+const scaledIn = (results, grid = "full") =>
+  verdicts(scaled, { testResults: [] }, "sealed", { ok: false, grid, results }, LISTED);
 
 test("a bench row with cases reads only those cases, and passes when all of them passed", () => {
   assert.deepEqual(readManifest(JSON.stringify({ rows: scaled })).problems, []);
@@ -185,22 +194,55 @@ test("a bench row with cases reads only those cases, and passes when all of them
   assert.deepEqual(passed, { "edit accuracy bench > ^resize-scale-": "passed" });
   const oneFailed = scaledIn({ "resize-scale-a": true, "resize-scale-b": false, "move-x": true });
   assert.equal(compare(scaled, passed, oneFailed)[0].verdict, "differs");
-  const none = compare(scaled, passed, scaledIn({ "move-x": true }));
-  assert.deepEqual(unranTests(none), [
-    "row scaled: edit accuracy bench > ^resize-scale- was missing",
-  ]);
   assert.equal(
-    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", { ok: false }))[0]
-      .verdict,
+    compare(
+      scaled,
+      passed,
+      verdicts(scaled, { testResults: [] }, "sealed", { ok: false }, LISTED),
+    )[0].verdict,
     "differs",
   );
   assert.equal(
-    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed"))[0].verdict,
+    compare(scaled, passed, verdicts(scaled, { testResults: [] }, "sealed", null, LISTED))[0]
+      .verdict,
     "not measured",
   );
   const bad = [{ id: "bad", behaviour: "b", tests: [{ kind: EDIT_ACCURACY, cases: "(" }] }];
   assert.deepEqual(readManifest(JSON.stringify({ rows: bad })).problems, [
     'row bad: bench cases "(" is not a pattern',
+  ]);
+});
+
+test("a bench row with cases needs every case the baseline lists, and a partial grid is not measured", () => {
+  const passed = scaledIn({ "resize-scale-a": true, "resize-scale-b": true });
+  // A shard that did not report leaves resize-scale-b out of the report.
+  const unreported = scaledIn({ "resize-scale-a": true, "move-x": true });
+  assert.equal(compare(scaled, passed, unreported)[0].verdict, "differs");
+  const quarantinedB = verdicts(
+    scaled,
+    { testResults: [] },
+    "sealed",
+    {
+      ok: true,
+      grid: "full",
+      results: { "resize-scale-a": true },
+      quarantined: [{ id: "resize-scale-b" }],
+    },
+    LISTED,
+  );
+  assert.deepEqual(quarantinedB, passed);
+  const slice = scaledIn({ "resize-scale-a": true }, "pr");
+  assert.deepEqual(slice, { "edit accuracy bench > ^resize-scale-": "not measured" });
+  const nothing = [{ id: "n", behaviour: "n", tests: [{ kind: EDIT_ACCURACY, cases: "^none-" }] }];
+  const none = verdicts(
+    nothing,
+    { testResults: [] },
+    "sealed",
+    { ok: true, grid: "full", results: {} },
+    LISTED,
+  );
+  assert.deepEqual(unranTests(compare(nothing, none, none)), [
+    "row n: edit accuracy bench > ^none- was missing",
   ]);
 });
 
@@ -233,4 +275,114 @@ test("every CI step that runs the parity script fails the job when the script fa
     unsafe.map((s) => s.run),
     [],
   );
+});
+
+test("a row that differs names each test that did not pass in both modes, with each side's verdict", () => {
+  const row = {
+    id: "sync",
+    behaviour: "Sync",
+    tests: [
+      { kind: "vitest", package: "studio", file: "a.test.ts", name: "plays" },
+      { kind: "vitest", package: "studio", file: "a.test.ts", name: "seeks" },
+    ],
+  };
+  const both = { "studio/a.test.ts > plays": "passed", "studio/a.test.ts > seeks": "passed" };
+  const { lines } = gate(compare([row], both, { ...both, "studio/a.test.ts > seeks": "failed" }), [
+    { sealed: false },
+  ]);
+  assert.deepEqual(lines.slice(1, 3), [
+    "  differs: sync (Sync)",
+    "    studio/a.test.ts > seeks: unsealed passed, sealed failed",
+  ]);
+});
+
+test("mergeReports combines sharded Vitest JSON reports and keeps both modes distinct", () => {
+  const shard1 = {
+    testResults: [
+      {
+        name: "/w/packages/studio/src/a.test.ts",
+        assertionResults: [
+          { fullName: "a unsealed edit saves", status: "passed" },
+          { fullName: "a sealed edit saves", status: "failed" },
+        ],
+      },
+    ],
+  };
+  const shard2 = {
+    testResults: [
+      {
+        name: "/w/packages/studio/src/b.test.ts",
+        assertionResults: [{ fullName: "selects", status: "passed" }],
+      },
+    ],
+  };
+  const merged = mergeReports([shard1, shard2]);
+  const manifest = [
+    { id: "e", behaviour: "x", tests: [{ ...select, name: "a %s edit saves" }] },
+    { id: "s", behaviour: "y", tests: [{ ...select, file: "src/b.test.ts", name: "selects" }] },
+  ];
+  const [eRow, sRow] = compare(
+    manifest,
+    verdicts(manifest, merged, "unsealed"),
+    verdicts(manifest, merged, "sealed"),
+  );
+  assert.equal(eRow.verdict, "differs");
+  assert.equal(sRow.verdict, "parity");
+});
+
+test("from-reports reads nested shard artifacts and fails closed when a shard report is missing", () => {
+  const script = fileURLToPath(new URL("./sealed-parity.mjs", import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), "sealed-parity-from-reports-"));
+  try {
+    const shardDir = join(dir, "reports", "studio-vitest-report-1");
+    mkdirSync(shardDir, { recursive: true });
+    writeFileSync(join(shardDir, "studio-shard-1.json"), JSON.stringify({ testResults: [] }));
+    const unsealedOut = join(dir, "unsealed.json");
+    const sealedOut = join(dir, "sealed.json");
+    const parityOut = join(dir, "parity.json");
+    const gateDir = join(dir, "gates");
+    mkdirSync(gateDir, { recursive: true });
+    const unsealedGate = join(gateDir, "unsealed.json");
+    const sealedGate = join(gateDir, "sealed.json");
+    writeFileSync(unsealedGate, JSON.stringify({ ok: true }));
+    writeFileSync(sealedGate, JSON.stringify({ ok: false }));
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        script,
+        "from-reports",
+        join(dir, "reports"),
+        unsealedOut,
+        sealedOut,
+        "--edit-accuracy-unsealed",
+        unsealedGate,
+        "--edit-accuracy-sealed",
+        sealedGate,
+      ],
+      { encoding: "utf8" },
+    );
+    assert.equal(res.status, 0, res.stderr);
+    const unsealedVerdicts = JSON.parse(readFileSync(unsealedOut, "utf8"));
+    const sealedVerdicts = JSON.parse(readFileSync(sealedOut, "utf8"));
+    assert.equal(unsealedVerdicts["edit accuracy bench"], "passed");
+    assert.equal(sealedVerdicts["edit accuracy bench"], "failed");
+
+    const cmp = spawnSync(
+      process.execPath,
+      [script, "compare", unsealedOut, sealedOut, parityOut],
+      {
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(cmp.status, 0);
+    assert.match(cmp.stderr, /was missing/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("every vitest entry in the sealed-parity manifest lives in packages/studio so test-studio reports cover it", () => {
+  const { rows } = readManifest(read("packages/studio/tests/sealed-parity/manifest.json"));
+  assert.deepEqual([...filesByPackage(rows).keys()], ["studio"]);
 });

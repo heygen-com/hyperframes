@@ -168,9 +168,10 @@ function describeElement(element: Element): EditingElementDescription | null {
   if (!source) return null;
   const selector = whole(buildStableSelector(element));
   const state: Cut = { truncated: false };
+  const text = renderedText(element, state);
   return {
     ...elementHit(element),
-    label: buildElementLabel(element).slice(0, MAX_ELEMENT_VALUE),
+    label: buildElementLabel(element, text).slice(0, MAX_ELEMENT_VALUE),
     parent: element.parentElement ? handleFor(element.parentElement) : null,
     id: whole(element.id) ?? null,
     selector: selector ?? null,
@@ -179,7 +180,7 @@ function describeElement(element: Element): EditingElementDescription | null {
     locked: element.closest("[data-timeline-locked]") !== null,
     attributes: attributes(element, state),
     inlineStyles: inlineStyles(element, state),
-    text: renderedText(element, state),
+    text,
     children: children(element, state),
     truncated: state.truncated,
     textMarkup: isEditableText(element),

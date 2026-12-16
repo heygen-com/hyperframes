@@ -10,12 +10,13 @@ import { buildAtomicCutIntents, runAtomicCutTransaction } from "../utils/razorSp
 import type { RecordEditInput } from "./timelineEditingHelpers";
 import { useFreezeFrame } from "./useFreezeFrame";
 import { countOf } from "../utils/countOf";
+import { toastFailure, type StudioToastFailure } from "../utils/studioSaveDiagnostics";
 
 interface UseRazorSplitOptions {
   projectId: string | null;
   // fallow-ignore-next-line code-duplication
   activeCompPath: string | null;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   observeProjectFileVersion?: (path: string, version: string | null) => void;
   recordEdit: (input: RecordEditInput) => Promise<void>;
@@ -121,7 +122,7 @@ export function useRazorSplit({
         showToast(`Split ${getTimelineElementLabel(element)} at ${splitTime.toFixed(2)}s`, "info");
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to split timeline clip";
-        showToast(message, "error");
+        showToast(message, "error", toastFailure("razor", error));
       }
     },
     [isRecordingRef, runCut, showToast],
@@ -145,7 +146,7 @@ export function useRazorSplit({
         );
       } catch (error) {
         const message = error instanceof Error ? error.message : "Failed to split clips";
-        showToast(message, "error");
+        showToast(message, "error", toastFailure("razor", error));
       }
     },
     [isRecordingRef, runCut, showToast],

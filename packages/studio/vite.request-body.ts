@@ -1,6 +1,6 @@
 export async function readNodeRequestBody(
   req: AsyncIterable<string | Uint8Array>,
-): Promise<Buffer> {
+): Promise<Buffer<ArrayBuffer>> {
   const chunks: Uint8Array[] = [];
 
   for await (const chunk of req) {

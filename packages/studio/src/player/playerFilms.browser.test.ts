@@ -240,25 +240,31 @@ it.each(MODES)("a %s player keeps a video's pixels readable for effects", async 
     ),
   );
   await play(page);
-  await frame.waitForFunction(
-    () => (document.getElementById("clip") as HTMLVideoElement).readyState >= 2,
-    {
-      timeout: 20_000,
-    },
-  );
-  const read = await frame.evaluate(() => {
-    const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = 8;
-    const context = canvas.getContext("2d")!;
-    context.drawImage(document.getElementById("clip") as HTMLVideoElement, 0, 0, 8, 8);
-    try {
-      return { pixel: [...context.getImageData(4, 4, 1, 1).data] };
-    } catch (error) {
-      return { refused: String(error) };
-    }
-  });
+  const read = () =>
+    frame.evaluate(() => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 8;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(document.getElementById("clip") as HTMLVideoElement, 0, 0, 8, 8);
+      try {
+        return { pixel: [...context.getImageData(4, 4, 1, 1).data] };
+      } catch (error) {
+        return { refused: String(error) };
+      }
+    });
+  // Until a frame is decoded the draw reads transparent. A refused read is final, so it ends the wait.
+  let last: Awaited<ReturnType<typeof read>> | undefined;
+  await expect
+    .poll(
+      async () => {
+        last = await read();
+        return "refused" in last || last.pixel[3] !== 0;
+      },
+      { timeout: 10_000, message: "the video never drew a frame" },
+    )
+    .toBe(true);
   // A decoded h.264 red lands within about 16 of pure red per channel.
-  expect(read).toEqual({
+  expect(last).toEqual({
     pixel: [expect.closeTo(255, -1.5), expect.closeTo(0, -1.5), expect.closeTo(0, -1.5), 255],
   });
 });

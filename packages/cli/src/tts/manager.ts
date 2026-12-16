@@ -15,13 +15,13 @@ const MODEL_URLS: Record<string, string> = {
     "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
 };
 
-const MODEL_PINS: Record<string, ModelFile> = {
-  "kokoro-v1.0": {
-    name: "kokoro-v1.0.onnx",
-    bytes: 325_532_387,
-    sha256: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
-  },
+const DEFAULT_MODEL_PIN: ModelFile = {
+  name: "kokoro-v1.0.onnx",
+  bytes: 325_532_387,
+  sha256: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
 };
+
+const MODEL_PINS: Record<string, ModelFile> = { "kokoro-v1.0": DEFAULT_MODEL_PIN };
 
 const VOICES_URL =
   "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin";
@@ -144,6 +144,14 @@ export async function ensureVoices(options?: {
     downloading: "Downloading voice data (~27 MB)...",
     onProgress: options?.onProgress,
   });
+}
+
+/** Where the default model and the voices are cached, with their pinned sizes: what `models list` checks. */
+export function ttsModelFiles(): { path: string; bytes: number }[] {
+  return [
+    { path: join(MODELS_DIR, `${DEFAULT_MODEL}.onnx`), bytes: DEFAULT_MODEL_PIN.bytes },
+    { path: join(VOICES_DIR, VOICES_PIN.name), bytes: VOICES_PIN.bytes },
+  ];
 }
 
 export { MODELS_DIR, DEFAULT_MODEL };

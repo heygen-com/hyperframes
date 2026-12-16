@@ -37,6 +37,12 @@ export function sanitizeDurationSeconds(value: number): number {
   return Number.isFinite(value) && value > 0 && value < LOOP_INFLATED_TIMELINE_SECONDS ? value : 0;
 }
 
+/** A length the file itself declares: any finite positive value, however long. The cap above guards only lengths the
+ *  runtime computed, which a looping scene can inflate; a film that declares two hours or more is that long. */
+export function declaredDurationSeconds(value: number): number {
+  return Number.isFinite(value) && value > 0 ? value : 0;
+}
+
 /**
  * A sub-comp child's audio-group membership, read off its live element.
  *
@@ -337,8 +343,13 @@ export function seekAdapterToRestorePoint(
 export function syncAdapterDuration(
   adapter: PlaybackAdapter,
   setDuration: (d: number) => void,
+  declaredSeconds = 0,
 ): void {
-  const adapterDur = sanitizeDurationSeconds(adapter.getDuration());
+  const reported = adapter.getDuration();
+  const adapterDur =
+    reported > 0 && reported <= declaredDurationSeconds(declaredSeconds)
+      ? reported
+      : sanitizeDurationSeconds(reported);
   if (adapterDur > 0 && adapterDur !== usePlayerStore.getState().duration) {
     setDuration(adapterDur);
   }

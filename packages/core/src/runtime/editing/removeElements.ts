@@ -3,6 +3,12 @@
 import type { EditingElementHandle } from "../editingElement";
 import { elementForHandle } from "../editingHandles";
 import { CLIP_NODES } from "../clipNodes";
+import {
+  findPageCompositionRoot,
+  isMountHost,
+  isMountedCompositionRoot,
+  mountedRootHost,
+} from "../flattenedRoot";
 
 const NEVER_CLIPS = new Set([
   "html",
@@ -17,11 +23,30 @@ const NEVER_CLIPS = new Set([
 ]);
 
 const isRootComposition = (element: Element) =>
-  element.hasAttribute("data-composition-id") &&
-  !element.parentElement?.closest("[data-composition-id]");
+  Boolean(element.ownerDocument && element === findPageCompositionRoot(element.ownerDocument));
+
+const isProtectedRoot = (element: Element) =>
+  isRootComposition(element) || isMountedCompositionRoot(element);
+
+function wrapsProtectedRoot(element: Element): boolean {
+  if (isMountHost(element)) return false;
+  for (const node of element.querySelectorAll("[data-composition-id], [data-hf-inner-root]")) {
+    if (isRootComposition(node)) return true;
+    if (isMountedCompositionRoot(node)) {
+      const host = mountedRootHost(node);
+      if (!host || !element.contains(host)) return true;
+    }
+  }
+  return false;
+}
 
 export function isRemovableNode(element: Element | null): element is Element {
-  return Boolean(element && !NEVER_CLIPS.has(element.localName) && !isRootComposition(element));
+  return Boolean(
+    element &&
+    !NEVER_CLIPS.has(element.localName) &&
+    !isProtectedRoot(element) &&
+    !wrapsProtectedRoot(element),
+  );
 }
 
 function removableClip(element: Element | null): element is Element {

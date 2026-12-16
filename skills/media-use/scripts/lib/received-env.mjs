@@ -15,6 +15,7 @@ import {
   statSync,
 } from "node:fs";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { walkBudget } from "./walk-budget.mjs";
 
 const RECEIVED_RECORD = join(".hyperframes", "received-files.json");
 const RECEIVED_CONTENT = "received-content.json";
@@ -22,8 +23,6 @@ const RECEIVED_STATE_ENV = "HYPERFRAMES_RECEIVED_STATE_FILE";
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const KEPT_RECORDS = "received-records";
 const SHA256 = /^[0-9a-f]{64}$/;
-const WALK_MAX_ENTRIES = 20_000;
-const WALK_MAX_MS = 2_000;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const CODE_FILE = new Set([".html", ".htm", ".xhtml", ".css", ".js", ".mjs", ".cjs", ".svg"]);
@@ -316,6 +315,30 @@ const CREDENTIAL_FOLDERS = new Set([
   ".idea",
 ]);
 const CREDENTIAL_CONFIG_FOLDERS = new Set(["gcloud", "gh"]);
+const KEY_FOLDERS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".docker",
+  ".kube",
+  ".azure",
+  ".oci",
+  ".password-store",
+  ".config/gcloud",
+  ".config/gh",
+  ".config/op",
+  ".config/rclone",
+  ".local/share/keyrings",
+].reduce((byFirst, folder) => {
+  const [first, ...tail] = folder.split("/");
+  return byFirst.set(first, [...(byFirst.get(first) ?? []), tail]);
+}, new Map());
+const inKeyFolder = (segments) =>
+  segments.some((segment, at) =>
+    KEY_FOLDERS.get(segment)?.some((tail) =>
+      tail.every((name, i) => segments[at + 1 + i] === name),
+    ),
+  );
 const KEY_FILE =
   /^(?:id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx))$/;
 const SECRET_STORE_FILE = /\.(?:tfstate(?:\.backup)?|tfvars(?:\.json)?)$/;
@@ -334,11 +357,10 @@ const BUILD_OUTPUT_FOLDERS = new Set([
 const LOADED_ASSET_TYPE =
   /.\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|heic|heif|mp4|m4v|mov|webm|mkv|mxf|avi|mp3|wav|m4a|aac|ogg|oga|opus|flac|woff2?|ttf|otf|css|m?js|cjs)$/;
 
-const isVcsOrSecretPath = (relPath) =>
-  pathSegments(relPath).some((segment) => segment === ".git" || segment.startsWith(".env"));
+const isVcsOrSecretPath = (segments) =>
+  segments.some((segment) => segment === ".git" || segment.startsWith(".env"));
 
-function isCredentialOrToolStatePath(relPath) {
-  const segments = pathSegments(relPath);
+function isCredentialOrToolStatePath(segments) {
   const name = segments.at(-1) ?? "";
   return (
     CREDENTIAL_FILES.has(name) ||
@@ -365,8 +387,9 @@ function isStudioOwnFile(path) {
 }
 
 export function isStudioPrivatePath(relPath) {
-  if (isVcsOrSecretPath(relPath) || isCredentialOrToolStatePath(relPath)) return true;
   const segments = pathSegments(relPath);
+  if (isVcsOrSecretPath(segments) || isCredentialOrToolStatePath(segments)) return true;
+  if (inKeyFolder(segments)) return true;
   const inside = !isAbsolute(relPath) && !/^\.\.[. ]*$/.test(relPath.split(/[\\/]/, 1)[0] ?? "");
   const name = segments.at(-1) ?? "";
   const loadedType = !name.startsWith(".") && LOADED_ASSET_TYPE.test(name);
@@ -392,8 +415,7 @@ function mayHoldLoadedFiles(start, folder) {
 }
 
 function recordsBelow(start, states) {
-  const deadline = Date.now() + WALK_MAX_MS;
-  let seen = 0;
+  const withinBudget = walkBudget();
   const records = [];
   const pending = [start];
   for (let dir = pending.pop(); dir !== undefined; dir = pending.pop()) {
@@ -406,8 +428,7 @@ function recordsBelow(start, states) {
     } catch {
       return null;
     }
-    seen += folders.length;
-    if (seen > WALK_MAX_ENTRIES || Date.now() > deadline) return null;
+    if (!withinBudget(folders.length)) return null;
     const record = dir === start ? null : readRecord(dir, true, states);
     if (record) records.push(nestedRecord(start, dir, record));
     pending.push(...folders);

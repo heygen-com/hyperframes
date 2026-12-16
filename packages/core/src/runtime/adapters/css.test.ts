@@ -196,8 +196,12 @@ describe("css adapter", () => {
     el.setAttribute("data-start", "1");
     el.style.animationName = "slide";
 
-    const setup = (initial: Animation[]) => {
+    beforeEach(() => {
+      // makeAnimation reads the computed name before setup receives the animation.
       document.body.appendChild(el);
+    });
+
+    const setup = (initial: Animation[]) => {
       vi.spyOn(window, "getComputedStyle").mockImplementation(() => {
         return { animationName: "slide" } as CSSStyleDeclaration;
       });

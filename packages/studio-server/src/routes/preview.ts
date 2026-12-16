@@ -1,7 +1,7 @@
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { Readable } from "node:stream";
@@ -13,8 +13,6 @@ import {
   INLINED_FILE_ATTR,
   RUNTIME_BOOTSTRAP_ATTR,
   insertBeforeCloseTag,
-  insertRuntimeTag,
-  stripEmbeddedRuntimeScripts,
   type BundleOptions,
 } from "@hyperframes/core/compiler";
 import {
@@ -32,8 +30,10 @@ import {
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  PREVIEW_PROXY_REV_HEADER,
   PREVIEW_PROXY_STILL_PARAM,
   parsePreviewProxyBox,
+  parseProxyPriorityHeader,
 } from "@hyperframes/core";
 import {
   GSAP_BASE_URL_META,
@@ -50,25 +50,23 @@ import {
   findStartTags,
   headContentStart,
   injectTagsAtHeadStart,
+  withDocumentSecret,
+  withPreviewRuntime,
 } from "@hyperframes/core/compiler/html-document";
 import { hasAuthoredCode } from "../helpers/authoredCode.js";
 import { THUMBNAIL_NO_AUTHORED_CODE_META } from "../helpers/screenshotClip.js";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
-import {
-  isPrivateProjectFile,
-  isProjectRootMissing,
-  projectRelativePath,
-  resolveWithinProject,
-} from "../helpers/safePath.js";
+import { isProjectRootMissing, projectRelativePath } from "../helpers/safePath.js";
 import {
   isPrivateProjectFileOff,
   resolveExistingProjectFileOff,
+  resolveWithinProjectOff,
   statOrNull,
 } from "../helpers/projectDisk.js";
 import { getMimeType } from "../helpers/mime.js";
 import { servesProjectPath } from "../helpers/outsideFile.js";
 import { serveWhileOpen } from "../helpers/servedFiles.js";
-import { openRangeEnd } from "../helpers/mediaRange.js";
+import { isMedia, openRangeEnd } from "../helpers/mediaRange.js";
 import { hasBaseElement } from "../helpers/subComposition.js";
 import { isCompositionPath } from "../helpers/hfIdPersist.js";
 import {
@@ -76,6 +74,7 @@ import {
   ROOT_PREVIEW_DEADLINE_MS,
   SUB_COMPOSITION_DEADLINE_MS,
   SubCompositionDeadlineError,
+  warmSubCompositionWorker,
   withinDeadline,
 } from "../helpers/subCompositionBuild.js";
 import { withRootImportMap } from "../helpers/rootImportMap.js";
@@ -94,12 +93,11 @@ import {
   STUDIO_MOTION_PATH,
 } from "../helpers/studioMotionRenderScript.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
-import { settledFileTag } from "../helpers/fileVersion.js";
-import {
-  recordPreviewBuilt,
-  recordPreviewRead,
-  recordPreviewReadsOff,
-} from "../helpers/previewReads.js";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
+import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
+import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
+import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
+import { recordPreviewBuiltOff, recordPreviewReadsOff } from "../helpers/previewReads.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { injectPreviewVariables } from "../helpers/previewVariables.js";
 import {
@@ -128,11 +126,19 @@ import {
   proxyEtagSalt,
   resolvePreviewMediaCodecProbeCache,
   type PreviewApiAdapter,
+  type PreviewBuildStep,
 } from "../helpers/mediaProxyPreview.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { previewRefusalPage, previewRuntimeTag } from "../helpers/previewErrorPage.js";
+import { previewRefusalPage } from "../helpers/previewErrorPage.js";
+import {
+  createPreviewDocumentTickets,
+  frameDocumentLoad,
+  loadAskedByStudio,
+  PREVIEW_DOCUMENT_PARAM,
+} from "../helpers/previewDocumentTickets.js";
 import { isCompositionTooLargeError } from "@hyperframes/core/compiler/composition-size-limit";
 import { lazyPreviewImages } from "../helpers/lazyPreviewImages.js";
+import { streamPreviewResponse } from "../helpers/streamPreviewShell.js";
 import { corsProjectVideos } from "../helpers/captureVideos.js";
 import { createJobSlots, JobAbandonedError, JobQueueFullError } from "../helpers/jobSlots.js";
 
@@ -140,10 +146,11 @@ const PROJECT_SIGNATURE_META = "hyperframes-project-signature";
 const runStillJob = createJobSlots(4, 16);
 
 function unbuiltMainHtml(html: string): string {
-  if (!/data-composition-file/i.test(html)) return ensureHfIds(html);
-  const { document } = parseHTML(html);
+  const stamped = ensureHfIds(html);
+  if (!/data-composition-file/i.test(stamped)) return stamped;
+  const { document } = parseHTML(stamped);
   dropAuthoredCompositionFiles(document as unknown as Document);
-  return ensureHfIds(document.toString());
+  return document.toString();
 }
 
 function escapeGsapUrl(url: string): string {
@@ -191,11 +198,6 @@ function parseStudioMotionManifestContent(content: string): {
   } catch {
     return { hasMotion: false, hasCustomEase: false };
   }
-}
-
-/** Preview hooks must install before authored head scripts register media consumers. */
-export function withPreviewRuntime(html: string, runtimeUrl: string): string {
-  return insertRuntimeTag(stripEmbeddedRuntimeScripts(html), previewRuntimeTag(runtimeUrl), true);
 }
 
 function injectScriptTagIntoHead(html: string, scriptTag: string): string {
@@ -523,10 +525,10 @@ const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
 addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
-if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage({source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:message},"*")}catch(_){}
-var name=e.error&&e.error.constructor&&e.error.constructor.name,path="";
-try{var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
-kinds.push({name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"})});})();</script>`;
+var name,path="";
+try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
+var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
+if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage({source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:message,origin:kind.origin},"*")}catch(_){}});})();</script>`;
 
 export function injectStudioPreviewAugmentations(
   html: string,
@@ -583,6 +585,18 @@ export function injectStudioPreviewAugmentations(
   return studioMotion ? injectStudioMotionScript(withPlugin, studioMotion.script) : withPlugin;
 }
 
+function orPastDeadline<T>(
+  work: Promise<T>,
+  deadline: number,
+  compPath: string,
+  without: T,
+): Promise<T> {
+  return withinDeadline(work, deadline, compPath).catch((error) => {
+    if (error instanceof SubCompositionDeadlineError) return without;
+    throw error;
+  });
+}
+
 async function transformPreviewHtml(
   html: string,
   adapter: StudioApiAdapter,
@@ -602,29 +616,34 @@ async function transformPreviewHtml(
   }
 }
 
-function resolveProjectMainHtml(
+async function resolveProjectMainFileOff(
   projectDir: string,
   projectId: string,
-): { html: string; compositionPath: string } | null {
+): Promise<{ filePath: string; compositionPath: string } | null> {
   const indexPath = join(projectDir, "index.html");
   const blockHtmlPath = join(projectDir, `${projectId}.html`);
-  recordPreviewRead(projectDir, indexPath);
-  recordPreviewRead(projectDir, blockHtmlPath);
-  const existsAndNotPrivate = (file: string) =>
-    existsSync(file) && !isPrivateProjectFile(projectDir, file);
-  if (existsAndNotPrivate(indexPath)) {
-    return {
-      html: readFileSync(indexPath, "utf-8"),
-      compositionPath: "index.html",
-    };
+  await recordPreviewReadsOff(projectDir, [indexPath, blockHtmlPath]);
+  const existsAndNotPrivate = async (file: string) =>
+    (await statOrNull(file)) !== null && !(await isPrivateProjectFileOff(projectDir, file));
+  if (await existsAndNotPrivate(indexPath)) {
+    return { filePath: indexPath, compositionPath: "index.html" };
   }
-  if (existsAndNotPrivate(blockHtmlPath)) {
-    return {
-      html: readFileSync(blockHtmlPath, "utf-8"),
-      compositionPath: `${projectId}.html`,
-    };
+  if (await existsAndNotPrivate(blockHtmlPath)) {
+    return { filePath: blockHtmlPath, compositionPath: `${projectId}.html` };
   }
   return null;
+}
+
+async function resolveProjectMainHtmlOff(
+  projectDir: string,
+  projectId: string,
+): Promise<{ html: string; compositionPath: string } | null> {
+  const found = await resolveProjectMainFileOff(projectDir, projectId);
+  if (!found) return null;
+  return {
+    html: await readFile(found.filePath, "utf-8"),
+    compositionPath: found.compositionPath,
+  };
 }
 
 /** The bundler options every adapter's `bundle()` uses. This route serves project files under a
@@ -667,21 +686,162 @@ function resolvePreviewGsap(adapter: PreviewApiAdapter): {
   return { gsapBaseUrl, gsapMirror: gsapBaseUrl };
 }
 
+interface StepTiming {
+  step: PreviewBuildStep;
+  durationMs: number;
+}
+
+interface BuiltPreview {
+  html: string;
+  timings: StepTiming[];
+  cacheable: boolean;
+}
+
+async function runPreviewStep<T>(
+  adapter: PreviewApiAdapter,
+  timings: StepTiming[],
+  step: PreviewBuildStep,
+  bytes: (() => number) | null,
+  run: () => Promise<T>,
+): Promise<T> {
+  const started = performance.now();
+  try {
+    const trace = adapter.tracePreviewStep;
+    if (!trace) return await run();
+    let resolved = false;
+    let result!: T;
+    let runFailed = false;
+    const runOnce = async () => {
+      try {
+        result = await run();
+        resolved = true;
+        return result;
+      } catch (error) {
+        runFailed = true;
+        throw error;
+      }
+    };
+    try {
+      return await trace(step, bytes ? bytes() : null, runOnce);
+    } catch (error) {
+      if (runFailed) throw error;
+      console.warn(`[Studio] preview tracePreviewStep(${step}) failed:`, error);
+      return resolved ? result : await run();
+    }
+  } finally {
+    timings.push({ step, durationMs: performance.now() - started });
+  }
+}
+
+async function injectMediaCodecMapWithinDeadline(
+  html: string,
+  adapter: PreviewApiAdapter,
+  projectDir: string,
+  compPath: string,
+  probeCache: ReturnType<typeof resolvePreviewMediaCodecProbeCache>,
+  deadline: number,
+): Promise<{ html: string; timedOut: boolean }> {
+  const cancel = new AbortController();
+  try {
+    return {
+      html: await withinDeadline(
+        injectMediaCodecMap(html, adapter, projectDir, compPath, probeCache, cancel.signal),
+        deadline,
+        compPath,
+      ),
+      timedOut: false,
+    };
+  } catch (error) {
+    if (error instanceof SubCompositionDeadlineError) {
+      cancel.abort();
+      return { html, timedOut: true };
+    }
+    throw error;
+  }
+}
+
+async function signatureMatchesWithinDeadline(
+  projectDir: string,
+  signature: string,
+  deadline: number,
+  compPath: string,
+): Promise<boolean> {
+  const cancel = new AbortController();
+  try {
+    return (
+      (await withinDeadline(
+        createProjectSignatureAsync(projectDir, undefined, cancel.signal),
+        deadline,
+        compPath,
+      )) === signature
+    );
+  } catch (error) {
+    if (error instanceof SubCompositionDeadlineError) {
+      cancel.abort();
+      return false;
+    }
+    throw error;
+  }
+}
+
+function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined {
+  if (!timings?.length) return undefined;
+  return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
+}
+
 export function registerPreviewRoutes(
   api: Hono,
   adapter: PreviewApiAdapter,
   {
     sandboxThumbnailCaptures = false,
+    rootPreviewDeadlineMs,
     subCompositionDeadlineMs,
-  }: { sandboxThumbnailCaptures?: boolean; subCompositionDeadlineMs?: number } = {},
+  }: {
+    sandboxThumbnailCaptures?: boolean;
+    rootPreviewDeadlineMs?: number;
+    subCompositionDeadlineMs?: number;
+  } = {},
 ): void {
   const { gsapBaseUrl, gsapMirror } = resolvePreviewGsap(adapter);
   const gsapSource = `${gsapBaseUrl}|${gsapMirror ?? "unset"}`;
   const gsapEtagSalt = `:gsap:${createHash("sha1").update(gsapSource).digest("hex").slice(0, 12)}`;
-  const previewCacheHeaders = (etag: string) => ({
-    "Cache-Control": "private, no-cache",
-    ETag: etag,
-  });
+  const previewCacheHeaders = (etag: string, timings?: readonly StepTiming[]) => {
+    const serverTiming = serverTimingHeader(timings);
+    return {
+      "Cache-Control": "private, no-cache",
+      ETag: etag,
+      ...(serverTiming && { "Server-Timing": serverTiming }),
+    };
+  };
+  const previewNoStoreHeaders = (timings?: readonly StepTiming[]) => {
+    const serverTiming = serverTimingHeader(timings);
+    return {
+      "Cache-Control": "no-store",
+      ...(serverTiming && { "Server-Timing": serverTiming }),
+    };
+  };
+  const tickets = createPreviewDocumentTickets();
+  api.get("/projects/:id/preview-ticket", (c) =>
+    c.json(tickets.mint(c.req.param("id"), c.req.query("path")), 200, {
+      "Cache-Control": "no-store",
+    }),
+  );
+  const spendFrameTicket = (c: Context, path: string): string | null | undefined => {
+    const ticket = c.req.query(PREVIEW_DOCUMENT_PARAM);
+    if (ticket === undefined || !frameDocumentLoad(c.req.raw.headers)) return undefined;
+    const secret = tickets.spend(ticket, c.req.param("id") ?? "", path);
+    return loadAskedByStudio(c.req.raw.headers) ? secret : null;
+  };
+  const ticketed = (c: Context, path: string) => {
+    const secret = spendFrameTicket(c, path);
+    if (secret === undefined) return null;
+    return (html: string, timings?: readonly StepTiming[]) =>
+      c.html(
+        secret ? withDocumentSecret(html, secret, adapter.runtimeUrl) : html,
+        200,
+        previewNoStoreHeaders(timings),
+      );
+  };
 
   // One probe cache per server instance (this function runs once per
   // registered API), reused across every preview request so the mtime-cache
@@ -698,7 +858,7 @@ export function registerPreviewRoutes(
   };
 
   // Concurrent requests for one document (an early prefetch and the player's own load) share a build.
-  const previewBuilds = new Map<string, Promise<string | null>>();
+  const previewBuilds = new Map<string, Promise<BuiltPreview | null>>();
 
   // fallow-ignore-next-line complexity
   async function buildPreview(
@@ -707,10 +867,11 @@ export function registerPreviewRoutes(
     builtKey: string,
     capture: boolean,
     signature: string,
-  ): Promise<string | null> {
-    const diskMain = resolveProjectMainHtml(project.dir, project.id);
-
-    const rootDeadline = performance.now() + ROOT_PREVIEW_DEADLINE_MS;
+  ): Promise<BuiltPreview | null> {
+    const diskMainFile = await resolveProjectMainFileOff(project.dir, project.id);
+    warmSubCompositionWorker();
+    const timings: StepTiming[] = [];
+    const rootDeadline = performance.now() + (rootPreviewDeadlineMs ?? ROOT_PREVIEW_DEADLINE_MS);
     try {
       const reads: string[] = [];
       let bundled = await withinDeadline(
@@ -722,38 +883,57 @@ export function registerPreviewRoutes(
           })
           .finally(() => recordPreviewReadsOff(project.dir, reads)),
         rootDeadline,
-        "index.html",
+        diskMainFile?.compositionPath ?? "index.html",
       );
-      let mainCompositionPath = "index.html";
+      let mainCompositionPath = diskMainFile?.compositionPath ?? "index.html";
       if (!bundled) {
-        if (!diskMain) return null;
-        bundled = unbuiltMainHtml(diskMain.html);
-        mainCompositionPath = diskMain.compositionPath;
+        if (!diskMainFile) return null;
+        bundled = unbuiltMainHtml(await readFile(diskMainFile.filePath, "utf-8"));
+        mainCompositionPath = diskMainFile.compositionPath;
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
-      const based = await runOffThread(
-        { kind: "base", html: bundled, projectId: project.id, runtimeUrl: adapter.runtimeUrl },
-        rootDeadline,
-        mainCompositionPath,
+      const based = await runPreviewStep(
+        adapter,
+        timings,
+        "base",
+        () => Buffer.byteLength(bundled!),
+        () =>
+          runOffThread(
+            {
+              kind: "base",
+              html: bundled!,
+              projectId: project.id,
+              projectDir: project.dir,
+              runtimeUrl: adapter.runtimeUrl,
+            },
+            rootDeadline,
+            mainCompositionPath,
+          ),
       );
       bundled = based.html;
       await recordPreviewReadsOff(project.dir, based.references);
-      recordPreviewBuilt(project.dir);
+      await recordPreviewBuiltOff(project.dir);
 
       // The passes that parse the page run on the build worker (a capture page builds while a film plays); the
       // host's transform and the media probes stay here.
-      const transformed = await transformPreviewHtml(
-        bundled,
-        adapter,
-        project,
+      const transformed = await withinDeadline(
+        transformPreviewHtml(bundled, adapter, project, mainCompositionPath),
+        rootDeadline,
         mainCompositionPath,
+      );
+      const pathFree = await runPreviewStep(
+        adapter,
+        timings,
+        "path-check",
+        () => Buffer.byteLength(transformed),
+        () => provesNoPathTween(transformed, project.dir, rootDeadline),
       );
       const options = {
         capture,
         gsapBaseUrl,
         gsapMirror,
         sandboxedCapture: sandboxThumbnailCaptures,
-        pathFree: await provesNoPathTween(transformed, project.dir, rootDeadline),
+        pathFree,
       };
       const job = {
         runtimeUrl: adapter.runtimeUrl,
@@ -761,52 +941,95 @@ export function registerPreviewRoutes(
         projectDir: project.dir,
         compPath: mainCompositionPath,
       };
-      bundled = await runOffThread(
-        {
-          kind: "finish",
-          html: transformed,
-          ...job,
-          options,
-          ...(previewVariables && { variables: previewVariables }),
-        },
-        rootDeadline,
-        mainCompositionPath,
-      );
-      bundled = await injectMediaCodecMap(
-        bundled,
+      bundled = await runPreviewStep(
         adapter,
-        project.dir,
-        mainCompositionPath,
-        mediaCodecProbeCache,
+        timings,
+        "finish",
+        () => Buffer.byteLength(transformed),
+        () =>
+          runOffThread(
+            {
+              kind: "finish",
+              html: transformed,
+              ...job,
+              options,
+              ...(previewVariables && { variables: previewVariables }),
+            },
+            rootDeadline,
+            mainCompositionPath,
+          ),
       );
-      const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
-      bundled = await runOffThread(
-        { kind: "parts", html: bundled, ignore },
-        rootDeadline,
-        mainCompositionPath,
+      const probed = await runPreviewStep(
+        adapter,
+        timings,
+        "media-probe",
+        () => Buffer.byteLength(bundled!),
+        () =>
+          injectMediaCodecMapWithinDeadline(
+            bundled!,
+            adapter,
+            project.dir,
+            mainCompositionPath,
+            mediaCodecProbeCache,
+            rootDeadline,
+          ),
       );
-      if ((await createProjectSignatureAsync(project.dir)) === signature) {
-        rememberPreview(builtKey, bundled);
-        if (!capture) adapter.previewDocuments?.write(builtKey, bundled);
+      bundled = probed.html;
+      if (!probed.timedOut && performance.now() < rootDeadline) {
+        const ignore = [`meta[name="${PROJECT_SIGNATURE_META}"]`];
+        bundled = await runPreviewStep(
+          adapter,
+          timings,
+          "parts",
+          () => Buffer.byteLength(bundled!),
+          () =>
+            runOffThread(
+              { kind: "parts", html: bundled!, ignore },
+              rootDeadline,
+              mainCompositionPath,
+            ),
+        );
       }
-      return bundled;
+      const unchanged =
+        !probed.timedOut &&
+        performance.now() < rootDeadline &&
+        (await runPreviewStep(adapter, timings, "post-signature", null, () =>
+          signatureMatchesWithinDeadline(project.dir, signature, rootDeadline, mainCompositionPath),
+        ));
+      if (unchanged) {
+        rememberPreview(builtKey, bundled);
+        if (!capture) await adapter.previewDocuments?.write(builtKey, bundled);
+      }
+      return { html: bundled, timings, cacheable: unchanged };
     } catch (error) {
       if (isCompositionTooLargeError(error))
-        return previewRefusalPage(error.message, adapter.runtimeUrl);
+        return {
+          html: previewRefusalPage(error.message, adapter.runtimeUrl),
+          timings,
+          cacheable: false,
+        };
       console.warn("[Studio] preview build failed, building from the saved file:", error);
       // Re-read disk on bundle failure so we serve the latest file content,
       // not the pre-request snapshot that may have been saved over.
-      const fallback = resolveProjectMainHtml(project.dir, project.id);
+      const fallback = await resolveProjectMainHtmlOff(project.dir, project.id);
       if (fallback) {
         const fallbackHtml = withPreviewRuntime(
           withPreviewBase(unbuiltMainHtml(fallback.html), project.id),
           adapter.runtimeUrl,
         );
-        const fallbackPage = await transformPreviewHtml(
-          fallbackHtml,
-          adapter,
-          project,
+        const deadline = performance.now() + SUB_COMPOSITION_DEADLINE_MS;
+        const fallbackPage = await orPastDeadline(
+          transformPreviewHtml(fallbackHtml, adapter, project, fallback.compositionPath),
+          deadline,
           fallback.compositionPath,
+          fallbackHtml,
+        );
+        const fallbackPathFree = await runPreviewStep(
+          adapter,
+          timings,
+          "path-check",
+          () => Buffer.byteLength(fallbackPage),
+          () => provesNoPathTween(fallbackPage, project.dir, rootDeadline),
         );
         let fallbackAugmented = injectStudioPreviewAugmentations(
           fallbackPage,
@@ -819,20 +1042,28 @@ export function registerPreviewRoutes(
             gsapBaseUrl,
             gsapMirror,
             sandboxedCapture: sandboxThumbnailCaptures,
-            pathFree: await provesNoPathTween(fallbackPage, project.dir),
+            pathFree: fallbackPathFree,
           },
         );
         if (previewVariables) {
           fallbackAugmented = injectPreviewVariables(fallbackAugmented, previewVariables);
         }
-        fallbackAugmented = await injectMediaCodecMap(
-          fallbackAugmented,
+        const fallbackProbed = await runPreviewStep(
           adapter,
-          project.dir,
-          fallback.compositionPath,
-          mediaCodecProbeCache,
+          timings,
+          "media-probe",
+          () => Buffer.byteLength(fallbackAugmented),
+          () =>
+            injectMediaCodecMapWithinDeadline(
+              fallbackAugmented,
+              adapter,
+              project.dir,
+              fallback.compositionPath,
+              mediaCodecProbeCache,
+              rootDeadline,
+            ),
         );
-        return fallbackAugmented;
+        return { html: fallbackProbed.html, timings, cacheable: false };
       }
       return null;
     }
@@ -855,8 +1086,20 @@ export function registerPreviewRoutes(
       stills ? injectTagsAtHeadStart(html, `<meta name="${CAPTURE_STILLS}">`) : html;
 
     const etag = `"preview:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}${stills ? ":stills" : ""}"`;
+    const secret = spendFrameTicket(c, "");
+    const once = secret !== undefined;
+    const finalizeHtml = (html: string) => {
+      const next = marked(html);
+      return secret ? withDocumentSecret(next, secret, adapter.runtimeUrl) : next;
+    };
+    const answer = (html: string, timings?: readonly StepTiming[], cacheable = true) =>
+      c.html(
+        finalizeHtml(html),
+        200,
+        !once && cacheable ? previewCacheHeaders(etag, timings) : previewNoStoreHeaders(timings),
+      );
     const ifNoneMatch = c.req.header("If-None-Match");
-    if (ifNoneMatch === etag) {
+    if (!once && ifNoneMatch === etag) {
       return new Response(null, {
         status: 304,
         headers: previewCacheHeaders(etag),
@@ -866,7 +1109,7 @@ export function registerPreviewRoutes(
     const cached = builtPreviews.get(builtKey) ?? (await adapter.previewDocuments?.read(builtKey));
     if (cached) {
       rememberPreview(builtKey, cached);
-      return c.html(marked(cached), 200, previewCacheHeaders(etag));
+      return answer(cached);
     }
     let pending = previewBuilds.get(builtKey);
     if (!pending) {
@@ -875,9 +1118,21 @@ export function registerPreviewRoutes(
       );
       previewBuilds.set(builtKey, pending);
     }
-    const html = await pending;
-    if (!html) return c.text("not found", 404);
-    return c.html(marked(html), 200, previewCacheHeaders(etag));
+    if (adapter.streamPreviewShell && !capture && c.req.method === "GET") {
+      const hasEntry =
+        (await statOrNull(join(project.dir, "index.html")))?.isFile() ||
+        (await statOrNull(join(project.dir, `${project.id}.html`)))?.isFile();
+      if (hasEntry) {
+        return streamPreviewResponse({
+          runtimeUrl: adapter.runtimeUrl,
+          gsapBaseUrl,
+          pending: pending.then((built) => (built ? finalizeHtml(built.html) : null)),
+        });
+      }
+    }
+    const built = await pending;
+    if (!built) return c.text("not found", 404);
+    return answer(built.html, built.timings, built.cacheable);
   });
 
   // Sub-composition preview
@@ -892,10 +1147,11 @@ export function registerPreviewRoutes(
     if (vars.error !== undefined) return c.json({ error: vars.error }, 400);
     const previewVariables = vars.values;
     const requested = requestSubPath(c.req.url, "projects/:id/preview/comp");
-    const compFile = requested === null ? null : resolveWithinProject(project.dir, requested);
+    const compFile =
+      requested === null ? null : await resolveWithinProjectOff(project.dir, requested);
     // The sub-composition document takes its head from the root.
     await recordPreviewReadsOff(project.dir, compFile ? [compFile, "index.html"] : ["index.html"]);
-    if (!compFile || !existsSync(compFile) || !statSync(compFile).isFile()) {
+    if (!compFile || !(await statOrNull(compFile))?.isFile()) {
       return c.text("not found", 404);
     }
     const compPath = projectRelativePath(project.dir, compFile);
@@ -907,8 +1163,9 @@ export function registerPreviewRoutes(
     const compPathHash = createHash("sha1").update(compPath).digest("hex");
     const capture = c.req.query(PREVIEW_CAPTURE_PARAM) !== undefined;
     const etag = `"comp:v2:${compPathHash}:${signature}${gsapEtagSalt}${variablesEtagSalt(vars.raw)}${capture ? ":capture" : ""}"`;
+    const once = ticketed(c, `comp/${compPath}`);
     const ifNoneMatch = c.req.header("If-None-Match");
-    if (ifNoneMatch === etag) {
+    if (!once && ifNoneMatch === etag) {
       return new Response(null, {
         status: 304,
         headers: previewCacheHeaders(etag),
@@ -920,11 +1177,14 @@ export function registerPreviewRoutes(
     // has one deadline, the host's transform and the media probes included.
     const deadline = performance.now() + (subCompositionDeadlineMs ?? SUB_COMPOSITION_DEADLINE_MS);
     const job = { projectDir: project.dir, compPath, runtimeUrl: adapter.runtimeUrl };
+    const timings: StepTiming[] = [];
     try {
-      const built = await runOffThread(
-        { kind: "build", ...job, compFile, baseHref, gsapBaseUrl },
-        deadline,
-        compPath,
+      const built = await runPreviewStep(adapter, timings, "build", null, () =>
+        runOffThread(
+          { kind: "build", ...job, compFile, baseHref, gsapBaseUrl },
+          deadline,
+          compPath,
+        ),
       );
       if (!built) return c.text("not found", 404);
       if ("refused" in built)
@@ -935,34 +1195,67 @@ export function registerPreviewRoutes(
         deadline,
         compPath,
       );
+      const pathFree = await runPreviewStep(
+        adapter,
+        timings,
+        "path-check",
+        () => Buffer.byteLength(transformed),
+        () => provesNoPathTween(transformed, project.dir, deadline),
+      );
       const options = {
         capture,
         gsapBaseUrl,
         gsapMirror,
         sandboxedCapture: sandboxThumbnailCaptures,
-        pathFree: await provesNoPathTween(transformed, project.dir, deadline),
+        pathFree,
       };
       const finish = { kind: "finish" as const, ...job, html: transformed, signature, options };
-      const html = await runOffThread(
-        { ...finish, ...(previewVariables && { variables: previewVariables }) },
-        deadline,
-        compPath,
-      );
-      const probed = injectMediaCodecMap(
-        html,
+      const html = await runPreviewStep(
         adapter,
-        project.dir,
-        compPath,
-        mediaCodecProbeCache,
+        timings,
+        "finish",
+        () => Buffer.byteLength(transformed),
+        () =>
+          runOffThread(
+            { ...finish, ...(previewVariables && { variables: previewVariables }) },
+            deadline,
+            compPath,
+          ),
       );
-      return c.html(
-        await withinDeadline(probed, deadline, compPath),
-        200,
-        previewCacheHeaders(etag),
+      const page = await runPreviewStep(
+        adapter,
+        timings,
+        "media-probe",
+        () => Buffer.byteLength(html),
+        () => {
+          const cancel = new AbortController();
+          return withinDeadline(
+            injectMediaCodecMap(
+              html,
+              adapter,
+              project.dir,
+              compPath,
+              mediaCodecProbeCache,
+              cancel.signal,
+            ),
+            deadline,
+            compPath,
+          ).catch((error) => {
+            if (error instanceof SubCompositionDeadlineError) cancel.abort();
+            throw error;
+          });
+        },
       );
+      return once ? once(page, timings) : c.html(page, 200, previewCacheHeaders(etag, timings));
     } catch (error) {
-      if (error instanceof SubCompositionDeadlineError)
-        return c.text(error.message, 503, error.queued ? { "Retry-After": "5" } : undefined);
+      if (error instanceof SubCompositionDeadlineError) {
+        const serverTiming = serverTimingHeader(timings);
+        const headers = {
+          ...(error.queued && { "Retry-After": "5" }),
+          ...(serverTiming && { "Server-Timing": serverTiming }),
+        };
+        return c.text(error.message, 503, Object.keys(headers).length ? headers : undefined);
+      }
       throw error;
     }
   });
@@ -974,9 +1267,10 @@ export function registerPreviewRoutes(
     if (!project) return c.json({ error: "not found" }, 404);
     const subPath = requestSubPath(c.req.url, "projects/:id/preview");
     if (subPath === null) return c.text("not found", 404);
+    spendFrameTicket(c, subPath);
     // A link out of the project serves what a render of it brings in. Composition source files still
     // use resolveWithinProject because saves write their data-hf-id values.
-    const candidate = resolve(project.dir, subPath);
+    const candidate = await fileInAnyUnicodeFormOff(project.dir, resolve(project.dir, subPath));
     const file = (await servesProjectPath(adapter, project.dir, candidate)) ? candidate : null;
     if (!file) return c.text("not found", 404);
     if (await isPrivateProjectFileOff(project.dir, file)) {
@@ -1014,13 +1308,23 @@ export function registerPreviewRoutes(
     const lightRequested = c.req.query(PREVIEW_PROXY_LIGHT_PARAM) !== undefined;
     if (
       proxyBox === null ||
-      (proxyBox && proxyParam === undefined) ||
+      (proxyBox && (proxyParam === undefined || proxyParam === "audio")) ||
       (lightRequested && !proxyBox)
     ) {
       return c.text("not found", 404);
     }
+    const rev = c.req.query(PREVIEW_ASSET_REVISION_PARAM);
+    const address =
+      proxyParam === undefined ? null : copyAddress(file, proxyParam, boxParam, lightRequested);
+    const keptForOldPage =
+      address &&
+      rev !== undefined &&
+      rev !== fileStatStamp(stat) &&
+      !c.req.query(PREVIEW_PROXY_STILL_PARAM)
+        ? await copyGivenUnderOldRev(address, rev)
+        : null;
     let proxyVariant: ProxyVariant | undefined;
-    if (proxyParam !== undefined) {
+    if (proxyParam !== undefined && !keptForOldPage) {
       if (
         !isProxyVariantRequest(proxyParam) ||
         !contentType.startsWith("video/") ||
@@ -1029,7 +1333,11 @@ export function registerPreviewRoutes(
         return c.text("not found", 404);
       }
       const facts = await probeAssetCodec(file, undefined, mediaCodecProbeCache);
-      const eligibility = decideMediaProxyEligibility(facts, lightRequested ? proxyBox : undefined);
+      const eligibility = decideMediaProxyEligibility(
+        facts,
+        lightRequested ? proxyBox : undefined,
+        proxyParam,
+      );
       if (!eligibility.eligible) {
         return c.text(`media proxy unavailable: ${eligibility.reason}`, 422);
       }
@@ -1044,7 +1352,13 @@ export function registerPreviewRoutes(
     const stillParam = c.req.query(PREVIEW_PROXY_STILL_PARAM);
     if (stillParam !== undefined) {
       const at = Number(stillParam);
-      if (stillParam === "" || !Number.isFinite(at) || at < 0 || !proxyVariant) {
+      if (
+        stillParam === "" ||
+        !Number.isFinite(at) ||
+        at < 0 ||
+        !proxyVariant ||
+        proxyVariant === "audio"
+      ) {
         return c.text("not found", 404);
       }
       try {
@@ -1069,10 +1383,12 @@ export function registerPreviewRoutes(
     }
 
     const tag = settledFileTag(stat);
-    const etag = tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
-    const cacheHeaders: Record<string, string> = isText
-      ? { "Cache-Control": "no-store" }
-      : { "Cache-Control": "private, no-cache", ...(etag && { ETag: etag }) };
+    const etag = !keptForOldPage && tag && `"${tag}${proxyEtagSalt(proxyVariant, proxyBox)}"`;
+    const outOfDiskCache = isText || isMedia(contentType);
+    const cacheHeaders: Record<string, string> = {
+      "Cache-Control": outOfDiskCache ? "no-store" : "private, no-cache",
+      ...(!isText && etag && { ETag: etag }),
+    };
 
     if (!isText && etag) {
       const ifNoneMatch = c.req.header("If-None-Match");
@@ -1084,8 +1400,8 @@ export function registerPreviewRoutes(
     // Resolve to the cached proxy (transcoding on miss) only after the 404/304
     // shortcuts above — the source's own mtime+size already salts the etag,
     // so a 304 never needs to await a transcode at all.
-    let servedPath = file;
-    let servedContentType = contentType;
+    let servedPath = keptForOldPage?.path ?? file;
+    let servedContentType = keptForOldPage?.contentType ?? contentType;
     if (proxyVariant !== undefined) {
       try {
         // A cached copy settles before any timer; a transcode never holds one of
@@ -1093,8 +1409,7 @@ export function registerPreviewRoutes(
         if (c.req.query(PREVIEW_PROXY_RETRY_PARAM) !== undefined) {
           await retryProxyCopy(project.dir, file, proxyVariant, proxyBox);
         }
-        const asked = c.req.header(PREVIEW_PROXY_PRIORITY_HEADER);
-        const urgency = asked === "0" ? { background: true } : { priority: asked === "1" };
+        const urgency = parseProxyPriorityHeader(c.req.header(PREVIEW_PROXY_PRIORITY_HEADER));
         servedPath = await resolveProxy(project.dir, file, proxyVariant, proxyBox, {
           ...urgency,
           waitMs: 0,
@@ -1106,6 +1421,9 @@ export function registerPreviewRoutes(
             "Retry-After": progress === undefined ? String(PROXY_PENDING_RETRY_AFTER_SECONDS) : "1",
             "Cache-Control": "no-store",
             ...(progress !== undefined && { [PREVIEW_PROXY_PROGRESS_HEADER]: progress.toFixed(3) }),
+            ...(rev !== undefined && {
+              [PREVIEW_PROXY_REV_HEADER]: rev === fileStatStamp(stat) ? "current" : "stale",
+            }),
           });
         }
         if (err instanceof ProxyCapacityError) {
@@ -1119,6 +1437,8 @@ export function registerPreviewRoutes(
       // a unit with `prewarmsRequested`; a 304, a 202 or a failure serves none.
       recordProxyRequest();
       servedContentType = PROXY_VARIANT_CONFIG[proxyVariant].contentType;
+      if (address && rev === fileStatStamp(stat))
+        rememberGivenCopy(address, { rev, path: servedPath, contentType: servedContentType });
     }
 
     // Text is small and keeps its utf-8 round trip in memory. Binary media

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { installMarkedEditingAgent } from "./editingAgent.test-helpers";
+import { offeredPort, installMarkedEditingAgent } from "./editingAgent.test-helpers";
 import { trackedHandleCount } from "./editingHandles";
 import {
   EDITING_ELEMENT_HANDLE,
@@ -10,8 +10,6 @@ import {
   type EditingElementDescription,
   type EditingElementHit,
 } from "./editingPort";
-
-const CONNECT = { source: "hf-parent", type: "editing-connect", v: 1 };
 
 type Reply<T> = { ok: boolean; result?: { elements: T[] }; error?: { code: string } };
 
@@ -41,14 +39,8 @@ describe("element handles over the editing port", () => {
     });
 
   beforeEach(() => {
-    const iframe = document.createElement("iframe");
-    document.body.appendChild(iframe);
-    const parent = iframe.contentWindow!;
-    const handoff = vi.fn();
-    parent.postMessage = handoff as unknown as Window["postMessage"];
-    agent = installMarkedEditingAgent(parent);
-    window.dispatchEvent(new MessageEvent("message", { source: parent, data: CONNECT }));
-    port = (handoff.mock.calls[0]![2] as MessagePort[])[0]!;
+    agent = installMarkedEditingAgent();
+    port = offeredPort();
   });
   afterEach(() => {
     agent.dispose();
@@ -341,5 +333,25 @@ describe("element handles over the editing port", () => {
     expect(await styles(["color"])).toEqual({ styles: { color: "rgb(4, 5, 6)" } });
     second.remove();
     expect(await styles(["color"])).toEqual({ styles: null });
+  });
+
+  it("walks rendered text at most once per described element and skips it for non-text labels", async () => {
+    const { buildElementLabel } = await import("./elementLabel");
+    document.body.innerHTML = `<div id="card"><span>Title</span></div><svg id="icon"><text>Shape</text></svg>`;
+    const card = document.getElementById("card")!;
+    const icon = document.getElementById("icon")!;
+    const walkerSpy = vi.spyOn(document, "createTreeWalker");
+    const textWalks = () =>
+      walkerSpy.mock.calls.filter(([, mask]) => ((mask ?? 0) & NodeFilter.SHOW_TEXT) !== 0).length;
+    try {
+      expect(buildElementLabel(icon)).toBe("Shape");
+      expect(textWalks()).toBe(0);
+
+      const described = await describeOne(card);
+      expect(described).toMatchObject({ label: "Title", text: "Title" });
+      expect(textWalks()).toBe(1);
+    } finally {
+      walkerSpy.mockRestore();
+    }
   });
 });

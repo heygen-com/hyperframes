@@ -5,12 +5,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { getFfmpegBinary, getFfprobeBinary, resolveConfig } from "@hyperframes/engine";
+import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-
-const FFMPEG = getFfmpegBinary();
-const FFPROBE = getFfprobeBinary();
-const HAS_FFMPEG = spawnSync(FFMPEG, ["-version"], { encoding: "utf-8" }).status === 0;
+import { FFMPEG, FFPROBE, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const DURATION_SECONDS = 8;
 const FPS = 30;
@@ -79,7 +76,7 @@ function worstExcess(file: string, rate: number, buffer: number): number {
   return worst;
 }
 
-describe.skipIf(!HAS_FFMPEG)("mp4 delivery options — real render", () => {
+describe.skipIf(NO_FFMPEG)("mp4 delivery options — real render", () => {
   let root: string;
   let plain: string;
   let delivery: string;

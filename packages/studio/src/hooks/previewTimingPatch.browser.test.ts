@@ -25,6 +25,10 @@ beforeAll(async () => {
 
 afterAll(() => closeTestChrome(browser));
 
+// A paused frame posts its clip list every 20 frames (TIMELINE_POST_INTERVAL_FRAMES): about 300 ms after an edit when
+// idle, past expect.poll's 1 s default on a busy Windows runner. A wait for that post guards a hang only.
+const NEXT_CLIP_LIST = { timeout: 15_000 };
+
 function previewHtml(): string {
   const runtime = readFileSync(require.resolve("@hyperframes/core/runtime"), "utf8");
   return `<!doctype html><html><head><meta charset="UTF-8" />
@@ -146,7 +150,7 @@ async function deleteClip(mode: string) {
       preview.page.evaluate(() => (window as unknown as { posted: string[][] }).posted);
     const firstWithoutB = async () =>
       (await posted()).findIndex((ids) => ids.includes("a") && !ids.includes("b"));
-    await expect.poll(firstWithoutB).toBeGreaterThanOrEqual(0);
+    await expect.poll(firstWithoutB, NEXT_CLIP_LIST).toBeGreaterThanOrEqual(0);
     const after = (await posted()).slice(await firstWithoutB());
     expect(after.filter((ids) => ids.includes("b"))).toEqual([]);
   } finally {
@@ -284,7 +288,10 @@ async function loadShadow(preview: Preview, html: string, mode: string) {
       const shadow = document.createElement("iframe");
       if (sealed) shadow.setAttribute("sandbox", "allow-scripts");
       shadow.id = "shadow";
-      shadow.srcdoc = srcdoc;
+      const loads = (
+        window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+      ).__studioLoads;
+      loads(shadow, srcdoc);
       document.body.append(shadow);
     },
     html,
@@ -384,10 +391,12 @@ it.each(MODES)(
             readout: w.hfStudio.usePlayerStore.getState().duration,
           };
         });
-      await expect.poll(shown, { message: "the film ends with the clip left, #b at 2 s" }).toEqual({
-        reported: 2,
-        readout: 2,
-      });
+      await expect
+        .poll(shown, { ...NEXT_CLIP_LIST, message: "the film ends with the clip left, #b at 2 s" })
+        .toEqual({
+          reported: 2,
+          readout: 2,
+        });
     } finally {
       await preview.page.close();
     }
@@ -571,7 +580,10 @@ it("a sealed delete holding a stand-in from the frame's previous load looks the 
     await selectB(preview);
     await preview.page.evaluate(() => {
       const iframe = document.querySelector("iframe")!;
-      iframe.setAttribute("srcdoc", iframe.getAttribute("srcdoc")!);
+      const loads = (
+        window as unknown as { __studioLoads: (frame: HTMLIFrameElement, page: string) => void }
+      ).__studioLoads;
+      loads(iframe, iframe.getAttribute("srcdoc")!);
     });
     await expect
       .poll(() => preview.page.evaluate(() => (window as unknown as Selected).__loads))

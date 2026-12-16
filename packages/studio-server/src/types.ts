@@ -217,7 +217,7 @@ export interface StudioApiAdapter {
     pageMotionBlur?: "off";
     /**
      * Optional output resolution preset. See `resolveDeviceScaleFactor` in
-     * the producer for the integer-scale + aspect + HDR constraints.
+     * the producer for the aspect + HDR constraints.
      */
     outputResolution?: CanvasResolution;
     /** Entry file relative to projectDir (e.g. "compositions/intro.html"). Defaults to index.html. */

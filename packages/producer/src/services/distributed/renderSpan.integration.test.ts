@@ -1,6 +1,15 @@
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as atomicFile from "@hyperframes/core/atomic-file";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRenderJob, executeRenderJob, RenderCancelledError } from "../renderOrchestrator.js";
@@ -119,11 +128,47 @@ describe("renderSpan", () => {
         );
       while (!firstPart()) await new Promise((done) => setTimeout(done, 20));
       controller.abort();
-      await expect(running).rejects.toBeInstanceOf(RenderCancelledError);
+      // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+      const error = await running.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(RenderCancelledError);
       expect(existsSync(outputPath)).toBe(false);
     } finally {
       if (previousTmp === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = previousTmp;
+    }
+  }, 240_000);
+
+  it("stops when it is cancelled while its parts are stitched, with no output written", async () => {
+    const controller = new AbortController();
+    const outputPath = join(root, "cancelled-stitch.mp4");
+    writeFileSync(outputPath, "finished render");
+    const realStaging = atomicFile.createStagingDir;
+    const staging = spyOn(atomicFile, "createStagingDir").mockImplementation((...args) => {
+      const dir = realStaging(...args);
+      if (dir.includes(".stitch-")) controller.abort();
+      return dir;
+    });
+    try {
+      const error = await renderSpan(
+        projectDir,
+        {
+          fps: 30,
+          width: 160,
+          height: 90,
+          format: "mp4",
+          quality: "draft",
+          hdrMode: "force-sdr",
+          chunkSize: 15,
+          abortSignal: controller.signal,
+        },
+        { startSeconds: 0, endSeconds: 0.4 },
+        outputPath,
+      ).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(RenderCancelledError);
+      expect(controller.signal.aborted).toBe(true);
+      expect(readFileSync(outputPath, "utf8")).toBe("finished render");
+    } finally {
+      staging.mockRestore();
     }
   }, 240_000);
 });

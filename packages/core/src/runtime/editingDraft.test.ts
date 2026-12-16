@@ -69,6 +69,33 @@ describe("rotation drafts", () => {
   });
 });
 
+// fails without the fix: the page's reapply could not tell a layer was being drawn, and drew its saved size over it.
+describe("what a live draft draws", () => {
+  const draws = (element: Element) =>
+    (["size", "translate", "rotate"] as const).filter((part) =>
+      window.__hf?.draftDraws?.(element, part),
+    );
+
+  it("names only the parts the draft draws, until the draft ends", () => {
+    const { element, handle } = card("width: 50px");
+    drawDrafts([{ handle, translate: null, size: { width: 60, height: 40 } }]);
+    expect(draws(element)).toEqual(["size"]);
+    drawDrafts([
+      { handle, translate: { x: 1, y: 2 }, size: null, rotate: { angle: 9, route: "css" } },
+    ]);
+    expect(draws(element)).toEqual(["translate", "rotate"]);
+    drawDrafts([{ handle, end: "keep" }]);
+    expect(draws(element)).toEqual([]);
+  });
+
+  it("names every part of a layer whose recorded values it draws", () => {
+    const { element, handle } = card("width: 50px");
+    const props = { seconds: 0, values: { opacity: 0.5 } };
+    drawDrafts([{ handle, translate: null, size: null, props }]);
+    expect(draws(element)).toEqual(["size", "translate", "rotate"]);
+  });
+});
+
 describe("drafts", () => {
   it("adds a drag to the translate the element had, and restores it on a cancel", () => {
     const { element, handle } = card("translate: 10px 20px; width: 50px");

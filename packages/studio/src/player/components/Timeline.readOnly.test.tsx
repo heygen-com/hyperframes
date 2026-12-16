@@ -433,7 +433,7 @@ describe("Timeline switched to readOnly mid-edit", () => {
         commitBeatEdits,
       }),
     );
-    pressOn(t.host.querySelector('[title="Drag to move · ⌥-click to delete"]')!, 100);
+    pressOn(t.host.querySelector('[title^="Drag to move"]')!, 100);
     expect(usePlayerStore.getState().beatDragging).toBe(true);
     onWindow("pointermove", 160);
     t.rerender(LOCKED);
@@ -582,7 +582,7 @@ describe("read-only children", () => {
       <BeatStrip beatTimes={[1, 3]} beatStrengths={[0.5, 0.8]} pps={100} />,
     );
     host.getBoundingClientRect = () => new DOMRect(0, 0, 1_000, 500);
-    const beat = host.querySelector<HTMLElement>('[title="Drag to move · ⌥-click to delete"]')!;
+    const beat = host.querySelector<HTMLElement>('[title^="Drag to move"]')!;
     const at = { bubbles: true, button: 0, pointerId: 1, clientX: 100, clientY: 5 };
     act(() => beat.dispatchEvent(new PointerEvent("pointerdown", at)));
     expect(usePlayerStore.getState().beatDragging).toBe(false);

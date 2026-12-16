@@ -145,11 +145,34 @@ describe("RenderQueue controls", () => {
     expect(onStartRender).toHaveBeenCalledWith("mp4", "standard", "landscape-4k", 30, false);
   });
 
-  it("refuses a resolution the composition cannot reach, and says why", async () => {
-    // 1080p on a 1280x720 comp is a 1.5x scale, which the producer rejects; the
-    // option stays listed (its label explains why) but the keyboard skips it.
+  it("offers 1080p for a 1280×720 composition, a 1.5× scale the renderer takes", async () => {
     const onStartRender: Mock<StartRenderHandler> = vi.fn();
     const host = mountRenderQueue(onStartRender, { width: 1280, height: 720 });
+
+    const trigger = triggerFor(host, "Resolution");
+
+    fire(trigger, "keydown", " ");
+    fire(trigger, "keyup", " ");
+    act(() => trigger.click());
+    await settle();
+    expect(document.querySelectorAll('[role="option"]')).toHaveLength(3);
+    expect(document.querySelectorAll('[role="option"][data-disabled]')).toHaveLength(0);
+    fire(document.activeElement ?? document.body, "keydown", "ArrowDown");
+    await settle();
+    fire(document.activeElement ?? document.body, "keydown", "Enter");
+    await settle();
+    act(() => {
+      exportButtonIn(host).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(onStartRender).toHaveBeenCalledWith("mp4", "standard", "landscape", 30, false);
+  });
+
+  it("refuses a resolution of another shape, and says why", async () => {
+    // A 5:4 composition has no 1080p or 4K preset of its shape; the options stay
+    // listed (their labels explain why) but the keyboard skips them.
+    const onStartRender: Mock<StartRenderHandler> = vi.fn();
+    const host = mountRenderQueue(onStartRender, { width: 1000, height: 800 });
     const trigger = triggerFor(host, "Resolution");
 
     fire(trigger, "keydown", " ");
@@ -159,8 +182,8 @@ describe("RenderQueue controls", () => {
     const blocked = [...document.querySelectorAll('[role="option"]')].filter((option) =>
       option.hasAttribute("data-disabled"),
     );
-    expect(blocked).toHaveLength(1);
-    expect(blocked[0]?.textContent).toContain("not an integer scale of 1280×720");
+    expect(blocked).toHaveLength(2);
+    expect(blocked[0]?.textContent).toContain("not the shape of 1000×800");
 
     fire(document.activeElement ?? document.body, "keydown", "ArrowDown");
     await settle();

@@ -28,9 +28,12 @@ const held = vi.hoisted(() => ({
   headerCalls: 0,
   holdHeadersAfter: undefined as number | undefined,
   stallPoll: false,
-  reads: undefined as Array<{ plan: string; credits: number } | null> | undefined,
+  reads: undefined as
+    | Array<{ plan: string; credits: number; canBuyAddons?: boolean } | null>
+    | undefined,
   team: undefined as { plan: string; credits: number } | undefined,
   own: undefined as { plan: string; credits: number } | undefined,
+  signedOut: false,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -63,9 +66,13 @@ vi.mock("../auth/browser.js", () => ({
 }));
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: () =>
-    held.holdHeadersAfter !== undefined && ++held.headerCalls > held.holdHeadersAfter
-      ? new Promise(() => undefined)
-      : Promise.resolve({ "x-api-key": "k" }),
+    held.signedOut
+      ? import("../auth/errors.js").then(({ ErrNotConfigured }) =>
+          Promise.reject(ErrNotConfigured()),
+        )
+      : held.holdHeadersAfter !== undefined && ++held.headerCalls > held.holdHeadersAfter
+        ? new Promise(() => undefined)
+        : Promise.resolve({ "x-api-key": "k" }),
   resolveCloudBaseUrl: () => "https://api.example.test",
 }));
 const scriptedRead = (calls: number) =>
@@ -105,11 +112,10 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       if (++plan.calls > 1 && held.stallPoll)
         return new Promise((resolve) => stop?.addEventListener("abort", () => resolve(null)));
       const scripted = scriptedRead(plan.calls);
+      if (scripted) return { canBuyAddons: scripted.plan !== "none", ...scripted };
       if (scripted !== undefined) return scripted;
-      return {
-        plan: plan.calls === 1 || !never.paid ? "none" : "pro",
-        credits: plan.calls === 1 || !never.paid ? 0 : 500,
-      };
+      const paid = plan.calls > 1 && never.paid;
+      return { plan: paid ? "pro" : "none", credits: paid ? 500 : 0, canBuyAddons: paid };
     },
   };
 });
@@ -155,6 +161,7 @@ afterEach(() => {
     reads: undefined,
     team: undefined,
     own: undefined,
+    signedOut: false,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -243,6 +250,36 @@ describe("billing add-credits", () => {
     expect(events.failed).toEqual([]);
   });
 
+  // A past_due or canceled row still names a plan, but the server sells add-ons only on an active one.
+  it.each(["past_due", "canceled"])(
+    "offers a %s plan no add-on from the terminal, as the server would refuse it",
+    async () => {
+      terminal.attended = true;
+      terminal.enter = true;
+      held.reads = [{ plan: "pro", credits: 0, canBuyAddons: false }];
+      held.offer = Promise.resolve({
+        addon: {
+          unitsPerBlock: 100,
+          unitAmount: 100,
+          currency: "usd",
+          min: 1,
+          max: 100,
+          recommended: 10,
+        },
+      });
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      vi.spyOn(console, "error").mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      const done = runCommand(billing, { rawArgs: ["add-credits", "--timeout", "4"] });
+      await vi.advanceTimersByTimeAsync(6000);
+      await done;
+      vi.useRealTimers();
+      expect(terminal.checkouts).toBe(0);
+      expect(log.mock.calls.flat().join("\n")).not.toContain("add-on credits:");
+      expect(events.failed).toEqual([]);
+    },
+  );
+
   it("refuses the old name `top-up` like any unknown action, naming the valid ones", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     await expect(runCommand(billing, { rawArgs: ["top-up"] })).rejects.toThrow();
@@ -288,6 +325,21 @@ describe("billing with no action", () => {
     terminal.attended = true;
     expect(await printed(["--manage"], { plan: "pro", credits: 500 })).toMatch(MANAGE);
     expect(new URL(opened[0] ?? "").pathname).toBe("/billing");
+  });
+
+  it("says the person is not signed in and fails, instead of printing an unavailable plan", async () => {
+    held.signedOut = true;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(runCommand(billing, { rawArgs: [] })).rejects.toMatchObject({
+      code: "not_signed_in",
+      result: { exitCode: 1 },
+    });
+    expect(log).not.toHaveBeenCalled();
+    const said = error.mock.calls.flat().join("\n");
+    expect(said).toContain("Not signed in to HyperFrames.");
+    expect(said).toContain("hyperframes auth login");
+    expect(plan.calls).toBe(0);
   });
 
   it("--manage only prints the link when no one is at the terminal", async () => {

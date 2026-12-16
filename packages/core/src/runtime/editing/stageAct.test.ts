@@ -9,6 +9,7 @@ import {
   stageAct,
   stageActReadyEvent,
   stageInputEvent,
+  TYPED_WORDS_ATTR,
   type StageActParams,
 } from "./stageAct";
 
@@ -303,6 +304,24 @@ describe("stageAct", () => {
     expect(el.innerHTML).toBe(before);
   });
 
+  // fails without the fix: held empty behind its caret, the element read as a box with no words to anything naming it
+  // meanwhile (a timeline label drew it as frame pictures until the words came back).
+  it("keeps a held typed element's words readable on it until it is given back", () => {
+    document.body.innerHTML = `<p data-hf-id="hf-t">Hi 👋🏽<b>x</b></p>`;
+    const el = document.querySelector<HTMLElement>("[data-hf-id=hf-t]")!;
+    const port = fakePort();
+    run(
+      hold([{ key: "hf-t", hfId: "hf-t", borrow: [], draw: {}, typing: { hidden: false } }]),
+      port,
+    );
+    expect(el.firstChild?.textContent).toBe("");
+    expect(el.getAttribute(TYPED_WORDS_ATTR)).toBe("Hi 👋🏽x");
+    run(parseStageActParams({ op: "frame", draws: [{ key: "hf-t", draw: { typed: 2 } }] }), port);
+    expect(el.getAttribute(TYPED_WORDS_ATTR)).toBe("Hi 👋🏽x");
+    run(parseStageActParams({ op: "restore", keys: ["hf-t"] }), port);
+    expect(el.hasAttribute(TYPED_WORDS_ATTR)).toBe(false);
+  });
+
   it("gives a hidden typed element its own opacity back even when the act borrowed opacity too", () => {
     document.body.innerHTML = `<p data-hf-id="hf-t" style="opacity: 0.8">Hi</p>`;
     const el = document.querySelector<HTMLElement>("[data-hf-id=hf-t]")!;
@@ -456,7 +475,7 @@ describe("stageAct", () => {
       port,
     );
     expect([a!.style.opacity, b!.style.opacity]).toEqual(["", "0"]);
-    installEditingAgent(window).dispose();
+    installEditingAgent().dispose();
     expect(b!.style.opacity).toBe("");
   });
 });
@@ -513,5 +532,57 @@ describe("removed ghosts", () => {
         { key: "9", hfId: null },
       ]),
     ).toEqual([]);
+  });
+});
+
+describe("a hold read after it expired", () => {
+  const act = { key: "#a", hfId: "a", borrow: ["opacity"], draw: { styles: { opacity: "0" } } };
+  const until = (expiresAt: number, acts: unknown[] = [act]) =>
+    parseStageActParams({ op: "hold", acts, deferred: true, caretColor: "#fff", expiresAt });
+  const page = () => {
+    document.body.innerHTML = `<p data-hf-id="a">A</p>`;
+    const el = document.querySelector<HTMLElement>("p")!;
+    sized(el);
+    return el;
+  };
+
+  it("changes nothing on the page and answers late", () => {
+    const el = page();
+    expect(run(until(Date.now() - 1), fakePort())).toEqual({ op: "late" });
+    expect(el.getAttribute("style")).toBeNull();
+    el.style.visibility = "hidden";
+    el.style.visibility = "";
+    expect(run(parseStageActParams({ op: "ready", keys: ["#a"] }), fakePort())).toEqual({
+      op: "ready",
+      held: [],
+    });
+  });
+
+  it("leaves what the frame already holds alone", () => {
+    const el = page();
+    const port = fakePort();
+    run(until(Date.now() + 1000), port);
+    expect(el.style.opacity).toBe("0");
+    expect(run(until(Date.now() - 1, []), port)).toEqual({ op: "late" });
+    expect(el.style.opacity).toBe("0");
+  });
+
+  it("is read at the moment the frame gets to it, not when it was sent", () => {
+    vi.useFakeTimers();
+    const el = page();
+    const sent = until(Date.now() + 240);
+    vi.setSystemTime(Date.now() + 240);
+    expect(run(sent, fakePort())).toEqual({ op: "late" });
+    expect(el.style.opacity).toBe("");
+  });
+
+  it("holds as ever with no expiry", () => {
+    const el = page();
+    run(hold([act], true), fakePort());
+    expect(el.style.opacity).toBe("0");
+  });
+
+  it.each([NaN, Infinity, "1", null])("refuses %s as its expiry", (expiresAt) => {
+    expect(until(expiresAt as number)).toBeNull();
   });
 });

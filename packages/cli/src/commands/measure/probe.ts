@@ -43,7 +43,10 @@ const standardRate = (info: VideoInfo) =>
 
 const hasFilter = (name: string) =>
   new RegExp(`\\s${name}\\s`).test(
-    execFileSync(ffmpegBin(), ["-hide_banner", "-filters"], { windowsHide: true }).toString(),
+    execFileSync(ffmpegBin(), ["-hide_banner", "-filters"], {
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).toString(),
   );
 
 /** A constant-rate SDR H.264 copy: what the measuring tools, diff and the render all read the same way. */

@@ -7,14 +7,16 @@ import { describePreviewElements, previewGeometry } from "../../player/lib/previ
 import type { ReadPriority } from "../../player/lib/previewChannel";
 import type { OffCanvasRect } from "./OffCanvasIndicators";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
-import { resolveDomEditSelection } from "./domEditingLayers";
+import { getDomEditLayerKey, resolveDomEditSelection } from "./domEditingLayers";
 import type { DomEditSelection } from "./domEditingTypes";
 import { hugRectForClipPath } from "./domEditOverlayCrop";
 import { extendsOutside } from "./offCanvasIndicatorGeometry";
 import { groupAwareRect } from "./previewOverlayRects";
-import { collectAllPreviewLayerItems } from "./previewLayers";
+import { allPreviewLayers, describeAll } from "./previewLayers";
 import {
+  previewIdentity,
   resolvePreviewSelection,
+  standInFor,
   standInHandle,
   type PreviewSelectionOptions,
 } from "./previewSelection";
@@ -42,32 +44,51 @@ export async function measurePreviewOffCanvas(
   const elements = new Map<string, HTMLElement>();
   if (comp.width <= 0) return { rects, elements };
   const path = activeCompositionPath ?? "index.html";
-  const items = await collectAllPreviewLayerItems(iframe, path, priority);
+  const layers = await allPreviewLayers(iframe, priority);
   const boxes =
-    items &&
+    layers &&
     (await geometryOf(
       iframe,
-      items.map((item) => item.preview!.handle),
+      layers.map((layer) => layer.handle),
       priority,
     ));
   const scale = boxes && computeOverlayRootScale(overlay, iframe, null);
-  if (!items || !boxes || !scale) return null;
-  items.forEach((item, index) => {
+  if (!layers || !boxes || !scale) return null;
+  const outside: Array<{
+    handle: string;
+    rect: Omit<OffCanvasRect, "key">;
+  }> = [];
+  layers.forEach((layer, index) => {
     const box = boxes[index];
     if (!box?.visible) return;
     // As the same-origin read: a group by its members' union, then hugged to its crop.
     const base = groupAwareRect(scale, box, true);
     const r = { ...base, ...hugRectForClipPath(base, box.clipPath) };
     if (!extendsOutside(r, comp)) return;
-    rects.push({
-      key: item.key,
-      left: r.left,
-      top: r.top,
-      width: r.width,
-      height: r.height,
-      angle: r.angle,
+    outside.push({
+      handle: layer.handle,
+      rect: {
+        left: r.left,
+        top: r.top,
+        width: r.width,
+        height: r.height,
+        angle: r.angle,
+      },
     });
-    elements.set(item.key, item.element);
+  });
+  if (outside.length === 0) return { rects, elements };
+  const described = await describeAll(
+    iframe,
+    outside.map((entry) => entry.handle),
+    priority,
+  );
+  if (!described) return null;
+  outside.forEach((entry, index) => {
+    const element = described[index];
+    if (!element) return;
+    const key = getDomEditLayerKey(previewIdentity(element, path));
+    rects.push({ key, ...entry.rect });
+    elements.set(key, standInFor(iframe, element));
   });
   return { rects, elements };
 }

@@ -5,6 +5,7 @@ import {
   collectDomEditLayerItems,
   getDomEditLayerKey,
   liveLayerElement,
+  readHfId,
   resolveDomEditSelection,
   type DomEditLayerItem,
 } from "./domEditing";
@@ -117,6 +118,17 @@ function useLayersPanelHost(host: LayersPanelHost | undefined): LayersPanelHost 
 }
 
 // fallow-ignore-next-line complexity
+const layerTimelineKey = (
+  l: Pick<DomEditLayerItem, "id" | "element" | "selector" | "selectorIndex" | "sourceFile">,
+) =>
+  deriveTimelineStoreKey({
+    domId: l.id,
+    hfId: readHfId(l.element),
+    selector: l.selector,
+    selectorIndex: l.selectorIndex,
+    sourceFile: l.sourceFile,
+  });
+
 export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPanelHost }) {
   const {
     previewIframeRef,
@@ -219,22 +231,22 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
   }, [previewIframeRef, livePreviewIframe, collectLayers]);
 
   useEffect(() => {
-    if (!compositionLoading) {
-      const timer = setTimeout(collectLayers, 100);
-      return () => clearTimeout(timer);
-    }
+    if (compositionLoading) return;
+    const timer = setTimeout(collectLayers, 100);
+    return () => clearTimeout(timer);
   }, [compositionLoading, collectLayers]);
-
-  // Refresh while scrubbing: liveTime bypasses React state, so a currentTime store subscription never
-  // fires during the RAF loop. A trailing rAF + 100 ms cooldown keeps it off every frame.
+  const wasPlayingRef = useRef(isPlaying);
   useEffect(() => {
+    if (wasPlayingRef.current && !isPlaying) collectLayers();
+    wasPlayingRef.current = isPlaying;
+    if (isPlaying) return;
     const throttle = createRafThrottle(collectLayers, 100);
-    const unsubscribe = liveTime.subscribe(throttle.invoke);
+    const stop = liveTime.subscribe(throttle.invoke);
     return () => {
-      unsubscribe();
+      stop();
       throttle.cancel();
     };
-  }, [collectLayers]);
+  }, [collectLayers, isPlaying]);
 
   const resolveSelection = useCallback(
     async (layer: DomEditLayerItem) => {
@@ -379,15 +391,15 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
         }
         const sourceFile = layer?.sourceFile ?? sealed?.sourceFile ?? moved.sourceFile;
         const selectorIndex = layer?.selectorIndex ?? sealed?.selectorIndex;
-        entries.push({
+        const entry = {
           element: patch.element,
           zIndex: patch.zIndex,
           id,
           selector,
           selectorIndex,
           sourceFile,
-          key: deriveTimelineStoreKey({ domId: id, selector, selectorIndex, sourceFile }),
-        });
+        };
+        entries.push({ ...entry, key: layerTimelineKey(entry) });
       }
       if (entries.length === 0) return;
 
@@ -395,21 +407,8 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
       // lane mirror below share this per-gesture-unique key (same contract as
       // the canvas menu's wiring in ConnectedDomEditOverlay).
       const coalesceKey = zReorderCoalesceKey(entries, "layer-drag");
-      const desiredOrderKeys = desiredBottomToTop.map(
-        (l) =>
-          deriveTimelineStoreKey({
-            domId: l.id,
-            selector: l.selector,
-            selectorIndex: l.selectorIndex,
-            sourceFile: l.sourceFile,
-          }) ?? null,
-      );
-      const movedKey = deriveTimelineStoreKey({
-        domId: moved.id,
-        selector: moved.selector,
-        selectorIndex: moved.selectorIndex,
-        sourceFile: moved.sourceFile,
-      });
+      const desiredOrderKeys = desiredBottomToTop.map((l) => layerTimelineKey(l) ?? null);
+      const movedKey = layerTimelineKey(moved);
       // One serialized z→lane transaction (shared queue with the canvas
       // z-order menu): the mirror runs only after a DURABLE z persist, and
       // rapid successive gestures cannot interleave phases — see

@@ -514,6 +514,7 @@ describe("TimelineTrackHeader", () => {
             currentPercentage={0}
             elementId="clip-1"
             selectedKeyframes={new Set()}
+            handlers={{}}
           />,
         );
       });

@@ -417,4 +417,104 @@ describe("deterministic Google Fonts retries", () => {
     expect(result).not.toContain("data-hyperframes-deterministic-fonts");
     expect(calls).toBe(1);
   });
+
+  describe("with the default number of tries and waits", () => {
+    const NO_ATTEMPT_WAIT = { attemptTimeoutMs: 200 } as const;
+
+    function fontFileAnswering(answer: (call: number) => Response) {
+      const { html } = unresolvedHtml();
+      familySequence += 1;
+      const woff2Url = `https://fonts.gstatic.com/s/retry/${process.pid}-default-${familySequence}.woff2`;
+      const seen = { woff2Calls: 0 };
+      const fetchImpl = (async (input: string | URL | Request) => {
+        if (requestUrl(input).startsWith("https://fonts.googleapis.com/"))
+          return googleCss(woff2Url);
+        seen.woff2Calls += 1;
+        return answer(seen.woff2Calls);
+      }) as typeof fetch;
+      return { html, fetchImpl, seen };
+    }
+
+    it("fetches a font file that answers 502 three times and then 200", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const { html, fetchImpl, seen } = fontFileAnswering((call) =>
+        call < 4
+          ? new Response("", { status: 502 })
+          : new Response(new Uint8Array([7, 8, 9]), { status: 200 }),
+      );
+
+      const result = await injectWithRetries(html, fetchImpl, NO_ATTEMPT_WAIT);
+
+      expect(result).toContain("data-hyperframes-deterministic-fonts");
+      expect(seen.woff2Calls).toBe(4);
+      vi.restoreAllMocks();
+    });
+
+    it("gives up on a font file after four 502 answers, waiting up to 0.5 s, 1 s and 2 s between them", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0.9999);
+      const waits: number[] = [];
+      const realSetTimeout = globalThis.setTimeout;
+      vi.spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+        waits.push(ms ?? 0);
+        return realSetTimeout(run, 0);
+      }) as typeof setTimeout);
+      const { html, fetchImpl, seen } = fontFileAnswering(() => new Response("", { status: 502 }));
+
+      const result = injectWithRetries(html, fetchImpl, NO_ATTEMPT_WAIT);
+
+      await expect(result).rejects.toMatchObject({ code: FONT_FETCH_UNAVAILABLE });
+      vi.restoreAllMocks();
+      expect(seen.woff2Calls).toBe(4);
+      expect(waits.filter((ms) => ms >= 400)).toEqual([500, 1000, 2000]);
+    });
+
+    it("names what answered a refused fetch in the summary line and nowhere in the error", async () => {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const { html, fetchImpl } = fontFileAnswering(
+        () =>
+          new Response("", {
+            status: 502,
+            headers: {
+              Server: "edge proxy=1\u00e9",
+              Via: `1.1 ${"internal-hop.example ".repeat(4)}`,
+            },
+          }),
+      );
+      const lines: string[] = [];
+
+      const failure = await injectDeterministicFontFaces(html, {
+        failClosedFontFetch: true,
+        allowSystemFontCapture: false,
+        fetchImpl,
+        fontFetchRetryPolicy: NO_ATTEMPT_WAIT,
+        logger: { info: (line) => lines.push(line), warn: (line) => lines.push(line) },
+      }).catch((error: unknown) => error);
+      vi.restoreAllMocks();
+
+      const summary = lines.find((line) => line.startsWith("[Compiler] font_resolution "));
+      expect(summary).toMatch(
+        / refused=502\[server:edge_proxy_1_,via:1\.1_internal-hop\.example_interna\]x4$/,
+      );
+      expect(failure).toBeInstanceOf(FontFetchUnavailableError);
+      expect(JSON.stringify(failure) + String((failure as Error).message)).not.toMatch(
+        /internal-hop|edge/,
+      );
+    });
+
+    it("leaves the summary line as it was when no fetch is refused", async () => {
+      const { html, fetchImpl } = fontFileAnswering(
+        () => new Response(new Uint8Array([1]), { status: 200 }),
+      );
+      const lines: string[] = [];
+
+      await injectDeterministicFontFaces(html, {
+        failClosedFontFetch: true,
+        allowSystemFontCapture: false,
+        fetchImpl,
+        logger: { info: (line) => lines.push(line), warn: (line) => lines.push(line) },
+      });
+
+      expect(lines.join("\n")).not.toContain("refused=");
+    });
+  });
 });

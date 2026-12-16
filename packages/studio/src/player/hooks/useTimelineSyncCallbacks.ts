@@ -9,18 +9,21 @@
  */
 
 import { useCallback, useRef } from "react";
+import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { readTimelineDurationFromDocument } from "../lib/timelineDOM";
+import { readRootDeclaredDuration, readTimelineDurationFromDocument } from "../lib/timelineDOM";
 import { buildMissingCompositionElements, manifestTimelines } from "../lib/timelineIframeHelpers";
 import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
+  previewClipManifest,
   previewClipParents,
-  previewDocumentCopy,
   previewFrameOpaque,
+  readPreviewDocumentCopy,
   samePreviewLoad,
 } from "../lib/previewChannel";
+import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
 import { useLinkedClipPreferences } from "../../utils/linkedClipPreferences";
 import {
   buildTimelineElementsFromClips,
@@ -32,6 +35,7 @@ import {
   hydrateTimelineFromPreview,
   isPreviewReadinessMessage,
   safeContentDocument,
+  declaredDurationSeconds,
   sanitizeDurationSeconds,
   seekAdapterToRestorePoint,
   syncAdapterDuration,
@@ -160,10 +164,20 @@ export function planShadowPromotion(
 export function resolveTimelineTotalDuration(input: {
   manifestDurationSeconds: number;
   authoredRootDurationSeconds: number;
+  declaredRootSeconds?: number;
 }): number {
   return Math.max(
     sanitizeDurationSeconds(input.manifestDurationSeconds),
     sanitizeDurationSeconds(input.authoredRootDurationSeconds),
+    declaredDurationSeconds(input.declaredRootSeconds ?? 0),
+  );
+}
+
+function compositionRowDuration(doc: Document | null, previewDuration: number): number {
+  return (
+    declaredDurationSeconds(readRootDeclaredDuration(doc)) ||
+    sanitizeDurationSeconds(readTimelineDurationFromDocument(doc)) ||
+    sanitizeDurationSeconds(previewDuration)
   );
 }
 
@@ -212,11 +226,7 @@ export function useTimelineSyncCallbacks({
       // A read lands only from the frame on screen, and only over nothing newer.
       if (iframe !== onScreen() || !landTimelineRevision(revision)) return false;
       usePlayerStore.getState().setClipManifest(data.clips);
-      // Show root-level clips: no parentCompositionId, OR parent is a "phantom wrapper"
-      const clipCompositionIds = new Set(data.clips.map((c) => c.compositionId).filter(Boolean));
-      const filtered = data.clips.filter(
-        (clip) => !clip.parentCompositionId || !clipCompositionIds.has(clip.parentCompositionId),
-      );
+      const filtered = rootLevelClips(data.clips);
       try {
         const domClipChildren = collectSubCompositionDomChildren(iframeDoc, data.clips, parentMap);
         usePlayerStore.getState().setClipParentMap(parentMap);
@@ -239,12 +249,10 @@ export function useTimelineSyncCallbacks({
       const newDuration = resolveTimelineTotalDuration({
         manifestDurationSeconds: data.durationInFrames / fps,
         authoredRootDurationSeconds: readTimelineDurationFromDocument(iframeDoc),
+        declaredRootSeconds: readRootDeclaredDuration(iframeDoc),
       });
       // The composition's own row keeps its exact length; the transport total is frame-rounded.
-      const ownDuration =
-        sanitizeDurationSeconds(readTimelineDurationFromDocument(iframeDoc)) ||
-        sanitizeDurationSeconds(previewDuration) ||
-        newDuration;
+      const ownDuration = compositionRowDuration(iframeDoc, previewDuration) || newDuration;
       const fallback = data.clips.length === 0 && iframeDoc !== null;
       const els = fallback
         ? fallbackTimelineFromDom(iframeDoc, iframe, ownDuration)
@@ -277,20 +285,37 @@ export function useTimelineSyncCallbacks({
   );
 
   // A sealed frame's rows bind to its document copy and clip tree from the editing port.
-  const readSealedTimeline = useCallback<SealedTimelineRead>(
+  const sealedReads = useRef(new WeakMap<HTMLIFrameElement, (read: () => Promise<void>) => void>());
+  const readSealedNow = useCallback<SealedTimelineRead>(
     (iframe, manifest, previewDuration) => {
+      let schedule = sealedReads.current.get(iframe);
+      if (!schedule)
+        sealedReads.current.set(iframe, (schedule = latestPerWindow(SEALED_READ_WINDOW_MS)));
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
-      void Promise.all([manifest, previewDocumentCopy(iframe), previewClipParents(iframe)]).then(
-        ([data, doc, parents]) => {
+      schedule(async () => {
+        const read = readPreviewDocumentCopy(iframe, async (doc) => {
+          const [data, parents] = await facts;
           // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
           if (!data || !iframe.isConnected || !sameLoad()) return;
           if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
             addMissingCompositions(doc, manifestTimelines(data.clips));
-        },
-      );
+        });
+        const facts = Promise.all([manifest, previewClipParents(iframe)]);
+        await Promise.all([read, facts]);
+      });
     },
     [applyTimelineMessage, addMissingCompositions],
+  );
+  // A manifest taken before queued timing writes reached the frame would undo them on the timeline.
+  const readSealedTimeline = useCallback<SealedTimelineRead>(
+    (iframe, manifest, previewDuration) => {
+      if (!writesWaiting(iframe)) return readSealedNow(iframe, manifest, previewDuration);
+      inOrder(iframe, async () =>
+        readSealedNow(iframe, Promise.resolve(await previewClipManifest(iframe)), previewDuration),
+      );
+    },
+    [readSealedNow],
   );
 
   const processTimelineMessage = useCallback(
@@ -328,7 +353,11 @@ export function useTimelineSyncCallbacks({
         // Keep non-React listeners such as the time display in sync
         // with the initial adapter seek on iframe load.
         liveTime.notify(startTime);
-        syncAdapterDuration(adapter, setDuration);
+        syncAdapterDuration(
+          adapter,
+          setDuration,
+          readRootDeclaredDuration(safeContentDocument(iframeRef.current)),
+        );
         setCurrentTime(startTime);
         if (!isRefreshingRef.current) {
           // Enables Play from actual play-readiness, not just a known duration —
@@ -397,6 +426,7 @@ export function useTimelineSyncCallbacks({
       const stopWaiting = () => {
         window.removeEventListener("message", onMessage);
         cancelAnimationFrame(retryFrame);
+        if (stopWaitingRef.current === stopWaiting) stopWaitingRef.current = null;
       };
 
       const trySettle = () => {
@@ -457,5 +487,50 @@ export function useTimelineSyncCallbacks({
     initializeAdapter,
     onIframeLoad,
     cancelPendingLoad,
+  };
+}
+
+/** A scrub posts a timeline per scene it parks or mounts; each read copies the whole frame document. */
+const SEALED_READ_WINDOW_MS = 200;
+
+/** Runs a read at once when none was asked for in the last window. Reads asked for sooner wait, and only the newest
+ * runs, a window after the first of them was asked for (or once the read under way ends), so a steady stream of
+ * asks is still read about once a window. */
+function latestPerWindow(windowMs: number, now = () => performance.now()) {
+  let running = false;
+  let next: (() => Promise<void>) | null = null;
+  let lastAsk = Number.NEGATIVE_INFINITY;
+  let waitingSince = Number.NEGATIVE_INFINITY;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const start = (read: () => Promise<void>) => {
+    running = true;
+    void read().finally(() => {
+      running = false;
+      if (next && timer === null) arm();
+    });
+  };
+  const arm = () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(
+      () => {
+        timer = null;
+        if (running || !next) return;
+        const read = next;
+        next = null;
+        start(read);
+      },
+      Math.max(0, waitingSince + windowMs - now()),
+    );
+  };
+  return (read: () => Promise<void>) => {
+    const quiet = now() - lastAsk >= windowMs;
+    lastAsk = now();
+    if (quiet && !running && !next) return start(read);
+    if (!next) {
+      waitingSince = now();
+      next = read;
+      return arm();
+    }
+    next = read;
   };
 }

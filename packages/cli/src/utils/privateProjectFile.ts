@@ -584,6 +584,14 @@ function* receivedContentOfSteps(
   return { hashes };
 }
 
+export async function keptHashesAroundAsync(target: string): Promise<Set<string> | null> {
+  const below = await receivedRecordsBelowAsync(target);
+  if (below === null) return null;
+  const records = [...runSteps(receivedRecordsAtOrAbove(target)), ...below];
+  const content = runSteps(receivedContentOfSteps(records));
+  return new Set("hashes" in content ? content.hashes : []);
+}
+
 function holdsReceivedContent(projectDir: string, hashes: Set<string>) {
   const seen = new Map<string, boolean>();
   return (path: string): boolean => {

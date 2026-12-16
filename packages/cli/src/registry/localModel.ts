@@ -14,12 +14,16 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, unlinkSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { namedCacheDir } from "@hyperframes/core/cache-dir";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 import { downloadFile } from "../utils/download.js";
+import {
+  privateCacheFile,
+  privateCacheFolder,
+  privateCacheProblem,
+} from "../utils/privateCacheFolder.js";
 import { readConfig, updateLocalModelConsent } from "../telemetry/config.js";
 
 /**
@@ -35,7 +39,14 @@ export const LOCAL_MODEL_SIZE_MB = 33;
 /** bge retrieval expects short queries to carry this prefix; passages do not. */
 export const QUERY_INSTRUCTION = "Represent this sentence for searching relevant passages: ";
 
-const modelsDir = () => namedCacheDir("models") ?? join(homedir(), ".hyperframes", "models");
+const modelsDir = () =>
+  privateCacheFolder("models")?.dir ?? join(homedir(), ".hyperframes", "models");
+
+// Read only from a private folder: the file is hashed here and loaded again later.
+function privateModelFile(file: ModelFile): string | undefined {
+  const folder = privateCacheFolder("models");
+  return folder && privateCacheFile(folder, basename(file.dest()));
+}
 
 /**
  * Where the two halves come from.
@@ -106,8 +117,8 @@ export function localTokenizerPath(): string {
 }
 
 function modelFileIsValid(file: ModelFile): boolean {
-  const path = file.dest();
-  if (!existsSync(path)) return false;
+  const path = privateModelFile(file);
+  if (!path || !existsSync(path)) return false;
   try {
     return createHash("sha256").update(readFileSync(path)).digest("hex") === file.sha256;
   } catch {
@@ -137,6 +148,8 @@ export type LocalModelStatus =
 export function localModelStatus(): LocalModelStatus {
   const consent = localModelConsent();
   if (consent === false) return { status: "declined" };
+  const folderProblem = privateCacheProblem("models");
+  if (folderProblem) return { status: "unavailable", reason: folderProblem };
   if (isLocalModelReady()) return { status: "ready" };
   if (consent === undefined) return { status: "not-asked" };
   return { status: "unavailable", reason: "model not downloaded yet" };
@@ -153,7 +166,7 @@ export function localModelStatus(): LocalModelStatus {
 export async function ensureLocalModel(): Promise<boolean> {
   if (isLocalModelReady()) return true;
   try {
-    mkdirSync(modelsDir(), { recursive: true });
+    if (!privateCacheFolder("models", { create: true })) return false;
     for (const file of LOCAL_MODEL_ARTIFACTS) {
       if (modelFileIsValid(file)) continue;
       const dest = file.dest();

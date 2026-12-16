@@ -1,9 +1,13 @@
 import { wallSetTimeout } from "./wallClock";
-import { swallow } from "./diagnostics";
+import { recordStartupError, swallow } from "./diagnostics";
 import { isStylableElement } from "./domRealm";
 import { servedToAnotherSite, type PreviewTarget } from "../studioPreviewMark";
 import type { HfColorGradingTarget } from "../colorGrading";
-import type { RuntimeBridgeControlMessage, RuntimeOutboundMessage } from "./types";
+import type {
+  RuntimeBridgeControlMessage,
+  RuntimeOutboundMessage,
+  RuntimePageStepMessage,
+} from "./types";
 import {
   inspectRuntimeProtocol,
   isMessageList,
@@ -87,6 +91,15 @@ export function postRuntimeMessage(payload: RuntimeOutboundMessage): void {
     // Cross-frame posting can throw if the parent is gone or origin-isolated.
     swallow("bridge.postMessage", err);
   }
+}
+
+export function postPageStep(step: RuntimePageStepMessage["step"]): void {
+  postRuntimeMessage({ source: "hf-preview", type: "page-step", step });
+}
+
+export function recordStartupFailure(error: unknown): void {
+  recordStartupError(error);
+  postPageStep("startup-error");
 }
 
 type BridgeControlData = Partial<RuntimeBridgeControlMessage & RuntimeProtocolV1>;

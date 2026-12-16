@@ -14,13 +14,29 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import AdmZip from "adm-zip";
 import { buildPublishFileMap, createPublishArchive, stagePublishFiles } from "./publishProject.js";
 
+const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
+
+vi.mock("./walkBudget.js", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./walkBudget.js")>();
+  const capped = (max: number) => {
+    let seen = 0;
+    return (entries: number) => (seen += entries) <= max;
+  };
+  return {
+    walkBudget: () => (walk.maxEntries === undefined ? real.walkBudget() : capped(walk.maxEntries)),
+  };
+});
+
 const dirs: string[] = [];
 const temp = () => {
   const dir = mkdtempSync(join(tmpdir(), "hf-abs-"));
   dirs.push(dir);
   return dir;
 };
-afterEach(() => dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+afterEach(() => {
+  walk.maxEntries = undefined;
+  dirs.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
 
 /** A project whose index.html is `html(external, project)`, beside a folder holding song.mp3. */
 function stage(html: (external: string, project: string) => string) {
@@ -540,14 +556,14 @@ describe("outside references in files that came in with an imported project", ()
   it("says so when the project has too many folders to search for records", () => {
     const { root } = stageReceived({ "index.html": "<html></html>" }, { files: ["index.html"] });
     writeFileSync(join(root, "p", "mine.html"), `<img src="../shared/logo.png">`);
-    for (let i = 0; i <= 20_000; i++)
-      mkdirSync(join(root, "p", "many", `d${i}`), { recursive: true });
+    walk.maxEntries = 10;
+    for (let i = 0; i <= 10; i++) mkdirSync(join(root, "p", "many", `d${i}`), { recursive: true });
     const warnings: string[] = [];
     stagePublishFiles(join(root, "p"), Infinity, (w) => warnings.push(w));
     expect(warnings).toEqual([
       "mine.html references ../shared/logo.png, which leads outside the project and came in with an imported project; it was left out of the upload. The project has too many folders to search them all for received-files records, so every file counts as received.",
     ]);
-  }, 30_000);
+  });
 
   it("treats every file as received when the record cannot be read", () => {
     const { ext, warnings } = stageReceived(

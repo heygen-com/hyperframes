@@ -45,12 +45,13 @@ export function renderClipChildren(
   renderClipContent: TimelineProps["renderClipContent"],
   renderClipOverlay: TimelineProps["renderClipOverlay"],
   context: TimelineClipRenderContext = { priority: "visible", rich: false },
+  overlayOnly = false,
 ): ReactNode {
   return (
     <>
       {renderClipOverlay?.(element)}
-      {!renderClipContent && <ClipLintDot element={element} />}
-      {renderClipContent && (
+      {!renderClipContent && !overlayOnly && <ClipLintDot element={element} />}
+      {renderClipContent && !overlayOnly && (
         // The picture can paint above the trim handles, so it takes no input and presses reach them.
         // The content inherits the clip's rounded corners; the clip itself is
         // overflow-visible because keyframe diamonds hang outside its bounds.

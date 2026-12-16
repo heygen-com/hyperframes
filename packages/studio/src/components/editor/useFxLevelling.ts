@@ -27,6 +27,7 @@ import type { DomEditSelection } from "./domEditingTypes";
 import { clipSourceWindow, readClipClock } from "./clipAudioClock.js";
 import { useAuditionTransport } from "./useAuditionTransport.js";
 import { analysisRateOf, readPcm } from "../../utils/projectPcm";
+import { usePlayerStore } from "../../player";
 
 export function useFxLevelling(
   element: DomEditSelection,
@@ -59,8 +60,9 @@ export function useFxLevelling(
         .webkitOfflineAudioContext;
     if (!Ctor) return null;
     const url = new URL(src, doc.baseURI).href;
-    const sampleRate = await analysisRateOf([url]);
-    const samples = await readPcm(url, sampleRate, (rate) => new Ctor(1, 1, rate));
+    const pid = usePlayerStore.getState().timelineProjectId;
+    const sampleRate = await analysisRateOf([url], pid);
+    const samples = await readPcm(url, pid, sampleRate, (rate) => new Ctor(1, 1, rate));
     const next = { src, samples, sampleRate };
     decoded.current = next;
     return next;

@@ -56,6 +56,16 @@ describe("buildPadTrimAudioPlan", () => {
     expect(plan.steps).toEqual([
       { kind: "copy", args: ["-i", "/tmp/in.aac", "-c:a", "copy", "-y", "/tmp/out.aac"] },
     ]);
+
+    const mapped = buildPadTrimAudioPlan("/tmp/in.aac", "/tmp/out.aac", 5.0, 5.0, {
+      mapFirstAudioStream: true,
+    });
+    expect(mapped.steps).toEqual([
+      {
+        kind: "copy",
+        args: ["-i", "/tmp/in.aac", "-map", "0:a:0", "-c:a", "copy", "-y", "/tmp/out.aac"],
+      },
+    ]);
   });
 
   it("emits 6-decimal-place pad duration (no scientific notation)", () => {
@@ -733,5 +743,109 @@ describe("constrainAacTruePeak keeps its PCM source matching the delivered AAC",
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("reusing pre-verified true-peak measurements", () => {
+  it("skips probing in constrainAacTruePeak when initialTruePeakDbfs is already under the ceiling", async () => {
+    const probeTruePeakDbfs = mock(async () => -1.5);
+    const encodeAac = mock(async () => ({ success: true }));
+
+    const result = await constrainAacTruePeak({
+      audioPath: "/tmp/audio.m4a",
+      initialTruePeakDbfs: -1.4,
+      targetDurationSeconds: 4,
+      probeTruePeakDbfs,
+      encodeAac,
+    });
+
+    expect(result).toEqual({ success: true });
+    expect(probeTruePeakDbfs).not.toHaveBeenCalled();
+    expect(encodeAac).not.toHaveBeenCalled();
+  });
+
+  it("uses initialTruePeakDbfs on pass 0 without re-probing audioPath when over ceiling or invalid", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-peak-"));
+    try {
+      const audioPath = join(dir, "audio.m4a");
+      writeFileSync(audioPath, "aac");
+      const probed: string[] = [];
+      const result = await constrainAacTruePeak({
+        audioPath,
+        initialTruePeakDbfs: 0.5,
+        targetDurationSeconds: 4,
+        probeTruePeakDbfs: async (path) => {
+          probed.push(path);
+          return -1.6;
+        },
+        encodeAac: async (_from, output) => {
+          writeFileSync(output, "corrected");
+          return { success: true };
+        },
+      });
+      expect(result).toEqual({ success: true, loweredDb: 2 });
+      expect(probed).toHaveLength(1);
+      expect(probed[0]).not.toBe(audioPath);
+
+      const probeInvalid = mock(async () => -1.5);
+      const invalid = await constrainAacTruePeak({
+        audioPath,
+        initialTruePeakDbfs: Number.NaN,
+        targetDurationSeconds: 4,
+        probeTruePeakDbfs: probeInvalid,
+      });
+      expect(invalid.success).toBe(false);
+      expect(invalid.error).toContain("invalid true peak");
+      expect(probeInvalid).not.toHaveBeenCalled();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("skips true-peak probing on copy when inputPeakVerified is true, but still probes after pad or trim", async () => {
+    const probeCopy = mock(async () => -1.5);
+    const copyResult = await padOrTrimAudioToVideoFrameCount({
+      videoPath: "/tmp/v.mp4",
+      audioPath: "/tmp/a.m4a",
+      outputPath: "/tmp/out.m4a",
+      inputPeakVerified: true,
+      probeVideoFrameInfo: async () => ({ frameCount: 150, fpsNum: 30, fpsDen: 1 }),
+      probeAudioInfo: async () => ({ durationSeconds: 5 }),
+      runFfmpeg: async () => ({ success: true }),
+      probeAudioTruePeakDbfs: probeCopy,
+    });
+    expect(copyResult.success).toBe(true);
+    expect(copyResult.operation).toBe("copy");
+    expect(probeCopy).not.toHaveBeenCalled();
+
+    const probePad = mock(async () => -1.5);
+    const padResult = await padOrTrimAudioToVideoFrameCount({
+      videoPath: "/tmp/v.mp4",
+      audioPath: "/tmp/a.m4a",
+      outputPath: "/tmp/out.m4a",
+      inputPeakVerified: true,
+      probeVideoFrameInfo: async () => ({ frameCount: 150, fpsNum: 30, fpsDen: 1 }),
+      probeAudioInfo: async () => ({ durationSeconds: 4.5 }),
+      encodeAac: async () => ({ success: true }),
+      probeAudioTruePeakDbfs: probePad,
+    });
+    expect(padResult.success).toBe(true);
+    expect(padResult.operation).toBe("pad");
+    expect(probePad).toHaveBeenCalledTimes(1);
+
+    const probeTrim = mock(async () => -1.5);
+    const trimResult = await padOrTrimAudioToVideoFrameCount({
+      videoPath: "/tmp/v.mp4",
+      audioPath: "/tmp/a.m4a",
+      outputPath: "/tmp/out.m4a",
+      inputPeakVerified: true,
+      probeVideoFrameInfo: async () => ({ frameCount: 150, fpsNum: 30, fpsDen: 1 }),
+      probeAudioInfo: async () => ({ durationSeconds: 5.5 }),
+      encodeAac: async () => ({ success: true }),
+      probeAudioTruePeakDbfs: probeTrim,
+    });
+    expect(trimResult.success).toBe(true);
+    expect(trimResult.operation).toBe("trim");
+    expect(probeTrim).toHaveBeenCalledTimes(1);
   });
 });

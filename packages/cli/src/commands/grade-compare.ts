@@ -49,7 +49,10 @@ interface ParsedGradeCompareArgs {
   framePath: string;
   projectDir: string;
   outPath: string;
-  source: { kind: "grades"; path: string } | { kind: "luts"; value: string };
+  source:
+    | { kind: "grades"; path: string }
+    | { kind: "gradesInline"; text: string }
+    | { kind: "luts"; value: string };
   json: boolean;
   timeoutMs: number;
 }
@@ -92,6 +95,10 @@ export const examples: Example[] = [
   [
     "Compare grade presets on one reference frame",
     "hyperframes grade-compare --for frame.png --grades grades.json",
+  ],
+  [
+    "Pass the candidate grades inline as JSON",
+    `hyperframes grade-compare --for frame.png --grades '[{"label":"warm","grading":{"preset":"warm-daylight"}}]'`,
   ],
   [
     "Compare LUT files and print agent-friendly JSON",
@@ -213,16 +220,24 @@ export function parseGradesFile(filePath: string): GradeCompareCell[] {
   if (!existsSync(filePath)) {
     throw new Error(`Grades file not found: ${filePath}`);
   }
+  return parseGradesJson(readJsonFileText(filePath), "Grades file");
+}
 
+export function isInlineGradesJson(value: string): boolean {
+  const first = value.trimStart().charAt(0);
+  return first === "[" || first === "{";
+}
+
+export function parseGradesJson(text: string, sourceName = "--grades"): GradeCompareCell[] {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readJsonFileText(filePath));
+    parsed = JSON.parse(text);
   } catch (err) {
     throw new Error(`Could not parse grades JSON: ${normalizeErrorMessage(err)}`);
   }
 
   if (!Array.isArray(parsed)) {
-    throw new Error("Grades file must be a JSON array of { label, grading } objects");
+    throw new Error(`${sourceName} must be a JSON array of { label, grading } objects`);
   }
 
   return parsed.map((entry, index) => {
@@ -287,7 +302,9 @@ export function parseGradeCompareArgs(args: {
     projectDir,
     outPath,
     source: gradesArg
-      ? { kind: "grades", path: resolveFromBase(projectDir, gradesArg) }
+      ? isInlineGradesJson(gradesArg) && !existsSync(resolveFromBase(projectDir, gradesArg))
+        ? { kind: "gradesInline", text: gradesArg }
+        : { kind: "grades", path: resolveFromBase(projectDir, gradesArg) }
       : { kind: "luts", value: lutsArg ?? "" },
     json: args.json === true,
     timeoutMs: parseTimeoutMs(args.timeout, DEFAULT_RENDER_READY_TIMEOUT_MS),
@@ -614,7 +631,8 @@ export default defineCommand({
     },
     grades: {
       type: "string",
-      description: "JSON array of { label, grading } candidate grades",
+      description:
+        "Candidate grades as a JSON array of { label, grading }: inline JSON or a path to a .json file",
     },
     luts: {
       type: "string",
@@ -661,7 +679,9 @@ export default defineCommand({
       let cells =
         parsed.source.kind === "grades"
           ? parseGradesFile(parsed.source.path)
-          : resolveLutCells(parsed.source.value);
+          : parsed.source.kind === "gradesInline"
+            ? parseGradesJson(parsed.source.text)
+            : resolveLutCells(parsed.source.value);
       if (cells.length === 0) {
         throw new Error("At least one grade candidate is required");
       }

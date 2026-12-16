@@ -3,6 +3,8 @@ import { trackStudioEvent } from "../../utils/studioTelemetry";
 import { OpenInDesktopButton } from "../OpenInDesktopButton";
 import { ApproveBoardButton } from "./ApproveBoardButton";
 import { Button, cn } from "../ui";
+import { useFrameTokenedSrc } from "../../hooks/useFrameTokenedSrc";
+import { PreviewFailed } from "../../player/components/PreviewFailed";
 import { groupByAct, stillPath, type BoardFrame } from "./storyboardBoard";
 import { projectFileUrl, type StoryboardBoard } from "./useStoryboardBoard";
 
@@ -308,12 +310,20 @@ function OpenFrame({
 }
 
 /** The agent's page itself, its scripts off: what a board Studio cannot read into frames still looks like. */
-function PageAsWritten({ url }: { url: string }) {
+export function PageAsWritten({ url }: { url: string }) {
+  const { src, failed, retry } = useFrameTokenedSrc(url);
+  if (failed)
+    return (
+      <div className="relative h-full w-full">
+        <PreviewFailed onRetry={retry} />
+      </div>
+    );
+  if (src === null) return null;
   return (
     <iframe
-      key={url}
+      key={src}
       title="Storyboard page"
-      src={url}
+      src={src}
       sandbox=""
       referrerPolicy="no-referrer"
       className={cn("h-full w-full border-0 bg-white")}

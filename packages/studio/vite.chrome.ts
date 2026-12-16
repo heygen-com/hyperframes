@@ -1,7 +1,7 @@
 // Which Chrome Studio launches, for its dev server and its browser tests. No project imports: plain Node loads this
 // file for the scripts in tests/e2e.
 
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithStringEncoding } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 as pathWin32 } from "node:path";
@@ -92,7 +92,11 @@ function versionBesideExecutable(
 
 export function browserVersion(
   executable: string,
-  run: typeof execFileSync = execFileSync,
+  run: (
+    file: string,
+    args: string[],
+    options: ExecFileSyncOptionsWithStringEncoding,
+  ) => string = execFileSync,
   platform: NodeJS.Platform = process.platform,
   listEntries: (path: string) => string[] = readdirSync,
 ): string | undefined {
@@ -138,7 +142,7 @@ export function findSystemChrome(
     env["PUPPETEER_EXECUTABLE_PATH"],
     env["CHROME_PATH"],
     env["CHROME_BIN"],
-  ].find((candidate): candidate is string => Boolean(candidate) && pathExists(candidate));
+  ].find((candidate): candidate is string => !!candidate && pathExists(candidate));
   return (
     override ??
     findPuppeteerCacheChrome(env, pathExists, platform, readDirectories) ??

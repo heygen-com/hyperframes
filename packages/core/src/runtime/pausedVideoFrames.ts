@@ -20,6 +20,8 @@ export interface PausedVideoFrameRequest {
   source: string;
   time: number;
   settled?: boolean;
+  seekMode?: "drag" | "commit";
+  maxWidth?: number;
 }
 
 export interface PausedVideoFrame {

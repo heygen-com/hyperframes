@@ -244,7 +244,7 @@ describe.each(MODES)("handle drags in a %s preview", (mode) => {
 
     await gesture("drag", CENTRE, [CENTRE[0] + 20, CENTRE[1] + 10]);
 
-    expect(box.getBoundingClientRect()).toMatchObject({ x: 340, y: 220 });
+    await vi.waitFor(() => expect(box.getBoundingClientRect()).toMatchObject({ x: 340, y: 220 }));
     expect(saved()).toContainEqual(["translate", "40px 20px"]);
   });
 
@@ -259,7 +259,7 @@ describe.each(MODES)("handle drags in a %s preview", (mode) => {
 
     await gesture("resize", [...drop.from], [...drop.to], { resizeHandle: drop.handle });
 
-    expect(box.getBoundingClientRect()).toMatchObject(drop.lands);
+    await vi.waitFor(() => expect(box.getBoundingClientRect()).toMatchObject(drop.lands));
   });
 
   it("saves the size and offset a corner resize drew", async () => {
@@ -281,7 +281,7 @@ describe.each(MODES)("handle drags in a %s preview", (mode) => {
 
     await gesture("rotate", [CENTRE[0], CENTRE[1] - 40], [CENTRE[0] + 40, CENTRE[1]]);
 
-    expect(box.style.rotate).toBe("90deg");
+    await vi.waitFor(() => expect(box.style.rotate).toBe("90deg"));
     expect(saved()).toEqual([["rotate", "90deg"]]);
   });
 });

@@ -43,7 +43,14 @@ import {
   getSiblingIndex,
 } from "./engine/model.js";
 import { extractGsapLabels } from "@hyperframes/core/gsap-parser-acorn";
-import { stripEmbeddedRuntimeScripts } from "@hyperframes/core/compiler/html-document";
+import {
+  collectExternalCompositionReferences,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
+import {
+  parseHTMLContent,
+  stripEmbeddedRuntimeScripts,
+} from "@hyperframes/core/compiler/html-document";
 import { readClipTiming, type ClipTiming } from "@hyperframes/core/composition-contract";
 import {
   readDeclaredDefaults,
@@ -61,7 +68,7 @@ import {
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
 import { createHistory } from "./history.js";
 import type { HistoryModule } from "./history.js";
-import { createPersistQueue } from "./persist-queue.js";
+import { createPersistQueue, DEFAULT_PERSIST_PATH } from "./persist-queue.js";
 import type { PersistQueueModule } from "./persist-queue.js";
 
 export interface OpenCompositionOptions {
@@ -81,6 +88,64 @@ export interface OpenCompositionOptions {
    * Use when the host owns the undo stack and SDK undo is dead weight.
    */
   history?: false;
+  /** Optional sibling HTML files keyed by project-relative path for cross-file root checks. */
+  projectFiles?: ReadonlyMap<string, string>;
+  /** Pre-computed cross-file reference context (inherited by candidate clones). */
+  externalRefs?: HoldsCompositionRootOptions;
+}
+
+const sessionExternalRefs = new WeakMap<Composition, HoldsCompositionRootOptions>();
+const sessionPersistContext = new WeakMap<Composition, { persist: PersistAdapter; path: string }>();
+
+/** Returns the cross-file reference context bound to an opened Composition, if any. */
+export function externalRefsOf(comp: Composition): HoldsCompositionRootOptions | undefined {
+  return sessionExternalRefs.get(comp);
+}
+
+/** Re-reads sibling project files from the session's adapter when available, falling back to cached refs. */
+export async function resolveLiveExternalRefs(
+  comp: Composition,
+  targetPath?: string,
+  targetContent?: string,
+): Promise<HoldsCompositionRootOptions | undefined> {
+  const ctx = sessionPersistContext.get(comp);
+  if (ctx?.persist.listFiles) {
+    const path = targetPath ?? ctx.path;
+    const files = await readPersistHtmlFiles(ctx.persist);
+    if (targetContent !== undefined) files.set(path, targetContent);
+    const refs = collectExternalCompositionReferences(path, files, parseHTMLContent);
+    sessionExternalRefs.set(comp, refs);
+    return refs;
+  }
+  return sessionExternalRefs.get(comp);
+}
+
+async function readPersistHtmlFiles(persist: PersistAdapter): Promise<Map<string, string>> {
+  const files = new Map<string, string>();
+  const listed = (await persist.listFiles?.()) ?? [];
+  for (const rel of listed) {
+    if (!/\.html?$/i.test(rel)) continue;
+    const content = await persist.read(rel);
+    if (typeof content === "string") files.set(rel, content);
+  }
+  return files;
+}
+
+function effectivePersistPathOf(opts?: OpenCompositionOptions): string | undefined {
+  return opts?.persistPath ?? (opts?.persist ? DEFAULT_PERSIST_PATH : undefined);
+}
+
+async function resolveSessionExternalRefs(
+  opts?: OpenCompositionOptions,
+): Promise<HoldsCompositionRootOptions | undefined> {
+  if (opts?.externalRefs) return opts.externalRefs;
+  const persistPath = effectivePersistPathOf(opts);
+  if (!persistPath) return undefined;
+  const files =
+    opts?.projectFiles ??
+    (opts?.persist?.listFiles ? await readPersistHtmlFiles(opts.persist) : null);
+  if (!files) return undefined;
+  return collectExternalCompositionReferences(persistPath, files, parseHTMLContent);
 }
 
 // ─── Implementation ───────────────────────────────────────────────────────────
@@ -104,6 +169,7 @@ class CompositionImpl implements Composition {
   private warnedDisposedRead = false;
   private readonly persist: PersistAdapter | undefined;
   readonly preview: PreviewAdapter | undefined;
+  private externalRefs: HoldsCompositionRootOptions | undefined;
 
   /** Accumulated override-set — T3 embedded mode fold contract. */
   private overrides: OverrideSet;
@@ -146,10 +212,12 @@ class CompositionImpl implements Composition {
     parsed: ParsedDocument,
     opts: OpenCompositionOptions,
     baseVariableDefaults: Record<string, unknown> = {},
+    externalRefs?: HoldsCompositionRootOptions,
   ) {
     this.parsedDoc = parsed;
     this.persist = opts.persist;
     this.preview = opts.preview;
+    this.externalRefs = externalRefs;
     this.overrides = { ...(opts.overrides ?? {}) };
     this.baseVariableDefaults = baseVariableDefaults;
     this.previewSelectionUnsubscribe =
@@ -650,7 +718,7 @@ class CompositionImpl implements Composition {
 
   // fallow-ignore-next-line complexity
   private _dispatch(op: EditOp, origin: unknown): MutationResult {
-    const result = applyOp(this.parsed, op);
+    const result = applyOp(this.parsed, op, this.externalRefs);
     const { forward, inverse } = result;
 
     if (forward.length === 0 && inverse.length === 0) {
@@ -784,7 +852,7 @@ class CompositionImpl implements Composition {
   }
 
   can(op: EditOp): CanResult {
-    return validateOp(this.parsed, op);
+    return validateOp(this.parsed, op, this.externalRefs);
   }
 
   // ── Events ───────────────────────────────────────────────────────────────────
@@ -961,7 +1029,13 @@ export async function openComposition(
 
   if (opts?.overrides) applyOverrideSet(parsed, opts.overrides);
 
-  const session = new CompositionImpl(parsed, opts ?? {}, baseVariableDefaults);
+  const effectivePersistPath = effectivePersistPathOf(opts);
+  const externalRefs = await resolveSessionExternalRefs(opts);
+  const session = new CompositionImpl(parsed, opts ?? {}, baseVariableDefaults, externalRefs);
+  if (externalRefs) sessionExternalRefs.set(session, externalRefs);
+  if (opts?.persist && effectivePersistPath) {
+    sessionPersistContext.set(session, { persist: opts.persist, path: effectivePersistPath });
+  }
 
   const isEmbedded = opts?.overrides !== undefined;
 
@@ -979,7 +1053,7 @@ export async function openComposition(
 
     if (opts?.persist) {
       const pq = createPersistQueue(session, opts.persist, {
-        path: opts.persistPath,
+        path: effectivePersistPath,
         onError: (e) => session._fireError(e),
       });
       session.attachPersistQueue(pq);

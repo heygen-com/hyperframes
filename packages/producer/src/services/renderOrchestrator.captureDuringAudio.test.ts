@@ -19,6 +19,7 @@ const trace = vi.hoisted(() => ({
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/engine")>()),
+  resolveHeadlessShellPath: () => "/opt/chrome-headless-shell",
   cpuBudget: () => trace.cpus,
 }));
 

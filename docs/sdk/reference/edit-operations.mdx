@@ -74,6 +74,7 @@ Stable `code` values for `ok: false`:
 | `E_NO_ROOT` | The document has no root element (empty HTML). |
 | `E_NO_GSAP_TIMELINE` | The GSAP script has no `gsap.timeline()` to attach to. Declare one (`var tl = gsap.timeline(...)`) and retry. |
 | `E_NO_GSAP_SCRIPT` | Op requires a GSAP `<script>` block; none found in the document. |
+| `E_TARGET_SHARED` | The tween is made by code that runs more than once (a helper called several times, or a loop); edit it in the script. |
 
 <Note>
   `E_NO_GSAP_TIMELINE` is raised by the two ops that attach to a timeline — `addGsapTween` and `addLabel`. If the composition's GSAP script has no `gsap.timeline()` declaration, `can()` returns `{ ok: false, code: 'E_NO_GSAP_TIMELINE' }`; add `var tl = gsap.timeline(...)` and it succeeds. `dispatch()` does not consult `can()` — call `can()` first and skip the op when it fails.

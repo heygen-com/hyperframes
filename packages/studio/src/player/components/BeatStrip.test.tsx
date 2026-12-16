@@ -74,7 +74,7 @@ function mountBeatStrip(renderTimeRange?: { start: number; end: number }) {
 }
 
 function firstBeat(): HTMLDivElement {
-  const beat = document.querySelector<HTMLDivElement>('[title="Drag to move · ⌥-click to delete"]');
+  const beat = document.querySelector<HTMLDivElement>('[title^="Drag to move"]');
   if (!beat) throw new Error("Expected a beat handle");
   return beat;
 }
@@ -192,6 +192,29 @@ describe("BeatStrip gesture ownership", () => {
     expectCancelledBeatDrag();
   });
 
+  // fails without the fix: a sealed preview taking the keyboard blurred the window mid-drag, which
+  // cancelled the drag though the person never left the page.
+  it("keeps a drag when focus moves into a frame on the page", () => {
+    mountBeatStrip();
+    const host = document.body.appendChild(document.createElement("div"));
+    const frame = host.attachShadow({ mode: "open" }).appendChild(document.createElement("iframe"));
+    startBeatDrag();
+    act(() => {
+      frame.focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+    releaseBeatDrag();
+    expectCommittedBeatAt(1.4);
+  });
+
+  it("cancels without mutation when the window loses focus", () => {
+    mountBeatStrip();
+    startBeatDrag();
+    act(() => window.dispatchEvent(new Event("blur")));
+    releaseBeatDrag();
+    expectCancelledBeatDrag();
+  });
+
   it("cancels without mutation when the captured music source disappears", () => {
     mountBeatStrip();
     startBeatDrag();
@@ -254,7 +277,7 @@ describe("BeatStrip gesture ownership", () => {
       );
     });
 
-    expect(document.querySelectorAll('[title="Drag to move · ⌥-click to delete"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[title^="Drag to move"]')).toHaveLength(2);
     expect(commitBeatEditsSpy).not.toHaveBeenCalled();
 
     act(() => {
@@ -293,7 +316,7 @@ describe("BeatStrip gesture ownership", () => {
     });
 
     const lefts = Array.from(
-      document.querySelectorAll<HTMLDivElement>('[title="Drag to move · ⌥-click to delete"]'),
+      document.querySelectorAll<HTMLDivElement>('[title^="Drag to move"]'),
       (beat) => beat.style.left,
     );
     expect(lefts).toContain("128px");
@@ -305,9 +328,7 @@ describe("BeatStrip gesture ownership", () => {
   it("keeps the first pointer in control when a second touch starts", () => {
     mountBeatStrip();
     startBeatDrag();
-    const beats = document.querySelectorAll<HTMLDivElement>(
-      '[title="Drag to move · ⌥-click to delete"]',
-    );
+    const beats = document.querySelectorAll<HTMLDivElement>('[title^="Drag to move"]');
     act(() => {
       beats[1]?.dispatchEvent(
         pointerEvent("pointerdown", {

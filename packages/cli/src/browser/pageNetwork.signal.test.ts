@@ -6,7 +6,9 @@ import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { waitForTestCondition } from "../utils/processTestUtils.js";
 
-const fixturePath = join(dirname(fileURLToPath(import.meta.url)), "pageNetwork.signal.fixture.ts");
+const here = dirname(fileURLToPath(import.meta.url));
+const fixturePath = join(here, "pageNetwork.signal.fixture.ts");
+const slowReadyPath = join(here, "pageNetwork.signal.slowReady.ts");
 
 // fails without the fix: the CLI's Ctrl-C handler exits without waiting for the profile's removal, so its
 // hf-cli-profile- folder stays in the temp folder.
@@ -15,9 +17,13 @@ it.skipIf(process.platform === "win32")(
   async () => {
     const testDir = mkdtempSync(join(tmpdir(), "hf-page-network-signal-"));
     const readyPath = join(testDir, "ready.json");
-    const child = spawn(process.execPath, ["--import", "tsx", fixturePath, readyPath], {
-      stdio: "ignore",
-    });
+    const child = spawn(
+      process.execPath,
+      ["--import", "tsx", "--import", slowReadyPath, fixturePath, readyPath],
+      {
+        stdio: "ignore",
+      },
+    );
     try {
       await waitForTestCondition(() => existsSync(readyPath), 20_000);
       const { userDataDir } = JSON.parse(readFileSync(readyPath, "utf8")) as {

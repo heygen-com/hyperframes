@@ -7,6 +7,7 @@ import { frameAccepts, previewRequest } from "../../player/lib/previewChannel";
 import { standInFor } from "./previewSelection";
 import type { DomEditSelection } from "./domEditing";
 import { applyManualOffsetDragDraft, createManualOffsetDragMember } from "./manualOffsetDrag";
+import { previewDraftsSent } from "./previewDrafts";
 import {
   CHROME_PLANE_ATTR,
   endChromeInFrameIfReleased,
@@ -222,6 +223,93 @@ describe("a sealed drag's chrome", () => {
     await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
     expect(chromeSent(iframe)[0]).toBeUndefined();
     expect(chromeSent(iframe).find((chrome) => chrome?.nodes)?.nodes).toHaveLength(1);
+  });
+
+  describe("sent alone", () => {
+    const answered = vi.mocked(previewRequest).getMockImplementation()!;
+    afterEach(() => void vi.mocked(previewRequest).mockImplementation(answered));
+
+    /** Keeps back the reply to each outline-only draft, as a busy machine does, until let go. */
+    function holdOutlineReplies() {
+      let letGo = () => {};
+      const free = new Promise<void>((done) => (letGo = done));
+      vi.mocked(previewRequest).mockImplementation(async (frame, kind, params, ...rest) => {
+        const reply = answered(frame, kind, params, ...rest);
+        const drafts = (params as { drafts?: unknown[] }).drafts;
+        if (kind === "draft" && !drafts?.length) await free;
+        return reply;
+      });
+      return letGo;
+    }
+    const draftsSent = (iframe: HTMLIFrameElement) =>
+      vi
+        .mocked(previewRequest)
+        .mock.calls.filter(([frame, kind]) => frame === iframe && kind === "draft")
+        .map(([, , params]) => (params as { drafts: unknown[] }).drafts.length);
+
+    // fails without the fix: the first move waited for the outline's reply and drew a frame late.
+    it("at a press does not keep the first move waiting", async () => {
+      const { iframe, member } = await sealedDrag();
+      const letGo = holdOutlineReplies();
+      await paintInFrame(iframe, () => true);
+      await vi.waitFor(() => expect(draftsSent(iframe)).toEqual([0]));
+      applyManualOffsetDragDraft(member, 10, 0);
+      await Promise.resolve();
+      expect(draftsSent(iframe)).toEqual([0, 1]);
+      expect(chromeSent(iframe).map((chrome) => chrome?.nodes?.length)).toEqual([1, undefined]);
+      letGo();
+      await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
+    });
+
+    // fails without the fix: a press right after a release waited for the reply to the outline's removal.
+    it("at a release does not keep the next move waiting", async () => {
+      const { iframe, member } = await sealedDrag();
+      let held = true;
+      await paintInFrame(iframe, () => held);
+      applyManualOffsetDragDraft(member, 10, 0);
+      await vi.waitFor(() => expect(frameHost()).not.toBeNull());
+      await vi.waitFor(() => expect(plane().style.clipPath).toContain("evenodd"));
+      const letGo = holdOutlineReplies();
+      held = false;
+      endChromeInFrameIfReleased();
+      await vi.waitFor(() => expect(chromeSent(iframe).at(-1)).toBeNull());
+      const before = draftsSent(iframe).length;
+      applyManualOffsetDragDraft(member, 20, 0);
+      await Promise.resolve();
+      expect(draftsSent(iframe).slice(before)).toEqual([1]);
+      letGo();
+    });
+
+    it("keeps moves to one at a time, and its late reply lets no second one out", async () => {
+      const { iframe, member } = await sealedDrag();
+      const letGo = holdOutlineReplies();
+      await paintInFrame(iframe, () => true);
+      await vi.waitFor(() => expect(draftsSent(iframe)).toEqual([0]));
+      const held = vi.mocked(previewRequest).getMockImplementation()!;
+      let answerMove = () => {};
+      const moveAnswered = new Promise<void>((done) => (answerMove = done));
+      vi.mocked(previewRequest).mockImplementation(async (...args) => {
+        const reply = held(...args);
+        if (args[1] === "draft") await moveAnswered;
+        return reply;
+      });
+      for (const dx of [10, 20]) {
+        applyManualOffsetDragDraft(member, dx, 0);
+        await Promise.resolve();
+      }
+      letGo();
+      await frames(2);
+      expect(draftsSent(iframe)).toEqual([0, 1]);
+      let sent = false;
+      void previewDraftsSent(iframe).then(() => (sent = true));
+      applyManualOffsetDragDraft(member, 30, 0);
+      await frames(1);
+      expect(sent).toBe(false);
+      answerMove();
+      await vi.waitFor(() => expect(sent).toBe(true));
+      expect(draftsSent(iframe)).toEqual([0, 1, 1]);
+      expect(document.getElementById("card")!.style.translate).toContain("30");
+    });
   });
 
   it("of a later drag stays when an earlier drag's release clears the frame", async () => {

@@ -44,7 +44,6 @@ beforeEach(() => {
   track.mockClear();
   auth.signedIn = true;
   vi.stubEnv("HYPERFRAMES_CLIENT", "");
-  vi.stubEnv("HYPERFRAMES_MOCK_PLAN", "");
 });
 
 afterEach(() => {

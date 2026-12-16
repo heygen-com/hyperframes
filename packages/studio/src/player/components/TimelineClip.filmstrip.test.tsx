@@ -28,7 +28,12 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function render(tag: string, overrides: Partial<TimelineElement> = {}, picture = true) {
+function render(
+  tag: string,
+  overrides: Partial<TimelineElement> = {},
+  picture = true,
+  { pps = 200, bare = false }: { pps?: number; bare?: boolean } = {},
+) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = trackedRoot(host);
@@ -46,7 +51,7 @@ function render(tag: string, overrides: Partial<TimelineElement> = {}, picture =
     root.render(
       <TimelineClip
         el={element}
-        pps={200}
+        pps={pps}
         clipY={0}
         clipHeight={42}
         isSelected
@@ -63,7 +68,11 @@ function render(tag: string, overrides: Partial<TimelineElement> = {}, picture =
           element,
           { clip: "#222", label: "#fff", accent: "#fff" },
           renderContent,
+          () => (
+            <span data-overlay-anchor="" hidden />
+          ),
           undefined,
+          bare,
         )}
       </TimelineClip>,
     );
@@ -72,6 +81,20 @@ function render(tag: string, overrides: Partial<TimelineElement> = {}, picture =
 }
 
 describe("Filmstrip clips", () => {
+  // fails without the fix: a 2-4 px clip on a 470-clip film at fit zoom drew its name and picture, ~11 nodes each.
+  it("draws a clip under 8px as a bare box: the overlay's anchor stays, the name and picture go", () => {
+    const host = render("video", {}, true, { pps: 6, bare: true });
+    const clip = host.querySelector(".timeline-clip");
+    expect(clip?.getAttribute("data-ladder")).toBe("bare");
+    expect(clip?.getAttribute("data-clip")).toBe("true");
+    expect(host.querySelector("[data-overlay-anchor]")).not.toBeNull();
+    expect(host.querySelector(".timeline-clip__name")).toBeNull();
+    expect(host.querySelector(".timeline-clip__content")).toBeNull();
+    expect(css).toMatch(
+      /\.timeline-clip\[data-ladder="?bare"?\]:not\(\.is-audio\)\s*\{[^}]*background:\s*var\(--timeline-clip-band-bg\)/,
+    );
+  });
+
   it.each(["video", "img"])("reserves a 15px name band above %s pictures", (tag) => {
     const host = render(tag);
     const name = host.querySelector(".timeline-clip__name");
@@ -123,7 +146,8 @@ describe("Filmstrip clips", () => {
     );
   });
 
-  it.each([0.02, 0.295])(
+  // 0.04 s is 8 px here, the narrowest clip that still draws its name; under that it is a bare box.
+  it.each([0.04, 0.295])(
     "keeps the name band without badge targets on a narrow visual clip (%ss)",
     (duration) => {
       const host = render("video", { duration, hasAudio: true, volume: 1.8 });

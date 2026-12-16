@@ -9,7 +9,7 @@ import { build } from "esbuild";
 import { mkdirSync, rmSync } from "fs";
 import { resolve, dirname } from "path";
 import { fileURLToPath } from "url";
-import { BUNDLES, WORKERS } from "./buildEntries.mjs";
+import { BUNDLES, CHUNK_NAMES, GSAP_VENDOR_FILES, WORKERS } from "./buildEntries.mjs";
 import { rewriteRelativeImportExtensions } from "../../scripts/rewrite-relative-import-extensions.mjs";
 
 rmSync("dist", { recursive: true, force: true });
@@ -28,11 +28,19 @@ const sharedOpts = {
   minify: false,
 };
 
-await Promise.all(
-  [...BUNDLES, ...WORKERS].map(({ entry, outfile }) =>
-    build({ ...sharedOpts, entryPoints: [entry], outfile }),
-  ),
-);
+await Promise.all([
+  build({
+    ...sharedOpts,
+    entryPoints: BUNDLES.map(({ entry, outfile }) => ({
+      in: entry,
+      out: outfile.slice(0, -".js".length),
+    })),
+    outdir: ".",
+    splitting: true,
+    chunkNames: `dist/${CHUNK_NAMES}`,
+  }),
+  ...WORKERS.map(({ entry, outfile }) => build({ ...sharedOpts, entryPoints: [entry], outfile })),
+]);
 
 // Copy core runtime artifacts so the producer can find them at dist/
 import { copyFileSync, existsSync, readFileSync } from "fs";
@@ -50,11 +58,40 @@ try {
   console.warn("[Build] Warning: Could not copy runtime artifacts:", e.message);
 }
 
-// Generate .d.ts declarations (esbuild doesn't emit them)
-import { execSync } from "child_process";
-execSync("tsc --emitDeclarationOnly --declaration --declarationMap false", {
-  stdio: "inherit",
-});
-rewriteRelativeImportExtensions("dist");
+// Copy core's installed GSAP, which must be the version core's CDN URLs name, or a render would
+// quietly download every one of them.
+import { createRequire } from "module";
+import { cpSync } from "fs";
+const gsapRoot = dirname(
+  createRequire(resolve(scriptDir, "../core/package.json")).resolve("gsap/package.json"),
+);
+const { version: gsapVersion } = JSON.parse(
+  readFileSync(resolve(gsapRoot, "package.json"), "utf8"),
+);
+const gsapExpected = readFileSync(resolve(scriptDir, "../core/src/gsapCdn.ts"), "utf8").match(
+  /GSAP_CDN_VERSION = "([^"]+)"/,
+)?.[1];
+if (gsapVersion !== gsapExpected) {
+  throw new Error(
+    `[Build] installed gsap ${gsapVersion} does not match GSAP_CDN_VERSION ${gsapExpected}`,
+  );
+}
+for (const file of GSAP_VENDOR_FILES) {
+  cpSync(resolve(gsapRoot, "dist", file), `dist/vendor/npm/gsap@${gsapVersion}/dist/${file}`);
+}
 
-console.log("[Build] Complete: dist/index.js, dist/public-server.js, *.d.ts");
+import { execSync } from "child_process";
+import { shouldSkipDts } from "../../scripts/tsc-build.mjs";
+if (!shouldSkipDts()) {
+  // Generate .d.ts declarations (esbuild doesn't emit them)
+  execSync("tsc --emitDeclarationOnly --declaration --declarationMap false", {
+    stdio: "inherit",
+  });
+  rewriteRelativeImportExtensions("dist");
+}
+
+console.log(
+  shouldSkipDts()
+    ? "[Build] Complete: dist/index.js, dist/public-server.js"
+    : "[Build] Complete: dist/index.js, dist/public-server.js, *.d.ts",
+);

@@ -23,7 +23,8 @@ afterEach(() => {
 });
 
 function devApiPlugin(): Plugin {
-  const plugin = (config.plugins ?? [])
+  // Vite's plugin type nests without bound; the guard below checks each entry's shape itself.
+  const plugin = ((config.plugins ?? []) as unknown[])
     .flat(Infinity)
     .find(
       (p): p is Plugin =>

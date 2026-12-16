@@ -64,6 +64,7 @@ afterAll(() => {
 
 interface SessionErrors {
   codes: string[];
+  scriptThrew: unknown[];
   scriptLoadFailures: string[];
   pageErrors: string[];
   vfxFailure?: string;
@@ -103,6 +104,34 @@ async function sessionErrors(
     { browserGpuMode: "software", playerReadyTimeout: 4_000 },
   );
   try {
+    let compResponseSeen = false;
+    session.page.on("response", (response) => {
+      if (
+        compResponseSeen ||
+        response.status() >= 400 ||
+        response.request().resourceType() !== "script" ||
+        !response.url().startsWith(`${server.url}/comp.js`)
+      ) {
+        return;
+      }
+      compResponseSeen = true;
+      // Run after initializeSession's own response listener marks comp.js served.
+      queueMicrotask(() => {
+        if ("comp.js" in files && files["comp.js"].includes("__runProjectScript")) {
+          void session.page
+            .evaluate(
+              "window.__projectScriptResponseSeen = true; if (typeof window.__runProjectScript === 'function') window.__runProjectScript();",
+            )
+            .catch(() => {});
+        } else if ("comp.js" in files) {
+          void session.page
+            .evaluate(
+              "var s = document.createElement('script'); s.src = 'comp.js?after-response=1'; document.body.appendChild(s);",
+            )
+            .catch(() => {});
+        }
+      });
+    });
     await initializeSession(session);
     for (let frame = 0; frame < frames; frame++)
       await captureFrameToBuffer(session, frame, frame / 30);
@@ -116,6 +145,7 @@ async function sessionErrors(
       codes: session.warnings
         .map((warning) => warning.code)
         .filter((code) => code.startsWith("sub_")),
+      scriptThrew: session.warnings.map((warning) => warning.details?.scriptThrew),
       scriptLoadFailures: session.scriptLoadFailures,
       pageErrors: session.pageErrors,
       vfxFailure: session.vfxFailure,
@@ -142,7 +172,7 @@ const vfxNode = (type: string, params: Record<string, number>) =>
   JSON.stringify({ version: 1, nodes: [{ type, id: "n1", params }] });
 
 // Measured: with a failed chain the layer is not drawn at all, so every frame is wrong.
-describe("a failed VFX chain", () => {
+describe.concurrent("a failed VFX chain", () => {
   it("fails the render at once, whether or not anything waits on a timeline", async () => {
     const files = { "index.html": vfxComposition(vfxNode("no-such-effect", {})) };
     await expect(timelineWarningCodes(files)).rejects.toBeInstanceOf(VfxFailureError);
@@ -165,7 +195,7 @@ describe("a failed VFX chain", () => {
   }, 30_000);
 });
 
-describe("which uncaught errors fail a timeline that never registers", () => {
+describe.concurrent("which uncaught errors fail a timeline that never registers", () => {
   it.each([
     [
       "an inline script in the composition throws",
@@ -207,7 +237,8 @@ describe("which uncaught errors fail a timeline that never registers", () => {
       "a script file from the project throws",
       {
         "index.html": composition('<script src="comp.js"></script>'),
-        "comp.js": "function build() { var tl = null; tl.timeline(); }\nbuild();",
+        "comp.js":
+          "function build() { var tl = null; tl.timeline(); }\nvar ran = false; function run() { if (ran) return; ran = true; setTimeout(build, 0); }\nwindow.__runProjectScript = run; if (window.__projectScriptResponseSeen) run();",
       },
     ],
     [
@@ -227,6 +258,19 @@ describe("which uncaught errors fail a timeline that never registers", () => {
   );
 
   // A load failure cuts the timeline wait short; a scene that threw may still register, so it must not.
+  it("reads a throw in a project where nothing failed to load as the script's own", async () => {
+    // No request the browser makes by itself may count as a failed load, or no throw would ever read as the script's own.
+    const files = { "index.html": composition("<script>null.timeline;</script>") };
+    expect((await sessionErrors(files)).scriptThrew).toEqual([true]);
+  }, 30_000);
+
+  it("does not read a throw as the script's own when the data it fetched did not come", async () => {
+    const script =
+      '<script>fetch("words.json").then(function (r) { if (!r.ok) throw new Error("no words"); });</script>';
+    const errors = await sessionErrors({ "index.html": composition(script) }, "no words");
+    expect(errors.scriptThrew).toEqual([false]);
+  }, 30_000);
+
   it("keeps a scene's throw after it registered as a page error, never a load failure", async () => {
     const register = (id: string) => `(window.__timelines = window.__timelines || {}).${id} = {};`;
     const files = {

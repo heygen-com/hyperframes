@@ -141,6 +141,20 @@ describe("render diagnostic wire", () => {
       "IMAGE_MISSING_FROM_FRAME",
     ],
     [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') [thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (${PRIVATE})]`,
+      }),
+      "COMPOSITION_SCRIPT_FAILED",
+    ],
+    [
+      new CaptureFailure({
+        kind: "unknown",
+        message: `HyperFrames runtime failed: TypeError: boom ${PRIVATE}`,
+      }),
+      "CAPTURE_UNKNOWN",
+    ],
+    [
       new CaptureFailure({ kind: "authoring", message: PRIVATE, pageErrorLines: [PRIVATE] }),
       "PAGE_ERROR",
     ],
@@ -222,7 +236,7 @@ const cases: Array<{ name: string; script?: string; expected: AudioFailureDiagno
       stage: "prepare",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 7, terminationReason: "exit" },
     },
   },
@@ -245,7 +259,7 @@ const cases: Array<{ name: string; script?: string; expected: AudioFailureDiagno
       stage: "mix",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 9, terminationReason: "exit" },
     },
   },
@@ -336,7 +350,7 @@ it("carries a local render audio failure through the real orchestration warning 
       stage: "prepare",
       reason: "ffmpeg_failed",
       owner: "system",
-      retryable: false,
+      retryable: true,
       subprocess: { exitCode: 9, terminationReason: "exit" },
     },
   ]);

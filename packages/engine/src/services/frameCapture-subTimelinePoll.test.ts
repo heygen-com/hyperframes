@@ -6,7 +6,7 @@
  * bucket over 30 days — ~1% of local renders).
  */
 
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Page } from "puppeteer-core";
 import { parseHTML } from "linkedom";
 import { AUTHORED_SOURCE_BEGIN, AUTHORED_SOURCE_END } from "@hyperframes/core";
@@ -135,6 +135,54 @@ describe("pollSubCompositionTimelines fail-fast", () => {
       scriptErrorGraceMs: 10_000,
     });
     expect(outcome).toBe("ready");
+  });
+});
+
+describe("pollSubCompositionTimelines when one answer from the page outlasts the timeout", () => {
+  const TIMEOUT_MS = 45_000;
+
+  // The first "all registered?" answer takes longer than the whole timeout and says no;
+  // `registeredLater` is what the page answers once the deadline has passed.
+  function slowPage(registeredLater: boolean): { page: Page; rebinds: () => number } {
+    let asked = 0;
+    let rebinds = 0;
+    const page = makeMockPage((expr) => {
+      if (expr.includes("__hfForceTimelineRebind")) {
+        rebinds += 1;
+        return undefined;
+      }
+      if (expr.includes("m.push(id)")) return registeredLater ? [] : ["intro"];
+      asked += 1;
+      if (asked > 1) return registeredLater;
+      vi.setSystemTime(Date.now() + TIMEOUT_MS + 1);
+      return false;
+    });
+    return { page, rebinds: () => rebinds };
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("is ready and rebinds when the timeline registered during that answer", async () => {
+    const { page, rebinds } = slowPage(true);
+    await expect(pollSubCompositionTimelines(page, TIMEOUT_MS)).resolves.toBe("ready");
+    expect(rebinds()).toBe(1);
+  });
+
+  it("still times out and names the composition when it has not registered", async () => {
+    const { page, rebinds } = slowPage(false);
+    const onPending = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await expect(pollSubCompositionTimelines(page, TIMEOUT_MS, { onPending })).resolves.toBe(
+      "timeout",
+    );
+    expect(onPending).toHaveBeenCalledWith(["intro"]);
+    expect(rebinds()).toBe(0);
+    warn.mockRestore();
   });
 });
 

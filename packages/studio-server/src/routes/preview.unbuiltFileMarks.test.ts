@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { createStudioApi } from "../createStudioApi";
 import type { StudioApiAdapter } from "../types";
 
@@ -52,4 +53,19 @@ describe("the saved page served when the build does not run", () => {
       expect(page.toLowerCase()).not.toContain("data-composition-file");
     },
   );
+});
+
+// A timeline save finds a clip by the id the preview gave it, stamping the file the same way when it has none.
+it("gives a clip with a file mark the id the saved file stamps to, so a timeline save can find it", async () => {
+  const res = await api(noBuild, "data-composition-file").request(
+    "http://localhost/projects/demo/preview",
+  );
+  const served =
+    /<p[^>]*\bdata-hf-id="([^"]+)"[^>]*id="claim"|<p[^>]*id="claim"[^>]*\bdata-hf-id="([^"]+)"/.exec(
+      await res.text(),
+    );
+  const id = served?.[1] ?? served?.[2];
+
+  expect(id).toBeTruthy();
+  expect(stampHfIdsInPlace(entry("data-composition-file"))).toContain(`data-hf-id="${id}"`);
 });

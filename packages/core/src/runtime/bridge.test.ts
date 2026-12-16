@@ -417,14 +417,18 @@ describe("installRuntimeControlBridge", () => {
   it("handles flash-elements command without crashing", () => {
     const deps = createMockDeps();
     const handler = installRuntimeControlBridge(deps);
-    expect(() =>
-      handler(
-        makeControlMessage("flash-elements", {
-          selectors: [".test"],
-          duration: 500,
-        }),
-      ),
-    ).not.toThrow();
+    try {
+      expect(() =>
+        handler(
+          makeControlMessage("flash-elements", {
+            selectors: [".test"],
+            duration: 500,
+          }),
+        ),
+      ).not.toThrow();
+    } finally {
+      document.getElementById("__hf-flash-styles")?.remove();
+    }
   });
 
   it("rejects control payload fields with the wrong type or range", () => {

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
-  ENCODER_PRESETS,
   appendLockedGopArgs,
+  appendProresEncoderArgs,
   buildConcatArgs,
   buildEncoderArgs,
   getEncoderPreset,
@@ -117,28 +117,17 @@ async function flushManagedProcessResolution(): Promise<void> {
   await Promise.resolve();
 }
 
-describe("ENCODER_PRESETS", () => {
-  it("has draft, standard, and high presets", () => {
-    expect(ENCODER_PRESETS).toHaveProperty("draft");
-    expect(ENCODER_PRESETS).toHaveProperty("standard");
-    expect(ENCODER_PRESETS).toHaveProperty("high");
-  });
+describe("getEncoderPreset quality tiers", () => {
+  it("resolves draft, standard, and high MP4 presets in descending CRF order", () => {
+    const draft = getEncoderPreset("draft", "mp4");
+    const standard = getEncoderPreset("standard", "mp4");
+    const high = getEncoderPreset("high", "mp4");
 
-  it("draft uses ultrafast preset with high CRF", () => {
-    expect(ENCODER_PRESETS.draft.preset).toBe("ultrafast");
-    expect(ENCODER_PRESETS.draft.quality).toBeGreaterThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.draft.codec).toBe("h264");
-  });
-
-  it("high uses the fast preset with low CRF for better quality", () => {
-    expect(ENCODER_PRESETS.high.preset).toBe("fast");
-    expect(ENCODER_PRESETS.high.quality).toBeLessThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.high.codec).toBe("h264");
-  });
-
-  it("standard sits between draft and high in quality", () => {
-    expect(ENCODER_PRESETS.standard.quality).toBeGreaterThan(ENCODER_PRESETS.high.quality);
-    expect(ENCODER_PRESETS.standard.quality).toBeLessThan(ENCODER_PRESETS.draft.quality);
+    expect(draft).toMatchObject({ preset: "ultrafast", quality: 28, codec: "h264" });
+    expect(standard).toMatchObject({ preset: "faster", quality: 18, codec: "h264" });
+    expect(high).toMatchObject({ preset: "fast", quality: 15, codec: "h264" });
+    expect(draft.quality).toBeGreaterThan(standard.quality);
+    expect(standard.quality).toBeGreaterThan(high.quality);
   });
 });
 
@@ -891,8 +880,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("preserves quality values across formats", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
-      expect(getEncoderPreset(q, "webm").quality).toBe(ENCODER_PRESETS[q].quality);
+    for (const [q, expectedQuality] of [
+      ["draft", 28],
+      ["standard", 18],
+      ["high", 15],
+    ] as const) {
+      expect(getEncoderPreset(q, "mp4").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "webm").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "mov").quality).toBe(expectedQuality);
     }
   });
 
@@ -944,10 +939,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("returns yuv444p for SDR mp4 when 4:4:4 chroma is requested", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
+    for (const [q, expectedPreset] of [
+      ["draft", "ultrafast"],
+      ["standard", "faster"],
+      ["high", "fast"],
+    ] as const) {
       const preset = getEncoderPreset(q, "mp4", undefined, undefined, "444");
       expect(preset.codec).toBe("h264");
-      expect(preset.preset).toBe(ENCODER_PRESETS[q].preset);
+      expect(preset.preset).toBe(expectedPreset);
       expect(preset.pixelFormat).toBe("yuv444p");
     }
   });
@@ -1100,7 +1099,7 @@ describe("buildEncoderArgs GPU preset mapping", () => {
     expect(presetArg(args)).toBe("medium");
   });
 
-  it("translates the standard medium preset to NVENC p4", () => {
+  it("translates the medium preset to NVENC p4", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "h264", preset: "medium", quality: 18, useGpu: true },
       inputArgs,
@@ -1363,13 +1362,14 @@ describe("buildEncoderArgs color space", () => {
     expect(args.join(" ")).not.toContain("pad=");
   });
 
-  it("does not add color metadata for VP9", () => {
+  it("tags VP9 BT.709 and converts its frames to it", () => {
     const args = buildEncoderArgs(
       { ...baseOptions, codec: "vp9", preset: "good", quality: 23 },
       inputArgs,
       "out.webm",
     );
-    expect(args).not.toContain("-colorspace:v");
+    expect(args[args.indexOf("-colorspace:v") + 1]).toBe("bt709");
+    expect(args[args.indexOf("-vf") + 1]).toBe(SDR_CAPTURE_TO_BT709_FILTER);
   });
 
   it("adds video_track_timescale for h264", () => {
@@ -1393,11 +1393,27 @@ describe("buildEncoderArgs color space", () => {
 });
 
 describe("getEncoderPreset HDR", () => {
-  it("returns h265 with 10-bit for HDR HLG", () => {
+  it("returns h265 with 10-bit on medium for standard HDR HLG", () => {
     const preset = getEncoderPreset("standard", "mp4", { transfer: "hlg" });
     expect(preset.codec).toBe("h265");
+    expect(preset.preset).toBe("medium");
     expect(preset.pixelFormat).toBe("yuv420p10le");
     expect(preset.hdr).toEqual({ transfer: "hlg" });
+  });
+
+  it("keeps SDR h265 on medium at standard and fast at draft/high", () => {
+    expect(getEncoderPreset("standard", "mp4", undefined, undefined, "420", "h265")).toEqual({
+      codec: "h265",
+      preset: "medium",
+      quality: 18,
+      pixelFormat: "yuv420p",
+    });
+    expect(getEncoderPreset("draft", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
+    expect(getEncoderPreset("high", "mp4", undefined, undefined, "420", "h265").preset).toBe(
+      "fast",
+    );
   });
 
   it("returns h265 with 10-bit for HDR PQ", () => {
@@ -1635,6 +1651,34 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
   });
 
+  it("uses the realtime deadline when the engine config asks for it", () => {
+    const args = buildEncoderArgs(
+      {
+        ...baseOptions,
+        codec: "vp9",
+        preset: "good",
+        quality: 23,
+        vp9Deadline: "realtime",
+        vp9CpuUsed: 6,
+      },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("realtime");
+    expect(args[args.indexOf("-cpu-used") + 1]).toBe("6");
+  });
+
+  it("keeps the preset's deadline when the engine config says auto", () => {
+    const args = buildEncoderArgs(
+      { ...baseOptions, codec: "vp9", preset: "good", quality: 23, vp9Deadline: "auto" },
+      inputArgs,
+      "out.webm",
+    );
+
+    expect(args[args.indexOf("-deadline") + 1]).toBe("good");
+  });
+
   it("true with alpha pixel format keeps alpha metadata and emits -auto-alt-ref once", () => {
     // Regression: alpha + closed-GOP must NOT double-push `-auto-alt-ref 0`.
     // Both paths want it disabled; the encoder branch emits it exactly once.
@@ -1710,6 +1754,28 @@ describe("buildEncoderArgs lockGopForChunkConcat", () => {
     expect(lockedGopCodecParams("h265", 120)).toBe(
       "keyint=120:min-keyint=120:scenecut=0:open-gop=0:repeat-headers=1",
     );
+  });
+
+  it("a chunk lock with scene cuts forces only the chunk-start keyframe and keeps the encoder's own", () => {
+    const lock = { lockGopForChunkConcat: true, gopSize: 450, sceneCutKeyframes: true };
+    const h264 = buildEncoderArgs(
+      { ...baseOptions, codec: "h264", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    expect(h264).toEqual(expect.arrayContaining(["-force_key_frames", "expr:eq(mod(n,450),0)"]));
+    for (const strict of ["-g", "-keyint_min", "-sc_threshold"]) expect(h264).not.toContain(strict);
+    const x264 = h264[h264.indexOf("-x264-params") + 1];
+    expect(x264).toContain("open-gop=0:repeat-headers=1");
+    expect(x264).not.toMatch(/keyint|scenecut=0/);
+    const h265 = buildEncoderArgs(
+      { ...baseOptions, codec: "h265", ...lock },
+      ["-i", "in"],
+      "out.mp4",
+    );
+    const x265 = h265[h265.indexOf("-x265-params") + 1];
+    expect(x265).toContain("open-gop=0:repeat-headers=1");
+    expect(x265).not.toMatch(/keyint|scenecut=0/);
   });
 
   it("true is a no-op on ProRes (intra-only — no GOP forcing needed)", () => {
@@ -2067,6 +2133,69 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
     expect(streamTagsThrough(args, x265)).toBe(`bt2020nc,${trc},bt2020`);
   });
 
+  // ProRes is limited range by definition: some FFmpeg builds write that range into a MOV, others write none.
+  it.each([
+    ["webm", "libvpx-vp9", ["tv"]],
+    ["mov", "prores", [undefined, "tv"]],
+  ] as const)(
+    "tags a %s BT.709 and delivers its frames' colour and alpha in it",
+    (format, decoder, ranges) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-sdr-alpha-"));
+      try {
+        const png = join(dir, "frame.png");
+        const out = join(dir, `out.${format}`);
+        const synth = [
+          "-v",
+          "error",
+          "-y",
+          "-f",
+          "lavfi",
+          "-i",
+          "color=c=0xC83C2880:s=64x16,format=rgba",
+        ];
+        expect(
+          spawnSync(ffmpeg, [...synth, "-frames:v", "1", "-pix_fmt", "rgba", png]).status,
+        ).toBe(0);
+        const { codec, preset, quality, pixelFormat } = getEncoderPreset("standard", format);
+        const options = { ...tinyFrame, codec, preset, quality, pixelFormat };
+        expect(spawnSync(ffmpeg, buildEncoderArgs(options, ["-i", png], out)).status).toBe(0);
+
+        const entries = "stream=color_space,color_transfer,color_primaries,color_range";
+        const probe = ["-v", "error", "-show_entries", entries, "-of", "json", "--", out];
+        const [stream] = JSON.parse(spawnSync(getFfprobeBinary(), probe).stdout.toString()).streams;
+        const { color_range: range, ...tags } = stream;
+        expect(tags).toEqual({
+          color_space: "bt709",
+          color_transfer: "bt709",
+          color_primaries: "bt709",
+        });
+        expect(ranges).toContain(range);
+
+        const decode = ["-v", "error", "-c:v", decoder, "-i", out, "-vf"];
+        const asBt709 = "scale=in_color_matrix=bt709:in_range=tv,format=rgba,crop=1:1:8:8";
+        const rgba = spawnSync(ffmpeg, [
+          ...decode,
+          asBt709,
+          "-frames:v",
+          "1",
+          "-f",
+          "rawvideo",
+          "-",
+        ]);
+        expect(rgba.status).toBe(0);
+        expect(rgba.stdout).toHaveLength(4);
+        const delivered = [...rgba.stdout];
+        const worst = Math.max(
+          ...delivered.map((v, i) => Math.abs(v - [0xc8, 0x3c, 0x28, 0x80][i]!)),
+        );
+        expect(worst, `delivered ${delivered}`).toBeLessThanOrEqual(2);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) mp4", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-sdr-right-edge-"));
     try {
@@ -2176,4 +2305,131 @@ describe.skipIf(!HAS_FFMPEG)("buildEncoderArgs SDR colour", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it("adds -qscale:v 1 only for ProRes 4444 profiles, keeping 422 profiles rate-controlled", () => {
+    const args4444: string[] = [];
+    appendProresEncoderArgs(args4444, "4444");
+    expect(args4444).toEqual([
+      "-c:v",
+      "prores_ks",
+      "-profile:v",
+      "4444",
+      "-vendor",
+      "apl0",
+      "-qscale:v",
+      "1",
+    ]);
+
+    const argsNumeric4: string[] = [];
+    appendProresEncoderArgs(argsNumeric4, "4");
+    expect(argsNumeric4).toContain("-qscale:v");
+
+    for (const profile of ["hq", "422", "lt", "proxy"]) {
+      const args: string[] = [];
+      appendProresEncoderArgs(args, profile);
+      expect(args).not.toContain("-qscale:v");
+    }
+
+    const encoded4444 = buildEncoderArgs(
+      {
+        fps: { num: 30, den: 1 },
+        width: 1920,
+        height: 1080,
+        codec: "prores",
+        preset: "4444",
+        quality: 23,
+        pixelFormat: "yuva444p10le",
+      },
+      ["-framerate", "30", "-i", "/frames/frame_%06d.png"],
+      "/out.mov",
+    );
+    expect(encoded4444).toContain("-qscale:v");
+    expect(encoded4444[encoded4444.indexOf("-qscale:v") + 1]).toBe("1");
+
+    const encodedHq = buildEncoderArgs(
+      {
+        fps: { num: 30, den: 1 },
+        width: 1920,
+        height: 1080,
+        codec: "prores",
+        preset: "hq",
+        quality: 23,
+        pixelFormat: "yuv422p10le",
+      },
+      ["-framerate", "30", "-i", "/frames/frame_%06d.png"],
+      "/out.mov",
+    );
+    expect(encodedHq).not.toContain("-qscale:v");
+  });
+
+  it.skipIf(!HAS_FFMPEG)(
+    "encodes ProRes 4444 with -qscale:v 1 to bit-exact decoded pixels matching default prores_ks",
+    () => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-prores-qscale-"));
+      try {
+        const png = spawnSync(getFfmpegBinary(), [
+          "-v",
+          "error",
+          "-f",
+          "lavfi",
+          "-i",
+          "testsrc2=size=128x96:rate=30:duration=0.1",
+          "-vf",
+          "format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='if(lt(X,64),255,128)'",
+          "-frames:v",
+          "1",
+          "-c:v",
+          "png",
+          "-f",
+          "image2pipe",
+          "-",
+        ]);
+        expect(png.status).toBe(0);
+        const defOut = join(dir, "default.mov");
+        const q1Out = join(dir, "q1.mov");
+        const base = [
+          "-y",
+          "-v",
+          "error",
+          "-f",
+          "image2pipe",
+          "-vcodec",
+          "png",
+          "-framerate",
+          "30",
+          "-i",
+          "-",
+          "-vf",
+          SDR_RGB_TO_TAGGED_BT709_FILTER,
+          "-c:v",
+          "prores_ks",
+          "-profile:v",
+          "4444",
+          "-vendor",
+          "apl0",
+          "-pix_fmt",
+          "yuva444p10le",
+        ];
+        expect(spawnSync(getFfmpegBinary(), [...base, defOut], { input: png.stdout }).status).toBe(
+          0,
+        );
+        expect(
+          spawnSync(getFfmpegBinary(), [...base, "-qscale:v", "1", q1Out], { input: png.stdout })
+            .status,
+        ).toBe(0);
+        const md5 = (p: string) =>
+          spawnSync(
+            getFfmpegBinary(),
+            ["-v", "error", "-i", p, "-map", "0:v:0", "-f", "md5", "-"],
+            {
+              encoding: "utf-8",
+            },
+          ).stdout.trim();
+        expect(md5(q1Out)).toBe(md5(defOut));
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
 });

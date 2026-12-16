@@ -12,7 +12,7 @@
   <a href="https://www.npmjs.com/package/hyperframes"><img src="https://img.shields.io/npm/v/hyperframes.svg?style=flat" alt="npm version"></a>
   <a href="https://www.npmjs.com/package/hyperframes"><img src="https://img.shields.io/npm/dm/hyperframes.svg?style=flat" alt="npm downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue.svg" alt="License"></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22-brightgreen" alt="Node.js"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%3E%3D22.19-brightgreen" alt="Node.js"></a>
   <a href="https://discord.gg/fzbdWyjphr"><img src="https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white" alt="Discord"></a>
 </p>
 
@@ -21,7 +21,11 @@
 <p align="center">Write HTML. Render video. Built for agents.</p>
 
 <p align="center">
-  <a href="https://hyperframes.studio/studio/download?utm_source=github&utm_medium=readme&src=github-readme">Download the app</a> ·
+  <a href="https://hyperframes.studio/agent?src=github-readme-top&utm_source=github&utm_medium=readme&utm_content=top"><img src="docs/readme/try-in-browser.svg" height="56" alt="Try it free in your browser"></a>&nbsp;&nbsp;
+  <a href="https://hyperframes.studio/studio/download?src=github-readme-download-top&utm_source=github&utm_medium=readme&utm_content=download-top"><img src="docs/readme/download-app.svg" height="56" alt="Download for Mac, Windows and Linux"></a>
+</p>
+
+<p align="center">
   <a href="https://hyperframes.heygen.com/quickstart?utm_source=github&utm_medium=readme">Quickstart</a> ·
   <a href="https://hyperframes.heygen.com/examples?utm_source=github&utm_medium=readme">Showcase</a> ·
   <a href="https://hyperframes.heygen.com/catalog/blocks/data-chart?utm_source=github&utm_medium=readme">Catalog</a> ·
@@ -37,15 +41,16 @@ HyperFrames is HeyGen's AI video editor for people and agents. Describe a video,
 
 Underneath, HyperFrames is a free, open-source framework (Apache 2.0) for turning HTML, CSS, JavaScript, media and seekable animations into deterministic MP4 videos. Use it locally with the CLI, from AI coding agents like Claude Code, Codex and Cursor with skills, or as the rendering core behind hosted authoring workflows. No React required.
 
-## Three ways to use it
+## Four ways to use it
 
-|                                    | Best for                                                                                                                                                     | Start                                                                                                                                                                                                      |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **HyperFrames Studio app**         | Anyone, no code. Describe a video or drop in your footage, then edit by typing or pointing. Use the built-in agent on Pro, or your own Claude Code or Codex. | [Download for Mac, Windows or Linux](https://hyperframes.studio/studio/download?src=github-readme) (free plan)                                                                                             |
-| **Your coding agent**              | Claude Code, Codex, Cursor, Gemini CLI and other agents.                                                                                                     | `npx skills add heygen-com/hyperframes`                                                                                                                                                                    |
-| **Claude, ChatGPT or Grok** (beta) | Making a video in a chat, nothing to install. ChatGPT: Business, Enterprise and Edu workspaces.                                                              | Connect [HyperFrames by HeyGen](https://hyperframes.heygen.com/guides/mcp?utm_source=github&utm_medium=readme), listed in [Claude's connector directory](https://claude.com/connectors/hyperframes-heygen) |
+|                                        | Best for                                                                                                                                                                  | Start                                                                                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **HyperFrames Studio in your browser** | Anyone, no code, nothing to install. Describe a video or drop in your footage, and the built-in HyperFrames agent makes and edits it. Sign in with a free HeyGen account. | [Try it free in your browser](https://hyperframes.studio/agent?src=github-readme-ways-web&utm_source=github&utm_medium=readme&utm_content=ways-web)                                                        |
+| **HyperFrames Studio app**             | The same editor as an app on your computer. Edit by typing or pointing, with the built-in agent or your own Claude Code or Codex.                                         | [Download for Mac, Windows or Linux](https://hyperframes.studio/studio/download?src=github-readme-ways-desktop&utm_source=github&utm_medium=readme&utm_content=ways-desktop) (free plan)                   |
+| **Your coding agent or the CLI**       | Claude Code, Codex, Cursor, Gemini CLI and other agents, or the `hyperframes` CLI by hand.                                                                                | `npx skills add heygen-com/hyperframes`                                                                                                                                                                    |
+| **Claude, ChatGPT or Grok** (beta)     | Making a video in a chat, nothing to install. ChatGPT: Business, Enterprise and Edu workspaces.                                                                           | Connect [HyperFrames by HeyGen](https://hyperframes.heygen.com/guides/mcp?utm_source=github&utm_medium=readme), listed in [Claude's connector directory](https://claude.com/connectors/hyperframes-heygen) |
 
-The [HyperFrames Studio app](https://hyperframes.studio/studio?utm_source=github&utm_medium=readme) has a free plan. [Pro](https://hyperframes.studio/pricing?utm_source=github&utm_medium=readme) ($25 a month) adds top video, image, voice and music models (HeyGen Video 1, Seedance 2.5, Lyria 3 Pro and more) and 25,000 credits a month.
+[HyperFrames Studio](https://hyperframes.studio/download?src=github-readme-plans-studio&utm_source=github&utm_medium=readme&utm_content=plans-studio) has a free plan, in the browser and in the app, with the HyperFrames agent included; a new web account gets up to 20,000 credits once. [Pro](https://hyperframes.studio/pricing?utm_source=github&utm_medium=readme&utm_content=plans-pricing) ($25 a month) adds top video, image, voice and music models (HeyGen Video 1, Seedance 2.5, Lyria 3 Pro and more) and 25,000 credits a month.
 
 ## Made with HyperFrames
 
@@ -93,16 +98,24 @@ npx hyperframes skills update
 
 Then try: _Using `/hyperframes`, create a 10-second product intro with a fade-in title, a background video, and subtle background music._
 
-### Claude Code plugin
+### Agent skills marketplace
+
+Primary entry: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json). Point any agent that reads that file at this repo, then install `hyperframes@hyperframes`. Claude Code and Codex manifests are included for those agents; they are not required for the generic marketplace path.
 
 ```bash
+# Agents that use .agents/plugins/marketplace.json:
+# add heygen-com/hyperframes as a marketplace, then install hyperframes@hyperframes
+
+# Claude Code
 claude plugin marketplace add heygen-com/hyperframes
 claude plugin install hyperframes@hyperframes
+
+# Codex
+codex plugin marketplace add heygen-com/hyperframes
+codex plugin add hyperframes@hyperframes
 ```
 
-### Codex, Cursor, Gemini CLI, Copilot
-
-See the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
+Cursor, Gemini CLI, Copilot, and updates: see the [plugin guide](https://hyperframes.heygen.com/guides/plugins?utm_source=github&utm_medium=readme).
 
 ### By hand, with the CLI
 
@@ -113,7 +126,7 @@ npx hyperframes preview      # live preview in the browser
 npx hyperframes render       # render to MP4
 ```
 
-Requirements: Node.js 22+ and FFmpeg. Render in the cloud with `hyperframes cloud render`, or on your own [AWS Lambda](https://hyperframes.heygen.com/deploy/aws-lambda?utm_source=github&utm_medium=readme).
+Requirements: Node.js 22.19+ and FFmpeg. Render in the cloud with `hyperframes cloud render`, or on your own [AWS Lambda](https://hyperframes.heygen.com/deploy/aws-lambda?utm_source=github&utm_medium=readme).
 
 <details>
 <summary>Skill install options, updates and the core set (full details)</summary>
@@ -128,7 +141,7 @@ for Copilot, VS Code, Cursor, Gemini CLI, updates, and migration.
 
 ### Standalone skills (including OpenCode)
 
-> The picker opens with nothing pre-selected — the **Core Skills** group is all you need; `/slideshow`, `/remotion-to-hyperframes` and `/figma` install on demand. Without the picker (a script or a CI job), `npx hyperframes skills update` installs exactly the core set, whereas `skills add --all` installs all 9 published skills. The six repo-internal skills under `.claude/skills` / `.agents/skills` are excluded by default. For the full published set use `npx hyperframes skills`.
+> The picker opens with nothing pre-selected — the **Core Skills** group is all you need; `/slideshow`, `/remotion-to-hyperframes`, `/figma` and `/agent-wrapped` install on demand. Without the picker (a script or a CI job), `npx hyperframes skills update` installs exactly the core set, whereas `skills add --all` installs all 10 published skills, community skills included. The six repo-internal skills under `.claude/skills` / `.agents/skills` are excluded by default. `npx hyperframes skills` installs every published skill except community skills such as `/agent-wrapped`, which install by name: `npx hyperframes skills update agent-wrapped`.
 >
 > `skills add` resolves the skills.sh registry blob, which can lag `main` by hours. `npx hyperframes skills update` installs the skills from the release tag that matches your CLI version, so they match the CLI that runs them.
 
@@ -151,9 +164,9 @@ published links remain reachable.
 
 ## Skills
 
-HyperFrames ships 9 skills. Make any video by asking for it; the `/hyperframes` skill carries the contract and the references (film, captions, overlays, motion, look). Read it first.
+HyperFrames ships 10 skills. Make any video by asking for it; the `/hyperframes` skill carries the contract and the references (film, captions, overlays, motion, look). Read it first.
 
-The **core set** below is what `npx hyperframes skills update` installs and what the picker lists as "Core Skills". Install one skill with `npx skills add heygen-com/hyperframes --skill <name>`, or all 9 with `--all`. A non-interactive or agent run of `npx skills add` without `--skill` installs all 9. `npx hyperframes init` adds the core set only when it is missing and never touches a skill you already have; on-demand skills install with `npx hyperframes skills update <name>`.
+The **core set** below is what `npx hyperframes skills update` installs and what the picker lists as "Core Skills". Install one skill with `npx skills add heygen-com/hyperframes --skill <name>`, or all 10 skills with `--all`. A non-interactive or agent run of `npx skills add` without `--skill` installs all 10 skills. `npx hyperframes init` adds the core set only when it is missing and never touches a skill you already have; on-demand skills install with `npx hyperframes skills update <name>`.
 
 ### Core set
 
@@ -173,6 +186,9 @@ The **core set** below is what `npx hyperframes skills update` installs and what
 | `/figma`                   | Bring Figma into a video — rendered assets, brand tokens, components, storyboard frames as reconstructed motion, shaders and connector-assisted motion. Use when you paste a figma.com link.          |
 | `/slideshow`               | A presentation, pitch deck or interactive deck — discrete slides, fragment reveals, branching, hotspot navigation, presenter mode with speaker notes. Output is a navigable deck, not a rendered MP4. |
 | `/remotion-to-hyperframes` | Bringing existing video code or footage into HyperFrames (Remotion first; also Motion Canvas, Lottie, Three.js, canvas, other tools' renders), verified frame by frame.                               |
+| `/agent-wrapped`           | A personal Wrapped film from your Claude Code, Codex or ChatGPT history.                                                                                                                              |
+
+Community skills live in [`skills/community/`](skills/community) and install on demand: they are not in the plugin bundles, and `npx hyperframes skills update <name>` installs one.
 
 For visual design handoff workflows, see the [Claude Design guide](https://hyperframes.heygen.com/guides/design-tools?utm_source=github&utm_medium=readme#start-from-claude-design-or-open-design) and [Open Design guide](https://hyperframes.heygen.com/guides/design-tools?utm_source=github&utm_medium=readme#start-from-claude-design-or-open-design).
 
@@ -189,27 +205,27 @@ The output is a `DESIGN.md` superset your whole toolchain can read. Atoms stay s
 <table>
   <tr>
     <td width="50%" align="center">
-      <a href="https://hyperframes.studio/design/biennale-yellow?utm_source=github&utm_medium=readme"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/biennale-yellow.png" alt="Biennale Yellow" width="100%"></a>
-      <br><b><a href="https://hyperframes.studio/design/biennale-yellow?utm_source=github&utm_medium=readme">Biennale Yellow</a></b>
+      <a href="https://hyperframes.studio/design/biennale-yellow?utm_source=github&utm_medium=readme&utm_content=framemd-biennale-yellow"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/biennale-yellow.png" alt="Biennale Yellow" width="100%"></a>
+      <br><b><a href="https://hyperframes.studio/design/biennale-yellow?utm_source=github&utm_medium=readme&utm_content=framemd-biennale-yellow">Biennale Yellow</a></b>
     </td>
     <td width="50%" align="center">
-      <a href="https://hyperframes.studio/design/blockframe?utm_source=github&utm_medium=readme"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/blockframe.png" alt="BlockFrame" width="100%"></a>
-      <br><b><a href="https://hyperframes.studio/design/blockframe?utm_source=github&utm_medium=readme">BlockFrame</a></b>
+      <a href="https://hyperframes.studio/design/blockframe?utm_source=github&utm_medium=readme&utm_content=framemd-blockframe"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/blockframe.png" alt="BlockFrame" width="100%"></a>
+      <br><b><a href="https://hyperframes.studio/design/blockframe?utm_source=github&utm_medium=readme&utm_content=framemd-blockframe">BlockFrame</a></b>
     </td>
   </tr>
   <tr>
     <td width="50%" align="center">
-      <a href="https://hyperframes.studio/design/blue-professional?utm_source=github&utm_medium=readme"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/blue-professional.png" alt="Blue Professional" width="100%"></a>
-      <br><b><a href="https://hyperframes.studio/design/blue-professional?utm_source=github&utm_medium=readme">Blue Professional</a></b>
+      <a href="https://hyperframes.studio/design/blue-professional?utm_source=github&utm_medium=readme&utm_content=framemd-blue-professional"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/blue-professional.png" alt="Blue Professional" width="100%"></a>
+      <br><b><a href="https://hyperframes.studio/design/blue-professional?utm_source=github&utm_medium=readme&utm_content=framemd-blue-professional">Blue Professional</a></b>
     </td>
     <td width="50%" align="center">
-      <a href="https://hyperframes.studio/design/bold-poster?utm_source=github&utm_medium=readme"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/bold-poster.png" alt="Bold Poster" width="100%"></a>
-      <br><b><a href="https://hyperframes.studio/design/bold-poster?utm_source=github&utm_medium=readme">Bold Poster</a></b>
+      <a href="https://hyperframes.studio/design/bold-poster?utm_source=github&utm_medium=readme&utm_content=framemd-bold-poster"><img src="https://static.heygen.ai/hyperframes-oss/docs/images/design-templates/bold-poster.png" alt="Bold Poster" width="100%"></a>
+      <br><b><a href="https://hyperframes.studio/design/bold-poster?utm_source=github&utm_medium=readme&utm_content=framemd-bold-poster">Bold Poster</a></b>
     </td>
   </tr>
 </table>
 
-Browse and remix them all at [hyperframes.studio/design](https://hyperframes.studio/design?utm_source=github&utm_medium=readme).
+Browse and remix them all at [hyperframes.studio/design](https://hyperframes.studio/design?utm_source=github&utm_medium=readme&utm_content=framemd-all).
 
 ## How It Works
 
@@ -289,16 +305,16 @@ Browse the catalog at [hyperframes.heygen.com/catalog](https://hyperframes.heyge
 
 HyperFrames is the open-source rendering engine, plus a growing set of tools around HTML-native video creation.
 
-| Piece                                                                                 | Status              | What it does                                                                                    |
-| ------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------- |
-| CLI                                                                                   | Available           | Scaffold, preview, lint, inspect, and render local video projects                               |
-| Core / Engine / Producer                                                              | Available           | Parse compositions, drive headless Chrome, encode video, and mix audio                          |
-| Catalog                                                                               | Available           | Reusable blocks and components for transitions, overlays, captions, charts, maps, and effects   |
-| Agent skills                                                                          | Available           | Teach coding agents the video-production patterns that generic web docs miss                    |
-| Browser editor (`hyperframes preview`)                                                | Available, evolving | Preview and edit compositions in the browser: canvas, timeline, keyframes                       |
-| AWS Lambda rendering                                                                  | Available           | Deploy a distributed render stack and drive renders from your laptop or CI                      |
-| [hyperframes.studio](https://hyperframes.studio/?utm_source=github&utm_medium=readme) | Available           | The HyperFrames Studio app for Mac, Windows and Linux, plans and community                      |
-| [frame.md](https://hyperframes.studio/design?utm_source=github&utm_medium=readme)     | Available           | Invert your design system for the camera — a DESIGN.md superset an agent can compose video from |
+| Piece                                                                                                          | Status              | What it does                                                                                     |
+| -------------------------------------------------------------------------------------------------------------- | ------------------- | ------------------------------------------------------------------------------------------------ |
+| CLI                                                                                                            | Available           | Scaffold, preview, lint, inspect, and render local video projects                                |
+| Core / Engine / Producer                                                                                       | Available           | Parse compositions, drive headless Chrome, encode video, and mix audio                           |
+| Catalog                                                                                                        | Available           | Reusable blocks and components for transitions, overlays, captions, charts, maps, and effects    |
+| Agent skills                                                                                                   | Available           | Teach coding agents the video-production patterns that generic web docs miss                     |
+| Browser editor (`hyperframes preview`)                                                                         | Available, evolving | Preview and edit compositions in the browser: canvas, timeline, keyframes                        |
+| AWS Lambda rendering                                                                                           | Available           | Deploy a distributed render stack and drive renders from your laptop or CI                       |
+| [hyperframes.studio](https://hyperframes.studio/?utm_source=github&utm_medium=readme&utm_content=stack-studio) | Available           | HyperFrames Studio in your browser and as an app for Mac, Windows and Linux, plans and community |
+| [frame.md](https://hyperframes.studio/design?utm_source=github&utm_medium=readme&utm_content=stack-framemd)    | Available           | Invert your design system for the camera — a DESIGN.md superset an agent can compose video from  |
 
 ## Packages
 

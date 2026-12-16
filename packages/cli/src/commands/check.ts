@@ -229,7 +229,7 @@ const CHECK_COMMAND_ARGS = {
   "max-transition-samples": {
     type: "string",
     description:
-      "Optional cap on transition-derived samples; when it truncates, the omitted count is reported (default: unlimited)",
+      "Cap on transition-derived samples; when it truncates, the omitted count is reported (default: 1000)",
   },
   "max-issues": {
     type: "string",

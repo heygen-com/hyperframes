@@ -10,7 +10,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { findFFprobe } from "../browser/ffmpeg.js";
+import { findFFmpeg, findFFprobe } from "../browser/ffmpeg.js";
 import * as manager from "./manager.js";
 import { transcribe } from "./transcribe.js";
 import { encodeWav } from "./wav.test-helpers.js";
@@ -65,4 +65,39 @@ fs.writeFileSync(base + ".json", ${JSON.stringify(JSON.stringify(json))});
     expect(whisperFolder).not.toBe(dir);
     expect(existsSync(whisperFolder)).toBe(false);
   });
+
+  it.skipIf(!findFFmpeg())(
+    "converts the audio in a folder only the user can read, and removes it when whisper fails",
+    async () => {
+      const seen = join(outside, "wav-path");
+      const whisperCli = join(outside, "whisper-cli");
+      writeFileSync(
+        whisperCli,
+        `#!${process.execPath}
+if (!process.argv.includes("--model")) process.exit(0);
+const fs = require("fs");
+const wav = process.argv.at(-1);
+fs.writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ wav, mode: fs.statSync(require("path").dirname(wav)).mode }));
+process.stderr.write("whisper broke");
+process.exit(1);
+`,
+      );
+      chmodSync(whisperCli, 0o755);
+      vi.spyOn(manager, "ensureWhisper").mockResolvedValue({
+        executablePath: whisperCli,
+        source: "system",
+      });
+      vi.spyOn(manager, "ensureModel").mockResolvedValue(join(outside, "ggml-small.en.bin"));
+      const input = join(dir, "narration.wav");
+      writeFileSync(input, encodeWav(new Float32Array(44100), 44100));
+      await expect(transcribe(input, dir)).rejects.toThrow();
+
+      const { wav, mode } = JSON.parse(readFileSync(seen, "utf8")) as { wav: string; mode: number };
+      expect(mode & 0o077).toBe(0);
+      expect(wav).not.toBe(input);
+      expect(existsSync(wav)).toBe(false);
+      expect(existsSync(dirname(wav))).toBe(false);
+      expect(dirname(wav)).not.toBe(tmpdir());
+    },
+  );
 });

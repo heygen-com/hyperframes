@@ -1,20 +1,25 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
 import {
-  parseGsapScript,
+  parseGsapTimelines,
   GSAP_DEFAULT_DURATION,
   type GsapAnimation,
+  type GsapTimelineGroup,
 } from "@hyperframes/core/gsap-parser";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
-import { resolveProject } from "../utils/project.js";
-import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import { projectRootForFile, resolveProject } from "../utils/project.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
@@ -105,6 +110,7 @@ interface SurfacedComposition {
   traces: SurfacedTrace[];
   cssKeyframes: SurfacedCssKeyframes[];
   anime: SurfacedAnimeAnimation[];
+  timelinesNotFullyRead: number;
 }
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
@@ -385,21 +391,24 @@ export function surfaceComposition(
   source: string,
 ): SurfacedComposition {
   const script = inlineScriptText(html);
-  let animations: GsapAnimation[] = [];
+  let timelines: GsapTimelineGroup[] = [];
   try {
-    animations = parseGsapScript(script).animations;
+    timelines = parseGsapTimelines(script);
   } catch {
-    animations = [];
+    timelines = [];
   }
-  let cursorChanged = false;
-  const tweens = animations
-    .filter((a) => !isHoldMarker(a))
-    .map((anim) => {
-      const tween = surfaceTween(anim, html);
-      if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
-      if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
-      return tween;
-    });
+  const tweens = timelines.flatMap((timeline) => {
+    let cursorChanged = false;
+    return timeline.animations
+      .filter((a) => !isHoldMarker(a))
+      .map((anim) => {
+        const tween = surfaceTween(anim, html);
+        if (timeline.offset === null && !anim.global) forgetStart(tween);
+        else if (cursorChanged && followsTimelineCursor(anim)) forgetStart(tween);
+        if (movesCursorUnpredictably(anim, tween)) cursorChanged = true;
+        return tween;
+      });
+  });
   attachComposedAncestors(tweens, html);
   return {
     composition: label,
@@ -408,6 +417,8 @@ export function surfaceComposition(
     traces: groupTraces(tweens),
     cssKeyframes: surfaceCssKeyframes(inlineStyleText(html)),
     anime: surfaceAnime(inlineScriptText(html)),
+    timelinesNotFullyRead: timelines.filter((timeline) => timeline.unread || timeline.partial)
+      .length,
   };
 }
 
@@ -960,21 +971,7 @@ async function captureOnionShot(
   }
 }
 
-export async function singleFileStage(file: string, projectDir: string) {
-  const { extractStandaloneEntryFromIndex, isTemplateEntry } =
-    await import("@hyperframes/core/compiler");
-  const index = join(projectDir, "index.html");
-  const entryFile = relative(projectDir, file).split(sep).join("/");
-  const scene = readFileSync(file, "utf8");
-  const mounted =
-    file !== index &&
-    existsSync(index) &&
-    isTemplateEntry(scene) &&
-    extractStandaloneEntryFromIndex(readFileSync(index, "utf8"), entryFile, scene) !== null;
-  return mounted
-    ? { root: projectDir, entries: [index, file], entryFile }
-    : { root: dirname(file), entries: [file], entryFile: basename(file) };
-}
+export { singleFileStage };
 
 interface ShotScope {
   projectDir: string | undefined;
@@ -1000,7 +997,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
     const entryPath = resolve(raw);
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
-    projectDir = findProjectRoot(entryPath);
+    projectDir = projectRootForFile(entryPath);
     entryFile = relative(projectDir, entryPath).split(sep).join("/");
     singleFile = entryPath;
   } else {
@@ -1029,22 +1026,11 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
           cmp.tweens.length > 0 ||
           cmp.traces.length > 0 ||
           cmp.cssKeyframes.length > 0 ||
-          cmp.anime.length > 0,
+          cmp.anime.length > 0 ||
+          cmp.timelinesNotFullyRead > 0,
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
-}
-
-function findProjectRoot(entryPath: string): string {
-  const entryDir = dirname(entryPath);
-  let candidate = entryDir;
-  for (;;) {
-    if (existsSync(join(candidate, "index.html"))) return candidate;
-    if (existsSync(join(candidate, ".git"))) return entryDir;
-    const parent = dirname(candidate);
-    if (parent === candidate) return entryDir;
-    candidate = parent;
-  }
 }
 
 function isEmptyComposition(cmp: SurfacedComposition): boolean {
@@ -1052,8 +1038,18 @@ function isEmptyComposition(cmp: SurfacedComposition): boolean {
     cmp.tweens.length === 0 &&
     cmp.traces.length === 0 &&
     cmp.cssKeyframes.length === 0 &&
-    cmp.anime.length === 0
+    cmp.anime.length === 0 &&
+    cmp.timelinesNotFullyRead === 0
   );
+}
+
+function timelinesNotFullyReadLine(count: number): string {
+  return `${count} timeline${count === 1 ? "" : "s"} not fully read`;
+}
+
+function printTimelinesNotFullyRead(comps: SurfacedComposition[]): void {
+  const notFullyRead = comps.reduce((n, cmp) => n + cmp.timelinesNotFullyRead, 0);
+  if (notFullyRead > 0) console.log(c.dim(terminalText(timelinesNotFullyReadLine(notFullyRead))));
 }
 
 // Print tweens not already shown as part of a trace (a drawn stroke, or its
@@ -1072,6 +1068,8 @@ function printCompositionTweens(cmp: SurfacedComposition): void {
 function printComposition(cmp: SurfacedComposition): void {
   if (isEmptyComposition(cmp)) return;
   console.log(c.bold(terminalText(cmp.composition)) + c.dim(`  (${terminalText(cmp.source)})`));
+  if (cmp.timelinesNotFullyRead > 0)
+    console.log(`  ${c.dim(terminalText(timelinesNotFullyReadLine(cmp.timelinesNotFullyRead)))}`);
   for (const tr of cmp.traces) printTrace(tr);
   printCompositionTweens(cmp);
   for (const cssKeyframes of cmp.cssKeyframes) printCssKeyframes(cssKeyframes);
@@ -1214,6 +1212,7 @@ function createKeyframesCommand(options: Partial<KeyframesCommandOptions> = {}) 
         console.log(
           `${c.success("◇")}  ${c.accent(projectShown)} ${c.dim("— no keyframes found")}`,
         );
+        printTimelinesNotFullyRead(shown);
         return;
       }
       console.log(
@@ -1248,13 +1247,11 @@ function filterCompositionsByRuntime(
   comps: SurfacedComposition[],
   runtime: KeyframesCommandOptions["defaultRuntime"],
 ): SurfacedComposition[] {
-  return comps.map((cmp) => ({
-    ...cmp,
-    tweens: runtime === "gsap" || runtime === "all" ? cmp.tweens : [],
-    traces: runtime === "gsap" || runtime === "all" ? cmp.traces : [],
-    cssKeyframes: runtime === "css" || runtime === "all" ? cmp.cssKeyframes : [],
-    anime: runtime === "anime" || runtime === "all" ? cmp.anime : [],
-  }));
+  const keeps = (kind: "gsap" | "css" | "anime") => runtime === kind || runtime === "all";
+  const dropGsap = keeps("gsap") ? {} : { tweens: [], traces: [], timelinesNotFullyRead: 0 };
+  const dropCss = keeps("css") ? {} : { cssKeyframes: [] };
+  const dropAnime = keeps("anime") ? {} : { anime: [] };
+  return comps.map((cmp) => ({ ...cmp, ...dropGsap, ...dropCss, ...dropAnime }));
 }
 
 export default createKeyframesCommand();

@@ -158,3 +158,21 @@ it("refuses frames over the byte budget and releases them", async () => {
   expect(release).toHaveBeenCalledOnce();
   expect(createImageBitmap).not.toHaveBeenCalled();
 });
+
+it("forwards seekMode and maxWidth to the decoder and ignores invalid hints", async () => {
+  decoder.decode.mockResolvedValueOnce([]);
+  const { replies, decode, port2 } = host();
+  decode([{ ...at(A), seekMode: "drag", maxWidth: 1024 }]);
+  await vi.waitFor(() => expect(replies).toHaveLength(1));
+  expect(decoder.decode).toHaveBeenCalledWith(
+    [{ source: A, time: 0, seekMode: "drag", maxWidth: 1024 }],
+    expect.any(AbortSignal),
+  );
+
+  // Off-shape seekMode or maxWidth is dropped at the port boundary without calling the decoder.
+  decode([{ ...at(A), seekMode: "bogus" }]);
+  decode([{ ...at(A), maxWidth: 99999 }]);
+  port2.postMessage({ type: "suspend", id: ++lastId });
+  await vi.waitFor(() => expect(replies.at(-1)).toEqual({ type: "suspended", id: lastId }));
+  expect(decoder.decode).toHaveBeenCalledOnce();
+});

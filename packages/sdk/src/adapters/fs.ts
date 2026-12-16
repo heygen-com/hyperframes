@@ -102,6 +102,26 @@ class FsAdapter implements PersistAdapter {
     }
   }
 
+  async listFiles(): Promise<string[]> {
+    const out: string[] = [];
+    const walk = async (dir: string, prefix: string): Promise<void> => {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) await walk(join(dir, entry.name), rel);
+        else out.push(rel);
+      }
+    };
+    await walk(this.root, "");
+    return out;
+  }
+
   on(event: "persist:error", handler: (e: PersistErrorEvent) => void): () => void {
     if (event !== "persist:error") return () => {};
     this.errorHandlers.push(handler);

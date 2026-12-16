@@ -199,7 +199,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
     }
   for (const hash of asideSizes.keys()) holds.set(hash, new Set(["*"]));
   const pathOf = (hash: string) => blobPath(sizes.has(hash) ? dir : asideDir, hash);
-  let total = [...sizes.values()].reduce((sum, size) => sum + size, 0);
+  let total = [...sizes.values(), ...asideSizes.values()].reduce((sum, size) => sum + size, 0);
   const pins = new Map<string, number>();
   const pin = (hash: string) => pins.set(hash, (pins.get(hash) ?? 0) + 1);
   const turns = new Map<string, Promise<unknown>>();
@@ -219,6 +219,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
     });
   const forgetAside = async (hash: string) => {
     await rm(blobPath(asideDir, hash), { force: true });
+    total -= asideSizes.get(hash) ?? 0;
     asideSizes.delete(hash);
     holds.delete(hash);
   };
@@ -338,7 +339,9 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
         });
         await renameWithRetryAsync(temp, to);
       }
-      asideSizes.set(hash, (await stat(to)).size);
+      const size = (await stat(to)).size;
+      asideSizes.set(hash, size);
+      total += size;
       holds.set(hash, new Set([path]));
     },
     bytes: () => total,

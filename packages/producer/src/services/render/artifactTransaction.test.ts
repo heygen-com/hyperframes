@@ -44,13 +44,35 @@ describe("ArtifactTransaction", () => {
     expect(transactionDirectories(dir)).toEqual([]);
   });
 
+  it("creates missing parent directories for the sibling transaction directory", async () => {
+    const root = tempDir();
+    try {
+      const destination = join(root, "nested", "missing", "render.mp4");
+      expect(existsSync(dirname(destination))).toBe(false);
+
+      const transaction = new ArtifactTransaction(destination, "file");
+      expect(existsSync(dirname(destination))).toBe(true);
+      expect(existsSync(dirname(transaction.stagingPath))).toBe(true);
+
+      writeFileSync(transaction.stagingPath, "recovered-bytes");
+      await transaction.commit();
+
+      expect(readFileSync(destination, "utf8")).toBe("recovered-bytes");
+      expect(transactionDirectories(dirname(destination))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("caps the staging directory stem so a long output name stays under 259 characters", async () => {
     const root = tempDir();
-    const deepDir = join(root, "a".repeat(60), "b".repeat(60));
-    mkdirSync(deepDir, { recursive: true });
     const stem = "deliverable-".repeat(6).slice(0, 65);
+    // The same 200-character output path wherever the system's temp folder is.
+    const pad = 200 - root.length - `/${stem}.mov`.length - 2;
+    const deepDir = join(root, "a".repeat(Math.ceil(pad / 2)), "b".repeat(Math.floor(pad / 2)));
+    mkdirSync(deepDir, { recursive: true });
     const destination = join(deepDir, `${stem}.mov`);
-    expect(destination.length).toBeLessThanOrEqual(259);
+    expect(destination.length).toBe(200);
 
     const transaction = new ArtifactTransaction(destination, "file");
     const txDirName = basename(dirname(transaction.stagingPath));

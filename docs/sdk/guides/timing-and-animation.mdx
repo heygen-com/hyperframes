@@ -217,6 +217,7 @@ Stable error codes returned by `can()`:
 | `E_NO_ROOT`          | The document has no root element.                               |
 | `E_NO_GSAP_TIMELINE` | The GSAP script has no `gsap.timeline()` to attach to. Declare one and retry. |
 | `E_NO_GSAP_SCRIPT`   | The composition has no embedded GSAP script.                    |
+| `E_TARGET_SHARED`    | The tween is made by code that runs more than once (a helper or a loop); edit it in the script. |
 
 ---
 

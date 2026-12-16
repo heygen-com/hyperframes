@@ -1,11 +1,21 @@
 // @vitest-environment happy-dom
 
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { usePlayerStore } from "./playerStore";
 import { readStudioUiPreferences } from "../../utils/studioUiPreferences";
-import { parsePlaybackHealth, parsePreviewCopies, parsePreviewFacts } from "./previewQualitySlice";
+import {
+  parsePlaybackHealth,
+  parsePreviewCopies,
+  parsePreviewFacts,
+  parsePreviewTrouble,
+} from "./previewQualitySlice";
 
 describe("preview quality in the player store", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    usePlayerStore.setState(usePlayerStore.getInitialState());
+  });
+
   it("starts at full quality with no copies, and counts retries", () => {
     const state = usePlayerStore.getState();
     expect(state.previewQuality).toBe(1);
@@ -214,5 +224,46 @@ describe("preview quality in the player store", () => {
         frameShape: { canvas: 0, svg: 0, filter: 0, tweens: "3" },
       })?.frameShape,
     ).toBeUndefined();
+  });
+});
+
+describe("the preview's trouble report", () => {
+  const sizes = { under_100mb: 0, to_1gb: 1, to_4gb: 0, over_4gb: 0, unknown: 0 };
+  const trouble = {
+    blankMs: 1200,
+    blankClips: 2,
+    silentMs: 900,
+    silentClips: 1,
+    stuckEpisodes: 1,
+    stuckMs: 3100,
+    stuckOn: { copy: 1, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+    driftEpisodes: 0,
+    driftMaxMs: 0,
+    mediaErrors: { aborted: 0, network: 0, decode: 1, unsupported: 0 },
+    copiesFailed: sizes,
+    copiesAbandoned: sizes,
+    copiesLate: sizes,
+    unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 1500 },
+    audioRate: 48000,
+  };
+
+  it("keeps a report of counts as sent", () => {
+    expect(parsePreviewTrouble(trouble)).toEqual(trouble);
+    const { unheardOn: _unheard, ...rateOnly } = trouble;
+    expect(parsePreviewTrouble(rateOnly)).toEqual(rateOnly);
+  });
+
+  // fails without the fix: a report with a word in a count, or a count missing, reached the store and the app's events.
+  it("refuses a report with a missing or non-count field, at any depth", () => {
+    for (const bad of [
+      { ...trouble, blankMs: "/Users/a/film.mp4" },
+      { ...trouble, silentMs: -1 },
+      { ...trouble, stuckOn: { ...trouble.stuckOn, copy: undefined } },
+      { ...trouble, copiesLate: { ...sizes, over_4gb: Number.NaN } },
+      { ...trouble, mediaErrors: null },
+      { ...trouble, unheardOn: { ...trouble.unheardOn, stalled: "running" } },
+      { ...trouble, audioRate: -1 },
+    ])
+      expect(parsePreviewTrouble(bad)).toBeNull();
   });
 });

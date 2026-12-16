@@ -25,7 +25,7 @@ export function admitsFilmSource(
   const rel = relative(realpathSync(projectDir), real);
   const inside = rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
   if (inside) return !isPrivateFileUnder(projectDir, path, isStudioPrivatePath);
-  return outsideAllowed() && !isPrivateOutsideFile(projectDir, real);
+  return outsideAllowed() && !isPrivateOutsideFile(projectDir, path);
 }
 
 /** The targets, each source the project may not name marked `refused`; the render rule is asked at most once. */

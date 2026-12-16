@@ -1,9 +1,13 @@
-import { applyAuthoredTiming, RUNTIME_STAMPED_ATTR } from "@hyperframes/core/studio-preview-mark";
+import {
+  applyAuthoredTiming,
+  isRemovableNode,
+  RUNTIME_STAMPED_ATTR,
+} from "@hyperframes/core/studio-preview-mark";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
 import {
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewFrameOpaque,
   previewRequest,
   samePreviewLoad,
@@ -117,7 +121,9 @@ export function removeIframeTimelineElements(
     });
     const known = handles.length > 0 && handles.every((handle) => handle !== undefined);
     if (known && consumeFrameRemovedHandles(iframe, handles)) {
-      inOrder(iframe, async () => syncContentDuration(iframe, await previewDocumentCopy(iframe)));
+      inOrder(iframe, () =>
+        readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc)),
+      );
       return;
     }
     if (writesWaiting(iframe) || !known) {
@@ -131,15 +137,16 @@ export function removeIframeTimelineElements(
       const allRemoved = answer?.removed === handles.length;
       if (!allRemoved || !sameLoad() || shownPreviewFrame(given) !== iframe)
         return removeSealedElements(given, elements, activeCompositionPath, true);
-      await syncContentDuration(iframe, await previewDocumentCopy(iframe));
+      await readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc));
     });
     return;
   }
   let removed = false;
   for (const element of elements) {
     const el = findTimelineElementInIframe(iframe, element, activeCompositionPath);
-    el?.remove();
-    removed ||= el !== null;
+    if (!isRemovableNode(el)) continue;
+    el.remove();
+    removed = true;
   }
   if (removed) void syncContentDuration(iframe, iframe?.contentDocument ?? null);
 }
@@ -160,13 +167,13 @@ async function removeSealedElements(
   const handles = found.flatMap((element) => (element ? [element.handle] : []));
   if (!handles.length) return;
   await previewRequest(iframe, "remove-elements", { handles });
-  await syncContentDuration(iframe, await previewDocumentCopy(iframe));
+  await readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc));
 }
 
 function patchIframeRootDuration(iframe: HTMLIFrameElement | null, contentEnd: number): void {
   if (iframe && previewFrameOpaque(iframe)) {
-    inOrder(iframe, async () =>
-      patchSealedRootDuration(iframe, await previewDocumentCopy(iframe), contentEnd),
+    inOrder(iframe, () =>
+      readPreviewDocumentCopy(iframe, (doc) => patchSealedRootDuration(iframe, doc, contentEnd)),
     );
     return;
   }
@@ -211,7 +218,9 @@ function syncContentDuration(
 /** Keep the duration readout and live root aligned with optimistically patched clips. */
 export function syncPreviewContentDuration(iframe: HTMLIFrameElement | null): void {
   if (iframe && previewFrameOpaque(iframe)) {
-    inOrder(iframe, async () => syncContentDuration(iframe, await previewDocumentCopy(iframe)));
+    inOrder(iframe, () =>
+      readPreviewDocumentCopy(iframe, (doc) => syncContentDuration(iframe, doc)),
+    );
     return;
   }
   void syncContentDuration(iframe, iframe?.contentDocument ?? null);

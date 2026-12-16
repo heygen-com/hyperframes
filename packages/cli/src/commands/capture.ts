@@ -10,6 +10,7 @@ import { parseCaptureDeadline } from "../capture/captureWatchdog.js";
 import { jsonFailure, printFailureLine } from "../utils/jsonError.js";
 import { terminalText } from "@hyperframes/core";
 import { parseTimeoutMs } from "../utils/timeoutArg.js";
+import { captureProgressLine, shouldEmitCapturePhases } from "../capture/progressLine.js";
 
 const CAPTURE_PHASE_PREFIX = "HYPERFRAMES_CAPTURE_PHASE ";
 const DEFAULT_CAPTURE_TIMEOUT_MS = 120_000;
@@ -244,23 +245,12 @@ export default defineCommand({
           postNavigationBudgetMs: captureBudgetMs,
           captureDeadlineMs: parseCaptureDeadline(process.env.HYPERFRAMES_CAPTURE_DEADLINE_MS),
           json: isJson,
-          onPhase: emitCapturePhase,
+          ...(shouldEmitCapturePhases(isJson) ? { onPhase: emitCapturePhase } : {}),
         },
         isJson
           ? undefined
           : (stage: string, detail?: string) => {
-              const stages: Record<string, string> = {
-                browser: "  Launching browser...",
-                navigate: "  Loading page...",
-                extract: "  Extracting HTML & CSS...",
-                tokens: "  Extracting design tokens...",
-                screenshots: "  Capturing screenshots...",
-                assets: "  Downloading assets...",
-                style: "  Generating visual style...",
-                done: "  Done",
-              };
-              const label = stages[stage] || `  ${stage}`;
-              console.log(terminalText(detail ? `${label} ${detail}` : label));
+              console.log(terminalText(captureProgressLine(stage, detail)));
             },
       );
 

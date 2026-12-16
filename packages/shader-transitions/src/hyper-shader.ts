@@ -14,6 +14,7 @@ import {
 import { getFragSource, type ShaderName } from "./shaders/registry.js";
 import { initCapture, captureScene } from "./capture.js";
 import { installPageSideCompositor } from "./engineModePageComposite.js";
+import type { HfTransitionMeta } from "@hyperframes/core";
 
 declare const gsap: {
   timeline: (opts: Record<string, unknown>) => GsapTimeline;
@@ -850,17 +851,6 @@ export function init(config: HyperShaderConfig): GsapTimeline {
     }
   }
 
-  // Locally redeclared (not imported) because @hyperframes/shader-transitions
-  // ships as a standalone CDN bundle and must not depend on @hyperframes/engine.
-  // Keep this in sync with HfTransitionMeta in packages/engine/src/types.ts.
-  interface HfTransitionMeta {
-    time: number;
-    duration: number;
-    shader?: string; // undefined = CSS crossfade (no WebGL required)
-    ease: string;
-    fromScene: string;
-    toScene: string;
-  }
   type HfWindowWrite = { __hf?: { transitions?: HfTransitionMeta[] } };
   if (typeof window !== "undefined") {
     const hfWin = window as unknown as HfWindowWrite;

@@ -13,6 +13,7 @@ describe("isTargetLossError", () => {
       "Attempted to use detached Frame 'B2CD611B9F8EF71674BEF3ABB0A9E0FD'.",
       "Protocol error: Session closed. Most likely the page has been closed.",
       "Target.closeTarget: Target closed",
+      "Protocol error (Page.captureScreenshot): Unable to capture screenshot",
     ]) {
       expect(isTargetLossError(new Error(msg))).toBe(true);
     }
@@ -21,6 +22,11 @@ describe("isTargetLossError", () => {
   it("does not match authoring or encoder errors", () => {
     // These reproduce on a fresh browser, so a retry only doubles the time
     // spent reaching the same failure.
+    expect(
+      isTargetLossError(
+        new Error("Protocol error (Page.captureScreenshot): Cannot take screenshot with 0 width."),
+      ),
+    ).toBe(false);
     expect(isTargetLossError(new Error("Chunk concat failed: Invalid data"))).toBe(false);
     expect(isTargetLossError(new Error("media_start_out_of_range"))).toBe(false);
     expect(isTargetLossError(new Error("Segment 2 encode failed: broken pipe"))).toBe(false);

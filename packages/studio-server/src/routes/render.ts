@@ -27,6 +27,7 @@ import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { parseEncoderOptions, type EncoderOptionsBody } from "../helpers/encoderOptions.js";
 import { parseRenderRange } from "../helpers/renderRange.js";
+import { parseSingleByteRange } from "../helpers/mediaRange.js";
 import { forgetJobsFinishedLongerThan } from "../helpers/finishedJobs.js";
 
 const VALID_RESOLUTIONS = new Set<string>(VALID_CANVAS_RESOLUTIONS);
@@ -48,6 +49,11 @@ function resolveRenderArtifacts(directories: readonly string[], jobId: string): 
       ),
     );
   return artifacts.every((path) => path !== null) ? artifacts : null;
+}
+
+function fileWebStream(filePath: string, range?: { start: number; end: number }): ReadableStream {
+  // Node and DOM stream declarations differ; the response receives a web byte stream.
+  return Readable.toWeb(createReadStream(filePath, range)) as unknown as ReadableStream;
 }
 
 function contentDispositionHeader(disposition: "inline" | "attachment", filename: string): string {
@@ -308,37 +314,67 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     disposition: "inline" | "attachment",
     filename: string,
     method: string,
+    range?: { header?: string; ifRange?: string },
   ): Response {
-    const headers = {
-      "Content-Type": renderContentType(filePath),
+    const contentType = renderContentType(filePath);
+    const totalSize = statSync(filePath).size;
+    const baseHeaders = {
+      "Content-Type": contentType,
       "Content-Disposition": contentDispositionHeader(disposition, filename),
       ...(disposition === "inline" ? { "Accept-Ranges": "bytes" } : {}),
-      "Content-Length": String(statSync(filePath).size),
     };
-    if (method === "HEAD") return new Response(null, { headers });
-    // Node and DOM stream declarations differ; the response receives a web byte stream.
-    const body = Readable.toWeb(createReadStream(filePath)) as unknown as ReadableStream;
-    return new Response(body, { headers });
+    const parsedRange =
+      disposition === "inline" && method === "GET" && range?.ifRange === undefined
+        ? parseSingleByteRange(range?.header, totalSize)
+        : null;
+    if (parsedRange) {
+      if ("unsatisfiable" in parsedRange) {
+        return new Response(null, {
+          status: 416,
+          headers: { "Content-Range": `bytes */${totalSize}` },
+        });
+      }
+      const { start, end } = parsedRange;
+      return new Response(fileWebStream(filePath, { start, end }), {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          "Content-Range": `bytes ${start}-${end}/${totalSize}`,
+          "Content-Length": String(end - start + 1),
+        },
+      });
+    }
+    const headers = { ...baseHeaders, "Content-Length": String(totalSize) };
+    if (method === "HEAD" || totalSize === 0) return new Response(null, { headers });
+    return new Response(fileWebStream(filePath), { headers });
   }
 
-  api.get("/render/:jobId/view", (c) => {
-    const { jobId } = c.req.param();
+  const serveJobOutput = (
+    jobId: string,
+    disposition: "inline" | "attachment",
+    method: string,
+    range?: { header?: string; ifRange?: string },
+  ): Response | null => {
     const job = renderJobs.get(jobId);
-    if (!job?.outputPath || !isPlainFile(job.outputPath)) {
-      return c.json({ error: "not found" }, 404);
-    }
-    const filename = job.outputPath.split("/").pop() ?? `render.mp4`;
-    return renderFileResponse(job.outputPath, "inline", filename, c.req.method);
+    if (!job?.outputPath || !isPlainFile(job.outputPath)) return null;
+    const filename = job.outputPath.split("/").pop() ?? "render.mp4";
+    return renderFileResponse(job.outputPath, disposition, filename, method, range);
+  };
+
+  api.get("/render/:jobId/view", (c) => {
+    return (
+      serveJobOutput(c.req.param("jobId"), "inline", c.req.method, {
+        header: c.req.header("Range"),
+        ifRange: c.req.header("If-Range"),
+      }) ?? c.json({ error: "not found" }, 404)
+    );
   });
 
   api.get("/render/:jobId/download", (c) => {
-    const { jobId } = c.req.param();
-    const job = renderJobs.get(jobId);
-    if (!job?.outputPath || !isPlainFile(job.outputPath)) {
-      return c.json({ error: "not found" }, 404);
-    }
-    const filename = job.outputPath.split("/").pop() ?? `render.mp4`;
-    return renderFileResponse(job.outputPath, "attachment", filename, c.req.method);
+    return (
+      serveJobOutput(c.req.param("jobId"), "attachment", c.req.method) ??
+      c.json({ error: "not found" }, 404)
+    );
   });
 
   async function renderDirectories(jobId: string): Promise<string[]> {
@@ -381,7 +417,10 @@ export function registerRenderRoutes(api: Hono, adapter: StudioApiAdapter): void
     const fp = resolveWithinProject(rendersDir, filename);
     if (!fp || isPrivateProjectFile(project.dir, fp)) return c.json({ error: "forbidden" }, 403);
     if (!existsSync(fp)) return c.json({ error: "not found" }, 404);
-    return renderFileResponse(fp, "inline", filename, c.req.method);
+    return renderFileResponse(fp, "inline", filename, c.req.method, {
+      header: c.req.header("Range"),
+      ifRange: c.req.header("If-Range"),
+    });
   });
 
   // List renders

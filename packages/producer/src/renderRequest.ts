@@ -5,6 +5,7 @@ import {
 import {
   PRORES_PROFILE_NAMES,
   isVideoFrameFormat,
+  parseEngineConfigSnapshot,
   resolveConfig,
   validateEngineConfigSnapshot,
   type EngineConfig,
@@ -294,7 +295,8 @@ function assertRenderRequest(value: unknown): asserts value is RenderRequest {
 export function parseRenderRequest(serialized: string | unknown): RenderRequest {
   const value = typeof serialized === "string" ? JSON.parse(serialized) : serialized;
   assertRenderRequest(value);
-  return value;
+  const engineConfig = parseEngineConfigSnapshot(value.options.engineConfig);
+  return { ...value, options: { ...value.options, engineConfig } };
 }
 
 export function serializeRenderRequest(request: RenderRequest): string {
@@ -454,7 +456,9 @@ export function renderRequestFromDistributedConfig(input: {
   return createRenderRequest({
     projectDir: input.projectDir,
     outputPath: input.outputPath,
-    engineConfig: config.engineConfig ?? resolveConfig(),
+    engineConfig: config.engineConfig
+      ? parseEngineConfigSnapshot(config.engineConfig)
+      : resolveConfig(),
     options,
   });
 }

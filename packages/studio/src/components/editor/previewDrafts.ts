@@ -116,14 +116,15 @@ function send(iframe: HTMLIFrameElement, queue: Queue): void {
   if (carrier === CLEAR_CHROME) delete queue.chrome;
   const chrome = framePaints ? carrier?.read() : undefined;
   const drafts = queue.ops.splice(0, MAX_DESCRIBE_HANDLES);
-  queue.sending = true;
+  const carriesDrafts = drafts.length > 0;
+  if (carriesDrafts) queue.sending = true;
   void previewRequest(iframe, "draft", { drafts, ...(chrome !== undefined && { chrome }) })
     .then((reply) => {
       chromeAnswered(queue, carrier, chrome, reply);
       draftsAnswered(queue, drafts, reply);
     })
     .finally(() => {
-      queue.sending = false;
+      if (carriesDrafts) queue.sending = false;
       send(iframe, queue);
     });
 }

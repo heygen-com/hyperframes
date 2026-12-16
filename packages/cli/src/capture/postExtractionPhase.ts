@@ -4,6 +4,7 @@ import { ensureCaptureDirSync, writeCaptureFileSync } from "./captureFile.js";
 import { CaptureDirRefusedError } from "./captureErrors.js";
 import { join } from "node:path";
 import {
+  assetDropWarning,
   downloadAssets,
   downloadAndRewriteFonts,
   mergeDrops,
@@ -239,14 +240,7 @@ export async function runPostExtraction(input: PostExtractionInput): Promise<Pos
       state.dropped = dropped;
       const droppedTotal = totalDrops(dropped);
       if (droppedTotal > 0) {
-        const breakdown = Object.entries(dropped)
-          .filter(([, n]) => typeof n === "number" && n > 0)
-          .map(([reason, n]) => `${n} ${reason}`)
-          .join(", ");
-        warnings.push(
-          `${droppedTotal} referenced asset(s) are not in this capture (${breakdown}). ` +
-            "A thin capture with no drops is a thin page; this one was truncated.",
-        );
+        warnings.push(assetDropWarning(dropped));
       }
     };
     recordAssetDrops();

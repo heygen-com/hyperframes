@@ -18,7 +18,7 @@ import { resolveHeadlessShellPath } from "../../../../engine/src/index.ts";
 import { buildGrid, expectedSeconds, shardCases, writeFixture } from "./grid.mjs";
 import { killServers, runCase, startServer, stopServer } from "./case.mjs";
 import { runSequence } from "./sequences.mjs";
-import { METRICS, SLOW_RUNNER, score, slowRunner, writeReport } from "./report.mjs";
+import { METRICS, SLOW_RUNNER, exitCodeFor, score, slowRunner, writeReport } from "./report.mjs";
 import { holdProducerBrowser, renderBox } from "./render.mjs";
 import { aabb, boxDistance, visibleQuad } from "./geometry.mjs";
 
@@ -65,7 +65,7 @@ const chrome = opt.chrome ?? resolveHeadlessShellPath();
 if (!chrome) throw new Error("no chrome-headless-shell: run `npx hyperframes browser ensure`");
 mkdirSync(out, { recursive: true });
 
-/** Evidence for a failing case only: the Studio screens at each stage and the saved files. */
+/** Evidence for a failing case only: the Studio screens at each stage, the saved files and any drag misses. */
 // fallow-ignore-next-line complexity
 function saveEvidence(id, evidence) {
   const caseDir = join(out, "cases", id);
@@ -74,6 +74,8 @@ function saveEvidence(id, evidence) {
     writeFileSync(join(caseDir, `${name}.jpg`), jpeg);
   for (const [name, text] of Object.entries(evidence.files ?? {}))
     writeFileSync(join(caseDir, `saved-${name.replace("/", "-")}`), text);
+  if (evidence.dragMisses?.length)
+    writeFileSync(join(caseDir, "drag-misses.json"), JSON.stringify(evidence.dragMisses));
   if (evidence.renderFailed && evidence.frame)
     writeFileSync(join(caseDir, "producer.jpg"), evidence.frame);
 }
@@ -300,4 +302,9 @@ console.log(writeReport(out, meta, results, (Date.now() - started) / 1000));
 if (frames === "isolated" && results.length && !results.some((r) => r.previewProcess === "own"))
   console.warn(
     "--frames isolated, yet every preview shared Studio's process: pass --chrome <full Chrome>",
+  );
+process.exitCode = exitCodeFor(results);
+if (process.exitCode)
+  console.error(
+    `${results.filter((r) => r.error).length} harness errors: those cases were not measured`,
   );

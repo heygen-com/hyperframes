@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parseHTML } from "linkedom";
-import { checkSubCompositionUsability, type ParsableDocumentLike } from "./subCompositionValidity";
+import {
+  checkSubCompositionUsability,
+  collectExternalCompositionReferences,
+  findPageCompositionRoot,
+  holdsCompositionRoot,
+  type ParsableDocumentLike,
+} from "./subCompositionValidity";
 
 function parse(html: string): ParsableDocumentLike {
   return parseHTML(html).document as unknown as ParsableDocumentLike;
@@ -120,5 +126,299 @@ describe("checkSubCompositionUsability", () => {
     );
     expect(result.ok).toBe(false);
     expect(result.reason).toBe("no-composition-root");
+  });
+});
+
+function findByIdDeep(document: Document, id: string): Element {
+  const direct = document.getElementById(id);
+  if (direct) return direct;
+  const stack = Array.from(document.querySelectorAll("template"));
+  while (stack.length > 0) {
+    const tpl = stack.pop()!;
+    const hit =
+      tpl.querySelector(`#${id}`) ?? (tpl as HTMLTemplateElement).content?.querySelector(`#${id}`);
+    if (hit) return hit;
+    stack.push(...Array.from(tpl.querySelectorAll("template")));
+  }
+  throw new Error(`Missing test element #${id}`);
+}
+
+describe("holdsCompositionRoot placement matrix", () => {
+  // fails without the fix: template root under a composition-marked shell was deletable.
+  it.each([
+    {
+      name: "plain document root",
+      html: `<!doctype html><html><body><div id="wrap"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></div></body></html>`,
+      protectedIds: ["root", "wrap"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "standalone template root",
+      html: `<!doctype html><html><body><div id="wrap"><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></div></body></html>`,
+      protectedIds: ["root", "scene-template", "wrap"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "template carrying its own data-composition-id",
+      html: `<!doctype html><html><body><template id="scene-template" data-composition-id="scene"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></body></html>`,
+      protectedIds: ["root", "scene-template"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "referenced template root under a composition-marked shell",
+      html: `<!doctype html><html><body><div id="shell" data-composition-id="shell"><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></div></body></html>`,
+      protectedIds: ["shell", "scene-template", "root"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "nested composition owning an inline child template (with mount host)",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><div id="host" data-composition-id="child"></div><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`,
+      protectedIds: ["main", "child-template", "child-root"],
+      removableIds: ["nested", "host", "clip"],
+    },
+    {
+      name: "composition-marked wrapper around an unmounted referenced template",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`,
+      protectedIds: ["main", "nested", "child-template", "child-root"],
+      removableIds: ["clip"],
+    },
+    {
+      name: "anonymous external mount host before implicit page root",
+      html: `<!doctype html><html><body><div id="anon" data-composition-file="compositions/banner.html"><div id="banner" data-composition-id="banner"></div></div><div id="main" data-composition-id="main"><div id="clip">Hi</div></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["anon", "clip"],
+    },
+    {
+      name: "nested composition containing a template mounted outside it",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="host" data-composition-id="child"></div><div id="nested" data-composition-id="nested"><template id="child-template"><div id="child-root" data-composition-id="child"></div></template></div></div></body></html>`,
+      protectedIds: ["main", "nested", "child-template", "child-root"],
+      removableIds: ["host"],
+    },
+    {
+      name: "plain nested composition inside root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="nested" data-composition-id="nested"><div id="clip">Hi</div></div></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["nested", "clip"],
+    },
+    {
+      name: "external mount host inside root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main"><div id="host" data-composition-id="scene" data-composition-src="compositions/scene.html"></div></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["host"],
+    },
+    {
+      name: "external mount host beside explicit page root (after and before)",
+      html: `<!doctype html><html><body><div id="before" data-composition-id="scene-a" data-composition-src="compositions/a.html"></div><div id="main" data-composition-id="main" data-root="true"></div><div id="after" data-composition-id="scene-b" data-composition-src="compositions/b.html"></div></body></html>`,
+      protectedIds: ["main"],
+      removableIds: ["before", "after"],
+    },
+    {
+      name: "inline template mount host beside explicit page root",
+      html: `<!doctype html><html><body><div id="main" data-composition-id="main" data-root="true"></div><div id="host" data-composition-id="card"></div><template id="card-template"><div id="card-root" data-composition-id="card"></div></template></body></html>`,
+      protectedIds: ["main", "card-template", "card-root"],
+      removableIds: ["host"],
+    },
+  ])("$name", ({ html, protectedIds, removableIds }) => {
+    const { document } = parseHTML(html);
+    for (const id of protectedIds) {
+      expect(holdsCompositionRoot(document, findByIdDeep(document, id)), `protect #${id}`).toBe(
+        true,
+      );
+    }
+    for (const id of removableIds) {
+      expect(holdsCompositionRoot(document, findByIdDeep(document, id)), `remove #${id}`).toBe(
+        false,
+      );
+    }
+  });
+});
+
+function collectIdsDeep(document: Document): string[] {
+  const ids: string[] = [];
+  const visit = (root: ParentNode) => {
+    for (const el of Array.from(root.querySelectorAll("[id]"))) {
+      if (el.id) ids.push(el.id);
+      if (el.tagName.toLowerCase() === "template") visit(el);
+    }
+  };
+  visit(document);
+  return [...new Set(ids)];
+}
+
+function generatedPlacements(): Array<{ label: string; html: string }> {
+  const liveRoots: Array<{ name: string; build: (inner: string) => string }> = [
+    { name: "plain", build: (inner) => `<div id="root" data-composition-id="main">${inner}</div>` },
+    {
+      name: "wrapped",
+      build: (inner) =>
+        `<div id="wrap"><div id="root" data-composition-id="main">${inner}</div></div>`,
+    },
+    {
+      name: "explicit",
+      build: (inner) => `<div id="root" data-composition-id="main" data-root="true">${inner}</div>`,
+    },
+    {
+      name: "stamped",
+      build: (inner) =>
+        `<div id="root" data-composition-id="main" data-composition-file="index.html">${inner}</div>`,
+    },
+  ];
+  const extras: Array<{ name: string; before?: string; inside?: string; after?: string }> = [
+    { name: "none" },
+    {
+      name: "named-ext-before",
+      before: `<div id="ext-b" data-composition-id="ext" data-composition-src="compositions/ext.html"></div>`,
+    },
+    {
+      name: "anon-ext-before",
+      before: `<div id="anon-b" data-composition-file="compositions/banner.html"><div id="banner" data-composition-id="banner"></div></div>`,
+    },
+    {
+      name: "named-ext-after",
+      after: `<div id="ext-a" data-composition-id="ext" data-composition-src="compositions/ext.html"></div>`,
+    },
+    {
+      name: "nested-unmounted-tpl",
+      inside: `<div id="nested" data-composition-id="nested"><template id="scene2-template"><div id="scene2" data-composition-id="scene2"><div id="inner">Hi</div></div></template></div>`,
+    },
+    {
+      name: "nested-owned-inline-tpl",
+      inside: `<div id="nested" data-composition-id="nested"><div id="host" data-composition-id="child"></div><template id="child-template"><div id="child-root" data-composition-id="child"><div id="inner">Hi</div></div></template></div>`,
+    },
+    {
+      name: "nested-shared-inline-tpl",
+      inside: `<div id="outer-host" data-composition-id="child"></div><div id="nested" data-composition-id="nested"><template id="child-template"><div id="child-root" data-composition-id="child"><div id="inner">Hi</div></div></template></div>`,
+    },
+  ];
+  const cases: Array<{ label: string; html: string }> = [
+    {
+      label: "template-only",
+      html: `<!doctype html><html><body><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></body></html>`,
+    },
+    {
+      label: "template-with-id",
+      html: `<!doctype html><html><body><template id="scene-template" data-composition-id="scene"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></body></html>`,
+    },
+    {
+      label: "template-under-shell",
+      html: `<!doctype html><html><body><div id="shell" data-composition-id="shell"><template id="scene-template"><div id="root" data-composition-id="scene"><div id="clip">Hi</div></div></template></div></body></html>`,
+    },
+  ];
+  for (const root of liveRoots) {
+    for (const extra of extras) {
+      const inner = `<div id="clip">Hi</div>${extra.inside ?? ""}`;
+      cases.push({
+        label: `${root.name}+${extra.name}`,
+        html: `<!doctype html><html><body>${extra.before ?? ""}${root.build(inner)}${extra.after ?? ""}</body></html>`,
+      });
+    }
+  }
+  return cases;
+}
+
+function assertDeletionKeepsRoot(
+  label: string,
+  html: string,
+  id: string,
+  beforeRootId: string | null,
+  hasScene2: boolean,
+) {
+  const { document: clone } = parseHTML(html);
+  findByIdDeep(clone, id).remove();
+  const afterHtml = clone.toString();
+  expect(checkSubCompositionUsability(afterHtml, parse), `${label} after #${id}`).toEqual({
+    ok: true,
+  });
+  const afterDoc = parseHTML(afterHtml).document;
+  if (beforeRootId) {
+    expect(findPageCompositionRoot(afterDoc)?.id ?? null, `${label} root after #${id}`).toBe(
+      beforeRootId,
+    );
+  }
+  if (hasScene2) {
+    expect(
+      afterDoc.getElementById("scene2-template"),
+      `${label} scene2 after #${id}`,
+    ).not.toBeNull();
+  }
+  if (afterDoc.getElementById("outer-host")) {
+    expect(
+      afterDoc.getElementById("child-template"),
+      `${label} shared tpl after #${id}`,
+    ).not.toBeNull();
+  }
+}
+
+describe("holdsCompositionRoot post-delete reachability invariant", () => {
+  it("keeps the page root reachable and the file usable after every permitted deletion across generated placements", () => {
+    for (const { label, html } of generatedPlacements()) {
+      expect(checkSubCompositionUsability(html, parse), `baseline ${label}`).toEqual({ ok: true });
+      const { document } = parseHTML(html);
+      const beforeRootId = findPageCompositionRoot(document)?.id ?? null;
+      const hasScene2 = document.getElementById("scene2-template") !== null;
+      for (const id of collectIdsDeep(document)) {
+        if (holdsCompositionRoot(document, findByIdDeep(document, id))) continue;
+        assertDeletionKeepsRoot(label, html, id, beforeRootId, hasScene2);
+      }
+    }
+  });
+
+  // fails without the fix: a local wrapper was deletable while another file referenced its template.
+  it("protects a locally mounted scene template when a sibling file in the project references it", () => {
+    const sceneHtml = `<!doctype html><html><body><div id="root" data-composition-id="a"><div id="nested" data-composition-id="nested"><div id="host" data-composition-id="child"></div><template id="child-template"><div id="child-root" data-composition-id="child"><div id="clip">Hi</div></div></template></div></div></body></html>`;
+    const referrerSrc = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="child" data-composition-src="./compositions/a.html"></div></div></body></html>`;
+    const referrerInline = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="child"></div></div></body></html>`;
+    const parseDoc = (html: string) => parseHTML(html).document;
+
+    const srcRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["index.html", referrerSrc],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(srcRefs.externallyReferenced).toBe(true);
+
+    const { document } = parseHTML(sceneHtml);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), srcRefs)).toBe(true);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "clip"), srcRefs)).toBe(false);
+
+    const sharedIndex = `<!doctype html><html><body><div id="main" data-composition-id="main"><div data-composition-id="a" data-composition-src="compositions/a.html"></div><div data-composition-id="b" data-composition-src="compositions/b.html"></div></div></body></html>`;
+    const sharedSibling = `<!doctype html><html><body><div id="b" data-composition-id="b"><div data-composition-id="child"></div></div></body></html>`;
+    const inlineRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["index.html", sharedIndex],
+        ["compositions/b.html", sharedSibling],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(inlineRefs.externalMountIds?.has("child")).toBe(true);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), inlineRefs)).toBe(true);
+
+    const unrelatedRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([
+        ["unrelated.html", referrerInline],
+        ["compositions/a.html", sceneHtml],
+      ]),
+      parseDoc,
+    );
+    expect(unrelatedRefs.externallyReferenced).toBe(false);
+    expect(unrelatedRefs.externalMountIds?.has("child")).toBe(false);
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), unrelatedRefs)).toBe(
+      false,
+    );
+
+    const standaloneRefs = collectExternalCompositionReferences(
+      "compositions/a.html",
+      new Map([["compositions/a.html", sceneHtml]]),
+      parseDoc,
+    );
+    expect(holdsCompositionRoot(document, findByIdDeep(document, "nested"), standaloneRefs)).toBe(
+      false,
+    );
   });
 });

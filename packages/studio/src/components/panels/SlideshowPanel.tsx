@@ -21,6 +21,7 @@ import { usePlayerStore } from "../../player";
 import { useDomEditSelectionContext } from "../../contexts/DomEditContext";
 import { useFileManagerContext } from "../../contexts/FileManagerContext";
 import { generateId } from "../../utils/generateId";
+import { formatModifiers } from "@hyperframes/core/key-combo";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import {
   SectionHeader,
@@ -451,7 +452,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
           <button
             type="button"
             onClick={handleUndo}
-            title="Undo last slideshow edit (⌘Z)"
+            title={`Undo last slideshow edit (${formatModifiers({ mod: true })}Z)`}
             className="px-2 py-0.5 text-[10px] rounded-sm text-neutral-400 hover:text-neutral-200 hover:bg-neutral-800 active:scale-[0.97] transition-colors"
           >
             Undo ({undoDepth})

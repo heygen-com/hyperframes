@@ -29,13 +29,10 @@ export {
   keyframesToGsapAnimations,
   gsapAnimationsToKeyframes,
   editabilityForProvenance,
+  isStudioHoldSet,
   SUPPORTED_PROPS,
   SUPPORTED_EASES,
 } from "./gsapSerialize.js";
-// Studio position-hold predicate (`tl.set(...,{data:"hf-hold"})`). A pure
-// GsapAnimation helper — re-exported here so studio can filter holds via the
-// public entry even though gsapParser.ts is otherwise an internal module.
-export { isStudioHoldSet } from "./gsapParser.js";
 export type { PropertyGroupName } from "./gsapConstants.js";
 export {
   GSAP_DEFAULT_DURATION,
@@ -47,4 +44,6 @@ export { getObjectArrayKeyframeTiming } from "./gsapObjectArrayTiming.js";
 export { generateSpringEaseData, SPRING_PRESETS } from "./springEase.js";
 export type { SpringPreset } from "./springEase.js";
 export { parseGsapScriptAcorn as parseGsapScript } from "./gsapParserAcorn.js";
+export { parseGsapTimelinesAcorn as parseGsapTimelines } from "./gsapTimelinesAcorn.js";
+export type { GsapTimelineGroup } from "./gsapTimelinesAcorn.js";
 export type { SplitAnimationsOptions, SplitAnimationsResult } from "./gsapSerialize.js";

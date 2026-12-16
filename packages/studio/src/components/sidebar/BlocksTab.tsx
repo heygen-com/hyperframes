@@ -2,6 +2,7 @@
 import { memo, useState, useCallback, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { SearchInput } from "../ui/SearchInput";
+import { CatalogDesktopUpsell } from "../desktop-card/CatalogDesktopUpsell";
 import { PromptPreviewModal } from "./PromptPreviewModal";
 import { useBlockCatalog } from "../../hooks/useBlockCatalog";
 import {
@@ -47,7 +48,9 @@ export const BlocksTab = memo(function BlocksTab({ onAddBlock, onPreviewBlock }:
   }
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
+    <div className="flex flex-col flex-1 min-h-0 overflow-y-auto">
+      <CatalogDesktopUpsell />
+
       {/* Search */}
       <div className="px-3 pt-2 pb-1 shrink-0">
         <SearchInput
@@ -75,7 +78,7 @@ export const BlocksTab = memo(function BlocksTab({ onAddBlock, onPreviewBlock }:
       </div>
 
       {/* Block grid */}
-      <div className="flex-1 overflow-y-auto min-h-0 px-2 pb-2">
+      <div className="px-2 pb-2">
         {category === "vfx" && (
           <div className="mb-2 px-2 py-1.5 rounded-md bg-purple-500/10 border border-purple-500/20 text-[9px] text-text-2 leading-relaxed">
             VFX blocks use WebGL via HTML-in-Canvas. Enable{" "}

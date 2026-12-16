@@ -8,8 +8,10 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
+  streamingCaptureProgress,
 } from "./shared.js";
 
 describe("resolveBrowserMediaEnd", () => {
@@ -85,6 +87,23 @@ describe("describeWorkerPhases", () => {
     forgetWorkerPhases(job);
     expect(describeWorkerPhases(job)).toBeUndefined();
   });
+
+  it("names the step a worker is in at the time of asking", () => {
+    const job = { progress: 25 } as RenderJob;
+    let step = "page load";
+    reportWorkerStartup(
+      job,
+      {
+        activeWorkers: 1,
+        latestWorkerPhase: { workerId: 0, phase: "session_init", readStep: () => step },
+      } as unknown as ParallelProgress,
+      undefined,
+    );
+    step = "memory fit";
+    expect(describeWorkerPhases(job)).toBe(
+      "Last phase per worker: worker 0 session_init (memory fit).",
+    );
+  });
 });
 
 describe("stage progress for machines", () => {
@@ -122,6 +141,25 @@ describe("stage progress for machines", () => {
         total: 40,
       },
     ]);
+  });
+
+  it("reports frame staging copy progress under extract_video without moving the bar backward", () => {
+    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    try {
+      const j = job();
+      const { seen, onProgress } = heard(j);
+      reportStageFramesProgress(j, 1, 3, onProgress);
+      setSystemTime(new Date("2026-01-01T00:00:00.300Z"));
+      reportStageFramesProgress(j, 2, 3, onProgress);
+      reportStageFramesProgress(j, 3, 3, onProgress);
+      expect(seen).toEqual([
+        { stage: "Copying extracted frames 1/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 2/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 3/3", progress: 20, code: "extract_video" },
+      ]);
+    } finally {
+      setSystemTime();
+    }
   });
 
   it("moves encode from where capture left the bar to 90, never back", () => {
@@ -162,5 +200,22 @@ describe("stage progress for machines", () => {
     expect(seen).toEqual([
       { stage: "Assembling final video", progress: 99, code: "assemble", done: 20, total: 20 },
     ]);
+  });
+});
+
+describe("streamingCaptureProgress", () => {
+  it("spans 25 to 90 so the bar tracks frames done, not a fixed band", () => {
+    expect(streamingCaptureProgress(0, 3000)).toBe(25);
+    // The issue's repro: 2856/3000 printed 77%; it should print 87%.
+    expect(streamingCaptureProgress(2856, 3000)).toBe(87);
+    // The long render: 14912/15723 printed 77%; it should print 87%.
+    expect(streamingCaptureProgress(14912, 15723)).toBe(87);
+    expect(streamingCaptureProgress(3000, 3000)).toBe(90);
+  });
+
+  it("never leaves the band", () => {
+    expect(streamingCaptureProgress(0, 0)).toBe(25);
+    expect(streamingCaptureProgress(4000, 3000)).toBe(90);
+    expect(streamingCaptureProgress(-5, 3000)).toBe(25);
   });
 });

@@ -34,6 +34,11 @@ export type AudioVoiceType = "public" | "private";
 
 export type AvatarAPIServiceTier = "default" | "fast";
 
+export interface AvatarError {
+  code: string;
+  message: string;
+}
+
 export type AvatarFit = "contain" | "cover";
 
 export interface AvatarIIIEngineConfig {
@@ -43,6 +48,28 @@ export interface AvatarIIIEngineConfig {
 export interface AvatarIVEngineConfig {
   type: "avatar_iv";
 }
+
+export interface AvatarLookItem {
+  id: string;
+  name: string;
+  avatar_type: AvatarLookType;
+  group_id?: string | null;
+  preview_image_url?: string | null;
+  preview_video_url?: string | null;
+  gender?: string | null;
+  tags?: Array<string>;
+  default_voice_id?: string | null;
+  supported_api_engines?: Array<string>;
+  image_width?: number | null;
+  image_height?: number | null;
+  preferred_orientation?: "portrait" | "landscape" | "square" | null;
+  status?: AvatarStatus | null;
+  error?: AvatarError | null;
+}
+
+export type AvatarLookType = "studio_avatar" | "digital_twin" | "photo_avatar";
+
+export type AvatarStatus = "processing" | "pending_consent" | "failed" | "completed";
 
 export interface AvatarVEngineConfig {
   type: "avatar_v";
@@ -69,6 +96,7 @@ export interface BackgroundRemovalJob {
   created_at?: number | null;
   completed_at?: number | null;
   error?: string | null;
+  foreground_coverage?: number | null;
 }
 
 export interface BackgroundSetting {
@@ -209,7 +237,15 @@ export interface CreateSpeechV3Request {
   language?: string | null;
   locale?: string | null;
   force_regenerate?: boolean;
-  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | "elevenlabs_v3" | null;
+  engine_settings?:
+    | ElevenLabsEngineSettings
+    | FishEngineSettings
+    | StarfishEngineSettings
+    | HeyGenVoiceEngineSettings
+    | CartesiaEngineSettings
+    | MockingbirdEngineSettings
+    | null;
+  engine?: "heygen_voice" | "starfish" | "orca" | "elevenlabs" | null;
   settings?: ElevenLabsSpeechSettings | null;
   brand_glossary_id?: string | null;
   output_format?: CreateSpeechV3OutputFormat | null;
@@ -220,7 +256,7 @@ export interface CreateSpeechV3ResponseData {
   duration: number;
   request_id?: string | null;
   word_timestamps?: Array<WordWithTimestamp> | null;
-  engine: SpeechEngine;
+  engine: SpeechResponseEngine;
   heygen_request_id?: string | null;
 }
 
@@ -377,7 +413,7 @@ export interface FileDeliveryStatus {
 }
 
 export interface FishEngineSettings {
-  model?: "s2.1-pro" | "s2-pro" | null;
+  model?: "s2.1-pro" | "s3-pro" | "s2-pro" | null;
   stability?: number | null;
   similarity?: number | null;
   engine_type: "fish";
@@ -464,6 +500,7 @@ export type ImageCreateRequest =
   | GptImage26FlareRequest
   | NanoBanana2Request
   | NanoBanana21Request
+  | NanoBanana3Request
   | MinimaxH3ImageRequest
   | MinimaxH3Image4kRequest
   | Ideogram46Request;
@@ -626,6 +663,14 @@ export interface NanoBanana2Request {
   reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
 }
 
+export interface NanoBanana3Request {
+  model: "nano-banana-3";
+  prompt: string;
+  num_images?: number;
+  aspect_ratio?: "1:1" | "16:9" | "9:16" | "4:3" | "3:4" | "3:2" | "2:3" | "21:9" | null;
+  reference_images?: Array<AssetUrl | AssetId | AssetBase64>;
+}
+
 export interface OutputUploadRequest {
   video: UploadTargetRequest;
   captions?: UploadTargetRequest | null;
@@ -669,7 +714,16 @@ export interface ScribeV2TranscriptionRequest {
   num_speakers?: number | null;
 }
 
-export type SpeechEngine = "starfish" | "heygen_voice" | "orca" | "elevenlabs" | "elevenlabs_v3";
+export type SpeechEngine = "starfish" | "heygen_voice" | "orca" | "elevenlabs";
+
+export type SpeechResponseEngine =
+  | "starfish"
+  | "heygen_voice"
+  | "orca"
+  | "elevenlabs"
+  | "fish"
+  | "cartesia"
+  | "mockingbird";
 
 export interface StandardAPIError {
   code: string;
@@ -908,6 +962,9 @@ export interface VoiceV3Item {
   type: AudioVoiceType;
   default_engine?: SpeechEngine | null;
   available_engines?: Array<SpeechEngine>;
+  available_engine_settings_engines?: Array<
+    "heygen_voice" | "elevenlabs" | "fish" | "cartesia" | "starfish" | "mockingbird"
+  >;
 }
 
 export interface WatermarkInput {

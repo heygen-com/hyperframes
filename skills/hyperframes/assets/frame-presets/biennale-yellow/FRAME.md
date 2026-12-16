@@ -67,15 +67,15 @@ components:
     description: "The ONLY border — header underlines, footer tops, ledger separators. No thicker rule exists."
   strand-row:
     borderBottom: "1px {colors.ink} 18–20%"
-    typography: "{typography.strand-title} + {typography.body}"
+    typography: "{typography.numeral-md} + {typography.strand-title} + {typography.body}"
     description: "Serif numeral + serif title + sans body. Numbered editorial lists."
   ledger-row:
     borderBottom: "1px {colors.ink} 18–20%"
-    typography: "{typography.mono-date} · {typography.ledger-title} · {typography.body} · {typography.mono-data}"
+    typography: "{typography.mono-data} · {typography.ledger-title} · {typography.body} · {typography.mono-data}"
     description: "4-col tabular — mono date · serif title · sans venue · mono duration (right)."
   footer-band:
     borderTop: "1px solid {colors.ink} per cell"
-    typography: "{typography.micro-label} + {typography.body-sm}"
+    typography: "{typography.micro-label} + {typography.body}"
     description: "4-column metadata strip at the foot of cover/colophon."
   vertical-rail:
     typography: "{typography.rail-label}"
@@ -98,9 +98,9 @@ cards, no buttons, no shadows, no rounded corners — the structural vocabulary 
 and yellow.** Depth is delivered by soft radial **sun blooms**, not elevation.
 
 The voice is three faces in rigid roles: **Instrument Serif** (weight 400, tight line-height,
-negative tracking) carries every display, numeral, and quote from 40px to 720px+; **Archivo** carries
-body and the wide-tracked uppercase micro-label; **JetBrains Mono** carries every date, figure, and
-the pagenum. Text is **always ink** — contrast comes from size and weight, never color. The mood
+negative tracking) carries every display, numeral, quote, and the cover date-rail from 40px to
+720px+; **Archivo** carries body and the wide-tracked uppercase micro-label; **JetBrains Mono**
+carries every small date and figure in labels and ledger rows, and the pagenum. Text is **always ink** — contrast comes from size and weight, never color. The mood
 sits between a folded museum brochure and a slow-reading literary quarterly: confident, atmospheric,
 deeply restrained.
 
@@ -145,11 +145,11 @@ fill, never text. **The system never inverts** — ink on sun is correct; yellow
 
 Two ramps. The **reading/data ramp** (Archivo body 0.85cqw ink, micro-labels in px, JetBrains Mono
 data) carries copy + chrome; the **display ramp** (Instrument Serif `ledger-title` 1.55cqw →
-`numeral-jumbo` 28cqw) carries every headline, numeral, and quote.
+`numeral-jumbo` 28cqw) carries every headline, display numeral, quote, and the cover date-rail.
 
 - **Legibility floor:** any load-bearing line ≥ **1.4cqw**; mono/labels in px are chrome only.
 - **Fit-to-measure:** size the headline to its length. Cap the block at **≤ 78cqw**; ≤3 words → `display`; 4–6 → `headline`; 7+ → `headline-sm`. The jumbo numeral is a divider's whole point — don't shrink it.
-- **Instrument Serif is weight 400 only** (its contrast is the weight signal), tight line-height (0.84–1.06), negative tracking; **micro-labels uppercase Archivo 600, ≥0.16em**; **mono for all numerals/dates**. No bold serif, no second text color, no mono in body/display.
+- **Instrument Serif is weight 400 only** (its contrast is the weight signal), tight line-height (0.84–1.06), negative tracking; **micro-labels uppercase Archivo 600, ≥0.16em**; **mono for small figures and dates in labels, ledger rows, and the pagenum; display numerals and the date-rail stay Instrument Serif**. No bold serif, no second text color, no mono in body/display.
 
 ## Depth & Surface
 
@@ -207,7 +207,7 @@ repetition, not richness). **Fixed** hairline rules, mono dates, serif titles. *
 
 ### 4 · Manifesto / Quote (quote · move: italic serif · centered bloom)
 
-**Ground** paper + a centered sun-bloom. **Composes** numeral-lg quote mark, display-it, attribution.
+**Ground** paper + a centered sun-bloom. **Composes** numeral-md quote mark, display-it, attribution.
 **Focal** a 2-line Instrument Serif **italic** `display-it` quote in ink, centered, under an
 oversized serif quote mark. **Chrome** a micro-label attribution. **Accent** the centered bloom.
 **Silence** ~60% — deliberately open. **Fixed** italic serif, one bloom, ink. **Free** quote,
@@ -233,7 +233,7 @@ numerals, hairline-soft rules. **Free** items, copy. **Density** standard.
 ### Do
 
 - Start on **warm parchment**; add **one sun bloom** (optionally an ember counter-bloom) — atmosphere is the depth.
-- Set every line in **ink**; use **Instrument Serif 400** (tight, negative-tracked) for display, **Archivo** body, **JetBrains Mono** for all numerals/dates.
+- Set every line in **ink**; use **Instrument Serif 400** (tight, negative-tracked) for display, display numerals, and the cover date-rail, **Archivo** body, **JetBrains Mono** for small figures and dates in labels, ledger rows, and the pagenum.
 - Make every separator a **1px ink hairline** (soft variant for dense rows); flood a **yellow panel** for poster moments (ink on top).
 - Keep micro-labels **uppercase Archivo 600, 0.16–0.32em**; pin the **pagenum** bottom-right.
 - Lean sparse; left/asymmetric on cover/chapter/list, centered on manifesto.
@@ -276,7 +276,7 @@ until the script supplies them. Chapter ordinals (01, 02…) are decorative.
 - **Squint** — one serif display moment dominates; the bloom centers the eye.
 - **Silence** — sparse frames 55–60% open; only the ledger runs dense (via repetition, not richness).
 - **One color** — ink for all text + rules; sun for bloom/panel/tile; ember counter-bloom only; no inversion.
-- **Type** — Instrument Serif 400 tight negative-tracked, fit-to-measure; micro-labels uppercase 0.16em+; mono numerals; ≥1.4cqw floor.
+- **Type** — Instrument Serif 400 tight negative-tracked for display, display numerals, and the cover date-rail, fit-to-measure; micro-labels uppercase 0.16em+; mono for small figures and dates in labels, ledger rows, and the pagenum; ≥1.4cqw floor.
 - **Depth** — 0 shadow, 0 rounded corner, 1px hairlines only; one sun bloom present.
 - **Anchor** — left on cover/chapter/list, centered on manifesto; pagenum bottom-right.
 - **Fabrication** — every numeral/date traces to the script, else placeholder.

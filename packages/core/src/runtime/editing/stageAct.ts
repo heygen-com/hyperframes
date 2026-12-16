@@ -65,7 +65,13 @@ export type StageActGhostHold = {
 };
 export type StageActHold = StageActElementHold | StageActGhostHold;
 export type StageActParams =
-  | { op: "hold"; acts: StageActHold[]; deferred: boolean; caretColor: string }
+  | {
+      op: "hold";
+      acts: StageActHold[];
+      deferred: boolean;
+      caretColor: string;
+      expiresAt?: number | undefined;
+    }
   | { op: "frame"; draws: { key: string; draw: StageActDraw }[] }
   | { op: "ready"; keys: string[] }
   | { op: "restore"; keys: string[] | null }
@@ -82,6 +88,7 @@ export interface StageActRect {
 }
 export type StageActResult =
   | { op: "hold"; held: StageActHeld[] }
+  | { op: "late" }
   | { op: "frame"; rects: StageActRect[] }
   | { op: "ready"; held: StageActHeld[] }
   | { op: "restore"; restored: number }
@@ -250,6 +257,9 @@ const parseFrameDraw = (entry: unknown) => {
   return draw && { key: entry.key, draw };
 };
 
+const isExpiry = (value: unknown): value is number | undefined =>
+  value === undefined || isFiniteIn(value, Number.MAX_SAFE_INTEGER);
+
 const keyList = (value: unknown): string[] | null => {
   const keys = list(value, MAX_STAGE_ACTS);
   return keys?.every(isKey) ? (keys as string[]) : null;
@@ -258,12 +268,14 @@ const keyList = (value: unknown): string[] | null => {
 const OP_PARSERS: Record<StageActParams["op"], (params: Fields) => StageActParams | null> = {
   hold: (params) => {
     const acts = allParsed(list(params.acts, MAX_STAGE_ACTS)?.map(parseHold));
-    const { deferred, caretColor } = params;
-    if (!onlyKeys(params, ["op", "acts", "deferred", "caretColor"]) || !acts) return null;
+    const { deferred, caretColor, expiresAt } = params;
+    if (!onlyKeys(params, ["op", "acts", "deferred", "caretColor", "expiresAt"]) || !acts)
+      return null;
+    if (!isExpiry(expiresAt)) return null;
     if (typeof deferred !== "boolean" || !isStageColour(caretColor)) return null;
     // A key held twice would borrow its own first draw and restore that, not the element's values.
     if (new Set(acts.map((act) => act.key)).size !== acts.length) return null;
-    return { op: "hold", acts, deferred, caretColor };
+    return { op: "hold", acts, deferred, caretColor, expiresAt };
   },
   frame: (params) => {
     const draws = allParsed(list(params.draws, MAX_STAGE_ACTS)?.map(parseFrameDraw));
@@ -334,6 +346,8 @@ function textStartOf(nodes: readonly Text[]): { x: number; y: number } | null {
   return box && box.width > 0 ? { x: box.x, y: box.y + box.height / 2 } : null;
 }
 
+export const TYPED_WORDS_ATTR = "data-typed-words";
+
 /** Empties the element's own text behind a hidden caret; `draw` types it back by whole graphemes. */
 function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
   const nodes = [...element.childNodes].filter((node): node is Text => node.nodeType === 3);
@@ -354,6 +368,7 @@ function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
     background: caretColor,
     visibility: "hidden",
   });
+  element.setAttribute(TYPED_WORDS_ATTR, element.textContent ?? "");
   for (const node of nodes) node.data = "";
   // Held empty, the unseen caret keeps it a box: the runtime's layout pass sizes a 0 px clip 100% and it stays.
   nodes[0]!.after(caret);
@@ -370,6 +385,7 @@ function typedText(element: HTMLElement, hidden: boolean, caretColor: string) {
     restore: () => {
       show();
       caret.remove();
+      element.removeAttribute(TYPED_WORDS_ATTR);
       nodes.forEach((node, i) => (node.data = full[i]!));
     },
   };
@@ -542,6 +558,11 @@ function start(
   return { op: "hold" as const, held };
 }
 
+function startUnlessParentGaveUp(...args: Parameters<typeof start>): StageActResult {
+  const [, { expiresAt = Infinity }] = args;
+  return Date.now() >= expiresAt ? { op: "late" } : start(...args);
+}
+
 function listenStageInputs(view: Window, onInput: (event: Event) => void): () => void {
   for (const type of STAGE_POINTER_INPUTS) view.addEventListener(type, onInput, true);
   const stopKeys = listenFrameKeydown(view, onInput);
@@ -559,7 +580,7 @@ export function stageAct(
 ): StageActResult {
   if (params.op === "capture")
     return { op: "capture", ghosts: captureStageGhosts(doc, params.targets) };
-  if (params.op === "hold") return start(doc, params, port, version);
+  if (params.op === "hold") return startUnlessParentGaveUp(doc, params, port, version);
   const open = session?.port === port ? session : null;
   if (params.op === "frame") {
     const drawn = params.draws.flatMap(({ key, draw }) => {

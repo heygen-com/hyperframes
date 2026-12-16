@@ -191,6 +191,17 @@ describe("createPoseReader", () => {
     expect(reader.pose(mover)).toMatchObject({ a: 2, e: 130, f: 90 });
   });
 
+  it("re-reads a static node's transform on the next frame", () => {
+    const { scene, group, mover, transforms } = tree();
+    const reader = createPoseReader(scene, new Set([mover]));
+    reader.pose(mover);
+    transforms.set(group, "matrix(1, 0, 0, 1, 0, 30)");
+    reader.newFrame();
+    reader.reset();
+    // The group is no longer scaled and sits 30 px lower: mover at (110, 100), scale 1.
+    expect(reader.pose(mover)).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 110, f: 100 });
+  });
+
   it("puts them into a pose, before the transform property and about its origin", () => {
     const { scene, group, mover } = tree();
     extra.set(group, { scale: "2" });
