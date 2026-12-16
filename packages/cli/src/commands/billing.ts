@@ -82,6 +82,7 @@ type RunState = {
 
 const pause = (ms: number, stop: AbortSignal) =>
   new Promise<void>((resolve) => {
+    if (stop.aborted) return resolve();
     const done = () => {
       clearTimeout(timer);
       stop.removeEventListener("abort", done);
@@ -207,7 +208,7 @@ async function checkoutAtTerminal(
   if (link && !signal.aborted) await openBrowser(link, signal);
 }
 
-type PlanInOwnSpaceOrNull = () => Promise<{ plan: Plan; login: AcceptedLogin } | null>;
+type PlanInOwnSpaceOrNull = () => Promise<{ plan: Plan | null; login: AcceptedLogin } | null>;
 
 const signInHere = (error: unknown, deadline: number) =>
   error instanceof CheckoutError &&
@@ -270,6 +271,7 @@ async function buyInOwnSpace(
   const there = await ownSpace().catch(() => null);
   if (signal.aborted) return null;
   if (!there) return reportCheckoutFailure(refusal);
+  if (!there.plan) return refuseUnreadCheckout();
   console.log(`Signed in to your own workspace: ${terminalText(describe(there.plan))}.`);
   return offerThere(there.plan, there.login);
 }
@@ -329,10 +331,12 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
       return null;
     }
     run.login = fact.login;
+    const measured: Measured = {};
+    run.measured = measured;
     const there = await readPlan(stop, fact.login);
-    if (there) run.measured = { baseline: there.credits };
+    if (there && run.measured === measured) measured.baseline = there.credits;
     if (there && covers(run, there)) run.accept({ kind: "covered", plan: there });
-    return there && { plan: there, login: fact.login };
+    return { plan: there, login: fact.login };
   };
 }
 

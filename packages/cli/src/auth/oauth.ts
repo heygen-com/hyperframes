@@ -784,7 +784,7 @@ function numericField(obj: Record<string, unknown>, key: string): number | undef
 async function persistOAuth(
   tokens: OAuthTokens,
   fence: StoreFence,
-  opts: { refreshed?: string; signal?: AbortSignal; onAccepted?: () => void } = {},
+  opts: { refreshed?: string; signal?: AbortSignal; onAccepted?: (loginId: string) => void } = {},
 ): Promise<string> {
   return await updateStore(
     fence,
@@ -801,7 +801,7 @@ async function persistOAuth(
         throw ErrLoginChanged();
       }
       const oauth = nextOAuthRecord(existing.oauth, tokens, opts.refreshed !== undefined);
-      opts.onAccepted?.();
+      opts.onAccepted?.(oauth.login_id as string);
       return { ...existing, oauth };
     },
     undefined,
@@ -827,7 +827,7 @@ function nextOAuthRecord(
 export async function persistFreshOAuth(
   tokens: OAuthTokens,
   fence: StoreFence,
-  opts: { signal?: AbortSignal; onAccepted?: () => void } = {},
+  opts: { signal?: AbortSignal; onAccepted?: (loginId: string) => void } = {},
 ): Promise<void> {
   await persistOAuth(tokens, fence, opts);
 }

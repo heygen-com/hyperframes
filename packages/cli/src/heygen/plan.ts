@@ -28,15 +28,21 @@ export const billingBaseUrl = () => resolveCloudBaseUrl().replace("://api.", ":/
 const timeoutOrStop = (ms: number, stop?: AbortSignal) =>
   stop ? AbortSignal.any([stop, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 
-export type AcceptedLogin = { accessToken: string };
+export type AcceptedLogin = { loginId: string; accessToken: string };
 
 export type WorkspaceFact = { state: "confirmed" | "elsewhere" | "unknown"; login: AcceptedLogin };
 
-async function headersFor(login: AcceptedLogin): Promise<Record<string, string>> {
-  const { credentials } = await readStore();
-  if (credentials.oauth?.access_token !== login.accessToken) {
+// A re-save or a rotation of the same login is a new login here: it has to earn its own proof.
+async function assertCurrent(login: AcceptedLogin | undefined): Promise<void> {
+  if (!login) return;
+  const saved = (await readStore()).credentials.oauth;
+  if (saved?.login_id !== login.loginId || saved.access_token !== login.accessToken) {
     throw new Error("the saved sign-in changed since it was accepted");
   }
+}
+
+async function headersFor(login: AcceptedLogin): Promise<Record<string, string>> {
+  await assertCurrent(login);
   return bearerHeaders(login.accessToken);
 }
 
@@ -68,25 +74,33 @@ async function getBilling(route: string, stop?: AbortSignal, login?: AcceptedLog
     signal: timeoutOrStop(15_000, stop),
   });
   const body: unknown = await res.json().catch(() => null);
+  await assertCurrent(login);
   return { res, data: isRecord(body) && isRecord(body.data) ? body.data : body };
 }
 
 export async function readPlan(stop?: AbortSignal, login?: AcceptedLogin): Promise<Plan | null> {
   try {
     const { res, data } = await getBilling("subscription", stop, login);
-    if (!res.ok || !isRecord(data)) return null;
-    const usage = isRecord(data.usage) ? data.usage : {};
+    if (!res.ok || !isPlanAnswer(data)) return null;
+    const { usage } = data;
     // studio-contracts' BillingSubscription: `subscription` is null on Free; an unpaid placeholder still names a plan.
     const sub = isRecord(data.subscription) ? data.subscription : null;
     const paid = !!sub && !UNPAID.has(String(sub.status));
     return {
       plan: paid ? String(sub.plan_name ?? "paid") : "none",
-      credits: Number(usage.remaining_units ?? 0) || 0,
+      credits: usage.remaining_units,
       canBuyAddons: data.can_buy_addons === true,
     };
   } catch {
     return null;
   }
+}
+
+function isPlanAnswer(
+  data: unknown,
+): data is Record<string, unknown> & { usage: { remaining_units: number } } {
+  if (!isRecord(data) || !("subscription" in data) || !isRecord(data.usage)) return false;
+  return Number.isFinite(data.usage.remaining_units);
 }
 
 const webBase = () => "https://hyperframes.studio";
@@ -107,7 +121,9 @@ async function signedInSpace(
       headers: { ...(await resolveHeaders(login)), accept: "application/json" },
       signal: stop ? AbortSignal.any([stop, bound]) : bound,
     });
-    return res.ok ? spaceIdOf(await res.json().catch(() => null)) : undefined;
+    const id = res.ok ? spaceIdOf(await res.json().catch(() => null)) : undefined;
+    await assertCurrent(login);
+    return id;
   } catch {
     return undefined;
   }
@@ -142,6 +158,7 @@ export async function signInToOwnSpace(
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
   const issuer = oauthIdentity();
+  let loginId = "";
   const { tokens } = await startAuthorizationCodeFlow({
     workspaceHint: username,
     timeoutMs,
@@ -150,7 +167,13 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
-    await persistFreshOAuth(tokens, started, { signal: stop, onAccepted: switching });
+    await persistFreshOAuth(tokens, started, {
+      signal: stop,
+      onAccepted: (id) => {
+        loginId = id;
+        switching();
+      },
+    });
   } catch (err) {
     saveFailed?.();
     await revokeTokens(tokens.access_token, { token_type_hint: "access_token", oauth: issuer });
@@ -159,7 +182,7 @@ export async function signInToOwnSpace(
     }
     throw err;
   }
-  return ownWorkspaceFact({ accessToken: tokens.access_token }, username, stop);
+  return ownWorkspaceFact({ loginId, accessToken: tokens.access_token }, username, stop);
 }
 
 export function checkoutSkill(named?: unknown, projectDir = process.cwd()): string | undefined {
@@ -367,20 +390,35 @@ async function postCheckout(
   const reply: unknown = await res.json().catch(() => null);
   const data = isRecord(reply) && isRecord(reply.data) ? reply.data : reply;
   const url = res.ok && isRecord(data) ? stripeCheckoutUrl(data.url) : undefined;
+  if (url && !(await isStillCurrent(source.login))) {
+    throw new CheckoutError(
+      "checkout_network",
+      "Your saved sign-in changed while the checkout was being created, so its link is not opened; it may still exist.",
+      false,
+    );
+  }
   if (url) return url;
   throw checkoutRefusal(res.status, reply);
 }
 
+const isStillCurrent = (login?: AcceptedLogin) =>
+  assertCurrent(login).then(
+    () => true,
+    () => false,
+  );
+
 // Only a client error with a readable body is HeyGen saying no; anything else leaves the checkout unknown.
 function checkoutRefusal(status: number, reply: unknown): CheckoutError {
-  if (status < 400 || status >= 500 || !isRecord(reply)) {
+  const reasoned =
+    isRecord(reply) && (typeof reply.message === "string" || typeof reply.code === "number");
+  if (status < 400 || status >= 500 || !reasoned) {
     return new CheckoutError(
       "checkout_network",
       `HeyGen's answer to the checkout was unclear (HTTP ${status}); it may still have been created.`,
       false,
     );
   }
-  const body = reply;
+  const body = reply as Record<string, unknown>;
   if (status === 403 && body.code === ROLE_BELOW_ADMIN)
     return new CheckoutError("checkout_team_role", TEAM_ROLE);
   const why = typeof body.message === "string" ? body.message.slice(0, 200) : `HTTP ${status}`;

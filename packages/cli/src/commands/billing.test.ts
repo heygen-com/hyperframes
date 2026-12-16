@@ -174,7 +174,7 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       terminal.inOwn = true;
       const state =
         terminal.lands === "unknown" ? "unknown" : terminal.lands ? "confirmed" : "elsewhere";
-      return { state, login: { accessToken: "own_at" } };
+      return { state, login: { loginId: "own-login", accessToken: "own_at" } };
     },
     createCheckout: async (...args: unknown[]) => {
       if (held.dispatch) await held.dispatch;
@@ -1006,9 +1006,55 @@ describe("billing from a team space", () => {
     terminal.checkoutError = await teamRefusal();
     terminal.errorOnce = true;
     await subscribe();
-    const own = { accessToken: "own_at" };
+    const own = { loginId: "own-login", accessToken: "own_at" };
     expect(held.loginsRead).toContainEqual(own);
     expect(terminal.args.at(-1)?.[3]).toMatchObject({ login: own });
+  });
+
+  const ownReads = (...reads: Array<{ plan: string; credits: number } | null>) => {
+    held.team = { plan: "pro", credits: 100 };
+    let n = 0;
+    Object.defineProperty(held, "own", {
+      configurable: true,
+      get: () => reads[Math.min(n++, reads.length - 1)],
+    });
+  };
+  const resetOwn = () =>
+    Object.defineProperty(held, "own", { configurable: true, writable: true, value: undefined });
+
+  // fails without the fix: one failed read after the switch stopped every later read, so the payment was missed.
+  it("keeps reading the own workspace after its first read fails, and finishes on the payment", async () => {
+    ownReads(null, { plan: "pro", credits: 500 });
+    try {
+      expect(await addCredits("--needed", "400")).toContain("✓ Done: pro plan, 500 credits.");
+    } finally {
+      resetOwn();
+    }
+  });
+
+  // fails without the fix: an unreadable plan in the own workspace was reported as the team's refusal.
+  it("says the own workspace's plan could not be read, not that the team refused", async () => {
+    ownReads(null);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      await addCredits("--needed", "400");
+    } finally {
+      resetOwn();
+    }
+    expect(error.mock.calls.flat().join("\n")).toContain("Could not read this account's plan");
+    expect(events.failed).toEqual([]);
+  });
+
+  // fails without the fix: the poll armed one more sleep after the outcome, holding the command open.
+  it("leaves no timer armed once the outcome is accepted", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "60"] });
+    await vi.advanceTimersByTimeAsync(2100);
+    await done;
+    const armed = vi.getTimerCount();
+    vi.useRealTimers();
+    expect(armed).toBe(0);
   });
 
   // fails without the fix: an unreadable balance at Enter sent a checkout for the old gap.

@@ -36,7 +36,11 @@ vi.mock("../auth/resolver.js", () => ({
 }));
 vi.mock("../auth/store.js", () => ({
   storeGeneration: async () => "gen-fallback",
-  readStore: async () => ({ credentials: { oauth: signIn.storeNow ?? signIn.stored.at(-1) } }),
+  readStore: async () => ({
+    credentials: {
+      oauth: signIn.storeNow ?? { ...(signIn.stored.at(-1) as object), login_id: "login-own" },
+    },
+  }),
 }));
 vi.mock("../auth/client.js", () => ({
   bearerHeaders: (token: string) => ({ authorization: `Bearer ${token}` }),
@@ -57,7 +61,7 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.expectedGenerations.push(expected);
     signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
-    (opts as { onAccepted?: () => void } | undefined)?.onAccepted?.();
+    (opts as { onAccepted?: (id: string) => void } | undefined)?.onAccepted?.("login-own");
     signIn.stored.push(tokens);
   },
   revokeTokens: async (token: string) => {
@@ -103,6 +107,23 @@ afterEach(() => {
 });
 
 describe("readPlan", () => {
+  // fails without the fix: a success with no plan fields read as Free with no credits.
+  it("reads no plan from a success that is not a plan answer", async () => {
+    answer({});
+    expect(await readPlan()).toBeNull();
+  });
+
+  // fails without the fix: the same token saved again under a new login still counted as the accepted one.
+  it("reads nothing for an accepted login once the saved login is a different one", async () => {
+    signIn.stored.push({ access_token: "own" });
+    answer({ subscription: null, usage: { remaining_units: 5 } });
+    try {
+      expect(await readPlan(undefined, { loginId: "login-old", accessToken: "own" })).toBeNull();
+    } finally {
+      signIn.stored.length = 0;
+    }
+  });
+
   // fails without the fix: every read left an abort listener on the caller's stop signal.
   it("leaves no abort listener on the stop signal once a read is done", async () => {
     const { getEventListeners } = await import("node:events");
@@ -391,6 +412,19 @@ describe("a team member's checkout", () => {
     expect(lookups()).toBe(before);
   });
 
+  // fails without the fix: a lookup answered after the login was replaced still confirmed the workspace.
+  it("proves nothing when the login is replaced while the workspace lookup is in flight", async () => {
+    vi.stubGlobal("fetch", async () => {
+      signIn.storeNow = { access_token: "own", login_id: "login-other" };
+      return Response.json({ data: { space_info: { space_id: "me0123" } } });
+    });
+    try {
+      expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");
@@ -408,7 +442,7 @@ describe("a team member's checkout", () => {
     );
     expect(saveFailed).toHaveBeenCalledOnce();
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
-    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
     expect(signIn.revoked).toEqual(["own", "own_rt"]);
     expect(switching).not.toHaveBeenCalled();
   });
@@ -540,9 +574,33 @@ describe("where a purchase came from", () => {
     ["a gateway failure", false, () => new Response("bad gateway", { status: 502 })],
     ["an unreadable success", false, () => new Response("not json", { status: 200 })],
     ["a refusal with a reason", true, () => Response.json({ message: "no" }, { status: 400 })],
+    ["a client error with no reason", false, () => Response.json({ foo: 1 }, { status: 400 })],
   ])("marks %s as answered: %s", async (_label, answered, reply) => {
     vi.stubGlobal("fetch", async () => reply());
     await expect(createCheckout("plans", {})).rejects.toMatchObject({ answered });
+  });
+
+  // fails without the fix: a link answered for a login replaced in the meantime was handed on.
+  it("withholds a checkout link when the login is replaced while the checkout is created", async () => {
+    signIn.stored.push({ access_token: "own" });
+    const login = { loginId: "login-own", accessToken: "own" };
+    vi.stubGlobal("fetch", async () => {
+      signIn.storeNow = { access_token: "own", login_id: "login-other" };
+      return Response.json({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_9" } });
+    });
+    const dispatched: boolean[] = [];
+    try {
+      await expect(
+        createCheckout("plans", {}, undefined, {
+          login,
+          onDispatch: (s) => void dispatched.push(s),
+        }),
+      ).rejects.toMatchObject({ answered: false, message: expect.stringMatching(/not opened/) });
+    } finally {
+      signIn.storeNow = undefined;
+      signIn.stored.length = 0;
+    }
+    expect(dispatched).toEqual([true]);
   });
 
   it("does not retry any other refusal", async () => {
