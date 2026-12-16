@@ -53,7 +53,7 @@ function ariaLabels(host: HTMLElement): string {
 }
 
 function element(id: string, track: number): TimelineElement {
-  return { id, label: id, tag: "div", start: 0, duration: 2, track };
+  return { id, domId: id, label: id, tag: "div", start: 0, duration: 2, track };
 }
 
 function positionTween(id: string): GsapAnimation {

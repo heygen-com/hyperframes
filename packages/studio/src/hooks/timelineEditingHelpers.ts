@@ -67,6 +67,19 @@ export function buildPatchTarget(element: {
 }
 export type PatchTarget = NonNullable<ReturnType<typeof buildPatchTarget>>;
 
+class TimelineClipUnaddressableError extends Error {
+  override name = "TimelineClipUnaddressableError";
+  constructor() {
+    super("Ask the agent to change this clip.");
+  }
+}
+
+export function requirePatchTarget(element: Parameters<typeof buildPatchTarget>[0]): PatchTarget {
+  const target = buildPatchTarget(element);
+  if (!target) throw new TimelineClipUnaddressableError();
+  return target;
+}
+
 /** A clip's entry in the history: how to find the element again, and the name the clip wears on the timeline. */
 function timelineEditTarget(path: string, element: TimelineElement): EditContextTarget | null {
   const patchTarget = buildPatchTarget(element);
@@ -263,10 +276,7 @@ export interface PersistTimelineEditInput {
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
   const targetPath = input.element.sourceFile || input.activeCompPath || "index.html";
-  const patchTarget = buildPatchTarget(input.element);
-  if (!patchTarget) {
-    throw new Error(`Timeline element ${input.element.id} is missing a patchable target`);
-  }
+  const patchTarget = requirePatchTarget(input.element);
 
   await saveProjectFilesWithHistory({
     projectId: input.projectId,
@@ -327,8 +337,7 @@ export function patchTimelineChangesInSource(
 ): string {
   let current = source;
   for (const { element, buildPatches } of changes) {
-    const target = buildPatchTarget(element);
-    if (!target) throw new Error(`Timeline element ${element.id} is missing a patchable target`);
+    const target = requirePatchTarget(element);
     current = servedSource(current, target);
     // Resolve first: a member already at its target values patches to the same string, a missing one must throw.
     if (!findTagByTarget(current, target)) {

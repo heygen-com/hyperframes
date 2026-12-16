@@ -24,6 +24,8 @@ const capabilities: TimelineEditCapabilities = {
   canMove: true,
   canTrimStart: true,
   canTrimEnd: true,
+  canDelete: true,
+  canHide: true,
 };
 
 function renderClip({

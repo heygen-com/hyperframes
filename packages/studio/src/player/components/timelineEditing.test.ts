@@ -344,6 +344,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -358,6 +360,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -374,6 +378,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -390,6 +396,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -405,6 +413,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -421,6 +431,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: false,
       canTrimStart: false,
       canTrimEnd: false,
+      canDelete: false,
+      canHide: false,
     });
   });
 
@@ -435,6 +447,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
+      canDelete: true,
+      canHide: true,
     });
   });
 
@@ -449,6 +463,8 @@ describe("getTimelineEditCapabilities", () => {
       canMove: false,
       canTrimStart: false,
       canTrimEnd: false,
+      canDelete: false,
+      canHide: false,
     });
   });
 });

@@ -1,7 +1,7 @@
 import type { TimelineElement } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
 import type { RecordEditInput } from "../hooks/timelineEditingHelpers";
-import { buildPatchTarget } from "./timelineElementSplit";
+import { buildPatchTarget, requirePatchTarget } from "./timelineElementSplit";
 import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
 import { buildProjectApiPath } from "./projectRouting";
 import { markStudioWriteToken } from "./studioFileVersion";
@@ -84,8 +84,7 @@ export function buildAtomicCutIntents(
   const byPath = new Map<string, CutFileIntent>();
   const seen = new Set<string>();
   for (const element of elements) {
-    const target = buildPatchTarget(element);
-    if (!target) throw new Error("Clip is missing a patchable target.");
+    const target = requirePatchTarget(element);
     const path = element.sourceFile || activeCompPath || "index.html";
     const identity = targetIdentity(path, target);
     if (seen.has(identity)) continue;

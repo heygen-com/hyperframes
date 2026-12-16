@@ -20,6 +20,7 @@ afterEach(() => {
 
 const ELEMENT: TimelineElement = {
   id: "clip-1",
+  domId: "clip-1",
   label: "Hero card",
   tag: "div",
   start: 0,
@@ -253,6 +254,15 @@ describe("TimelineTrackHeader", () => {
 
     view.rerender({ clipCount: 3 });
     expect(view.host.querySelector('[aria-label="3 clips"]')?.textContent).toBe("3");
+    act(() => view.root.unmount());
+  });
+
+  // fails without the fix: one clip with nothing to find it by left the eye live, and hiding the track always failed.
+  it("turns the eye off when a clip on the track can't be written to", () => {
+    const loose: TimelineElement = { ...ELEMENT, id: "clip-2", domId: undefined };
+    const view = renderHeader({ trackElements: [ELEMENT, loose], animations: [] });
+    const eye = view.host.querySelector<HTMLButtonElement>('button[aria-label="Hide track 1"]');
+    expect([eye?.disabled, eye?.title]).toEqual([true, "Ask the agent to hide this track."]);
     act(() => view.root.unmount());
   });
 

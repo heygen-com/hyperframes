@@ -124,6 +124,7 @@ async function dispatchScroll(scroller: HTMLElement): Promise<void> {
 function clipsByTrack(count: number, duration = 1, includeLabels = false) {
   return Array.from({ length: count }, (_, track) => ({
     id: `clip-${track}`,
+    domId: `clip-${track}`,
     ...(includeLabels ? { label: `Clip ${track}` } : {}),
     tag: "div",
     start: 0,

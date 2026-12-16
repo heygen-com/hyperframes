@@ -57,7 +57,13 @@ function render(
         isSelected
         isHovered={false}
         hasCustomContent={picture}
-        capabilities={{ canMove: true, canTrimStart: true, canTrimEnd: true }}
+        capabilities={{
+          canMove: true,
+          canTrimStart: true,
+          canTrimEnd: true,
+          canDelete: true,
+          canHide: true,
+        }}
         isComposition={false}
         onHoverStart={vi.fn()}
         onHoverEnd={vi.fn()}

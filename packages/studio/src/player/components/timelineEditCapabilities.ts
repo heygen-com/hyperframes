@@ -2,6 +2,8 @@ export interface TimelineEditCapabilities {
   canMove: boolean;
   canTrimStart: boolean;
   canTrimEnd: boolean;
+  canDelete: boolean;
+  canHide: boolean;
   readOnly?: boolean;
 }
 
@@ -46,7 +48,13 @@ export function getTimelineEditCapabilities(input: {
   timelineLocked?: boolean;
 }): TimelineEditCapabilities {
   if (input.timelineLocked) {
-    return { canMove: false, canTrimStart: false, canTrimEnd: false };
+    return {
+      canMove: false,
+      canTrimStart: false,
+      canTrimEnd: false,
+      canDelete: false,
+      canHide: false,
+    };
   }
 
   const canPatch = hasPatchableTimelineTarget(input);
@@ -56,5 +64,7 @@ export function getTimelineEditCapabilities(input: {
     canMove: canPatch && (hasDeterministicWindow || hasFiniteDuration),
     canTrimEnd: canPatch && hasFiniteDuration,
     canTrimStart: canPatch && hasFiniteDuration,
+    canDelete: canPatch,
+    canHide: canPatch,
   };
 }
