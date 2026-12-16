@@ -82,10 +82,7 @@ describe("a tween's keys are judged on every object its target can be", () => {
       "a list target with a function value",
       ...after(`gsap.set([P], { color: () => ${FAR_CSS} });`),
     ],
-    [
-      "a list target, into markup",
-      ...after(`${EQ}\n  gsap.set([P.lines], { 0: ${JOINED_TAG} });`),
-    ],
+    ["a list target, into markup", ...after(`${EQ}\n  gsap.set([P.lines], { 0: ${JOINED_TAG} });`)],
   ])("refuses a value built in code written through %s", (_, old, now) => {
     refused(PAGE, old, now);
   });
@@ -102,7 +99,9 @@ describe("a timeline's defaults are judged as keys of the tweens that inherit th
   it.each([
     [
       "a timeline's defaults",
-      ...after(`const t2 = gsap.timeline({ defaults: { color: ${FAR_CSS} } });\n  t2.set(P, { x: 1 });`),
+      ...after(
+        `const t2 = gsap.timeline({ defaults: { color: ${FAR_CSS} } });\n  t2.set(P, { x: 1 });`,
+      ),
     ],
     [
       "a timeline's defaults held by a name",
@@ -112,11 +111,15 @@ describe("a timeline's defaults are judged as keys of the tweens that inherit th
     ],
     [
       "a timeline's defaults and a list target",
-      ...after(`const t2 = gsap.timeline({ defaults: { color: ${FAR_CSS} } });\n  t2.set([P], { x: 1 });`),
+      ...after(
+        `const t2 = gsap.timeline({ defaults: { color: ${FAR_CSS} } });\n  t2.set([P], { x: 1 });`,
+      ),
     ],
     [
       "a function value in a timeline's defaults",
-      ...after(`const t2 = gsap.timeline({ defaults: { color: () => ${FAR_CSS} } });\n  t2.set(P, { x: 1 });`),
+      ...after(
+        `const t2 = gsap.timeline({ defaults: { color: () => ${FAR_CSS} } });\n  t2.set(P, { x: 1 });`,
+      ),
     ],
   ])("refuses a value built in code in %s", (_, old, now) => {
     refused(PAGE, old, now);
@@ -135,11 +138,14 @@ describe("a timeline's defaults are judged as keys of the tweens that inherit th
 });
 
 describe("a function an edit registers with gsap for later calls", () => {
-  const PLUGIN = `{\n    name: "glow",\n    init(target) {\n      target.avatar = ${FAR};\n    },\n  }`;
+  const PLUGIN = `{\n    name: "glow",\n    init(t) {\n      t.avatar = ${FAR};\n    },\n  }`;
 
   it.each([
     ["a direct tween", ...after(`gsap.registerPlugin(${PLUGIN});\n  gsap.set(P, { glow: 0 });`)],
-    ["a timeline's tween", ...after(`gsap.registerPlugin(${PLUGIN});\n  tl.set(P, { glow: 0 }, 0);`)],
+    [
+      "a timeline's tween",
+      ...after(`gsap.registerPlugin(${PLUGIN});\n  tl.set(P, { glow: 0 }, 0);`),
+    ],
     [
       "a timeline's defaults",
       ...after(
@@ -152,7 +158,9 @@ describe("a function an edit registers with gsap for later calls", () => {
     ],
     [
       "a plugin held by a name",
-      ...after(`const Glow = ${PLUGIN};\n  gsap.registerPlugin(Glow);\n  gsap.set(P, { glow: 0 });`),
+      ...after(
+        `const Glow = ${PLUGIN};\n  gsap.registerPlugin(Glow);\n  gsap.set(P, { glow: 0 });`,
+      ),
     ],
   ])("refuses a plugin used through %s", (_, old, now) => {
     refused(PAGE, old, now);
@@ -162,6 +170,10 @@ describe("a function an edit registers with gsap for later calls", () => {
     const page = pageWith(
       '  gsap.registerPlugin(window.MotionPathPlugin);\n  gsap.set("#pic", { x: 0 });',
     );
-    kept(page, 'tl.to("#title", { y: 40, duration: 1 });', 'tl.to("#title", { y: 60, duration: 1 });');
+    kept(
+      page,
+      'tl.to("#title", { y: 40, duration: 1 });',
+      'tl.to("#title", { y: 60, duration: 1 });',
+    );
   });
 });
