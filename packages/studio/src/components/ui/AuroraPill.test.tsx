@@ -97,6 +97,27 @@ it("a link marked unavailable has no address and runs no handler of its host's",
   expect(pressed).not.toHaveBeenCalled();
 });
 
+it("a link that turns unavailable and back keeps nothing of the unavailable state", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = trackedRoot(host);
+  const pressed = vi.fn((event: React.MouseEvent) => event.preventDefault());
+  const pill = (off: boolean) => (
+    <AuroraPillLink href="/download" aria-disabled={off || undefined} onClick={pressed}>
+      Install
+    </AuroraPillLink>
+  );
+  act(() => root.render(pill(true)));
+  const link = host.querySelector("a")!;
+  act(() => link.click());
+  act(() => root.render(pill(false)));
+  expect(link.getAttribute("href")).toBe("/download");
+  expect(link.hasAttribute("role")).toBe(false);
+  act(() => link.click());
+  expect(pressed).toHaveBeenCalledTimes(1);
+  host.remove();
+});
+
 it("an available link keeps its address and its host's click", () => {
   const pressed = vi.fn((event: React.MouseEvent) => event.preventDefault());
   const link = mountHost(
