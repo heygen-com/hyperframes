@@ -46,6 +46,7 @@ function refused(line: string): void {
 const kept = (line: string) => expect(reachAdded(PAGE, added(line))).toBeNull();
 
 describe("a page function handed by name is judged by what it is run with", () => {
+  // Most fail without the fix: a function handed by name was given only objects, never the values it is run with.
   it.each([
     ["a list's loop", `[${FAR}].forEach(setSrc);`],
     ["a list's map", `[${FAR}].map(setSrc);`],
@@ -75,6 +76,8 @@ describe("a page function handed by name is judged by what it is run with", () =
 
 describe("gsap helpers that write into an object they are given", () => {
   const LERP = "gsap.utils.interpolate";
+
+  // Most fail without the fix: neither helper's write into its target was recorded.
 
   it.each([
     ["interpolate with its mutate flag", `${LERP}(P, { avatar: ${FAR} }, 1, true);`],
