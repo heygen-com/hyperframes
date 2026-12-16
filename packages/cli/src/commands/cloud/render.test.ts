@@ -127,6 +127,7 @@ describe("cloud render --dry-run", () => {
           size_bytes: number;
           upload_limit_bytes: number;
           exceeds_upload_limit: boolean;
+          size_basis: string;
           largest_files: Array<{ path: string }>;
         };
       };
@@ -134,6 +135,7 @@ describe("cloud render --dry-run", () => {
       expect(payload.archive.size_bytes).toBeGreaterThan(0);
       expect(payload.archive.upload_limit_bytes).toBe(200 * 1024 * 1024);
       expect(payload.archive.exceeds_upload_limit).toBe(false);
+      expect(payload.archive.size_basis).toBe("zip");
       expect(payload.archive.largest_files.map((file) => file.path)).toContain("asset.bin");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -261,10 +263,12 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     const { archive } = JSON.parse(result.stdout) as {
       archive: {
         exceeds_upload_limit: boolean;
+        size_basis: string;
         largest_files: Array<{ path: string; size_bytes: number }>;
       };
     };
     expect(archive.exceeds_upload_limit).toBe(true);
+    expect(archive.size_basis).toBe("staged_media");
     expect(archive.largest_files[0]).toEqual({ path: "raw/take.mov", size_bytes: 2 ** 32 + 1 });
   });
 

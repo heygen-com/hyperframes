@@ -3303,8 +3303,11 @@ about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`
-first to see which media would upload and the compressed size, without
-authenticating, uploading, or starting anything. If you are over, add only
+first to see which media would upload and the zip's size, without
+authenticating, uploading, or starting anything. Under `--json` that size comes
+with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
+would move, `projected_zip` (an estimate) when some would, `staged_media` when
+the large files on disk alone pass the limit and no zip was built. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into

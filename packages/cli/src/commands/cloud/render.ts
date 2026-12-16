@@ -1064,6 +1064,8 @@ function reportLargestFiles(prepared: PreparedLocalArchive): void {
 
 function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   const { sizeBytes } = prepared;
+  const moves = prepared.offloaded.some((item) => !item.kept_in_archive);
+  const { basis } = refusedSize(prepared, moves ? "projected_zip" : "zip");
   if (asJson) {
     console.log(
       JSON.stringify(
@@ -1072,6 +1074,7 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             project: prepared.project.name,
             file_count: prepared.fileCount,
             size_bytes: sizeBytes,
+            size_basis: basis,
             upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
             exceeds_upload_limit: sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES,
             largest_files: prepared.largestFiles,
