@@ -209,6 +209,8 @@ jobs:
               - ".github/workflows/ci.yml"
             gcp_beginframe:
               - "packages/gcp-cloud-run/Dockerfile"
+              - "packages/gcp-cloud-run/Dockerfile.dockerignore"
+              - ".dockerignore"
               - "packages/aws-lambda/scripts/probe-*.ts"
               - "packages/core/**"
               - "packages/engine/**"

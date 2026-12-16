@@ -10,11 +10,20 @@ import picomatch from "picomatch";
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 
+// Any copy line this can't list fails the test instead of dropping out of the check.
+const READABLE_COPY = /^COPY (?:--(?:chown|chmod|link)\S*\s+)*([^[$\\]+) [^\s\\]+$/;
+
 function stageSources() {
   const dockerfile = read("packages/gcp-cloud-run/Dockerfile");
-  const stage = dockerfile.match(/\nFROM \S+ AS beginframe-contract\n([\s\S]*?)\nFROM /);
+  const stage = dockerfile.match(/^FROM \S+ AS beginframe-contract\n([\s\S]*?)\nFROM /m);
   assert.ok(stage, "beginframe-contract stage not found");
-  return [...stage[1].matchAll(/^COPY (?!--from)(.+) \S+$/gm)].flatMap((m) => m[1].split(/\s+/));
+  assert.equal(dockerfile.search(/^FROM /m), stage.index, "the stage builds on an earlier one");
+  return stage[1].split("\n").flatMap((line) => {
+    if (!/^\s*(?:COPY|ADD)\b|--mount=/i.test(line) || /--from=|<</.test(line)) return [];
+    const copy = line.match(READABLE_COPY);
+    assert.ok(copy, `cannot list what this line copies: ${line}`);
+    return copy[1].split(" ");
+  });
 }
 
 function filterGlobs() {
@@ -27,11 +36,16 @@ function filterGlobs() {
 
 test("the gcp_beginframe filter covers every file the contract stage copies", () => {
   const inFilter = picomatch(filterGlobs(), { dot: true });
-  const copied = execFileSync("git", ["ls-files", "--", ...stageSources()], { cwd: REPO })
-    .toString()
-    .split("\n")
-    .filter(Boolean);
-  assert.ok(copied.length > 100, `expected the stage's sources, got ${copied.length} files`);
+  const copied = stageSources().flatMap((source) => {
+    const files = execFileSync("git", ["ls-files", "--", source], { cwd: REPO })
+      .toString()
+      .split("\n")
+      .filter(Boolean);
+    assert.ok(files.length > 0, `${source} matches no tracked file`);
+    return files;
+  });
+  assert.ok(copied.includes("packages/aws-lambda/scripts/probe-beginframe.ts"));
+  assert.ok(copied.includes("packages/aws-lambda/scripts/probe-webgpu-adapter.ts"));
   assert.deepEqual(
     copied.filter((path) => !inFilter(path)),
     [],
