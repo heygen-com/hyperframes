@@ -12,7 +12,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf
 
 // Any copy line this can't list fails the test instead of dropping out of the check.
 const READABLE_COPY = /^COPY (?:--(?:chown|chmod|link)\S*\s+)*([^[$\\]+) [^\s\\]+$/;
-const NOT_FROM_CONTEXT = /^COPY (?:--\S+\s+)*(?:--from=|<<)/;
+const NOT_FROM_CONTEXT = /^COPY (?:--\S+\s+)*(?:--from=|(?:<<\S+\s+)+\S+$)/;
 const MAY_COPY = (line) => /^\s*(?:COPY|ADD)\b/i.test(line) || line.includes("--mount=");
 
 function stageSources() {
@@ -26,7 +26,7 @@ function stageSources() {
     if (/^\s*#/.test(line) || !MAY_COPY(line) || NOT_FROM_CONTEXT.test(line)) return [];
     const copy = line.match(READABLE_COPY);
     assert.ok(copy, `cannot list what this line copies: ${line}`);
-    return copy[1].split(/\s+/);
+    return copy[1].split(/\s+/).filter(Boolean);
   });
 }
 
@@ -50,11 +50,9 @@ test("the gcp_beginframe filter covers every file the contract stage copies", ()
   });
   assert.ok(copied.includes("packages/aws-lambda/scripts/probe-beginframe.ts"));
   assert.ok(copied.includes("packages/aws-lambda/scripts/probe-webgpu-adapter.ts"));
-  assert.ok(
-    inFilter(".dockerignore") && inFilter("packages/gcp-cloud-run/Dockerfile.dockerignore"),
-  );
+  const context = [".dockerignore", "packages/gcp-cloud-run/Dockerfile.dockerignore"];
   assert.deepEqual(
-    copied.filter((path) => !inFilter(path)),
+    [...context, ...copied].filter((path) => !inFilter(path)),
     [],
   );
 });
