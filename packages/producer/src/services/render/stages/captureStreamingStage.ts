@@ -1059,7 +1059,8 @@ export async function runCaptureStreamingStage(
             await parallelQueue.enqueue(frameIndex, buffer);
           } catch (err) {
             const e = err instanceof Error ? err : new Error(String(err));
-            if (!parallelDrainError) {
+            const refusedByOwnStallStop = e === stallController.signal.reason;
+            if (!parallelDrainError && !refusedByOwnStallStop) {
               parallelDrainError = e;
               if (segmentPool) stallController.abort(e);
               else parallelQueue.abort(e);

@@ -27,6 +27,7 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
           on: () => {},
           off: () => {},
           goto,
+          close: async () => {},
           createCDPSession: async () => ({
             on: () => {},
             detach: async () => {},

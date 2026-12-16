@@ -244,6 +244,8 @@ const rejectAfterWorkerTransient: ScriptedPoolFailure = async (hooks) => {
 type ScriptedPoolFailure = (
   hooks?: WorkerFailureHooks,
   onFrameBuffer?: (frame: number, buffer: Buffer, session: unknown) => Promise<void>,
+  signal?: AbortSignal,
+  onProgress?: (progress: unknown) => void,
 ) => Promise<never>;
 
 // The engine hands its hook the failure it reports: here a page found busy, with no stall timer of the caller's.
@@ -261,6 +263,25 @@ async function rejectWithBusyPage(hooks?: WorkerFailureHooks): Promise<never> {
     cause: busy,
   });
 }
+
+// A frame landed, the stage's stall stop fired, and a worker handed over a frame after it: the queue refuses it.
+const rejectWithBusyPageAfterTheStageStalls: ScriptedPoolFailure = async (
+  hooks,
+  onFrameBuffer,
+  signal,
+  onProgress,
+) => {
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  await new Promise((resolve) => signal?.addEventListener("abort", resolve, { once: true }));
+  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  return rejectWithBusyPage(hooks);
+};
 
 const rejectWithBusyPageAfterAFailedWrite: ScriptedPoolFailure = async (hooks, onFrameBuffer) => {
   await onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
@@ -479,7 +500,7 @@ mock.module("@hyperframes/engine", () => ({
     if (parallelIsScripted()) {
       return replayStoppedCapture(signal, onProgress, onFrameBuffer, hooks);
     }
-    if (scriptedPoolFailure) return scriptedPoolFailure(hooks, onFrameBuffer);
+    if (scriptedPoolFailure) return scriptedPoolFailure(hooks, onFrameBuffer, signal, onProgress);
     if (hangParallelUntilAbort) {
       onProgress?.({
         totalFrames: 100,
@@ -834,6 +855,28 @@ describe("runCaptureStreamingStage", () => {
 
     expect(isPageScriptBusyError(caught)).toBe(true);
     expect((caught as Error).message).not.toContain("timed out");
+  });
+
+  it("fails on the busy page the pool names after the stage's own stall stop refused a frame", async () => {
+    scriptedPoolFailure = rejectWithBusyPageAfterTheStageStalls;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(isPageScriptBusyError(caught)).toBe(true);
   });
 
   it("fails on its own write failure, not the busy page the pool names after it", async () => {

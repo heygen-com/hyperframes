@@ -153,7 +153,7 @@ export function watchPageResponsive(
   let debuggerOn = false;
   let readingStack = false;
   const notify = () => {
-    while (waiters.length > 0) waiters.pop()!();
+    for (const wake of waiters.splice(0)) wake();
   };
   let markReady: (unwatched: UnwatchedReason) => void = () => {};
   const ready = new Promise<UnwatchedReason>((resolve) => (markReady = resolve));
@@ -166,6 +166,7 @@ export function watchPageResponsive(
     () => finishRegistration(`progress binding not registered within ${pingEveryMs} ms`),
     pingEveryMs,
   );
+  registrationBound.unref?.();
   const detach = () => {
     stopped = true;
     clearInterval(timer);
