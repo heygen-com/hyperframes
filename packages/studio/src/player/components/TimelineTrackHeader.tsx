@@ -219,7 +219,7 @@ export function TimelineTrackHeader({
   const isKeyframeLayer = !!keyframeClip && disclosable && !isAudioTrack;
   const isAudioOnly = isAudioOnlyTrack(trackElements);
   const addressable = trackElements.every(
-    (element) => getTimelineEditCapabilities(element).canHide,
+    (element) => getTimelineEditCapabilities(element).canWrite,
   );
   // What the lane disclosure calls this row. A row of several clips is named
   // for the TRACK, not for whichever is selected — the lanes are the track's,

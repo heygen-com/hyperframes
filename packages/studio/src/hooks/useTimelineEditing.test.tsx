@@ -1092,6 +1092,31 @@ describe("useTimelineEditing: canEdit gate", () => {
     unmount();
   });
 
+  // fails without the fix: the clip left the preview, then the write refused "missing a patchable target".
+  it("refuses a delete that holds a clip the source never names, before anything changes", async () => {
+    const { iframe, clip, del, elementsDelete, writeProjectFile, recordEdit, showToast, unmount } =
+      setupSingleClipHarness();
+    const nameless = {
+      ...clip,
+      id: "made",
+      domId: undefined,
+      hfId: undefined,
+      selector: undefined,
+    };
+
+    await act(async () => {
+      await del(nameless);
+      await elementsDelete([clip, nameless]);
+      await flushAsyncWork();
+    });
+
+    expect(writeProjectFile).not.toHaveBeenCalled();
+    expect(recordEdit).not.toHaveBeenCalled();
+    expect(iframe.contentDocument?.getElementById("clip")).not.toBeNull();
+    expect(showToast).toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    unmount();
+  });
+
   it("resolves toggle-track-hidden against the store-owned timeline rows", async () => {
     // The visibility hook reads the single store-owned row source. The editing
     // guard must receive that same source so a blocked row cannot fall through

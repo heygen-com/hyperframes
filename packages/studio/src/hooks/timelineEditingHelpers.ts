@@ -18,6 +18,7 @@ import {
   readPlaybackStartAttributes,
 } from "../player/lib/timelineElementHelpers";
 import { resolveTimelinePlaybackRate } from "../player/components/timelineGroupEditing";
+import { UNADDRESSABLE_CLIP } from "../player/components/timelineEditCapabilities";
 import {
   editContextTarget,
   saveProjectFilesWithHistory,
@@ -70,7 +71,7 @@ export type PatchTarget = NonNullable<ReturnType<typeof buildPatchTarget>>;
 class TimelineClipUnaddressableError extends Error {
   override name = "TimelineClipUnaddressableError";
   constructor() {
-    super("Ask the agent to change this clip.");
+    super(UNADDRESSABLE_CLIP);
   }
 }
 

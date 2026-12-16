@@ -121,8 +121,7 @@ describe("live DOM manifest hydration", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
     expect(getTimelineEditCapabilities({ ...input, timelineLocked: true }).canMove).toBe(false);
   });

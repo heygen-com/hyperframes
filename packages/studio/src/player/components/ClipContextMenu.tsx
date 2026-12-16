@@ -2,7 +2,7 @@ import { memo, useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import { canSplitElement } from "../../utils/timelineElementSplit";
-import { getTimelineEditCapabilities } from "./timelineEditCapabilities";
+import { getTimelineEditCapabilities, UNADDRESSABLE_CLIP } from "./timelineEditCapabilities";
 import { useContextMenuDismiss } from "../../hooks/useContextMenuDismiss";
 import { useMenuKeyboardNav } from "./menuKeyboardNav";
 import type { TimelineClipMenuItem } from "./TimelineTypes";
@@ -111,7 +111,7 @@ export const ClipContextMenu = memo(function ClipContextMenu({
       : 1;
   });
 
-  const canDelete = getTimelineEditCapabilities(element).canDelete;
+  const canDelete = getTimelineEditCapabilities(element).canWrite;
   const isSplittable = canSplitElement(element) && ["video", "audio", "img"].includes(element.tag);
   const canSplit =
     isSplittable && currentTime > element.start && currentTime < element.start + element.duration;
@@ -259,9 +259,8 @@ export const ClipContextMenu = memo(function ClipContextMenu({
               : "text-neutral-600 cursor-not-allowed"
           }`}
           disabled={!canDelete}
-          title={canDelete ? undefined : "Ask the agent to change this clip."}
+          title={canDelete ? undefined : UNADDRESSABLE_CLIP}
           onClick={() => {
-            if (!canDelete) return;
             onDelete(element);
             onClose();
           }}

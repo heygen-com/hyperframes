@@ -344,8 +344,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
@@ -360,8 +359,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
@@ -378,8 +376,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
@@ -396,8 +393,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
@@ -413,12 +409,11 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
-  it("locks all timeline edits for clips with data-timeline-locked", () => {
+  it("locks moves and trims of a data-timeline-locked clip, and keeps its delete and hide", () => {
     expect(
       getTimelineEditCapabilities({
         tag: "div",
@@ -431,8 +426,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: false,
       canTrimStart: false,
       canTrimEnd: false,
-      canDelete: false,
-      canHide: false,
+      canWrite: true,
     });
   });
 
@@ -447,8 +441,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: true,
       canTrimStart: true,
       canTrimEnd: true,
-      canDelete: true,
-      canHide: true,
+      canWrite: true,
     });
   });
 
@@ -463,8 +456,7 @@ describe("getTimelineEditCapabilities", () => {
       canMove: false,
       canTrimStart: false,
       canTrimEnd: false,
-      canDelete: false,
-      canHide: false,
+      canWrite: false,
     });
   });
 });

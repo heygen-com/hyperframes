@@ -61,8 +61,7 @@ function render(
           canMove: true,
           canTrimStart: true,
           canTrimEnd: true,
-          canDelete: true,
-          canHide: true,
+          canWrite: true,
         }}
         isComposition={false}
         onHoverStart={vi.fn()}

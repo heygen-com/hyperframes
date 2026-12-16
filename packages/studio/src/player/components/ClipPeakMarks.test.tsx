@@ -29,8 +29,7 @@ async function render(url: string, bins: number[], gain: number) {
         canMove: true,
         canTrimStart: true,
         canTrimEnd: true,
-        canDelete: true,
-        canHide: true,
+        canWrite: true,
       }}
       isComposition={false}
       tabIndex={0}

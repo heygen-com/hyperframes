@@ -15,8 +15,7 @@ const READ_ONLY_CLIP: TimelineEditCapabilities = {
   canMove: false,
   canTrimStart: false,
   canTrimEnd: false,
-  canDelete: false,
-  canHide: false,
+  canWrite: false,
   readOnly: true,
 };
 
