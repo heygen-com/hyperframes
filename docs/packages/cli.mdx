@@ -2406,7 +2406,11 @@ does not.
   only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
   60 s by default): set that window lower and a blocked page is retried once
   before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit.
+  retry before this limit. The failure output names where the script was stuck,
+  as `page script busy in:` and up to five frames of `script:line:column`, the
+  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
+  composition's own code, whose file and function names are left out. Reading
+  that line takes up to 2 s more before the page is closed.
 
 #### Long renders and the capture path
 
@@ -2867,6 +2871,11 @@ returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 and build overrides, and `source` names the setting or override that determines it.
 `--json` is supported only by `status`.
 
+The first run only shows the telemetry notice and sends nothing. Events start
+on the next run, unless you turned telemetry off in between. A machine that
+does not keep its settings folder between runs (a fresh container per job, for
+example) shows the notice every time and so never sends.
+
 Telemetry collects command names, render performance, render checkpoint and
 error names, aggregate browser diagnostic counts, browser initialization
 duration and tween count, aggregate video-extraction workload counts (extracted
@@ -3003,18 +3012,31 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
 Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills run it at the start of a video and again before rendering.
+HyperFrames skills ask you once whether they may read it, then run it at the
+start of a video and again before rendering.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
+npx hyperframes usage --allow --json
+npx hyperframes usage --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
+| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
+| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+
+The command reads another tool's sign-in file, so who runs it matters. Typed by
+you in a terminal, with no coding agent detected, it reads right away. Run by an
+agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
+reads only after a stored yes from `--allow`. Without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
+`--deny` the reason is `consent_denied`. The answer is kept in the settings
+root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
 
 ```json
 {
@@ -3037,8 +3059,10 @@ Without `--json`, a known result prints this object indented. When it cannot
 tell, it says so rather than guessing: `Usage unknown (no_subscription_login).`,
 or `{"status":"unknown","reason":"no_subscription_login"}` with `--json`. Other reasons include
 `expired_login`, `unsupported_auth` (for example Claude Code on an API key),
-`unsupported_harness`, `usage_request_failed`, and `http_<status>`. The command
-exits 0 either way, so check `status`.
+`unsupported_harness`, `usage_request_failed`, `http_<status>`, and the three
+from the rule above: `consent_required`, `consent_denied`, and
+`consent_not_saved` (the answer to `--allow` or `--deny` could not be written,
+so nothing was read). The command exits 0 either way, so check `status`.
 
 It reads the login your agent already has: for Claude Code the macOS keychain or
 `~/.claude/.credentials.json`, for Codex `~/.codex/auth.json`, for Grok

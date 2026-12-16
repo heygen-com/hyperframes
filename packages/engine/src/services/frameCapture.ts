@@ -1940,7 +1940,7 @@ async function constructCaptureSession(
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
   const watch = watchPageResponsive(page, {
     timeoutMs,
-    onUnresponsive: () => {
+    onUnresponsive: (busyStack) => {
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
         step: session.captureStep,
         setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
@@ -1948,7 +1948,11 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      void page.close().catch(() => {});
+      void busyStack.then((stack) => {
+        session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
+        console.warn(`[FrameCapture] page unresponsive, ${stack}`);
+        void page.close().catch(() => {});
+      });
     },
   });
   session.stopResponsivenessWatch = watch.stop;
