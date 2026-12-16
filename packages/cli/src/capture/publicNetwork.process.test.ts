@@ -48,9 +48,10 @@ async function runFixture(times: string, env: Record<string, string>) {
       printed += chunk;
       afterPrint ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
     });
-    const ended = await new Promise<number | string | null>((resolve) =>
-      child.once("close", (code, signal) => resolve(signal ?? code)),
-    );
+    const ended = await new Promise<number | string | null>((resolve) => {
+      child.once("error", (error) => resolve(error.message));
+      child.once("close", (code, signal) => resolve(signal ?? code));
+    });
     const stamps = existsSync(times)
       ? (JSON.parse(readFileSync(times, "utf8")) as { printedAt: number; exitedAt: number })
       : null;
@@ -59,7 +60,6 @@ async function runFixture(times: string, env: Record<string, string>) {
   } finally {
     clearTimeout(deadline);
     clearTimeout(afterPrint);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
   }
 }
 
