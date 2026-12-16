@@ -3,27 +3,27 @@ import {
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_RETRY_AFTER,
 } from "@hyperframes/core/studio-preview-mark";
+import { previewRefusalFrom } from "../lib/bridgePlayback";
 
-const pageWindow = (iframe: HTMLIFrameElement | null) =>
-  iframe?.contentWindow as Record<string, unknown> | null | undefined;
-
-export function refusedPageMessage(iframe: HTMLIFrameElement | null): string | null {
+const fromPage = (iframe: HTMLIFrameElement | null, key: string): unknown => {
   try {
-    const errors = pageWindow(iframe)?.[STUDIO_PREVIEW_ERRORS];
-    const first: unknown = Array.isArray(errors) ? errors[0] : undefined;
-    return typeof first === "string" && refusedPreviewStatus(first) !== null ? first : null;
-  } catch {
-    return null;
-  }
-}
-
-export function pageRetryAfterMs(iframe: HTMLIFrameElement | null): number | undefined {
-  try {
-    const seconds = pageWindow(iframe)?.[STUDIO_PREVIEW_RETRY_AFTER];
-    return typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0
-      ? seconds * 1000
-      : undefined;
+    return (iframe?.contentWindow as Record<string, unknown> | null | undefined)?.[key];
   } catch {
     return undefined;
   }
+};
+
+export function refusedPageMessage(iframe: HTMLIFrameElement | null): string | null {
+  const errors = fromPage(iframe, STUDIO_PREVIEW_ERRORS);
+  const first: unknown = Array.isArray(errors) ? errors[0] : undefined;
+  if (typeof first === "string" && refusedPreviewStatus(first) !== null) return first;
+  return (iframe && previewRefusalFrom(iframe)?.message) ?? null;
+}
+
+export function pageRetryAfterMs(iframe: HTMLIFrameElement | null): number | undefined {
+  const seconds = fromPage(iframe, STUDIO_PREVIEW_RETRY_AFTER);
+  if (typeof seconds === "number" && Number.isFinite(seconds) && seconds >= 0)
+    return seconds * 1000;
+  const posted = iframe ? previewRefusalFrom(iframe)?.retryAfterS : undefined;
+  return posted === undefined ? undefined : posted * 1000;
 }

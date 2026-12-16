@@ -2,9 +2,11 @@ import type { Context, Next } from "hono";
 import { previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
   refusedPreviewMessage,
+  STUDIO_PREVIEW_ERROR_MESSAGE,
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_RETRY_AFTER,
 } from "@hyperframes/core/studio-preview-mark";
+import { dropUnsent } from "./requestIdentity.js";
 
 const htmlText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -17,7 +19,11 @@ export function previewRefusalPage(
   const script = JSON.stringify(message).replace(/</g, "\\u003c");
   const retry =
     retryAfterS === undefined ? "" : `window.${STUDIO_PREVIEW_RETRY_AFTER}=${retryAfterS};`;
-  return `<!doctype html><meta charset="utf-8"><script>window.${STUDIO_PREVIEW_ERRORS}=[${script}];${retry}</script>${previewRuntimeTag(runtimeUrl)}<p>${htmlText(message)}</p>`;
+  const told = `{source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:${script}${
+    retryAfterS === undefined ? "" : `,retryAfter:${retryAfterS}`
+  }}`;
+  const tell = `try{parent.postMessage(${told},"*")}catch(_){}`;
+  return `<!doctype html><meta charset="utf-8"><script>window.${STUDIO_PREVIEW_ERRORS}=[${script}];${retry}${tell}</script>${previewRuntimeTag(runtimeUrl)}<p>${htmlText(message)}</p>`;
 }
 
 const MAX_RETRY_AFTER_S = 9999;
@@ -55,6 +61,8 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
   const headers = new Headers(answer.headers);
   for (const name of OLD_BODY_HEADERS) headers.delete(name);
   headers.set("content-type", "text/html; charset=utf-8");
+  headers.set("cache-control", "no-store");
+  dropUnsent(answer);
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
   return new Response(previewErrorPage(answer.status, runtimeUrl, retryAfterS), {
     status: answer.status,

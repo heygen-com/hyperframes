@@ -7,6 +7,8 @@ import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPrevie
 import { BUSY_PAGE_RETRIES, SHADOW_RETRY_DELAY_MS } from "./useShadowReloadRetry";
 import { refusedPreviewMessage } from "@hyperframes/core/studio-preview-mark";
 import { refusedFramePage } from "@hyperframes/studio-server";
+import { watchPreviewFrame } from "../lib/bridgePlayback";
+import { sealedPreviewFrame } from "../lib/sealedPreviewFrame.test-helpers";
 import type { TimelinePlayerApi } from "./timelinePlayerTestHarness";
 import {
   makeAdapterWindow,
@@ -124,6 +126,39 @@ describe("a shadow reload a host refused busy outside the Studio API", () => {
       headers: { "Retry-After": "2", "Content-Encoding": "gzip" },
     });
     const gen = await refuseAsHost(getApi, busy);
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1_999));
+    expect(shadows(getApi().previewSlots)).toHaveLength(0);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(shadows(getApi().previewSlots)[0]!.gen).toBeGreaterThan(gen);
+  });
+});
+
+// fails without the fix: Studio's default sealed frame cannot be read, so a refused reload was never asked again.
+describe("a sealed shadow reload a host refused busy outside the Studio API", () => {
+  it("hears the refusal over the preview channel and asks again after the host's Retry-After", async () => {
+    const { getApi, onPreviewReloadFailed } = beginReload();
+    const gen = shadows(getApi().previewSlots)[0]!.gen;
+    const { iframe } = sealedPreviewFrame();
+    watchPreviewFrame(iframe);
+    act(() => getApi().setShadowIframeNode(iframe));
+    const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
+    const busy = new Response("Studio is busy", { status: 503, headers: { "Retry-After": "2" } });
+    const html = await refusedFramePage(frameLoad, busy, "/api/runtime.js").text();
+    const page = new DOMParser().parseFromString(html, "text/html");
+    const parent = {
+      postMessage: (data: unknown) =>
+        window.dispatchEvent(
+          new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data }),
+        ),
+    };
+    act(() =>
+      new Function("window", "parent", page.querySelector("script:not([src])")!.textContent!)(
+        {},
+        parent,
+      ),
+    );
+    act(() => getApi().onShadowIframeLoad(gen));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1_999));
     expect(shadows(getApi().previewSlots)).toHaveLength(0);

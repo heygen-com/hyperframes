@@ -129,6 +129,37 @@ describe("refusedFramePage", () => {
     expect(text).toContain("window.__hfPreviewRetryAfter=1;");
   });
 
+  // fails without the fix: the host's own body was left unread and open behind the page that replaced it.
+  it("cancels the replaced body and marks the page no-store, on the direct and the API path alike", async () => {
+    const streamed = () => {
+      const state = { cancelled: false };
+      const body = new ReadableStream({ cancel: () => void (state.cancelled = true) });
+      return {
+        state,
+        answer: new Response(body, { status: 503, headers: { "Cache-Control": "max-age=60" } }),
+      };
+    };
+    const direct = streamed();
+    const page = refusedFramePage(frame, direct.answer, "/api/runtime.js");
+    await Promise.resolve();
+    expect(direct.state.cancelled).toBe(true);
+    expect(page.headers.get("cache-control")).toBe("no-store");
+
+    const routed = streamed();
+    const app = new Hono();
+    app.use("/preview", answerRefusedFrameWithPage("/api/runtime.js"));
+    app.get("/preview", () => routed.answer);
+    const viaApi = await app.request("/preview", { headers: { "sec-fetch-dest": "iframe" } });
+    await Promise.resolve();
+    expect(routed.state.cancelled).toBe(true);
+    expect(viaApi.headers.get("cache-control")).toBe("no-store");
+
+    const kept = streamed();
+    const fetchLoad = new Request(frame.url, { headers: { "sec-fetch-dest": "empty" } });
+    expect(refusedFramePage(fetchLoad, kept.answer, "/api/runtime.js")).toBe(kept.answer);
+    expect(kept.state.cancelled).toBe(false);
+  });
+
   it("leaves a fetch's refusal and a frame's good answer as they are", () => {
     const refused = busy();
     const fetch = new Request(frame.url, { headers: { "sec-fetch-dest": "empty" } });
