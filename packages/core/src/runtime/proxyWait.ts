@@ -1,4 +1,4 @@
-import { wallSetTimeout } from "./wallClock";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { capturePageIn } from "../studioPreviewMark";
 import {
   formatProxyPriorityHeader,
@@ -6,7 +6,30 @@ import {
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
   waitForServedCopy,
+  type CopyWaitOutcome,
 } from "../previewProxyBox";
+
+export type WaitForServedProxyOptions = {
+  signal?: AbortSignal;
+  busyDeadlineMs?: () => number | null;
+  onBusyPolicyChange?: (listener: () => void) => () => void;
+  onOutcome?: (outcome: CopyWaitOutcome) => void;
+};
+
+function abortableWallSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted || ms <= 0) return Promise.resolve();
+  return new Promise((resolveWait) => {
+    const onAbort = () => {
+      wallClearTimeout(timer);
+      resolveWait();
+    };
+    const timer = wallSetTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolveWait();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 function withoutRetryFlag(href: string): string {
   const url = new URL(href, document.baseURI);
@@ -48,13 +71,14 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
+  options: WaitForServedProxyOptions = {},
 ): Promise<boolean> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
     return await waitForServedCopy(href, {
       live,
       deadlineMs: Number.POSITIVE_INFINITY,
-      sleep: (ms) => new Promise((resolveWait) => wallSetTimeout(resolveWait, ms)),
+      sleep: abortableWallSleep,
       headers: () =>
         askHeaders(
           !onUnwatchedCapturePage && atPlayhead(),
@@ -64,6 +88,10 @@ export async function waitForServedProxy(
         ),
       onAnswer: (answer) => reportProgress(answer, onProgress),
       addressAfterFirstAsk: withoutRetryFlag,
+      signal: options.signal,
+      busyDeadlineMs: options.busyDeadlineMs,
+      onBusyPolicyChange: options.onBusyPolicyChange,
+      onOutcome: options.onOutcome,
     });
   } catch {
     return false;

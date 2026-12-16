@@ -152,35 +152,249 @@ export function previewCopyAddress(
 
 type CopyAsk = { variant?: string; box?: PreviewProxyBox | null; light?: boolean; retry?: boolean };
 
+export type CopyWaitOutcome = "served" | "failed" | "busy" | "cancelled";
+
 export type CopyWait = {
   live: () => boolean;
   deadlineMs: number;
-  sleep: (ms: number) => Promise<void>;
+  sleep: (ms: number, signal?: AbortSignal) => Promise<void>;
   now?: () => number;
   headers?: () => Record<string, string>;
   onAnswer?: (answer: Response | null) => void;
   addressAfterFirstAsk?: (href: string) => string;
+  signal?: AbortSignal;
+  busyDeadlineMs?: () => number | null;
+  onBusyPolicyChange?: (listener: () => void) => () => void;
+  onOutcome?: (outcome: CopyWaitOutcome) => void;
 };
 
 const MAX_FAILED_COPY_ASKS = 3;
 
-/** Asks for one byte per Retry-After while the server answers 202 (copy being made) or 503 (queue full). */
+type FetchAbortReason = null | "cancel" | "busy" | "overall";
+type AttemptCap = { ms: number; reason: "busy" | "overall" };
+
+function remainingBusyMs(
+  busyStartedAt: number | null,
+  wait: CopyWait,
+  currentNow: number,
+): number | null {
+  const limit = wait.busyDeadlineMs?.() ?? null;
+  if (busyStartedAt === null || limit === null) return null;
+  return Math.max(0, busyStartedAt + limit - currentNow);
+}
+
+function nextAttemptCap(
+  until: number,
+  busyStartedAt: number | null,
+  wait: CopyWait,
+  currentNow: number,
+): AttemptCap | null {
+  const overall = Math.max(0, until - currentNow);
+  const busy = remainingBusyMs(busyStartedAt, wait, currentNow);
+  if (busy !== null && busy <= overall) return { ms: busy, reason: "busy" };
+  return Number.isFinite(overall) ? { ms: overall, reason: "overall" } : null;
+}
+
+async function fetchOneCopyAsk(
+  ask: string,
+  wait: CopyWait,
+  computeCap: () => AttemptCap | null,
+): Promise<{ answer: Response | null; abortedBy: FetchAbortReason }> {
+  if (wait.signal?.aborted) return { answer: null, abortedBy: "cancel" };
+  const attempt = new AbortController();
+  const state: { abortedBy: FetchAbortReason; timerCancel: AbortController | null } = {
+    abortedBy: null,
+    timerCancel: null,
+  };
+  const abortWith = (reason: Exclude<FetchAbortReason, null>) => {
+    if (state.abortedBy !== null) return;
+    state.abortedBy = reason;
+    attempt.abort();
+  };
+  const armTimer = (cap: AttemptCap | null) => {
+    state.timerCancel?.abort();
+    state.timerCancel = null;
+    if (!cap) return;
+    if (cap.ms <= 0) return abortWith(cap.reason);
+    const local = new AbortController();
+    state.timerCancel = local;
+    void wait.sleep(cap.ms, local.signal).then(() => {
+      if (!local.signal.aborted) abortWith(cap.reason);
+    });
+  };
+  const onCancel = () => abortWith("cancel");
+  wait.signal?.addEventListener("abort", onCancel, { once: true });
+  armTimer(computeCap());
+  const unsubscribe = wait.onBusyPolicyChange?.(() => {
+    if (state.abortedBy === null) armTimer(computeCap());
+  });
+  if (state.abortedBy !== null) {
+    state.timerCancel?.abort();
+    unsubscribe?.();
+    wait.signal?.removeEventListener("abort", onCancel);
+    return { answer: null, abortedBy: state.abortedBy };
+  }
+  const headers = { Range: "bytes=0-0", ...wait.headers?.() };
+  const aborted = new Promise<null>((resolve) => {
+    attempt.signal.addEventListener("abort", () => resolve(null), { once: true });
+  });
+  const request = fetch(ask, { headers, cache: "no-store", signal: attempt.signal }).catch(
+    () => null,
+  );
+  try {
+    const answer = await Promise.race([request, aborted]);
+    if (state.abortedBy !== null) void request.then((late) => late?.body?.cancel().catch(() => {}));
+    return { answer, abortedBy: state.abortedBy };
+  } finally {
+    state.timerCancel?.abort();
+    unsubscribe?.();
+    wait.signal?.removeEventListener("abort", onCancel);
+  }
+}
+
+function computeSleepStepMs(
+  targetWakeAt: number,
+  until: number,
+  busy: number | null,
+  currentNow: number,
+): number {
+  const overall = Math.max(0, until - currentNow);
+  const cap = busy === null ? overall : Math.min(overall, busy);
+  return Math.min(targetWakeAt - currentNow, cap);
+}
+
+async function interruptibleSleep(ms: number, wait: CopyWait): Promise<void> {
+  const local = new AbortController();
+  const wake = () => local.abort();
+  wait.signal?.addEventListener("abort", wake, { once: true });
+  const unsubscribe = wait.onBusyPolicyChange?.(wake);
+  try {
+    await wait.sleep(ms, local.signal);
+  } finally {
+    unsubscribe?.();
+    wait.signal?.removeEventListener("abort", wake);
+  }
+}
+
+async function sleepUntilNextAsk(
+  targetWakeAt: number,
+  until: number,
+  busyStartedAt: number | null,
+  wait: CopyWait,
+  now: () => number,
+): Promise<"continue" | "busy" | "cancelled"> {
+  while (true) {
+    if (wait.signal?.aborted || !wait.live()) return "cancelled";
+    const currentNow = now();
+    const busy = remainingBusyMs(busyStartedAt, wait, currentNow);
+    if (busy !== null && busy <= 0) return "busy";
+    const remaining = computeSleepStepMs(targetWakeAt, until, busy, currentNow);
+    if (remaining <= 0) return "continue";
+    await interruptibleSleep(remaining, wait);
+  }
+}
+
+type AnswerStep =
+  | { kind: "done"; outcome: CopyWaitOutcome }
+  | { kind: "retry"; sleepMs: number; busyStartedAt: number | null; failed: number };
+
+function updateBusyClock(
+  status: number | undefined,
+  busyStartedAt: number | null,
+  now: () => number,
+): number | null {
+  if (status === 202) return null;
+  if (status === 503) return busyStartedAt ?? now();
+  return busyStartedAt;
+}
+
+function retryAfterMs(answer: Response | null): number {
+  const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
+  return seconds * 1000;
+}
+
+function busyExpired(
+  status: number | undefined,
+  nextBusy: number | null,
+  wait: CopyWait,
+  now: () => number,
+): boolean {
+  if (status !== 503) return false;
+  const left = remainingBusyMs(nextBusy, wait, now());
+  return left !== null && left <= 0;
+}
+
+function evaluateCopyAnswer(
+  answer: Response | null,
+  busyStartedAt: number | null,
+  failed: number,
+  wait: CopyWait,
+  now: () => number,
+): AnswerStep {
+  wait.onAnswer?.(answer);
+  const status = answer?.status;
+  const nextBusy = updateBusyClock(status, busyStartedAt, now);
+  if (busyExpired(status, nextBusy, wait, now)) return { kind: "done", outcome: "busy" };
+  if (status === 202 || status === 503) {
+    return { kind: "retry", sleepMs: retryAfterMs(answer), busyStartedAt: nextBusy, failed };
+  }
+  if (answer?.ok) return { kind: "done", outcome: "served" };
+  const nextFailed = failed + 1;
+  if (nextFailed > MAX_FAILED_COPY_ASKS) return { kind: "done", outcome: "failed" };
+  return {
+    kind: "retry",
+    sleepMs: retryAfterMs(answer),
+    busyStartedAt: nextBusy,
+    failed: nextFailed,
+  };
+}
+
+function abortOutcome(abortedBy: FetchAbortReason, wait: CopyWait): CopyWaitOutcome | null {
+  if (abortedBy === "cancel" || wait.signal?.aborted || !wait.live()) return "cancelled";
+  if (abortedBy === "busy") return "busy";
+  return abortedBy === "overall" ? "failed" : null;
+}
+
+function preAttemptExit(
+  until: number,
+  busyStartedAt: number | null,
+  wait: CopyWait,
+  now: () => number,
+): CopyWaitOutcome | null {
+  const pre = abortOutcome(null, wait);
+  if (pre) return pre;
+  const currentNow = now();
+  if (currentNow >= until) return "failed";
+  const preBusy = remainingBusyMs(busyStartedAt, wait, currentNow);
+  return preBusy !== null && preBusy <= 0 ? "busy" : null;
+}
+
+/** Polls per Retry-After on 202/503; any 202 resets the 503 busy clock (alternating 202/503 keeps waiting). */
 export async function waitForServedCopy(href: string, wait: CopyWait): Promise<boolean> {
   const now = wait.now ?? Date.now;
   const until = now() + wait.deadlineMs;
   let failed = 0;
   let ask = href;
-  while (wait.live() && now() < until) {
-    const headers = { Range: "bytes=0-0", ...wait.headers?.() };
-    const answer = await fetch(ask, { headers, cache: "no-store" }).catch(() => null);
+  let busyStartedAt: number | null = null;
+  const finish = (outcome: CopyWaitOutcome): boolean => {
+    wait.onOutcome?.(outcome);
+    return outcome === "served";
+  };
+  while (true) {
+    const early = preAttemptExit(until, busyStartedAt, wait, now);
+    if (early) return finish(early);
+    const { answer, abortedBy } = await fetchOneCopyAsk(ask, wait, () =>
+      nextAttemptCap(until, busyStartedAt, wait, now()),
+    );
     ask = wait.addressAfterFirstAsk?.(href) ?? href;
     void answer?.body?.cancel().catch(() => {});
-    wait.onAnswer?.(answer);
-    const pending = answer?.status === 202 || answer?.status === 503;
-    if (!pending && answer?.ok) return true;
-    if (!pending && ++failed > MAX_FAILED_COPY_ASKS) return false;
-    const seconds = Math.min(Number(answer?.headers.get("Retry-After")) || 2, 30);
-    await wait.sleep(Math.min(seconds * 1000, Math.max(0, until - now())));
+    const aborted = abortOutcome(abortedBy, wait);
+    if (aborted) return finish(aborted);
+    const step = evaluateCopyAnswer(answer, busyStartedAt, failed, wait, now);
+    if (step.kind === "done") return finish(step.outcome);
+    busyStartedAt = step.busyStartedAt;
+    failed = step.failed;
+    const nap = await sleepUntilNextAsk(now() + step.sleepMs, until, busyStartedAt, wait, now);
+    if (nap !== "continue") return finish(nap);
   }
-  return false;
 }

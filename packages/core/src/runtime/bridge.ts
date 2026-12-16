@@ -43,7 +43,7 @@ type BridgeDeps = {
   onSetRuntimeData?: (channel: string, payload: unknown, requestId?: number) => void;
   onClearRuntimeData?: (channel: string, requestId?: number) => void;
   onSetDisplayScale?: (scale: number) => void;
-  onSetPreviewQuality?: (level: number) => void;
+  onSetPreviewQuality?: (level: number, options?: { canRetryCopies?: boolean }) => void;
   onSetCopiesAhead?: (on: boolean) => void;
   onRetryPreviewCopies?: () => void;
   onRequestPreviewFacts?: () => void;
@@ -225,7 +225,12 @@ const CONTROL_HANDLERS = new Map<string, ControlHandler>(
       if (isFiniteNumber(data.scale) && data.scale > 0) deps.onSetDisplayScale?.(data.scale);
     },
     "set-preview-quality": (data, deps) => {
-      if (isFiniteNumber(data.level)) deps.onSetPreviewQuality?.(data.level);
+      if (!isFiniteNumber(data.level)) return;
+      if (typeof data.canRetryCopies === "boolean") {
+        deps.onSetPreviewQuality?.(data.level, { canRetryCopies: data.canRetryCopies });
+      } else {
+        deps.onSetPreviewQuality?.(data.level);
+      }
     },
     "set-copies-ahead": (data, deps) => deps.onSetCopiesAhead?.(data.on === true),
     "retry-preview-copies": (_d, deps) => deps.onRetryPreviewCopies?.(),

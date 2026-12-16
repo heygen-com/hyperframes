@@ -98,6 +98,10 @@ export function failedCopyElements(): HTMLMediaElement[] {
   return [...copies].filter(([, copy]) => copy.state === "failed").map(([el]) => el);
 }
 
+export function repostPreviewCopies(): void {
+  if (copies.size > 0) report();
+}
+
 /** True when every lighter copy wanted at this level is ready; true when none are wanted. */
 export function copiesReady(): boolean {
   return [...copies.values()].every((copy) => !copy.light || copy.state === "ready");

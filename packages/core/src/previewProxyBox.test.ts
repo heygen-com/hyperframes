@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   isHeavyForPreview,
   isPreviewQuality,
   parsePreviewProxyBox,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
+  waitForServedCopy,
   withoutAssetRevision,
+  type CopyWait,
   type PreviewSourceFacts,
 } from "./previewProxyBox";
 
@@ -83,5 +85,198 @@ describe("lighter copies of files Chrome can play", () => {
   it("knows the four levels and nothing else", () => {
     expect([1, 0.5, 0.25, 0.125].every(isPreviewQuality)).toBe(true);
     expect([0, 0.75, 2, "1", null].some(isPreviewQuality)).toBe(false);
+  });
+});
+
+describe("waitForServedCopy monotonic 503 busy deadline", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  function fakeSleep(ms: number, signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted || ms <= 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const onAbort = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        signal?.removeEventListener("abort", onAbort);
+        resolve();
+      }, ms);
+      signal?.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+
+  // fails without the fix: waitForServedCopy treated 503 as unbounded pending and ignored busyDeadlineMs.
+  it("stops after one monotonic busy deadline across fetch and Retry-After sleep", async () => {
+    vi.useFakeTimers();
+    const outcomes: string[] = [];
+    const fetchMock = vi.fn(
+      async () => new Response(null, { status: 503, headers: { "Retry-After": "15" } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const wait: CopyWait & Record<string, unknown> = {
+      live: () => true,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: fakeSleep,
+      now: () => Date.now(),
+      busyDeadlineMs: () => 60_000,
+      onOutcome: (outcome: string) => outcomes.push(outcome),
+    };
+    const waiting = waitForServedCopy("http://localhost/video.mp4?hf-proxy=h264", wait);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(outcomes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe(false);
+    expect(outcomes).toEqual(["busy"]);
+    expect(fetchMock.mock.calls.length).toBeLessThanOrEqual(5);
+  });
+
+  // fails without the fix: a hung fetch after a 503 waited forever past the busy deadline.
+  it("aborts a hung fetch at the monotonic busy deadline", async () => {
+    vi.useFakeTimers();
+    const outcomes: string[] = [];
+    let call = 0;
+    let secondSignalAborted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) => {
+        call += 1;
+        if (call === 1) {
+          return Promise.resolve(
+            new Response(null, { status: 503, headers: { "Retry-After": "20" } }),
+          );
+        }
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            secondSignalAborted = true;
+            reject(new DOMException("aborted", "AbortError"));
+          });
+        });
+      }),
+    );
+
+    const waiting = waitForServedCopy("http://localhost/video.mp4?hf-proxy=h264", {
+      live: () => true,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: fakeSleep,
+      now: () => Date.now(),
+      busyDeadlineMs: () => 60_000,
+      onOutcome: (outcome: string) => outcomes.push(outcome),
+    } as CopyWait);
+
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(secondSignalAborted).toBe(false);
+    expect(outcomes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe(false);
+    expect(secondSignalAborted).toBe(true);
+    expect(outcomes).toEqual(["busy"]);
+  });
+
+  // fails without the fix: waitForServedCopy did not track or reset a 503 busy clock on 202.
+  it("resets the busy clock on a 202 response", async () => {
+    vi.useFakeTimers();
+    const outcomes: string[] = [];
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        calls += 1;
+        if (calls <= 2) {
+          return new Response(null, { status: 503, headers: { "Retry-After": "20" } });
+        }
+        if (calls === 3) {
+          return new Response(null, { status: 202, headers: { "Retry-After": "10" } });
+        }
+        return new Response(null, { status: 503, headers: { "Retry-After": "20" } });
+      }),
+    );
+
+    const waiting = waitForServedCopy("http://localhost/video.mp4?hf-proxy=h264", {
+      live: () => true,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: fakeSleep,
+      now: () => Date.now(),
+      busyDeadlineMs: () => 60_000,
+      onOutcome: (outcome: string) => outcomes.push(outcome),
+    } as CopyWait);
+
+    // t=0: 503 (+20s), t=20s: 503 (+20s), t=40s: 202 resets clock (+10s), t=50s: fresh 503 starts 60s window.
+    await vi.advanceTimersByTimeAsync(109_999);
+    expect(outcomes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe(false);
+    expect(outcomes).toEqual(["busy"]);
+  });
+
+  // fails without the fix: late busyDeadlineMs enablement did not enforce the window from the first 503.
+  it("keeps waiting on 503 when busyDeadlineMs is null and enforces the first-503 window if enabled mid-wait", async () => {
+    vi.useFakeTimers();
+    const outcomes: string[] = [];
+    let busyCap: number | null = null;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503, headers: { "Retry-After": "30" } })),
+    );
+
+    const waiting = waitForServedCopy("http://localhost/video.mp4?hf-proxy=h264", {
+      live: () => true,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: fakeSleep,
+      now: () => Date.now(),
+      busyDeadlineMs: () => busyCap,
+      onBusyPolicyChange: (cb: () => void) => {
+        listeners.add(cb);
+        return () => listeners.delete(cb);
+      },
+      onOutcome: (outcome: string) => outcomes.push(outcome),
+    } as CopyWait);
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(outcomes).toEqual([]);
+
+    // Host enables Retry mid-sleep at t=40s; 20s remain from the t=0 first 503.
+    busyCap = 60_000;
+    for (const cb of listeners) cb();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(outcomes).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await waiting).toBe(false);
+    expect(outcomes).toEqual(["busy"]);
+  });
+
+  // fails without the fix: signal abort did not cancel an active Retry-After sleep or fetch.
+  it("aborts sleep and in-flight fetch immediately when signal cancels", async () => {
+    vi.useFakeTimers();
+    const outcomes: string[] = [];
+    const controller = new AbortController();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(null, { status: 503, headers: { "Retry-After": "30" } })),
+    );
+
+    const waiting = waitForServedCopy("http://localhost/video.mp4?hf-proxy=h264", {
+      live: () => true,
+      deadlineMs: Number.POSITIVE_INFINITY,
+      sleep: fakeSleep,
+      now: () => Date.now(),
+      signal: controller.signal,
+      busyDeadlineMs: () => 60_000,
+      onOutcome: (outcome: string) => outcomes.push(outcome),
+    } as CopyWait);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    controller.abort();
+    expect(await waiting).toBe(false);
+    expect(outcomes).toEqual(["cancelled"]);
   });
 });

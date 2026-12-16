@@ -15,7 +15,7 @@ export function deriveCodecMapKey(el: HTMLMediaElement): string | null {
   return codecMapKeyOf(currentSrcValue(el));
 }
 
-function codecMapKeyOf(raw: string): string | null {
+export function codecMapKeyOf(raw: string): string | null {
   if (!raw) return null;
   let url: URL;
   try {

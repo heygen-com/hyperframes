@@ -515,6 +515,21 @@ describe("installRuntimeControlBridge", () => {
     );
   });
 
+  // fails without the fix: set-preview-quality drops canRetryCopies instead of forwarding it to the runtime.
+  it("forwards optional canRetryCopies boolean on set-preview-quality", () => {
+    const deps = {
+      ...createMockDeps(),
+      onSetPreviewQuality: vi.fn(),
+    };
+    const handler = installRuntimeControlBridge(deps);
+    handler(makeControlMessage("set-preview-quality", { level: 0.5, canRetryCopies: true }));
+    handler(makeControlMessage("set-preview-quality", { level: 0.5, canRetryCopies: false }));
+    handler(makeControlMessage("set-preview-quality", { level: 1, canRetryCopies: "yes" }));
+    expect(deps.onSetPreviewQuality).toHaveBeenNthCalledWith(1, 0.5, { canRetryCopies: true });
+    expect(deps.onSetPreviewQuality).toHaveBeenNthCalledWith(2, 0.5, { canRetryCopies: false });
+    expect(deps.onSetPreviewQuality).toHaveBeenNthCalledWith(3, 1);
+  });
+
   it("posts a ready message to window.parent on install", () => {
     // The bridge announces itself so the parent can replay any control
     // messages it posted before the iframe runtime's listener was installed.

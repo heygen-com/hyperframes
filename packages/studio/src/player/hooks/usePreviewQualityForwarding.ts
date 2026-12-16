@@ -1,15 +1,32 @@
 import { useEffect, type RefObject } from "react";
 import { usePlayerStore } from "../store/playerStore";
 import { postRuntimeControlMessage } from "../lib/runtimeProtocol";
+import { onPreviewPromoted } from "../sceneSwap";
 
-/** Sends the preview quality, and each retry, to the live preview; a reloaded preview asks again when it is ready. */
+/** Sends quality, Retry capability and each retry to the live preview; replays on reload or promotion. */
 export function usePreviewQualityForwarding(iframeRef: RefObject<HTMLIFrameElement | null>): void {
   const level = usePlayerStore((state) => state.previewQuality);
+  const canRetryCopies = usePlayerStore((state) => state.previewCopiesCanRetry);
   const retries = usePlayerStore((state) => state.previewCopiesRetry);
   useEffect(() => {
     const frame = iframeRef.current;
-    if (frame) postRuntimeControlMessage(frame.contentWindow, "set-preview-quality", { level });
-  }, [iframeRef, level]);
+    if (frame)
+      postRuntimeControlMessage(frame.contentWindow, "set-preview-quality", {
+        level,
+        canRetryCopies,
+      });
+  }, [iframeRef, level, canRetryCopies]);
+  useEffect(() => {
+    return onPreviewPromoted(document, ({ live }) => {
+      if (live !== iframeRef.current) return;
+      const state = usePlayerStore.getState();
+      state.setPreviewCopies(null);
+      postRuntimeControlMessage(live.contentWindow, "set-preview-quality", {
+        level: state.previewQuality,
+        canRetryCopies: state.previewCopiesCanRetry,
+      });
+    });
+  }, [iframeRef]);
   const factsRequests = usePlayerStore((state) => state.previewFactsRequests);
   useEffect(() => {
     const frame = iframeRef.current;

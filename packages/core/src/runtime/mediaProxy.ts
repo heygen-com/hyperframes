@@ -1,6 +1,6 @@
 import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
-import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
+import { wallClearInterval, wallClearTimeout, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { mediaElementTime } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
@@ -18,6 +18,7 @@ import { findInjectedRenderFrame } from "./renderFrameSibling";
 import type { RuntimeJson } from "./types";
 import { isVideoElement } from "./domRealm";
 import {
+  codecMapKeyOf,
   currentSrcValue,
   deriveCodecMapKey,
   lookupCodecMapEntry,
@@ -42,6 +43,7 @@ import {
   dropCopy,
   failedCopyElements,
   noteCopy,
+  repostPreviewCopies,
   setCopyReportingLevel,
 } from "./previewCopies";
 import { waitForServedProxy } from "./proxyWait";
@@ -55,6 +57,7 @@ import {
   previewCopyAddress,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
+  type CopyWaitOutcome,
   type PreviewProxyBox,
   type PreviewQuality,
   type PreviewSourceFacts,
@@ -104,11 +107,267 @@ type ProxyTrigger = "proactive" | "reactive" | "tertiary" | "light";
 // or the proxy itself failing) — one-shot per element, independent of
 // `swappedElements` so the proxy-failed case (which fires AFTER a real swap)
 // still gets its own single diagnostic.
-const unavailableDiagnosedElements = new WeakSet<HTMLMediaElement>();
+const unavailableDiagnosed = new WeakMap<HTMLMediaElement, Set<UnavailableReason>>();
 
 // Elements whose swap has started, with the src it started for. Until the copy is served they
 // keep that src, so nothing that reads it (timeline, player mirror) loads a copy still being made.
 const proxyRequested = new WeakMap<HTMLMediaElement, string | null>();
+
+const BUSY_COPY_CUTOFF_MS = 60_000;
+const BACKGROUND_BUSY_COOLDOWN_MS = 30_000;
+
+type PendingCopyRequest = {
+  id: number;
+  kind: "codec" | "light";
+  source: string;
+  originalAttr: string | null;
+  variant: string;
+  box: PreviewProxyBox | null;
+  href: string;
+  background: boolean;
+  trackCopy: boolean;
+  controller: AbortController;
+  releaseFullTurn: (() => void) | null;
+  forThisSource?: () => boolean;
+};
+
+type CopyNeed =
+  | { kind: "none" }
+  | {
+      kind: "codec" | "light";
+      source: string;
+      variant: string;
+      box: PreviewProxyBox | null;
+      facts: PreviewSourceFacts | null;
+      entry: MediaCodecMapEntry | null;
+      tracked: boolean;
+      canFailToRetry: boolean;
+    };
+
+let nextCopyRequestId = 0;
+const activeCopyRequests = new WeakMap<HTMLMediaElement, PendingCopyRequest>();
+const elementsWithActiveCopy = new Set<HTMLMediaElement>();
+const undecodableSource = new WeakMap<HTMLMediaElement, string>();
+const failedOnBusy = new Set<HTMLMediaElement>();
+const backgroundBusyCooldownUntil = new WeakMap<HTMLMediaElement, number>();
+let deferredCooldownTimer: ReturnType<typeof setTimeout> | null = null;
+let hostCanRetryCopies = false;
+const busyPolicyListeners = new Set<() => void>();
+
+function subscribeBusyPolicy(listener: () => void): () => void {
+  busyPolicyListeners.add(listener);
+  return () => busyPolicyListeners.delete(listener);
+}
+
+function notifyBusyPolicyChanged(): void {
+  for (const listener of [...busyPolicyListeners]) listener();
+}
+
+function isCurrentRequest(el: HTMLMediaElement, id: number): boolean {
+  return activeCopyRequests.get(el)?.id === id;
+}
+
+function registerCopyRequest(el: HTMLMediaElement, req: PendingCopyRequest): void {
+  cancelActiveCopyRequest(el);
+  activeCopyRequests.set(el, req);
+  elementsWithActiveCopy.add(el);
+}
+
+function clearCopyRequest(el: HTMLMediaElement, id: number): void {
+  if (!isCurrentRequest(el, id)) return;
+  activeCopyRequests.delete(el);
+  elementsWithActiveCopy.delete(el);
+}
+
+function cancelActiveCopyRequest(el: HTMLMediaElement, expectedId?: number): void {
+  const active = activeCopyRequests.get(el);
+  if (!active) return;
+  if (expectedId !== undefined && active.id !== expectedId) return;
+  activeCopyRequests.delete(el);
+  elementsWithActiveCopy.delete(el);
+  active.controller.abort();
+  const release = active.releaseFullTurn;
+  active.releaseFullTurn = null;
+  release?.();
+  if (active.forThisSource) dropStill(el, active.forThisSource);
+  if (active.background) backgroundLightJobs.delete(el);
+}
+
+function sameBox(a: PreviewProxyBox | null, b: PreviewProxyBox | null): boolean {
+  if (a === null || b === null) return a === b;
+  return a.width === b.width && a.height === b.height;
+}
+
+function isStaleSwap(el: HTMLMediaElement, attr: string | null): boolean {
+  return swappedElements.has(el) && !heldSwaps.has(el) && attr !== null && !isCopyAddress(attr);
+}
+
+function clearStaleSourceState(el: HTMLMediaElement): void {
+  const attr = el.getAttribute("src");
+  const boxed = boxedElements.get(el);
+  if (boxed && (!el.isConnected || attr !== boxed.href)) boxedElements.delete(el);
+  if (isStaleSwap(el, attr)) swappedElements.delete(el);
+  const recorded = undecodableSource.get(el);
+  if (recorded !== undefined && recorded !== unproxiedSrc(el)) undecodableSource.delete(el);
+}
+
+function copySourceOf(el: HTMLMediaElement): string | null {
+  const attr = unproxiedSrc(el);
+  if (attr !== null) return attr;
+  const boxed = boxedElements.get(el);
+  if (boxed && el.getAttribute("src") === boxed.href) return boxed.originalSrc;
+  const current = currentSrcValue(el);
+  return current || null;
+}
+
+function codecEntryOfSrc(src: string): MediaCodecMapEntry | null {
+  const map = window.__HF_MEDIA_CODEC_MAP__;
+  const key = codecMapKeyOf(src);
+  return map && key !== null ? lookupCodecMapEntry(key, map) : null;
+}
+
+function needsCodecProxy(
+  el: HTMLMediaElement,
+  source: string,
+  entry: MediaCodecMapEntry | null,
+): boolean {
+  if (undecodableSource.get(el) === source) return true;
+  if (!entry?.browserHostile) return false;
+  const canPlay = entry.representativeMime ? el.canPlayType(entry.representativeMime) : "";
+  return canPlay !== "probably" && canPlay !== "maybe";
+}
+
+function targetBoxForScale(el: HTMLMediaElement, scale: number | null): PreviewProxyBox | null {
+  const shown = scale === null ? null : shownBox(el, scale);
+  return shown && previewQuality < 1 ? scalePreviewProxyBox(shown, previewQuality) : shown;
+}
+
+function resolveLightCopyNeed(
+  source: string,
+  entry: MediaCodecMapEntry | null,
+  box: PreviewProxyBox | null,
+  scale: number | null,
+  options: { background?: boolean; trackCopy?: boolean },
+): CopyNeed {
+  if (capturePageIn(document)) return { kind: "none" };
+  const facts = sourceFactsOfSrc(source);
+  if (!facts) return { kind: "none" };
+  if (scale !== null && !(box && wantsLighterCopy(facts, box, previewQuality))) {
+    return { kind: "none" };
+  }
+  const isBg = options.background === true && options.trackCopy === false;
+  const tracked = previewQuality < 1 && !isBg;
+  return {
+    kind: "light",
+    source,
+    variant: copyVariant(entry),
+    box,
+    facts,
+    entry,
+    tracked,
+    canFailToRetry: tracked && hostCanRetryCopies,
+  };
+}
+
+function resolveCopyNeed(
+  el: HTMLMediaElement,
+  options: { background?: boolean; trackCopy?: boolean; scale?: number | null } = {},
+): CopyNeed {
+  if (!el.isConnected || isRenderMode(el) || !isVideoElement(el)) return { kind: "none" };
+  clearStaleSourceState(el);
+  const source = copySourceOf(el);
+  if (source === null) return { kind: "none" };
+  const entry = codecEntryOfSrc(source);
+  const scale = options.scale !== undefined ? options.scale : displayScale;
+  const box = targetBoxForScale(el, scale);
+  if (needsCodecProxy(el, source, entry)) {
+    return {
+      kind: "codec",
+      source,
+      variant: copyVariant(entry),
+      box,
+      facts: null,
+      entry,
+      tracked: true,
+      canFailToRetry: hostCanRetryCopies,
+    };
+  }
+  return resolveLightCopyNeed(source, entry, box, scale, options);
+}
+
+function busyDeadlineFor(el: HTMLMediaElement, light: boolean): number | null {
+  if (backgroundLightJobs.has(el)) return BUSY_COPY_CUTOFF_MS;
+  const trackedNow = !light || previewQuality < 1;
+  return trackedNow && hostCanRetryCopies ? BUSY_COPY_CUTOFF_MS : null;
+}
+
+function enqueueBackgroundCooldown(el: HTMLMediaElement): void {
+  backgroundBusyCooldownUntil.set(el, Date.now() + BACKGROUND_BUSY_COOLDOWN_MS);
+  if (previewQuality < 1 && el.isConnected && !deferredLightQueue.includes(el)) {
+    deferredLightQueue.push(el);
+  }
+  scheduleDeferredCooldownWake();
+}
+
+function scheduleDeferredCooldownWake(): void {
+  if (deferredCooldownTimer !== null) {
+    wallClearTimeout(deferredCooldownTimer);
+    deferredCooldownTimer = null;
+  }
+  if (previewQuality >= 1) return;
+  const now = Date.now();
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const el of deferredLightQueue) {
+    const until = backgroundBusyCooldownUntil.get(el);
+    if (until !== undefined && until > now && until < earliest) earliest = until;
+  }
+  if (!Number.isFinite(earliest)) return;
+  deferredCooldownTimer = wallSetTimeout(
+    () => {
+      deferredCooldownTimer = null;
+      scheduleDeferredLightDrain();
+    },
+    Math.max(0, earliest - now),
+  );
+}
+
+function dropCopyNeed(el: HTMLMediaElement): void {
+  failedOnBusy.delete(el);
+  backgroundBusyCooldownUntil.delete(el);
+  retryNext.delete(el);
+  const active = activeCopyRequests.get(el);
+  cancelActiveCopyRequest(el);
+  const boxed = boxedElements.get(el);
+  if (boxed?.light) {
+    restoreOriginal(el);
+    scheduleDeferredLightDrain();
+    return;
+  }
+  if (active && copiesMaking.get(el)) endCopyHold(el, active.originalAttr);
+  if (active && proxyRequested.get(el) === active.originalAttr) proxyRequested.delete(el);
+  pendingUpgrades.delete(el);
+  dropCopy(el);
+  kickFullLightQueue();
+  scheduleDeferredLightDrain();
+}
+
+function reconcileCopy(el: HTMLMediaElement, options: LightCopyOptions = {}): boolean {
+  const need = resolveCopyNeed(el, {
+    background: options.background === true,
+    trackCopy: options.trackCopy !== false,
+  });
+  if (need.kind === "none") {
+    dropCopyNeed(el);
+    return false;
+  }
+  if (boxedElements.has(el) && displayScale !== null) {
+    return keepSized(el, displayScale, options);
+  }
+  if (need.kind === "codec") {
+    return swapToProxy(el, need.entry, "reactive", undefined, options);
+  }
+  return swapToProxy(el, need.entry, "light", need.facts ?? undefined, options);
+}
 
 // Below 1, heavy files get lighter copies at the shown box times this level; at 1, files oversized for their box.
 let previewQuality: PreviewQuality = 1;
@@ -280,7 +539,19 @@ export function setProxyDisplayScale(scale: number): void {
   if (!(scale > 0) || !Number.isFinite(scale)) return;
   displayScale = scale;
   displayScaleArrived();
-  for (const el of boxedElements.keys()) keepSized(el, scale);
+  for (const el of [...boxedElements.keys()]) keepSized(el, scale);
+  for (const el of [...elementsWithActiveCopy]) {
+    if (boxedElements.has(el)) continue;
+    const active = activeCopyRequests.get(el);
+    if (active?.kind === "light" && resolveCopyNeed(el, { scale }).kind === "none") {
+      dropCopyNeed(el);
+    }
+  }
+  for (const el of [...failedOnBusy]) {
+    if (!boxedElements.has(el) && resolveCopyNeed(el, { scale }).kind === "none") {
+      dropCopyNeed(el);
+    }
+  }
 }
 
 function codecEntryOf(el: HTMLMediaElement): MediaCodecMapEntry | null {
@@ -313,7 +584,13 @@ function keepSized(el: HTMLMediaElement, scale: number, options: LightCopyOption
 }
 
 function dropUnneededCopy(el: HTMLMediaElement): void {
-  if (pendingUpgrades.delete(el)) noteCopy(el, "ready");
+  const hadPending = pendingUpgrades.delete(el);
+  const hadFailed = failedOnBusy.delete(el) || failedCopyElements().includes(el);
+  cancelActiveCopyRequest(el);
+  if (hadPending || hadFailed) {
+    noteCopy(el, "ready", null, boxedElements.get(el)?.light ?? true);
+    scheduleDeferredLightDrain();
+  }
 }
 
 function lightCopyNoLongerNeeded(el: HTMLMediaElement, needed: PreviewProxyBox): boolean {
@@ -333,6 +610,80 @@ function growOnly(needed: PreviewProxyBox, current: PreviewProxyBox): PreviewPro
   };
 }
 
+function applyBoxUpgradeOutcome(
+  el: HTMLMediaElement,
+  copy: BoxedCopy,
+  box: PreviewProxyBox | null,
+  href: string,
+  served: boolean,
+  outcome: CopyWaitOutcome,
+  tracked: boolean,
+  wasBackground: boolean,
+): void {
+  if (outcome === "busy") return settleBusyBoxUpgrade(el, copy, box, wasBackground);
+  if (served) {
+    failedOnBusy.delete(el);
+    if (tracked) noteCopy(el, "ready", null, copy.light);
+    loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
+    return;
+  }
+  if (tracked) noteCopy(el, "failed", null, copy.light);
+}
+
+function settleBoxUpgrade(
+  el: HTMLMediaElement,
+  req: PendingCopyRequest,
+  copy: BoxedCopy,
+  box: PreviewProxyBox | null,
+  href: string,
+  served: boolean,
+  outcome: CopyWaitOutcome,
+): void {
+  if (!isCurrentRequest(el, req.id)) return;
+  clearCopyRequest(el, req.id);
+  const wasBackground = backgroundLightJobs.delete(el);
+  const matchesUpgrade = pendingUpgrades.get(el) === href;
+  if (matchesUpgrade) pendingUpgrades.delete(el);
+  if (!matchesUpgrade || !el.isConnected || el.getAttribute("src") !== copy.href) {
+    dropCopy(el);
+    return;
+  }
+  applyBoxUpgradeOutcome(
+    el,
+    copy,
+    box,
+    href,
+    served,
+    outcome,
+    req.trackCopy || !wasBackground,
+    wasBackground,
+  );
+}
+
+function settleBusyBoxUpgrade(
+  el: HTMLMediaElement,
+  copy: BoxedCopy,
+  box: PreviewProxyBox | null,
+  wasBackground: boolean,
+): void {
+  const need = resolveCopyNeed(el, { background: wasBackground, trackCopy: !wasBackground });
+  if (need.kind === "none") {
+    dropCopyNeed(el);
+    return;
+  }
+  if (wasBackground) {
+    enqueueBackgroundCooldown(el);
+    return;
+  }
+  if (!need.canFailToRetry || need.source !== copy.originalSrc || !sameBox(need.box, box)) {
+    reconcileCopy(el);
+    return;
+  }
+  failedOnBusy.add(el);
+  noteCopy(el, "failed", null, copy.light);
+  emitUnavailableDiagnostic(el, "proxy_queue_busy", copy.originalSrc);
+}
+
 function requestBox(
   el: HTMLMediaElement,
   copy: BoxedCopy,
@@ -349,12 +700,31 @@ function requestBox(
   if (pendingUpgrades.get(el) === href) return false;
   pendingUpgrades.set(el, href);
   const background = options.background === true;
-  const track = () => options.trackCopy !== false || !backgroundLightJobs.has(el);
-  if (background && options.trackCopy === false) backgroundLightJobs.add(el);
+  const trackCopy = options.trackCopy !== false;
+  const req: PendingCopyRequest = {
+    id: ++nextCopyRequestId,
+    kind: copy.light ? "light" : "codec",
+    source: copy.originalSrc,
+    originalAttr: copy.href,
+    variant: copy.variant,
+    box,
+    href,
+    background: background && !trackCopy,
+    trackCopy,
+    controller: new AbortController(),
+    releaseFullTurn: null,
+  };
+  registerCopyRequest(el, req);
+  const track = () => trackCopy || !backgroundLightJobs.has(el);
+  if (req.background) backgroundLightJobs.add(el);
   else backgroundLightJobs.delete(el);
   const wanted = () =>
-    pendingUpgrades.get(el) === href && el.isConnected && el.getAttribute("src") === copy.href;
+    isCurrentRequest(el, req.id) &&
+    pendingUpgrades.get(el) === href &&
+    el.isConnected &&
+    el.getAttribute("src") === copy.href;
   if (track()) noteCopy(el, "making", null, copy.light);
+  const waitState: { outcome: CopyWaitOutcome } = { outcome: "failed" };
   void waitForServedProxy(
     href,
     wanted,
@@ -363,18 +733,21 @@ function requestBox(
     background,
     undefined,
     isPreviewPlaying,
+    {
+      signal: req.controller.signal,
+      busyDeadlineMs: () => busyDeadlineFor(el, copy.light),
+      onBusyPolicyChange: subscribeBusyPolicy,
+      onOutcome: (result) => {
+        waitState.outcome = result;
+      },
+    },
   )
-    .then((served) => {
-      if (wanted()) {
-        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light);
-        if (served) loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
-      } else if (pendingUpgrades.get(el) === href) {
-        dropCopy(el);
-      }
-      if (pendingUpgrades.get(el) === href) pendingUpgrades.delete(el);
-    })
+    .then((served) => settleBoxUpgrade(el, req, copy, box, href, served, waitState.outcome))
     .finally(() => {
-      backgroundLightJobs.delete(el);
+      if (isCurrentRequest(el, req.id)) {
+        clearCopyRequest(el, req.id);
+        if (req.background) backgroundLightJobs.delete(el);
+      }
       options.onSettled?.();
       scheduleDeferredLightDrain();
     });
@@ -420,6 +793,9 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
 
 function restoreOriginalNow(el: HTMLMediaElement): void {
   const original = swappedElements.get(el) ?? null;
+  cancelActiveCopyRequest(el);
+  failedOnBusy.delete(el);
+  backgroundBusyCooldownUntil.delete(el);
   for (const state of [
     boxedElements,
     pendingUpgrades,
@@ -707,6 +1083,7 @@ function appendProxyParam(
 type UnavailableReason =
   | "cross_origin"
   | "proxy_playback_failed"
+  | "proxy_queue_busy"
   | "browser_safe_codec"
   | "invalid_source_url";
 
@@ -714,6 +1091,8 @@ const UNAVAILABLE_NOTES: Record<UnavailableReason, string> = {
   cross_origin:
     "video reports zero decodable width but its source is cross-origin; no local proxy can be served for it",
   proxy_playback_failed: "the authoring proxy itself failed to decode; render output is unaffected",
+  proxy_queue_busy:
+    "the preview converter queue stayed busy past the wait window; retry once the queue clears",
   browser_safe_codec:
     "the file errored but its codec is browser-decodable; a proxy cannot help (the file itself is likely corrupt)",
   invalid_source_url: "the media source URL is malformed and cannot be proxied",
@@ -724,8 +1103,13 @@ function emitUnavailableDiagnostic(
   reason: UnavailableReason,
   asset: string,
 ): void {
-  if (unavailableDiagnosedElements.has(el)) return;
-  unavailableDiagnosedElements.add(el);
+  let seen = unavailableDiagnosed.get(el);
+  if (seen?.has(reason)) return;
+  if (!seen) {
+    seen = new Set();
+    unavailableDiagnosed.set(el, seen);
+  }
+  seen.add(reason);
   const note = UNAVAILABLE_NOTES[reason];
   const details: Record<string, RuntimeJson> = {
     asset,
@@ -848,6 +1232,7 @@ function holdFrameCaptures(until: Promise<unknown>): void {
 }
 
 type CopyJob = {
+  req: PendingCopyRequest;
   originalSrc: string;
   originalAttr: string | null;
   variant: string;
@@ -861,9 +1246,45 @@ type CopyJob = {
   heldForAnother: () => boolean;
 };
 
+function settleBusyMakeCopy(
+  el: HTMLMediaElement,
+  req: PendingCopyRequest,
+  wasBackground: boolean,
+  originalSrc: string,
+  finishCopy: () => void,
+): void {
+  const need = resolveCopyNeed(el, { background: wasBackground, trackCopy: !wasBackground });
+  if (need.kind === "none") {
+    failedOnBusy.delete(el);
+    dropCopy(el);
+    finishCopy();
+    return;
+  }
+  if (wasBackground) {
+    enqueueBackgroundCooldown(el);
+    finishCopy();
+    return;
+  }
+  if (
+    !need.canFailToRetry ||
+    need.source !== req.source ||
+    need.kind !== req.kind ||
+    !sameBox(need.box, req.box)
+  ) {
+    finishCopy();
+    reconcileCopy(el);
+    return;
+  }
+  failedOnBusy.add(el);
+  noteCopy(el, "failed", null, req.kind === "light");
+  emitUnavailableDiagnostic(el, "proxy_queue_busy", originalSrc);
+  finishCopy();
+}
+
 // fallow-ignore-next-line complexity
 async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null) {
   const {
+    req,
     originalSrc,
     originalAttr,
     variant,
@@ -880,14 +1301,18 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   const finishCopy = () => {
     if (settled) return;
     settled = true;
-    backgroundLightJobs.delete(el);
     onSettled?.();
     scheduleDeferredLightDrain();
   };
+  if (!isCurrentRequest(el, req.id)) {
+    finishCopy();
+    return;
+  }
   // Asked once the shown size is known, so the copy is made at that size and only once.
   const shown = scale === null ? null : shownBox(el, scale);
   const box = shown && level < 1 ? scalePreviewProxyBox(shown, level) : shown;
   if (lightFacts && !(box && wantsLighterCopy(lightFacts, box, level))) {
+    clearCopyRequest(el, req.id);
     if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
     finishCopy();
     return;
@@ -908,35 +1333,63 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     lightFacts !== undefined,
     retryNext.delete(el),
   );
+  req.box = box;
+  req.href = proxiedSrc;
   const light = lightFacts !== undefined;
-  if (background && !trackCopy) backgroundLightJobs.add(el);
+  if (req.background) backgroundLightJobs.add(el);
   else backgroundLightJobs.delete(el);
   const track = () => trackCopy || !backgroundLightJobs.has(el);
   if (track()) noteCopy(el, "making", null, light);
   const still =
     light && !heldForCopy.has(el)
       ? undefined
-      : () => showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
+      : () =>
+          isCurrentRequest(el, req.id) &&
+          showStill(el, originalSrc, variant, box, light, forThisSource, proxiedSrc);
   if (still) stillsWhenDue.set(el, still);
   const releaseFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : null;
+  if (!isCurrentRequest(el, req.id)) {
+    releaseFullTurn?.();
+    finishCopy();
+    return;
+  }
+  req.releaseFullTurn = releaseFullTurn;
   let served = false;
+  const waitState: { outcome: CopyWaitOutcome } = { outcome: "failed" };
   try {
     if (!light || level < 1 || releaseFullTurn !== null) {
       served = await waitForServedProxy(
         proxiedSrc,
         live,
-        (fraction) => track() && noteCopy(el, "making", fraction, light),
+        (fraction) =>
+          isCurrentRequest(el, req.id) && track() && noteCopy(el, "making", fraction, light),
         () => isActiveAtPlayhead(el),
         background,
         still,
         isPreviewPlaying,
+        {
+          signal: req.controller.signal,
+          busyDeadlineMs: () => busyDeadlineFor(el, light),
+          onBusyPolicyChange: subscribeBusyPolicy,
+          onOutcome: (result) => {
+            waitState.outcome = result;
+          },
+        },
       );
     }
   } finally {
-    releaseFullTurn?.();
+    const release = req.releaseFullTurn;
+    req.releaseFullTurn = null;
+    release?.();
   }
+  if (!isCurrentRequest(el, req.id)) {
+    finishCopy();
+    return;
+  }
+  clearCopyRequest(el, req.id);
+  const wasBackground = backgroundLightJobs.delete(el);
   if (stillsWhenDue.get(el) === still) stillsWhenDue.delete(el);
-  const wanted = live();
+  const wanted = forThisSource() && (!lightFacts || previewQuality === level);
   if (!served || !wanted) sizedBeforeCopy.delete(el);
   if (copiesMaking.get(el) === forThisSource && !heldForAnother())
     endCopyHold(el, served && wanted ? null : originalAttr);
@@ -955,15 +1408,21 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
     finishCopy();
     return;
   }
+  if (waitState.outcome === "busy") {
+    dropStill(el, forThisSource);
+    if (proxyRequested.get(el) === originalAttr) proxyRequested.delete(el);
+    settleBusyMakeCopy(el, req, wasBackground, originalSrc, finishCopy);
+    return;
+  }
   if (!served) {
     dropStill(el, forThisSource);
-    if (track()) noteCopy(el, "failed", null, light);
+    if (trackCopy || !wasBackground) noteCopy(el, "failed", null, light);
     emitUnavailableDiagnostic(el, "proxy_playback_failed", originalSrc);
     finishCopy();
     return;
   }
-  const tracked = track();
-  if (tracked) noteCopy(el, "ready", null, light);
+  failedOnBusy.delete(el);
+  if (trackCopy || !wasBackground) noteCopy(el, "ready", null, light);
   swappedElements.set(el, held ? originalAttr : unproxiedSrc(el));
   loadProxy(el, proxiedSrc, originalSrc, variant, box, lightFacts !== undefined);
   // The shown size may have grown while this copy was being made.
@@ -1021,7 +1480,7 @@ export function swapToProxy(
   if (swappedElements.has(el)) return false;
   giveBackWhenDue(el);
   if (proxyRequested.has(el) && proxyRequested.get(el) === el.getAttribute("src")) return false;
-  const originalSrc = currentSrcValue(el);
+  const originalSrc = currentSrcValue(el) || (copySourceOf(el) ?? "");
   const variant = copyVariant(entry);
   try {
     new URL(originalSrc, document.baseURI);
@@ -1030,17 +1489,33 @@ export function swapToProxy(
     emitUnavailableDiagnostic(el, "invalid_source_url", originalSrc);
     return false;
   }
-  const originalAttr = el.getAttribute("src");
+  const originalAttr = el.getAttribute("src") ?? heldForCopy.get(el)?.written ?? null;
   proxyRequested.set(el, originalAttr);
   const level = previewQuality;
   // A lighter copy waits for no level but its own; a copy the file cannot play without finishes at any level.
-  const source = unproxiedSrc(el);
+  const source = unproxiedSrc(el) ?? originalSrc;
+  const req: PendingCopyRequest = {
+    id: ++nextCopyRequestId,
+    kind: lightFacts ? "light" : "codec",
+    source,
+    originalAttr,
+    variant,
+    box: null,
+    href: "",
+    background: options.background === true && options.trackCopy === false,
+    trackCopy: options.trackCopy !== false,
+    controller: new AbortController(),
+    releaseFullTurn: null,
+  };
+  registerCopyRequest(el, req);
   const forThisSource = () => {
     if (!el.isConnected) return false;
     if (el.getAttribute("src") !== null) return el.getAttribute("src") === originalAttr;
     return heldForCopy.has(el) ? unproxiedSrc(el) === source : originalAttr === null;
   };
-  const live = () => forThisSource() && (!lightFacts || previewQuality === level);
+  req.forThisSource = forThisSource;
+  const live = () =>
+    isCurrentRequest(el, req.id) && forThisSource() && (!lightFacts || previewQuality === level);
   let settled = false;
   const onSettled = () => {
     if (settled) return;
@@ -1048,6 +1523,7 @@ export function swapToProxy(
     options.onSettled?.();
   };
   const job: CopyJob = {
+    req,
     originalSrc,
     originalAttr,
     variant,
@@ -1066,7 +1542,10 @@ export function swapToProxy(
     .then((scale) => makeCopy(el, job, scale))
     .finally(() => {
       if (copiesMaking.get(el) === forThisSource) copiesMaking.delete(el);
-      backgroundLightJobs.delete(el);
+      if (isCurrentRequest(el, req.id)) {
+        clearCopyRequest(el, req.id);
+        if (req.background) backgroundLightJobs.delete(el);
+      }
       onSettled();
       scheduleDeferredLightDrain();
     });
@@ -1104,6 +1583,9 @@ export function swapToProxy(
 export function maybeProxyProactively(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
   if (!isVideoElement(el)) return playSoundOnly(el);
+  clearStaleSourceState(el);
+  const active = activeCopyRequests.get(el);
+  if (active && active.source !== unproxiedSrc(el)) dropCopyNeed(el);
   if (swappedElements.has(el)) return;
   const entry = codecEntryOf(el);
   const canPlay = entry?.representativeMime ? el.canPlayType(entry.representativeMime) : "";
@@ -1138,7 +1620,8 @@ function lightenIfHeavy(
     holdForCaptureStill(el);
     return false;
   }
-  const facts = sourceFactsOf(el);
+  const src = copySourceOf(el);
+  const facts = src ? sourceFactsOfSrc(src) : null;
   return facts ? swapToProxy(el, entry, "light", facts, options) : false;
 }
 
@@ -1212,19 +1695,53 @@ function decodeItsFile(el: HTMLMediaElement, file: string): void {
 function applyPreviewQuality(el: HTMLMediaElement, options: LightCopyOptions = {}): boolean {
   if (isRenderMode(el) || !isVideoElement(el)) return false;
   if (boxedElements.has(el) && displayScale !== null) return keepSized(el, displayScale, options);
-  return lightenIfHeavy(el, codecEntryOf(el), options);
+  const src = copySourceOf(el);
+  return lightenIfHeavy(el, src ? codecEntryOfSrc(src) : codecEntryOf(el), options);
 }
 
 function promoteOnScreenCopy(el: HTMLMediaElement): void {
+  const hadCooldown = backgroundBusyCooldownUntil.delete(el);
   const index = deferredLightQueue.indexOf(el);
   if (index !== -1) {
     deferredLightQueue.splice(index, 1);
-    applyPreviewQuality(el);
+    reconcileCopy(el);
     return;
   }
   if (backgroundLightJobs.delete(el)) {
     noteCopy(el, "making", null, true);
+    notifyBusyPolicyChanged();
+    return;
   }
+  if (hadCooldown) reconcileCopy(el);
+}
+
+function isOnBackgroundCooldown(el: HTMLMediaElement, now: number): boolean {
+  const until = backgroundBusyCooldownUntil.get(el);
+  if (until === undefined) return false;
+  if (until <= now) {
+    backgroundBusyCooldownUntil.delete(el);
+    return false;
+  }
+  return true;
+}
+
+function takeNextEligibleDeferred(): HTMLMediaElement | undefined {
+  const now = Date.now();
+  const ready = deferredLightQueue.filter(
+    (el) => el.isConnected && !isOnBackgroundCooldown(el, now),
+  );
+  for (let i = deferredLightQueue.length - 1; i >= 0; i -= 1) {
+    if (!deferredLightQueue[i]!.isConnected) deferredLightQueue.splice(i, 1);
+  }
+  if (ready.length === 0) {
+    scheduleDeferredCooldownWake();
+    return undefined;
+  }
+  const next = takeNextDue(ready, (el) => el);
+  if (!next) return undefined;
+  const idx = deferredLightQueue.indexOf(next);
+  if (idx !== -1) deferredLightQueue.splice(idx, 1);
+  return next;
 }
 
 function canDrainDeferredLight(): boolean {
@@ -1241,8 +1758,8 @@ function scheduleDeferredLightDrain(): void {
   if (!canDrainDeferredLight()) return;
   const gen = deferredDrainGen;
   while (deferredLightQueue.length > 0) {
-    const next = takeNextDue(deferredLightQueue, (el) => el)!;
-    if (!next.isConnected) continue;
+    const next = takeNextEligibleDeferred();
+    if (!next) return;
     deferredDraining = true;
     const started = applyPreviewQuality(next, {
       background: true,
@@ -1258,22 +1775,39 @@ function scheduleDeferredLightDrain(): void {
   }
 }
 
-/** The host's preview quality: below 1, heavy videos play lighter copies at the shown box times the level. */
-export function setPreviewQuality(level: number): void {
-  if (!isPreviewQuality(level) || level === previewQuality) return;
-  previewQuality = level;
+function updateHostRetryCapability(canRetryCopies: boolean | undefined): HTMLMediaElement[] {
+  if (canRetryCopies === undefined || canRetryCopies === hostCanRetryCopies) return [];
+  const withdrew = hostCanRetryCopies && !canRetryCopies;
+  hostCanRetryCopies = canRetryCopies;
+  notifyBusyPolicyChanged();
+  if (!withdrew) return [];
+  const toResume = [...failedOnBusy];
+  failedOnBusy.clear();
+  return toResume;
+}
+
+function cancelActiveLightRequests(releaseHold: boolean): void {
+  for (const el of [...elementsWithActiveCopy]) {
+    const active = activeCopyRequests.get(el);
+    if (active?.kind !== "light") continue;
+    cancelActiveCopyRequest(el);
+    if (releaseHold && copiesMaking.get(el)) endCopyHold(el, active.originalAttr);
+    if (proxyRequested.get(el) === active.originalAttr) proxyRequested.delete(el);
+  }
+}
+
+function resetDeferredLightState(level: PreviewQuality): void {
   deferredLightQueue = [];
   deferredLightLevel = level;
   deferredDraining = false;
   deferredDrainGen += 1;
-  releaseStaleFullLightWaiters();
-  setCopyReportingLevel(level);
-  restartPlaybackHealth();
-  const videos = [...document.querySelectorAll("video")];
-  if (level >= 1) {
-    for (const el of videos) applyPreviewQuality(el);
-    return;
+  if (deferredCooldownTimer !== null) {
+    wallClearTimeout(deferredCooldownTimer);
+    deferredCooldownTimer = null;
   }
+}
+
+function queueLowerQualityVideos(videos: HTMLVideoElement[]): void {
   const now = playheadSeconds();
   const onScreen = videos.filter((el) => isClipOnScreen(el, now));
   const pool = [...videos];
@@ -1286,6 +1820,38 @@ export function setPreviewQuality(level: number): void {
     if (applyPreviewQuality(el)) started += 1;
   }
   if (started === 0) scheduleDeferredLightDrain();
+}
+
+function resumeDisconnectedSafe(elements: HTMLMediaElement[], codecOnly = false): void {
+  for (const el of elements) {
+    if (!el.isConnected) continue;
+    if (codecOnly && resolveCopyNeed(el).kind !== "codec") continue;
+    reconcileCopy(el);
+  }
+}
+
+/** The host's preview quality: below 1, heavy videos play lighter copies at the shown box times the level. */
+export function setPreviewQuality(level: number, options?: { canRetryCopies?: boolean }): void {
+  const resumed = updateHostRetryCapability(options?.canRetryCopies);
+  if (!isPreviewQuality(level)) return resumeDisconnectedSafe(resumed);
+  if (level === previewQuality) {
+    resumeDisconnectedSafe(resumed);
+    if (options?.canRetryCopies !== undefined) repostPreviewCopies();
+    return;
+  }
+  previewQuality = level;
+  resetDeferredLightState(level);
+  cancelActiveLightRequests(level >= 1);
+  releaseStaleFullLightWaiters();
+  setCopyReportingLevel(level);
+  restartPlaybackHealth();
+  resumeDisconnectedSafe(resumed, true);
+  const videos = [...document.querySelectorAll("video")];
+  if (level >= 1) {
+    for (const el of videos) applyPreviewQuality(el);
+    return;
+  }
+  queueLowerQualityVideos(videos);
 }
 
 /** The lower levels at which at least one video would get a lighter copy, by the same rule that makes them. */
@@ -1308,8 +1874,10 @@ export function levelsWithLighterCopies(): PreviewQuality[] {
 const COPY_AHEAD_CHECK_MS = 2000;
 const COPY_AHEAD_LEVEL: PreviewQuality = 0.5;
 let copiesAheadTimer: ReturnType<typeof setInterval> | null = null;
+let copiesAheadController: AbortController | null = null;
 let makingCopyAhead = false;
 const copiesAheadDone = new Set<string>();
+const copiesAheadCooldownUntil = new Map<string, number>();
 
 function copyAheadBox(el: HTMLMediaElement, isShown: (el: HTMLMediaElement) => boolean) {
   if (displayScale === null || !isShown(el) || swappedElements.has(el)) return null;
@@ -1317,16 +1885,32 @@ function copyAheadBox(el: HTMLMediaElement, isShown: (el: HTMLMediaElement) => b
   return shown && scalePreviewProxyBox(shown, COPY_AHEAD_LEVEL);
 }
 
+function copyAheadHref(
+  el: HTMLMediaElement,
+  isShown: (el: HTMLMediaElement) => boolean,
+  now: number,
+): string | null {
+  const facts = sourceFactsOf(el);
+  const box = facts && copyAheadBox(el, isShown);
+  if (!facts || !box || !isHeavyForPreview(facts, box)) return null;
+  const href = appendProxyParam(
+    currentSrcValue(el),
+    copyVariant(codecEntryOf(el)),
+    box,
+    true,
+    false,
+  );
+  if (copiesAheadDone.has(href) || (copiesAheadCooldownUntil.get(href) ?? 0) > now) return null;
+  return href;
+}
+
 /** The 1/2 copy of a clip on screen that is heavy at that size, not yet made. */
 function nextCopyAhead(isShown: (el: HTMLMediaElement) => boolean): string | null {
   if (previewQuality < 1) return null;
+  const now = Date.now();
   for (const el of document.querySelectorAll("video")) {
-    const facts = sourceFactsOf(el);
-    const box = facts && copyAheadBox(el, isShown);
-    if (!facts || !box || !isHeavyForPreview(facts, box)) continue;
-    const variant = copyVariant(codecEntryOf(el));
-    const href = appendProxyParam(currentSrcValue(el), variant, box, true, false);
-    if (!copiesAheadDone.has(href)) return href;
+    const href = copyAheadHref(el, isShown, now);
+    if (href !== null) return href;
   }
   return null;
 }
@@ -1339,6 +1923,8 @@ export function setCopiesAhead(
 ): void {
   if (copiesAheadTimer !== null) wallClearInterval(copiesAheadTimer);
   copiesAheadTimer = null;
+  copiesAheadController?.abort();
+  copiesAheadController = null;
   if (!on) return;
   const live = () => copiesAheadTimer !== null && !isBusy();
   const check = () => {
@@ -1346,9 +1932,23 @@ export function setCopiesAhead(
     const href = nextCopyAhead(isShown);
     if (href === null) return;
     makingCopyAhead = true;
-    void waitForServedProxy(href, live, undefined, undefined, true).then((served) => {
+    const controller = new AbortController();
+    copiesAheadController = controller;
+    const waitState: { outcome: CopyWaitOutcome } = { outcome: "failed" };
+    void waitForServedProxy(href, live, undefined, undefined, true, undefined, undefined, {
+      signal: controller.signal,
+      busyDeadlineMs: () => BUSY_COPY_CUTOFF_MS,
+      onOutcome: (result) => {
+        waitState.outcome = result;
+      },
+    }).then((served) => {
+      if (copiesAheadController === controller) copiesAheadController = null;
       makingCopyAhead = false;
-      if (served || live()) copiesAheadDone.add(href);
+      if (waitState.outcome === "busy") {
+        copiesAheadCooldownUntil.set(href, Date.now() + BACKGROUND_BUSY_COOLDOWN_MS);
+        return;
+      }
+      if (served || (waitState.outcome !== "cancelled" && live())) copiesAheadDone.add(href);
     });
   };
   copiesAheadTimer = wallSetInterval(check, COPY_AHEAD_CHECK_MS);
@@ -1381,15 +1981,12 @@ export function describeVideoSources(): Array<{
 /** Asks again for the copies that failed, telling the server to forget why they did. */
 export function retryPreviewCopies(): void {
   for (const el of failedCopyElements()) {
+    failedOnBusy.delete(el);
+    backgroundBusyCooldownUntil.delete(el);
     retryNext.add(el);
     proxyRequested.delete(el);
     pendingUpgrades.delete(el);
-    const map = window.__HF_MEDIA_CODEC_MAP__;
-    const key = deriveCodecMapKey(el);
-    const entry = map && key !== null ? lookupCodecMapEntry(key, map) : null;
-    if (boxedElements.has(el) && displayScale !== null) keepSized(el, displayScale);
-    else if (entry?.browserHostile) swapToProxy(el, entry, "reactive");
-    else lightenIfHeavy(el, entry);
+    reconcileCopy(el);
   }
 }
 
@@ -1446,5 +2043,7 @@ function swapOrDiagnose(el: HTMLMediaElement, trigger: ProxyTrigger): void {
     emitUnavailableDiagnostic(el, "browser_safe_codec", src);
     return;
   }
+  const authored = unproxiedSrc(el);
+  if (authored !== null) undecodableSource.set(el, authored);
   swapToProxy(el, entry, trigger);
 }

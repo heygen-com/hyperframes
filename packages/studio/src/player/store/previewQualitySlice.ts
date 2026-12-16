@@ -51,6 +51,8 @@ export interface PreviewQualitySlice {
   /** Bumped by retryPreviewCopies; the preview owner forwards each bump to the runtime. */
   previewCopiesRetry: number;
   retryPreviewCopies: () => void;
+  previewCopiesCanRetry: boolean;
+  setPreviewCopiesCanRetry: (canRetry: boolean) => void;
   playbackHealth: PlaybackHealth | null;
   setPlaybackHealth: (health: PlaybackHealth | null) => void;
   previewFacts: PreviewFacts | null;
@@ -90,6 +92,8 @@ export function createPreviewQualitySlice(
     previewCopiesRetry: 0,
     retryPreviewCopies: () =>
       set((state) => ({ previewCopiesRetry: state.previewCopiesRetry + 1 })),
+    previewCopiesCanRetry: false,
+    setPreviewCopiesCanRetry: (previewCopiesCanRetry) => set({ previewCopiesCanRetry }),
     playbackHealth: null,
     setPlaybackHealth: (playbackHealth) => set({ playbackHealth }),
     previewFacts: null,

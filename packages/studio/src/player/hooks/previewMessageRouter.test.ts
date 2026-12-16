@@ -210,9 +210,33 @@ describe("preview quality messages", () => {
     routeMessage({ source: "hf-preview", type: "ready" }, { postMessage });
 
     expect(postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ action: "set-preview-quality", level: 0.25 }),
+      expect.objectContaining({
+        action: "set-preview-quality",
+        level: 0.25,
+        canRetryCopies: false,
+      }),
       "*",
     );
+    usePlayerStore.getState().setPreviewQuality(1);
+  });
+
+  // fails without the fix: ready replay omitted canRetryCopies so reloaded frames lost Retry support.
+  it("replays canRetryCopies on ready when the host advertises Retry", () => {
+    usePlayerStore.getState().setPreviewQuality(0.5);
+    usePlayerStore.getState().setPreviewCopiesCanRetry(true);
+    const postMessage = vi.fn();
+
+    routeMessage({ source: "hf-preview", type: "ready" }, { postMessage });
+
+    expect(postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: "set-preview-quality",
+        level: 0.5,
+        canRetryCopies: true,
+      }),
+      "*",
+    );
+    usePlayerStore.getState().setPreviewCopiesCanRetry(false);
     usePlayerStore.getState().setPreviewQuality(1);
   });
 });

@@ -2683,16 +2683,16 @@ describe("preview quality: lighter copies of heavy files", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(asked).toEqual(["/a1.mp4", "/b.mp4"]);
 
-      // Reassign a while /a1.mp4 is still sleeping on its 5s Retry-After; finish /b.mp4 at 1s.
+      // Reassign a while /a1.mp4 is still sleeping on its 5s Retry-After; cancelling /a1.mp4 frees its slot.
       a.setAttribute("src", "/a2.mp4");
       staged.swapToProxy(a, null, "light", HEAVY);
-      ready.add("/b.mp4");
-      await vi.advanceTimersByTimeAsync(1_000);
-      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4"]));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/c.mp4"]));
 
-      // When /a1.mp4 wakes at 5s and exits, only /c.mp4 takes its slot; /a2.mp4 keeps its slot so /d.mp4 stays queued.
-      await vi.advanceTimersByTimeAsync(4_000);
-      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/a2.mp4", "/c.mp4"]));
+      // Finishing /b.mp4 at 1s lets /a2.mp4 take its slot; cap of two holds through 5s so /d.mp4 stays queued.
+      ready.add("/b.mp4");
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(new Set(asked)).toEqual(new Set(["/a1.mp4", "/b.mp4", "/c.mp4", "/a2.mp4"]));
     });
 
     it("keeps a file deeper than 8 bits held where the browser does not name its codec at that depth", async () => {
@@ -3577,6 +3577,460 @@ describe("preview quality: lighter copies of heavy files", () => {
     await settle();
 
     expect(isProxied(el)).toBe(false);
+  });
+
+  describe("bounded 503 converter queue waits and reconciliation", () => {
+    const busyResponse = (retryAfter = "15") =>
+      new Response(null, { status: 503, headers: { "Retry-After": retryAfter } });
+
+    const lastCopies = (posted: typeof postRuntimeMessageMock) =>
+      posted.mock.calls
+        .map(([message]) => message)
+        .filter((message) => message.type === "preview-copies")
+        .at(-1);
+
+    const diagnostics = (posted: ReturnType<typeof vi.mocked<typeof postRuntimeMessage>>) =>
+      posted.mock.calls.map(([msg]) => msg).filter((msg) => msg.type === "diagnostic");
+
+    // fails without the fix: foreground clips polled 503 forever even when the host advertised Retry.
+    it("stops a tracked foreground clip after 60s of 503s with proxy_queue_busy when host advertises Retry, and recovers on retry", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => (busy ? busyResponse("15") : new Response("x", { status: 206 }))),
+      );
+      const { video, setPreviewQuality, retryPreviewCopies, posted } = await stage({
+        "/video.mp4": HEAVY,
+      });
+      const el = video();
+
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 0 } });
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(lastCopies(posted)).toMatchObject({
+        copies: { total: 1, ready: 0, failed: 1, error: "failed" },
+      });
+      expect(diagnostics(posted)).toContainEqual(
+        expect.objectContaining({
+          code: "runtime_media_proxy_unavailable",
+          details: expect.objectContaining({ reason: "proxy_queue_busy" }),
+        }),
+      );
+      expect(
+        diagnostics(posted).some(
+          (msg) =>
+            msg.type === "diagnostic" &&
+            msg.code === "runtime_media_proxy_unavailable" &&
+            msg.details.reason === "proxy_playback_failed",
+        ),
+      ).toBe(false);
+
+      busy = false;
+      retryPreviewCopies();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(isProxied(el)).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 1, failed: 0 } });
+    });
+
+    it("keeps foreground clips waiting past 60s of 503s when host does not advertise Retry", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => (busy ? busyResponse("15") : new Response("x", { status: 206 }))),
+      );
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      const el = video();
+
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 0 } });
+
+      busy = false;
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(isProxied(el)).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 1, failed: 0 } });
+    });
+
+    // fails without the fix: resizing past light-copy need during 503 wait or before Retry left failed rows stuck.
+    it("drops the copy row instead of failing when resize removes light copy need during 503 wait or before Retry", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => busyResponse("15")),
+      );
+      const { video, setPreviewQuality, setProxyDisplayScale, retryPreviewCopies, posted } =
+        await stage({ "/video.mp4": MID });
+      const { copiesReady } = await import("./previewCopies");
+      const el = video();
+
+      // Case A: resize during 503 wait cancels wait and drops row without marking failed.
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(copiesReady()).toBe(false);
+
+      setProxyDisplayScale(4);
+      await vi.advanceTimersByTimeAsync(50_000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: null });
+      expect(diagnostics(posted)).toHaveLength(0);
+
+      // Case B: after busy cutoff at small scale, layout grows before clicking Retry; Retry drops failed row.
+      setProxyDisplayScale(1);
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(1, {
+        canRetryCopies: true,
+      });
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(62_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 1 } });
+
+      // Simulate DOM layout growth without setProxyDisplayScale so the clip still sits failed until Retry.
+      el.getBoundingClientRect = () => ({ width: 4000, height: 2400 }) as DOMRect;
+      retryPreviewCopies();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: null });
+    });
+
+    // fails without the fix: retryPreviewCopies flipped playable HEVC light copies into codec fallbacks.
+    it("retries a playable HEVC clip at lowered quality as a light copy instead of flipping to a codec proxy", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          asked.push(String(url));
+          return busy ? busyResponse("15") : new Response("x", { status: 206 });
+        }),
+      );
+      const { video, setPreviewQuality, retryPreviewCopies } = await stage(
+        { "/hevc.mp4": HEAVY },
+        { "/hevc.mp4": HEVC_ENTRY },
+      );
+      const el = video("/hevc.mp4");
+      stubCanPlayType(el, "probably");
+
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(62_000);
+
+      asked.length = 0;
+      busy = false;
+      retryPreviewCopies();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked.length).toBeGreaterThan(0);
+      expect(asked[0]).toContain("hf-proxy-light=1");
+      expect(el.src).toContain("hf-proxy-light=1");
+    });
+
+    // fails without the fix: retryPreviewCopies was a no-op for an unlisted undecodable video with no facts.
+    it("retries an unlisted undecodable video with no codec map entry or size facts after a 503 cutoff", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          asked.push(String(url));
+          return busy ? busyResponse("15") : new Response("x", { status: 206 });
+        }),
+      );
+      const { video, setPreviewQuality, handleMetadataForProxy, retryPreviewCopies, posted } =
+        await stage({}, {});
+      const el = video("/mystery.mov");
+      Object.defineProperty(el, "videoWidth", { configurable: true, value: 0 });
+
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(1, {
+        canRetryCopies: true,
+      });
+      handleMetadataForProxy(el);
+      await vi.advanceTimersByTimeAsync(62_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 1 } });
+
+      asked.length = 0;
+      busy = false;
+      retryPreviewCopies();
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(asked[0]).toContain("hf-proxy=auto");
+      expect(asked[0]).toContain("hf-proxy-retry=1");
+      expect(isProxied(el)).toBe(true);
+    });
+
+    // fails without the fix: an old request finishing after a source swap clobbers the replacement.
+    it("fences late completion and cleanup of an old request after a source swap", async () => {
+      vi.useFakeTimers();
+      const resolvers: Array<{ url: string; resolve: (res: Response) => void }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(
+          (url: string) =>
+            new Promise<Response>((resolve) => {
+              resolvers.push({ url: String(url), resolve });
+            }),
+        ),
+      );
+      const { video, setPreviewQuality, maybeProxyProactively, posted } = await stage({
+        "/old.mp4": HEAVY,
+        "/new.mp4": HEAVY,
+      });
+      const { unproxiedSrc: liveUnproxiedSrc } = await import("./proxySrc");
+      const el = video("/old.mp4");
+
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolvers[0]?.url).toContain("/old.mp4");
+
+      // Swap source mid-flight and start the replacement request before old resolves.
+      el.setAttribute("src", "/new.mp4");
+      maybeProxyProactively(el);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(resolvers.some((r) => r.url.includes("/new.mp4"))).toBe(true);
+
+      // Old request resolves late with 206; must leave replacement intact and not load /old.mp4 proxy.
+      resolvers[0]!.resolve(new Response("old", { status: 206 }));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(liveUnproxiedSrc(el)).toBe("/new.mp4");
+      expect(isProxied(el)).toBe(false);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 0, failed: 0 } });
+
+      // Replacement resolves and takes over cleanly.
+      const replacement = resolvers.find((r) => r.url.includes("/new.mp4"))!;
+      replacement.resolve(new Response("new", { status: 206 }));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(el.src).toContain("/new.mp4");
+      expect(isProxied(el)).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 1, failed: 0 } });
+    });
+
+    // fails without the fix: untracked off-screen light copies waited forever on 503 and blocked later clips.
+    it("yields an off-screen background light copy with cooldown on 503 so later clips drain, and promotes immediately on screen", async () => {
+      vi.useFakeTimers();
+      const busyPaths = new Set(["/off1.mp4"]);
+      const readyPaths = new Set(["/on.mp4", "/off2.mp4"]);
+      const asked: Array<{ path: string; priority: string | undefined }> = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string, init?: RequestInit) => {
+          const parsed = new URL(String(url), document.baseURI);
+          const headers = (init?.headers ?? {}) as Record<string, string>;
+          asked.push({ path: parsed.pathname, priority: headers["X-HF-Proxy-Priority"] });
+          if (busyPaths.has(parsed.pathname)) return busyResponse("15");
+          if (readyPaths.has(parsed.pathname)) return new Response("x", { status: 206 });
+          return new Response(null, { status: 202, headers: { "Retry-After": "1" } });
+        }),
+      );
+      const staged = await stage({ "/on.mp4": HEAVY, "/off1.mp4": HEAVY, "/off2.mp4": HEAVY });
+      const { syncRuntimeMedia } = await import("./media");
+      const { decideFileTurn } = await import("./mediaProxy");
+      const { copiesReady } = await import("./previewCopies");
+      const on = staged.video("/on.mp4");
+      const off1 = staged.video("/off1.mp4");
+      const off2 = staged.video("/off2.mp4");
+      for (const el of [on, off1, off2]) el.play = vi.fn(() => Promise.resolve());
+      syncRuntimeMedia({
+        clips: [
+          {
+            el: on,
+            start: 0,
+            mediaStart: 0,
+            duration: 10,
+            end: 10,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off1,
+            start: 20,
+            mediaStart: 0,
+            duration: 10,
+            end: 30,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+          {
+            el: off2,
+            start: 40,
+            mediaStart: 0,
+            duration: 10,
+            end: 50,
+            volume: null,
+            playbackRate: 1,
+            loop: false,
+            sourceDuration: null,
+          },
+        ],
+        timeSeconds: 1,
+        playing: false,
+        playbackRate: 1,
+      });
+
+      (staged.setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(
+        0.5,
+        { canRetryCopies: true },
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(isProxied(on)).toBe(true);
+      expect(copiesReady()).toBe(true);
+
+      // off1 hits 60s of 503s, yields with cooldown without marking failed, and off2 drains.
+      await vi.advanceTimersByTimeAsync(62_000);
+      expect(copiesReady()).toBe(true);
+      expect(lastCopies(staged.posted)).toMatchObject({
+        copies: { total: 1, ready: 1, failed: 0 },
+      });
+      expect(isProxied(off2)).toBe(true);
+
+      // Scrubbing onto off1 during cooldown cancels cooldown immediately and fetches in foreground.
+      busyPaths.delete("/off1.mp4");
+      readyPaths.add("/off1.mp4");
+      asked.length = 0;
+      decideFileTurn(off1, true);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(asked.some((a) => a.path === "/off1.mp4")).toBe(true);
+      expect(isProxied(off1)).toBe(true);
+    });
+
+    // fails without the fix: withdrawing canRetryCopies left busy-failed clips stranded with no Retry control.
+    it("resumes busy-failed copies when the host withdraws Retry capability", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => (busy ? busyResponse("15") : new Response("x", { status: 206 }))),
+      );
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      const el = video();
+
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(62_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 1 } });
+
+      // Host withdraws Retry -> clip resumes waiting automatically and recovers when queue clears.
+      busy = false;
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: false,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(isProxied(el)).toBe(true);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, ready: 1, failed: 0 } });
+    });
+
+    // fails without the fix: late capability message after shadow promotion did not bound an existing 503 wait.
+    it("enforces the 60s busy cutoff from the first 503 when canRetryCopies arrives late", async () => {
+      vi.useFakeTimers();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => busyResponse("20")),
+      );
+      const { video, setPreviewQuality, posted } = await stage({ "/video.mp4": HEAVY });
+      video();
+
+      // Starts before host advertises Retry (e.g. shadow iframe before promotion).
+      setPreviewQuality(0.5);
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 0 } });
+
+      // Host promotes shadow and delivers canRetryCopies: true at t=45s -> 15s remain from t=0 first 503.
+      (setPreviewQuality as (level: number, opts?: { canRetryCopies?: boolean }) => void)(0.5, {
+        canRetryCopies: true,
+      });
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(lastCopies(posted)).toMatchObject({ copies: { total: 1, failed: 0 } });
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(lastCopies(posted)).toMatchObject({
+        copies: { total: 1, failed: 1, error: "failed" },
+      });
+    });
+
+    // fails without the fix: dropping a level-1 light copy did not release its slot to advance queued waiters.
+    it("advances the full-quality light copy queue when a level-1 light copy is dropped by resize", async () => {
+      vi.useFakeTimers();
+      const asked: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          asked.push(new URL(String(url), document.baseURI).pathname);
+          return new Response(null, { status: 202, headers: { "Retry-After": "10" } });
+        }),
+      );
+      const { video, maybeProxyProactively, setProxyDisplayScale } = await stage({
+        "/v1.mp4": { width: 2560, height: 1440, bitDepth: 8, bitrate: 10_000_000 },
+        "/v2.mp4": HEAVY,
+        "/v3.mp4": HEAVY,
+      });
+      setProxyDisplayScale(0.5);
+      const v1 = video("/v1.mp4");
+      const v2 = video("/v2.mp4");
+      const v3 = video("/v3.mp4");
+      maybeProxyProactively(v1);
+      maybeProxyProactively(v2);
+      maybeProxyProactively(v3);
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Only 2 full-quality light slots run concurrently; v3 waits.
+      expect(new Set(asked)).toEqual(new Set(["/v1.mp4", "/v2.mp4"]));
+
+      // Grow display scale so v1 (2560x1440) is no longer oversized at full quality, while v2/v3 (4K) still are.
+      setProxyDisplayScale(1);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(asked).toContain("/v3.mp4");
+    });
+
+    // fails without the fix: setCopiesAhead permanently added 503-timed-out URLs to copiesAheadDone.
+    it("applies a cooldown instead of permanently marking copiesAhead done on 503 saturation", async () => {
+      vi.useFakeTimers();
+      let busy = true;
+      let calls = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          calls += 1;
+          return busy ? busyResponse("15") : new Response("x", { status: 206 });
+        }),
+      );
+      const { video, setCopiesAhead } = await stage({ "/video.mp4": HEAVY });
+      video();
+
+      setCopiesAhead(
+        true,
+        () => false,
+        () => true,
+      );
+      await vi.advanceTimersByTimeAsync(62_000);
+      const callsAtCutoff = calls;
+
+      // During 30s cooldown, no new speculative fetches go out.
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(calls).toBe(callsAtCutoff);
+
+      // After cooldown expires, copiesAhead tries again and succeeds.
+      busy = false;
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(calls).toBeGreaterThan(callsAtCutoff);
+      setCopiesAhead(false, () => false);
+    });
   });
 });
 
