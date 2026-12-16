@@ -68,20 +68,28 @@ type Wait = {
   args: { tool?: unknown; feature?: unknown; session?: unknown };
 };
 
+type SaveResult = "verified" | "unverified" | "failed";
+
 type RunState = {
   checkoutSent: boolean;
   checkoutFailure: CheckoutError | null;
+  pageShown: boolean;
   saveStarted: boolean;
-  saved?: Promise<boolean>;
+  saved?: Promise<SaveResult>;
 };
 
 const pause = (ms: number, stop: AbortSignal) =>
   new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    stop.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
+    const done = () => {
+      clearTimeout(timer);
+      stop.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    stop.addEventListener("abort", done, { once: true });
   });
 
-async function settledWithin(saved: Promise<boolean>, ms: number): Promise<boolean | undefined> {
+async function settledWithin<T>(saved: Promise<T>, ms: number): Promise<T | undefined> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => resolve(undefined), ms);
@@ -115,17 +123,19 @@ type Outcome =
 
 type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
 
+const serviceRefused = (error: unknown) =>
+  error instanceof CheckoutError && error.reason !== "checkout_network";
+
 async function sendCheckout<T>(
   mark: ((sent: boolean) => void) | undefined,
   stop: AbortSignal,
-  send: () => Promise<T>,
+  send: (onDispatch: () => void) => Promise<T>,
 ): Promise<T | null> {
   if (stop.aborted) return null;
-  mark?.(true);
   try {
-    return await send();
+    return await send(() => mark?.(true));
   } catch (error) {
-    if (!stop.aborted) mark?.(false);
+    if (!stop.aborted && serviceRefused(error)) mark?.(false);
     throw error;
   }
 }
@@ -163,8 +173,8 @@ async function openCheckout(
 ): Promise<void> {
   const { atEnter, needed, onCheckoutSent, ...from } = source;
   const send = (gap: number | undefined) =>
-    sendCheckout(onCheckoutSent, signal, () =>
-      createCheckout(kind, offer, gap, { ...from, stop: signal }),
+    sendCheckout(onCheckoutSent, signal, (onDispatch) =>
+      createCheckout(kind, offer, gap, { ...from, stop: signal, onDispatch }),
     );
   if (!isUnattended()) {
     const priced = (gap: number | undefined) => showChangedPrice(kind, offer, missing, gap, needed);
@@ -205,7 +215,6 @@ async function offerCheckout(
   signal: AbortSignal,
   needed: number | undefined,
   source: CheckoutSource & { deadline: number; onCheckoutSent?: (sent: boolean) => void },
-  done: (p: Plan | null) => boolean,
   readCovered: ReadCovered,
   ownSpace?: PlanInOwnSpaceOrNull,
 ): Promise<CheckoutError | null> {
@@ -228,14 +237,13 @@ async function offerCheckout(
   } catch (error) {
     if (signal.aborted) return null;
     if (!ownSpace || !signInHere(error, deadline)) return reportCheckoutFailure(error);
-    return buyInOwnSpace(error, ownSpace, signal, done, (there) =>
+    return buyInOwnSpace(error, ownSpace, signal, (there) =>
       offerCheckout(
         kind,
         there,
         signal,
         needed,
         { ...source, baseline: there.credits },
-        done,
         readCovered,
       ),
     );
@@ -246,7 +254,6 @@ async function buyInOwnSpace(
   refusal: unknown,
   ownSpace: PlanInOwnSpaceOrNull,
   signal: AbortSignal,
-  done: (p: Plan | null) => boolean,
   offerThere: (there: Plan) => Promise<CheckoutError | null>,
 ): Promise<CheckoutError | null> {
   console.log(
@@ -255,12 +262,6 @@ async function buyInOwnSpace(
   const there = await ownSpace().catch(() => null);
   if (signal.aborted) return null;
   if (!there) return reportCheckoutFailure(refusal);
-  if (done(there)) {
-    console.log(
-      `Your own workspace already covers this (${terminalText(describe(there))}), so no checkout opens.`,
-    );
-    return null;
-  }
   console.log(`Signed in to your own workspace: ${terminalText(describe(there))}.`);
   return offerThere(there);
 }
@@ -300,8 +301,8 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
       () => run.accept({ kind: "save_failed" }),
     );
     state.saved = signIn.then(
-      () => state.saveStarted,
-      () => false,
+      (landed) => (landed ? "verified" : "unverified"),
+      () => "failed",
     );
     const landed = await signIn;
     if (!state.saveStarted) return null;
@@ -311,6 +312,7 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
     }
     const there = await readPlan(stop);
     if (there) run.measured = { baseline: there.credits };
+    if (there && covers(run, there)) run.accept({ kind: "covered", plan: there });
     return there;
   };
 }
@@ -323,6 +325,7 @@ async function openPlansPage(run: Run): Promise<boolean> {
   console.log(
     `${w.action === "subscribe" ? "Plans" : "Credits"} page: ${c.accent(terminalText(url))}`,
   );
+  run.state.pageShown = true;
   await openBrowser(url, stop);
   return true;
 }
@@ -357,9 +360,8 @@ async function checkoutFrom(run: Run, before: Plan): Promise<CheckoutError | nul
     onCheckoutSent: (sent: boolean) => (state.checkoutSent = sent),
   };
   const kind = w.action === "subscribe" ? "plans" : "credits";
-  const done = (p: Plan | null, m?: Measured) => covers(run, p, m);
   const covered = () => readCovered(run);
-  return await offerCheckout(kind, before, stop, w.needed, source, done, covered, ownSpaceOf(run));
+  return await offerCheckout(kind, before, stop, w.needed, source, covered, ownSpaceOf(run));
 }
 
 async function runBilling(
@@ -408,27 +410,30 @@ async function reportOutcome(result: Outcome, state: RunState, action: Wait["act
   await reportDeadline(state, action);
 }
 
-async function reportDeadline(state: RunState, action: Wait["action"]): Promise<void> {
-  const saved =
-    state.saveStarted && state.saved ? await settledWithin(state.saved, SAVE_CONFIRM_MS) : null;
-  if (saved === false) {
-    sayCouldNotSave();
-    failCommand();
-  }
+function sayDeadline(state: RunState, action: Wait["action"]): void {
+  const page = action === "subscribe" ? "plans" : "credits";
   if (state.checkoutSent) {
     console.error(
       c.error(
         "Time ran out after a checkout was started; it may still complete. Run this again to check.",
       ),
     );
+  } else if (state.pageShown) {
+    console.error(c.error(`Still waiting on the ${page} page; run this again once it is done.`));
   } else {
+    console.error(c.error(`Time ran out before the ${page} page was ready; run this again.`));
+  }
+}
+
+function reportSave(saved: SaveResult | undefined): void {
+  if (saved === "verified") console.error("Your sign-in now uses your own workspace.");
+  if (saved === "unverified") {
     console.error(
       c.error(
-        `Still waiting on the ${action === "subscribe" ? "plans" : "credits"} page; run this again once it is done.`,
+        "Your sign-in was saved, but which workspace it uses was not confirmed; run `hyperframes auth status` to check.",
       ),
     );
   }
-  if (saved === true) console.error("Your sign-in now uses your own workspace.");
   if (saved === undefined) {
     console.error(
       c.error(
@@ -436,6 +441,17 @@ async function reportDeadline(state: RunState, action: Wait["action"]): Promise<
       ),
     );
   }
+}
+
+async function reportDeadline(state: RunState, action: Wait["action"]): Promise<void> {
+  const saved =
+    state.saveStarted && state.saved ? await settledWithin(state.saved, SAVE_CONFIRM_MS) : null;
+  if (saved === "failed") {
+    sayCouldNotSave();
+    failCommand();
+  }
+  sayDeadline(state, action);
+  if (saved !== null) reportSave(saved);
   if (state.checkoutFailure) failCommand();
   trackBillingWaitTimeout({ action });
   setCommandExitCode(WAIT_TIMEOUT_EXIT);
@@ -539,7 +555,12 @@ export default defineCommand({
     });
     const atDeadline = setTimeout(() => accept({ kind: "deadline" }), deadline - Date.now());
     atDeadline.unref?.();
-    const state: RunState = { checkoutSent: false, checkoutFailure: null, saveStarted: false };
+    const state: RunState = {
+      checkoutSent: false,
+      checkoutFailure: null,
+      pageShown: false,
+      saveStarted: false,
+    };
     void runBilling(wait, stop.signal, accept, state).catch((error: unknown) =>
       accept({ kind: "error", error }),
     );

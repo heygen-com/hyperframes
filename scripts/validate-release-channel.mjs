@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 
 const VERSION_RE = /^\d+\.\d+\.\d+(?:-([0-9A-Za-z-]+)(?:\.[0-9A-Za-z-]+)*)?$/;
-const PRERELEASE_BRANCH_RE = /^origin\/(next|alpha|beta|rc|canary|prerelease\/.+)$/;
+const PRERELEASE_BRANCH_RE = /^origin\/(main|next|alpha|beta|rc|canary|prerelease\/.+)$/;
 const RELEASE_PR_RE = /^release\/v\d+\.\d+\.\d+$/;
 
 export function getPrereleaseId(version) {
@@ -16,6 +16,11 @@ export function getPrereleaseId(version) {
 export function expectedDistTag(version) {
   const prereleaseId = getPrereleaseId(version);
   return prereleaseId ?? "latest";
+}
+
+/** The publisher's release identity: a pull request from this repository's own `release/vX.Y.Z` branch. */
+export function isReleasePullRequest(pull, repo) {
+  return pull?.head?.repo?.full_name === repo && RELEASE_PR_RE.test(pull?.head?.ref ?? "");
 }
 
 export function normalizeRemoteBranches(output) {
@@ -59,7 +64,7 @@ function validatePrereleaseTagPush({ version, distTag, remoteBranches }) {
   if (allowedBranch) return [];
   const actualBranches = remoteBranches.length > 0 ? remoteBranches.join(", ") : "<none>";
   return [
-    `Tag v${version} is on ${actualBranches}, but ${distTag} releases must be reachable from origin/next, origin/alpha, origin/beta, origin/rc, origin/canary, or origin/prerelease/*.`,
+    `Tag v${version} is on ${actualBranches}, but ${distTag} releases must be reachable from origin/main, origin/next, origin/alpha, origin/beta, origin/rc, origin/canary, or origin/prerelease/*.`,
   ];
 }
 

@@ -1907,19 +1907,46 @@ test("the CLI credential-store history check runs before any release build, fetc
   );
 });
 
-// fails without the fix: a release could land while the rework was partial and pin a commit that never publishes.
-test("a release pull request, in review and in the queue, is refused while the CLI rework is incomplete", () => {
-  const job = ci.jobs["release-checks"];
-  assert.match(String(job.if), /merge_group/, "the queue runs the release checks too");
+// fails without the fix: a release branch whose diff also carried a fix skipped the check, as did a queue release
+// ahead of an ordinary pull request.
+test("every release commit, in review and in the queue, is refused at its own revision while the rework is incomplete", () => {
+  const changes = ci.jobs.changes;
+  const classify = stepOf(changes, "Find the commits that would publish as releases");
+  assert.equal(classify.run, "node scripts/ci/release-candidate.mjs");
+  assert.equal(classify.if, undefined);
+  assert.equal(
+    changes.outputs.release_candidate,
+    "${{ steps.candidate.outputs.release_candidate }}",
+  );
+
+  const job = ci.jobs["cli-auth-rollout"];
+  assert.equal(job.if, "needs.changes.outputs.release_candidate == 'true'");
   assert.equal(job.steps[0].with["fetch-depth"], 0);
   const step = stepOf(job, "Refuse a release while the CLI sign-in rework is incomplete");
-  assert.equal(step.if, undefined);
+  assert.equal(step.env.CANDIDATES, "${{ needs.changes.outputs.release_candidates }}");
   const lines = step.run.split("\n").map((line) => line.trim());
-  assert.equal(lines[0], "git fetch --no-tags origin +refs/heads/main:refs/gate/main");
-  assert.match(
-    lines[1],
-    /^EXPECTED_RELEASE_SHA="\$\(git rev-parse HEAD\)" node scripts\/verify-cli-auth-stack-rollout\.mjs$/,
+  assert.deepEqual(lines.slice(0, 5), [
+    "git fetch --no-tags origin +refs/heads/main:refs/gate/main",
+    "for sha in $CANDIDATES; do",
+    'git checkout -q --detach "$sha"',
+    'EXPECTED_RELEASE_SHA="$sha" node scripts/verify-cli-auth-stack-rollout.mjs',
+    "done",
+  ]);
+  assert.equal(
+    ci.jobs["release-checks"].steps.some((s) => /verify-cli-auth-stack-rollout/.test(s.run ?? "")),
+    false,
+    "the diff classifier no longer decides the rollout check",
   );
+
+  const build = ci.jobs.build;
+  assert.ok(build.needs.includes("cli-auth-rollout"));
+  assert.match(build.if, /needs\.changes\.outputs\.release_candidate == 'true'/);
+  const require = stepOf(build, "Require the CLI sign-in rework check");
+  assert.equal(
+    require.if,
+    "needs.changes.outputs.release_candidate == 'true' && needs.cli-auth-rollout.result != 'success'",
+  );
+  assert.match(require.run, /exit 1/);
 });
 
 test("release review owns the CLI credential-store gate and its manifest", () => {
@@ -1928,6 +1955,7 @@ test("release review owns the CLI credential-store gate and its manifest", () =>
     "/scripts/verify-cli-auth-stack-rollout.mjs",
     "/scripts/cli-auth-stack-rollout.json",
     "/scripts/check-cli-auth-suites.mjs",
+    "/scripts/ci/release-candidate.mjs",
   ]) {
     assert.match(
       owners,
