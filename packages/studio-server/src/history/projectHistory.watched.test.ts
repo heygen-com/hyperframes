@@ -254,16 +254,14 @@ describe("a host that watches the folder: claims and watch events read the named
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
   });
 
-  it("a listing that fails makes the next sweep read the whole folder", async () => {
+  it("a named listing that fails reads the whole folder in the same sweep", async () => {
     const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
     write("b.html", "B2");
     listings.failNamed = 1;
-    await expect(history.claim(you, "Edit", ["index.html"])).rejects.toThrow("EBUSY");
-    listings.whole = 0;
 
     await history.claim(you, "Edit", ["index.html"]);
 
-    expect(listings.whole).toBeGreaterThan(0);
+    expect(listings.whole).toBe(1);
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
   });
 
@@ -321,7 +319,6 @@ describe("a host that watches the folder: claims and watch events read the named
     write("b.html", "B2");
     history.noteChange("b.html");
     held.failLstatOf = join(projectDir, "b.html");
-    await expect(history.claim(you, "Edit", ["index.html"])).rejects.toThrow("EBUSY");
 
     await history.claim(you, "Edit", ["index.html"]);
 

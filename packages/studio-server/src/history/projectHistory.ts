@@ -118,10 +118,8 @@ export interface ProjectHistoryOptions {
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
-  /**
-   * The host names each change (noteChange) and any it may have missed (noteUnseen): sweeps read named paths alone.
-   * A watcher attached after open calls noteUnseen once it runs, for the changes before it.
-   */
+  /** Host names changes (noteChange) and misses (noteUnseen: once watching, on restart, on a folder move); sweeps read
+   * those alone. Deliver pending events before a claim: one arriving later is filed after it, so undone first. */
   watchesChanges?: boolean;
 }
 
@@ -669,7 +667,10 @@ class Engine {
     const spellingsIn = (folder: string) => {
       let names = folders.get(folder);
       if (!names) {
-        const read = readdir(join(this.dir, folder)).catch(() => [] as string[]);
+        const read = readdir(join(this.dir, folder)).catch((error: unknown) => {
+          if (isMissingFolder(error)) return [] as string[];
+          throw error;
+        });
         names = read.then((all) => new Map(all.map((name) => [this.nameKey(name), name])));
         folders.set(folder, names);
       }
@@ -1807,11 +1808,10 @@ class Engine {
     if (reads === "all") this.nextSweepReadsAll = true;
     const scope = this.takeScope();
     if (scope && asItStands !== "every") for (const path of asItStands) scope.add(path);
+    const namedRead = scope && (await this.historyFilesAt(scope).catch(() => null));
+    if (namedRead) return { scope, listed: namedRead };
     try {
-      return {
-        scope,
-        listed: scope ? await this.historyFilesAt(scope) : await this.historyFiles(),
-      };
+      return { scope: null, listed: await this.historyFiles() };
     } catch (error) {
       this.nextSweepReadsAll = true;
       throw error;
