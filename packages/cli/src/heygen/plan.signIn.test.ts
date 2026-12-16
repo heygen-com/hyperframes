@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
 import { persistFreshOAuth } from "../auth/oauth.js";
 import { credentialPath } from "../auth/paths.js";
@@ -86,6 +86,37 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     expect(urls.filter((u) => u.includes("/token"))).toHaveLength(1);
     expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(0);
     expect((await readStore()).credentials.oauth?.access_token).toBe("own_at");
+  });
+
+  // fails without the fix: revocation reread the unreadable file and gave up, so the unsaved login stayed live.
+  it("revokes the unsaved login with its issuer when the credentials file became unreadable", async () => {
+    await persistFreshOAuth(
+      { access_token: "saved_at", refresh_token: "saved_rt" },
+      await storeGeneration(),
+    );
+    startFlow.mockImplementationOnce(async () => {
+      writeFileSync(credentialPath(), "{not json", { mode: 0o600 });
+      return { tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 } };
+    });
+    const revoked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/revoke"))
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+        if (url.includes("/users/me")) {
+          return new Response(JSON.stringify({ code: 100, data: { username: "me0123" } }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    await expect(signInToOwnSpace(5000, new AbortController().signal, () => {})).rejects.toThrow();
+    expect(revoked.sort()).toEqual(["own_at", "own_rt"]);
   });
 
   it("still refuses and revokes if another login lands during the browser wait after refresh", async () => {
