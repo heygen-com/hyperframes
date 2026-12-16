@@ -7,12 +7,12 @@ const run = promisify(execFile);
 const READ_MS = 5_000;
 const UNIX_EPOCH_AS_FILETIME_MS = 11_644_473_600_000;
 
-/** Epoch ms; null where unreadable. */
 export type ReadCreation = (pid: number) => Promise<number | null>;
 
-/** This process's own is Node's startup clock: at or after its creation, and free to read. */
+const justAfterOwnCreation = () => Math.ceil(performance.timeOrigin);
+
 export const windowsCreatedAt: ReadCreation = async (pid) => {
-  if (pid === process.pid) return Math.ceil(performance.timeOrigin);
+  if (pid === process.pid) return justAfterOwnCreation();
   // CreationDate is local time, so one in the hour a clock repeats each autumn is left unread.
   const query =
     `$at = (Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CreationDate; ` +

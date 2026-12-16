@@ -24,10 +24,8 @@ const WINDOWS_BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
 const TAKING_MS = 2_000;
 const BOOT_SLACK_MS = 60_000;
 const CREATION_SLACK_MS = 60_000;
-/** Between a process's creation and its lock's write the clock may have been set back by a whole UTC offset. */
-const UNRECORDED_SLACK_MS = 24 * 60 * 60_000;
-/** On Windows a live owner gets this long to let go before its creation is read, which starts a process. */
-const LETTING_GO_MS = 500;
+const CLOCK_SET_BACK_MS = 24 * 60 * 60_000;
+const LET_GO_FIRST_MS = 500;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
@@ -121,7 +119,6 @@ async function holdsLock(file: string, pid: number, createdAt: ReadCreation): Pr
   return createdBeforeLock(file, null, null);
 }
 
-/** Whether a process created at `created` may have taken `file`; where either time is unknown, the lock's age tells. */
 async function createdBeforeLock(
   file: string,
   recorded: string | null,
@@ -133,7 +130,7 @@ async function createdBeforeLock(
   try {
     const { mtimeMs } = await stat(file);
     if (mtimeMs <= Date.now() - uptime() * 1000 - BOOT_SLACK_MS) return false;
-    return created === null || created <= mtimeMs + UNRECORDED_SLACK_MS;
+    return created === null || created <= mtimeMs + CLOCK_SET_BACK_MS;
   } catch {
     return true;
   }
@@ -314,7 +311,8 @@ export async function takeHistoryOwnership(
   const urlFile = join(home, "owner-url.json");
   const asked = Date.now();
   const deadline = asked + waitMs;
-  const judgeFrom = process.platform === "win32" ? asked + Math.min(waitMs, LETTING_GO_MS) : asked;
+  const judgeFrom =
+    process.platform === "win32" ? asked + Math.min(waitMs, LET_GO_FIRST_MS) : asked;
   const createdAt = keptCreations();
   await mkdir(home, { recursive: true });
   for (;;) {
