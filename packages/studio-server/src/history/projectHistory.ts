@@ -118,7 +118,10 @@ export interface ProjectHistoryOptions {
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
-  /** The host names each change (noteChange) and any it may have missed (noteUnseen): sweeps read named paths alone. */
+  /**
+   * The host names each change (noteChange) and any it may have missed (noteUnseen): sweeps read named paths alone.
+   * A watcher attached after open calls noteUnseen once it runs, for the changes before it.
+   */
   watchesChanges?: boolean;
 }
 
@@ -1169,7 +1172,10 @@ class Engine {
         this.oweAdoptionSave();
         if (!this.adopting.size) this.saveAdoption(true);
         // The sweeps since open passed this file by: one more takes in any edit since the bytes were read.
-        if (fromOpen) this.sweepIn(0);
+        if (fromOpen) {
+          this.namedSinceLastSweep.add(file.path);
+          this.sweepIn(0);
+        }
         return "over";
       });
       return await record.finally(() => typeof copied === "object" && copied.release?.());
@@ -1210,6 +1216,7 @@ class Engine {
     this.tracked.set(path, { hash: start, stat: "" });
     this.log.baseline.set(path, start);
     this.oweAdoptionSave();
+    this.namedSinceLastSweep.add(path);
     this.sweepIn(0);
   }
 
@@ -1273,8 +1280,8 @@ class Engine {
   }
 
   /**
-   * Takes in every write since the last sweep and files each change to its writer. ponytail: always the whole
-   * project (a stat per file, a hash only when the stat moved); per-path sweeps if projects reach tens of thousands.
+   * Takes in every write since the last sweep and files each change to its writer: a stat per file, a hash only when
+   * the stat moved; the named paths alone when the host watches the folder and nothing may have been missed.
    */
   async sweep(
     asItStands: "every" | ReadonlySet<string> = new Set(),

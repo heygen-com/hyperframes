@@ -42,6 +42,7 @@ const held = vi.hoisted(() => ({
   reached: () => {},
   alsoWrites: null as null | (() => void),
   failStatOf: null as string | null,
+  failLstatOf: null as string | null,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -53,6 +54,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       held.alsoWrites = null;
       write?.();
       return real.copyFile(...args);
+    },
+    lstat: async (...args: Parameters<typeof real.lstat>) => {
+      if (held.failLstatOf && String(args[0]) === held.failLstatOf) {
+        held.failLstatOf = null;
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      return real.lstat(...args);
     },
     stat: async (...args: Parameters<typeof real.stat>) => {
       if (held.failStatOf && String(args[0]) === held.failStatOf) {
@@ -84,6 +92,7 @@ afterEach(async () => {
   listings.failNamed = 0;
   held.alsoWrites = null;
   held.failStatOf = null;
+  held.failLstatOf = null;
 });
 
 const watched = { watchesChanges: true, quietMs: 50 };
@@ -304,6 +313,22 @@ describe("a host that watches the folder: claims and watch events read the named
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
   });
 
+  it("a named file the disk would not stat is not taken as removed", async () => {
+    const { history, write, projectDir } = await settledProject({
+      "index.html": "A",
+      "b.html": "B",
+    });
+    write("b.html", "B2");
+    history.noteChange("b.html");
+    held.failLstatOf = join(projectDir, "b.html");
+    await expect(history.claim(you, "Edit", ["index.html"])).rejects.toThrow("EBUSY");
+
+    await history.claim(you, "Edit", ["index.html"]);
+
+    expect(pathsIn(history)).not.toContainEqual(["b.html", false]);
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+  });
+
   it("a named path through a linked folder is not taken in", async () => {
     const outside = mkdtempSync(join(tmpdir(), "hf-outside-"));
     try {
@@ -463,6 +488,26 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     held.release();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", true]), {
+      timeout: 10_000,
+    });
+  });
+
+  it("a file deleted while its first copy was still saving is taken in as removed once the copy lands", async () => {
+    held.bytes = Buffer.from("// before\n");
+    const reached = new Promise<void>((done) => (held.reached = done));
+    const opening = project(
+      { "index.html": "A", "parts/p1.js": "// before\n" },
+      { ...watched, firstCopyFileMs: (path: string) => (path === "parts/p1.js" ? 100 : 60_000) },
+    );
+    await reached;
+    const { history, projectDir } = await opening;
+    rmSync(join(projectDir, "parts/p1.js"));
+    const before = listings.named;
+    history.noteChange("parts/p1.js");
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
+    held.release();
+
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", false]), {
       timeout: 10_000,
     });
   });

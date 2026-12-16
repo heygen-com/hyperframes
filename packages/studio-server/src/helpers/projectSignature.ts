@@ -209,16 +209,21 @@ async function signatureEntryStatAsync(
   entry: string,
   file: string,
   outputs: readonly string[],
+  throwUnlessAbsent = false,
 ): Promise<Stats | null> {
   if (isSkippedEntry(entry) || !isPathWithinPrefix(projectDir, projectPrefix, file)) return null;
   if (outputs.length > 0 && isRenderOutput(projectDir, file, outputs)) return null;
   try {
     const stat = await lstat(file);
     return stat.isSymbolicLink() ? null : stat;
-  } catch {
+  } catch (error) {
+    if (throwUnlessAbsent && !isAbsent(error)) throw error;
     return null;
   }
 }
+
+const isAbsent = (error: unknown) =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 const STAT_BATCH = 64;
 
@@ -346,6 +351,7 @@ export async function listProjectFilesAtAsync(
               basename(path),
               files[i]!,
               outputs,
+              true,
             )
           : null,
       ),
@@ -371,6 +377,7 @@ async function walkedTo(
       segments[depth - 1]!,
       folder,
       outputs,
+      true,
     );
     if (!stat?.isDirectory()) return false;
   }
