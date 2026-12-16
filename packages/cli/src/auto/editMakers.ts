@@ -1346,8 +1346,7 @@ function varsInto(tween: Tweened, vars: unknown, from: Frame[], scan: Scan): voi
 const defaultsKey = (one: Ast) => one.type === "Property" && keyName(one) === "defaults";
 
 function timelineDefaults(vars: unknown): unknown[] {
-  const props =
-    isAst(vars) && vars.type === "ObjectExpression" ? (vars.properties as Ast[]) : null;
+  const props = isAst(vars) && vars.type === "ObjectExpression" ? (vars.properties as Ast[]) : null;
   if (!props?.every((one) => one.type === "Property" && !one.computed)) return [vars];
   return props.filter(defaultsKey).map((one) => one.value);
 }
