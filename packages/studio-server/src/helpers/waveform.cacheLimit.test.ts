@@ -23,10 +23,10 @@ function cacheWithEntries(count: number, contents = "[0]"): string {
 }
 
 describe("writeWaveformCache", () => {
-  it("keeps the cache folder at its entry limit by dropping the oldest entries", () => {
+  it("keeps the cache folder at its entry limit by dropping the oldest entries", async () => {
     const cacheDir = cacheWithEntries(WAVEFORM_CACHE_LIMITS.entries + 5);
 
-    writeWaveformCache(join(cacheDir, "newest.json"), [0.5]);
+    await writeWaveformCache(join(cacheDir, "newest.json"), [0.5]);
 
     const left = readdirSync(cacheDir);
     expect(left).toHaveLength(WAVEFORM_CACHE_LIMITS.entries);
@@ -35,10 +35,10 @@ describe("writeWaveformCache", () => {
     expect(left).toContain("entry-6.json");
   });
 
-  it("keeps the cache folder under its byte limit", () => {
+  it("keeps the cache folder under its byte limit", async () => {
     const cacheDir = cacheWithEntries(4, `[${"0,".repeat(49)}0]`);
 
-    writeWaveformCache(join(cacheDir, "newest.json"), [0.5], { entries: 100, bytes: 250 });
+    await writeWaveformCache(join(cacheDir, "newest.json"), [0.5], { entries: 100, bytes: 250 });
 
     expect(readdirSync(cacheDir).sort()).toEqual(["entry-2.json", "entry-3.json", "newest.json"]);
   });
@@ -47,7 +47,7 @@ describe("writeWaveformCache", () => {
     const cacheDir = cacheWithEntries(3);
     await markWaveformCacheUsed(join(cacheDir, "entry-0.json"));
 
-    writeWaveformCache(join(cacheDir, "newest.json"), [0.5], { entries: 3, bytes: 1_000 });
+    await writeWaveformCache(join(cacheDir, "newest.json"), [0.5], { entries: 3, bytes: 1_000 });
 
     expect(readdirSync(cacheDir).sort()).toEqual(["entry-0.json", "entry-2.json", "newest.json"]);
   });

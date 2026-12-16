@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/studio",
-  "version": "0.10.43",
+  "version": "0.10.46",
   "description": "",
   "repository": {
     "type": "git",
@@ -57,6 +57,7 @@
     },
     "./theme.css": "./src/styles/theme.css",
     "./components.css": "./src/styles/components.css",
+    "./aurora-pill.css": "./src/styles/aurora-pill.css",
     "./styles.css": "./src/styles/studio.css",
     "./package.json": "./package.json"
   },
@@ -100,6 +101,7 @@
       },
       "./theme.css": "./src/styles/theme.css",
       "./components.css": "./src/styles/components.css",
+      "./aurora-pill.css": "./src/styles/aurora-pill.css",
       "./styles.css": "./dist/styles.css",
       "./package.json": "./package.json"
     },
@@ -108,7 +110,9 @@
   },
   "scripts": {
     "dev": "bun --bun ./node_modules/.bin/vite --host 127.0.0.1",
-    "build": "vite build && tsup",
+    "build": "node scripts/build.mjs",
+    "build:app": "vite build --emptyOutDir=false",
+    "build:lib": "tsup",
     "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.check.json",
     "test": "vitest run",
     "test:edit-accuracy": "bun tests/e2e/edit-accuracy/run.mjs",

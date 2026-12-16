@@ -30,6 +30,7 @@ function fixture(t) {
   });
   write("gemini-extension.json", manifest);
   write(".claude-plugin/plugin.json", manifest);
+  write("skills/.claude-plugin/plugin.json", manifest);
   write(".cursor-plugin/plugin.json", { ...manifest, logo: "assets/logo.png" });
   write(".codex-plugin/plugin.json", {
     ...manifest,
@@ -60,7 +61,7 @@ test("archives committed release, excludes internals, and records reproducible p
   assert.equal(first.sha256, createHash("sha256").update(readFileSync(zip)).digest("hex"));
   const files = execFileSync("unzip", ["-Z1", zip], { encoding: "utf8" });
   assert.match(files, /hyperframes\/LICENSE/);
-  assert.doesNotMatch(files, /internal|packages\/|marketplace.json/);
+  assert.doesNotMatch(files, /internal|packages\/|marketplace\.json|skills\/\.claude-plugin/);
   assert.equal(
     execFileSync("unzip", ["-p", zip, "hyperframes/skills/hyperframes/SKILL.md"], {
       encoding: "utf8",

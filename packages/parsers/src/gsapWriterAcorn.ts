@@ -445,27 +445,31 @@ export function updateAnimationInScript(
     overwritePosition(ms, call, updates.position);
   }
 
-  // Heal legacy scripts: a global `gsap.set` sitting after the timeline
-  // declaration is subject to the from()-init revert wipe (see
-  // findGlobalSetInsertionPoint) — relocate it above the declaration whenever
-  // it's touched, so the next nudge fixes files written before the reorder.
-  if (target.animation.method === "set" && target.animation.global) {
-    const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
-    const exprStmt = findEnclosingExpressionStatement(call.ancestors);
-    if (globalSetPoint !== null && exprStmt && exprStmt.start > globalSetPoint) {
-      const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
-      const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
-        ? lineStart
-        : exprStmt.start;
-      const moveEnd =
-        exprStmt.end < script.length && script[exprStmt.end] === "\n"
-          ? exprStmt.end + 1
-          : exprStmt.end;
-      ms.move(moveStart, moveEnd, globalSetPoint);
-    }
-  }
-
+  relocateGlobalSet(ms, parsed, target, script);
   return ms.toString();
+}
+
+// Heal legacy scripts: a global `gsap.set` sitting after the timeline
+// declaration is subject to the from()-init revert wipe (see
+// findGlobalSetInsertionPoint) — relocate it above the declaration whenever
+// it's touched, so the next nudge fixes files written before the reorder.
+function relocateGlobalSet(
+  ms: MagicString,
+  parsed: ParsedGsapAcornForWrite,
+  { animation, call }: ParsedGsapAcornForWrite["located"][number],
+  script: string,
+): void {
+  if (animation.method !== "set" || !animation.global) return;
+  const globalSetPoint = findGlobalSetInsertionPoint(parsed, script);
+  const exprStmt = findEnclosingExpressionStatement(call.ancestors);
+  if (globalSetPoint === null || !exprStmt || exprStmt.start <= globalSetPoint) return;
+  const lineStart = script.lastIndexOf("\n", exprStmt.start) + 1;
+  const moveStart = /^\s*$/.test(script.slice(lineStart, exprStmt.start))
+    ? lineStart
+    : exprStmt.start;
+  const moveEnd =
+    exprStmt.end < script.length && script[exprStmt.end] === "\n" ? exprStmt.end + 1 : exprStmt.end;
+  ms.move(moveStart, moveEnd, globalSetPoint);
 }
 
 /**
@@ -892,17 +896,55 @@ export function removeAnimationsForSelectors(
 }
 
 function removeCallsFromScript(script: string, calls: TweenCallInfo[]): string {
+  const ms = new MagicString(script);
+  removeCallsInMagicString(ms, calls, script);
+  return ms.toString();
+}
+
+function removeCallsInMagicString(ms: MagicString, calls: TweenCallInfo[], script: string): void {
   const removedNodes = new Set(calls.map(({ node }) => node));
   const statements = new Set<ExpressionStatement>();
   for (const call of calls) {
     const statement = fullyRemovedStatement(call, removedNodes);
     if (statement) statements.add(statement);
   }
-  const ms = new MagicString(script);
   for (const statement of statements) removeStatementFromMagicString(ms, statement, script);
   for (const call of calls) {
     if (statements.has(findEnclosingExpressionStatement(call.ancestors))) continue;
     removeCallFromMagicString(ms, call, script);
+  }
+}
+
+/** Removes `remove` and writes `positions` with one parse: the bytes of removeAnimationFromScript per removed id,
+ * then updateAnimationInScript({ position }) per moved id, ids as this script's parse gives them; unknown ids stay. */
+export function editAnimationsInScript(
+  script: string,
+  {
+    remove = [],
+    positions = new Map(),
+  }: {
+    remove?: readonly string[];
+    positions?: ReadonlyMap<string, number>;
+  },
+): string {
+  const both = remove.find((id) => positions.has(id));
+  if (both !== undefined) throw new Error(`Tween ${both} is both removed and moved`);
+  const parsed = remove.length || positions.size ? parseGsapScriptAcornForWrite(script) : null;
+  if (!parsed) return script;
+  const removed = remove.flatMap((id) => locateTween(parsed, id) ?? []);
+  const moved = [...positions].flatMap(([id, position]) => {
+    const target = locateTween(parsed, id);
+    return target ? [{ target, position }] : [];
+  });
+  const ms = new MagicString(script);
+  removeCallsInMagicString(
+    ms,
+    removed.map(({ call }) => call),
+    script,
+  );
+  for (const { target, position } of moved) {
+    overwritePosition(ms, target.call, position);
+    relocateGlobalSet(ms, parsed, target, script);
   }
   return ms.toString();
 }

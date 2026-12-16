@@ -241,6 +241,34 @@ test("fallback shell branches cannot credit conditional runners", () => {
   assert.match(check(tree)["scripts/parity.test.mjs"][0], /no CI runner/);
 });
 
+// fails without the fix: a shuffled core run with the workflow's run id as seed credited no test at all.
+test("shuffle and a literal or run-id seed keep a vitest runner's selection", () => {
+  for (const flags of [
+    "--sequence.shuffle --sequence.seed=${{ github.run_id }}",
+    "--sequence.seed=42",
+  ]) {
+    assert.deepEqual(check(fixture(`vitest run ${flags}`, '"**"')), {});
+  }
+  const computed = check(fixture("vitest run --sequence.seed=${{ secrets.SEED }}", '"**"'));
+  assert.match(computed["scripts/parity.test.mjs"][0], /no CI runner/);
+});
+
+// fails without the fix: an escaped quote ended the quoted filter early, so the checker credited "b.test.ts".
+test("a backslash in a runner line fails closed instead of being read as quoting", () => {
+  const tree = fixture('vitest run "a \\" --sequence.shuffle \\" b"', '"**"');
+  tree["b.test.ts"] = "";
+  assert.match(check(tree)["b.test.ts"][0], /no CI runner/);
+});
+
+test("shuffle-like text inside a quoted vitest filter stays part of the filter", () => {
+  const tree = fixture('vitest run "runtime --sequence.shuffle lut"', '"**"');
+  tree["src/runtime --sequence.shuffle lut.test.ts"] = "";
+  tree["src/runtime lut.test.ts"] = "";
+  const orphans = check(tree);
+  assert.equal(orphans["src/runtime --sequence.shuffle lut.test.ts"], undefined);
+  assert.match(orphans["src/runtime lut.test.ts"][0], /no CI runner/);
+});
+
 test("ordinary sequential runners remain reachable", () => {
   const tree = fixture("node --test scripts/parity.test.mjs && vitest run", '"**"');
   assert.deepEqual(check(tree), {});

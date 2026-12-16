@@ -59,6 +59,25 @@ async function recordingPreview(): Promise<{ port: number; paths: string[] }> {
   return { port: (server.address() as AddressInfo).port, paths };
 }
 
+describe("a preview that takes the history probe and never answers", () => {
+  const original = { ...historyDeps };
+  afterEach(() => Object.assign(historyDeps, original));
+
+  it("is passed over for the direct history, so a render is not held", async () => {
+    const server = createHttpServer(() => {});
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", () => listening()));
+    onTestFinished(() => {
+      server.closeAllConnections();
+      return new Promise<void>((done) => server.close(() => done()));
+    });
+    const port = (server.address() as AddressInfo).port;
+    historyDeps.findServer = async () => ({ port, projectName: "p" }) as never;
+    historyDeps.previewAnswerMs = 100;
+
+    expect(await openHistory()).toBe("direct");
+  });
+});
+
 /** A project whose history this machine keeps, with a turn open in it. */
 async function projectWithMarker(id: string): Promise<string> {
   const dir = tempDir("hf-history-marker-");

@@ -763,6 +763,24 @@ describe("validateCompletedSegments", () => {
     const noKey = { ...check(3, async () => 3), key: null };
     expect((await validateCompletedSegments(manifestOf([entry(0)]), noKey)).size).toBe(0);
   });
+
+  // fails without the fix: validateCompletedSegments ignores signal and probes every segment.
+  it("stops probing remaining segments once check.signal aborts", async () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-seg-"));
+    for (const index of [0, 1, 2]) writeFileSync(segmentOutputPath(dir, index, ".mp4"), "xx");
+    const manifest = manifestOf([entry(0), entry(1), entry(2)]);
+    const cancel = new AbortController();
+    const probe = vi.fn(async (_path: string) => {
+      cancel.abort();
+      return null;
+    });
+    const reused = await validateCompletedSegments(manifest, {
+      ...check(9, probe),
+      signal: cancel.signal,
+    });
+    expect(reused.size).toBe(0);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("segmentManifestKey", () => {

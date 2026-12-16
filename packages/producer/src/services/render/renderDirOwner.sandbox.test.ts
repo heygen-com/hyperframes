@@ -63,7 +63,7 @@ describe("a render work dir where the system refuses uptime", () => {
   let parent: string;
   const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
   const plant = (name: string, owner: object): string => {
-    mkdirSync(join(parent, name));
+    mkdirSync(join(parent, name), { mode: 0o700 });
     writeFileSync(join(parent, name, "owner.json"), JSON.stringify(owner));
     return name;
   };

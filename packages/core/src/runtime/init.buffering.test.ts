@@ -244,6 +244,49 @@ it("waits for real data ahead: a starved clip reporting a little future data doe
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+function suspendedWithItsFile(
+  voice: HTMLMediaElement,
+  voiceReady: { value: number; bufferedTo?: number },
+  wakes: boolean,
+) {
+  voiceReady.bufferedTo = 4;
+  const { get, set } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  const seeks: number[] = [];
+  Object.defineProperty(voice, "currentTime", {
+    get,
+    set: (t: number) => {
+      seeks.push(t);
+      set!.call(voice, t);
+      if (wakes) voiceReady.value = 4;
+    },
+    configurable: true,
+  });
+  return seeks;
+}
+
+it("a held clip whose player sleeps with its file buffered is sought to its own time and the film resumes", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+
+  playFor(0.4);
+  expect(seeks).toEqual([]);
+  playFor(0.6);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(0.3);
+});
+
+it("a held clip is sought to its own time once per hold, then given up on as before", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+
+  playFor(7);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  playFor(2);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
 it("a video a little behind the film is not sought when it starves or when it resumes", () => {
   const { voice, voiceReady, playFor } = playPodcast(0, "video");
   voiceReady.value = 4;
