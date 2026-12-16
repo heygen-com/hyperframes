@@ -66,11 +66,16 @@ const deviceAuth = vi.hoisted(() => ({
     interval: 5,
     expiresAt: Date.now() + 600_000,
   })),
-  poll: vi.fn(async (_issued: { deviceCode: string }) => ({
-    access_token: "device-at",
-    refresh_token: "device-rt",
-    token_type: "Bearer",
-  })),
+  poll: vi.fn(
+    async (
+      _issued: { deviceCode: string },
+      _opts?: { afterUnredeemedPoll?: (interval: number) => Promise<void> },
+    ) => ({
+      access_token: "device-at",
+      refresh_token: "device-rt",
+      token_type: "Bearer",
+    }),
+  ),
   persist: vi.fn(
     async (...args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> => {
       const opts = args[3];
@@ -535,6 +540,22 @@ describe("auth login", () => {
     expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
     expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
     await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+  });
+
+  // fails without the fix: a resumed command saved the issued interval, not the slow_down's longer one.
+  it("saves the slower interval a resumed poll was asked for, for the next command", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    const { ErrDeviceAuthFailed } = await import("../../auth/errors.js");
+    deviceAuth.poll.mockImplementationOnce(async (_issued, opts) => {
+      await opts?.afterUnredeemedPoll?.(25);
+      throw ErrDeviceAuthFailed("lost contact with the authorization server", {
+        pollOutcome: "transient",
+      });
+    });
+    await expect(runCommand({})).rejects.toThrow();
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8"));
+    expect(saved.interval).toBe(25);
   });
 
   // fails without the fix: an unreadable pending file on the first claim printed no recovery hint.

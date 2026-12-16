@@ -493,6 +493,15 @@ describe("single-lock devicePending handoff", () => {
     expect(res).toMatchObject({ saved: true, pending: { priorHadOAuth: false } });
   });
 
+  it("records that the attempt began with OAuth when the saved login has no login id", async () => {
+    await updateStore(await storeGeneration(), async () => ({
+      oauth: { access_token: "legacy-at", refresh_token: "legacy-rt" },
+    }));
+    const prior = (await readStore()).credentials.oauth;
+    const res = await savePendingDeviceLogin(sampleIssued(), await storeGeneration(), prior);
+    expect(res).toMatchObject({ saved: true, pending: { priorHadOAuth: true } });
+  });
+
   // fails without the fix: the poll refused an API-key-only write that the commit accepts.
   it("lets the poll and the commit both accept a write that saves only an API key", async () => {
     const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
