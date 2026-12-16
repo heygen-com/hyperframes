@@ -214,6 +214,35 @@ describe("usePlayerStore", () => {
       usePlayerStore.getState().setAudioMuted(true);
       expect(usePlayerStore.getState().audioMuted).toBe(true);
     });
+
+    it("does not save the mute, so the next launch starts with sound", () => {
+      localStorage.clear();
+      usePlayerStore.getState().setAudioMuted(true);
+      usePlayerStore.getState().setAudioVolume(0.4);
+      expect(JSON.parse(localStorage.getItem("hf-studio-ui-preferences") ?? "{}")).toEqual({
+        audioVolume: 0.4,
+      });
+    });
+
+    it("keeps the last audible volume when the slider goes to zero", () => {
+      localStorage.clear();
+      usePlayerStore.getState().setAudioVolume(0.6);
+      usePlayerStore.getState().setAudioVolume(0);
+      expect(usePlayerStore.getState().audioVolume).toBe(0);
+      expect(JSON.parse(localStorage.getItem("hf-studio-ui-preferences") ?? "{}")).toEqual({
+        audioVolume: 0.6,
+      });
+    });
+
+    it("keeps the mute while the same project reloads, and unmutes for another project", () => {
+      const store = usePlayerStore.getState();
+      store.beginTimelineSession("project-a");
+      store.setAudioMuted(true);
+      usePlayerStore.getState().beginTimelineSession("project-a");
+      expect(usePlayerStore.getState().audioMuted).toBe(true);
+      usePlayerStore.getState().beginTimelineSession("project-b");
+      expect(usePlayerStore.getState().audioMuted).toBe(false);
+    });
   });
 
   describe("setAudioVolume", () => {

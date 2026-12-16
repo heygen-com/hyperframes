@@ -21,15 +21,34 @@ describe("studio UI preferences", () => {
 
     writeStudioUiPreferences({ timelineVisible: false }, storage);
     writeStudioUiPreferences({ playbackRate: 1.5 }, storage);
-    writeStudioUiPreferences({ audioMuted: true }, storage);
     writeStudioUiPreferences({ audioVolume: 0.4 }, storage);
 
     expect(readStudioUiPreferences(storage)).toEqual({
       timelineVisible: false,
       playbackRate: 1.5,
-      audioMuted: true,
       audioVolume: 0.4,
     });
+  });
+
+  it("never reads back a mute an older version saved, and drops it on the next write", () => {
+    const storage = createStorage();
+    storage.setItem(
+      "hf-studio-ui-preferences",
+      JSON.stringify({ audioMuted: true, audioVolume: 0.4 }),
+    );
+
+    expect(readStudioUiPreferences(storage)).toEqual({ audioVolume: 0.4 });
+    writeStudioUiPreferences({ playbackRate: 2 }, storage);
+    expect(JSON.parse(storage.getItem("hf-studio-ui-preferences") ?? "{}")).toEqual({
+      audioVolume: 0.4,
+      playbackRate: 2,
+    });
+  });
+
+  it("never reads back a silent volume", () => {
+    const storage = createStorage();
+    storage.setItem("hf-studio-ui-preferences", JSON.stringify({ audioVolume: 0 }));
+    expect(readStudioUiPreferences(storage)).toEqual({});
   });
 
   it("remembers the preview quality, and drops a level that is not one of the four", () => {

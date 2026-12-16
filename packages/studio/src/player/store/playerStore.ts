@@ -276,7 +276,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   elements: [],
   selectedElementId: null,
   playbackRate: readStudioUiPreferences().playbackRate ?? 1,
-  audioMuted: readStudioUiPreferences().audioMuted ?? false,
+  audioMuted: false,
   audioVolume: readStudioUiPreferences().audioVolume ?? 1,
   loopEnabled: false,
   zoomMode: "fit",
@@ -425,13 +425,12 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     writeStudioUiPreferences({ playbackRate: rate });
     set({ playbackRate: rate });
   },
-  setAudioMuted: (muted) => {
-    writeStudioUiPreferences({ audioMuted: muted });
-    set({ audioMuted: muted });
-  },
+  // A mute lasts for the open video: never saved, so another project or the next launch starts with sound
+  // (a saved mute left every later video silent).
+  setAudioMuted: (muted) => set({ audioMuted: muted }),
   setAudioVolume: (volume) => {
     const nextVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
-    writeStudioUiPreferences({ audioVolume: nextVolume });
+    if (nextVolume > 0) writeStudioUiPreferences({ audioVolume: nextVolume });
     set({ audioVolume: nextVolume });
   },
   setLoopEnabled: (enabled) => set({ loopEnabled: enabled }),
@@ -561,6 +560,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (state.timelineProjectId === projectId) return state;
       return {
         ...createTimelineResetState(),
+        audioMuted: false,
         timelineSessionEpoch: state.timelineSessionEpoch + 1,
         timelineProjectId: projectId,
       };

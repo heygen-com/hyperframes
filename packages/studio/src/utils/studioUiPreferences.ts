@@ -9,7 +9,6 @@ export interface StudioUiPreferences {
   timelineVisible?: boolean;
   playbackRate?: number;
   previewQuality?: PreviewQuality;
-  audioMuted?: boolean;
   audioVolume?: number;
   thumbnailMode?: "adaptive" | "hidden";
   recentBlocks?: string[];
@@ -89,13 +88,11 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     if (isPreviewQuality(parsed.previewQuality)) {
       preferences.previewQuality = parsed.previewQuality;
     }
-    if (typeof parsed.audioMuted === "boolean") {
-      preferences.audioMuted = parsed.audioMuted;
-    }
+    // A silent level is a mute, which lasts for the open video only: it never comes back.
     if (
       typeof parsed.audioVolume === "number" &&
       Number.isFinite(parsed.audioVolume) &&
-      parsed.audioVolume >= 0 &&
+      parsed.audioVolume > 0 &&
       parsed.audioVolume <= 1
     ) {
       preferences.audioVolume = parsed.audioVolume;
