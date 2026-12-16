@@ -39,6 +39,7 @@ import {
   affectsProjectSignature,
   affectsProjectSignatureByName,
   listProjectFilesAsync,
+  listProjectFilesAtAsync,
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
@@ -117,6 +118,8 @@ export interface ProjectHistoryOptions {
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
+  /** The host names each change (noteChange) and any it may have missed (noteUnseen): sweeps read named paths alone. */
+  watchesChanges?: boolean;
 }
 
 interface ClaimOptions {
@@ -186,6 +189,8 @@ export interface ProjectHistory {
   ): Promise<{ id: string } | null>;
   /** A watcher saw `path` change (project-relative or absolute). */
   noteChange(path: string): void;
+  /** The host's watcher may have missed a change (an error, overflow or nameless event): the next sweep reads all. */
+  noteUnseen(): void;
   list(): HistoryListItem[];
   /** Cmd+Z (back) and Cmd+Shift+Z (forward) over `who`'s own and outside changes, or all (undoScope everyone). */
   step(direction: "back" | "forward", who: HistoryWho, options?: Writing): Promise<HistoryResult>;
@@ -431,6 +436,12 @@ function dropUnrecordedPaths(log: HistoryLog, ignores?: (path: string) => boolea
 
 const historyFiles = async (dir: string, ignores?: (path: string) => boolean) =>
   (await listProjectFilesAsync(dir)).filter((file) => isHistoryPath(file.path, ignores));
+const historyFilesAt = async (
+  dir: string,
+  paths: Iterable<string>,
+  ignores?: (path: string) => boolean,
+) =>
+  (await listProjectFilesAtAsync(dir, paths)).filter((file) => isHistoryPath(file.path, ignores));
 type ListedFile = ListedProjectFile;
 const COPY_LATER_ABOVE_BYTES = 1024 ** 2;
 const ADOPTION_SAVE_MS = 2000;
@@ -632,6 +643,8 @@ class Engine {
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
   notedTimer: NodeJS.Timeout | null = null;
+  namedSinceLastSweep = new Set<string>();
+  nextSweepReadsAll = true;
   adoptionSaveTimer: NodeJS.Timeout | null = null;
   owesAdoptionSave = false;
   listeners = new Set<(entry: HistoryEntry) => void>();
@@ -641,6 +654,8 @@ class Engine {
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
+  readonly historyFilesAt = (paths: Iterable<string>) =>
+    historyFilesAt(this.dir, paths, this.options.ignores);
   readonly recordsOnDisk = async (path: string) => {
     const { ignores } = this.options;
     if (!this.records(path)) return false;
@@ -834,6 +849,7 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
+      this.namedSinceLastSweep.add(path);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -908,6 +924,7 @@ class Engine {
 
   async firstOpen(): Promise<void> {
     const sweptAt = this.now();
+    this.takeScope();
     const files = await this.historyFiles();
     const copied = files.filter((file) => file.size <= COPY_LATER_ABOVE_BYTES);
     const copies = copied.map((file) =>
@@ -1237,12 +1254,13 @@ class Engine {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
     if ((await this.folderAnswer()) !== "here") return;
     const sweptAt = this.now();
-    const seen = (await this.historyFiles()).filter((file) => !this.adopting.has(file.path));
+    const { scope, listed } = await this.sweepListing(asItStands);
+    const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
     const removed = [...this.tracked.keys()]
-      .filter((path) => !present.has(path))
+      .filter((path) => !present.has(path) && (!scope || this.isOrIsUnder(path, scope)))
       .map((path) => {
         const standing = this.standingAt(path);
         return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
@@ -1689,9 +1707,48 @@ class Engine {
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
   noteChange(path: string): void {
     const absolute = resolve(this.dir, path);
-    if (this.notedTimer || !affectsProjectSignatureByName(this.dir, absolute)) return;
-    if (!this.records(relative(this.dir, absolute).split(sep).join("/"))) return;
+    if (!affectsProjectSignatureByName(this.dir, absolute)) return;
+    const named = relative(this.dir, absolute).split(sep).join("/");
+    if (!this.records(named)) return;
+    this.namedSinceLastSweep.add(named);
     this.sweepIn(20);
+  }
+
+  noteUnseen(): void {
+    this.nextSweepReadsAll = true;
+    this.sweepIn(20);
+  }
+
+  async sweepListing(
+    asItStands: "every" | ReadonlySet<string>,
+  ): Promise<{ scope: Set<string> | null; listed: ListedFile[] }> {
+    const scope = this.takeScope();
+    if (scope && asItStands !== "every") for (const path of asItStands) scope.add(path);
+    try {
+      return {
+        scope,
+        listed: scope ? await this.historyFilesAt(scope) : await this.historyFiles(),
+      };
+    } catch (error) {
+      this.nextSweepReadsAll = true;
+      throw error;
+    }
+  }
+
+  takeScope(): Set<string> | null {
+    const scope = this.nextSweepReadsAll ? null : this.namedSinceLastSweep;
+    this.namedSinceLastSweep = new Set();
+    if (!scope) this.nextSweepReadsAll = !this.options.watchesChanges;
+    return scope;
+  }
+
+  isOrIsUnder(path: string, scope: ReadonlySet<string>): boolean {
+    const key = this.nameKey(path);
+    for (const named of scope) {
+      const at = this.nameKey(named);
+      if (key === at || key.startsWith(`${at}/`)) return true;
+    }
+    return false;
   }
 
   sweepIn(ms: number): void {
@@ -1914,6 +1971,7 @@ class Engine {
   /** Writes one project file (null deletes it), first leaving the running operation's receipt for its echo. */
   async writeProjectFile(path: string, hash: string | null): Promise<void> {
     this.assertWritable();
+    this.namedSinceLastSweep.add(path);
     const absPath = join(this.dir, path);
     const { writeToken } = this;
     if (writeToken) {
@@ -2144,6 +2202,9 @@ class Engine {
         } finally {
           if (!queued) this.countAsked(named, -1);
         }
+      },
+      noteUnseen: () => {
+        if (!this.closed) this.noteUnseen();
       },
       noteChange: (path) => {
         if (!this.closed) this.noteChange(path);
