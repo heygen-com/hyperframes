@@ -40,7 +40,7 @@ import {
   readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
-import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
+import { audibleHere, noteTroubleTick, watchMediaErrors } from "./previewTrouble";
 import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
@@ -6725,11 +6725,7 @@ export function initSandboxRuntimeModular(): void {
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
           audioGraph: (el) => webAudio.graphFor(el),
-          localSound: (el) =>
-            !state.bridgeMuted &&
-            !state.mediaOutputMuted &&
-            state.bridgeVolume > 0 &&
-            !claimedByParent(el),
+          localSound: (el) => audibleHere(state, claimedByParent(el)),
         });
         noteTimingTick({
           nowMs,

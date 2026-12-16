@@ -156,6 +156,11 @@ function sizeOf(el: HTMLMediaElement): keyof PreviewSizeBuckets {
 const hasSound = (el: HTMLMediaElement) =>
   !el.defaultMuted && (!isVideoElement(el) || factsOf(el)?.hasAudio === true);
 
+export const audibleHere = (
+  preview: { bridgeMuted: boolean; mediaOutputMuted: boolean; bridgeVolume: number },
+  parentPlays: boolean,
+) => !preview.bridgeMuted && !preview.mediaOutputMuted && preview.bridgeVolume > 0 && !parentPlays;
+
 /** The film means it to be heard: not at volume 0, not on a hidden track, not in a muted or zeroed group. */
 function meantToSound(el: HTMLMediaElement): boolean {
   if (!hasSound(el) || parseFloat(el.dataset.volume ?? "1") === 0) return false;
@@ -227,8 +232,8 @@ function noteUnheard(
   graph: AudioGraphOf | null,
   step: number,
 ): void {
-  if (graph) trouble.audioRate = graph.context.sampleRate;
   const playing = graph !== null && (!el.paused || graph.buffered) && meantToSound(el);
+  if (playing && graph.routed) trouble.audioRate = graph.context.sampleRate;
   const cause = playing ? unheardCause(graph, tick.nowMs) : null;
   if (cause) countUnheard(el, cause, tick.nowMs, step);
   else unheard.delete(el);

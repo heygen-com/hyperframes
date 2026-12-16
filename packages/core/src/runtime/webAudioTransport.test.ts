@@ -185,6 +185,30 @@ describe("WebAudioTransport graphFor", () => {
     });
   });
 
+  it("says a decoded buffer plays an element it owns", () => {
+    const { transport, mock } = setupTransport(100);
+    const el = { muted: true } as HTMLMediaElement;
+    transport["_activeSources"] = [{ el, sourceKind: "buffer" }] as never;
+    transport["_paused"] = false;
+    expect(transport.graphFor(el)).toEqual({ context: mock.ctx, routed: true, buffered: true });
+  });
+
+  it("keeps a handed-over element routed straight to the output after a stop and a refused resume", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.releaseRouted(mockEl);
+    transport.stopAll();
+    mock.ctx.state = "suspended";
+    mock.ctx.resume = vi.fn(() => Promise.reject(new Error("refused")));
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: true,
+      buffered: false,
+    });
+  });
+
   it("keeps a captured element whose new source the graph cannot carry, unrouted", async () => {
     const { transport, mock, gen } = setupTransport(100);
     const el = document.createElement("audio");

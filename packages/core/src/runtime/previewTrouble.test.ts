@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaSourceTimeAt } from "./media";
 import {
+  audibleHere,
   type AudioGraphOf,
   type HeldReason,
   noteCopyEnd,
@@ -153,6 +154,27 @@ describe("preview trouble", () => {
     music.el.defaultMuted = true;
     play([music], 0, 1000);
     expect(previewTrouble().silentMs).toBe(0);
+  });
+
+  it.each([
+    ["muted", { bridgeMuted: true }, false],
+    ["with its output muted", { mediaOutputMuted: true }, false],
+    ["at volume 0", { bridgeVolume: 0 }, false],
+  ])("means nothing to be heard here while the preview is %s", (_, over) => {
+    const preview = { bridgeMuted: false, mediaOutputMuted: false, bridgeVolume: 1, ...over };
+    expect(audibleHere(preview, false)).toBe(false);
+  });
+
+  it("means audio to be heard here unless a parent plays it", () => {
+    const preview = { bridgeMuted: false, mediaOutputMuted: false, bridgeVolume: 0.2 };
+    expect([audibleHere(preview, false), audibleHere(preview, true)]).toEqual([true, false]);
+  });
+
+  it("notes no sample rate for a graph that carried nothing", () => {
+    const music = clip("audio", "/music.mp3");
+    music.facts.paused = true;
+    play([music], 0, 100, { graph: graphOf("suspended", { routed: false }) });
+    expect(previewTrouble().audioRate).toBeUndefined();
   });
 
   it("counts nothing while a routed clip plays through a running graph, and notes the graph's rate", () => {
