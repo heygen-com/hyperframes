@@ -43,7 +43,7 @@ import {
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { previewErrorPage, retryAfterSeconds } from "./helpers/previewErrorPage.js";
+import { refusedFramePage } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
@@ -60,15 +60,8 @@ import {
 
 const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
   await next();
-  if (c.req.header("sec-fetch-dest") !== "iframe" || c.res.status < 400) return;
-  const headers = new Headers(c.res.headers);
-  headers.set("content-type", "text/html; charset=utf-8");
-  headers.delete("content-length");
-  const retryAfterS = retryAfterSeconds(c.res.headers.get("retry-after"));
-  c.res = new Response(previewErrorPage(c.res.status, runtimeUrl, retryAfterS), {
-    status: c.res.status,
-    headers,
-  });
+  const page = refusedFramePage(c.req.raw, c.res, runtimeUrl);
+  if (page !== c.res) c.res = page;
 };
 
 const siteHeaders = (c: Context) => ({

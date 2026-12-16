@@ -26,3 +26,17 @@ export function retryAfterSeconds(header: string | null): number | undefined {
 export function previewErrorPage(status: number, runtimeUrl: string, retryAfterS?: number): string {
   return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS);
 }
+
+/** A frame's refused load as a page that says so and reloads after the answer's Retry-After; any other answer as it
+ * is. A host that answers outside the Studio API (a busy worker) passes its answer here so a film frame retries too. */
+export function refusedFramePage(request: Request, answer: Response, runtimeUrl: string): Response {
+  if (request.headers.get("sec-fetch-dest") !== "iframe" || answer.status < 400) return answer;
+  const headers = new Headers(answer.headers);
+  headers.set("content-type", "text/html; charset=utf-8");
+  headers.delete("content-length");
+  const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
+  return new Response(previewErrorPage(answer.status, runtimeUrl, retryAfterS), {
+    status: answer.status,
+    headers,
+  });
+}
