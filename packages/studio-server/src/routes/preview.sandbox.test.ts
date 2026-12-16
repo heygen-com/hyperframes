@@ -642,3 +642,32 @@ describe("a loopback request from a browser that sends no fetch metadata", () =>
     expect((await localGet("/projects/demo/frame-token")).status).not.toBe(403);
   });
 });
+
+// fails without the fix: with no Sec-Fetch-Site, a proxied load read as Studio's own on its refusal and as another
+// site's on its good page, so the two disagreed on who may hear the frame.
+describe("a proxied frame load with no Fetch Metadata", () => {
+  const MARK = '<meta name="hyperframes-preview-for-another-site">';
+  const proxied = {
+    "sec-fetch-dest": "iframe",
+    host: "127.0.0.1:3002",
+    "x-forwarded-proto": "https",
+    "x-forwarded-host": "studio.example.com",
+    referer: "https://studio.example.com/project/demo",
+  };
+  it("is read the same way by its good page and by its refusal", async () => {
+    const good = await followed(
+      api,
+      "http://127.0.0.1:3002/projects/demo/preview/page.html",
+      proxied,
+    );
+    const refused = await followed(
+      api,
+      "http://127.0.0.1:3002/projects/demo/preview/missing.html",
+      proxied,
+    );
+    expect(refused.status).toBeGreaterThanOrEqual(400);
+    const [goodHtml, refusedHtml] = [await good.text(), await refused.text()];
+    expect(refusedHtml.includes(MARK)).toBe(goodHtml.includes(MARK));
+    expect(refusedHtml.includes("postMessage")).toBe(!goodHtml.includes(MARK));
+  });
+});

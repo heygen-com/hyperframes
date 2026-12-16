@@ -207,6 +207,12 @@ export function urlScheme(url: string): string | undefined {
   }
 }
 
+export const siteHeadersOf = (request: Request) => ({
+  fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
+  host: request.headers.get("host") ?? urlHost(request.url),
+  referer: request.headers.get("referer") ?? undefined,
+});
+
 export function documentFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;

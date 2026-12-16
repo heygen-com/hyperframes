@@ -123,19 +123,6 @@ describe("the refusal page's post to Studio", () => {
     expect(await posts(viaApi)).toEqual([[told, "https://studio.example.com"]]);
   });
 
-  it("reads a proxied load from Studio's own page as Studio's when the browser sends no Fetch Metadata", async () => {
-    const headers = {
-      "sec-fetch-dest": "iframe",
-      host: "127.0.0.1:3002",
-      "x-forwarded-proto": "https",
-      "x-forwarded-host": "studio.example.com",
-      referer: "https://studio.example.com/project/p",
-    };
-    const at = "http://127.0.0.1:3002/api/projects/p/preview";
-    const page = refusedFramePage(new Request(at, { headers }), busy(), "/api/runtime.js");
-    expect(await posts(page)).toEqual([[told, "https://studio.example.com"]]);
-  });
-
   it("tells no one when there is no origin to send to", async () => {
     const noUrl = { url: "", headers: new Headers(load("same-origin")) } as Request;
     expect(await posts(refusedFramePage(noUrl, busy(), "/api/runtime.js"))).toEqual([]);

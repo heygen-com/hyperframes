@@ -34,6 +34,7 @@ import {
   documentFromAnotherSite,
   dropUnsent,
   embeddedLoadFromAnotherSite,
+  siteHeadersOf,
   urlHost,
   urlScheme,
   namesPage,
@@ -60,11 +61,7 @@ import {
   transformStreamedPreviewTail,
 } from "./helpers/streamPreviewShell.js";
 
-const siteHeaders = (c: Context) => ({
-  fetchSite: c.req.header("sec-fetch-site"),
-  host: c.req.header("host") ?? urlHost(c.req.url),
-  referer: c.req.header("referer"),
-});
+const siteHeaders = (c: Context) => siteHeadersOf(c.req.raw);
 const fromAnotherSite = (c: Context) => requestFromAnotherSite(siteHeaders(c));
 const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeaders(c));
 

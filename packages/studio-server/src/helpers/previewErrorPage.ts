@@ -11,6 +11,7 @@ import {
   dropUnsent,
   firstForwarded,
   requestHost,
+  siteHeadersOf,
   urlHost,
   urlScheme,
 } from "./requestIdentity.js";
@@ -100,11 +101,7 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
   headers.set("cache-control", "no-store");
   dropUnsent(answer);
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
-  const forAnotherSite = documentFromAnotherSite({
-    fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
-    host: browserHost(request),
-    referer: request.headers.get("referer") ?? undefined,
-  });
+  const forAnotherSite = documentFromAnotherSite(siteHeadersOf(request));
   const studioOrigin = forAnotherSite ? undefined : browserOrigin(request);
   const page = previewErrorPage(answer.status, runtimeUrl, retryAfterS, studioOrigin);
   return new Response(forAnotherSite ? markForAnotherSite(page) : page, {
