@@ -2,7 +2,13 @@
 // handler, markup or an address, no CSS function in a custom property that can load a file, and no text that ends a
 // quoted attribute and sets another. Markup is cut down to formatting, and straight quotes are written curled.
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
-import { emptyReach, offsiteInto, SETS_MARKUP_OR_ADDRESS, textAddresses } from "./editAddress.js";
+import {
+  emptyReach,
+  htmlRead,
+  offsiteInto,
+  SETS_MARKUP_OR_ADDRESS,
+  textAddresses,
+} from "./editAddress.js";
 import { eventAttribute } from "./editPieces.js";
 import { isObject, type Json, type JsonObject } from "./json.js";
 import { escapeHtml } from "./tags.js";
@@ -96,7 +102,11 @@ const keepsQuotes = (text: string, mine: Json | undefined): boolean =>
   shapeOf(text) === shapeOf(mine) &&
   [...text.matchAll(/["']/g)].every(([mark]) => mine.includes(mark));
 
+const marks = (text: string) => text.match(/["'<]/g)?.length ?? 0;
+
 function inertText(text: string, mine?: Json): string {
+  const read = text.includes("&") ? htmlRead(text) : text;
+  if (marks(read) > marks(text)) return inertText(read, mine);
   if (MARKUP.test(text)) return written(parseFragment(text).childNodes);
   return QUOTE.test(text) && !keepsQuotes(text, mine) ? curled(text) : text;
 }
@@ -123,7 +133,13 @@ const QUOTE_WHY =
 
 const SETTING = /(?:^|[\s/"'])([^\s/"'=]+)\s*=/g;
 
+// A template's markup reads a value's character references, so a quote or name written as one counts as written.
 function attributeWhy(text: string): string | undefined {
+  const read = text.includes("&") ? htmlRead(text) : text;
+  return attributeWhyOf(text) ?? (read === text ? undefined : attributeWhyOf(read));
+}
+
+function attributeWhyOf(text: string): string | undefined {
   if (quoteThenEquals(text)) return QUOTE_WHY;
   const shown = MARKUP.test(text) ? written(parseFragment(text).childNodes) : text;
   if (/^\s*=/.test(shown))

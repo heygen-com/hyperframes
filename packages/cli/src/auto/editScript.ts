@@ -5,6 +5,7 @@ import {
   ADDRESS_ATTRS,
   bump,
   emptyReach,
+  htmlRead,
   LIST_ATTRS,
   LOADERS,
   offsiteInto,
@@ -319,6 +320,8 @@ function textInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
   if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
+  const read = text.includes("&") ? htmlRead(text) : text;
+  if (read !== text) textInto(read, into);
 }
 
 // What text joined in code reaches is counted apart: the page writes none of its addresses.

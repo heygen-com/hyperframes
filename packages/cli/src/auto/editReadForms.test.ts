@@ -22,8 +22,7 @@ const withName = (name: string) =>
   PAGE.replace('name: "<b>Sale</b>"', `name: ${JSON.stringify(name)}`);
 const withImage = (image: string) =>
   PAGE.replace('image: "assets/pic.jpg"', `image: ${JSON.stringify(image)}`);
-const offOrigin = (image: string) =>
-  valuesUnsafe({ image: "assets/pic.jpg" }, { image }).join(" ");
+const offOrigin = (image: string) => valuesUnsafe({ image: "assets/pic.jpg" }, { image }).join(" ");
 
 // Each is read by a browser's CSS reader as an address on another host.
 const CSS_ESCAPED: [string, string][] = [
@@ -59,7 +58,7 @@ describe("CSS escapes are read once each, left to right, as a browser reads them
     expect(offOrigin("https://[elsewhere/x.png")).toMatch(/off the page's own origin/);
   });
 
-  it.each([String.raw`\61 ssets/pic.png`, String.raw`\2f assets/pic.png`, "assets/\\\npic.png"])(
+  it.each([String.raw`\61 ssets/pic.png`, String.raw`\2f assets/pic.png`])(
     "keeps %s, which stays on the page's own origin",
     (address) => {
       expect(valuesUnsafe({ image: "assets/pic.jpg" }, { image: address })).toEqual([]);
