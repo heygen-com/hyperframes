@@ -24,9 +24,16 @@ it("reports code that builds the cache path in any package, either way it is spe
     tree({
       "packages/cli/src/a.ts": 'const dir = join(homedir(), ".cache", "hyperframes");',
       "packages/engine/src/nested/b.mjs": "const dir = `${home}/.cache/hyperframes/fonts`;",
+      "packages/studio/src/c.tsx": 'const dir = join(home, ".cache", "hyperframes");',
+      "packages/studio/src/d.jsx": 'const dir = join(home, ".cache", "hyperframes");',
       "packages/core/src/c.tsx": "const ok = hyperframesCacheDir();",
     }),
-    ["packages/cli/src/a.ts", "packages/engine/src/nested/b.mjs"],
+    [
+      "packages/cli/src/a.ts",
+      "packages/engine/src/nested/b.mjs",
+      "packages/studio/src/c.tsx",
+      "packages/studio/src/d.jsx",
+    ],
   );
 });
 
@@ -35,10 +42,13 @@ it("leaves comments, tests, the owner and packages without src alone", () => {
     tree({
       "packages/cli/src/a.ts":
         '// default: join(homedir(), ".cache", "hyperframes")\n * "~/.cache/hyperframes"',
+      "packages/cli/src/b.ts": '/* join(homedir(), ".cache", "hyperframes") */',
       "packages/cli/src/a.test.ts": 'join(homedir(), ".cache", "hyperframes");',
+      "packages/cli/src/a.test-helpers.ts": 'join(homedir(), ".cache", "hyperframes");',
       "packages/cli/src/__tests__/b.ts": 'join(homedir(), ".cache", "hyperframes");',
       "packages/core/src/cacheDir.ts": 'join(homedir(), ".cache", "hyperframes");',
       "packages/docs/readme.ts": 'join(homedir(), ".cache", "hyperframes");',
+      "packages/cli/src/folder.ts/notes.md": "a folder named like a source file",
     }),
     [],
   );

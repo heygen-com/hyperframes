@@ -22,18 +22,19 @@ export const buildsCachePath = (source) =>
 
 export function checkCacheDirPaths(root = ROOT) {
   return readdirSync(join(root, "packages"), { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
+    .filter((entry) => entry.isDirectory() || entry.isSymbolicLink())
     .flatMap((entry) => {
       const sourceRoot = join(root, "packages", entry.name, "src");
-      let paths;
+      let files;
       try {
-        paths = readdirSync(sourceRoot, { recursive: true });
+        files = readdirSync(sourceRoot, { recursive: true, withFileTypes: true });
       } catch {
         return []; // a package without src
       }
-      return paths
-        .filter(isShippedSource)
-        .map((path) => relative(root, join(sourceRoot, path)).split(sep).join("/"))
+      return files
+        .filter((file) => file.isFile())
+        .map((file) => relative(root, join(file.parentPath, file.name)).split(sep).join("/"))
+        .filter((path) => isShippedSource(path.slice(path.indexOf("/src/") + 1)))
         .filter((path) => path !== OWNER && buildsCachePath(readFileSync(join(root, path), "utf8")))
         .sort();
     });
