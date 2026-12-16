@@ -49,8 +49,7 @@ export function noteAdded(
     characterData: true,
     characterDataOldValue: true,
   };
-  const watched = (key: string) =>
-    key.startsWith("on") || key === "style" || one.has(key) || many.has(key);
+  const watched = (key: string) => key.startsWith("on") || readerOf(key) !== undefined;
   const at = (value: string, address = true) => {
     const read = value.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
     try {
@@ -60,13 +59,15 @@ export function noteAdded(
       if (address) noted.add(`at ${read}`);
     }
   };
+  const listed = (value: string) => {
+    for (const part of value.split(/[\s,]+/))
+      if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
+  };
+  const readerOf = (key: string): ((value: string) => void) | undefined =>
+    key === "style" ? style : one.has(key) ? at : many.has(key) ? listed : undefined;
   const attr = (key: string, value: string | null) => {
     if (key.startsWith("on")) noted.add(`on ${key}`);
-    else if (value && key === "style") style(value);
-    else if (value && one.has(key)) at(value);
-    else if (value && many.has(key))
-      for (const part of value.split(/[\s,]+/))
-        if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
+    else if (value) readerOf(key)?.(value);
   };
   const isTag = (node: Node | null, tag: string) =>
     node?.nodeType === 1 && (node as Element).localName === tag;
