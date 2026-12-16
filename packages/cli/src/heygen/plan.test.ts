@@ -3,8 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const authHook = vi.hoisted(() => ({ after: undefined as (() => void) | undefined }));
 vi.mock("../cloud/auth.js", () => ({
-  resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
+  resolveCloudAuthHeaders: async () => {
+    authHook.after?.();
+    return { "x-api-key": "k" };
+  },
   resolveCloudBaseUrl: () => "https://api.example.test",
   refreshIfNeeded: async (credential: unknown) => credential,
 }));
@@ -19,6 +23,7 @@ const signIn = vi.hoisted(() => ({
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
   flowError: undefined as unknown,
+  storeNow: undefined as unknown,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -31,8 +36,10 @@ vi.mock("../auth/resolver.js", () => ({
 }));
 vi.mock("../auth/store.js", () => ({
   storeGeneration: async () => "gen-fallback",
+  readStore: async () => ({ credentials: { oauth: signIn.storeNow ?? signIn.stored.at(-1) } }),
 }));
 vi.mock("../auth/client.js", () => ({
+  bearerHeaders: (token: string) => ({ authorization: `Bearer ${token}` }),
   AuthClient: class {
     getCurrentUser = async () => ({ username: "me0123" });
   },
@@ -291,9 +298,10 @@ describe("createCheckout", () => {
       sent.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ data: { url: "https://evil.test/pay" } }));
     });
-    await expect(createCheckout("credits", offer, 2500)).rejects.toThrow(
-      /would not open a checkout/,
-    );
+    await expect(createCheckout("credits", offer, 2500)).rejects.toMatchObject({
+      answered: false,
+      message: expect.stringMatching(/may still have been created/),
+    });
     expect(sent[0]).toEqual({ quantity: 3, currency: "usd", unit_amount: 100 });
   });
 });
@@ -323,12 +331,12 @@ describe("a team member's checkout", () => {
   it("signs in again with the person's own space picked, and says whether it landed there", async () => {
     signedInAs("me0123");
     const switching = vi.fn();
-    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
+    expect(await signInToOwnSpace(60_000, stop, switching)).toMatchObject({ state: "confirmed" });
     expect(signIn.hints).toEqual(["me0123"]);
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
-    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
+    expect(await signInToOwnSpace(60_000, stop, switching)).toMatchObject({ state: "elsewhere" });
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
@@ -361,10 +369,32 @@ describe("a team member's checkout", () => {
     expect(signIn.options).not.toContain("confirmAccountSwitch");
   });
 
+  // fails without the fix: a failed workspace lookup could still name a workspace and count as a match.
+  it("proves nothing from a workspace lookup that did not succeed", async () => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ data: { space_info: { space_id: "me0123" } } }, { status: 500 }),
+    );
+    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+  });
+
+  // fails without the fix: the lookup used whatever login was saved by then, not the one this sign-in saved.
+  it("proves nothing when the saved login changed before the workspace lookup", async () => {
+    signedInAs("me0123");
+    const lookups = () => asked.filter((url) => url.includes("account.get")).length;
+    const before = lookups();
+    signIn.storeNow = { access_token: "someone-else" };
+    try {
+      expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(lookups()).toBe(before);
+  });
+
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");
-    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBe(false);
+    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBeNull();
     expect(signIn.hints).toEqual([]);
   });
 
@@ -471,11 +501,48 @@ describe("where a purchase came from", () => {
             JSON.stringify({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_3" } }),
           );
     });
-    expect(await createCheckout("plans", {})).toBe("https://checkout.stripe.com/c/pay/cs_test_3");
+    const dispatched: boolean[] = [];
+    const onDispatch = (sent: boolean) => void dispatched.push(sent);
+    expect(await createCheckout("plans", {}, undefined, { onDispatch })).toBe(
+      "https://checkout.stripe.com/c/pay/cs_test_3",
+    );
+    // fails without the fix: the refused first attempt still counted as a sent checkout during the retry.
+    expect(dispatched).toEqual([true, false, true]);
     expect(sent).toHaveLength(2);
     expect(sent[1]).not.toHaveProperty("return_url");
     expect(sent[1]!.request_id).not.toBe(sent[0]!.request_id);
     expect(returnRefused).toHaveBeenCalledTimes(1);
+  });
+
+  // fails without the fix: billing stopped right after the headers were ready, and the checkout was still sent.
+  it("dispatches nothing when billing stops just after the sign-in headers are ready", async () => {
+    const stopping = new AbortController();
+    authHook.after = () => queueMicrotask(() => stopping.abort());
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const dispatched: boolean[] = [];
+    try {
+      await expect(
+        createCheckout("plans", {}, undefined, {
+          stop: stopping.signal,
+          onDispatch: (sent) => void dispatched.push(sent),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      authHook.after = undefined;
+    }
+    expect(dispatched).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: a gateway failure or an unreadable reply after dispatch read as a definite refusal.
+  it.each([
+    ["a gateway failure", false, () => new Response("bad gateway", { status: 502 })],
+    ["an unreadable success", false, () => new Response("not json", { status: 200 })],
+    ["a refusal with a reason", true, () => Response.json({ message: "no" }, { status: 400 })],
+  ])("marks %s as answered: %s", async (_label, answered, reply) => {
+    vi.stubGlobal("fetch", async () => reply());
+    await expect(createCheckout("plans", {})).rejects.toMatchObject({ answered });
   });
 
   it("does not retry any other refusal", async () => {

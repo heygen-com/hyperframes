@@ -13,7 +13,7 @@ const terminal = vi.hoisted(() => ({
   headless: false,
   errorOnce: false,
   switches: 0,
-  lands: true,
+  lands: true as boolean | "unknown",
   asked: 0,
   inOwn: false,
   signInWaits: false,
@@ -45,6 +45,7 @@ const held = vi.hoisted(() => ({
   commit: undefined as Promise<boolean> | undefined,
   dispatch: undefined as Promise<void> | undefined,
   lastStop: undefined as AbortSignal | undefined,
+  loginsRead: [] as unknown[],
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -171,11 +172,13 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       if (held.commit) await commitHeld(held.commit, switching, saveFailed);
       switching?.();
       terminal.inOwn = true;
-      return terminal.lands;
+      const state =
+        terminal.lands === "unknown" ? "unknown" : terminal.lands ? "confirmed" : "elsewhere";
+      return { state, login: { accessToken: "own_at" } };
     },
     createCheckout: async (...args: unknown[]) => {
       if (held.dispatch) await held.dispatch;
-      (args[3] as { onDispatch?: () => void } | undefined)?.onDispatch?.();
+      (args[3] as { onDispatch?: (sent: boolean) => void } | undefined)?.onDispatch?.(true);
       const error = terminal.checkoutError;
       if (terminal.errorOnce) terminal.checkoutError = null;
       if (error) throw error;
@@ -183,10 +186,14 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       terminal.args.push(args);
       return held.checkout ?? "https://checkout.stripe.com/c/pay/cs_test_1";
     },
-    readPlan: async (stop?: AbortSignal) =>
-      plan.calls === 0 && held.firstRead
-        ? (plan.calls++, held.firstRead)
-        : (heldPollRead(stop) ?? planRead(stop)),
+    readPlan: async (stop?: AbortSignal, login?: unknown) => {
+      held.loginsRead.push(login);
+      if (plan.calls === 0 && held.firstRead) {
+        plan.calls++;
+        return held.firstRead;
+      }
+      return heldPollRead(stop) ?? planRead(stop);
+    },
   };
 });
 
@@ -242,6 +249,7 @@ afterEach(() => {
     firstRead: undefined,
     commit: undefined,
     dispatch: undefined,
+    loginsRead: [],
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -520,7 +528,7 @@ describe("billing when the page may already have been paid", () => {
     await done;
     vi.useRealTimers();
     expect(terminal.checkouts).toBe(0);
-    expect(log.mock.calls.flat().join("\n")).toContain("no second checkout");
+    expect(log.mock.calls.flat().join("\n")).toContain("✓ Done");
   });
 
   it("buys only what is still short when the page sold part of it before Enter", async () => {
@@ -909,7 +917,11 @@ describe("billing from a team space", () => {
   it("keeps a checkout lost in transit after dispatch reported as possibly completing", async () => {
     never.paid = false;
     const { CheckoutError } = await import("../heygen/plan.js");
-    terminal.checkoutError = new CheckoutError("checkout_network", "Could not reach HeyGen.");
+    terminal.checkoutError = new CheckoutError(
+      "checkout_network",
+      "Could not reach HeyGen.",
+      false,
+    );
     const run = await deadlineRun(["subscribe", "--timeout", "4"]);
     expect(run.said).toContain("it may still complete");
   });
@@ -972,6 +984,65 @@ describe("billing from a team space", () => {
     expect(plan.calls).toBe(readsAtDeadline);
   });
 
+  // fails without the fix: a failed workspace lookup was reported as a sign-in that went to another workspace.
+  it("says the workspace is unconfirmed, not elsewhere, when the lookup after the save fails", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    terminal.lands = "unknown";
+    never.paid = false;
+    const run = await deadlineRun(["subscribe", "--timeout", "4"]);
+    expect(run.said).toContain(
+      "Your sign-in was saved, but which workspace it uses was not confirmed",
+    );
+    expect(run.said).not.toContain("went to another workspace");
+    expect(terminal.checkouts).toBe(0);
+    expect(run.failed).toBe(true);
+  });
+
+  // fails without the fix: reads and the checkout after the switch resolved whatever login was saved by then.
+  it("reads the plan and opens the checkout with the login the sign-in saved", async () => {
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    await subscribe();
+    const own = { accessToken: "own_at" };
+    expect(held.loginsRead).toContainEqual(own);
+    expect(terminal.args.at(-1)?.[3]).toMatchObject({ login: own });
+  });
+
+  // fails without the fix: an unreadable balance at Enter sent a checkout for the old gap.
+  it("opens no checkout when the plan cannot be read at Enter", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    held.reads = [{ plan: "none", credits: 0 }, null];
+    const run = await deadlineRun(["subscribe", "--timeout", "4"]);
+    expect(terminal.checkouts).toBe(0);
+    expect(run.said).toContain(
+      "Could not read this account's plan, so no checkout opens from here",
+    );
+  });
+
+  // fails without the fix: the Enter read announced the payment itself, even when the deadline had already won.
+  it("reports a payment the Enter read finds only through the accepted outcome", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    held.reads = [
+      { plan: "none", credits: 0 },
+      { plan: "pro", credits: 500 },
+    ];
+    const run = await deadlineRun(["subscribe", "--timeout", "60"]);
+    expect(run.said).not.toContain("The page has taken the payment");
+    expect(run.said.match(/✓ Done/g)).toHaveLength(1);
+  });
+
+  // fails without the fix: an unread starting balance counted as zero, so an unchanged balance read as bought.
+  it("counts no purchase from an unchanged balance when the first read failed", async () => {
+    held.reads = [null, null, null, { plan: "pro", credits: 300, canBuyAddons: true }];
+    const run = await deadlineRun(["add-credits", "--timeout", "8"]);
+    expect(run.said).not.toContain("✓ Done");
+  });
+
   describe("when the deadline wins while the own workspace's sign-in is being saved", () => {
     const ownSpaceDeadline = async (commit: Promise<boolean>, whileHeld?: () => void) => {
       terminal.attended = true;
@@ -1004,7 +1075,7 @@ describe("billing from a team space", () => {
 
     // fails without the fix: a save whose workspace check failed was reported as using the own workspace.
     it("says the workspace is unconfirmed when the saved sign-in's workspace check fails", async () => {
-      terminal.lands = false;
+      terminal.lands = "unknown";
       let commit!: (ok: boolean) => void;
       const run = await ownSpaceDeadline(new Promise((resolve) => (commit = resolve)), () =>
         commit(true),

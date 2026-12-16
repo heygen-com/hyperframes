@@ -226,14 +226,16 @@ export class AuthClient {
   }
 }
 
+export function bearerHeaders(accessToken: string): Record<string, string> {
+  return {
+    authorization: `Bearer ${accessToken}`,
+    [HEYGEN_CLI_SOURCE_HEADER]: HEYGEN_CLI_SOURCE,
+    [HEYGEN_CLIENT_SOURCE_HEADER]: HEYGEN_CLIENT_SOURCE,
+  };
+}
+
 export function buildAuthHeaders(credential: ResolvedCredential): Record<string, string> {
-  if (credential.type === "oauth") {
-    return {
-      authorization: `Bearer ${credential.access_token}`,
-      [HEYGEN_CLI_SOURCE_HEADER]: HEYGEN_CLI_SOURCE,
-      [HEYGEN_CLIENT_SOURCE_HEADER]: HEYGEN_CLIENT_SOURCE,
-    };
-  }
+  if (credential.type === "oauth") return bearerHeaders(credential.access_token);
   // API-key traffic keeps the normal billing path; the backend ignores the
   // cli-source header for it, so we don't send it (avoids a contradictory
   // "cli-source claim on an API-key request"). The tool-attribution header IS
