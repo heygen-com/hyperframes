@@ -31,7 +31,7 @@ export async function openBrowser(url: string, stop?: AbortSignal): Promise<Open
     await open(url);
     return { opened: true };
   } catch (err) {
-    printManualInstructions(url, normalizeErrorMessage(err));
+    if (!stop?.aborted) printManualInstructions(url, normalizeErrorMessage(err));
     return { opened: false };
   }
 }

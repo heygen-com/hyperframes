@@ -32,14 +32,16 @@ const timeoutOrStop = (ms: number, stop?: AbortSignal) =>
 async function authHeadersUnlessStopped(stop?: AbortSignal): Promise<Record<string, string>> {
   if (!stop) return resolveCloudAuthHeaders();
   stop.throwIfAborted();
-  const headers = await Promise.race([
-    resolveCloudAuthHeaders(),
-    new Promise<never>((_, reject) =>
-      stop.addEventListener("abort", () => reject(stop.reason), { once: true }),
-    ),
-  ]);
-  stop.throwIfAborted();
-  return headers;
+  let onAbort = () => {};
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => reject(stop.reason);
+    stop.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([resolveCloudAuthHeaders(), stopped]);
+  } finally {
+    stop.removeEventListener("abort", onAbort);
+  }
 }
 
 async function getBilling(route: string, stop?: AbortSignal) {
@@ -268,7 +270,7 @@ export async function createCheckout(
   kind: "plans" | "credits",
   offer: Offer,
   missing?: number,
-  source: { skill?: string; baseline?: number; stop?: AbortSignal } = {},
+  source: { skill?: string; baseline?: number; stop?: AbortSignal; onDispatch?: () => void } = {},
 ): Promise<string> {
   const addon = kind === "credits" ? offer.addon : undefined;
   if (kind === "credits" && !addon)
@@ -284,33 +286,32 @@ export async function createCheckout(
         currency: addon.currency,
         unit_amount: addon.unitAmount,
       },
-      source.stop,
+      source,
     );
   const pro = () => ({ plan_name: "pro", period: "month", request_id: randomUUID() });
   const returnUrl = cliCheckoutReturn(checkoutSkill(source.skill), source.baseline);
   try {
-    return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source.stop);
+    return await postCheckout("checkout", { ...pro(), return_url: returnUrl }, source);
   } catch (error) {
     // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
     trackBillingCheckoutReturnRefused();
-    return postCheckout("checkout", pro(), source.stop);
+    return postCheckout("checkout", pro(), source);
   }
 }
 
 async function postCheckout(
   route: string,
   body: Record<string, unknown>,
-  stop?: AbortSignal,
+  source: { stop?: AbortSignal; onDispatch?: () => void },
 ): Promise<string> {
+  const { stop } = source;
+  const auth = await authHeadersUnlessStopped(stop);
+  source.onDispatch?.();
   const res = await fetch(`${billingBaseUrl()}/v1/payment/hyperframes/${route}`, {
     method: "POST",
-    headers: {
-      ...(await authHeadersUnlessStopped(stop)),
-      accept: "application/json",
-      "content-type": "application/json",
-    },
+    headers: { ...auth, accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
     signal: timeoutOrStop(20_000, stop),
   }).catch((error: unknown) => {

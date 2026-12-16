@@ -96,6 +96,17 @@ afterEach(() => {
 });
 
 describe("readPlan", () => {
+  // fails without the fix: every read left an abort listener on the caller's stop signal.
+  it("leaves no abort listener on the stop signal once a read is done", async () => {
+    const { getEventListeners } = await import("node:events");
+    const stop = new AbortController();
+    for (let i = 0; i < 3; i++) {
+      answer({ subscription: null, usage: { remaining_units: 0 } });
+      await readPlan(stop.signal);
+    }
+    expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
+  });
+
   it("reads the plan the way the subscription route sends it", async () => {
     answer({
       subscription: { plan_name: "pro", status: "active" },
