@@ -193,7 +193,7 @@ export function existingInAnyUnicodeForm(root: string, file: string): string | n
     if (next === undefined) return null;
     at = join(at, next);
   }
-  return at;
+  return existsSync(at) ? at : null;
 }
 
 /** `existingInAnyUnicodeForm`, or `file` as written when no form of it exists. */
@@ -222,7 +222,7 @@ export async function fileInAnyUnicodeFormOff(root: string, file: string): Promi
     if (next === undefined) return file;
     at = join(at, next);
   }
-  return at;
+  return (await exists(at)) ? at : file;
 }
 
 /** The first candidate that exists as written, else the first that exists in another Unicode form under its root. */

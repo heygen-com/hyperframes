@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   existingInAnyUnicodeForm,
   fileInAnyUnicodeForm,
+  fileInAnyUnicodeFormOff,
   projectAssetExists,
   resolveAuthoredAssetFile,
   resolveCompositionSrc,
@@ -48,6 +49,15 @@ describe("a media src and its file named in different Unicode forms", () => {
   ])("matches canonical forms only, never $name that NFKC would fold", ({ disk, written }) => {
     const dir = project([disk]);
     expect(existingInAnyUnicodeForm(dir, join(dir, written))).toBeNull();
+  });
+
+  it("never takes a broken link named in the other form as the file", async () => {
+    const dir = project([SONG_NFC, "scenes/scene.html"]);
+    symlinkSync(join(dir, "gone", SONG_NFC), join(dir, "scenes", SONG_NFD));
+    const asWritten = join(dir, "scenes", SONG_NFC);
+    expect(existingInAnyUnicodeForm(dir, asWritten)).toBeNull();
+    expect(await fileInAnyUnicodeFormOff(dir, asWritten)).toBe(asWritten);
+    expect(projectAssetExists(dir)(`scenes/${SONG_NFC}`)).toBe(false);
   });
 
   it("finds it inside a folder whose name differs in form too", () => {
