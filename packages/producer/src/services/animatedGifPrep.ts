@@ -143,6 +143,7 @@ export function resolveLocalImageSourcePath(
   if (asWritten) return asWritten;
   const roots = [options.projectDir, options.downloadDir];
   for (const [at, candidate] of candidates.entries()) {
+    if (!allowed(candidate)) continue;
     const found = existingInAnyUnicodeForm(roots[at]!, candidate);
     if (found && allowed(found)) return found;
   }
