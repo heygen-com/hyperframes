@@ -510,7 +510,10 @@ describe("auth status — persisted user block surface", () => {
         if (String(url).includes("/v1/payment/hyperframes/subscription")) {
           return new Response(
             JSON.stringify({
-              data: { subscription: { plan_name: "pro", status: "active" }, usage: {} },
+              data: {
+                subscription: { plan_name: "pro", status: "active" },
+                usage: { remaining_units: 0 },
+              },
             }),
           );
         }

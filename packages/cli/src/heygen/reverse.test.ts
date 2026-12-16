@@ -37,7 +37,8 @@ function serve(routes: Record<string, () => Response | Promise<Response>>) {
   });
 }
 
-const freePlan = () => Response.json({ code: 100, data: { subscription: null, usage: {} } });
+const freePlan = () =>
+  Response.json({ code: 100, data: { subscription: null, usage: { remaining_units: 0 } } });
 
 beforeEach(() => {
   calls = [];

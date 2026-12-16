@@ -907,7 +907,7 @@ async function persistOAuth(
     refreshed?: OAuthTokens;
     priorOAuth?: OAuthTokens;
     signal?: AbortSignal;
-    onAccepted?: () => void;
+    onAccepted?: (loginId: string) => void;
   } = {},
 ): Promise<{ storeGeneration: string; oauth: OAuthTokens }> {
   const refreshed = opts.refreshed;
@@ -940,7 +940,7 @@ async function persistOAuth(
       }
       const oauth = nextOAuthRecord(existing.oauth, tokens, refreshed !== undefined);
       committedOAuth = oauth;
-      opts.onAccepted?.();
+      opts.onAccepted?.(oauth.login_id as string);
       return { ...existing, oauth };
     },
     undefined,
@@ -970,7 +970,11 @@ function nextOAuthRecord(
 export async function persistFreshOAuth(
   tokens: OAuthTokens,
   expected: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens; onAccepted?: () => void } = {},
+  opts: {
+    signal?: AbortSignal;
+    priorOAuth?: OAuthTokens;
+    onAccepted?: (loginId: string) => void;
+  } = {},
 ): Promise<void> {
   await persistOAuth(tokens, expected, opts);
 }
@@ -982,7 +986,11 @@ export async function persistVerifiedOAuthSession(
   tokens: OAuthTokens,
   user: StoredUserInfo,
   expected?: string,
-  opts: { signal?: AbortSignal; priorOAuth?: OAuthTokens; onAccepted?: () => void } = {},
+  opts: {
+    signal?: AbortSignal;
+    priorOAuth?: OAuthTokens;
+    onAccepted?: (loginId: string) => void;
+  } = {},
 ): Promise<string> {
   const loginId = randomUUID();
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
@@ -990,7 +998,7 @@ export async function persistVerifiedOAuthSession(
     fence,
     async (read) => {
       const next = await verifiedSession(tokens, loginId, user, read);
-      opts.onAccepted?.();
+      opts.onAccepted?.(loginId);
       return next;
     },
     undefined,

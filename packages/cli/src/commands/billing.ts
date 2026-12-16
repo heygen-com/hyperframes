@@ -11,9 +11,15 @@ import {
   readOffer,
   readPlan,
   signInToOwnSpace,
+  assertLinkLogin,
+  bindBillingLogin,
+  isLoginCurrent,
+  type ReadAs,
   CheckoutError,
+  type AcceptedLogin,
   type Offer,
   type Plan,
+  type WorkspaceFact,
 } from "../heygen/plan.js";
 import { c } from "../ui/colors.js";
 import { trackBillingCheckoutFailed, trackBillingWaitTimeout } from "../telemetry/events.js";
@@ -68,7 +74,7 @@ type Wait = {
   args: { tool?: unknown; feature?: unknown; session?: unknown };
 };
 
-type SaveResult = "verified" | "unverified" | "failed";
+type SaveResult = "verified" | "elsewhere" | "unverified" | "failed";
 
 type RunState = {
   checkoutSent: boolean;
@@ -80,6 +86,7 @@ type RunState = {
 
 const pause = (ms: number, stop: AbortSignal) =>
   new Promise<void>((resolve) => {
+    if (stop.aborted) return resolve();
     const done = () => {
       clearTimeout(timer);
       stop.removeEventListener("abort", done);
@@ -110,30 +117,32 @@ function refuseUnreadCheckout(): null {
   return null;
 }
 
-type CheckoutSource = { skill?: string; baseline?: number };
+type CheckoutSource = { skill?: string; baseline?: number; login?: ReadAs };
 
-type Measured = { baseline: number } | null;
+// `baseline` stays unset until a read succeeds, so an unread balance never counts as zero.
+type Measured = { baseline?: number } | null;
 
 type ReadCovered = () => Promise<{ now: Plan | null; covered: boolean }>;
 
 type Outcome =
   | { kind: "paid" | "covered"; plan: Plan }
-  | { kind: "save_failed" | "elsewhere" | "checkout_unavailable" | "deadline" }
+  | { kind: "save_failed" | "elsewhere" | "unconfirmed" | "checkout_unavailable" | "deadline" }
   | { kind: "error"; error: unknown };
 
-type AtEnter = () => Promise<{ covered: true } | { covered: false; missing?: number }>;
+type AtEnter = () => Promise<
+  { covered: true } | { covered: false; unread: true } | { covered: false; missing?: number }
+>;
 
-const serviceRefused = (error: unknown) =>
-  error instanceof CheckoutError && error.reason !== "checkout_network";
+const serviceRefused = (error: unknown) => error instanceof CheckoutError && error.answered;
 
 async function sendCheckout<T>(
   mark: ((sent: boolean) => void) | undefined,
   stop: AbortSignal,
-  send: (onDispatch: () => void) => Promise<T>,
+  send: (onDispatch: (sent: boolean) => void) => Promise<T>,
 ): Promise<T | null> {
   if (stop.aborted) return null;
   try {
-    return await send(() => mark?.(true));
+    return await send((sent) => mark?.(sent));
   } catch (error) {
     if (!stop.aborted && serviceRefused(error)) mark?.(false);
     throw error;
@@ -178,11 +187,13 @@ async function openCheckout(
     );
   if (!isUnattended()) {
     const priced = (gap: number | undefined) => showChangedPrice(kind, offer, missing, gap, needed);
-    await checkoutAtTerminal(signal, atEnter, priced, send);
+    await checkoutAtTerminal(signal, atEnter, priced, send, from.login);
     return;
   }
   const link = await send(missing);
-  if (link && !signal.aborted) console.log(`Checkout link: ${c.accent(terminalText(link))}`);
+  if (!link || signal.aborted) return;
+  await assertLinkLogin(from.login);
+  console.log(`Checkout link: ${c.accent(terminalText(link))}`);
 }
 
 async function checkoutAtTerminal(
@@ -190,17 +201,23 @@ async function checkoutAtTerminal(
   atEnter: AtEnter,
   priced: (missing: number | undefined) => void,
   send: (missing: number | undefined) => Promise<string | null>,
+  login?: ReadAs,
 ): Promise<void> {
   await waitForEnter(signal);
   const fresh = signal.aborted ? null : await atEnter();
-  if (fresh?.covered) console.log("The page has taken the payment, so no second checkout opens.");
   if (!fresh || fresh.covered || signal.aborted) return;
+  if ("unread" in fresh) {
+    refuseUnreadCheckout();
+    return;
+  }
   priced(fresh.missing);
   const link = await send(fresh.missing);
-  if (link && !signal.aborted) await openBrowser(link, signal);
+  if (!link || signal.aborted) return;
+  await assertLinkLogin(login);
+  await openBrowser(link, signal, () => isLoginCurrent(login));
 }
 
-type PlanInOwnSpaceOrNull = () => Promise<Plan | null>;
+type PlanInOwnSpaceOrNull = () => Promise<{ plan: Plan | null; login: AcceptedLogin } | null>;
 
 const signInHere = (error: unknown, deadline: number) =>
   error instanceof CheckoutError &&
@@ -220,7 +237,7 @@ async function offerCheckout(
 ): Promise<CheckoutError | null> {
   if (kind === "credits" && !before.canBuyAddons) return null;
   const { deadline, ...from } = source;
-  const offer = await readOffer(signal);
+  const offer = await readOffer(signal, from.login);
   if (signal.aborted) return null;
   const shortBy = (p: Plan) => (needed ? needed - p.credits : undefined);
   const missing = shortBy(before);
@@ -229,7 +246,8 @@ async function offerCheckout(
   const atEnter: AtEnter = async () => {
     const { now, covered } = await readCovered();
     if (covered) return { covered: true };
-    return { covered: false, missing: now ? shortBy(now) : missing };
+    if (!now) return { covered: false, unread: true };
+    return { covered: false, missing: shortBy(now) };
   };
   try {
     await openCheckout(kind, offer, missing, signal, { ...from, atEnter, needed });
@@ -237,13 +255,13 @@ async function offerCheckout(
   } catch (error) {
     if (signal.aborted) return null;
     if (!ownSpace || !signInHere(error, deadline)) return reportCheckoutFailure(error);
-    return buyInOwnSpace(error, ownSpace, signal, (there) =>
+    return buyInOwnSpace(error, ownSpace, signal, (there, login) =>
       offerCheckout(
         kind,
         there,
         signal,
         needed,
-        { ...source, baseline: there.credits },
+        { ...source, baseline: there.credits, login },
         readCovered,
       ),
     );
@@ -254,7 +272,7 @@ async function buyInOwnSpace(
   refusal: unknown,
   ownSpace: PlanInOwnSpaceOrNull,
   signal: AbortSignal,
-  offerThere: (there: Plan) => Promise<CheckoutError | null>,
+  offerThere: (there: Plan, login: AcceptedLogin) => Promise<CheckoutError | null>,
 ): Promise<CheckoutError | null> {
   console.log(
     "Only this team's admin can buy its plan. Sign in to your own workspace to buy it there.",
@@ -262,31 +280,42 @@ async function buyInOwnSpace(
   const there = await ownSpace().catch(() => null);
   if (signal.aborted) return null;
   if (!there) return reportCheckoutFailure(refusal);
-  console.log(`Signed in to your own workspace: ${terminalText(describe(there))}.`);
-  return offerThere(there);
+  if (!there.plan) return refuseUnreadCheckout();
+  console.log(`Signed in to your own workspace: ${terminalText(describe(there.plan))}.`);
+  return offerThere(there.plan, there.login);
 }
 
 type Run = {
   w: Wait;
   stop: AbortSignal;
-  accept: (outcome: Outcome) => void;
+  accept: (outcome: Outcome) => boolean;
   state: RunState;
   measured: Measured;
-  landedElsewhere: boolean;
+  login: ReadAs;
+  unproven?: "elsewhere" | "unconfirmed";
 };
 
 function covers(run: Run, p: Plan | null, m: Measured = run.measured): boolean {
   if (!m || !p || p.plan === "none") return false;
-  return run.w.action === "subscribe" || p.credits >= (run.w.needed ?? m.baseline + 1);
+  if (run.w.action === "subscribe") return true;
+  if (run.w.needed !== undefined) return p.credits >= run.w.needed;
+  return m.baseline !== undefined && p.credits > m.baseline;
 }
 
 async function readCovered(run: Run): Promise<{ now: Plan | null; covered: boolean }> {
   const m = run.measured;
-  const now = m && (await readPlan(run.stop));
-  if (!now || m !== run.measured || !covers(run, now, m)) return { now, covered: false };
-  run.accept({ kind: "paid", plan: now });
-  return { now, covered: true };
+  const now = m && (await readPlan(run.stop, run.login));
+  if (!now || m !== run.measured) return { now, covered: false };
+  if (m.baseline === undefined) m.baseline = now.credits;
+  if (!covers(run, now, m)) return { now, covered: false };
+  return { now, covered: run.accept({ kind: "paid", plan: now }) };
 }
+
+const SAVED_AS: Record<WorkspaceFact["state"], SaveResult> = {
+  confirmed: "verified",
+  elsewhere: "elsewhere",
+  unknown: "unverified",
+};
 
 function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
   const { state, stop } = run;
@@ -301,25 +330,33 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
       () => run.accept({ kind: "save_failed" }),
     );
     state.saved = signIn.then(
-      (landed) => (landed ? "verified" : "unverified"),
+      (fact) => (fact ? SAVED_AS[fact.state] : "unverified"),
       () => "failed",
     );
-    const landed = await signIn;
-    if (!state.saveStarted) return null;
-    if (!landed) {
-      run.landedElsewhere = true;
+    const fact = await signIn;
+    if (!state.saveStarted || !fact) return null;
+    if (fact.state !== "confirmed") {
+      run.unproven = fact.state === "elsewhere" ? "elsewhere" : "unconfirmed";
       return null;
     }
-    const there = await readPlan(stop);
-    if (there) run.measured = { baseline: there.credits };
+    run.login = fact.login;
+    const measured: Measured = {};
+    run.measured = measured;
+    const there = await readPlan(stop, fact.login);
+    if (there && run.measured === measured) measured.baseline = there.credits;
     if (there && covers(run, there)) run.accept({ kind: "covered", plan: there });
-    return there;
+    return { plan: there, login: fact.login };
   };
 }
 
 async function openPlansPage(run: Run): Promise<boolean> {
   const { w, stop } = run;
-  const fields = { needed: w.needed, skill: w.skill, ...pageFields(w.args) };
+  const fields = {
+    needed: w.needed,
+    skill: w.skill,
+    ...pageFields(w.args),
+    credential: run.login,
+  };
   const url = await pageUrl(w.action === "subscribe" ? "plans" : "credits", fields, stop);
   if (stop.aborted) return false;
   console.log(
@@ -341,7 +378,7 @@ function pollCovered(run: Run): void {
 }
 
 function acceptCheckoutResult(run: Run): void {
-  if (run.landedElsewhere) run.accept({ kind: "elsewhere" });
+  if (run.unproven) run.accept({ kind: run.unproven });
   else if (run.state.checkoutFailure?.reason === "checkout_unavailable")
     run.accept({ kind: "checkout_unavailable" });
   else if (!run.stop.aborted) console.log("Waiting for the person to finish ...");
@@ -357,6 +394,7 @@ async function checkoutFrom(run: Run, before: Plan): Promise<CheckoutError | nul
     skill: w.skill,
     baseline: before.credits,
     deadline: w.deadline,
+    login: run.login,
     onCheckoutSent: (sent: boolean) => (state.checkoutSent = sent),
   };
   const kind = w.action === "subscribe" ? "plans" : "credits";
@@ -367,13 +405,13 @@ async function checkoutFrom(run: Run, before: Plan): Promise<CheckoutError | nul
 async function runBilling(
   w: Wait,
   stop: AbortSignal,
-  accept: (outcome: Outcome) => void,
+  accept: (outcome: Outcome) => boolean,
   state: RunState,
 ): Promise<void> {
-  const before = await readPlanBefore(stop);
+  const login = await bindBillingLogin();
+  const before = stop.aborted ? null : await readPlanBefore(stop, login);
   if (stop.aborted) return;
-  const baseline = before?.credits ?? 0;
-  const run: Run = { w, stop, accept, state, measured: { baseline }, landedElsewhere: false };
+  const run: Run = { w, stop, accept, state, measured: { baseline: before?.credits }, login };
   if (before && alreadyCovered(run, before)) {
     accept({ kind: "covered", plan: before });
     return;
@@ -404,8 +442,8 @@ async function reportOutcome(result: Outcome, state: RunState, action: Wait["act
   }
   if (result.kind === "error") throw result.error;
   if (result.kind === "save_failed") sayCouldNotSave();
-  if (result.kind === "elsewhere")
-    console.error(c.error("That sign-in went to another workspace, not your own."));
+  if (result.kind === "elsewhere") reportSave("elsewhere");
+  if (result.kind === "unconfirmed") reportSave("unverified");
   if (result.kind !== "deadline") failCommand();
   await reportDeadline(state, action);
 }
@@ -427,6 +465,9 @@ function sayDeadline(state: RunState, action: Wait["action"]): void {
 
 function reportSave(saved: SaveResult | undefined): void {
   if (saved === "verified") console.error("Your sign-in now uses your own workspace.");
+  if (saved === "elsewhere") {
+    console.error(c.error("That sign-in went to another workspace, not your own."));
+  }
   if (saved === "unverified") {
     console.error(
       c.error(
@@ -457,9 +498,9 @@ async function reportDeadline(state: RunState, action: Wait["action"]): Promise<
   setCommandExitCode(WAIT_TIMEOUT_EXIT);
 }
 
-async function readPlanBefore(stop: AbortSignal): Promise<Plan | null> {
+async function readPlanBefore(stop: AbortSignal, login: ReadAs): Promise<Plan | null> {
   for (let attempt = 1; ; attempt++) {
-    const plan = await readPlan(stop);
+    const plan = await readPlan(stop, login);
     if (plan || attempt === 3 || stop.aborted) return plan;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -545,12 +586,13 @@ export default defineCommand({
     const deadline = Date.now() + timeoutSeconds * 1000;
     const wait: Wait = { action, needed, skill, deadline, args };
     const stop = new AbortController();
-    let accept!: (outcome: Outcome) => void;
+    let accept!: (outcome: Outcome) => boolean;
     const outcome = new Promise<Outcome>((resolve) => {
       accept = (o) => {
-        if (stop.signal.aborted) return;
+        if (stop.signal.aborted) return false;
         stop.abort();
         resolve(o);
+        return true;
       };
     });
     const atDeadline = setTimeout(() => accept({ kind: "deadline" }), deadline - Date.now());
