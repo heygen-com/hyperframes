@@ -21,6 +21,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { posix } from "node:path";
 
 const BASE_FLAG = "--base";
 
@@ -2306,26 +2307,49 @@ const CATALOG_ASSETS = "docs/public/catalog/assets/";
  * that ask for that name. Its entry above says nothing uses it, which holds only
  * once the regenerated payloads land in the same change; deleting it in any
  * other branch would break the published blocks that still load it.
- * Payloads load it as `/public/catalog/assets/<hash>.woff2`, so that path is what
- * is looked for: `findUses(text)` returns the files on the branch containing it.
+ * `findUses(path)` returns the files on the branch whose references resolve to `path`.
  */
 export function catalogFontsInUse(paths, findUses) {
-  return paths.filter(
-    (path) =>
-      path.startsWith(CATALOG_ASSETS) && findUses(path.slice("docs/public/".length)).length > 0,
-  );
+  return paths.filter((path) => path.startsWith(CATALOG_ASSETS) && findUses(path).length > 0);
 }
 
-function docsFilesMentioning(text) {
+const SITE = "https://hyperframes.heygen.com";
+
+/**
+ * Where each reference to the file `name` in `text` (the contents of the repo file `file`) points, as a repo path:
+ * a site path `/public/…` or the docs site's own URL is served from `docs/`, anything else is relative to `file`, as
+ * a stylesheet's `url('./x.woff2')` is. Another host's copy is not this file.
+ */
+export function referencesTo(file, text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const refs = text.match(new RegExp(`[^\\s"'()<>\`]*${escaped}`, "g")) ?? [];
+  return refs.flatMap((ref) => {
+    if (/^https?:\/\//.test(ref))
+      return ref.startsWith(`${SITE}/`) ? [`docs${new URL(ref).pathname}`] : [];
+    if (ref.startsWith("/")) return [posix.normalize(`docs${ref}`)];
+    return [posix.normalize(posix.join(posix.dirname(file), ref))];
+  });
+}
+
+function docsFilesUsing(path) {
+  const name = posix.basename(path);
+  let out;
   try {
-    const out = execFileSync("git", ["grep", "-l", "-F", text, "HEAD", "--", "docs"], {
+    out = execFileSync("git", ["grep", "-l", "-F", name, "HEAD", "--", "docs"], {
       encoding: "utf8",
     });
-    return out.split("\n").filter(Boolean);
   } catch (error) {
     if (error.status === 1) return []; // git grep exits 1 when nothing matches
     throw error;
   }
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.replace(/^HEAD:/, ""))
+    .filter((file) => {
+      const text = execFileSync("git", ["show", `HEAD:${file}`], { encoding: "utf8" });
+      return referencesTo(file, text, name).includes(path);
+    });
 }
 
 // a script entry point
@@ -2348,7 +2372,7 @@ function main() {
   const inUse = new Set(
     catalogFontsInUse(
       allDeleted.filter((path) => ALLOWED_DELETIONS.has(path)),
-      docsFilesMentioning,
+      docsFilesUsing,
     ),
   );
   const isAgreed = (path) => ALLOWED_DELETIONS.has(path) && !inUse.has(path);
@@ -2356,7 +2380,7 @@ function main() {
   // A moved catalog asset is gone from the URL its payloads load, like a deleted one.
   const movedInUse = catalogFontsInUse(
     renamed.map(({ from }) => from),
-    docsFilesMentioning,
+    docsFilesUsing,
   );
   const deleted = [...allDeleted.filter((path) => !isAgreed(path)), ...movedInUse];
   for (const path of [...inUse, ...movedInUse])
