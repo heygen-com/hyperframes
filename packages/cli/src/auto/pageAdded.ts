@@ -12,6 +12,7 @@ const PLAY_LOADERS = [...LOADERS].filter((tag) => !["script", "link", "meta"].in
 
 /** The page gained, as it played, a handler, a loader or an address that the pages it is made from do not write. */
 export class AddedInPlay extends OffOrigin {}
+export class NoPlayRecord extends AddedInPlay {}
 
 /**
  * Runs in the page's own world for the record before its scripts. Each note is `on <name>`, `tag <name>`,
@@ -279,7 +280,7 @@ export async function addedInPlay(
   const notes = await readOwnWorld(page, `globalThis[${JSON.stringify(NOTED)}]?.()`);
   const roots = Array.isArray(notes) ? await shadowRootsIn(page) : undefined;
   if (!Array.isArray(notes) || !roots)
-    throw new AddedInPlay(
+    throw new NoPlayRecord(
       "the page gave no record of what it made as it played, so the page is not kept",
     );
   if (roots.includes("closed"))

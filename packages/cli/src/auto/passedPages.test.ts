@@ -147,6 +147,24 @@ it("keeps every page a look passed when the gate fails for another reason", asyn
   expect(calls.dropped).toEqual([]);
 });
 
+it("runs a gate that ends without a verdict once, keeping what a look passed", async () => {
+  calls.live = [effect("p1"), effect("p2")];
+  edited("p1", SAFE);
+  await passedNow(work, effect("p1"));
+  edited("p2", OFF);
+  const gate = vi.fn(async () => {
+    throw new Error("the page never became ready to check");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+
+  expect(gate).toHaveBeenCalledTimes(2);
+  expect(calls.dropped).toEqual(["p2"]);
+  expect(calls.live.map((p) => p.id)).toEqual(["p1"]);
+  expect(pageOf("p1")).toBe(SAFE);
+});
+
 const valued = (id: string, title: string): Placed =>
   ({ ...effect(id), params: { title } }) as unknown as Placed;
 

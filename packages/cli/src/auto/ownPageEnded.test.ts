@@ -1,8 +1,9 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const chrome = vi.hoisted(() => ({
   notes: [] as string[] | undefined,
   readFails: false,
+  readHangs: false,
   timedOut: false,
   served: "<html><body><script>card.go();</script></body></html>",
 }));
@@ -11,6 +12,7 @@ vi.mock("./playWorld.js", () => ({
   runInOwnWorld: vi.fn(async () => undefined),
   readOwnWorld: vi.fn(async () => {
     if (chrome.readFails) throw new Error("Target closed");
+    if (chrome.readHangs) return new Promise(() => undefined);
     return chrome.notes;
   }),
   shadowRootsIn: vi.fn(async () => []),
@@ -61,8 +63,10 @@ const failing = async (): Promise<string> => {
 beforeEach(() => {
   chrome.notes = [];
   chrome.readFails = false;
+  chrome.readHangs = false;
   chrome.timedOut = false;
 });
+afterEach(() => vi.useRealTimers());
 
 it("judges what the page made before a measure that threw", async () => {
   useTemplates("/ended-a", async () => [TEMPLATE]);
@@ -77,17 +81,38 @@ it("judges what the page made when it never became ready", async () => {
   await expect(onOwnPage("/ended-b", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
 });
 
-it("counts a page that never became ready and kept no record as not kept", async () => {
+it("hands on its own failure when a page that never became ready kept no record", async () => {
   useTemplates("/ended-c", async () => [TEMPLATE]);
   chrome.timedOut = true;
   chrome.notes = undefined;
-  await expect(onOwnPage("/ended-c", opening, async () => "looked")).rejects.toThrow(AddedInPlay);
+  const ended = onOwnPage("/ended-c", opening, async () => "looked");
+  await expect(ended).rejects.toThrow("the page never became ready to test");
+  await expect(ended).rejects.not.toBeInstanceOf(AddedInPlay);
 });
 
-it("counts a record that can no longer be read after a measure threw as not kept", async () => {
+it("hands on the measure's failure when the record can no longer be read", async () => {
   useTemplates("/ended-d", async () => [TEMPLATE]);
   chrome.readFails = true;
-  await expect(onOwnPage("/ended-d", opening, failing)).rejects.toThrow(AddedInPlay);
+  const ended = onOwnPage("/ended-d", opening, failing);
+  await expect(ended).rejects.toThrow("a frame could not be measured");
+  await expect(ended).rejects.not.toBeInstanceOf(AddedInPlay);
+});
+
+it("stops waiting for a record the stuck page never gives", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  useTemplates("/ended-g", async () => [TEMPLATE]);
+  chrome.readHangs = true;
+  let ended: unknown;
+  const pass = onOwnPage("/ended-g", opening, failing).catch((err: unknown) => {
+    ended = err;
+  });
+  for (let k = 0; k < 200 && ended === undefined; k += 1) {
+    await new Promise((turn) => setImmediate(turn));
+    vi.advanceTimersByTime(1_000);
+  }
+  await pass;
+  expect(ended).toBeInstanceOf(Error);
+  expect((ended as Error).message).toBe("a frame could not be measured");
 });
 
 it("hands on the measure's own failure when the page made nothing it should not", async () => {

@@ -5,11 +5,19 @@ import {
 } from "../capture/captureCompositionFrame.js";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { AddedInPlay, addedInPlay, noteAddedIn, type Served, servedIn } from "./pageAdded.js";
+import {
+  AddedInPlay,
+  addedInPlay,
+  NoPlayRecord,
+  noteAddedIn,
+  type Served,
+  servedIn,
+} from "./pageAdded.js";
 import { Refused } from "./refused.js";
 import { addressesKnown, originGuard, pagesKnown } from "./sameOrigin.js";
 
 const READY_MS = 45_000;
+const RECORD_MS = 10_000;
 
 function heldByCheck(page: Page, held: string[]): void {
   const add = page.addScriptTag.bind(page);
@@ -25,14 +33,19 @@ async function servedWith(html: string, held: string[]): Promise<Served> {
   return { scripts: [...served.scripts, ...held, AFTER_MODULES_SCRIPT], metas: served.metas };
 }
 
-async function judgedSoFarOrRefused(judge: () => Promise<void>): Promise<void> {
+async function refusedSoFar(judge: () => Promise<void>): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((done) => {
+    timer = setTimeout(done, RECORD_MS);
+  });
+  const judged = judge();
+  judged.catch(() => undefined);
   try {
-    await judge();
+    await Promise.race([judged, late]);
   } catch (err) {
-    if (err instanceof AddedInPlay) throw err;
-    throw new AddedInPlay(
-      "the page ended before its record of what it made could be read, so the page is not kept",
-    );
+    if (err instanceof AddedInPlay && !(err instanceof NoPlayRecord)) throw err;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -90,7 +103,7 @@ export async function onOwnPage<T>(
     const refused = guard.failed(err);
     const page = opened;
     if (refused !== err || err instanceof Refused || !page) throw refused;
-    await judgedSoFarOrRefused(() => judge(page, held));
+    await refusedSoFar(() => judge(page, held));
     throw err;
   } finally {
     await browser?.close().catch(() => undefined);
