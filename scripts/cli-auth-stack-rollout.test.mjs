@@ -7,7 +7,7 @@ const manifest = JSON.parse(
   readFileSync(new URL("scripts/cli-auth-stack-rollout.json", root), "utf8"),
 );
 
-// fails without the fix: a sealed part's marker was renamed in its source and only the release verifier noticed.
+// fails without the fix: a sealed part whose marker is missing from its source passes until a release is cut.
 test("every sealed part's file checks hold in this tree", () => {
   for (const [name, part] of Object.entries(manifest.parts)) {
     if (part.sealed !== true) continue;
