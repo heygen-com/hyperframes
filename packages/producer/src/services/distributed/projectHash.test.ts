@@ -364,6 +364,18 @@ describe("listSiteFiles / hashProjectDir", () => {
     expect(notices).toEqual([]);
   });
 
+  // fails without the fix: a JavaScript caller's truthy non-boolean ("yes", 1, {}) uploaded files from outside.
+  it("uploads outside files only when the caller passes exactly true", () => {
+    const dir = project();
+    const outside = tempDir();
+    writeFileSync(join(outside, "shared.css"), "a{}");
+    symlinkSync(join(outside, "shared.css"), join(dir, "shared.css"));
+    for (const notTrue of ["yes", 1, {}]) {
+      const files = listSiteFilesForUpload(dir, () => {}, notTrue as unknown as boolean);
+      expect(files, String(notTrue)).toEqual(["index.html"]);
+    }
+  });
+
   it("does not loop on a folder that links back to an ancestor", () => {
     const dir = project();
     symlinkSync(dir, join(dir, "self"));

@@ -120,7 +120,7 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        const outside = includeOutsideFiles ? "include" : "exclude";
+        const outside = includeOutsideFiles === true ? "include" : "exclude";
         if (!projectDir || !(await restorable(projectDir, path, sha256, outside)))
           return void missing.push(path);
         await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);

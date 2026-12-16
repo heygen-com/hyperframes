@@ -436,6 +436,12 @@ describe("renderToLambda", () => {
         await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
           name: "SITE_FILES_MISSING",
         });
+        // A JavaScript caller's truthy non-boolean is not the approval either.
+        for (const notTrue of ["yes", 1, {}]) {
+          await expect(
+            renderWith(s3, sfn, site, projectDir, notTrue as unknown as boolean),
+          ).rejects.toMatchObject({ name: "SITE_FILES_MISSING" });
+        }
         expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
         await renderWith(s3, sfn, site, projectDir, true);
         expect(

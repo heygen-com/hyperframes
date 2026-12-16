@@ -175,7 +175,7 @@ export function listSiteFilesForUpload(
   const files = listSiteFiles(
     projectDir,
     (path) => leftOut.push(path),
-    includeOutsideFiles ? "include" : (path) => outside.push(path),
+    includeOutsideFiles === true ? "include" : (path) => outside.push(path),
   );
   if (leftOut.length > 0) {
     const more = leftOut.length > 5 ? ` and ${leftOut.length - 5} more` : "";
