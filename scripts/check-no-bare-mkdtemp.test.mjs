@@ -29,12 +29,16 @@ it("reports mkdtemp beside a project path in any package, with its line", () => 
       "packages/engine/src/c.ts": `${BARE} // staging`,
       "packages/engine/src/testing/d.ts": BARE,
       "packages/engine/src/e.test-helpers.ts": BARE,
+      "packages/engine/src/f.ts": `${BARE} /* staging */`,
+      "packages/engine/src/distributed/g.ts": BARE,
     }),
     [
       "cli/src/a.ts:2",
       "engine/src/c.ts:1",
       "engine/src/deep/b.mjs:1",
+      "engine/src/distributed/g.ts:1",
       "engine/src/e.test-helpers.ts:1",
+      "engine/src/f.ts:1",
       "engine/src/testing/d.ts:1",
     ],
   );
