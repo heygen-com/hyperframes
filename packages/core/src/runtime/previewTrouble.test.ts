@@ -175,6 +175,14 @@ describe("preview trouble", () => {
     },
   );
 
+  it("never counts a stopped clock across a hole in the samples", () => {
+    const music = clip("audio", "/music.mp3");
+    const frozen = graphOf("running", { frozen: true });
+    play([music], 0, 300, { graph: frozen, startMs: 1_000_000 });
+    play([music], 5.3, 600, { graph: frozen, startMs: 1_005_300 });
+    expect(previewTrouble().unheardOn.stalled).toBe(0);
+  });
+
   it("counts a running graph whose clock stopped as stalled", () => {
     play([clip("audio", "/music.mp3")], 0, 1000, { graph: graphOf("running", { frozen: true }) });
     expect(previewTrouble().unheardOn.stalled).toBe(750);

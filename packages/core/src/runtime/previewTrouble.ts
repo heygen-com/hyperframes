@@ -99,7 +99,8 @@ let clipEnds = new WeakMap<HTMLMediaElement, number>();
 type Gap = { tick: number; at: number; held: Unheard | null };
 let unheard = new WeakMap<HTMLMediaElement, Gap>();
 let ticks = 0;
-let graphClock: { context: BaseAudioContext; time: number; movedAt: number } | null = null;
+type GraphClock = { context: BaseAudioContext; time: number; movedAt: number; at: number };
+let graphClock: GraphClock | null = null;
 let dirty = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -197,14 +198,26 @@ function noteClip(tick: TroubleTick, clip: RuntimeMediaClip, step: number): void
   noteDrift(tick, clip, held);
 }
 
+/** The running graph's clock as seen across samples; a hole in the samples starts it over. */
+function sampleGraphClock(context: BaseAudioContext, nowMs: number): GraphClock {
+  const was = graphClock;
+  const goesOn =
+    was?.context === context &&
+    context.currentTime === was.time &&
+    nowMs - was.at <= PREVIEW_TROUBLE.maxStepMs;
+  return goesOn
+    ? { ...was, at: nowMs }
+    : { context, time: context.currentTime, movedAt: nowMs, at: nowMs };
+}
+
 function unheardCause(graph: AudioGraphOf, nowMs: number): PreviewUnheardCause | null {
   if (!graph.routed) return "unrouted";
   const { context } = graph;
   const state: string = context.state;
+  if (state !== "running") graphClock = null;
   if (state === "interrupted" || state === "closed") return state;
   if (state !== "running") return "suspended";
-  if (graphClock?.context !== context || context.currentTime !== graphClock.time)
-    graphClock = { context, time: context.currentTime, movedAt: nowMs };
+  graphClock = sampleGraphClock(context, nowMs);
   return nowMs - graphClock.movedAt >= PREVIEW_TROUBLE.stalledAfterMs ? "stalled" : null;
 }
 
