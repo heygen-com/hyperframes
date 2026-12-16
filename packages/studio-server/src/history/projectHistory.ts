@@ -1172,8 +1172,8 @@ class Engine {
         this.wentAhead.delete(file.path);
         this.oweAdoptionSave();
         if (!this.adopting.size) this.saveAdoption(true);
-        // The sweeps since open passed this file by: one more takes in any edit since the bytes were read.
-        if (fromOpen) {
+        // The sweeps since the copy began passed this file by: one more takes in any change since its bytes were read.
+        if (fromOpen || this.options.watchesChanges) {
           this.namedSinceLastSweep.add(file.path);
           this.sweepIn(0);
         }
@@ -1316,8 +1316,9 @@ class Engine {
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
+    const inScope = scope && this.isOrIsUnder(scope);
     const removed = [...this.tracked.keys()]
-      .filter((path) => !present.has(path) && (!scope || this.isOrIsUnder(path, scope)))
+      .filter((path) => !present.has(path) && (!inScope || inScope(path)))
       .map((path) => {
         const standing = this.standingAt(path);
         return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
@@ -1827,13 +1828,13 @@ class Engine {
     return scope;
   }
 
-  isOrIsUnder(path: string, scope: ReadonlySet<string>): boolean {
-    const key = this.nameKey(path);
-    for (const named of scope) {
-      const at = this.nameKey(named);
-      if (key === at || key.startsWith(`${at}/`)) return true;
-    }
-    return false;
+  isOrIsUnder(scope: ReadonlySet<string>): (path: string) => boolean {
+    const named = new Set([...scope].map((path) => this.nameKey(path)));
+    return (path) => {
+      for (let key = this.nameKey(path); key; key = key.slice(0, Math.max(0, key.lastIndexOf("/"))))
+        if (named.has(key)) return true;
+      return false;
+    };
   }
 
   notedDue = 0;

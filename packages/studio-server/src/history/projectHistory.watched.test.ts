@@ -43,7 +43,32 @@ const held = vi.hoisted(() => ({
   alsoWrites: null as null | (() => void),
   failStatOf: null as string | null,
   failLstatOf: null as string | null,
+  referenceOf: null as string | null,
+  referenceReached: () => {},
+  releaseReference: () => {},
 }));
+vi.mock("./blobStore", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./blobStore")>();
+  return {
+    ...real,
+    openBlobStore: async (dir: string) => {
+      const store = await real.openBlobStore(dir);
+      return {
+        ...store,
+        // A media file's hash in place can be held, as a long video's hash on a slow drive.
+        reference: async (absPath: string) => {
+          const hash = await store.reference(absPath);
+          if (held.referenceOf && absPath.endsWith(held.referenceOf)) {
+            held.referenceOf = null;
+            held.referenceReached();
+            await new Promise<void>((done) => (held.releaseReference = done));
+          }
+          return hash;
+        },
+      };
+    },
+  };
+});
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   return {
@@ -93,6 +118,8 @@ afterEach(async () => {
   held.alsoWrites = null;
   held.failStatOf = null;
   held.failLstatOf = null;
+  held.releaseReference();
+  held.referenceOf = null;
 });
 
 const watched = { watchesChanges: true, quietMs: 50 };
@@ -505,6 +532,25 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     held.release();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", false]), {
+      timeout: 10_000,
+    });
+  });
+
+  it("a media file deleted while its background hash was still running is taken in as removed", async () => {
+    held.referenceOf = "clip.mp4";
+    const reached = new Promise<void>((done) => (held.referenceReached = done));
+    const { history, projectDir } = await project(
+      { "index.html": "A", "clip.mp4": Buffer.alloc(2 * 1024 * 1024, 1) },
+      watched,
+    );
+    await reached;
+    rmSync(join(projectDir, "clip.mp4"));
+    const before = listings.named;
+    history.noteChange("clip.mp4");
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
+    held.releaseReference();
+
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["clip.mp4", false]), {
       timeout: 10_000,
     });
   });
