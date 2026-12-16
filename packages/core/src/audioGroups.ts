@@ -122,7 +122,6 @@ export function isMemberGroupHidden(
   return resolveMemberGroupElement(doc, el)?.hasAttribute("data-hidden") ?? false;
 }
 
-/** The group element a member belongs to, if any. */
 export function resolveMemberGroupElement(
   doc: Pick<Document, "getElementById"> | null | undefined,
   el: Element | null | undefined,

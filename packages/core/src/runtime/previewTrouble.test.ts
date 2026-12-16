@@ -171,10 +171,9 @@ describe("preview trouble", () => {
   });
 
   it("notes no sample rate for a graph that carried nothing", () => {
-    const music = clip("audio", "/music.mp3");
-    music.facts.paused = true;
-    play([music], 0, 100, { graph: graphOf("suspended", { routed: false }) });
-    expect(previewTrouble().audioRate).toBeUndefined();
+    play([clip("audio", "/music.mp3")], 0, 1000, { graph: graphOf("running", { routed: false }) });
+    const trouble = previewTrouble();
+    expect([trouble.unheardOn?.unrouted, trouble.audioRate]).toEqual([1000, undefined]);
   });
 
   it("counts nothing while a routed clip plays through a running graph, and notes the graph's rate", () => {
@@ -196,6 +195,13 @@ describe("preview trouble", () => {
       expect(previewTrouble().unheardOn[state]).toBe(1000);
     },
   );
+
+  it("starts the stopped-clock reading over after the graph stops running", () => {
+    const [frozen, suspended] = [graphOf("running", { frozen: true })(), graphOf("suspended")()];
+    const graph = () => (wallNow >= 250 && wallNow <= 300 ? suspended : frozen);
+    play([clip("audio", "/music.mp3")], 0, 1350, { graph });
+    expect(previewTrouble().unheardOn).toMatchObject({ suspended: 0, stalled: 750 });
+  });
 
   it("never counts a stopped clock across a hole in the samples", () => {
     const music = clip("audio", "/music.mp3");

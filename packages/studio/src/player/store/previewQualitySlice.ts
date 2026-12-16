@@ -239,7 +239,7 @@ const ERROR_NAMES = ["aborted", "network", "decode", "unsupported"] as const;
 const SIZES = ["under_100mb", "to_1gb", "to_4gb", "over_4gb", "unknown"] as const;
 const UNHEARD_CAUSES = ["suspended", "interrupted", "closed", "stalled", "unrouted"] as const;
 
-/** The runtime's trouble report, every field a bounded count; null when any is missing or not a count. */
+/** The runtime's trouble report: null on a missing or non-count field, bar the unheard ones old runtimes omit. */
 export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
   const counts = countsOf(value, TROUBLE_COUNTS);
   if (!counts) return null;

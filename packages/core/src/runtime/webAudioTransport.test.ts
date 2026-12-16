@@ -193,6 +193,17 @@ describe("WebAudioTransport graphFor", () => {
     expect(transport.graphFor(el)).toEqual({ context: mock.ctx, routed: true, buffered: true });
   });
 
+  it("is unrouted once handed to a decoded buffer, until a stop wires it to the output", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.releaseRouted(mockEl);
+    expect(transport.graphFor(mockEl)).toEqual({
+      context: mock.ctx,
+      routed: false,
+      buffered: false,
+    });
+  });
+
   it("keeps a handed-over element routed straight to the output after a stop and a refused resume", async () => {
     const { transport, mock, gen } = setupTransport(100);
     await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
