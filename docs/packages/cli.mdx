@@ -2787,7 +2787,7 @@ and `--project [dir]` rewrites
 `hyperframes@<version>` script pins in a project's `package.json`.
 Foreground and background CLI updates run the global package manager from your home directory.
 Run global CLI updates directly from your shell. An npm, pnpm, or Bun package script can pass project settings to its children, so the CLI skips self-installation in that context.
-On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr.
+On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr. On Windows, no folder above the home directory may hold a `node_modules` folder, a `package.json` or an `.npmrc`, because npm would load it. The manual Windows command the CLI prints checks the same folders before it runs `npx`.
 
 `--check --json` returns:
 
@@ -2990,8 +2990,10 @@ installs the core set if it is missing. It never refreshes or removes a skill yo
 
 The install runs `npx` from your home directory, never from the project or the temp
 folder. On POSIX systems the home directory must belong to the effective user and allow
-writes only by its owner, as for CLI updates. When it is missing or another account can
-write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+writes only by its owner, as for CLI updates. On Windows no folder above it may hold a
+`node_modules` folder, a `package.json` or an `.npmrc`. When it is missing, another account can
+write it or a folder above it holds one of those, `skills` and `skills update` stop with that
+reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 
