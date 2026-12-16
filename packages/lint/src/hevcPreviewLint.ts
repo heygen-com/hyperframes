@@ -1,6 +1,4 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import { parseNumeric } from "@hyperframes/parsers/composition-contract";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -15,6 +13,7 @@ import {
   isUnresolvedAssetPlaceholder,
   maskNonScannableRanges,
   resolveExistingLocalAsset,
+  projectAssetExists,
 } from "@hyperframes/parsers/asset-resolution";
 import { parseLintHtml } from "./readableHtml.js";
 import type { HyperframeLintFinding } from "./types.js";
@@ -69,7 +68,7 @@ function resolveLocalVideoReference(
   const src = cleanAssetUrl(rawSrc);
   if (!src || isRemoteOrInlineUrl(src)) return null;
   const rootRelative = compSrcPath
-    ? rewriteAssetPath(compSrcPath, src, (path) => existsSync(join(projectDir, path)))
+    ? rewriteAssetPath(compSrcPath, src, projectAssetExists(projectDir))
     : src;
   const asset = resolveExistingLocalAsset(projectDir, rootRelative);
   return asset ? { resolved: asset.resolved, src } : null;

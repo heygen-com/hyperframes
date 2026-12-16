@@ -1,7 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createFileServer } from "./fileServer.js";
 
 const projects: string[] = [];
@@ -33,5 +33,30 @@ it.each([
     expect((await fetch(`${server.url}/Missing.mp3`)).status).toBe(404);
   } finally {
     server.close();
+  }
+});
+
+it("warns once about a refused outside link, not again on the other-form pass", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-refused-"));
+  const outside = mkdtempSync(join(tmpdir(), "hf-file-server-unicode-outside-"));
+  projects.push(projectDir, outside);
+  writeFileSync(join(projectDir, "index.html"), "<!doctype html><html></html>");
+  writeFileSync(join(outside, "tool.mjs"), "export const OUTSIDE = 1;");
+  symlinkSync(join(outside, "tool.mjs"), join(projectDir, "linked.mjs"));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const server = await createFileServer({
+    projectDir,
+    preHeadScripts: [],
+    headScripts: [],
+    bodyScripts: [],
+    allowOutsideProjectAssets: true,
+  });
+  try {
+    expect((await fetch(`${server.url}/linked.mjs`)).status).toBe(404);
+    const aboutLink = warn.mock.calls.filter((args) => String(args[0]).includes("linked"));
+    expect(aboutLink.filter((args) => !String(args[0]).includes("404"))).toHaveLength(1);
+  } finally {
+    server.close();
+    warn.mockRestore();
   }
 });

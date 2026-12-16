@@ -25,7 +25,6 @@
  * structured manifest rather than silently shipping an unplayable asset.
  */
 
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
@@ -35,6 +34,7 @@ import {
   isRemoteOrInlineUrl,
   resolveExistingLocalAsset,
   resolveLocalAssetCandidates,
+  projectAssetExists,
 } from "@hyperframes/parsers/asset-resolution";
 import {
   proxyVariantFor,
@@ -149,8 +149,10 @@ export async function bakeMediaProxies(
         if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
         // Resolve the raw attribute value the same way the scan did (rewriteAssetPath to root-relative, then its
         // candidates, else the file on disk) so percent-encoded, root-absolute and NFD/NFC srcs match its keys.
-        const rootRelativeSrc = rewriteAssetPath(entryPath, cleaned, (path) =>
-          existsSync(resolve(absProjectDir, path)),
+        const rootRelativeSrc = rewriteAssetPath(
+          entryPath,
+          cleaned,
+          projectAssetExists(absProjectDir),
         );
         for (const candidate of resolveLocalAssetCandidates(absProjectDir, rootRelativeSrc)) {
           const archivePath = proxyByAbsolutePath.get(candidate);

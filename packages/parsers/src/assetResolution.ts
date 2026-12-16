@@ -151,10 +151,9 @@ export function namesAnotherNetworkRoot(base: string, target: string): boolean {
 export function projectAssetExists(projectDir: string): AssetExists {
   return (path) => {
     const file = resolve(projectDir, path);
-    return (
-      isWithinProjectRoot(projectDir, file) &&
-      (existsSync(file) || fileInAnyUnicodeForm(projectDir, file) !== file)
-    );
+    if (!isWithinProjectRoot(projectDir, file)) return false;
+    const found = existingInAnyUnicodeForm(projectDir, file);
+    return found !== null && isWithinProjectRoot(projectDir, found);
   };
 }
 
@@ -176,23 +175,29 @@ const entryInAnyUnicodeForm = (entries: string[], name: string): string | undefi
 
 /**
  * `file`, inside `root`, as the disk spells it: a name missing as written matches the entry equal to it in Unicode NFC.
- * A file named on a Mac (NFD) and linked as typed (NFC) opens where names are exact (Windows, Linux); else `file`.
+ * A file named on a Mac (NFD) and linked as typed (NFC) opens where names are exact (Windows, Linux); null if none.
  */
-export function fileInAnyUnicodeForm(root: string, file: string): string {
-  const names = existsSync(file) ? null : namesInside(root, file);
-  if (!names) return file;
+export function existingInAnyUnicodeForm(root: string, file: string): string | null {
+  if (existsSync(file)) return file;
+  const names = namesInside(root, file);
+  if (!names) return null;
   let at = root;
   for (const name of names) {
     let next: string | undefined = existsSync(join(at, name)) ? name : undefined;
     try {
       next ??= entryInAnyUnicodeForm(readdirSync(at), name);
     } catch {
-      return file;
+      return null;
     }
-    if (next === undefined) return file;
+    if (next === undefined) return null;
     at = join(at, next);
   }
   return at;
+}
+
+/** `existingInAnyUnicodeForm`, or `file` as written when no form of it exists. */
+export function fileInAnyUnicodeForm(root: string, file: string): string {
+  return existingInAnyUnicodeForm(root, file) ?? file;
 }
 
 /** `fileInAnyUnicodeForm` without blocking the event loop, for a server whose project may sit on a slow drive. */
@@ -267,7 +272,7 @@ export function resolveAuthoredAssetFile(
   if (!cleanSrc) return null;
   const rootRelative = cleanSrc.startsWith("/")
     ? cleanSrc
-    : rewriteAssetPath(compositionFile, cleanSrc, (path) => existsSync(join(projectDir, path)));
+    : rewriteAssetPath(compositionFile, cleanSrc, projectAssetExists(projectDir));
   return (
     resolveExistingLocalAsset(projectDir, rootRelative)?.resolved ??
     localAbsoluteAssetFile(projectDir, cleanSrc)

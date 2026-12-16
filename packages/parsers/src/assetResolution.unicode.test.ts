@@ -3,8 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  existingInAnyUnicodeForm,
   fileInAnyUnicodeForm,
   projectAssetExists,
+  resolveAuthoredAssetFile,
   resolveCompositionSrc,
   resolveExistingLocalAsset,
   resolveProjectRelativeSrc,
@@ -82,6 +84,30 @@ describe("render media resolution for a file named in another Unicode form", () 
     expect(resolveProjectRelativeSrc(src(SONG_NFC), dir)).toBe(join(dir, SONG_NFD));
     expect(resolveProjectRelativeSrc(src(video.normalize("NFC")), dir)).toBe(
       join(dir, video.normalize("NFD")),
+    );
+  });
+});
+
+describe("a link inside a sub-composition to a sibling named in another Unicode form", () => {
+  it("resolves to the sibling, where a plain existence probe missed it", () => {
+    const dir = project([`compositions/${SONG_NFD}`]);
+    expect(resolveAuthoredAssetFile(dir, "compositions/scene.html", SONG_NFC)).toBe(
+      join(dir, "compositions", SONG_NFD),
+    );
+  });
+
+  it("says plainly when no form of a file exists", () => {
+    const dir = project(["other.mp3"]);
+    expect(existingInAnyUnicodeForm(dir, join(dir, SONG_NFC))).toBeNull();
+    expect(projectAssetExists(dir)(SONG_NFC)).toBe(false);
+  });
+});
+
+describe("a render file under the compiled folder named in another Unicode form", () => {
+  it("is found under the compiled folder, not the project", () => {
+    const dir = project([`compiled/${SONG_NFD}`]);
+    expect(resolveProjectRelativeSrc(SONG_NFC, join(dir, "src"), join(dir, "compiled"))).toBe(
+      join(dir, "compiled", SONG_NFD),
     );
   });
 });

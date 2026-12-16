@@ -46,7 +46,7 @@ import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tag
 import { openRangeEnd } from "@hyperframes/studio-server/media-range";
 import { getVerifiedHyperframeRuntimeSource } from "./hyperframeRuntimeLoader.js";
 import { servedPath } from "./servedPath.js";
-import { fileInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
+import { existingInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
 import { getHfEarlyStub } from "../generated/hf-early-stub-inline.js";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
 import { refusesOutsideLink } from "../utils/paths.js";
@@ -856,9 +856,10 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     // compiledDir (the build's output) wins over projectDir. A candidate `..` pushes outside its root is
     // rejected: `path.join` does not enforce containment, so `GET /../etc/passwd` would be served.
     // compiledDir stays lexical: it links extracted frame directories in from the work directory.
-    const openUnder = (spell: (root: string, file: string) => string) => {
+    const openUnder = (spell: (root: string, file: string) => string | null) => {
       for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
         const candidate = spell(root, join(root, relativePath));
+        if (candidate === null) continue;
         const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
         if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
         if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
@@ -870,7 +871,12 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       }
       return null;
     };
-    const file = openUnder((_root, exact) => exact) ?? openUnder(fileInAnyUnicodeForm);
+    // The second pass opens only a name the disk spells in another form: the first already tried this one.
+    const otherForm = (root: string, exact: string) => {
+      const found = existingInAnyUnicodeForm(root, exact);
+      return found === exact ? null : found;
+    };
+    const file = openUnder((_root, exact) => exact) ?? openUnder(otherForm);
 
     if (!file) {
       const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
