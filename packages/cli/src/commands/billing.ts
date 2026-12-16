@@ -321,6 +321,7 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
   const { state, stop } = run;
   return async () => {
     const signIn = signInToOwnSpace(
+      run.login,
       run.w.deadline - Date.now(),
       stop,
       () => {
@@ -328,7 +329,6 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
         run.measured = null;
       },
       () => run.accept({ kind: "save_failed" }),
-      run.login,
     );
     state.saved = signIn.then(
       (fact) => (fact ? SAVED_AS[fact.state] : "unverified"),

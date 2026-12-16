@@ -19,6 +19,8 @@ vi.mock("../auth/browser.js", () => ({ openBrowser: vi.fn(async () => ({ opened:
 
 const { signInToOwnSpace } = await import("./plan.js");
 
+const savedLogin = async () => ({ loginId: (await readStore()).credentials.oauth?.login_id ?? "" });
+
 const json = (body: unknown) =>
   new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
 
@@ -69,12 +71,16 @@ describe("signInToOwnSpace through the real browser sign-in and store", () => {
     );
     const stop = new AbortController().signal;
 
-    expect(await signInToOwnSpace(5000, stop, () => {})).toMatchObject({ state: "confirmed" });
+    expect(await signInToOwnSpace(await savedLogin(), 5000, stop, () => {})).toMatchObject({
+      state: "confirmed",
+    });
     const first = (await readStore()).credentials;
     expect(first.oauth?.access_token).toBe("own_at_1");
     expect(first.user?.owner).toMatchObject({ type: "oauth", login_id: first.oauth?.login_id });
 
-    expect(await signInToOwnSpace(5000, stop, () => {})).toMatchObject({ state: "confirmed" });
+    expect(await signInToOwnSpace(await savedLogin(), 5000, stop, () => {})).toMatchObject({
+      state: "confirmed",
+    });
     expect((await readStore()).credentials.oauth?.access_token).toBe("own_at_2");
     expect(revoked).toEqual([]);
   });

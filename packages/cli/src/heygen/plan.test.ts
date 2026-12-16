@@ -140,6 +140,8 @@ afterEach(() => {
   });
 });
 
+const OWN = { loginId: "login-own" };
+
 describe("the login billing binds", () => {
   // fails without the fix: a saved login that could not be identified ran billing unchecked.
   it("binds the saved login by its id, and a login it cannot identify to nothing", async () => {
@@ -432,7 +434,9 @@ describe("a team member's checkout", () => {
   it("signs in again with the person's own space picked, and says whether it landed there", async () => {
     signedInAs("me0123");
     const switching = vi.fn();
-    expect(await signInToOwnSpace(60_000, stop, switching)).toMatchObject({ state: "confirmed" });
+    expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
+      state: "confirmed",
+    });
     expect(signIn.hints).toEqual(["me0123"]);
     // fails without the fix: the renewal was judged against the saved profile, not the account it verified.
     expect(signIn.sameAccountAs).toBe("me0123");
@@ -443,7 +447,9 @@ describe("a team member's checkout", () => {
     expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
-    expect(await signInToOwnSpace(60_000, stop, switching)).toMatchObject({ state: "elsewhere" });
+    expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
+      state: "elsewhere",
+    });
   });
 
   it("revokes the new login when another sign-in won first, telling billing before it revokes", async () => {
@@ -451,7 +457,7 @@ describe("a team member's checkout", () => {
     signIn.persistError = new Error("Your HeyGen login changed while this command ran");
     const switching = vi.fn();
     const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
-    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
       /login changed/,
     );
     expect(saveFailed).toHaveBeenCalledOnce();
@@ -466,7 +472,7 @@ describe("a team member's checkout", () => {
     const stopping = new AbortController();
     signIn.whileWaiting = () => stopping.abort();
     const switching = vi.fn();
-    await expect(signInToOwnSpace(60_000, stopping.signal, switching)).rejects.toThrow();
+    await expect(signInToOwnSpace(OWN, 60_000, stopping.signal, switching)).rejects.toThrow();
     expect(signIn.stored).toEqual([]);
     expect(switching).not.toHaveBeenCalled();
   });
@@ -476,7 +482,7 @@ describe("a team member's checkout", () => {
     signIn.flowError = new Error("the browser sign-in timed out");
     const switching = vi.fn();
     const saveFailed = vi.fn();
-    await expect(signInToOwnSpace(60_000, stop, switching, saveFailed)).rejects.toThrow(
+    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
       /timed out/,
     );
     expect(switching).not.toHaveBeenCalled();
@@ -486,7 +492,7 @@ describe("a team member's checkout", () => {
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
   it("gives its sign-in no way to accept a different account", async () => {
     signedInAs("me0123");
-    await signInToOwnSpace(60_000, stop, vi.fn());
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.options).not.toContain("confirmAccountSwitch");
   });
 
@@ -495,7 +501,7 @@ describe("a team member's checkout", () => {
     vi.stubGlobal("fetch", async () =>
       Response.json({ data: { space_info: { space_id: "me0123" } } }, { status: 500 }),
     );
-    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+    expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
   });
 
   // fails without the fix: the lookup used whatever login was saved by then, not the one this sign-in saved.
@@ -503,9 +509,11 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     const lookups = () => asked.filter((url) => url.includes("account.get")).length;
     const before = lookups();
-    signIn.storeNow = { access_token: "someone-else" };
+    const replaced = () => void (signIn.storeNow = { access_token: "someone-else" });
     try {
-      expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+      expect(await signInToOwnSpace(OWN, 60_000, stop, replaced)).toMatchObject({
+        state: "unknown",
+      });
     } finally {
       signIn.storeNow = undefined;
     }
@@ -519,7 +527,9 @@ describe("a team member's checkout", () => {
       return Response.json({ data: { space_info: { space_id: "me0123" } } });
     });
     try {
-      expect(await signInToOwnSpace(60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+      expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toMatchObject({
+        state: "unknown",
+      });
     } finally {
       signIn.storeNow = undefined;
     }
@@ -530,19 +540,25 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     signIn.storeNow = { access_token: "t", login_id: "login-now" };
     try {
-      expect(
-        await signInToOwnSpace(60_000, stop, vi.fn(), undefined, { loginId: "login-run" }),
-      ).toBeNull();
+      expect(await signInToOwnSpace({ loginId: "login-run" }, 60_000, stop, vi.fn())).toBeNull();
     } finally {
       signIn.storeNow = undefined;
     }
     expect(signIn.hints).toEqual([]);
   });
 
+  // fails without the fix: a run bound to a key started a sign-in for a login saved after it bound.
+  it("starts no sign-in for a run bound to a key", async () => {
+    signedInAs("me0123");
+    const key = { type: "api_key", key: "team-key", source: "file_json" } as const;
+    expect(await signInToOwnSpace(key, 60_000, stop, vi.fn())).toBeNull();
+    expect(signIn.hints).toEqual([]);
+  });
+
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");
-    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBeNull();
+    expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toBeNull();
     expect(signIn.hints).toEqual([]);
   });
 
@@ -550,7 +566,7 @@ describe("a team member's checkout", () => {
     signedInAs("me0123");
     signIn.snapshotGeneration = "gen-from-resolver";
     signIn.snapshotOAuth = { access_token: "prior-at", login_id: "login-1" };
-    await signInToOwnSpace(60_000, stop, vi.fn());
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.persistOpts).toEqual([
       {
         signal: stop,
@@ -562,7 +578,7 @@ describe("a team member's checkout", () => {
     signIn.persistOpts.length = 0;
     signIn.snapshotGeneration = "gen-newer-login";
     signIn.snapshotOAuth = { access_token: "other-at", login_id: "login-2" };
-    await signInToOwnSpace(60_000, stop, vi.fn());
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
   });
 });

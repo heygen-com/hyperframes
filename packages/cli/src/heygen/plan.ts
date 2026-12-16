@@ -176,17 +176,17 @@ async function ownWorkspaceFact(
 
 /** Own-space sign-in: `switching` runs once the store accepts the login, `saveFailed` as soon as saving it fails. */
 export async function signInToOwnSpace(
+  bound: ReadAs,
   timeoutMs: number,
   stop: AbortSignal,
   switching: () => void,
   saveFailed?: () => void,
-  bound?: ReadAs,
 ): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
   const snapshot = await readStoreSnapshot();
   const started = credential.storeGeneration ?? snapshot.generation;
-  if (!(await isLoginCurrent(bound))) return null;
+  if (isCredential(bound) || !(await isLoginCurrent(bound))) return null;
   const priorOAuth = snapshot.generation === started ? snapshot.store.credentials.oauth : undefined;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
