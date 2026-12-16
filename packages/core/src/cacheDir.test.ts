@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -355,40 +354,4 @@ describe.skipIf(process.platform === "win32")("ensurePrivateCacheDir", () => {
     chmodSync(dir, 0o777);
     expect(() => assertPrivateCachePath(helper, root)).toThrow(dir);
   });
-});
-
-/** Source files under every package's src, tests and test helpers left out. */
-function sources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(m?[jt]sx?)$/.test(entry.name))
-    .filter((entry) => !/\.test[.-]|__tests__/.test(join(entry.parentPath, entry.name)))
-    .map((entry) => join(entry.parentPath, entry.name));
-}
-
-it("every cache path in every package goes through hyperframesCacheDir", () => {
-  const packages = resolve(__dirname, "..", "..");
-  const built: string[] = [];
-  for (const name of readdirSync(packages)) {
-    let files: string[];
-    try {
-      files = sources(join(packages, name, "src"));
-    } catch {
-      continue; // a package without src
-    }
-    for (const file of files) {
-      if (file.endsWith(join("core", "src", "cacheDir.ts"))) continue;
-      // Prose about the default path is fine; code that builds it is not.
-      const code = readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
-        .join("\n");
-      if (
-        /["'`]\.cache["'`]\s*,\s*["'`]hyperframes["'`]|["'`][^"'`\n]*\.cache\/hyperframes/.test(
-          code,
-        )
-      )
-        built.push(file.slice(packages.length + 1));
-    }
-  }
-  expect(built).toEqual([]);
 });

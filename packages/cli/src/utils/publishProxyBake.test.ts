@@ -326,3 +326,51 @@ describe("bakeMediaProxies", () => {
     },
   );
 });
+
+// A Mac names files in NFD; a page links them as typed (NFC). The codec scan keys the file as the disk spells it.
+it("bakes and rewrites an NFC src whose file on disk is named in NFD", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-publish-proxy-unicode-"));
+  tempDirs.push(projectDir);
+  const onDisk = "Vídeo.mp4".normalize("NFD");
+  writeFileSync(join(projectDir, onDisk), "ORIGINAL_HEVC_BYTES");
+  mocks.scanProjectMediaCodecMap.mockResolvedValue({
+    [`/${onDisk}`]: { codecName: "hevc", browserHostile: true, representativeMime: "video/mp4" },
+  });
+  mocks.resolveProxy.mockResolvedValue(tmpProxyFile("PROXY_H264_BYTES"));
+  const fileContents = new Map<string, Buffer>([
+    ["index.html", indexHtml(`<video src="${"Vídeo.mp4".normalize("NFC")}" muted></video>`)],
+    ["Vídeo.mp4".normalize("NFC"), Buffer.from("ORIGINAL_HEVC_BYTES", "utf-8")],
+  ]);
+
+  await bakeMediaProxies(projectDir, fileContents);
+
+  expect(fileContents.get("index.html")!.toString("utf-8")).toContain(`${PROXY_ARCHIVE_PREFIX}/`);
+});
+
+it("bakes and rewrites an NFC src in a sub-composition whose sibling file is named in NFD", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-publish-proxy-unicode-sub-"));
+  tempDirs.push(projectDir);
+  const onDisk = "Vídeo.mp4".normalize("NFD");
+  mkdirSync(join(projectDir, "compositions"));
+  writeFileSync(join(projectDir, "compositions", onDisk), "ORIGINAL_HEVC_BYTES");
+  mocks.scanProjectMediaCodecMap.mockResolvedValue({
+    [`/compositions/${onDisk}`]: {
+      codecName: "hevc",
+      browserHostile: true,
+      representativeMime: "video/mp4",
+    },
+  });
+  mocks.resolveProxy.mockResolvedValue(tmpProxyFile("PROXY_H264_BYTES"));
+  const scene = `<!doctype html><html><body><div data-composition-id="scene"><video src="${"Vídeo.mp4".normalize("NFC")}" muted></video></div></body></html>`;
+  const fileContents = new Map<string, Buffer>([
+    ["index.html", indexHtml("")],
+    ["compositions/scene.html", Buffer.from(scene, "utf-8")],
+    [`compositions/${"Vídeo.mp4".normalize("NFC")}`, Buffer.from("ORIGINAL_HEVC_BYTES", "utf-8")],
+  ]);
+
+  await bakeMediaProxies(projectDir, fileContents);
+
+  expect(fileContents.get("compositions/scene.html")!.toString("utf-8")).toContain(
+    `${PROXY_ARCHIVE_PREFIX}/`,
+  );
+});

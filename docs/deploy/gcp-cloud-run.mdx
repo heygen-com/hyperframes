@@ -84,6 +84,10 @@ the ID scheme changed, so each project uploads once more under a new ID:
 hyperframes cloudrun sites create ./my-project
 ```
 
+An upload with a site ID that already exists reuses what that ID stored. Uploads leave out env files, Git data and
+files in key or credentials folders, so to refresh a site created by an earlier version, create it again under a
+new site ID rather than passing the old one.
+
 Use `render-batch` with a JSONL file when one template needs many sets of
 variables:
 

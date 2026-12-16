@@ -176,6 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `staged_media`, an early refusal from the uncompressed sizes of the files kept on disk (non-text files of 5 MiB or more), which does not show that the zip itself would be over. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -1523,6 +1524,11 @@ may still be downloading: run `hyperframes browser ensure` once, then run check 
 no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is longer, also ends with
 `check_deadline`, naming the phase it was in and the script that had not finished.
 
+Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
+headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+process already running still ends after its 5 idle minutes.
+
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
 configured seek samples falls inside `--range`; a requested gate never silently
 passes without running.
@@ -2406,7 +2412,11 @@ does not.
   only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
   60 s by default): set that window lower and a blocked page is retried once
   before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit.
+  retry before this limit. The failure output names where the script was stuck,
+  as `page script busy in:` and up to five frames of `script:line:column`, the
+  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
+  composition's own code, whose file and function names are left out. Reading
+  that line takes up to 2 s more before the page is closed.
 
 #### Long renders and the capture path
 
@@ -2867,6 +2877,11 @@ returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 and build overrides, and `source` names the setting or override that determines it.
 `--json` is supported only by `status`.
 
+The first run only shows the telemetry notice and sends nothing. Events start
+on the next run, unless you turned telemetry off in between. A machine that
+does not keep its settings folder between runs (a fresh container per job, for
+example) shows the notice every time and so never sends.
+
 Telemetry collects command names, render performance, render checkpoint and
 error names, aggregate browser diagnostic counts, browser initialization
 duration and tween count, aggregate video-extraction workload counts (extracted
@@ -3003,18 +3018,31 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
 Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills run it at the start of a video and again before rendering.
+HyperFrames skills ask you once whether they may read it, then run it at the
+start of a video and again before rendering.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
+npx hyperframes usage --allow --json
+npx hyperframes usage --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
+| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
+| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+
+The command reads another tool's sign-in file, so who runs it matters. Typed by
+you in a terminal, with no coding agent detected, it reads right away. Run by an
+agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
+reads only after a stored yes from `--allow`. Without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
+`--deny` the reason is `consent_denied`. The answer is kept in the settings
+root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
 
 ```json
 {
@@ -3037,8 +3065,10 @@ Without `--json`, a known result prints this object indented. When it cannot
 tell, it says so rather than guessing: `Usage unknown (no_subscription_login).`,
 or `{"status":"unknown","reason":"no_subscription_login"}` with `--json`. Other reasons include
 `expired_login`, `unsupported_auth` (for example Claude Code on an API key),
-`unsupported_harness`, `usage_request_failed`, and `http_<status>`. The command
-exits 0 either way, so check `status`.
+`unsupported_harness`, `usage_request_failed`, `http_<status>`, and the three
+from the rule above: `consent_required`, `consent_denied`, and
+`consent_not_saved` (the answer to `--allow` or `--deny` could not be written,
+so nothing was read). The command exits 0 either way, so check `status`.
 
 It reads the login your agent already has: for Claude Code the macOS keychain or
 `~/.claude/.credentials.json`, for Codex `~/.codex/auth.json`, for Grok
@@ -3273,8 +3303,11 @@ about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`
-first to see which media would upload and the compressed size, without
-authenticating, uploading, or starting anything. If you are over, add only
+first to see which media would upload and the zip's size, without
+authenticating, uploading, or starting anything. Under `--json` that size comes
+with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
+would move, `projected_zip` (an estimate) when some would, `staged_media` when
+the large files on disk alone pass the limit and no zip was built. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into

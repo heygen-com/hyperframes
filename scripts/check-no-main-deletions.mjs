@@ -778,6 +778,10 @@ const PLAN_PARITY_HARNESS_FILES = [
 
 export const ALLOWED_DELETIONS = new Map([
   [
+    "packages/core/src/noBareMkdtemp.test.ts",
+    "the same rule runs as scripts/check-no-bare-mkdtemp.mjs in the core test job; walking every package timed out in core's unit suite",
+  ],
+  [
     "packages/parsers/src/timelineLanesHtml.ts",
     "laneClipsOfHtml moved to @hyperframes/core/timeline-lanes-html with laneClipsOf; in no release, nothing imported it",
   ],
