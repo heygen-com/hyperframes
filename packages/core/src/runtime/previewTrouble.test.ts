@@ -257,15 +257,20 @@ describe("preview trouble", () => {
     ["at volume 0", (el: HTMLElement) => el.setAttribute("data-volume", "0")],
     ["on a hidden track", (el: HTMLElement) => wrapHidden(el)],
     ["in a muted group", (el: HTMLElement) => el.setAttribute("data-audio-group", "muted-bus")],
+    ["in a group faded to 0", (el: HTMLElement) => el.setAttribute("data-audio-group", "zero-bus")],
   ])("counts nothing unheard for a clip the film keeps silent %s", (_, silence) => {
     const bus = document.createElement("hf-audio-group");
     bus.id = "muted-bus";
     bus.setAttribute("data-hidden", "");
-    document.body.append(bus);
+    const zero = document.createElement("hf-audio-group");
+    zero.id = "zero-bus";
+    zero.setAttribute("data-volume", "0");
+    document.body.append(bus, zero);
     const music = clip("audio", "/music.mp3");
     silence(music.el);
     play([music], 0, 1000, { graph: graphOf("suspended") });
     bus.remove();
+    zero.remove();
     expect(previewTrouble().unheardOn.suspended).toBe(0);
   });
 

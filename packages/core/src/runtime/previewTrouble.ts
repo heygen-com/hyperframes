@@ -1,4 +1,4 @@
-import { isMemberGroupHidden } from "../audioGroups";
+import { readAudioGroupVolume, resolveMemberGroupElement } from "../audioGroups";
 import { postRuntimeMessage } from "./bridge";
 import { isInClipWindow } from "./clipWindow";
 import { isVideoElement } from "./domRealm";
@@ -155,12 +155,13 @@ function sizeOf(el: HTMLMediaElement): keyof PreviewSizeBuckets {
 const hasSound = (el: HTMLMediaElement) =>
   !el.defaultMuted && (!isVideoElement(el) || factsOf(el)?.hasAudio === true);
 
-/** The film means it to be heard: not at volume 0, not on a hidden track or in a muted group. */
-const meantToSound = (el: HTMLMediaElement) =>
-  hasSound(el) &&
-  parseFloat(el.dataset.volume ?? "1") !== 0 &&
-  el.closest("[data-hidden]") === null &&
-  !isMemberGroupHidden(el.ownerDocument, el);
+/** The film means it to be heard: not at volume 0, not on a hidden track, not in a muted or zeroed group. */
+function meantToSound(el: HTMLMediaElement): boolean {
+  if (!hasSound(el) || parseFloat(el.dataset.volume ?? "1") === 0) return false;
+  if (el.closest("[data-hidden]") !== null) return false;
+  const group = resolveMemberGroupElement(el.ownerDocument, el);
+  return !group || (!group.hasAttribute("data-hidden") && readAudioGroupVolume(group) !== 0);
+}
 
 function stuckCause(tick: TroubleTick): PreviewStuckCause {
   const el = tick.waitingOn;
