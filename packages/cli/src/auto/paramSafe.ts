@@ -3,8 +3,8 @@
 // quoted attribute and sets another. Markup is cut down to formatting, and straight quotes are written curled.
 import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import {
+  charRefsRead,
   emptyReach,
-  htmlRead,
   offsiteInto,
   SETS_MARKUP_OR_ADDRESS,
   textAddresses,
@@ -105,7 +105,7 @@ const keepsQuotes = (text: string, mine: Json | undefined): boolean =>
 const marks = (text: string) => text.match(/["'<]/g)?.length ?? 0;
 
 function inertText(text: string, mine?: Json): string {
-  const read = text.includes("&") ? htmlRead(text) : text;
+  const read = text.includes("&") ? charRefsRead(text) : text;
   if (marks(read) > marks(text)) return inertText(read, mine);
   if (MARKUP.test(text)) return written(parseFragment(text).childNodes);
   return QUOTE.test(text) && !keepsQuotes(text, mine) ? curled(text) : text;
@@ -133,9 +133,8 @@ const QUOTE_WHY =
 
 const SETTING = /(?:^|[\s/"'])([^\s/"'=]+)\s*=/g;
 
-// A template's markup reads a value's character references, so a quote or name written as one counts as written.
 function attributeWhy(text: string): string | undefined {
-  const read = text.includes("&") ? htmlRead(text) : text;
+  const read = text.includes("&") ? charRefsRead(text) : text;
   return attributeWhyOf(text) ?? (read === text ? undefined : attributeWhyOf(read));
 }
 

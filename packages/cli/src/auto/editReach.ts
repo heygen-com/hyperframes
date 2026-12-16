@@ -150,12 +150,13 @@ const parsedElementsOf = (html: string): { standard: Built[]; linkedom: Built[] 
   return { standard: standardElements(whole), linkedom: linkedomElements(whole) };
 };
 
-// A script's markup lands wherever its target sits: inside SVG or MathML, <style> and <script> hold elements, not text.
-const FOREIGN = ["svg", "math"];
+const FOREIGN_HOSTS = ["svg", "math"];
 
 const elementsOf = (html: string): Built[] => {
   const { standard, linkedom } = parsedElementsOf(html);
-  const foreign = FOREIGN.flatMap((tag) => standardElements(wholePage(`<${tag}>${html}</${tag}>`)));
+  const foreign = FOREIGN_HOSTS.flatMap((tag) =>
+    standardElements(wholePage(`<${tag}>${html}</${tag}>`)),
+  );
   return [...standard, ...linkedom, ...foreign];
 };
 

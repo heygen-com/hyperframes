@@ -101,8 +101,6 @@ function offsite(address: string): string | null {
   }
 }
 
-// One pass, left to right, as a CSS reader decodes: a backslash an escape gives is never read as another escape, and
-// a backslash before any CSS newline (LF, CR, CRLF or FF) continues the line.
 export const decodedCss = (css: string) =>
   css
     .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, "")
@@ -116,8 +114,7 @@ export const decodedCss = (css: string) =>
       },
     );
 
-/** Text as markup reads it where a template writes it in, character references decoded until none is left. */
-export function htmlRead(text: string): string {
+export function charRefsRead(text: string): string {
   let read = text;
   for (let round = 0; round < 8 && read.includes("&"); round += 1) {
     const [area] = parseFragment(`<textarea>.${read.replaceAll("<", "&lt;")}`).childNodes;
@@ -159,7 +156,7 @@ const BARE = [
 /** Every piece of CSS or attribute text a browser could read as an address, read loosely. */
 export function textAddresses(text: string): string[] {
   const out: string[] = [];
-  const read = text.includes("&") ? htmlRead(text) : text;
+  const read = text.includes("&") ? charRefsRead(text) : text;
   const forms = read === text ? [text] : [text, read];
   for (const form of forms.flatMap((one) => [one, decodedCss(one)])) {
     const flat = form.replace(/[\t\n\r\f]/g, "");

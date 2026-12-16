@@ -4,8 +4,8 @@ import { parse, type Token } from "acorn";
 import {
   ADDRESS_ATTRS,
   bump,
+  charRefsRead,
   emptyReach,
-  htmlRead,
   LIST_ATTRS,
   LOADERS,
   offsiteInto,
@@ -320,7 +320,7 @@ function textInto(text: string, into: Reach): void {
   if (/<[a-z!?/]/i.test(text)) into.markup.push(text);
   namedText(text, into);
   if ((values ? textPiece : scriptPiece)(text)) pieceInto(text, into);
-  const read = text.includes("&") ? htmlRead(text) : text;
+  const read = text.includes("&") ? charRefsRead(text) : text;
   if (read !== text) textInto(read, into);
 }
 
