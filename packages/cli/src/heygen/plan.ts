@@ -1,9 +1,9 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
-import { AuthClient, bearerHeaders } from "../auth/client.js";
+import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
-import { envCredentialVar, resolveCredential } from "../auth/resolver.js";
+import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
 import { readStore, storeGeneration } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
@@ -33,8 +33,28 @@ export type AcceptedLogin = { loginId: string; accessToken: string };
 export type WorkspaceFact = { state: "confirmed" | "elsewhere" | "unknown"; login: AcceptedLogin };
 
 // A re-save or a rotation of the same login is a new login here: it has to earn its own proof.
-async function assertCurrent(login: AcceptedLogin | undefined): Promise<void> {
-  if (!login) return;
+// What billing reads as: the saved login it bound (checked on every use), or a credential no sign-in replaces.
+export type ReadAs = AcceptedLogin | ResolvedCredential;
+
+const isCredential = (as: ReadAs): as is ResolvedCredential => "type" in as;
+
+// A login that is never the saved one: a run that could not bind reads nothing.
+const NO_LOGIN: AcceptedLogin = { loginId: "", accessToken: "" };
+
+export async function bindBillingLogin(): Promise<ReadAs> {
+  try {
+    const credential = await refreshIfNeeded(await resolveCredential());
+    if (credential.type !== "oauth" || envCredentialVar(credential.source)) return credential;
+    const saved = (await readStore()).credentials.oauth;
+    if (!saved?.login_id || saved.access_token !== credential.access_token) return credential;
+    return { loginId: saved.login_id, accessToken: saved.access_token };
+  } catch {
+    return NO_LOGIN;
+  }
+}
+
+async function assertCurrent(login: ReadAs | undefined): Promise<void> {
+  if (!login || isCredential(login)) return;
   const saved = (await readStore()).credentials.oauth;
   if (saved?.login_id !== login.loginId || saved.access_token !== login.accessToken) {
     throw new Error("the saved sign-in changed since it was accepted");
@@ -46,13 +66,15 @@ async function headersFor(login: AcceptedLogin): Promise<Record<string, string>>
   return bearerHeaders(login.accessToken);
 }
 
-const resolveHeaders = (login?: AcceptedLogin) =>
-  login ? headersFor(login) : resolveCloudAuthHeaders();
+const resolveHeaders = (as?: ReadAs) => {
+  if (!as) return resolveCloudAuthHeaders();
+  return isCredential(as) ? Promise.resolve(buildAuthHeaders(as)) : headersFor(as);
+};
 
 // A token refresh can't take the stop signal: overlapping callers share the one in-flight refresh.
 async function authHeadersUnlessStopped(
   stop?: AbortSignal,
-  login?: AcceptedLogin,
+  login?: ReadAs,
 ): Promise<Record<string, string>> {
   if (!stop) return resolveHeaders(login);
   stop.throwIfAborted();
@@ -68,7 +90,7 @@ async function authHeadersUnlessStopped(
   }
 }
 
-async function getBilling(route: string, stop?: AbortSignal, login?: AcceptedLogin) {
+async function getBilling(route: string, stop?: AbortSignal, login?: ReadAs) {
   const res = await fetch(`${billingBaseUrl()}/v1/payment/hyperframes/${route}`, {
     headers: { ...(await authHeadersUnlessStopped(stop, login)), accept: "application/json" },
     signal: timeoutOrStop(15_000, stop),
@@ -78,7 +100,7 @@ async function getBilling(route: string, stop?: AbortSignal, login?: AcceptedLog
   return { res, data: isRecord(body) && isRecord(body.data) ? body.data : body };
 }
 
-export async function readPlan(stop?: AbortSignal, login?: AcceptedLogin): Promise<Plan | null> {
+export async function readPlan(stop?: AbortSignal, login?: ReadAs): Promise<Plan | null> {
   try {
     const { res, data } = await getBilling("subscription", stop, login);
     if (!res.ok || !isPlanAnswer(data)) return null;
@@ -111,10 +133,7 @@ const PAGES = { plans: plansUrl, credits: creditsUrl, manage: manageUrl };
 
 export const MANAGE_LABEL = "Manage or cancel your plan:";
 
-async function signedInSpace(
-  stop?: AbortSignal,
-  login?: AcceptedLogin,
-): Promise<string | undefined> {
+async function signedInSpace(stop?: AbortSignal, login?: ReadAs): Promise<string | undefined> {
   try {
     const bound = AbortSignal.timeout(5_000);
     const res = await fetch(`${billingBaseUrl()}/v1/pacific/account.get`, {
@@ -203,6 +222,7 @@ export async function pageUrl(
     rs?: string;
     skill?: string;
     base?: string;
+    credential?: ReadAs;
   } = {},
   stop?: AbortSignal,
 ): Promise<string> {
@@ -216,7 +236,7 @@ export async function pageUrl(
   if (fields.feature) url.searchParams.set("feature", fields.feature);
   if (fields.rs) url.searchParams.set("rs", fields.rs);
   if (kind === "credits" && !fields.base) url.hash = "packs";
-  const space = await signedInSpace(stop);
+  const space = await signedInSpace(stop, fields.credential);
   if (space) url.searchParams.set("workspace_hint", space);
   return url.toString();
 }
@@ -237,7 +257,7 @@ export interface Offer {
 const int = (v: unknown) =>
   Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : undefined;
 
-export async function readOffer(stop?: AbortSignal, login?: AcceptedLogin): Promise<Offer> {
+export async function readOffer(stop?: AbortSignal, login?: ReadAs): Promise<Offer> {
   try {
     const { res, data } = await getBilling("plans", stop, login);
     if (!res.ok || !isRecord(data)) return {};
@@ -362,7 +382,7 @@ export async function createCheckout(
 
 type CheckoutSending = {
   stop?: AbortSignal;
-  login?: AcceptedLogin;
+  login?: ReadAs;
   onDispatch?: (sent: boolean) => void;
 };
 
@@ -390,18 +410,22 @@ async function postCheckout(
   const reply: unknown = await res.json().catch(() => null);
   const data = isRecord(reply) && isRecord(reply.data) ? reply.data : reply;
   const url = res.ok && isRecord(data) ? stripeCheckoutUrl(data.url) : undefined;
-  if (url && !(await isStillCurrent(source.login))) {
-    throw new CheckoutError(
-      "checkout_network",
-      "Your saved sign-in changed while the checkout was being created, so its link is not opened; it may still exist.",
-      false,
-    );
-  }
+  if (url) await assertLinkLogin(source.login);
   if (url) return url;
   throw checkoutRefusal(res.status, reply);
 }
 
-const isStillCurrent = (login?: AcceptedLogin) =>
+/** Every hand-off of a checkout link checks its login here; the checkout itself may already exist. */
+export async function assertLinkLogin(login?: ReadAs): Promise<void> {
+  if (await isLoginCurrent(login)) return;
+  throw new CheckoutError(
+    "checkout_network",
+    "Your saved sign-in changed while the checkout was being created, so its link is not opened; it may still exist.",
+    false,
+  );
+}
+
+export const isLoginCurrent = (login?: ReadAs) =>
   assertCurrent(login).then(
     () => true,
     () => false,

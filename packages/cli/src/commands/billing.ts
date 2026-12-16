@@ -11,6 +11,10 @@ import {
   readOffer,
   readPlan,
   signInToOwnSpace,
+  assertLinkLogin,
+  bindBillingLogin,
+  isLoginCurrent,
+  type ReadAs,
   CheckoutError,
   type AcceptedLogin,
   type Offer,
@@ -113,7 +117,7 @@ function refuseUnreadCheckout(): null {
   return null;
 }
 
-type CheckoutSource = { skill?: string; baseline?: number; login?: AcceptedLogin };
+type CheckoutSource = { skill?: string; baseline?: number; login?: ReadAs };
 
 // `baseline` stays unset until a read succeeds, so an unread balance never counts as zero.
 type Measured = { baseline?: number } | null;
@@ -183,11 +187,13 @@ async function openCheckout(
     );
   if (!isUnattended()) {
     const priced = (gap: number | undefined) => showChangedPrice(kind, offer, missing, gap, needed);
-    await checkoutAtTerminal(signal, atEnter, priced, send);
+    await checkoutAtTerminal(signal, atEnter, priced, send, from.login);
     return;
   }
   const link = await send(missing);
-  if (link && !signal.aborted) console.log(`Checkout link: ${c.accent(terminalText(link))}`);
+  if (!link || signal.aborted) return;
+  await assertLinkLogin(from.login);
+  console.log(`Checkout link: ${c.accent(terminalText(link))}`);
 }
 
 async function checkoutAtTerminal(
@@ -195,6 +201,7 @@ async function checkoutAtTerminal(
   atEnter: AtEnter,
   priced: (missing: number | undefined) => void,
   send: (missing: number | undefined) => Promise<string | null>,
+  login?: ReadAs,
 ): Promise<void> {
   await waitForEnter(signal);
   const fresh = signal.aborted ? null : await atEnter();
@@ -205,7 +212,9 @@ async function checkoutAtTerminal(
   }
   priced(fresh.missing);
   const link = await send(fresh.missing);
-  if (link && !signal.aborted) await openBrowser(link, signal);
+  if (!link || signal.aborted) return;
+  await assertLinkLogin(login);
+  await openBrowser(link, signal, () => isLoginCurrent(login));
 }
 
 type PlanInOwnSpaceOrNull = () => Promise<{ plan: Plan | null; login: AcceptedLogin } | null>;
@@ -282,7 +291,7 @@ type Run = {
   accept: (outcome: Outcome) => boolean;
   state: RunState;
   measured: Measured;
-  login?: AcceptedLogin;
+  login: ReadAs;
   unproven?: "elsewhere" | "unconfirmed";
 };
 
@@ -342,7 +351,12 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
 
 async function openPlansPage(run: Run): Promise<boolean> {
   const { w, stop } = run;
-  const fields = { needed: w.needed, skill: w.skill, ...pageFields(w.args) };
+  const fields = {
+    needed: w.needed,
+    skill: w.skill,
+    ...pageFields(w.args),
+    credential: run.login,
+  };
   const url = await pageUrl(w.action === "subscribe" ? "plans" : "credits", fields, stop);
   if (stop.aborted) return false;
   console.log(
@@ -380,6 +394,7 @@ async function checkoutFrom(run: Run, before: Plan): Promise<CheckoutError | nul
     skill: w.skill,
     baseline: before.credits,
     deadline: w.deadline,
+    login: run.login,
     onCheckoutSent: (sent: boolean) => (state.checkoutSent = sent),
   };
   const kind = w.action === "subscribe" ? "plans" : "credits";
@@ -393,9 +408,10 @@ async function runBilling(
   accept: (outcome: Outcome) => boolean,
   state: RunState,
 ): Promise<void> {
-  const before = await readPlanBefore(stop);
+  const login = await bindBillingLogin();
+  const before = stop.aborted ? null : await readPlanBefore(stop, login);
   if (stop.aborted) return;
-  const run: Run = { w, stop, accept, state, measured: { baseline: before?.credits } };
+  const run: Run = { w, stop, accept, state, measured: { baseline: before?.credits }, login };
   if (before && alreadyCovered(run, before)) {
     accept({ kind: "covered", plan: before });
     return;
@@ -482,9 +498,9 @@ async function reportDeadline(state: RunState, action: Wait["action"]): Promise<
   setCommandExitCode(WAIT_TIMEOUT_EXIT);
 }
 
-async function readPlanBefore(stop: AbortSignal): Promise<Plan | null> {
+async function readPlanBefore(stop: AbortSignal, login: ReadAs): Promise<Plan | null> {
   for (let attempt = 1; ; attempt++) {
-    const plan = await readPlan(stop);
+    const plan = await readPlan(stop, login);
     if (plan || attempt === 3 || stop.aborted) return plan;
     await new Promise((r) => setTimeout(r, 1000));
   }

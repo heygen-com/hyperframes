@@ -73,6 +73,7 @@ vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: re
 
 const {
   addonBlocks,
+  bindBillingLogin,
   checkoutSkill,
   cliCheckoutLink,
   createCheckout,
@@ -103,6 +104,34 @@ afterEach(() => {
     persistError: undefined,
     flowError: undefined,
     whileWaiting: undefined,
+  });
+});
+
+describe("the login billing binds", () => {
+  // fails without the fix: billing had no single login to carry through a purchase.
+  it("binds the saved login by its id, and binds nothing it cannot read", async () => {
+    signIn.storeNow = { access_token: "t", login_id: "login-saved" };
+    try {
+      expect(await bindBillingLogin()).toEqual({ loginId: "login-saved", accessToken: "t" });
+      signIn.storeNow = { access_token: "other", login_id: "login-saved" };
+      expect(await bindBillingLogin()).toMatchObject({ type: "oauth", access_token: "t" });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
+  // fails without the fix: the page's workspace hint came from whatever login was saved at the time.
+  it("names no workspace on the page when the bound login is no longer saved", async () => {
+    signedInAs("space-A");
+    signIn.storeNow = { access_token: "now", login_id: "login-now" };
+    try {
+      const url = await pageUrl("plans", {
+        credential: { loginId: "login-old", accessToken: "old" },
+      });
+      expect(new URL(url).searchParams.get("workspace_hint")).toBeNull();
+    } finally {
+      signIn.storeNow = undefined;
+    }
   });
 });
 

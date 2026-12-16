@@ -28,8 +28,6 @@ const held = vi.hoisted(() => ({
   offer: undefined as Promise<object> | undefined,
   checkout: undefined as Promise<string> | undefined,
   realOffer: false,
-  headerCalls: 0,
-  holdHeadersAfter: undefined as number | undefined,
   stallPoll: false,
   reads: undefined as
     | Array<{ plan: string; credits: number; canBuyAddons?: boolean } | null>
@@ -46,6 +44,8 @@ const held = vi.hoisted(() => ({
   dispatch: undefined as Promise<void> | undefined,
   lastStop: undefined as AbortSignal | undefined,
   loginsRead: [] as unknown[],
+  replaced: false,
+  replaceOnCheckout: false,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -82,9 +82,7 @@ vi.mock("../cloud/auth.js", () => ({
       ? import("../auth/errors.js").then(({ ErrNotConfigured }) =>
           Promise.reject(ErrNotConfigured()),
         )
-      : held.holdHeadersAfter !== undefined && ++held.headerCalls > held.holdHeadersAfter
-        ? new Promise(() => undefined)
-        : Promise.resolve({ "x-api-key": "k" }),
+      : Promise.resolve({ "x-api-key": "k" }),
   resolveCloudBaseUrl: () => "https://api.example.test",
 }));
 const scriptedRead = (calls: number) =>
@@ -154,10 +152,21 @@ async function failSave(switching?: () => void, saveFailed?: () => void) {
   throw new Error("could not save the new login");
 }
 
+const TEAM_LOGIN = vi.hoisted(() => ({
+  type: "api_key" as const,
+  key: "team-key",
+  source: "file_json" as const,
+}));
+
 vi.mock("../heygen/plan.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../heygen/plan.js")>();
   return {
     ...real,
+    bindBillingLogin: async () => TEAM_LOGIN,
+    isLoginCurrent: async () => !held.replaced,
+    assertLinkLogin: async () => {
+      if (held.replaced) throw new real.CheckoutError("checkout_network", "link not opened", false);
+    },
     readOffer: async (stop?: AbortSignal) =>
       held.realOffer ? real.readOffer(stop) : (held.offer ?? {}),
     signInToOwnSpace: async (
@@ -179,6 +188,7 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
     createCheckout: async (...args: unknown[]) => {
       if (held.dispatch) await held.dispatch;
       (args[3] as { onDispatch?: (sent: boolean) => void } | undefined)?.onDispatch?.(true);
+      if (held.replaceOnCheckout) held.replaced = true;
       const error = terminal.checkoutError;
       if (terminal.errorOnce) terminal.checkoutError = null;
       if (error) throw error;
@@ -235,8 +245,6 @@ afterEach(() => {
     offer: undefined,
     checkout: undefined,
     realOffer: false,
-    headerCalls: 0,
-    holdHeadersAfter: undefined,
     stallPoll: false,
     reads: undefined,
     team: undefined,
@@ -250,6 +258,8 @@ afterEach(() => {
     commit: undefined,
     dispatch: undefined,
     loginsRead: [],
+    replaced: false,
+    replaceOnCheckout: false,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -292,6 +302,7 @@ describe("billing subscribe", () => {
           skill: "style-sampling",
           baseline: 0,
           stop: expect.any(AbortSignal),
+          login: TEAM_LOGIN,
           onDispatch: expect.any(Function),
         },
       ],
@@ -500,6 +511,54 @@ describe("billing without a terminal", () => {
       "Checkout link: https://checkout.stripe.com/c/pay/cs_test_1",
     );
     expect(opened.map((u) => new URL(u).hostname)).toEqual(["hyperframes.studio"]);
+  });
+});
+
+describe("billing bound to one login", () => {
+  // fails without the fix: the first read, the quote and the checkout each resolved whatever login was saved then.
+  it("reads and buys with the login bound at the first read", async () => {
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe"] });
+    await vi.advanceTimersByTimeAsync(2000);
+    await done;
+    vi.useRealTimers();
+    expect(held.loginsRead[0]).toEqual(TEAM_LOGIN);
+    expect(terminal.args[0]?.[3]).toMatchObject({ login: TEAM_LOGIN });
+  });
+
+  // fails without the fix: a link answered for a login replaced in the meantime is printed.
+  it("prints no checkout link once the bound login is replaced while the checkout is created", async () => {
+    held.replaceOnCheckout = true;
+    never.paid = false;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "3"] }).catch(
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(4000);
+    await done;
+    vi.useRealTimers();
+    expect(log.mock.calls.flat().join("\n")).not.toContain("Checkout link:");
+  });
+
+  // fails without the fix: the browser opens a checkout whose login is no longer the saved one.
+  it("opens no checkout page once the bound login is replaced while the checkout is created", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    held.replaceOnCheckout = true;
+    never.paid = false;
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "3"] }).catch(
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(4000);
+    await done;
+    vi.useRealTimers();
+    expect(opened).not.toContain("https://checkout.stripe.com/c/pay/cs_test_1");
   });
 });
 
@@ -1345,19 +1404,5 @@ describe("billing once the wait has ended", () => {
     expect(log.mock.calls.flat().join("\n")).not.toContain("Checkout link");
     expect(settled).toBe(true);
     await done;
-  });
-
-  it("ends when the purchase lands while a sign-in refresh is still unanswered", async () => {
-    vi.spyOn(console, "log").mockImplementation(() => undefined);
-    held.realOffer = true;
-    held.holdHeadersAfter = 1; // the plans page's workspace read answers; the price read's does not
-    let settled = false;
-    vi.useFakeTimers();
-    const done = runCommand(billing, { rawArgs: ["subscribe"] }).then(() => (settled = true));
-    await vi.advanceTimersByTimeAsync(2000);
-    vi.useRealTimers();
-    expect(settled).toBe(true);
-    await done;
-    expect(terminal.checkouts).toBe(0);
   });
 });
