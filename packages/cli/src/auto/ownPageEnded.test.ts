@@ -106,7 +106,8 @@ it("stops waiting for a record the stuck page never gives", async () => {
   const pass = onOwnPage("/ended-g", opening, failing).catch((err: unknown) => {
     ended = err;
   });
-  for (let k = 0; k < 200 && ended === undefined; k += 1) {
+  const since = Date.now();
+  while (ended === undefined && Date.now() - since < 10_000) {
     await new Promise((turn) => setImmediate(turn));
     vi.advanceTimersByTime(1_000);
   }
