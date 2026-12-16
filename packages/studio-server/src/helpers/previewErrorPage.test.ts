@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { refusedFramePage } from "../index";
 import { previewErrorPage, retryAfterSeconds } from "./previewErrorPage";
@@ -18,11 +20,40 @@ describe("retryAfterSeconds", () => {
   it("reads whole seconds and nothing else", () => {
     expect(retryAfterSeconds("5")).toBe(5);
     expect(retryAfterSeconds(" 1 ")).toBe(1);
-    expect(retryAfterSeconds("Wed, 21 Oct 2026 07:28:00 GMT")).toBeUndefined();
     expect(retryAfterSeconds("-1")).toBeUndefined();
     expect(retryAfterSeconds(null)).toBeUndefined();
   });
 });
+
+describe("retryAfterSeconds with an HTTP date", () => {
+  const now = Date.parse("Wed, 21 Oct 2026 07:28:00 GMT");
+  it("reads a date as the seconds until it, never below 0", () => {
+    expect(retryAfterSeconds("Wed, 21 Oct 2026 07:28:05 GMT", now)).toBe(5);
+    expect(retryAfterSeconds("Wed, 21 Oct 2026 07:27:00 GMT", now)).toBe(0);
+  });
+  it("reads no other words or numbers as a date", () => {
+    expect(retryAfterSeconds("99999", now)).toBeUndefined();
+    expect(retryAfterSeconds("soon", now)).toBeUndefined();
+    expect(retryAfterSeconds("Wed, nonsense", now)).toBeUndefined();
+  });
+});
+
+/** `answer` as a browser gets it over HTTP: Node's fetch decodes the body its Content-Encoding names. */
+async function overHttp(answer: Response): Promise<{ status: number; text: string }> {
+  const body = Buffer.from(await answer.arrayBuffer());
+  const server = createServer((_req, res) => {
+    res.writeHead(answer.status, Object.fromEntries(answer.headers));
+    res.end(body);
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  try {
+    const { port } = server.address() as AddressInfo;
+    const got = await fetch(`http://127.0.0.1:${port}/`);
+    return { status: got.status, text: await got.text() };
+  } finally {
+    server.close();
+  }
+}
 
 describe("refusedFramePage", () => {
   const frame = new Request("http://127.0.0.1/api/projects/p/preview", {
@@ -40,6 +71,29 @@ describe("refusedFramePage", () => {
     expect(html).toContain("window.__hfPreviewRetryAfter=1;");
     expect(html).toContain('src="/api/runtime.js"');
     expect(html).not.toContain("Studio is busy");
+  });
+
+  // fails without the fix: the page kept the host's Content-Encoding, so a browser could not read it (Z_DATA_ERROR).
+  it("drops the host body's encoding and other headers about it, so a gzip-marked refusal reads as the page", async () => {
+    const gzipped = new Response("not really gzip", {
+      status: 503,
+      headers: {
+        "Retry-After": "1",
+        "Content-Encoding": "gzip",
+        "Content-Length": "15",
+        "Content-Disposition": "attachment",
+        ETag: '"old"',
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
+    const page = refusedFramePage(frame, gzipped, "/api/runtime.js");
+    for (const name of ["content-encoding", "content-length", "content-disposition", "etag"])
+      expect(page.headers.get(name)).toBeNull();
+    expect(page.headers.get("x-content-type-options")).toBe("nosniff");
+    expect(page.headers.get("retry-after")).toBe("1");
+    const { status, text } = await overHttp(page);
+    expect(status).toBe(503);
+    expect(text).toContain("window.__hfPreviewRetryAfter=1;");
   });
 
   it("leaves a fetch's refusal and a frame's good answer as they are", () => {

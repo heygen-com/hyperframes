@@ -19,9 +19,30 @@ export function previewRefusalPage(
   return `<!doctype html><meta charset="utf-8"><script>window.${STUDIO_PREVIEW_ERRORS}=[${script}];${retry}</script>${previewRuntimeTag(runtimeUrl)}<p>${htmlText(message)}</p>`;
 }
 
-export function retryAfterSeconds(header: string | null): number | undefined {
-  return header !== null && /^\d{1,4}$/.test(header.trim()) ? Number(header.trim()) : undefined;
+const MAX_RETRY_AFTER_S = 9999;
+
+export function retryAfterSeconds(header: string | null, now = Date.now()): number | undefined {
+  const value = header?.trim() ?? "";
+  if (/^\d{1,4}$/.test(value)) return Number(value);
+  const at = /^[A-Za-z]{3}, /.test(value) ? Date.parse(value) : Number.NaN;
+  if (Number.isNaN(at)) return undefined;
+  return Math.min(MAX_RETRY_AFTER_S, Math.max(0, Math.ceil((at - now) / 1000)));
 }
+
+const OLD_BODY_HEADERS = [
+  "content-encoding",
+  "content-length",
+  "content-disposition",
+  "content-range",
+  "content-language",
+  "content-location",
+  "content-md5",
+  "content-digest",
+  "repr-digest",
+  "digest",
+  "etag",
+  "last-modified",
+];
 
 export function previewErrorPage(status: number, runtimeUrl: string, retryAfterS?: number): string {
   return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS);
@@ -30,8 +51,8 @@ export function previewErrorPage(status: number, runtimeUrl: string, retryAfterS
 export function refusedFramePage(request: Request, answer: Response, runtimeUrl: string): Response {
   if (request.headers.get("sec-fetch-dest") !== "iframe" || answer.status < 400) return answer;
   const headers = new Headers(answer.headers);
+  for (const name of OLD_BODY_HEADERS) headers.delete(name);
   headers.set("content-type", "text/html; charset=utf-8");
-  headers.delete("content-length");
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
   return new Response(previewErrorPage(answer.status, runtimeUrl, retryAfterS), {
     status: answer.status,

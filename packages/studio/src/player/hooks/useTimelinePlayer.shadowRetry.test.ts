@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { SHADOW_READY_BUDGETS, SHADOW_READY_TIMEOUT_MS } from "./useShadowPreviewReload";
 import { BUSY_PAGE_RETRIES, SHADOW_RETRY_DELAY_MS } from "./useShadowReloadRetry";
 import { refusedPreviewMessage } from "@hyperframes/core/studio-preview-mark";
+import { refusedFramePage } from "@hyperframes/studio-server";
 import type { TimelinePlayerApi } from "./timelinePlayerTestHarness";
 import {
   makeAdapterWindow,
@@ -99,6 +100,36 @@ function refuse(getApi: () => TimelinePlayerApi, status: number, retryAfterS?: n
   act(() => getApi().onShadowIframeLoad(gen));
   return gen;
 }
+
+/** The shadow's frame loads the page `refusedFramePage` made of a host's own refusal: its script runs in the frame. */
+async function refuseAsHost(getApi: () => TimelinePlayerApi, answer: Response) {
+  const gen = shadows(getApi().previewSlots)[0]!.gen;
+  // As the server sees the frame's load: happy-dom's Request drops Sec-Fetch headers, as a page's own fetch must.
+  const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
+  const html = await refusedFramePage(frameLoad, answer, "/api/runtime.js").text();
+  const { win } = makeAdapterWindow();
+  new Function("window", /<script>([\s\S]*?)<\/script>/.exec(html)![1]!)(win);
+  act(() => getApi().setShadowIframeNode(makeFakeIframe(win)));
+  act(() => getApi().onShadowIframeLoad(gen));
+  return gen;
+}
+
+// fails without the fix: a host answering busy outside the Studio API had no page this reload could read and retry.
+describe("a shadow reload a host refused busy outside the Studio API", () => {
+  it("asks for the page again after the host's Retry-After, its gzip-marked body notwithstanding", async () => {
+    const { getApi, onPreviewReloadFailed } = beginReload();
+    const busy = new Response("Studio is busy", {
+      status: 503,
+      headers: { "Retry-After": "2", "Content-Encoding": "gzip" },
+    });
+    const gen = await refuseAsHost(getApi, busy);
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    act(() => void vi.advanceTimersByTime(1_999));
+    expect(shadows(getApi().previewSlots)).toHaveLength(0);
+    act(() => void vi.advanceTimersByTime(1));
+    expect(shadows(getApi().previewSlots)[0]!.gen).toBeGreaterThan(gen);
+  });
+});
 
 // A server answers 503 with Retry-After when a project's folder or a page build is too slow right now: the reload asks
 // again after it, instead of keeping the old preview until the next edit.
