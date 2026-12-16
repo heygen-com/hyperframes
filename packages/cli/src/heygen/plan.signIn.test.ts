@@ -15,9 +15,57 @@ vi.mock("../auth/oauth.js", async (importOriginal) => {
   };
 });
 
-const { signInToOwnSpace } = await import("./plan.js");
+const { readPlan, signInToOwnSpace } = await import("./plan.js");
 
 const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+describe("a billing read for a bound login whose token expires mid-wait", () => {
+  let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
+
+  beforeEach(async () => {
+    fixture = await setupTempAuthEnv("hf-plan-renew-");
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    await fixture.restore();
+  });
+
+  // fails without the fix: the expired token was sent as it was, so a payment made during the wait read as nothing.
+  it("renews the same login and reads with its new token", async () => {
+    await persistFreshOAuth(
+      {
+        access_token: "first_at",
+        refresh_token: "first_rt",
+        expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      },
+      await storeGeneration(),
+    );
+    const loginId = (await readStore()).credentials.oauth?.login_id ?? "";
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.includes("/token")) {
+          return Response.json({
+            access_token: "renewed_at",
+            refresh_token: "renewed_rt",
+            expires_in: 3600,
+          });
+        }
+        const auth = new Headers(init?.headers).get("authorization");
+        if (auth !== "Bearer renewed_at") return new Response("{}", { status: 401 });
+        return Response.json({ data: { subscription: null, usage: { remaining_units: 9 } } });
+      }),
+    );
+    expect(await readPlan(undefined, { loginId })).toMatchObject({ credits: 9 });
+    expect((await readStore()).credentials.oauth?.login_id).toBe(loginId);
+  });
+});
 
 describe("signInToOwnSpace with real refresh and store modules", () => {
   let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
@@ -79,7 +127,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     const savedAtSwitch: string[] = [];
     const switched = vi.fn(() => void savedAtSwitch.push(readFileSync(credentialPath(), "utf8")));
     const ok = await signInToOwnSpace(5000, new AbortController().signal, switched);
-    expect(ok).toMatchObject({ state: "confirmed", login: { accessToken: "own_at" } });
+    expect(ok).toMatchObject({ state: "confirmed", login: { loginId: expect.any(String) } });
     expect(switched).toHaveBeenCalledOnce();
     expect(savedAtSwitch[0]).toContain("refreshed_at");
     expect(savedAtSwitch[0]).not.toContain("own_at");

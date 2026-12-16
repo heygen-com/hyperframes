@@ -328,6 +328,7 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
         run.measured = null;
       },
       () => run.accept({ kind: "save_failed" }),
+      run.login,
     );
     state.saved = signIn.then(
       (fact) => (fact ? SAVED_AS[fact.state] : "unverified"),
@@ -335,18 +336,24 @@ function ownSpaceOf(run: Run): PlanInOwnSpaceOrNull {
     );
     const fact = await signIn;
     if (!state.saveStarted || !fact) return null;
-    if (fact.state !== "confirmed") {
-      run.unproven = fact.state === "elsewhere" ? "elsewhere" : "unconfirmed";
-      return null;
-    }
-    run.login = fact.login;
-    const measured: Measured = {};
-    run.measured = measured;
-    const there = await readPlan(stop, fact.login);
-    if (there && run.measured === measured) measured.baseline = there.credits;
-    if (there && covers(run, there)) run.accept({ kind: "covered", plan: there });
-    return { plan: there, login: fact.login };
+    return await enterOwnSpace(run, fact);
   };
+}
+
+async function enterOwnSpace(run: Run, fact: WorkspaceFact) {
+  if (fact.state !== "confirmed") {
+    run.unproven = fact.state === "elsewhere" ? "elsewhere" : "unconfirmed";
+    return null;
+  }
+  run.login = fact.login;
+  const measured: Measured = {};
+  run.measured = measured;
+  const there = await readPlan(run.stop, fact.login);
+  if (there && run.measured === measured && measured.baseline === undefined) {
+    measured.baseline = there.credits;
+  }
+  if (there && covers(run, there)) run.accept({ kind: "covered", plan: there });
+  return { plan: there, login: fact.login };
 }
 
 async function openPlansPage(run: Run): Promise<boolean> {
