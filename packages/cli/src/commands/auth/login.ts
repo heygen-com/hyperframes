@@ -281,19 +281,14 @@ async function deviceTokens(
     );
     return pollIssuedDeviceAuthorization(pending, {
       beforePoll: () => markPollIdle(pending, false),
-      afterUnredeemedPoll: () => markPollIdle(pending, true),
+      afterUnredeemedPoll: (interval) => markPollIdle(pending, true, interval),
     });
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
     const res = await savePendingDeviceLogin(issued, started, priorLoginId);
-    if (!res.saved) {
-      throw new Error(
-        res.reason === "store_changed"
-          ? "Your stored credentials changed while starting device sign-in. Run `hyperframes auth login` again."
-          : "Another device sign-in already started. Run `hyperframes auth login` again to finish it.",
-      );
-    }
+    if (!res.saved) throw new Error(DEVICE_SAVE_REFUSED[res.reason]);
+    if (issued.expiresAt <= Date.now()) throw new Error(DEVICE_SAVE_REFUSED.expired);
     printDeviceChallenge(issued);
     return null;
   }
@@ -307,6 +302,14 @@ async function deviceTokens(
     },
   });
 }
+
+const DEVICE_SAVE_REFUSED = {
+  store_changed:
+    "Your stored credentials changed while starting device sign-in. Run `hyperframes auth login` again.",
+  already_pending:
+    "Another device sign-in already started. Run `hyperframes auth login` again to finish it.",
+  expired: "The sign-in code expired before it could be shown. Run `hyperframes auth login` again.",
+};
 
 function printDeviceChallenge(issued: IssuedDeviceAuthorization): void {
   const link = terminalText(issued.verificationUriComplete ?? issued.verificationUri);

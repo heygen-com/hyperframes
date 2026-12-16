@@ -10,13 +10,13 @@ import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { oauthIdentity } from "./config.js";
-import { ErrInvalidStore, ErrLoginChanged } from "./errors.js";
+import { ErrDeviceLoginFile, ErrLoginChanged } from "./errors.js";
 import { normalizeSafeVerificationUri, type IssuedDeviceAuthorization } from "./oauth.js";
 import { configDir } from "./paths.js";
 import {
   classifyLockOwner,
   createLockOwner,
-  logoutEpochOf,
+  hasLogoutEpochTag,
   readStoreSnapshotOrCorrupt,
   sameLogoutEpoch,
   withCredentialStoreLock,
@@ -46,7 +46,7 @@ export type PendingDeviceLogin = IssuedDeviceAuthorization & {
 
 export type SavePendingResult =
   | { saved: true; pending: PendingDeviceLogin }
-  | { saved: false; reason: "store_changed" | "already_pending" };
+  | { saved: false; reason: "store_changed" | "already_pending" | "expired" };
 
 export type ClaimPendingResult =
   | { status: "claimed"; pending: PendingDeviceLogin }
@@ -142,7 +142,7 @@ function matchesStoredOAuthIdentity(oauth: OAuthTokens, pending: PendingDeviceLo
 
 function matchesConsumedEpoch(currentGen: string, started: string): boolean {
   if (sameLogoutEpoch(currentGen, started)) return true;
-  return logoutEpochOf(started) === null && logoutEpochOf(currentGen) !== null;
+  return !hasLogoutEpochTag(started) && hasLogoutEpochTag(currentGen);
 }
 
 function isConsumedForCurrentSession(
@@ -174,8 +174,7 @@ async function readPendingRawUnlocked(): Promise<string | null> {
     return await fs.readFile(pendingPath(), "utf8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    const detail = err instanceof Error ? err.message : String(err);
-    throw ErrInvalidStore(`Could not read pending device handoff: ${detail}`);
+    throw ErrDeviceLoginFile(pendingPath(), err instanceof Error ? err.message : String(err));
   }
 }
 
@@ -227,6 +226,7 @@ export async function savePendingDeviceLogin(
     pollIdle: true,
   };
   return withCredentialStoreLock(async () => {
+    if (candidate.expiresAt <= clock()) return { saved: false, reason: "expired" };
     const { generation: currentGen, store } = await readStoreSnapshotOrCorrupt();
     const priorOAuth = store?.credentials.oauth;
     if (!isPendingCurrent(candidate, currentGen, priorOAuth?.login_id)) {
@@ -345,12 +345,25 @@ export async function releasePendingClaim(
   });
 }
 
-/** Records, before a poll is sent and after a reply that proves the code unredeemed, whether one is in flight. */
-export async function markPollIdle(expected: PendingDeviceLogin, idle: boolean): Promise<void> {
+/** Records whether a poll can be in flight; before one is sent, the sign-in it would replace must still be saved. */
+export async function markPollIdle(
+  expected: PendingDeviceLogin,
+  idle: boolean,
+  interval = expected.interval,
+): Promise<void> {
   await withCredentialStoreLock(async () => {
     const current = await readPendingUnlocked();
     if (current === null || !matchesClaimedRecord(current, expected)) throw ErrLoginChanged();
-    await writeRecordAtomic(pendingPath(), JSON.stringify({ ...current, pollIdle: idle }));
+    if (!idle) {
+      const { generation, store } = await readStoreSnapshotOrCorrupt();
+      if (!isPendingCurrent(current, generation, store?.credentials.oauth?.login_id)) {
+        throw ErrLoginChanged();
+      }
+    }
+    await writeRecordAtomic(
+      pendingPath(),
+      JSON.stringify({ ...current, pollIdle: idle, interval }),
+    );
   });
 }
 

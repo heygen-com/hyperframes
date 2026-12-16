@@ -85,7 +85,6 @@ const DEFAULT_SCOPES = "openid profile email";
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
 const MAX_DEVICE_FLOW_SECONDS = 30 * 60;
 const MIN_DEVICE_POLL_SECONDS = 5;
-const MAX_DEVICE_POLL_SECONDS = 60;
 const MAX_DEVICE_RESPONSE_BYTES = 64 * 1024;
 const DEVICE_REQUEST_TIMEOUT_MS = 15_000;
 
@@ -141,7 +140,7 @@ export interface DeviceAuthorizationFlowOptions {
   /** Present the user code and verification URI without exposing device_code. */
   onChallenge?: (challenge: DeviceAuthorizationChallenge) => void | Promise<void>;
   beforePoll?: () => Promise<void>;
-  afterUnredeemedPoll?: () => Promise<void>;
+  afterUnredeemedPoll?: (intervalSeconds: number) => Promise<void>;
 }
 
 /**
@@ -390,7 +389,7 @@ function deviceFlowRuntime(opts: DeviceAuthorizationFlowOptions): DeviceFlowRunt
 
 interface DeviceFlowRuntime {
   beforePoll?: () => Promise<void>;
-  afterUnredeemedPoll?: () => Promise<void>;
+  afterUnredeemedPoll?: (intervalSeconds: number) => Promise<void>;
   clientId: string;
   fetchImpl: typeof fetch;
   sleepImpl: (ms: number) => Promise<void>;
@@ -441,11 +440,9 @@ async function pollDeviceToken(
     const result = await recordedPoll(runtime, issuance.deviceCode, deadline);
     if (result.tokens) return result.tokens;
     if (result.slowDown) {
-      intervalSeconds = Math.min(
-        Math.max(intervalSeconds + 5, result.retryAfterSeconds ?? 0),
-        MAX_DEVICE_POLL_SECONDS,
-      );
+      intervalSeconds = Math.max(intervalSeconds + 5, result.retryAfterSeconds ?? 0);
     }
+    await runtime.afterUnredeemedPoll?.(intervalSeconds);
   }
   throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
 }
@@ -454,9 +451,7 @@ async function recordedPoll(runtime: DeviceFlowRuntime, deviceCode: string, dead
   await runtime.beforePoll?.();
   if (runtime.now() >= deadline)
     throw ErrDeviceAuthFailed("the code expired", { pollOutcome: "expired" });
-  const result = await requestDeviceToken(runtime, deviceCode);
-  if (!result.tokens) await runtime.afterUnredeemedPoll?.();
-  return result;
+  return await requestDeviceToken(runtime, deviceCode);
 }
 
 async function requestDeviceToken(
@@ -568,10 +563,10 @@ async function withDeviceRequestTimeout<T>(
 function retryAfterSeconds(response: Response, nowMs: number): number | undefined {
   const value = response.headers.get("retry-after")?.trim();
   if (!value) return undefined;
-  if (/^\d+$/.test(value)) return Math.min(Number(value), MAX_DEVICE_POLL_SECONDS);
+  if (/^\d+$/.test(value)) return Number(value);
   const retryAt = Date.parse(value);
   if (!Number.isFinite(retryAt)) return undefined;
-  return Math.min(Math.max(Math.ceil((retryAt - nowMs) / 1000), 0), MAX_DEVICE_POLL_SECONDS);
+  return Math.max(Math.ceil((retryAt - nowMs) / 1000), 0);
 }
 
 type RefreshResult = { tokens: OAuthTokens; storeGeneration: string };
@@ -1129,10 +1124,7 @@ function normalizeDeviceAuthorizationTiming(
   }
   return {
     expiresIn,
-    interval: Math.min(
-      Math.max(Math.ceil(interval ?? MIN_DEVICE_POLL_SECONDS), MIN_DEVICE_POLL_SECONDS),
-      MAX_DEVICE_POLL_SECONDS,
-    ),
+    interval: Math.max(Math.ceil(interval ?? MIN_DEVICE_POLL_SECONDS), MIN_DEVICE_POLL_SECONDS),
   };
 }
 

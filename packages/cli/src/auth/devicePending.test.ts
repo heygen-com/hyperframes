@@ -371,7 +371,7 @@ describe("single-lock devicePending handoff", () => {
     const started = await storeGeneration();
     const base = 1_700_000_000_000;
     const expiresAt = base + 900_000; // 15-minute provider window (must NOT be capped at 180s)
-    const saved = await savePendingDeviceLogin(sampleIssued(expiresAt), started);
+    const saved = await savePendingDeviceLogin(sampleIssued(expiresAt), started, undefined, base);
     if (!saved.saved) throw new Error("expected saved");
 
     const claimed = await claimPendingDeviceLogin(base);
@@ -428,7 +428,8 @@ describe("single-lock devicePending handoff", () => {
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
-  it("fails closed with INVALID_STORE on non-ENOENT pending-file read errors without overwriting the file", async () => {
+  // fails without the fix: the error blamed the credentials file and told the person to delete it.
+  it("fails closed on device-login file read errors, naming that file, without overwriting it", async () => {
     const started = await storeGeneration();
     await savePendingDeviceLogin(sampleIssued(), started);
     const before = await fs.readFile(pendingFile(dir), "utf8");
@@ -441,14 +442,69 @@ describe("single-lock devicePending handoff", () => {
       return await realReadFile(target, opts as Parameters<typeof fs.readFile>[1]);
     });
     try {
-      await expect(claimPendingDeviceLogin()).rejects.toMatchObject({ code: "INVALID_STORE" });
-      await expect(savePendingDeviceLogin(sampleIssued(), started)).rejects.toMatchObject({
-        code: "INVALID_STORE",
-      });
+      const named = {
+        message: expect.stringContaining(pendingFile(dir)),
+        hint: expect.not.stringContaining("credentials"),
+      };
+      await expect(claimPendingDeviceLogin()).rejects.toMatchObject(named);
+      await expect(savePendingDeviceLogin(sampleIssued(), started)).rejects.toMatchObject(named);
     } finally {
       spy.mockRestore();
     }
     expect(await fs.readFile(pendingFile(dir), "utf8")).toBe(before);
+  });
+
+  // fails without the fix: a code that had already expired was published for the next login to resume.
+  it("refuses to publish a code whose expiry has passed", async () => {
+    const res = await savePendingDeviceLogin(sampleIssued(Date.now() - 1), await storeGeneration());
+    expect(res).toEqual({ saved: false, reason: "expired" });
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // fails without the fix: the slower poll interval the provider asked for was lost when the handoff resumed.
+  it("keeps the interval the provider asked for when the poll goes idle", async () => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await markPollIdle(claimed.pending, true, 25);
+    expect(JSON.parse(await fs.readFile(pendingFile(dir), "utf8"))).toMatchObject({
+      interval: 25,
+      pollIdle: true,
+    });
+  });
+
+  // fails without the fix: the old owner kept polling after another sign-in replaced the login.
+  it("stops the next poll once another sign-in replaced the login the handoff would replace", async () => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await persistVerifiedOAuthSession(
+      { access_token: "other-at", refresh_token: "other-rt" },
+      { email: "bob@example.com" },
+      await storeGeneration(),
+    );
+    await expect(markPollIdle(claimed.pending, false)).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
+  });
+
+  // fails without the fix: a handoff begun on an unreadable file read as stale after it had signed in.
+  it("returns consumed for a handoff that began on an unreadable credentials file and committed", async () => {
+    await fs.writeFile(credentialPath(), "{not json", { mode: 0o600 });
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await persistVerifiedOAuthSession(
+      { access_token: "device-at", refresh_token: "device-rt" },
+      { email: "alice@example.com" },
+      claimed.pending.started,
+      { loginId: claimed.pending.loginId },
+    );
+    await fs.writeFile(pendingFile(dir), JSON.stringify(claimed.pending), { mode: 0o600 });
+    expect((await claimPendingDeviceLogin()).status).toBe("consumed");
   });
 
   it("returns consumed only when stored login still matches OAuth client, endpoint, and logout epoch", async () => {

@@ -1743,6 +1743,25 @@ describe("auth/oauth", () => {
       ]);
     });
 
+    // fails without the fix: the CLI polled every 60 s although the provider asked it to wait longer.
+    it.each([
+      ["a Retry-After", { interval: 5 }, { "retry-after": "120" }, [5_000, 120_000]],
+      ["an issued interval", { interval: 90 }, {}, [90_000, 95_000]],
+    ])("waits as long as %s asks, beyond 60 s", async (_label, issued, headers, expected) => {
+      const responses = [
+        deviceAuthorizationResponse(issued),
+        new Response(JSON.stringify({ error: "slow_down" }), { status: 429, headers }),
+        new Response(JSON.stringify({ access_token: "device-at" }), { status: 200 }),
+      ];
+      const sleeps: number[] = [];
+      await startDeviceAuthorizationFlow({
+        fetchImpl: queuedFetch(responses),
+        sleepImpl: async (ms) => void sleeps.push(ms),
+        now: () => 1_000,
+      });
+      expect(sleeps).toEqual(expected);
+    });
+
     it("treats HTTP 429 with a slow_down body as slow_down and honors Retry-After", async () => {
       const responses = [
         deviceAuthorizationResponse(),

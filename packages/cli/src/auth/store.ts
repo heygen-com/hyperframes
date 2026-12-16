@@ -221,6 +221,10 @@ function taggedEpochOf(generation: string): string | null {
   return slash > 0 ? id.slice(0, slash) : null;
 }
 
+export function hasLogoutEpochTag(generation: string): boolean {
+  return taggedEpochOf(generation) !== null;
+}
+
 /** An untagged file's epoch comes from its exact bytes, so restoring identical old-format bytes restores it. */
 export function logoutEpochOf(generation: string): string {
   return taggedEpochOf(generation) ?? `legacy-${generation.replace(/[:/]/g, "-")}`;
@@ -454,13 +458,6 @@ export async function withStoreLock<T>(
   } finally {
     await releaseOwnedLock(lock, mine);
   }
-}
-
-export async function withCredentialStoreLock<T>(
-  task: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  return await withStoreLock(credentialPath(), task, signal);
 }
 
 async function ensureReadableLockMode(fh: fs.FileHandle, target: string): Promise<void> {

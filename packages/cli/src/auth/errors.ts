@@ -61,6 +61,13 @@ export const ErrInvalidStore = (detail: string) =>
     "Delete ~/.hyperframes/credentials and run `hyperframes auth login` to re-create it.",
   );
 
+export const ErrDeviceLoginFile = (path: string, detail: string) =>
+  new AuthError(
+    "DEVICE_AUTH_FAILED",
+    `Could not read ${path}: ${detail}`,
+    "Fix or remove that file, then run `hyperframes auth login` again.",
+  );
+
 export const ErrUnauthenticated = (detail?: string) =>
   new AuthError(
     "UNAUTHENTICATED",
