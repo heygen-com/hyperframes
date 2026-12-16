@@ -63,8 +63,6 @@ function paintedBox(rect: OverlayRect): OverlayRect {
   };
 }
 
-/** Where the chip sits: its right edge on the element's painted right edge, just below it (and below the text toolbar
- * when that toolbar drops under the element), each axis kept inside the visible stage, clear of the snap toolbar. */
 export function placeChip(readout: GestureReadoutState, text: string): ChipPlacement {
   const box = visibleBox(readout);
   const width = text.length * CHAR_PX + CHIP_PADDING_PX;
