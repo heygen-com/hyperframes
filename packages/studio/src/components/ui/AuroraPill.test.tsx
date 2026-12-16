@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
 
-import React from "react";
+import React, { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { AuroraPill, AuroraPillLink } from "../../ui";
 import { DesktopInstallPill } from "../desktop-card/DesktopInstallPill";
-import { cleanupMounted, mountHost } from "./mountHost.testHelpers";
+import { cleanupMounted, mountHost, trackedRoot } from "./mountHost.testHelpers";
 
 afterEach(cleanupMounted);
 
@@ -61,13 +61,65 @@ it("a pill that goes somewhere is a real link with the pill's face and words to 
   expect(link.querySelector(".hf-trim-shine")?.textContent).toBe("Install");
 });
 
-it("a link marked unavailable keeps no address, so neither a click nor Enter follows it", () => {
+it("a link marked unavailable keeps no address and calls none of its host's handlers, so nothing follows it", () => {
+  const pressed = vi.fn();
   const host = mountHost(
-    <AuroraPillLink href="/download" aria-disabled="true">
+    <AuroraPillLink
+      href="/download"
+      aria-disabled="true"
+      onClick={pressed}
+      onAuxClick={pressed}
+      onKeyDown={pressed}
+    >
       Install
     </AuroraPillLink>,
   );
-  expect(host.querySelector("a")!.hasAttribute("href")).toBe(false);
+  const link = host.querySelector("a")!;
+  expect(link.hasAttribute("href")).toBe(false);
+  act(() => {
+    link.click();
+    link.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+    link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+  });
+  expect(pressed).not.toHaveBeenCalled();
+});
+
+it("an available link keeps its address and its host's click", () => {
+  const pressed = vi.fn((event: React.MouseEvent) => event.preventDefault());
+  const link = mountHost(
+    <AuroraPillLink href="/download" onClick={pressed}>
+      Install
+    </AuroraPillLink>,
+  ).querySelector("a")!;
+  expect(link.getAttribute("href")).toBe("/download");
+  act(() => link.click());
+  expect(pressed).toHaveBeenCalledTimes(1);
+});
+
+// fails without the fix: a new ref wrapper each render reattached a host's ref when only the words changed.
+it("a host's ref stays attached while only the pill's words change", () => {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = trackedRoot(host);
+  const gone = vi.fn();
+  const attach = vi.fn(() => gone);
+  act(() =>
+    root.render(
+      <AuroraPillLink href="/download" ref={attach}>
+        Install
+      </AuroraPillLink>,
+    ),
+  );
+  act(() =>
+    root.render(
+      <AuroraPillLink href="/download" ref={attach}>
+        Installing
+      </AuroraPillLink>,
+    ),
+  );
+  expect(attach).toHaveBeenCalledTimes(1);
+  expect(gone).not.toHaveBeenCalled();
+  host.remove();
 });
 
 // fails without the fix: a hover's crackle kept drawing after reduced motion was turned on mid-hover.

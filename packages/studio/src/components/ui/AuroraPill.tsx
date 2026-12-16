@@ -2,6 +2,7 @@ import {
   forwardRef,
   useEffect,
   useId,
+  useMemo,
   useRef,
   type AnchorHTMLAttributes,
   type ButtonHTMLAttributes,
@@ -311,6 +312,10 @@ function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolea
 const disabledBy = (props: { disabled?: boolean; "aria-disabled"?: boolean | "true" | "false" }) =>
   Boolean(props.disabled) || props["aria-disabled"] === true || props["aria-disabled"] === "true";
 
+function useBothRefs<T>(innerRef: MutableRefObject<T | null>, forwardedRef: ForwardedRef<T>) {
+  return useMemo(() => bothRefs(innerRef, forwardedRef), [innerRef, forwardedRef]);
+}
+
 function bothRefs<T>(innerRef: MutableRefObject<T | null>, forwardedRef: ForwardedRef<T>) {
   return (node: T | null) => {
     innerRef.current = node;
@@ -349,14 +354,10 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
   forwardedRef,
 ) {
   const innerRef = useRef<HTMLButtonElement | null>(null);
+  const ref = useBothRefs(innerRef, forwardedRef);
   useAuroraTrim(innerRef, disabledBy(rest));
   return (
-    <button
-      ref={bothRefs(innerRef, forwardedRef)}
-      type={type}
-      className={cn("hf-trim hf-aurora", className)}
-      {...rest}
-    >
+    <button ref={ref} type={type} className={cn("hf-trim hf-aurora", className)} {...rest}>
       <PillFace shine={shine}>{children}</PillFace>
     </button>
   );
@@ -368,15 +369,19 @@ export interface AuroraPillLinkProps extends AnchorHTMLAttributes<HTMLAnchorElem
 }
 
 export const AuroraPillLink = forwardRef<HTMLAnchorElement, AuroraPillLinkProps>(
-  function AuroraPillLink({ shine, className, children, href, ...rest }, forwardedRef) {
+  function AuroraPillLink(
+    { shine, className, children, href, onClick, onAuxClick, onKeyDown, ...rest },
+    forwardedRef,
+  ) {
     const innerRef = useRef<HTMLAnchorElement | null>(null);
+    const ref = useBothRefs(innerRef, forwardedRef);
     const off = disabledBy(rest);
     useAuroraTrim(innerRef, off);
     return (
       <a
-        ref={bothRefs(innerRef, forwardedRef)}
+        ref={ref}
         className={cn("hf-trim hf-aurora", className)}
-        href={off ? undefined : href}
+        {...(!off && { href, onClick, onAuxClick, onKeyDown })}
         {...rest}
       >
         <PillFace shine={shine}>{children}</PillFace>
