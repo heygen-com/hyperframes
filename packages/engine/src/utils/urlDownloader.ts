@@ -99,9 +99,7 @@ export interface UrlDownloadTelemetry {
   failureKind?: UrlDownloadFailureKind;
   refusedBy?: string;
   refusalCode?: string;
-  /** The host's Retry-After on a 429 or 503, in milliseconds. */
   retryAfterMs?: number;
-  /** How long a "retrying" attempt waited before the next one. */
   waitMs?: number;
 }
 
@@ -1669,7 +1667,6 @@ async function pause(ms: number, signal: AbortSignal | undefined): Promise<void>
   if (ms > 0) await sleep(ms, undefined, { signal }).catch(() => undefined);
 }
 
-/** The failure a download ends with: the attempt's own, with the link's safe identity and the attempt number. */
 function finalDownloadError(
   url: string,
   classified: UrlDownloadError,

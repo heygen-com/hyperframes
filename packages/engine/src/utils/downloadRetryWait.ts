@@ -4,16 +4,13 @@ const PACED_RETRIES = 2;
 const BASE_WAIT_MS = 1_000;
 const MAX_WAIT_MS = 8_000;
 
-/** Statuses whose Retry-After is read. */
 export const readsRetryAfter = (status: number | undefined): boolean =>
   status === 429 || status === 503;
 
-/** Whether the host is pacing us: any 429, or a 503 that says when to come back. */
 const hostIsPacing = (status: number | undefined, hostSaid: number | undefined): boolean =>
   status === 429 || (status === 503 && hostSaid !== undefined);
 
-/** The wait before retrying a failure after attempt `attempt` (0 for the first), or undefined to stop: not
- * retryable here, no retries left, or the host asked for longer than we wait here. */
+/** Milliseconds to wait before the next attempt (`attempt` counts from 0), or undefined to stop retrying here. */
 export function retryWaitMs(
   failure: { kind: string; status?: number | undefined; locallyRetryable?: boolean },
   hostSaid: number | undefined,
@@ -35,8 +32,7 @@ export function retryAfterMs(header: string | null, now = Date.now()): number | 
   return Number.isNaN(at) ? undefined : Math.max(0, at - now);
 }
 
-/** The wait before retry `retry` (1 for the first): the host's own word, else doubling with jitter. Undefined when the
- * host asks for longer than we wait here: retrying sooner would only be refused again. */
+/** Undefined when the host asks for longer than we wait: retrying sooner would only be refused again. */
 export function rateLimitWaitMs(
   retry: number,
   hostSaid: number | undefined,
