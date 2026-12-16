@@ -704,17 +704,22 @@ async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise
     return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
   } catch (err) {
     const unsaved = await tokensNotSaved(tokens, target.grant);
-    throw withDiscarded(err, await discardIssuedGrant(unsaved, target.issuer, fetchImpl));
+    const outcome = unsaved
+      ? await discardIssuedGrant(unsaved, target.issuer, fetchImpl)
+      : "unconfirmed";
+    throw withDiscarded(err, outcome);
   }
 }
 
 // Only what this exchange newly issued and nothing saved holds: an echoed refresh token or a pair
-// another process already saved stays live.
-async function tokensNotSaved(tokens: OAuthTokens, sent: OAuthTokens): Promise<OAuthTokens> {
-  const saved = await readStore().then(
-    (read) => read.credentials.oauth,
-    () => undefined,
-  );
+// another process already saved stays live. Unreadable, nothing is revoked: these were never saved.
+async function tokensNotSaved(tokens: OAuthTokens, sent: OAuthTokens): Promise<OAuthTokens | null> {
+  let saved: OAuthTokens | undefined;
+  try {
+    saved = (await readStore()).credentials.oauth;
+  } catch {
+    return null;
+  }
   const unsaved = (token?: string) =>
     token !== undefined && token !== saved?.access_token && token !== saved?.refresh_token;
   return {
