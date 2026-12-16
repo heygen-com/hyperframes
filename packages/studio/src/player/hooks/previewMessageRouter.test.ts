@@ -163,6 +163,10 @@ describe("preview quality messages", () => {
       trouble: { ...trouble, blankMs: "x" },
     });
     expect(usePlayerStore.getState().previewTrouble).toBeNull();
+    // A preview on an older runtime sends no unheard counts; its other counts still land.
+    const { unheardOn: _unheard, audioRate: _rate, ...older } = trouble;
+    routeMessage({ source: "hf-preview", type: "preview-trouble", trouble: older });
+    expect(usePlayerStore.getState().previewTrouble).toEqual(older);
   });
 
   it("keeps each failed media load the preview reports, and ignores other diagnostics", () => {

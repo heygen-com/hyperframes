@@ -390,8 +390,8 @@ export type PreviewTrouble = {
   copiesAbandoned: PreviewSizeBuckets;
   /** A lighter copy that was ready only after the playhead passed its clip. */
   copiesLate: PreviewSizeBuckets;
-  unheardOn: Record<PreviewUnheardCause, number>;
-  audioRate: number;
+  unheardOn?: Record<PreviewUnheardCause, number>;
+  audioRate?: number;
 };
 
 export type RuntimePreviewTroubleMessage = {

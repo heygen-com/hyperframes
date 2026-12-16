@@ -122,18 +122,48 @@ describe("WebAudioTransport author gain vs user volume", () => {
 });
 
 describe("WebAudioTransport graphFor", () => {
-  it("names the graph a captured element depends on, unrouted after a later play's resume is refused", async () => {
+  it("is null for an element never captured, and routed through the graph while one plays", async () => {
     const { transport, mock, gen } = setupTransport(100);
     expect(transport.graphFor(mockEl)).toBeNull();
     await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
     expect(transport.graphFor(mockEl)).toEqual({ context: mock.ctx, routed: true });
+  });
 
+  it("stays routed straight to the output after a stop, a later refused resume included", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
     transport.stopAll();
     mock.ctx.state = "suspended";
     mock.ctx.resume = vi.fn(() => Promise.reject(new Error("refused")));
     const next = transport.startGeneration();
     expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(mock.mediaElementSourceNode.connect).toHaveBeenLastCalledWith(mock.ctx.destination);
+    expect(transport.graphFor(mockEl)).toEqual({ context: mock.ctx, routed: true });
+  });
+
+  it("is unrouted when a schedule fails after taking the element off its route", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    mock.ctx.createGain = vi.fn(() => {
+      throw new Error("no gain");
+    }) as never;
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
     expect(transport.graphFor(mockEl)).toEqual({ context: mock.ctx, routed: false });
+  });
+
+  it("keeps a captured element whose new source the graph cannot carry, unrouted", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    const el = document.createElement("audio");
+    el.setAttribute("src", "assets/song.mp3");
+    await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, gen, 1);
+    transport.stopAll();
+    el.setAttribute("src", "https://cdn.example.com/track.mp3");
+    vi.spyOn(console, "info").mockImplementation(() => {});
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(el, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(el)).toEqual({ context: mock.ctx, routed: false });
   });
 });
 

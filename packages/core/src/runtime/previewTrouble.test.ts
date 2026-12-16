@@ -52,6 +52,8 @@ function play(
     waitingOn?: HTMLMediaElement;
     elsewhere?: (el: HTMLMediaElement) => boolean;
     graph?: (el: HTMLMediaElement) => AudioGraphOf | null;
+    local?: boolean;
+    startMs?: number;
     driftBy?: number;
   } = {},
 ) {
@@ -61,7 +63,7 @@ function play(
     for (const made of clips)
       made.facts.currentTime = mediaSourceTimeAt(made.clip, t) + (opt.driftBy ?? 0);
     noteTroubleTick({
-      nowMs: 1_000_000 + at,
+      nowMs: (opt.startMs ?? 1_000_000) + at,
       filmTime: t,
       playing: true,
       clips: clips.map((made) => made.clip),
@@ -69,6 +71,7 @@ function play(
       heldReason: opt.held ?? (() => null),
       soundElsewhere: opt.elsewhere ?? (() => false),
       audioGraph: opt.graph ?? (() => null),
+      localSound: () => opt.local ?? true,
     });
   }
 }
@@ -178,6 +181,44 @@ describe("preview trouble", () => {
     expect(previewTrouble().unheardOn.unrouted).toBe(0);
   });
 
+  it("splits a gap's time between the causes as they happen", () => {
+    const [suspended, unrouted] = [graphOf("suspended")(), graphOf("running", { routed: false })()];
+    play([clip("audio", "/music.mp3")], 0, 1000, {
+      graph: () => (wallNow < 500 ? suspended : unrouted),
+    });
+    expect(previewTrouble().unheardOn).toMatchObject({ suspended: 450, unrouted: 550 });
+  });
+
+  it("starts a gap over after a pause or after its clip left its window, so short gaps never add up", () => {
+    const music = clip("audio", "/music.mp3");
+    const suspended = graphOf("suspended");
+    play([music], 0, 300, { graph: suspended, startMs: 1_000_000 });
+    noteTroubleTick({
+      nowMs: 1_000_350,
+      filmTime: 0.35,
+      playing: false,
+      clips: [music.clip],
+      waitingOn: undefined,
+      heldReason: () => null,
+      soundElsewhere: () => false,
+      audioGraph: suspended,
+      localSound: () => true,
+    });
+    play([music], 0.4, 300, { graph: suspended, startMs: 1_000_400 });
+    play([music], 20, 50, { graph: suspended, startMs: 1_000_750 });
+    play([music], 0.85, 300, { graph: suspended, startMs: 1_000_850 });
+    expect(previewTrouble().unheardOn.suspended).toBe(0);
+  });
+
+  it("counts nothing unheard while the runtime means a clip to be quiet here, but does for one a decoded buffer plays", () => {
+    const music = clip("audio", "/music.mp3");
+    play([music], 0, 1000, { graph: graphOf("suspended"), local: false });
+    expect(previewTrouble().unheardOn.suspended).toBe(0);
+    music.el.muted = true;
+    play([music], 0, 1000, { graph: graphOf("suspended"), startMs: 2_000_000 });
+    expect(previewTrouble().unheardOn.suspended).toBe(1000);
+  });
+
   it("counts nothing unheard for a clip that sounds on its own, is held, or has no sound", () => {
     const music = clip("audio", "/music.mp3");
     play([music], 0, 1000);
@@ -274,6 +315,8 @@ describe("preview trouble", () => {
       waitingOn: undefined,
       heldReason: () => "copy",
       soundElsewhere: () => false,
+      audioGraph: () => null,
+      localSound: () => true,
     });
     noteTroubleTick({
       nowMs: 60_000,
@@ -283,6 +326,8 @@ describe("preview trouble", () => {
       waitingOn: undefined,
       heldReason: () => "copy",
       soundElsewhere: () => false,
+      audioGraph: () => null,
+      localSound: () => true,
     });
     expect(previewTrouble().blankMs).toBe(PREVIEW_TROUBLE.maxStepMs);
   });

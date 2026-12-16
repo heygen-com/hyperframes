@@ -233,7 +233,6 @@ const TROUBLE_COUNTS = [
   "stuckMs",
   "driftEpisodes",
   "driftMaxMs",
-  "audioRate",
 ] as const;
 const STUCK_CAUSES = ["copy", "buffering", "seeking", "no_src", "other"] as const;
 const ERROR_NAMES = ["aborted", "network", "decode", "unsupported"] as const;
@@ -253,10 +252,12 @@ export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
     sizes("copiesAbandoned"),
     sizes("copiesLate"),
   ];
+  if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate) return null;
+  const parsed = { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate };
+  if (raw.unheardOn === undefined && raw.audioRate === undefined) return parsed;
   const unheardOn = countsOf(raw.unheardOn, UNHEARD_CAUSES);
-  if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate || !unheardOn)
-    return null;
-  return { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate, unheardOn };
+  const audioRate = boundedNonNegInt(raw.audioRate, MAX_TROUBLE);
+  return unheardOn && audioRate !== undefined ? { ...parsed, unheardOn, audioRate } : null;
 }
 
 export function parsePreviewFacts(value: unknown): PreviewFacts | null {
