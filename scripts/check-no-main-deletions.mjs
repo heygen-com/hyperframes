@@ -2306,18 +2306,19 @@ const CATALOG_ASSETS = "docs/public/catalog/assets/";
  * that ask for that name. Its entry above says nothing uses it, which holds only
  * once the regenerated payloads land in the same change; deleting it in any
  * other branch would break the published blocks that still load it.
- * `findUses(name)` returns the files on the branch that mention the name.
+ * Payloads load it as `/public/catalog/assets/<hash>.woff2`, so that path is what
+ * is looked for: `findUses(text)` returns the files on the branch containing it.
  */
 export function catalogFontsInUse(paths, findUses) {
   return paths.filter(
     (path) =>
-      path.startsWith(CATALOG_ASSETS) && findUses(path.slice(CATALOG_ASSETS.length)).length > 0,
+      path.startsWith(CATALOG_ASSETS) && findUses(path.slice("docs/public/".length)).length > 0,
   );
 }
 
-function docsFilesMentioning(name) {
+function docsFilesMentioning(text) {
   try {
-    const out = execFileSync("git", ["grep", "-l", "-F", name, "HEAD", "--", "docs"], {
+    const out = execFileSync("git", ["grep", "-l", "-F", text, "HEAD", "--", "docs"], {
       encoding: "utf8",
     });
     return out.split("\n").filter(Boolean);

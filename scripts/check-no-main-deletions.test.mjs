@@ -92,52 +92,42 @@ test("the Plan v1 cleanup allowlist is limited to samples and the rollout harnes
   assert.equal(ALLOWED_DELETIONS.has("packages/producer/src/services/distributed/plan.ts"), false);
 });
 
+// A stand-in for `git grep -l -F`: the files whose text contains the needle.
+const filesContaining = (files) => (needle) =>
+  Object.keys(files).filter((file) => files[file].includes(needle));
+
+const FONT = "docs/public/catalog/assets/9fca1e9095ed2949.woff2";
+const LOADS_OLD = {
+  "docs/public/catalog/blocks/camcorder-hud.json":
+    'url("/public/catalog/assets/9fca1e9095ed2949.woff2")',
+};
+const LOADS_NEW = {
+  "docs/public/catalog/blocks/camcorder-hud.json":
+    'url("/public/catalog/fonts/9fca1e9095ed2949.woff2")',
+};
+
 test("an agreed catalog font still loaded by a payload is not let through", () => {
   // The entry is written for the publish that also rewrites the payloads; the
   // same deletion in another branch would break the blocks that load the font.
-  const font = "docs/public/catalog/assets/9fca1e9095ed2949.woff2";
-  const uses = { "9fca1e9095ed2949.woff2": ["docs/public/catalog/blocks/camcorder-hud.json"] };
-  assert.deepEqual(
-    catalogFontsInUse([font], (name) => uses[name] ?? []),
-    [font],
-  );
+  assert.deepEqual(catalogFontsInUse([FONT], filesContaining(LOADS_OLD)), [FONT]);
 });
 
 test("an agreed catalog font goes once its last payload stops loading it", () => {
-  const font = "docs/public/catalog/assets/9fca1e9095ed2949.woff2";
-  assert.deepEqual(
-    catalogFontsInUse([font], () => []),
-    [],
-  );
+  assert.deepEqual(catalogFontsInUse([FONT], filesContaining({})), []);
 });
 
 test("the in-use check leaves agreed deletions outside the catalog assets alone", () => {
   assert.deepEqual(
-    catalogFontsInUse(["docs/gone.md"], () => ["docs/index.mdx"]),
+    catalogFontsInUse(["docs/gone.md"], filesContaining({ "docs/a.mdx": "docs/gone.md" })),
     [],
   );
 });
 
-test("a catalog font moved away while a payload still loads its old path is caught", () => {
-  // `git diff -M` reports a byte-identical move as R100, not D; the old URL
-  // still 404s for every payload that names it.
-  const { renamed } = classify(
-    "R100\tdocs/public/catalog/assets/9fca1e9095ed2949.woff2\tdocs/public/catalog/fonts/9fca1e9095ed2949.woff2\n",
-  );
-  const loads = (name) =>
-    name === "9fca1e9095ed2949.woff2" ? ["docs/catalog/blocks/camcorder-hud.mdx"] : [];
-  assert.deepEqual(
-    catalogFontsInUse(
-      renamed.map(({ from }) => from),
-      loads,
-    ),
-    ["docs/public/catalog/assets/9fca1e9095ed2949.woff2"],
-  );
-  assert.deepEqual(
-    catalogFontsInUse(
-      renamed.map(({ from }) => from),
-      () => [],
-    ),
-    [],
-  );
+test("a moved catalog font is caught only while a payload still loads its old path", () => {
+  // `git diff -M` reports a byte-identical move as R100, not D. The old URL
+  // 404s for a payload still naming it; a payload moved to the new URL is fine.
+  const { renamed } = classify(`R100\t${FONT}\tdocs/public/catalog/fonts/9fca1e9095ed2949.woff2\n`);
+  const sources = renamed.map(({ from }) => from);
+  assert.deepEqual(catalogFontsInUse(sources, filesContaining(LOADS_OLD)), [FONT]);
+  assert.deepEqual(catalogFontsInUse(sources, filesContaining(LOADS_NEW)), []);
 });
