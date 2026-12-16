@@ -337,6 +337,8 @@ const failAWorkerThenStall: ScriptedPoolFailure = async (
   hooks?.onWorkerFailure?.(
     new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
   );
+  // A surviving worker's next frame meets the queue the failure closed.
+  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
   const stalled = () =>
     reorderAbortCalls.some(
       (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",

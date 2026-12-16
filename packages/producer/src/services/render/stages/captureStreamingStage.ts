@@ -1063,7 +1063,7 @@ export async function runCaptureStreamingStage(
           } catch (err) {
             const e = err instanceof Error ? err : new Error(String(err));
             const refusedByOwnStallStop = e === stallController.signal.reason;
-            if (!refusedByOwnStallStop) stageOwnError ??= e;
+            if (!refusedByOwnStallStop && e !== parallelDrainError) stageOwnError ??= e;
             if (!parallelDrainError && !refusedByOwnStallStop) {
               parallelDrainError = e;
               if (segmentPool) stallController.abort(e);
