@@ -1,4 +1,9 @@
-import { failCommand, failUsage, requestCliExit } from "../../utils/commandResult.js";
+import {
+  CliRuntimeError,
+  failCommand,
+  failUsage,
+  requestCliExit,
+} from "../../utils/commandResult.js";
 import {
   isCI,
   isManagedCloudSandbox,
@@ -39,6 +44,8 @@ import {
   isHeaderSafe,
   issueDeviceAuthorization,
   markPollIdle,
+  priorOAuthOf,
+  showable,
   ownsPendingClaimUnlocked,
   persistVerifiedOAuthSession,
   pollIssuedDeviceAuthorization,
@@ -133,7 +140,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
 
-  const start = await resolveDeviceStart(trackAuthLoginFailed);
+  const start = await deviceStartOrReport(trackAuthLoginFailed);
   if (start.kind === "consumed") {
     const owner = { type: "oauth" as const, login_id: start.loginId };
     printDeviceSignedIn(profileFor(start.credentials, owner) ?? undefined);
@@ -178,6 +185,18 @@ type DeviceStartResult =
   | { kind: "consumed"; credentials: Credentials; loginId: string }
   | { kind: "run"; pending: PendingDeviceLogin | null; started: string; priorOAuth?: OAuthTokens };
 
+async function deviceStartOrReport(
+  trackFailure: (method: "device", reason: "flow_error" | "flow_timeout") => void,
+): Promise<DeviceStartResult> {
+  try {
+    return await resolveDeviceStart(trackFailure);
+  } catch (err) {
+    if (err instanceof CliRuntimeError) throw err;
+    trackFailure("device", await reportDeviceFailure(err, null));
+    return failCommand();
+  }
+}
+
 async function resolveDeviceStart(
   trackFailure: (method: "device", reason: "flow_error") => void,
 ): Promise<DeviceStartResult> {
@@ -186,9 +205,7 @@ async function resolveDeviceStart(
     return { kind: "consumed", credentials: claimed.credentials, loginId: claimed.pending.loginId };
   }
   if (claimed.status === "claimed") {
-    const priorOAuth = claimed.pending.priorLoginId
-      ? { access_token: "", login_id: claimed.pending.priorLoginId }
-      : undefined;
+    const priorOAuth = priorOAuthOf(claimed.pending);
     return { kind: "run", pending: claimed.pending, started: claimed.pending.started, priorOAuth };
   }
   if (claimed.status === "none") {
@@ -276,6 +293,10 @@ async function deviceTokens(
   priorLoginId?: string,
 ): Promise<OAuthTokens | null> {
   if (pending) {
+    if (!showable(pending, Date.now())) {
+      await clearPendingDeviceLogin(pending).catch(() => {});
+      throw new Error(DEVICE_SAVE_REFUSED.expired);
+    }
     const link = terminalText(pending.verificationUriComplete ?? pending.verificationUri);
     console.log(
       `Finishing sign-in with code ${c.bold(terminalText(pending.userCode))} (${c.accent(link)}). Waiting for approval…`,

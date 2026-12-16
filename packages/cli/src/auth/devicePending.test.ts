@@ -8,6 +8,7 @@ import {
   clearPendingDeviceLogin,
   markPollIdle,
   ownsPendingClaimUnlocked,
+  priorOAuthOf,
   releasePendingClaim,
   savePendingDeviceLogin,
   unlinkPendingIfClaimedUnlocked,
@@ -20,6 +21,7 @@ import {
   deleteStore,
   readStore,
   storeGeneration,
+  updateStore,
   withStoreLock,
 } from "./store.js";
 
@@ -472,6 +474,82 @@ describe("single-lock devicePending handoff", () => {
       interval: 25,
       pollIdle: true,
     });
+  });
+
+  // fails without the fix: the poll refused an API-key-only write that the commit accepts.
+  it("lets the poll and the commit both accept a write that saves only an API key", async () => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await updateStore(await storeGeneration(), async () => ({ api_key: "key-1" }));
+    await expect(markPollIdle(claimed.pending, false)).resolves.toBeUndefined();
+    await persistVerifiedOAuthSession(
+      { access_token: "device-at", refresh_token: "device-rt" },
+      { email: "a@example.com" },
+      claimed.pending.started,
+      { priorOAuth: priorOAuthOf(claimed.pending) },
+    );
+    const { credentials } = await readStore();
+    expect(credentials).toMatchObject({ api_key: "key-1", oauth: { access_token: "device-at" } });
+  });
+
+  // The other side of the one fence: a different sign-in during the wait is refused by both.
+  it("makes the poll and the commit both refuse a different sign-in during the wait", async () => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await persistVerifiedOAuthSession(
+      { access_token: "other-at", refresh_token: "other-rt" },
+      { email: "b@example.com" },
+      await storeGeneration(),
+    );
+    await expect(markPollIdle(claimed.pending, false)).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
+    await expect(
+      persistVerifiedOAuthSession(
+        { access_token: "device-at" },
+        { email: "a@example.com" },
+        claimed.pending.started,
+        { priorOAuth: priorOAuthOf(claimed.pending) },
+      ),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+  });
+
+  // fails without the fix: marking the next poll in flight reset the saved cooldown to the claim's.
+  it("keeps a slower interval through the next poll and a release, so the resumed command waits it", async () => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin();
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await markPollIdle(claimed.pending, true, 25);
+    await markPollIdle(claimed.pending, false);
+    await releasePendingClaim(claimed.pending);
+    const resumed = await claimPendingDeviceLogin();
+    expect(resumed).toMatchObject({ status: "claimed", pending: { interval: 25 } });
+  });
+
+  // fails without the fix: expiry was checked before staging, so a code that expired meanwhile was published.
+  it("publishes no code that expires while its record is staged", async () => {
+    const issued = sampleIssued();
+    const times = [issued.expiresAt - 1];
+    const clock = () => times.shift() ?? issued.expiresAt + 1;
+    const res = await savePendingDeviceLogin(issued, await storeGeneration(), undefined, clock);
+    expect(res).toEqual({ saved: false, reason: "expired" });
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  // fails without the fix: a claim checked expiry before staging and resumed a code that expired meanwhile.
+  it("claims no code that expires while the claim is staged", async () => {
+    const issued = sampleIssued();
+    const saved = await savePendingDeviceLogin(issued, await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const times = [issued.expiresAt - 1];
+    const claimed = await claimPendingDeviceLogin(() => times.shift() ?? issued.expiresAt + 1);
+    expect(claimed.status).toBe("none");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   // fails without the fix: the old owner kept polling after another sign-in replaced the login.

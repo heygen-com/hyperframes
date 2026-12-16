@@ -666,17 +666,28 @@ function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens):
   return prior.login_id ? current.login_id === prior.login_id : sameOAuthGrant(current, prior);
 }
 
+/**
+ * The one fence: the stored login is still the one an operation began with. A write that saves
+ * only an API key is compatible with an operation that began with no OAuth login.
+ */
+export function stillTheLoginSince(
+  priorOAuth: OAuthTokens | undefined,
+  started: string,
+  credentials: Credentials,
+  currentGen: string,
+): boolean {
+  if (currentGen === started) return true;
+  if (!sameLogoutEpoch(currentGen, started)) return false;
+  if (!priorOAuth) return credentials.oauth === undefined && credentials.api_key !== undefined;
+  return sameOAuthSession(credentials.oauth, priorOAuth);
+}
+
 function oauthSignInFence(expected: string, priorOAuth: OAuthTokens | undefined): StoreFence {
   return {
     expected,
     allowIf: async (read, currentGen) => {
       try {
-        if (!sameLogoutEpoch(currentGen, expected)) return false;
-        const { credentials } = await read();
-        if (!priorOAuth) {
-          return credentials.oauth === undefined && credentials.api_key !== undefined;
-        }
-        return sameOAuthSession(credentials.oauth, priorOAuth);
+        return stillTheLoginSince(priorOAuth, expected, (await read()).credentials, currentGen);
       } catch {
         return false;
       }

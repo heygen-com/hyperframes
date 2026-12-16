@@ -535,6 +535,34 @@ describe("auth login", () => {
     await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
   });
 
+  // fails without the fix: an unreadable pending file on the first claim printed no recovery hint.
+  it("names the pending file and how to fix it when the first claim cannot read it", async () => {
+    await fs.mkdir(join(dir, "device-login.json"));
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain("device-login.json");
+    expect(printed).toContain("Fix or remove that file");
+  });
+
+  // fails without the fix: a resumed command printed a code that expired after it was claimed.
+  it("prints no handed-off code that expired before it is shown", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    vi.mocked(console.log).mockClear();
+    const realNow = Date.now();
+    let offset = 0;
+    vi.spyOn(Date, "now").mockImplementation(() => realNow + offset);
+    const rename = fs.rename.bind(fs);
+    vi.spyOn(fs, "rename").mockImplementationOnce(async (from, to) => {
+      await rename(from, to);
+      offset = 24 * 60 * 60 * 1000;
+    });
+    await expect(runCommand({})).rejects.toThrow();
+    const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
+    expect(printed).not.toContain("WXYZ-6789");
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+  });
+
   it("drops a handed-off code that was denied", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     await runCommand({});

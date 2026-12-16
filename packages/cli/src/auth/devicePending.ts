@@ -11,7 +11,11 @@ import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { oauthIdentity } from "./config.js";
 import { ErrDeviceLoginFile, ErrLoginChanged } from "./errors.js";
-import { normalizeSafeVerificationUri, type IssuedDeviceAuthorization } from "./oauth.js";
+import {
+  normalizeSafeVerificationUri,
+  stillTheLoginSince,
+  type IssuedDeviceAuthorization,
+} from "./oauth.js";
 import { configDir } from "./paths.js";
 import {
   classifyLockOwner,
@@ -35,6 +39,8 @@ function pendingPath(): string {
 export type PendingDeviceLogin = IssuedDeviceAuthorization & {
   started: string;
   priorLoginId?: string;
+  /** Whether an OAuth login was saved when the attempt began; never a token. */
+  priorHadOAuth?: boolean;
   loginId: string;
   clientId: string;
   tokenEndpoint: string;
@@ -68,6 +74,8 @@ const REQUIRED_STRINGS = [
 
 const OPTIONAL_STRINGS = ["verificationUriComplete", "priorLoginId", "claimedBy"] as const;
 
+const OPTIONAL_BOOLEANS = ["pollIdle", "priorHadOAuth"] as const;
+
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
 }
@@ -88,7 +96,9 @@ function hasPendingShape(obj: Record<string, unknown>): boolean {
   if (obj["commitDeadline"] !== undefined && !isPositiveFinite(obj["commitDeadline"])) {
     return false;
   }
-  if (obj["pollIdle"] !== undefined && typeof obj["pollIdle"] !== "boolean") return false;
+  if (!OPTIONAL_BOOLEANS.every((k) => obj[k] === undefined || typeof obj[k] === "boolean")) {
+    return false;
+  }
   return isPositiveFinite(obj["interval"]) && isPositiveFinite(obj["expiresAt"]);
 }
 
@@ -123,14 +133,20 @@ function matchesCurrentIdentity(pending: PendingDeviceLogin): boolean {
   );
 }
 
+/** The login the attempt began with, as the shared fence reads it. Unknown means OAuth was saved. */
+export function priorOAuthOf(
+  pending: Pick<PendingDeviceLogin, "priorLoginId" | "priorHadOAuth">,
+): OAuthTokens | undefined {
+  if (pending.priorLoginId) return { access_token: "", login_id: pending.priorLoginId };
+  return pending.priorHadOAuth === false ? undefined : { access_token: "" };
+}
+
 function isPendingCurrent(
-  pending: Pick<PendingDeviceLogin, "started" | "priorLoginId">,
+  pending: Pick<PendingDeviceLogin, "started" | "priorLoginId" | "priorHadOAuth">,
   currentGen: string,
-  currentLoginId: string | undefined,
+  credentials: Credentials | undefined,
 ): boolean {
-  if (pending.started === currentGen) return true;
-  if (!sameLogoutEpoch(currentGen, pending.started)) return false;
-  return pending.priorLoginId !== undefined && currentLoginId === pending.priorLoginId;
+  return stillTheLoginSince(priorOAuthOf(pending), pending.started, credentials ?? {}, currentGen);
 }
 
 function matchesStoredOAuthIdentity(oauth: OAuthTokens, pending: PendingDeviceLogin): boolean {
@@ -183,6 +199,32 @@ async function readPendingUnlocked(): Promise<PendingDeviceLogin | null> {
   return raw === null ? null : parsePending(raw);
 }
 
+class PendingExpired extends Error {}
+
+// The one pending write: it never lowers the interval the provider asked for, and with a clock it
+// refuses, right before the rename, a code that expired while the record was staged.
+async function writePendingUnlocked(
+  next: PendingDeviceLogin,
+  saved: PendingDeviceLogin | null,
+  clock?: () => number,
+): Promise<boolean> {
+  const record = { ...next, interval: Math.max(next.interval, saved?.interval ?? 0) };
+  try {
+    await writeRecordAtomic(pendingPath(), JSON.stringify(record), undefined, () => {
+      if (clock && !showable(record, clock())) throw new PendingExpired();
+    });
+    return true;
+  } catch (err) {
+    if (err instanceof PendingExpired) return false;
+    throw err;
+  }
+}
+
+/** A code is shown or published only before it expires. */
+export function showable(pending: Pick<PendingDeviceLogin, "expiresAt">, now: number): boolean {
+  return pending.expiresAt > now;
+}
+
 async function unlinkPendingBestEffort(): Promise<void> {
   await fs.rm(pendingPath(), { force: true }).catch(() => {});
 }
@@ -195,17 +237,27 @@ function readClock(now?: number | (() => number)): () => number {
 async function isExistingLivePending(
   existing: PendingDeviceLogin,
   currentGen: string,
-  priorOAuth: OAuthTokens | undefined,
+  credentials: Credentials | undefined,
   clock: () => number,
 ): Promise<boolean> {
-  if (isConsumedForCurrentSession(existing, currentGen, priorOAuth)) return false;
+  if (isConsumedForCurrentSession(existing, currentGen, credentials?.oauth)) return false;
   if (!matchesCurrentIdentity(existing)) return false;
-  if (!isPendingCurrent(existing, currentGen, priorOAuth?.login_id)) return false;
+  if (!isPendingCurrent(existing, currentGen, credentials)) return false;
   if (existing.claimedBy) {
     const state = await classifyLockOwner(existing.claimedBy);
     if (state !== "dead") return clock() < deadlineOf(existing);
   }
   return existing.expiresAt > clock();
+}
+
+// Unchanged since the attempt began, the store shows whether it began with an OAuth login.
+function recordPriorOAuth(
+  candidate: PendingDeviceLogin,
+  currentGen: string,
+  credentials: Credentials | undefined,
+): void {
+  if (candidate.priorLoginId || currentGen !== candidate.started) return;
+  candidate.priorHadOAuth = credentials?.oauth !== undefined;
 }
 
 export async function savePendingDeviceLogin(
@@ -228,15 +280,20 @@ export async function savePendingDeviceLogin(
   return withCredentialStoreLock(async () => {
     if (candidate.expiresAt <= clock()) return { saved: false, reason: "expired" };
     const { generation: currentGen, store } = await readStoreSnapshotOrCorrupt();
-    const priorOAuth = store?.credentials.oauth;
-    if (!isPendingCurrent(candidate, currentGen, priorOAuth?.login_id)) {
+    recordPriorOAuth(candidate, currentGen, store?.credentials);
+    if (!isPendingCurrent(candidate, currentGen, store?.credentials)) {
       return { saved: false, reason: "store_changed" };
     }
     const existing = await readPendingUnlocked();
-    if (existing && (await isExistingLivePending(existing, currentGen, priorOAuth, clock))) {
+    if (
+      existing &&
+      (await isExistingLivePending(existing, currentGen, store?.credentials, clock))
+    ) {
       return { saved: false, reason: "already_pending" };
     }
-    await writeRecordAtomic(pendingPath(), JSON.stringify(candidate));
+    if (!(await writePendingUnlocked(candidate, null, clock))) {
+      return { saved: false, reason: "expired" };
+    }
     return { saved: true, pending: candidate };
   });
 }
@@ -264,7 +321,10 @@ async function evaluateClaimedOrUnclaimed(
     claimedBy: await createLockOwner(),
     commitDeadline: parsed.expiresAt + CLAIM_VERIFY_GRACE_MS,
   };
-  await writeRecordAtomic(pendingPath(), JSON.stringify(claimed));
+  if (!(await writePendingUnlocked(claimed, parsed, clock))) {
+    await unlinkPendingBestEffort();
+    return { status: "none", started: currentGen, priorOAuth };
+  }
   return { status: "claimed", pending: claimed };
 }
 
@@ -291,7 +351,7 @@ export async function claimPendingDeviceLogin(
       await unlinkPendingBestEffort();
       return { status: "config_mismatch", pending: parsed };
     }
-    if (!isPendingCurrent(parsed, currentGen, priorOAuth?.login_id)) {
+    if (!isPendingCurrent(parsed, currentGen, store?.credentials)) {
       await unlinkPendingBestEffort();
       return { status: "stale", pending: parsed };
     }
@@ -341,7 +401,7 @@ export async function releasePendingClaim(
       return;
     }
     const { claimedBy: _droppedOwner, commitDeadline: _droppedDeadline, ...released } = current;
-    await writeRecordAtomic(pendingPath(), JSON.stringify({ ...released, pollIdle: true }));
+    await writePendingUnlocked({ ...released, pollIdle: true }, current);
   });
 }
 
@@ -349,20 +409,20 @@ export async function releasePendingClaim(
 export async function markPollIdle(
   expected: PendingDeviceLogin,
   idle: boolean,
-  interval = expected.interval,
+  interval = 0,
 ): Promise<void> {
   await withCredentialStoreLock(async () => {
     const current = await readPendingUnlocked();
     if (current === null || !matchesClaimedRecord(current, expected)) throw ErrLoginChanged();
     if (!idle) {
       const { generation, store } = await readStoreSnapshotOrCorrupt();
-      if (!isPendingCurrent(current, generation, store?.credentials.oauth?.login_id)) {
+      if (!isPendingCurrent(current, generation, store?.credentials)) {
         throw ErrLoginChanged();
       }
     }
-    await writeRecordAtomic(
-      pendingPath(),
-      JSON.stringify({ ...current, pollIdle: idle, interval }),
+    await writePendingUnlocked(
+      { ...current, pollIdle: idle, interval: Math.max(current.interval, interval) },
+      current,
     );
   });
 }

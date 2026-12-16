@@ -55,6 +55,8 @@ export {
   claimPendingDeviceLogin,
   clearPendingDeviceLogin,
   markPollIdle,
+  showable,
+  priorOAuthOf,
   ownsPendingClaimUnlocked,
   releasePendingClaim,
   savePendingDeviceLogin,
