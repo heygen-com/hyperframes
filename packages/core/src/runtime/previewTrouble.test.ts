@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mediaSourceTimeAt } from "./media";
 import {
+  type AudioGraphOf,
   type HeldReason,
   noteCopyEnd,
   noteCopyStarted,
@@ -50,10 +51,12 @@ function play(
     stuck?: boolean;
     waitingOn?: HTMLMediaElement;
     elsewhere?: (el: HTMLMediaElement) => boolean;
+    graph?: (el: HTMLMediaElement) => AudioGraphOf | null;
     driftBy?: number;
   } = {},
 ) {
   for (let at = 0; at <= ms; at += 50) {
+    wallNow = at;
     const t = opt.stuck ? from : from + at / 1000;
     for (const made of clips)
       made.facts.currentTime = mediaSourceTimeAt(made.clip, t) + (opt.driftBy ?? 0);
@@ -65,8 +68,22 @@ function play(
       waitingOn: opt.waitingOn,
       heldReason: opt.held ?? (() => null),
       soundElsewhere: opt.elsewhere ?? (() => false),
+      audioGraph: opt.graph ?? (() => null),
     });
   }
+}
+
+let wallNow = 0;
+/** An audio graph whose clock follows the ticks unless `frozen`. */
+function graphOf(state: string, { routed = true, frozen = false } = {}): () => AudioGraphOf {
+  const context = {
+    state,
+    sampleRate: 48000,
+    get currentTime() {
+      return frozen ? 0 : wallNow / 1000;
+    },
+  } as unknown as BaseAudioContext;
+  return () => ({ context, routed });
 }
 
 beforeEach(() => {
@@ -125,6 +142,48 @@ describe("preview trouble", () => {
     music.el.defaultMuted = true;
     play([music], 0, 1000);
     expect(previewTrouble().silentMs).toBe(0);
+  });
+
+  it("counts nothing while a routed clip plays through a running graph, and notes the graph's rate", () => {
+    play([clip("audio", "/music.mp3")], 0, 1000, { graph: graphOf("running") });
+    const trouble = previewTrouble();
+    expect(Object.values(trouble.unheardOn)).toEqual([0, 0, 0, 0, 0]);
+    expect(trouble.audioRate).toBe(48000);
+  });
+
+  it.each(["suspended", "interrupted", "closed"] as const)(
+    "counts a routed clip as unheard while its graph is %s, once the gap outlasts a normal start",
+    (state) => {
+      const music = clip("audio", "/music.mp3");
+      play([music], 0, 300, { graph: graphOf(state) });
+      expect(previewTrouble().unheardOn[state]).toBe(0);
+      resetPreviewTrouble();
+      play([music], 0, 1000, { graph: graphOf(state) });
+      expect(previewTrouble().unheardOn[state]).toBe(1000);
+    },
+  );
+
+  it("counts a running graph whose clock stopped as stalled", () => {
+    play([clip("audio", "/music.mp3")], 0, 1000, { graph: graphOf("running", { frozen: true }) });
+    expect(previewTrouble().unheardOn.stalled).toBe(750);
+  });
+
+  it("counts a playing clip the graph captured but no longer routes as unrouted, and a paused one as nothing", () => {
+    const music = clip("audio", "/music.mp3");
+    play([music], 0, 1000, { graph: graphOf("running", { routed: false }) });
+    expect(previewTrouble().unheardOn.unrouted).toBe(1000);
+    resetPreviewTrouble();
+    music.facts.paused = true;
+    play([music], 0, 1000, { graph: graphOf("running", { routed: false }), elsewhere: () => true });
+    expect(previewTrouble().unheardOn.unrouted).toBe(0);
+  });
+
+  it("counts nothing unheard for a clip that sounds on its own, is held, or has no sound", () => {
+    const music = clip("audio", "/music.mp3");
+    play([music], 0, 1000);
+    play([music], 0, 1000, { graph: graphOf("suspended"), held: () => "copy" });
+    play([clip("video", "/broll.mp4")], 0, 1000, { graph: graphOf("suspended") });
+    expect(Object.values(previewTrouble().unheardOn)).toEqual([0, 0, 0, 0, 0]);
   });
 
   it("counts a clip outside its window as nothing", () => {

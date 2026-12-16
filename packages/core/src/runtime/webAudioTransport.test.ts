@@ -121,6 +121,22 @@ describe("WebAudioTransport author gain vs user volume", () => {
   });
 });
 
+describe("WebAudioTransport graphFor", () => {
+  it("names the graph a captured element depends on, unrouted after a later play's resume is refused", async () => {
+    const { transport, mock, gen } = setupTransport(100);
+    expect(transport.graphFor(mockEl)).toBeNull();
+    await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, gen, 1);
+    expect(transport.graphFor(mockEl)).toEqual({ context: mock.ctx, routed: true });
+
+    transport.stopAll();
+    mock.ctx.state = "suspended";
+    mock.ctx.resume = vi.fn(() => Promise.reject(new Error("refused")));
+    const next = transport.startGeneration();
+    expect(await transport.scheduleMediaElementPlayback(mockEl, 0, 0, 0, 1, next, 1)).toBeNull();
+    expect(transport.graphFor(mockEl)).toEqual({ context: mock.ctx, routed: false });
+  });
+});
+
 describe("WebAudioTransport", () => {
   beforeEach(() => {
     mockEl.muted = false;

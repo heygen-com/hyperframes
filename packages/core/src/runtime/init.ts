@@ -6724,6 +6724,7 @@ export function initSandboxRuntimeModular(): void {
           waitingOn: bufferingFor[0],
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
+          audioGraph: (el) => webAudio.graphFor(el),
         });
         noteTimingTick({
           nowMs,

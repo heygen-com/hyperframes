@@ -152,6 +152,8 @@ describe("preview quality messages", () => {
       copiesFailed: sizes,
       copiesAbandoned: sizes,
       copiesLate: sizes,
+      unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 0 },
+      audioRate: 0,
     };
     routeMessage({ source: "hf-preview", type: "preview-trouble", trouble });
     expect(usePlayerStore.getState().previewTrouble).toEqual(trouble);

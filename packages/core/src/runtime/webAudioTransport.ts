@@ -1319,6 +1319,13 @@ export class WebAudioTransport {
     return !this._paused && this._activeSources.some((source) => source.el === el);
   }
 
+  /** The graph this element's sound depends on: a captured element has no native output, so unrouted it is mute. */
+  graphFor(el: HTMLMediaElement): { context: AudioContext; routed: boolean } | null {
+    if (!this._ctx) return null;
+    const routed = this.routesElement(el);
+    return routed || this._mediaElementSources.has(el) ? { context: this._ctx, routed } : null;
+  }
+
   destroy(): void {
     this._fetches.abort();
     this._fetches = new AbortController();

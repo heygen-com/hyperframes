@@ -9,6 +9,7 @@ import type {
   PreviewSizeBuckets,
   PreviewStuckCause,
   PreviewTrouble,
+  PreviewUnheardCause,
   RuntimeMediaClip,
 } from "./types";
 
@@ -19,6 +20,9 @@ export const PREVIEW_TROUBLE = {
   /** One tick never speaks for more than this, so a page that slept adds no time. */
   maxStepMs: 250,
   reportEveryMs: 1000,
+  /** A graph that starts or resumes takes a moment; only a longer gap is counted as unheard. */
+  unheardAfterMs: 500,
+  stalledAfterMs: 250,
 } as const;
 
 /** Why a clip has no file while it is due: held for its lighter copy. */
@@ -34,7 +38,11 @@ export type TroubleTick = {
   heldReason: (el: HTMLMediaElement) => HeldReason;
   /** WebAudio or a parent composition plays this element's sound, so a paused element is not silence. */
   soundElsewhere: (el: HTMLMediaElement) => boolean;
+  /** The audio graph this element's sound depends on, null when the element sounds on its own. */
+  audioGraph: (el: HTMLMediaElement) => AudioGraphOf | null;
 };
+
+export type AudioGraphOf = { context: BaseAudioContext; routed: boolean };
 
 const HAVE_CURRENT_DATA = 2;
 const MB = 1024 * 1024;
@@ -62,6 +70,8 @@ const fresh = (): PreviewTrouble => ({
   copiesFailed: buckets(),
   copiesAbandoned: buckets(),
   copiesLate: buckets(),
+  unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 0 },
+  audioRate: 0,
 });
 
 let trouble = fresh();
@@ -74,6 +84,8 @@ let drifting = new WeakSet<HTMLMediaElement>();
 let copyMaking = new WeakSet<HTMLMediaElement>();
 let copyEnded = new WeakSet<HTMLMediaElement>();
 let clipEnds = new WeakMap<HTMLMediaElement, number>();
+let unheardSince = new WeakMap<HTMLMediaElement, { since: number; at: number; counted: boolean }>();
+let graphClock: { context: BaseAudioContext; time: number; movedAt: number } | null = null;
 let dirty = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
 
@@ -89,6 +101,8 @@ export function resetPreviewTrouble(): void {
   copyMaking = new WeakSet();
   copyEnded = new WeakSet();
   clipEnds = new WeakMap();
+  unheardSince = new WeakMap();
+  graphClock = null;
   dirty = false;
   timer = undefined;
 }
@@ -156,7 +170,48 @@ function noteClip(tick: TroubleTick, clip: RuntimeMediaClip, step: number): void
   const { el } = clip;
   if (isVideoElement(el) && held) noteBlank(el, step);
   if ((held || el.paused) && hasSound(el) && !tick.soundElsewhere(el)) noteSilent(el, step);
+  noteUnheard(tick, el, held ? null : tick.audioGraph(el), step);
   noteDrift(tick, clip, held);
+}
+
+function unheardCause(graph: AudioGraphOf, nowMs: number): PreviewUnheardCause | null {
+  if (!graph.routed) return "unrouted";
+  const { context } = graph;
+  const state: string = context.state;
+  if (state === "interrupted" || state === "closed") return state;
+  if (state !== "running") return "suspended";
+  if (graphClock?.context !== context || context.currentTime !== graphClock.time)
+    graphClock = { context, time: context.currentTime, movedAt: nowMs };
+  return nowMs - graphClock.movedAt >= PREVIEW_TROUBLE.stalledAfterMs ? "stalled" : null;
+}
+
+function noteUnheard(
+  tick: TroubleTick,
+  el: HTMLMediaElement,
+  graph: AudioGraphOf | null,
+  step: number,
+): void {
+  if (graph) trouble.audioRate = graph.context.sampleRate;
+  const playing = graph !== null && (!el.paused || graph.routed) && hasSound(el);
+  const cause = playing ? unheardCause(graph, tick.nowMs) : null;
+  if (cause) countUnheard(el, cause, tick.nowMs, step);
+  else unheardSince.delete(el);
+}
+
+function countUnheard(
+  el: HTMLMediaElement,
+  cause: PreviewUnheardCause,
+  nowMs: number,
+  step: number,
+): void {
+  const was = unheardSince.get(el);
+  const ongoing = was !== undefined && nowMs - was.at <= PREVIEW_TROUBLE.maxStepMs;
+  const since = ongoing ? was.since : nowMs;
+  const counted = ongoing && was.counted;
+  const lasted = nowMs - since;
+  const counts = lasted >= PREVIEW_TROUBLE.unheardAfterMs;
+  if (counts) trouble.unheardOn[cause] += counted ? step : lasted;
+  unheardSince.set(el, { since, at: nowMs, counted: counted || counts });
 }
 
 function noteBlank(el: HTMLMediaElement, step: number): void {

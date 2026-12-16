@@ -243,6 +243,8 @@ describe("the preview's trouble report", () => {
     copiesFailed: sizes,
     copiesAbandoned: sizes,
     copiesLate: sizes,
+    unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 1500 },
+    audioRate: 48000,
   };
 
   it("keeps a report of counts as sent", () => {
@@ -257,6 +259,8 @@ describe("the preview's trouble report", () => {
       { ...trouble, stuckOn: { ...trouble.stuckOn, copy: undefined } },
       { ...trouble, copiesLate: { ...sizes, over_4gb: Number.NaN } },
       { ...trouble, mediaErrors: null },
+      { ...trouble, unheardOn: { ...trouble.unheardOn, stalled: "running" } },
+      { ...trouble, audioRate: undefined },
     ])
       expect(parsePreviewTrouble(bad)).toBeNull();
   });

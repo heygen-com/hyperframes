@@ -233,10 +233,12 @@ const TROUBLE_COUNTS = [
   "stuckMs",
   "driftEpisodes",
   "driftMaxMs",
+  "audioRate",
 ] as const;
 const STUCK_CAUSES = ["copy", "buffering", "seeking", "no_src", "other"] as const;
 const ERROR_NAMES = ["aborted", "network", "decode", "unsupported"] as const;
 const SIZES = ["under_100mb", "to_1gb", "to_4gb", "over_4gb", "unknown"] as const;
+const UNHEARD_CAUSES = ["suspended", "interrupted", "closed", "stalled", "unrouted"] as const;
 
 /** The runtime's trouble report, every field a bounded count; null when any is missing or not a count. */
 export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
@@ -251,8 +253,10 @@ export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
     sizes("copiesAbandoned"),
     sizes("copiesLate"),
   ];
-  if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate) return null;
-  return { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate };
+  const unheardOn = countsOf(raw.unheardOn, UNHEARD_CAUSES);
+  if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate || !unheardOn)
+    return null;
+  return { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate, unheardOn };
 }
 
 export function parsePreviewFacts(value: unknown): PreviewFacts | null {
