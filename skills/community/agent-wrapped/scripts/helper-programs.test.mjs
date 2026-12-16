@@ -48,7 +48,8 @@ function fixture(t) {
     for (const name of helpers) program(dir, name, `touch "${plantedRan}"\nexit 1`);
   }
   const tools = join(root, "tools");
-  program(tools, "zstd", 'cat "$2"');
+  // Shell builtins only: the test PATH holds no folder with cat in it.
+  program(tools, "zstd", 'while IFS= read -r line; do printf "%s\\n" "$line"; done < "$2"');
   program(tools, "ffprobe", "echo 4.0");
   program(tools, "ffmpeg", "printf poster");
   // An empty entry, relative entries and an absolute entry inside the project.
