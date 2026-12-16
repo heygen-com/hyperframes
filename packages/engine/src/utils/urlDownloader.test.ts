@@ -462,6 +462,51 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     expect(temporaryDownloadEntries(dir)).toEqual([]);
   });
 
+  // fails without the fix: a host limiting us got one immediate retry, so every 429 burst failed the render.
+  it("retries a 429 twice, as soon as Retry-After allows, and publishes the file", async () => {
+    const limited = () => new Response(null, { status: 429, headers: { "retry-after": "0" } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(limited())
+      .mockResolvedValueOnce(new Response("complete"));
+    stubFetch(fetchMock);
+    const onTelemetry = vi.fn();
+    const dir = makeTempDir();
+
+    const path = await downloadToTemp(
+      "https://cdn.example/limited.mp4",
+      dir,
+      1_000,
+      undefined,
+      undefined,
+      { onTelemetry },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "retrying", status: 429, retryAfterMs: 0 }),
+    );
+    expect(readFileSync(path, "utf8")).toBe("complete");
+  });
+
+  // fails without the fix: a host asking for a minute got asked again at once.
+  it("does not ask again sooner than a host's long Retry-After; the caller's retry takes it", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
+    stubFetch(fetchMock);
+
+    await expect(
+      downloadToTemp("https://cdn.example/limited-long.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({
+      kind: "http_transient",
+      retryable: true,
+      status: 429,
+    } satisfies Partial<UrlDownloadError>);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("does not expose a signed URL supplied through hostile HTTP status text", async () => {
     const signedUrl =
       "https://cdn.example/private/customer-video?X-Amz-Signature=super-secret-signature";

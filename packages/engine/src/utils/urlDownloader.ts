@@ -18,6 +18,8 @@ import {
 } from "fs";
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
 import type { buildConnector } from "undici";
@@ -97,6 +99,10 @@ export interface UrlDownloadTelemetry {
   failureKind?: UrlDownloadFailureKind;
   refusedBy?: string;
   refusalCode?: string;
+  /** The host's Retry-After on a 429 or 503, in milliseconds. */
+  retryAfterMs?: number;
+  /** How long a "retrying" attempt waited before the next one. */
+  waitMs?: number;
 }
 
 export interface UrlDownloadOptions {
@@ -1209,12 +1215,21 @@ async function fetchToPartial(
   if (!response.ok) {
     const refusal = await describeRefusal(response, [url, finalUrl]);
     const classified = classifyHttpFailure(response.status);
+    const hostWait = readsRetryAfter(response.status)
+      ? retryAfterMs(response.headers.get("retry-after"))
+      : undefined;
     throw new UrlDownloadError(
       classified.kind,
       classified.retryable,
       classified.message,
       classified.status,
-      { finalHost: finalIdentity.host, status: response.status, rangeDisposition, ...refusal },
+      {
+        finalHost: finalIdentity.host,
+        status: response.status,
+        rangeDisposition,
+        ...refusal,
+        ...(hostWait !== undefined && { retryAfterMs: hostWait }),
+      },
     );
   }
   if (!response.body) {
@@ -1649,6 +1664,33 @@ async function runDownloadAttempt(
   }
 }
 
+/** Waits `ms` before the next attempt; an abort ends the wait, and that attempt then reports the cancellation. */
+async function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
+  if (ms > 0) await sleep(ms, undefined, { signal }).catch(() => undefined);
+}
+
+/** The failure a download ends with: the attempt's own, with the link's safe identity and the attempt number. */
+function finalDownloadError(
+  url: string,
+  classified: UrlDownloadError,
+  attempt: number,
+): UrlDownloadError {
+  const identity = safeDownloadUrlIdentity(url);
+  return new UrlDownloadError(
+    classified.kind,
+    classified.retryable,
+    classified.message,
+    classified.status,
+    {
+      ...classified.telemetry,
+      urlFingerprint: identity.urlFingerprint,
+      initialHost: identity.host,
+      attempt,
+    },
+    classified.locallyRetryable,
+  );
+}
+
 async function downloadWithRetry(
   url: string,
   localPath: string,
@@ -1657,28 +1699,13 @@ async function downloadWithRetry(
   onTransientRetry?: (error: UrlDownloadError) => void,
   options: UrlDownloadOptions = {},
 ): Promise<string> {
-  const maxTransientRetries = 1;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
       const classified = classifyDownloadFailure(error);
-      if (!classified.locallyRetryable || attempt >= maxTransientRetries) {
-        const identity = safeDownloadUrlIdentity(url);
-        throw new UrlDownloadError(
-          classified.kind,
-          classified.retryable,
-          classified.message,
-          classified.status,
-          {
-            ...classified.telemetry,
-            urlFingerprint: identity.urlFingerprint,
-            initialHost: identity.host,
-            attempt: attempt + 1,
-          },
-          classified.locallyRetryable,
-        );
-      }
+      const waitMs = retryWaitMs(classified, classified.telemetry?.retryAfterMs, attempt);
+      if (waitMs === undefined) throw finalDownloadError(url, classified, attempt + 1);
       if (classified.retryable) onTransientRetry?.(classified);
       const identity = safeDownloadUrlIdentity(url);
       emitDownloadTelemetry(options, {
@@ -1688,7 +1715,9 @@ async function downloadWithRetry(
         outcome: "retrying",
         failureKind: classified.kind,
         ...classified.telemetry,
+        ...(waitMs > 0 && { waitMs }),
       });
+      await pause(waitMs, signal);
     }
   }
 }
