@@ -20,16 +20,23 @@ async function resolveInChild(
   env: Record<string, string> = {},
 ) {
   const server = await startTestDnsServer(mode, ipv4);
-  const dir = mkdtempSync(join(tmpdir(), "hf-lookup-"));
-  const times = join(dir, "times.json");
-  const child = spawn(process.execPath, ["--import", "tsx", fixture], {
-    env: {
-      ...process.env,
+  let dir: string | undefined;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "hf-lookup-"));
+    return await runFixture(join(dir, "times.json"), {
       HF_TEST_DNS: server.address,
       HF_TEST_SYSTEM: system,
-      HF_TEST_TIMES: times,
       ...env,
-    },
+    });
+  } finally {
+    await server.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function runFixture(times: string, env: Record<string, string>) {
+  const child = spawn(process.execPath, ["--import", "tsx", fixture], {
+    env: { ...process.env, HF_TEST_TIMES: times, ...env },
     stdio: ["ignore", "pipe", "inherit"],
   });
   const deadline = setTimeout(() => child.kill("SIGKILL"), RUN_DEADLINE_MS);
@@ -45,19 +52,14 @@ async function resolveInChild(
       child.once("close", (code, signal) => resolve(signal ?? code)),
     );
     const stamps = existsSync(times)
-      ? (JSON.parse(readFileSync(times, "utf8")) as { printedAt?: number; exitedAt: number })
+      ? (JSON.parse(readFileSync(times, "utf8")) as { printedAt: number; exitedAt: number })
       : null;
-    const livedOnMs =
-      stamps?.printedAt === undefined
-        ? Number.POSITIVE_INFINITY
-        : stamps.exitedAt - stamps.printedAt;
+    const livedOnMs = stamps ? stamps.exitedAt - stamps.printedAt : Number.POSITIVE_INFINITY;
     return { printed: printed.trim(), ended, livedOnMs };
   } finally {
     clearTimeout(deadline);
     clearTimeout(afterPrint);
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await server.close();
-    rmSync(dir, { recursive: true, force: true });
   }
 }
 

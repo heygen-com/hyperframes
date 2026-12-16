@@ -28,7 +28,7 @@ childProcess.execFile = (file: string, _args: string[], ...rest: unknown[]) => {
     file,
     [
       "-e",
-      system === "stall" ? "setInterval(() => {}, 1000)" : `process.stdout.write('["${system}"]')`,
+      system === "stall" ? "setTimeout(() => {}, 60_000)" : `process.stdout.write('["${system}"]')`,
     ],
     ...rest,
   );
@@ -43,8 +43,13 @@ if (exitAfterMs) {
     process.exit(0);
   }, exitAfterMs);
 }
+const { resolvePublicAddress } = await import("@hyperframes/engine/public-network");
+const outcome = await resolvePublicAddress("assets.capture-fixture.com").catch(
+  (error: Error) => error.message,
+);
+process.stdout.write(`${outcome}\n`);
+const printedAt = performance.now();
 const ownClockTimesFile = process.env.HF_TEST_TIMES ?? "";
-let printedAt: number | undefined;
 process.on("exit", () => {
   if (!ownClockTimesFile) return;
   writeFileSync(
@@ -53,9 +58,3 @@ process.on("exit", () => {
   );
   renameSync(`${ownClockTimesFile}.part`, ownClockTimesFile);
 });
-const { resolvePublicAddress } = await import("@hyperframes/engine/public-network");
-const outcome = await resolvePublicAddress("assets.capture-fixture.com").catch(
-  (error: Error) => error.message,
-);
-process.stdout.write(`${outcome}\n`);
-printedAt = performance.now();
