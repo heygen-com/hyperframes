@@ -303,7 +303,6 @@ describe.skipIf(!startable)("takeHistoryOwnership when a pid has been reused", (
     expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
   });
 
-  // fails without the fix: a caller that waited on another one here named this process, so nothing was forwarded.
   it("names the other process that holds the lock to a caller that waited on one here", async () => {
     const home = newHome();
     writeFileSync(join(home, "owner.pid"), String(process.ppid));
