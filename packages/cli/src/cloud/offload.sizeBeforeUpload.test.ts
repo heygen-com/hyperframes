@@ -1,4 +1,14 @@
-import { mkdtempSync, mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  mkdtempSync,
+  mkdirSync,
+  openSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -103,33 +113,56 @@ describe("cloud render size check before upload", () => {
   });
 
   it("refuses an over-limit project before making any upload HTTP call", async () => {
-    const dir = makeOverLimitProject();
-    const requests: string[] = [];
-    const server = createServer((req, res) => {
-      requests.push(`${req.method} ${req.url}`);
-      res.writeHead(500).end("should not be called");
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    onTestFinished(() => void server.close());
-    const { port } = server.address() as { port: number };
-
-    const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
-      encoding: "utf-8",
-      timeout: 30_000,
-      env: {
-        ...process.env,
-        CI: "1",
-        HEYGEN_API_KEY: "test_key",
-        HEYGEN_API_URL: `http://127.0.0.1:${port}`,
-        HYPERFRAMES_NO_UPDATE_CHECK: "1",
-        HOME: dir,
-      },
-    });
+    const { result, requests } = await renderJson(makeOverLimitProject());
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Project too large for cloud render");
     expect(result.stderr).toContain("raw/stay.mov");
     expect(result.stderr).not.toContain("Media upload failed");
     expect(requests).toEqual([]);
+    expect(JSON.parse(result.stdout).error.details.size_basis).toBe("staged_media");
   });
+
+  it("labels the refused size as the projected zip when that zip was built", async () => {
+    const dir = makeOverLimitProject();
+    const stay = openSync(join(dir, "raw", "stay.mov"), "w");
+    for (let written = 0; written < 200 * MiB; written += 8 * MiB)
+      writeSync(stay, randomBytes(8 * MiB));
+    closeSync(stay);
+
+    const { result, requests } = await renderJson(dir);
+
+    expect(requests).toEqual([]);
+    const { error } = JSON.parse(result.stdout);
+    expect(error.code).toBe("archive_too_large");
+    expect(error.details.size_basis).toBe("projected_zip");
+    expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
+  }, 60_000);
 });
+
+/** `cloud render --json` of `dir` against a local API that records every request it gets. */
+async function renderJson(dir: string) {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.writeHead(500).end("should not be called");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => void server.close());
+  const { port } = server.address() as { port: number };
+
+  const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
+    encoding: "utf-8",
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      CI: "1",
+      HEYGEN_API_KEY: "test_key",
+      HEYGEN_API_URL: `http://127.0.0.1:${port}`,
+      HYPERFRAMES_NO_UPDATE_CHECK: "1",
+      HOME: dir,
+    },
+  });
+
+  return { result, requests };
+}
