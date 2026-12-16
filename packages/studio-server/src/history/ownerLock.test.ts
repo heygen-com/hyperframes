@@ -388,28 +388,24 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
   });
 });
 
-// Windows records no start time, so there is no record to fail to write there.
-describe.skipIf(process.platform === "win32")(
-  "takeHistoryOwnership when the start record cannot be written",
-  () => {
-    it("gives the lock back instead of keeping a file nobody would release", async () => {
-      vi.mocked(open).mockImplementation(async (...args) => {
-        if (/\.start(\.hf[0-9a-f]{6}\.tmp)?$/.test(String(args[0]))) {
-          throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
-        }
-        return defaultOpen(...args);
-      });
-      const home = newHome();
-      await expect(takeHistoryOwnership(home, 1_000)).rejects.toThrow(/ENOSPC/);
-      expect(readdirSync(home)).toEqual([]);
-      vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
-      const release = await takeHistoryOwnership(home, 100);
-      await release();
+describe("takeHistoryOwnership when the start record cannot be written", () => {
+  it("gives the lock back instead of keeping a file nobody would release", async () => {
+    vi.mocked(open).mockImplementation(async (...args) => {
+      if (/\.start(\.hf[0-9a-f]{6}\.tmp)?$/.test(String(args[0]))) {
+        throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      }
+      return defaultOpen(...args);
     });
-  },
-);
+    const home = newHome();
+    await expect(takeHistoryOwnership(home, 1_000)).rejects.toThrow(/ENOSPC/);
+    expect(readdirSync(home)).toEqual([]);
+    vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
+    const release = await takeHistoryOwnership(home, 100);
+    await release();
+  });
+});
 
-// Windows records no start time, and making links there needs extra rights.
+// Making links on Windows needs extra rights.
 describe.skipIf(process.platform === "win32" || ownStart === null)(
   "takeHistoryOwnership with a linked entry at a start record's name",
   () => {

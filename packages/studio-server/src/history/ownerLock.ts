@@ -6,6 +6,7 @@ import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { cannotHardLink, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { keptCreations, type ReadCreation, windowsCreatedAt } from "./windowsProcessCreation.js";
 
 const run = promisify(execFile);
 
@@ -22,6 +23,11 @@ export class HistoryBusyError extends Error {
 const WINDOWS_BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
 const TAKING_MS = 2_000;
 const BOOT_SLACK_MS = 60_000;
+const CREATION_SLACK_MS = 60_000;
+/** Between a process's creation and its lock's write the clock may have been set back by a whole UTC offset. */
+const UNRECORDED_SLACK_MS = 24 * 60 * 60_000;
+/** On Windows a live owner gets this long to let go before its creation is read, which starts a process. */
+const LETTING_GO_MS = 500;
 const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
@@ -54,7 +60,7 @@ export async function processStart(pid: number): Promise<string | null> {
       const fields = await readFile(`/proc/${pid}/stat`, "utf-8");
       return fields.slice(fields.lastIndexOf(")") + 2).split(" ")[19] ?? null;
     }
-    if (process.platform === "win32") return null;
+    if (process.platform === "win32") return (await windowsCreatedAt(pid))?.toString() ?? null;
     const ps = await run("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...process.env, LC_ALL: "C" },
@@ -75,10 +81,15 @@ export async function readPlainFile(path: string): Promise<string | null> {
   }
 }
 
+/** Versions that read no start on Windows take a bare pid's record as proof of life; they skip this line. */
+function recordHead(pid: number): string {
+  return process.platform === "win32" ? `${pid} created` : String(pid);
+}
+
 async function recordedStart(file: string, pid: number): Promise<string | null> {
   try {
     const [owner, ...start] = ((await readPlainFile(`${file}.start`)) ?? "").split("\n");
-    return Number(owner) === pid && start.length > 0 ? start.join("\n") : null;
+    return owner === recordHead(pid) && start.length > 0 ? start.join("\n") : null;
   } catch {
     return null;
   }
@@ -91,19 +102,38 @@ export async function replaceOwnFile(path: string, content: string): Promise<voi
 
 async function recordStart(file: string): Promise<void> {
   const start = await processStart(process.pid);
-  if (start) await replaceOwnFile(`${file}.start`, `${process.pid}\n${start}`);
+  if (start) await replaceOwnFile(`${file}.start`, `${recordHead(process.pid)}\n${start}`);
 }
 
 /** Whether `pid` still runs the process that took `file`: its recorded start matches, else the lock postdates boot. */
-async function holdsLock(file: string, pid: number): Promise<boolean> {
+async function holdsLock(file: string, pid: number, createdAt: ReadCreation): Promise<boolean> {
   if (!alive(pid)) return false;
+  if (process.platform === "win32") {
+    // Read first: it is slow, and the record must be the one on disk when the answer is used.
+    const created = await createdAt(pid);
+    return createdBeforeLock(file, await recordedStart(file, pid), created);
+  }
   const recorded = await recordedStart(file, pid);
   if (recorded !== null) {
     const now = await processStart(pid);
     return now === null || now === recorded;
   }
+  return createdBeforeLock(file, null, null);
+}
+
+/** Whether a process created at `created` may have taken `file`; where either time is unknown, the lock's age tells. */
+async function createdBeforeLock(
+  file: string,
+  recorded: string | null,
+  created: number | null,
+): Promise<boolean> {
+  if (created !== null && recorded !== null && /^\d{13}$/.test(recorded)) {
+    return created <= Number(recorded) + CREATION_SLACK_MS;
+  }
   try {
-    return (await stat(file)).mtimeMs > Date.now() - uptime() * 1000 - BOOT_SLACK_MS;
+    const { mtimeMs } = await stat(file);
+    if (mtimeMs <= Date.now() - uptime() * 1000 - BOOT_SLACK_MS) return false;
+    return created === null || created <= mtimeMs + UNRECORDED_SLACK_MS;
   } catch {
     return true;
   }
@@ -132,8 +162,8 @@ async function beingTaken(file: string): Promise<boolean> {
   }
 }
 
-async function deadHolder(file: string, pid: number): Promise<boolean> {
-  return !(await holdsLock(file, pid)) && !(await beingTaken(file));
+async function deadHolder(file: string, pid: number, createdAt: ReadCreation): Promise<boolean> {
+  return !(await holdsLock(file, pid, createdAt)) && !(await beingTaken(file));
 }
 
 /** Takes `file` if nobody holds it: linked in whole, or created in place where links fail. */
@@ -185,17 +215,17 @@ async function releaseOwn(file: string): Promise<void> {
  * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
  * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
-async function evictDeadOwner(file: string): Promise<boolean> {
+async function evictDeadOwner(file: string, createdAt: ReadCreation): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    if (holder === null || !(await deadHolder(evictor, holder))) return false;
+    if (holder === null || !(await deadHolder(evictor, holder, createdAt))) return false;
     await rm(evictor, { force: true });
     return true;
   }
   try {
     const pid = await ownerOf(file);
-    if (pid !== null && (await deadHolder(file, pid))) {
+    if (pid !== null && (await deadHolder(file, pid, createdAt))) {
       await rm(`${file}.start`, { force: true });
       await rm(file, { force: true });
     }
@@ -218,13 +248,19 @@ async function advertise(urlFile: string, url: string | undefined): Promise<void
 }
 
 /** The url `pid` advertised, only while `pid` is alive and still holds `file`. */
-async function servedBy(file: string, urlFile: string, pid: number): Promise<string | undefined> {
+async function servedBy(
+  file: string,
+  urlFile: string,
+  pid: number,
+  createdAt: ReadCreation,
+): Promise<string | undefined> {
   try {
     const said = JSON.parse((await readPlainFile(urlFile)) ?? "") as {
       pid?: unknown;
       url?: unknown;
     };
-    const live = said.pid === pid && (await holdsLock(file, pid)) && (await ownerOf(file)) === pid;
+    const live =
+      said.pid === pid && (await holdsLock(file, pid, createdAt)) && (await ownerOf(file)) === pid;
     return live && typeof said.url === "string" ? said.url : undefined;
   } catch {
     return undefined;
@@ -233,22 +269,35 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
+async function claimOrBusy(
+  file: string,
+  urlFile: string,
+  createdAt: ReadCreation,
+): Promise<boolean> {
   try {
     return await claim(file);
   } catch (error) {
     const pid = mayOnlyRead(error) ? await ownerOf(file) : null;
-    if (pid === null || (await deadHolder(file, pid))) throw error;
-    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+    if (pid === null || (await deadHolder(file, pid, createdAt))) throw error;
+    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid, createdAt));
   }
 }
 
-async function attemptClaim(file: string, urlFile: string, deadline: number): Promise<Attempt> {
-  if (await claimOrBusy(file, urlFile)) return "claimed";
+async function attemptClaim(
+  file: string,
+  urlFile: string,
+  judgeFrom: number,
+  deadline: number,
+  createdAt: ReadCreation,
+): Promise<Attempt> {
+  if (await claimOrBusy(file, urlFile, createdAt)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
-  if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+  if (Date.now() < judgeFrom && alive(pid)) return "wait";
+  if ((await deadHolder(file, pid, createdAt)) && (await evictDeadOwner(file, createdAt)))
+    return "retry";
+  if (Date.now() >= deadline)
+    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid, createdAt));
   return "wait";
 }
 
@@ -263,12 +312,15 @@ export async function takeHistoryOwnership(
 ): Promise<() => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
-  const deadline = Date.now() + waitMs;
+  const asked = Date.now();
+  const deadline = asked + waitMs;
+  const judgeFrom = process.platform === "win32" ? asked + Math.min(waitMs, LETTING_GO_MS) : asked;
+  const createdAt = keptCreations();
   await mkdir(home, { recursive: true });
   for (;;) {
     let next: Attempt = "wait";
     try {
-      next = await attemptClaim(file, urlFile, deadline);
+      next = await attemptClaim(file, urlFile, judgeFrom, deadline, createdAt);
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
@@ -282,7 +334,7 @@ export async function takeHistoryOwnership(
     throw error;
   }
   const release = async () => {
-    if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
+    if (await servedBy(file, urlFile, process.pid, createdAt)) await rm(urlFile, { force: true });
     await releaseOwn(file);
   };
   let released: Promise<void> | undefined;
