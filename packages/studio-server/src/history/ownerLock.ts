@@ -185,11 +185,13 @@ async function releaseOwn(file: string): Promise<void> {
  * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
  * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
-async function evictDeadOwner(file: string): Promise<boolean> {
+async function evictDeadOwner(file: string, onlyTakerHere: () => boolean): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    if (holder === null || !(await deadHolder(evictor, holder))) return false;
+    const leftByThisProcess = holder === process.pid && onlyTakerHere();
+    if (holder === null || (!leftByThisProcess && !(await deadHolder(evictor, holder))))
+      return false;
     await rm(evictor, { force: true });
     return true;
   }
@@ -233,11 +235,21 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-const realPathsOfLocksThisProcessHoldsOrTakes = ((
-  globalThis as {
-    [key: symbol]: Set<string> | undefined;
-  }
-)[Symbol.for("hyperframes.history.heldHere")] ??= new Set<string>());
+const takersInThisProcess = ((globalThis as { [key: symbol]: Map<string, number> | undefined })[
+  Symbol.for("hyperframes.history.takers")
+] ??= new Map<string, number>());
+
+function countTaker(lock: string, by: 1 | -1): void {
+  const takers = (takersInThisProcess.get(lock) ?? 0) + by;
+  if (takers > 0) takersInThisProcess.set(lock, takers);
+  else takersInThisProcess.delete(lock);
+}
+
+async function folderIdentity(home: string): Promise<string> {
+  const { dev, ino } = await stat(home, { bigint: true });
+  const diskWithoutFileIds = ino === 0n;
+  return diskWithoutFileIds ? await realpath(home) : `${dev}:${ino}`;
+}
 
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   try {
@@ -249,40 +261,23 @@ async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   }
 }
 
-async function attemptClaim(file: string, urlFile: string, deadline: number): Promise<Attempt> {
-  if (await claimOrBusy(file, urlFile)) return "claimed";
-  const pid = await ownerOf(file);
-  if (pid === null) return "retry";
-  const leftByAReleaseWhileItsFolderWasAway = pid === process.pid;
-  if (leftByAReleaseWhileItsFolderWasAway) {
-    await releaseOwn(file);
-    return "retry";
-  }
-  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
-  if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
-  return "wait";
-}
-
-async function attemptClaimUnlessHeldInThisProcess(
-  held: string,
+async function attemptClaim(
   file: string,
   urlFile: string,
   deadline: number,
+  onlyTakerHere: () => boolean,
 ): Promise<Attempt> {
-  if (realPathsOfLocksThisProcessHoldsOrTakes.has(held)) {
-    if (Date.now() >= deadline)
-      throw new HistoryBusyError(process.pid, await servedBy(file, urlFile, process.pid));
-    return "wait";
+  if (await claimOrBusy(file, urlFile)) return "claimed";
+  const pid = await ownerOf(file);
+  if (pid === null) return "retry";
+  const leftByThisProcess = pid === process.pid && onlyTakerHere();
+  if (leftByThisProcess) {
+    await releaseOwn(file);
+    return "retry";
   }
-  realPathsOfLocksThisProcessHoldsOrTakes.add(held);
-  try {
-    const next = await attemptClaim(file, urlFile, deadline);
-    if (next !== "claimed") realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
-    return next;
-  } catch (error) {
-    realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
-    throw error;
-  }
+  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file, onlyTakerHere))) return "retry";
+  if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+  return "wait";
 }
 
 /**
@@ -298,15 +293,21 @@ export async function takeHistoryOwnership(
   const urlFile = join(home, "owner-url.json");
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
-  const held = join(await realpath(home), "owner.pid");
+  const lock = await folderIdentity(home);
+  const onlyTakerHere = () => takersInThisProcess.get(lock) === 1;
   for (;;) {
     let next: Attempt = "wait";
+    countTaker(lock, 1);
     try {
-      next = await attemptClaimUnlessHeldInThisProcess(held, file, urlFile, deadline);
+      next = await attemptClaim(file, urlFile, deadline, onlyTakerHere);
     } catch (error) {
-      if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
+      if (!busyOnWindows(error) || Date.now() >= deadline) {
+        countTaker(lock, -1);
+        throw error;
+      }
     }
     if (next === "claimed") break;
+    countTaker(lock, -1);
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
   try {
@@ -315,14 +316,14 @@ export async function takeHistoryOwnership(
     try {
       await releaseOwn(file);
     } finally {
-      realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
+      countTaker(lock, -1);
     }
     throw error;
   }
   const release = async () => {
     if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
     await releaseOwn(file);
-    realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
+    countTaker(lock, -1);
   };
   let released: Promise<void> | undefined;
   return () =>

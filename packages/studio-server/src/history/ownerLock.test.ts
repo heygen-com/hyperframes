@@ -257,6 +257,16 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     await release();
   });
 
+  // fails without the fix: an evict lock this process left behind read as a live evictor, so every take waited on it.
+  it("clears an evict lock this process left behind", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    writeFileSync(join(home, "owner.pid.evict"), String(process.pid));
+    const release = await takeHistoryOwnership(home, 100);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    await release();
+  });
+
   it("waits instead of retrying at once when an evict lock goes away without this open removing it", async () => {
     const home = newHome();
     const evictor = join(home, "owner.pid.evict");
@@ -291,6 +301,38 @@ describe.skipIf(!startable)("takeHistoryOwnership when a pid has been reused", (
     expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
     await release();
     expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
+  });
+
+  // fails without the fix: a caller that waited on another one here named this process, so nothing was forwarded.
+  it("names the other process that holds the lock to a caller that waited on one here", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "owner.pid"), String(process.ppid));
+    stamp(home, process.ppid, parentStart!);
+    writeFileSync(
+      join(home, "owner-url.json"),
+      JSON.stringify({ pid: process.ppid, url: "http://127.0.0.1:1" }),
+    );
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    let holdNext = true;
+    vi.mocked(open).mockImplementation((async (path: string, ...rest: unknown[]) => {
+      if (holdNext && String(path).endsWith("owner.pid.start")) {
+        holdNext = false;
+        entered();
+        await freed;
+      }
+      return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
+    }) as typeof realOpen);
+    const first = takeHistoryOwnership(home, 0);
+    await inside;
+
+    const waited = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
+
+    free();
+    expect(waited).toMatchObject({ pid: process.ppid, url: "http://127.0.0.1:1" });
+    await expect(first).rejects.toThrow(HistoryBusyError);
   });
 
   it("holds while the live owner is the process that took the lock", async () => {
@@ -550,6 +592,18 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
 
     await again();
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
+  it("still waits when this process holds the lock through another path to its folder", async () => {
+    const parent = newHome();
+    const release = await takeHistoryOwnership(join(parent, "lock"), 100);
+    await rename(parent, `${parent}-moved`);
+    homes.push(`${parent}-moved`);
+    await expect(takeHistoryOwnership(join(`${parent}-moved`, "lock"), 100)).rejects.toThrow(
+      HistoryBusyError,
+    );
+    await rename(`${parent}-moved`, parent);
+    await release();
   });
 
   it("still waits for a lock another caller in this process holds", async () => {
