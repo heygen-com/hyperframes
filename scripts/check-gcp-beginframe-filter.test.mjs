@@ -19,7 +19,8 @@ function stageSources() {
   assert.ok(stage, "beginframe-contract stage not found");
   assert.equal(dockerfile.search(/^FROM /m), stage.index, "the stage builds on an earlier one");
   return stage[1].split("\n").flatMap((line) => {
-    if (!/^\s*(?:COPY|ADD)\b|--mount=/i.test(line) || /--from=|<</.test(line)) return [];
+    if (!(/^\s*(?:COPY|ADD)\b/i.test(line) || line.includes("--mount=")) || /--from=|<</.test(line))
+      return [];
     const copy = line.match(READABLE_COPY);
     assert.ok(copy, `cannot list what this line copies: ${line}`);
     return copy[1].split(" ");
