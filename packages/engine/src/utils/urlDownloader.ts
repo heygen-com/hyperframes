@@ -21,6 +21,7 @@ import dns from "node:dns";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   hostGate,
+  type HostRefusal,
   hostIsPacing,
   hostServed,
   pauseHost,
@@ -84,7 +85,8 @@ export type UrlDownloadTelemetryOutcome =
   | "cache_hit"
   | "published"
   | "race_reused"
-  | "retrying";
+  | "retrying"
+  | "held_back";
 
 export interface UrlDownloadTelemetry {
   urlFingerprint: string;
@@ -1707,7 +1709,7 @@ async function downloadWithRetry(
 ): Promise<string> {
   const identity = safeDownloadUrlIdentity(url);
   for (let attempt = 0; ; attempt += 1) {
-    await waitForHost(url, identity.host, attempt, signal);
+    await waitForHost(url, identity.host, attempt, signal, options);
     try {
       const path = await runDownloadAttempt(
         url,
@@ -1743,10 +1745,37 @@ async function waitForHost(
   host: string | undefined,
   attempt: number,
   signal: AbortSignal | undefined,
+  options: UrlDownloadOptions,
 ): Promise<void> {
   const gate = hostGate(host);
-  if ("refusal" in gate) throw finalDownloadError(url, gate.refusal as UrlDownloadError, attempt);
+  if ("refusal" in gate) throw heldBackError(url, gate.refusal, attempt + 1, options);
   await pause(gate.waitMs, signal);
+}
+
+function heldBackError(
+  url: string,
+  refusal: HostRefusal,
+  attempt: number,
+  options: UrlDownloadOptions,
+): UrlDownloadError {
+  const identity = safeDownloadUrlIdentity(url);
+  const telemetry: UrlDownloadTelemetry = {
+    urlFingerprint: identity.urlFingerprint,
+    initialHost: identity.host,
+    attempt,
+    outcome: "held_back",
+    failureKind: "http_transient",
+    ...(refusal.status !== undefined && { status: refusal.status }),
+    ...(refusal.retryAfterMs !== undefined && { retryAfterMs: refusal.retryAfterMs }),
+  };
+  emitDownloadTelemetry(options, telemetry);
+  return new UrlDownloadError(
+    "http_transient",
+    true,
+    `HTTP ${refusal.status ?? 429}`,
+    refusal.status,
+    telemetry,
+  );
 }
 
 /** The wait before this download's next attempt, or undefined to stop; a pacing refusal pauses its host for all. */
@@ -1758,7 +1787,9 @@ function noteRefusal(
   const hostSaid = failure.telemetry?.retryAfterMs;
   const waitMs = retryWaitMs(failure, hostSaid, attempt);
   if (failure.kind === "http_transient" && hostIsPacing(failure.status, hostSaid)) {
-    pauseHost(host, waitMs ?? hostSaid ?? rateLimitWaitMs(attempt + 1, undefined) ?? 0, failure);
+    const pauseMs = waitMs ?? hostSaid ?? rateLimitWaitMs(attempt + 1, undefined) ?? 0;
+    pauseHost(host, pauseMs, { status: failure.status, retryAfterMs: hostSaid });
+    if ("refusal" in hostGate(host)) return undefined;
   }
   return waitMs;
 }

@@ -47,21 +47,27 @@ export function rateLimitWaitMs(
   return Math.round(Math.min(BASE_WAIT_MS * 2 ** (retry - 1) * (0.5 + random()), MAX_WAIT_MS));
 }
 
+/** What the host last answered, for a download held back without asking it. */
+export interface HostRefusal {
+  status?: number | undefined;
+  retryAfterMs?: number | undefined;
+}
+
 interface HostPause {
   firstAt: number;
   lastAt: number;
   until: number;
-  refusal: unknown;
+  refusal: HostRefusal;
 }
 
-// One per process: a render pod runs one render, so there it is one per render.
+// Shared by every download in the process, renders included: a host limits the client, not one render.
 const pauses = new Map<string, HostPause>();
 
 /** Before a request to `host`: how long to wait, or the refusal to fail with at once, sending nothing. */
 export function hostGate(
   host: string | undefined,
-  now = Date.now(),
-): { waitMs: number } | { refusal: unknown } {
+  now = performance.now(),
+): { waitMs: number } | { refusal: HostRefusal } {
   const pause = host === undefined ? undefined : pauses.get(host);
   if (!pause) return { waitMs: 0 };
   if (now - pause.lastAt > REFUSING_BUDGET_MS) {
@@ -79,8 +85,8 @@ export function hostGate(
 export function pauseHost(
   host: string | undefined,
   waitMs: number,
-  refusal: unknown,
-  now = Date.now(),
+  refusal: HostRefusal,
+  now = performance.now(),
 ): void {
   if (host === undefined) return;
   const firstAt = pauses.get(host)?.firstAt ?? now;

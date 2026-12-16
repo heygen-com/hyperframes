@@ -566,14 +566,42 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     await expect(
       downloadToTemp("https://cdn.example/first.mp4", makeTempDir(), 1_000),
     ).rejects.toMatchObject({ status: 429 });
-    await expect(
-      downloadToTemp("https://cdn.example/second.mp4", makeTempDir(), 1_000),
-    ).rejects.toMatchObject({
-      kind: "http_transient",
-      retryable: true,
-      status: 429,
-    } satisfies Partial<UrlDownloadError>);
+    const onTelemetry = vi.fn();
+    const held = await downloadToTemp(
+      "https://cdn.example/second.mp4",
+      makeTempDir(),
+      1_000,
+      undefined,
+      undefined,
+      { onTelemetry },
+    ).catch((error: UrlDownloadError) => error);
+    expect(held).toMatchObject({ kind: "http_transient", retryable: true, status: 429 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "held_back", attempt: 1, retryAfterMs: 120_000 }),
+    );
+    expect((held as UrlDownloadError).telemetry).not.toHaveProperty("finalHost");
+  });
+
+  it("a download that succeeds frees its host, even while another just paused it", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => new Promise<Response>((resolve) => answers.push(resolve)));
+    stubFetch(fetchMock);
+    const limited = downloadToTemp("https://cdn.example/a.mp4", makeTempDir(), 5_000);
+    const fine = downloadToTemp("https://cdn.example/b.mp4", makeTempDir(), 5_000);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
+    await expect(limited).rejects.toMatchObject({ status: 429 });
+    answers[1]!(new Response("complete"));
+    await fine;
+    fetchMock.mockResolvedValueOnce(new Response("also complete"));
+    const after = await downloadToTemp("https://cdn.example/c.mp4", makeTempDir(), 1_000);
+
+    expect(readFileSync(after, "utf8")).toBe("also complete");
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it("a refusal that is not pacing (404, or 500 with no Retry-After) does not hold back the next download", async () => {

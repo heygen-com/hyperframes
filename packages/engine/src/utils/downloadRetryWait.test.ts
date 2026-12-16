@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   forgetHostPauses,
   hostGate,
+  hostServed,
   pauseHost,
   rateLimitWaitMs,
   retryAfterMs,
@@ -71,13 +72,16 @@ describe("retryWaitMs", () => {
 });
 
 describe("hostGate", () => {
-  const refusal = new Error("HTTP 429");
+  const refusal = { status: 429, retryAfterMs: 3_000 };
 
   it("holds every download to a paused host for what is left of the pause, and frees it on success", () => {
     pauseHost("cdn.example", 3_000, refusal, 0);
     expect(hostGate("cdn.example", 1_000)).toEqual({ waitMs: 2_000 });
     expect(hostGate("other.example", 1_000)).toEqual({ waitMs: 0 });
     expect(hostGate("cdn.example", 5_000)).toEqual({ waitMs: 0 });
+    pauseHost("cdn.example", 3_000, refusal, 6_000);
+    hostServed("cdn.example");
+    expect(hostGate("cdn.example", 6_500), "a success frees the host").toEqual({ waitMs: 0 });
   });
 
   it("refuses at once, sending nothing, when the host's pause runs past what we wait for", () => {
@@ -105,7 +109,7 @@ describe("hostGate", () => {
         if (waitMs === undefined) break;
       }
     }
-    expect(now).toBeLessThanOrEqual(30_000 + 8_000);
-    expect(requests).toBeLessThanOrEqual(6);
+    expect(now).toBe(32_000);
+    expect(requests).toBe(5);
   });
 });
