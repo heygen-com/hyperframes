@@ -40,8 +40,9 @@ export function checkCacheDirPaths(root = ROOT) {
     });
 }
 
-function main() {
-  const built = checkCacheDirPaths();
+// The repo root may be given, for tests.
+function main(root = process.argv[2] ?? ROOT) {
+  const built = checkCacheDirPaths(root);
   if (built.length > 0) {
     console.error("Cache paths built outside hyperframesCacheDir (use it from @hyperframes/core):");
     built.forEach((path) => console.error(`- ${path}`));

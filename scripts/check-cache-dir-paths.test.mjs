@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { after, it } from "node:test";
 import { checkCacheDirPaths } from "./check-cache-dir-paths.mjs";
@@ -26,13 +27,21 @@ it("reports code that builds the cache path in any package, either way it is spe
       "packages/engine/src/nested/b.mjs": "const dir = `${home}/.cache/hyperframes/fonts`;",
       "packages/studio/src/c.tsx": 'const dir = join(home, ".cache", "hyperframes");',
       "packages/studio/src/d.jsx": 'const dir = join(home, ".cache", "hyperframes");',
+      "packages/studio/src/e.js": "const dir = join(home, '.cache', 'hyperframes');",
+      "packages/studio/src/f.ts": 'const d = join(homedir(), ".cache", "hyperframes"); // default',
+      "packages/studio/src/testing/g.ts": 'join(homedir(), ".cache", "hyperframes");',
+      "packages/studio/src/cacheDir.ts": 'join(homedir(), ".cache", "hyperframes");',
       "packages/core/src/c.tsx": "const ok = hyperframesCacheDir();",
     }),
     [
       "packages/cli/src/a.ts",
       "packages/engine/src/nested/b.mjs",
       "packages/studio/src/c.tsx",
+      "packages/studio/src/cacheDir.ts",
       "packages/studio/src/d.jsx",
+      "packages/studio/src/e.js",
+      "packages/studio/src/f.ts",
+      "packages/studio/src/testing/g.ts",
     ],
   );
 });
@@ -52,4 +61,12 @@ it("leaves comments, tests, the owner and packages without src alone", () => {
     }),
     [],
   );
+});
+
+it("exits 1 naming the file, as CI reads it", () => {
+  tree({ "packages/cli/src/a.ts": 'join(homedir(), ".cache", "hyperframes");' });
+  const script = join(import.meta.dirname, "check-cache-dir-paths.mjs");
+  const run = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /- packages\/cli\/src\/a\.ts/);
 });
