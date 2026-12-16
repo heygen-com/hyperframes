@@ -89,6 +89,20 @@ describe("a tween's keys are judged on every object its target can be", () => {
       ),
     ],
     [
+      "a named list behind a choice",
+      ...after(`const A = [P];\n  gsap.set(Date.now() > 0 ? A : [], { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a named list behind a logical operator in a list",
+      ...after(`const A = [P];\n  gsap.set([A || []], { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a function returning a named list in a list",
+      ...after(
+        `function f() {\n    const A = [P];\n    return [A];\n  }\n  gsap.set(f(), { color: ${FAR_CSS} });`,
+      ),
+    ],
+    [
       "a copy of a named list",
       ...after(
         `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,

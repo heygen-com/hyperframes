@@ -1302,37 +1302,55 @@ const listCopy = (value: Ast) =>
   value.type === "CallExpression" && LIST_COPIES.has(calledName(value.callee) ?? "");
 
 type Target = [unknown, Frame[]];
+type Seen = Set<unknown>;
 
 const listShaped = (value: unknown): boolean =>
   isAst(value) &&
-  (value.type === "ArrayExpression" || value.type === "Identifier" || listCopy(value));
+  (value.type in CHOSEN ||
+    ["ArrayExpression", "Identifier", "CallExpression"].includes(String(value.type)));
 
-function flattenedTargets(
-  target: unknown,
-  frames: Frame[],
-  scan: Scan,
-  seen: Set<string>,
-): Target[] {
+function flattenedTargets(target: unknown, frames: Frame[], scan: Scan, seen: Seen): Target[] {
   const value = argValue(target);
-  const own: Target[] = [[value, frames]];
-  if (!isAst(value)) return own;
-  const inner = (one: unknown) =>
-    listShaped(argValue(one)) ? flattenedTargets(one, frames, scan, seen) : [];
-  if (value.type === "ArrayExpression")
-    return [...own, ...(value.elements as unknown[]).flatMap(inner)];
-  if (listCopy(value)) return [...own, ...inner((value.callee as Ast).object)];
-  if (!isNamed(value) || seen.has(String(value.name))) return own;
-  const name = String(value.name);
+  if (!isAst(value)) return [];
+  const returns = value.type === "CallExpression" && !listCopy(value);
+  return [...(returns ? [] : [[value, frames] as Target]), ...listsIn(value, frames, scan, seen)];
+}
+
+const innerTargets = (one: unknown, frames: Frame[], scan: Scan, seen: Seen) =>
+  listShaped(argValue(one)) ? flattenedTargets(one, frames, scan, seen) : [];
+
+function listsIn(value: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] {
+  const inner = (one: unknown) => innerTargets(one, frames, scan, seen);
+  const chosen = CHOSEN[value.type];
+  if (chosen) return chosen(value).flatMap(inner);
+  if (value.type === "ArrayExpression") return (value.elements as unknown[]).flatMap(inner);
+  if (listCopy(value)) return inner((value.callee as Ast).object);
+  if (value.type === "CallExpression") return returnedLists(value, frames, scan, seen);
+  const name = isNamed(value) ? String(value.name) : null;
+  if (name === null || seen.has(name)) return [];
   seen.add(name);
-  const given = writesOf(name, frames, scan).get(name) ?? [];
-  return [
-    ...own,
-    ...given.flatMap((one) =>
-      one.values
-        .filter(listShaped)
-        .flatMap((held) => flattenedTargets(held, one.frames, scan, seen)),
+  return (writesOf(name, frames, scan).get(name) ?? []).flatMap((one) =>
+    one.values.flatMap((held) => innerTargets(held, one.frames, scan, seen)),
+  );
+}
+
+function returnedLists(call: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] {
+  const callee = call.callee as Ast;
+  const fns = fnsNamed(callee, calledName(callee) ?? "", frames, scan).filter(
+    (fn) => !seen.has(fn),
+  );
+  for (const fn of fns) seen.add(fn);
+  return fns.flatMap((fn) =>
+    (scan.returns.get(fn) ?? []).flatMap((one) =>
+      one.values.flatMap((held) => innerTargets(held, one.frames, scan, seen)),
     ),
-  ];
+  );
+}
+
+function tweenTargets(tween: Tweened, scan: Scan): Target[] {
+  const value = argValue(tween.target);
+  const lists = isAst(value) ? listsIn(value, tween.frames, scan, new Set()) : [];
+  return [[tween.target, tween.frames], ...lists];
 }
 
 const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one === ANY);
@@ -1340,7 +1358,7 @@ const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one 
 function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
   const given = placesGiven(source, scan);
   const held = each ? project(given, [ANY]) : given;
-  for (const [target, frames] of flattenedTargets(tween.target, tween.frames, scan, new Set()))
+  for (const [target, frames] of tweenTargets(tween, scan))
     for (const object of placesOf(target, frames, scan))
       scan.aliases.write(object, inList(object.at) ? [...object.at, key] : [key], source, held);
 }
