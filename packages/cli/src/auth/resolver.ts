@@ -16,6 +16,7 @@ import {
   isHeaderSafe,
   readStore,
   readStoreSnapshot,
+  grantIdentity,
   sameLogoutEpoch,
   type OAuthTokens,
 } from "./store.js";
@@ -60,6 +61,8 @@ interface OAuthCredential {
   refreshable: boolean;
   storeGeneration?: string;
   loginId?: string;
+  /** `grantIdentity` of the saved grant this credential came from. */
+  grant?: string;
 }
 
 export type ResolvedCredential = ApiKeyCredential | OAuthCredential;
@@ -186,10 +189,14 @@ function boundToThisClient(tokens: Parameters<typeof assertOAuthIdentity>[0]): b
 let loginRefreshFailed = false;
 
 export interface RefreshRecoveryPrior {
-  accessToken?: string;
-  refreshToken?: string;
+  grant?: string;
   loginId?: string;
   storeGeneration?: string;
+}
+
+export function recoveryPriorOf(credential: OAuthCredential): RefreshRecoveryPrior {
+  const { grant, loginId, storeGeneration } = credential;
+  return { grant, loginId, storeGeneration };
 }
 
 export interface RefreshRecoveryOptions {
@@ -206,7 +213,7 @@ function isSameRefreshedGrant(
   if (snapshot.generation === prior.storeGeneration) return false;
   if (!sameLogoutEpoch(snapshot.generation, prior.storeGeneration)) return false;
   if (oauth.login_id !== prior.loginId) return false;
-  return prior.accessToken === undefined || oauth.access_token !== prior.accessToken;
+  return prior.grant !== undefined && grantIdentity(oauth) !== prior.grant;
 }
 
 function recoverSameLogin(
@@ -235,14 +242,7 @@ function storeStillMatchesPrior(
 }
 
 function stillTheRefusedGrant(current: OAuthTokens, prior: RefreshRecoveryPrior): boolean {
-  if (prior.refreshToken === undefined && prior.loginId === undefined) return false;
-  const same = (field: string | undefined, was: string | undefined) =>
-    was === undefined || field === was;
-  return (
-    same(current.access_token, prior.accessToken) &&
-    same(current.refresh_token, prior.refreshToken) &&
-    same(current.login_id, prior.loginId)
-  );
+  return prior.grant !== undefined && grantIdentity(current) === prior.grant;
 }
 
 /**
@@ -319,6 +319,7 @@ function pickOAuth(
   if (tokens.scope) out.scope = tokens.scope;
   if (generation) out.storeGeneration = generation;
   if (tokens.login_id) out.loginId = tokens.login_id;
+  out.grant = grantIdentity(tokens);
   return out;
 }
 
@@ -337,6 +338,7 @@ export function applyRefreshedOAuth(
     ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
     ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
     ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
+    grant: grantIdentity(fresh),
   };
 }
 

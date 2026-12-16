@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ownedProfile, writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { persistFreshOAuth as persistAt } from "../../auth/oauth.js";
-import { storeGeneration, type OAuthTokens } from "../../auth/store.js";
+import { grantIdentity, readStore, storeGeneration, type OAuthTokens } from "../../auth/store.js";
 
 const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
 import { consumeCommandResult } from "../../utils/commandResult.js";
@@ -452,7 +452,7 @@ describe("auth status — persisted user block surface", () => {
       },
     );
 
-    it("forwards expectedLoginId when retrying an unauthenticated status check", async () => {
+    it("forwards the saved grant when retrying an unauthenticated status check", async () => {
       const expires_at = new Date(Date.now() + 3_600_000).toISOString();
       await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
       probeState.triggerRefresh = true;
@@ -461,8 +461,7 @@ describe("auth status — persisted user block surface", () => {
       expect(probeState.refreshCalls[0]).toMatchObject({
         rt: "rt",
         opts: {
-          expectedAccessToken: "at",
-          expectedLoginId: expect.any(String),
+          expectedGrant: grantIdentity((await readStore()).credentials.oauth!),
         },
       });
     });

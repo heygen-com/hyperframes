@@ -34,6 +34,7 @@ const login = (id: string, token: string, gen = "epoch-1/write-3:bbbb"): OAuthCr
   ...oauth(token),
   loginId: id,
   storeGeneration: gen,
+  grant: `grant-${id}-${token}`,
 });
 /** The next refresh commits `token` for `loginId` and the file then holds it. */
 const refreshCommits = (loginId: string, token: string, gen = "epoch-1/write-3:bbbb") =>
@@ -82,8 +83,7 @@ describe("share OAuth identity", () => {
       "rt-1",
       expect.objectContaining({
         expectedGeneration: "epoch-1/write-1:aaaa",
-        expectedAccessToken: "old",
-        expectedLoginId: "login-1",
+        expectedGrant: "grant-login-1-old",
       }),
     );
   });

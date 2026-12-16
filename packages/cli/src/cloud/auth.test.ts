@@ -310,6 +310,20 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
       });
     });
 
+    // fails without the fix: a file from before revisions matched on its tokens alone after an expiry-only change.
+    it("sends nothing for a caller whose file changed only its expiry since it was read", async () => {
+      await writeLegacyFile();
+      const prior = await resolveCredential();
+      await updateStore(await storeGeneration(), async (read) => {
+        const { oauth } = (await read()).credentials;
+        return { oauth: { ...oauth!, expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+      });
+      const fetchMock = vi.fn(async () => tokenResponse());
+      vi.stubGlobal("fetch", fetchMock);
+      await expect(forceRefreshCredentials(prior)).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
     it("refuses the shell key when a logout lands during the refused refresh", async () => {
       await writeLegacyFile();
       process.env["HEYGEN_API_KEY"] = "env-key";
@@ -342,8 +356,53 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
         return new Response("invalid_grant", { status: 400 });
       }),
     );
-    await expect(forceRefreshCredentials(prior, { envFallback: true })).rejects.toMatchObject({
-      code: "REFRESH_FAILED",
+    expect(await forceRefreshCredentials(prior, { envFallback: true })).toMatchObject({
+      type: "oauth",
+      refresh_token: "rt-rotated",
+    });
+  });
+
+  describe("after a renewal that changed only the expiry", () => {
+    const renewal = () =>
+      new Response(JSON.stringify({ access_token: "at0", expires_in: 3600 }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+
+    // fails without the fix: the stale caller matched the renewed grant's tokens and exchanged again.
+    it("takes the renewed login for a caller that read the earlier one, without a second exchange", async () => {
+      await persistFreshOAuth({
+        access_token: "at0",
+        refresh_token: "rt0",
+        expires_at: anHourAgo(),
+      });
+      const stale = await resolveCredential();
+      const fetchMock = vi.fn(async () => renewal());
+      vi.stubGlobal("fetch", fetchMock);
+      await forceRefreshCredentials(await resolveCredential());
+      const adopted = await forceRefreshCredentials(stale);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(adopted).toMatchObject({ type: "oauth", access_token: "at0" });
+    });
+
+    // fails without the fix: the old grant's tokens still matched, so its refusal picked the shell key.
+    it("never switches to the shell key when a renewal saved a newer expiry before the refusal", async () => {
+      await persistFreshOAuth({ access_token: "at0", refresh_token: "rt0" });
+      process.env["HEYGEN_API_KEY"] = "env-key";
+      const prior = await resolveCredential();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async () => {
+          await updateStore(await storeGeneration(), async (read) => {
+            const { oauth } = (await read()).credentials;
+            const later = new Date(Date.now() + 3_600_000).toISOString();
+            return { oauth: { ...oauth!, expires_at: later } };
+          });
+          return new Response("invalid_grant", { status: 400 });
+        }),
+      );
+      const after = await forceRefreshCredentials(prior, { envFallback: true });
+      expect(after).toMatchObject({ type: "oauth", access_token: "at0" });
     });
   });
 

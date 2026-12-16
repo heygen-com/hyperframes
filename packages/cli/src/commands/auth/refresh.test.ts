@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthError } from "../../auth/errors.js";
+import { grantIdentity } from "../../auth/store.js";
 
 const refresh = vi.hoisted(() => ({
   error: null as Error | null,
@@ -32,7 +33,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it("forwards expectedLoginId alongside expectedGeneration and expectedAccessToken", async () => {
+it("forwards the saved grant alongside expectedGeneration", async () => {
   vi.spyOn(console, "log").mockImplementation(() => {});
   await refreshCommand.run?.({ args: {}, rawArgs: [] } as never);
   expect(refresh.calls).toEqual([
@@ -40,8 +41,11 @@ it("forwards expectedLoginId alongside expectedGeneration and expectedAccessToke
       rt: "stored",
       opts: {
         expectedGeneration: "gen-1",
-        expectedAccessToken: "at-1",
-        expectedLoginId: "login-refresh-1",
+        expectedGrant: grantIdentity({
+          access_token: "at-1",
+          refresh_token: "stored",
+          login_id: "login-refresh-1",
+        }),
       },
     },
   ]);

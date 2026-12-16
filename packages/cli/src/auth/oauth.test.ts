@@ -5,6 +5,7 @@ import { setupTempAuthEnv } from "./_test-utils.js";
 import { openBrowser } from "./browser.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS } from "./client.js";
 import { isAuthError } from "./errors.js";
+import { withUserInfo } from "./user.js";
 import { startLoopback } from "./loopback.js";
 import {
   _chooseRefreshForTests,
@@ -19,6 +20,7 @@ import {
 } from "./oauth.js";
 import {
   deleteStore,
+  grantIdentity,
   readStore,
   storeGeneration,
   updateStore,
@@ -86,6 +88,8 @@ async function loginWithTokens(body: Record<string, unknown>) {
   });
   return (await readStore()).credentials;
 }
+
+const grantNow = async () => grantIdentity((await readStore()).credentials.oauth!);
 
 async function writeStore(credentials: Credentials): Promise<void> {
   await writeUnboundStore({
@@ -351,7 +355,7 @@ describe("auth/oauth", () => {
           }));
         await refreshTokens("legacy_rt", {
           expectedGeneration: await storeGeneration(),
-          expectedAccessToken: "legacy_at",
+          expectedGrant: await grantNow(),
           fetchImpl: tokenFetchAfter(keySave),
         });
         const { credentials } = await readStore();
@@ -368,7 +372,7 @@ describe("auth/oauth", () => {
         await expect(
           refreshTokens("legacy_rt", {
             expectedGeneration: await storeGeneration(),
-            expectedAccessToken: "legacy_at",
+            expectedGrant: await grantNow(),
             fetchImpl: tokenFetchAfter(() => deleteStore()),
           }),
         ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
@@ -380,10 +384,11 @@ describe("auth/oauth", () => {
         await writeLegacyFile();
         const calls: string[] = [];
         const gen = await storeGeneration();
+        const grant = await grantNow();
         const call = () =>
           refreshTokens("legacy_rt", {
             expectedGeneration: gen,
-            expectedAccessToken: "legacy_at",
+            expectedGrant: grant,
             fetchImpl,
           });
         let late!: Promise<OAuthTokens>;
@@ -404,16 +409,17 @@ describe("auth/oauth", () => {
         await writeLegacyFile();
         const calls: string[] = [];
         const gen = await storeGeneration();
+        const grant = await grantNow();
         const fetchImpl = tokenFetchAfter(async () => {}, calls);
         const [a, b] = await Promise.all([
           refreshTokens("legacy_rt", {
             expectedGeneration: gen,
-            expectedAccessToken: "legacy_at",
+            expectedGrant: grant,
             fetchImpl,
           }),
           refreshTokens("legacy_rt", {
             expectedGeneration: gen,
-            expectedAccessToken: "legacy_at",
+            expectedGrant: grant,
             fetchImpl,
           }),
         ]);
@@ -421,6 +427,40 @@ describe("auth/oauth", () => {
         expect(a?.access_token).toBe("new_at");
         expect(b?.access_token).toBe("new_at");
         expect((await readStore()).credentials.user).toEqual(legacyProfile);
+      });
+    });
+
+    describe("the saved grant's revision", () => {
+      const renew = (calls: string[]) =>
+        (async () => {
+          calls.push("token");
+          return Response.json({ access_token: "at1", refresh_token: "rt1", expires_in: 3600 });
+        }) as unknown as typeof fetch;
+
+      it("is kept by unrelated API-key and profile writes, so the caller still refreshes", async () => {
+        await writeStore({ oauth: { access_token: "at0", refresh_token: "rt0" } });
+        await refreshTokens("rt0", {
+          expectedGrant: await grantNow(),
+          fetchImpl: tokenFetch({ access_token: "at0b", refresh_token: "rt0b", expires_in: 1 }),
+        });
+        const { revision } = (await readStore()).credentials.oauth!;
+        const opts = {
+          expectedGeneration: await storeGeneration(),
+          expectedGrant: await grantNow(),
+        };
+        await updateStore(await storeGeneration(), async (read) => ({
+          ...(await read()).credentials,
+          api_key: "hg_new",
+        }));
+        await updateStore(await storeGeneration(), async (read) => {
+          const { credentials } = await read();
+          const owner = { type: "oauth" as const, login_id: credentials.oauth!.login_id! };
+          return withUserInfo(credentials, { email: "me@example.com" }, owner);
+        });
+        expect((await readStore()).credentials.oauth?.revision).toBe(revision);
+        const calls: string[] = [];
+        await refreshTokens("rt0b", { ...opts, fetchImpl: renew(calls) });
+        expect(calls).toEqual(["token"]);
       });
     });
 
@@ -451,7 +491,7 @@ describe("auth/oauth", () => {
       const lateAndFirst = async (fetchImpl: typeof fetch, between: () => Promise<unknown>) => {
         await writeStore({ oauth: seed });
         const started = await storeGeneration();
-        const opts = { expectedGeneration: started, expectedAccessToken: "at0", fetchImpl };
+        const opts = { expectedGeneration: started, expectedGrant: await grantNow(), fetchImpl };
         const release = holdNextRead();
         const late = refreshTokens("rt0", opts);
         const first = await refreshTokens("rt0", opts);
@@ -509,8 +549,8 @@ describe("auth/oauth", () => {
           { access_token: "at1", refresh_token: "rt1" },
           { access_token: "at2", refresh_token: "rt2" },
         ]);
-        const { late } = await lateAndFirst(fetchImpl, () =>
-          refreshTokens("rt1", { expectedAccessToken: "at1", fetchImpl }),
+        const { late } = await lateAndFirst(fetchImpl, async () =>
+          refreshTokens("rt1", { expectedGrant: await grantNow(), fetchImpl }),
         );
         await expect(late).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
         expect(calls).toEqual(["token", "token"]);
@@ -522,10 +562,9 @@ describe("auth/oauth", () => {
         await writeStore({ oauth: seed });
         const calls: string[] = [];
         const fetchImpl = exchange(calls, [{ access_token: "at0" }, { access_token: "at0" }]);
-        const opts = { expectedAccessToken: "at0", fetchImpl };
-        await refreshTokens("rt0", opts);
+        await refreshTokens("rt0", { expectedGrant: await grantNow(), fetchImpl });
         expect((await readStore()).credentials.oauth).toMatchObject(seed);
-        await refreshTokens("rt0", opts);
+        await refreshTokens("rt0", { expectedGrant: await grantNow(), fetchImpl });
         expect(calls).toEqual(["token", "token"]);
       });
 
@@ -542,7 +581,7 @@ describe("auth/oauth", () => {
           await answered;
           return Response.json({ access_token: "at1", refresh_token: "rt1" });
         }) as unknown as typeof fetch;
-        const opts = { expectedAccessToken: "at0", fetchImpl };
+        const opts = { expectedGrant: await grantNow(), fetchImpl };
         const [a, b] = await Promise.all([
           _chooseRefreshForTests("rt0", opts),
           _chooseRefreshForTests("rt0", opts),
@@ -765,6 +804,7 @@ describe("auth/oauth", () => {
         },
       });
       const g1 = await storeGeneration();
+      const grant1 = await grantNow();
       let hitServer!: () => void;
       const atServer = new Promise<void>((resolve) => {
         hitServer = resolve;
@@ -791,7 +831,7 @@ describe("auth/oauth", () => {
       const first = refreshTokens("pre_key_rt", {
         fetchImpl,
         expectedGeneration: g1,
-        expectedAccessToken: "old_at",
+        expectedGrant: grant1,
       });
       await atServer;
       await updateStore(g1, async (read) => ({
@@ -802,7 +842,7 @@ describe("auth/oauth", () => {
       const second = refreshTokens("pre_key_rt", {
         fetchImpl,
         expectedGeneration: g1,
-        expectedAccessToken: "old_at",
+        expectedGrant: grant1,
         onPersisted: (gen) => {
           preWriteCallerGen = gen;
         },
@@ -1928,8 +1968,7 @@ describe("auth/oauth", () => {
       await expect(
         refreshTokens("same-rt", {
           expectedGeneration: genEpoch1,
-          expectedAccessToken: "same-at",
-          expectedLoginId: loginId1,
+          expectedGrant: grantIdentity(before.credentials.oauth!),
           fetchImpl: entryFetch,
         }),
       ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
@@ -1937,6 +1976,7 @@ describe("auth/oauth", () => {
 
       // 2. Commit epoch check: logout + re-install during /oauth/token fails closed at commit.
       const genEpoch2 = await storeGeneration();
+      const grant2 = await grantNow();
       const commitFetch = vi.fn(async () => {
         await deleteStore();
         await writeStore({
@@ -1960,8 +2000,7 @@ describe("auth/oauth", () => {
       await expect(
         refreshTokens("same-rt", {
           expectedGeneration: genEpoch2,
-          expectedAccessToken: "same-at",
-          expectedLoginId: loginId1,
+          expectedGrant: grant2,
           fetchImpl: commitFetch,
         }),
       ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
@@ -1979,7 +2018,7 @@ describe("auth/oauth", () => {
       const legacyGen = await storeGeneration();
       const refreshed = await refreshTokens("legacy-rt", {
         expectedGeneration: legacyGen,
-        expectedAccessToken: "legacy-at",
+        expectedGrant: await grantNow(),
         fetchImpl: vi.fn(
           async () =>
             new Response(

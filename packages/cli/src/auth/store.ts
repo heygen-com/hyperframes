@@ -39,6 +39,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "client_id",
   "token_endpoint",
   "login_id",
+  "revision",
 ]);
 /** Keys this CLI version models inside the `user` sub-object. */
 const KNOWN_USER_KEYS = new Set(["email", "first_name", "last_name", "username", "owner"]);
@@ -54,6 +55,8 @@ export interface OAuthTokens {
   token_endpoint?: string;
   /** Set by each new sign-in and kept by refreshes: tells "refreshed" from "signed in again". */
   login_id?: string;
+  /** New on every sign-in and refresh this CLI saves, kept by unrelated writes. */
+  revision?: string;
   /** Unknown/future keys captured for cross-CLI round-trip. */
   [UNKNOWN]?: Record<string, unknown>;
 }
@@ -219,6 +222,21 @@ function taggedEpochOf(generation: string): string | null {
 /** An untagged file's epoch comes from its exact bytes, so restoring identical old-format bytes restores it. */
 export function logoutEpochOf(generation: string): string {
   return taggedEpochOf(generation) ?? `legacy-${generation.replace(/[:/]/g, "-")}`;
+}
+
+/** One saved grant: its revision, and for a file from before revisions, every field that names it. */
+export function grantIdentity(grant: OAuthTokens): string {
+  const { revision, login_id, access_token, refresh_token, expires_at, client_id, token_endpoint } =
+    grant;
+  return JSON.stringify([
+    revision,
+    login_id,
+    access_token,
+    refresh_token,
+    expires_at,
+    client_id,
+    token_endpoint,
+  ]);
 }
 
 export function sameLogoutEpoch(a: string, b: string): boolean {
@@ -829,6 +847,7 @@ const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
   ["login_id", "non_empty"],
+  ["revision", "non_empty"],
   ["refresh_token", "header_safe"],
   ["expires_at", "non_empty"],
   ["scope", "non_empty"],
@@ -988,16 +1007,21 @@ function serializeCredentials(c: Credentials): Record<string, unknown> {
   return out;
 }
 
+const SERIALIZED_OAUTH_KEYS = [
+  "refresh_token",
+  "expires_at",
+  "scope",
+  "token_type",
+  "client_id",
+  "token_endpoint",
+  "login_id",
+  "revision",
+] as const;
+
 function serializeOAuth(o: OAuthTokens): Record<string, unknown> {
   const oauth: Record<string, unknown> = { ...(o[UNKNOWN] ?? {}) };
   oauth["access_token"] = o.access_token;
-  if (o.refresh_token) oauth["refresh_token"] = o.refresh_token;
-  if (o.expires_at) oauth["expires_at"] = o.expires_at;
-  if (o.scope) oauth["scope"] = o.scope;
-  if (o.token_type) oauth["token_type"] = o.token_type;
-  if (o.client_id) oauth["client_id"] = o.client_id;
-  if (o.token_endpoint) oauth["token_endpoint"] = o.token_endpoint;
-  if (o.login_id) oauth["login_id"] = o.login_id;
+  for (const key of SERIALIZED_OAUTH_KEYS) if (o[key]) oauth[key] = o[key];
   return oauth;
 }
 

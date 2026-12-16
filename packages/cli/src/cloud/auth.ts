@@ -19,8 +19,8 @@ import { refreshTokens } from "../auth/oauth.js";
 import {
   afterRefreshFailure,
   applyRefreshedOAuth,
+  recoveryPriorOf,
   resolveCredential,
-  type RefreshRecoveryPrior,
   type ResolvedCredential,
 } from "../auth/resolver.js";
 
@@ -58,15 +58,6 @@ export function resolveCloudBaseUrl(): string {
   return apiBaseUrl();
 }
 
-function priorOf(credential: Extract<ResolvedCredential, { type: "oauth" }>): RefreshRecoveryPrior {
-  return {
-    accessToken: credential.access_token,
-    refreshToken: credential.refresh_token,
-    loginId: credential.loginId,
-    storeGeneration: credential.storeGeneration,
-  };
-}
-
 async function refreshOAuthCredential(
   credential: Extract<ResolvedCredential, { type: "oauth" }>,
   opts: RefreshIfNeededOptions,
@@ -77,8 +68,7 @@ async function refreshOAuthCredential(
     const fresh = credential.storeGeneration
       ? await refreshTokens(credential.refresh_token, {
           expectedGeneration: credential.storeGeneration,
-          expectedAccessToken: credential.access_token,
-          expectedLoginId: credential.loginId,
+          expectedGrant: credential.grant,
           onPersisted: (gen) => {
             nextGeneration = gen;
           },
@@ -86,7 +76,7 @@ async function refreshOAuthCredential(
       : await refreshTokens(credential.refresh_token);
     return applyRefreshedOAuth(credential, fresh, nextGeneration);
   } catch (err) {
-    return await afterRefreshFailure(err, priorOf(credential), {
+    return await afterRefreshFailure(err, recoveryPriorOf(credential), {
       envFallback: opts.envFallback === true,
     });
   }

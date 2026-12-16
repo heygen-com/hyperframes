@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
-import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
-import { deleteStore, type Credentials } from "./store.js";
+import {
+  afterRefreshFailure,
+  recoveryPriorOf,
+  resolveCredential,
+  tryResolveCredential,
+} from "./resolver.js";
+import { deleteStore, grantIdentity, type Credentials } from "./store.js";
 import { writeStore as writeUnboundStore } from "./_test-utils.js";
 import {
   inheritProjectEnvOrigins,
@@ -104,11 +109,7 @@ describe("auth/resolver", () => {
     const prior = await resolveCredential();
     expect(prior).toMatchObject({ type: "oauth", loginId: "login-1" });
     if (prior.type !== "oauth") throw new Error("expected oauth");
-    const priorRef = {
-      refreshToken: prior.refresh_token,
-      loginId: prior.loginId,
-      storeGeneration: prior.storeGeneration,
-    };
+    const priorRef = recoveryPriorOf(prior);
 
     const refused = ErrRefreshFailed("invalid_grant", { refused: true });
     await expect(
@@ -161,13 +162,7 @@ describe("auth/resolver", () => {
         login_id: "login-1",
       },
     });
-    expect(
-      await afterRefreshFailure(ErrLoginChanged(), {
-        refreshToken: prior.refresh_token,
-        loginId: prior.loginId,
-        storeGeneration: prior.storeGeneration,
-      }),
-    ).toMatchObject({
+    expect(await afterRefreshFailure(ErrLoginChanged(), recoveryPriorOf(prior))).toMatchObject({
       type: "oauth",
       access_token: "fresh-at",
       loginId: "login-1",
@@ -187,11 +182,7 @@ describe("auth/resolver", () => {
     });
     const prior = await resolveCredential();
     if (prior.type !== "oauth") throw new Error("expected oauth");
-    const priorRef = {
-      refreshToken: prior.refresh_token,
-      loginId: prior.loginId,
-      storeGeneration: prior.storeGeneration,
-    };
+    const priorRef = recoveryPriorOf(prior);
 
     // Another account signs in on disk.
     await writeStore({
@@ -249,12 +240,7 @@ describe("auth/resolver", () => {
     );
     const prior = await resolveCredential();
     if (prior.type !== "oauth") throw new Error("expected oauth");
-    const priorRef = {
-      refreshToken: prior.refresh_token,
-      loginId: prior.loginId,
-      storeGeneration: prior.storeGeneration,
-      accessToken: prior.access_token,
-    };
+    const priorRef = recoveryPriorOf(prior);
     const refused = ErrRefreshFailed("invalid_grant", { refused: true });
     expect(await afterRefreshFailure(refused, priorRef, { envFallback: true })).toEqual({
       type: "api_key",
@@ -283,11 +269,7 @@ describe("auth/resolver", () => {
     const prior = await resolveCredential();
     if (prior.type !== "oauth") throw new Error("expected oauth");
     await expect(
-      afterRefreshFailure(ErrLoginChanged(), {
-        refreshToken: prior.refresh_token,
-        loginId: prior.loginId,
-        storeGeneration: prior.storeGeneration,
-      }),
+      afterRefreshFailure(ErrLoginChanged(), recoveryPriorOf(prior)),
     ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
@@ -495,16 +477,7 @@ describe("auth/resolver", () => {
       if (prior.type !== "oauth") throw new Error("expected oauth");
       const refused = ErrRefreshFailed("invalid_grant", { refused: true });
       await expect(
-        afterRefreshFailure(
-          refused,
-          {
-            accessToken: prior.access_token,
-            refreshToken: prior.refresh_token,
-            loginId: prior.loginId,
-            storeGeneration: prior.storeGeneration,
-          },
-          { envFallback: true },
-        ),
+        afterRefreshFailure(refused, recoveryPriorOf(prior), { envFallback: true }),
       ).rejects.toBe(refused);
       expect(await resolveCredential()).toMatchObject({ type: "oauth", refreshable: true });
     });
@@ -847,6 +820,11 @@ describe("applyRefreshedOAuth", () => {
       scope: "new-scope",
       storeGeneration: "epoch-1/write-2:bbbb",
       refreshable: false,
+      grant: grantIdentity({
+        access_token: "new-at",
+        expires_at: "2026-02-01T00:00:00.000Z",
+        scope: "new-scope",
+      }),
     });
   });
 

@@ -50,6 +50,7 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  grantIdentity,
   logoutEpochOf,
   readStore,
   readStoreSnapshot,
@@ -115,8 +116,8 @@ export interface AuthorizeFlowResult {
 export interface RefreshOptions {
   fetchImpl?: typeof fetch;
   expectedGeneration?: string;
-  expectedAccessToken?: string;
-  expectedLoginId?: string;
+  /** The caller's grant (`grantIdentity`): a changed file is refreshed only while it still holds this grant. */
+  expectedGrant?: string;
   onPersisted?: (generation: string) => void;
 }
 
@@ -528,18 +529,6 @@ const refreshing = new Map<string, Promise<RefreshResult>>();
 const lastCommitted = new Map<string, { key: string; result: RefreshResult; seq: number }>();
 let commits = 0;
 
-function grantIdentity(grant: OAuthTokens): string {
-  const { login_id, access_token, refresh_token, expires_at, client_id, token_endpoint } = grant;
-  return JSON.stringify([
-    login_id,
-    access_token,
-    refresh_token,
-    expires_at,
-    client_id,
-    token_endpoint,
-  ]);
-}
-
 function refreshKey(target: RefreshTarget): string {
   return `${credentialPath()}\0${logoutEpochOf(target.started)}\0${grantIdentity(target.grant)}`;
 }
@@ -664,10 +653,9 @@ function matchesRefreshTarget(
   opts: RefreshOptions,
 ): grant is OAuthTokens {
   if (!grant || grant.refresh_token !== refresh_token) return false;
-  if (opts.expectedLoginId !== undefined && grant.login_id !== opts.expectedLoginId) return false;
+  if (opts.expectedGrant !== undefined && grantIdentity(grant) !== opts.expectedGrant) return false;
   if (generation === started) return true;
-  if (!sameLogoutEpoch(generation, started)) return false;
-  return opts.expectedAccessToken !== undefined && grant.access_token === opts.expectedAccessToken;
+  return opts.expectedGrant !== undefined && sameLogoutEpoch(generation, started);
 }
 
 async function readRefreshTarget(
@@ -964,13 +952,15 @@ function nextOAuthRecord(
   tokens: OAuthTokens,
   refreshed: boolean,
 ): OAuthTokens {
-  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+  const revision = randomUUID();
+  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID(), revision };
   return {
     ...existing,
     ...tokens,
     expires_at: tokens.expires_at,
     ...oauthIdentity(),
     login_id: existing?.login_id ?? randomUUID(),
+    revision,
   };
 }
 
@@ -1020,7 +1010,10 @@ async function verifiedSession(
     credentials = {};
   }
   return withUserInfo(
-    { ...credentials, oauth: { ...tokens, login_id: loginId, ...oauthIdentity() } },
+    {
+      ...credentials,
+      oauth: { ...tokens, login_id: loginId, ...oauthIdentity(), revision: randomUUID() },
+    },
     user,
     { type: "oauth", login_id: loginId },
   );
