@@ -1547,6 +1547,7 @@
   letter-spacing: 0.01em;
   white-space: nowrap;
   cursor: pointer;
+  text-decoration: none;
   transition:
     transform 0.15s var(--hf-dc-ease),
     text-shadow 0.3s var(--hf-dc-ease);

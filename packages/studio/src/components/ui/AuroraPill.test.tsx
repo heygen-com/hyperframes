@@ -2,7 +2,7 @@
 
 import React from "react";
 import { afterEach, expect, it } from "vitest";
-import { AuroraPill } from "../../ui";
+import { AuroraPill, AuroraPillLink } from "../../ui";
 import { DesktopInstallPill } from "../desktop-card/DesktopInstallPill";
 import { cleanupMounted, mountHost } from "./mountHost.testHelpers";
 
@@ -45,4 +45,18 @@ it("the app offer's pill keeps its words, title and dialog role", () => {
   expect(button.getAttribute("aria-haspopup")).toBe("dialog");
   expect(button.dataset.testid).toBe("header-open-in-desktop");
   expect(button.querySelector(".hf-trim-shine")?.textContent).toBe("Make editing easier");
+});
+
+// fails without the fix: the pill was only a button, so a pill that goes somewhere lost open-in-new-tab and copy-link.
+it("a pill that goes somewhere is a real link with the pill's face and words to shine", () => {
+  const host = mountHost(
+    <AuroraPillLink href="/download?src=menu" className="extra" shine="Install">
+      Install
+    </AuroraPillLink>,
+  );
+  const link = host.querySelector("a")!;
+  expect(host.querySelector("button")).toBeNull();
+  expect(link.getAttribute("href")).toBe("/download?src=menu");
+  expect(link.className.split(" ")).toEqual(["hf-trim", "hf-aurora", "extra"]);
+  expect(link.querySelector(".hf-trim-shine")?.textContent).toBe("Install");
 });
