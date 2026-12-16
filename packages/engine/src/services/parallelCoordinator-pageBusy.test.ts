@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
-type Stage = "setup" | "capture" | "together" | "deadline";
+type Stage = "setup" | "capture" | "together" | "peer abort";
 const pool = vi.hoisted(() => ({
   failures: [] as readonly Error[],
   stage: "setup" as Stage,
@@ -30,12 +30,11 @@ vi.mock("./frameCapture.js", () => ({
     await pool.allCapturing;
     if (pool.stage === "capture") await pool.closed[session.workerId + 1]?.promise;
     const failure = pool.failures[session.workerId];
-    // A busy page's verdict sits on its session: a capture call that settles rethrows it, one the pool's own
-    // deadline cuts short ends on the closed page's error instead.
+    // A busy page's verdict sits on its session, and a capture call that settles rethrows it. In "peer abort" a later
+    // worker's page is marked busy but its call is still open when the pool stops it.
     if (failure instanceof PageScriptBusyError)
       Object.assign(session, { pageUnresponsive: failure });
-    if (pool.stage === "deadline" && failure instanceof PageScriptBusyError)
-      throw new Error("Protocol error: page closed");
+    if (pool.stage === "peer abort" && session.workerId > 0) await new Promise(() => {});
     throw failure;
   }),
   captureFrameToBuffer: vi.fn(),
@@ -49,8 +48,9 @@ vi.mock("./frameCapture.js", () => ({
 import { executeParallelCapture } from "./parallelCoordinator.js";
 
 /** The pool's failure for `failures`, one per worker. "setup": worker 0's setup throws its own, as the peer-abort test
- * does, and stops its peers. "together": every worker captures, then all fail at once; "deadline": the same, a busy one
- * cut short by the pool. "capture": the same, the last first and each other once the one after it is closed. */
+ * does, and stops its peers. "together": every worker captures, then all fail at once; "peer abort": the same, but a
+ * later worker's busy call is still open when the pool stops it. "capture": the same, the last first and each other
+ * once the one after it is closed. */
 async function poolFailure(failures: readonly Error[], stage: Stage): Promise<unknown> {
   const root = mkdtempSync(join(tmpdir(), "hf-page-busy-"));
   const capturing = Promise.withResolvers<void>();
@@ -95,7 +95,7 @@ describe("a pool whose page script kept a page busy", () => {
 
   it.each([
     ["together", /\(1 other worker was stopped after this failure\)$/],
-    ["deadline", /Worker 0: .*; Worker 1: /],
+    ["peer abort", /Worker 0: .*; Worker 1: /],
   ] as const)("says so when every worker's page went busy at once (%s)", async (stage, named) => {
     const failure = await poolFailure(
       [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],

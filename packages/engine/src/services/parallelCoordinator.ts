@@ -272,8 +272,12 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
+/** The workers that failed of their own cause, not stopped after another's failure. */
+const ownFailures = (errors: WorkerResult[]) =>
+  errors.filter((result) => result.failure?.kind !== "cancelled");
+
 export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+  const causes = ownFailures(errors);
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -1488,7 +1492,7 @@ export async function executeParallelCapture(
       representative && !errors.some((result) => result.failure === representative)
         ? `${representative.message}; `
         : "";
-    const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+    const causes = ownFailures(errors);
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
