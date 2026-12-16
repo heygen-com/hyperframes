@@ -242,6 +242,7 @@ interface Group {
 
 /** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
 const RACY_MS = 2000;
+const NAMED_SWEEP_MAX = 512;
 const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
   `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
 const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
@@ -1805,7 +1806,9 @@ class Engine {
   }
 
   takeScope(): Set<string> | null {
-    const scope = this.nextSweepReadsAll ? null : this.namedSinceLastSweep;
+    // ponytail: past this many names one walk of the folder costs less than a stat per name.
+    const many = this.namedSinceLastSweep.size > NAMED_SWEEP_MAX;
+    const scope = this.nextSweepReadsAll || many ? null : this.namedSinceLastSweep;
     this.namedSinceLastSweep = new Set();
     if (!scope) this.nextSweepReadsAll = !this.options.watchesChanges;
     return scope;

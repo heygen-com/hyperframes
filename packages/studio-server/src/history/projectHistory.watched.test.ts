@@ -100,8 +100,7 @@ describe("a host that watches the folder: claims and watch events read the named
     const files = Object.fromEntries(
       Array.from({ length: 2000 }, (_, i) => [`assets/f${i}.bin`, `x${i}`]),
     );
-    const { history, write } = await project({ "index.html": "A", ...files }, watched);
-    listings.whole = 0;
+    const { history, write } = await settledProject({ "index.html": "A", ...files });
     write("index.html", "B");
 
     const claimed = await history.claim(you, "Element ids", ["index.html"]);
@@ -181,6 +180,21 @@ describe("a host that watches the folder: claims and watch events read the named
 
     expect(listings.whole).toBeGreaterThan(0);
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+  });
+
+  it("past 512 names one walk of the folder reads them instead", async () => {
+    const files = Object.fromEntries(
+      Array.from({ length: 600 }, (_, i) => [`assets/f${i}.txt`, `x${i}`]),
+    );
+    const { history, write } = await settledProject({ "index.html": "A", ...files });
+    for (let i = 0; i < 600; i++) {
+      write(`assets/f${i}.txt`, `y${i}`);
+      history.noteChange(`assets/f${i}.txt`);
+    }
+
+    await history.claim(you, "Edit", ["index.html"]);
+
+    expect(listings.whole).toBe(1);
   });
 
   it("names noted while a sweep is already due are all read", async () => {
