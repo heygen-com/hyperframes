@@ -175,7 +175,7 @@ function CV(opt) {
   const { T, GEO, SHIFT, CAP } = window.__CFG;
   const L = T.L, M = T.M;
   const STAGES = [{ t0: 0, l1: "", l2: "" }];     // no banner text: the captions below replace it
-  const V = CV({ title: "NODAL vs MESH", sub: "", titleSize: 80, banner: { x: 0, y: 0, w: 1080, h: 10 }, stages: STAGES, titleY: 122 + SHIFT, sheen: [M[2].src[1] + 0.4, T.mland, T.nland, T.verdict] });
+  const V = CV({ title: "NODAL vs MESH", sub: "", titleSize: 80, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: STAGES, titleY: 122 + SHIFT, sheen: [M[2].src[1] + 0.4, T.mland, T.nland, T.verdict] });
   const { RED, BLUE, PURPLE, BT, clamp, ez, seg, backOut, mix, txt, tw, glow, dot, ctx, TWO_PI, rrect } = V;
   const DUR = V.DUR, FLY = T.fly;
   const INK = "rgba(20,33,61,.86)", INKF = "rgba(20,33,61,.62)", MC = [PURPLE, BT, RED];
