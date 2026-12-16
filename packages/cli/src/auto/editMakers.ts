@@ -1287,28 +1287,52 @@ interface Tweened {
   tree: Ast;
 }
 
-const LIST_COPIES = new Set(["slice", "filter", "concat", "flat", "toSorted", "toReversed"]);
+const LIST_COPIES = new Set([
+  "slice",
+  "filter",
+  "concat",
+  "flat",
+  "toSorted",
+  "toReversed",
+  "toSpliced",
+  "with",
+]);
+
+const listCopy = (value: Ast) =>
+  value.type === "CallExpression" && LIST_COPIES.has(calledName(value.callee) ?? "");
+
+type Target = [unknown, Frame[]];
 
 const listShaped = (value: unknown): boolean =>
   isAst(value) &&
-  (value.type === "ArrayExpression" ||
-    value.type === "Identifier" ||
-    (value.type === "CallExpression" && LIST_COPIES.has(calledName(value.callee) ?? "")));
+  (value.type === "ArrayExpression" || value.type === "Identifier" || listCopy(value));
 
 function flattenedTargets(
   target: unknown,
   frames: Frame[],
   scan: Scan,
-  depth = 0,
-): [unknown, Frame[]][] {
-  const own: [unknown, Frame[]][] = [[target, frames]];
-  if (!isNamed(target) || depth > 2) return own;
-  const name = String(target.name);
+  seen: Set<string>,
+): Target[] {
+  const value = argValue(target);
+  const own: Target[] = [[value, frames]];
+  if (!isAst(value)) return own;
+  const inner = (one: unknown) =>
+    listShaped(argValue(one)) ? flattenedTargets(one, frames, scan, seen) : [];
+  if (value.type === "ArrayExpression")
+    return [...own, ...(value.elements as unknown[]).flatMap(inner)];
+  if (listCopy(value)) return [...own, ...inner((value.callee as Ast).object)];
+  if (!isNamed(value) || seen.has(String(value.name))) return own;
+  const name = String(value.name);
+  seen.add(name);
   const given = writesOf(name, frames, scan).get(name) ?? [];
-  const values = given.flatMap((one) =>
-    one.values.filter(listShaped).map((value): [Ast, Frame[]] => [value, one.frames]),
-  );
-  return [...own, ...values.flatMap(([value, at]) => flattenedTargets(value, at, scan, depth + 1))];
+  return [
+    ...own,
+    ...given.flatMap((one) =>
+      one.values
+        .filter(listShaped)
+        .flatMap((held) => flattenedTargets(held, one.frames, scan, seen)),
+    ),
+  ];
 }
 
 const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one === ANY);
@@ -1316,7 +1340,7 @@ const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one 
 function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
   const given = placesGiven(source, scan);
   const held = each ? project(given, [ANY]) : given;
-  for (const [target, frames] of flattenedTargets(tween.target, tween.frames, scan))
+  for (const [target, frames] of flattenedTargets(tween.target, tween.frames, scan, new Set()))
     for (const object of placesOf(target, frames, scan))
       scan.aliases.write(object, inList(object.at) ? [...object.at, key] : [key], source, held);
 }
@@ -1359,6 +1383,7 @@ function defaultsOf(call: Call, frames: Frame[], scan: Scan): void {
       scan.defaulted.push({ vars, frames });
 }
 
+// Every defaults on the page is judged on every tween, not only on its own timeline's: stricter than gsap.
 function defaultsInto(scan: Scan): void {
   for (const tween of scan.tweened)
     for (const { vars, frames } of scan.defaulted) varsInto(tween, vars, frames, scan);

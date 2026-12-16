@@ -79,6 +79,22 @@ describe("a tween's keys are judged on every object its target can be", () => {
     ["a named list", ...after(`const L = [P];\n  gsap.set(L, { color: ${FAR_CSS} });`)],
     ["a list method's copy", ...after(`gsap.set([P].slice(), { color: ${FAR_CSS} });`)],
     [
+      "a named list inside a list",
+      ...after(`const L = [P];\n  gsap.set([L], { color: ${FAR_CSS} });`),
+    ],
+    [
+      "a chain of named lists",
+      ...after(
+        `const A = [P];\n  const B = [[A]];\n  const D = [B];\n  gsap.set(D, { color: ${FAR_CSS} });`,
+      ),
+    ],
+    [
+      "a copy of a named list",
+      ...after(
+        `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,
+      ),
+    ],
+    [
       "a list target with a function value",
       ...after(`gsap.set([P], { color: () => ${FAR_CSS} });`),
     ],
