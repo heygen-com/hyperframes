@@ -74,8 +74,8 @@ function appFor(
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-/** A signature read that waits until `count` requests have read theirs, so every request joins the run before the test
- * acts on it: one still reading the project then would start a run of its own. */
+/** A signature read that waits until `count` requests have read theirs, so every request
+ * joins the run before the test acts on it: one still reading would start its own run. */
 function heldSignatures(count: number) {
   const all = Promise.withResolvers<void>();
   let seen = 0;
@@ -141,6 +141,7 @@ describe("project lint runs", () => {
     second.abort();
     await tick();
     expect(pool.stats().live).toBe(0);
+    expect(pool.stats().started).toBe(1);
     await Promise.allSettled(requests);
   });
 
