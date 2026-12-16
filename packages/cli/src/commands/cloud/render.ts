@@ -945,8 +945,6 @@ export interface ArchiveSize {
 }
 
 /** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
-/** A zip's size and what it was measured on. A dry run's zip holds stand-in links for media that would move, so its
- * size is only an estimate. */
 function measuredSize(
   zip: { archive?: unknown; sizeBytes: number },
   upload: OffloadOptions["upload"],
