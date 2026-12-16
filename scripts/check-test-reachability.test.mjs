@@ -253,6 +253,13 @@ test("shuffle and a literal or run-id seed keep a vitest runner's selection", ()
   assert.match(computed["scripts/parity.test.mjs"][0], /no CI runner/);
 });
 
+// fails without the fix: an escaped quote ended the quoted filter early, so the checker credited "b.test.ts".
+test("a backslash in a runner line fails closed instead of being read as quoting", () => {
+  const tree = fixture('vitest run "a \\" --sequence.shuffle \\" b"', '"**"');
+  tree["b.test.ts"] = "";
+  assert.match(check(tree)["b.test.ts"][0], /no CI runner/);
+});
+
 test("shuffle-like text inside a quoted vitest filter stays part of the filter", () => {
   const tree = fixture('vitest run "runtime --sequence.shuffle lut"', '"**"');
   tree["src/runtime --sequence.shuffle lut.test.ts"] = "";
