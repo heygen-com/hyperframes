@@ -475,7 +475,6 @@ function callable(value: unknown): boolean {
 }
 
 const FORWARD_READS = words("call apply bind");
-// gsap keeps what these are given, to run later on the target and value of any tween naming it.
 const REGISTERS = words("registerPlugin registerEffect");
 
 const tweenFunction = (node: unknown) =>

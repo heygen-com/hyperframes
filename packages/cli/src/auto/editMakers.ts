@@ -1281,18 +1281,44 @@ function tweenSets(vars: unknown, frames = false): [string, unknown][] | null {
   return sets;
 }
 
-// gsap flattens a list target, however deep, and sets each key on every object in it.
-const TWEEN_PATHS = (key: string) => [[key], [ITEM, key], [ITEM, ITEM, key]];
-
 interface Tweened {
   target: unknown;
   frames: Frame[];
   tree: Ast;
 }
 
+const LIST_COPIES = new Set(["slice", "filter", "concat", "flat", "toSorted", "toReversed"]);
+
+const listShaped = (value: unknown): boolean =>
+  isAst(value) &&
+  (value.type === "ArrayExpression" ||
+    value.type === "Identifier" ||
+    (value.type === "CallExpression" && LIST_COPIES.has(calledName(value.callee) ?? "")));
+
+function flattenedTargets(
+  target: unknown,
+  frames: Frame[],
+  scan: Scan,
+  depth = 0,
+): [unknown, Frame[]][] {
+  const own: [unknown, Frame[]][] = [[target, frames]];
+  if (!isNamed(target) || depth > 2) return own;
+  const name = String(target.name);
+  const given = writesOf(name, frames, scan).get(name) ?? [];
+  const values = given.flatMap((one) =>
+    one.values.filter(listShaped).map((value): [Ast, Frame[]] => [value, one.frames]),
+  );
+  return [...own, ...values.flatMap(([value, at]) => flattenedTargets(value, at, scan, depth + 1))];
+}
+
+const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one === ANY);
+
 function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
-  for (const path of TWEEN_PATHS(key))
-    intoObject(tween.target, tween.frames, path, source, scan, each);
+  const given = placesGiven(source, scan);
+  const held = each ? project(given, [ANY]) : given;
+  for (const [target, frames] of flattenedTargets(tween.target, tween.frames, scan))
+    for (const object of placesOf(target, frames, scan))
+      scan.aliases.write(object, inList(object.at) ? [...object.at, key] : [key], source, held);
 }
 
 function tweenSet(tween: Tweened, key: string, value: unknown, from: Frame[], scan: Scan): void {
@@ -1326,7 +1352,6 @@ function timelineDefaults(vars: unknown): unknown[] {
   return props.filter(defaultsKey).map((one) => one.value);
 }
 
-/** A timeline's `defaults`, and `gsap.defaults`, are keys of every tween that may inherit them. */
 function defaultsOf(call: Call, frames: Frame[], scan: Scan): void {
   if (call.name !== "timeline" && call.name !== "defaults") return;
   const given = call.unknown ? call.args : call.args.slice(0, 1);
