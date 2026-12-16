@@ -177,7 +177,6 @@ function buildHoverMarkup(
   return { wisps, heat };
 }
 
-/** Draws the pill's aurora fill and hover crackle on the element `innerRef` holds, calm while it is disabled. */
 function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolean) {
   const uid = `hf-trim-${useId().replace(/:/g, "")}`;
   const liveRef = useRef<{
@@ -302,11 +301,9 @@ function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolea
   }, [disabled, innerRef]);
 }
 
-/** Whether a pill's props disable it. */
 const disabledBy = (props: { disabled?: boolean; "aria-disabled"?: boolean | "true" | "false" }) =>
   Boolean(props.disabled) || props["aria-disabled"] === true || props["aria-disabled"] === "true";
 
-/** Sets both the pill's own ref and the caller's. */
 function bothRefs<T>(innerRef: MutableRefObject<T | null>, forwardedRef: ForwardedRef<T>) {
   return (node: T | null) => {
     innerRef.current = node;
@@ -315,7 +312,6 @@ function bothRefs<T>(innerRef: MutableRefObject<T | null>, forwardedRef: Forward
   };
 }
 
-/** The pill's face: its words, and the words the hover's sweep runs over. */
 const PillFace = ({ children, shine }: { children: ReactNode; shine: string | undefined }) => (
   <span className="hf-trim-label">
     {children}
@@ -353,11 +349,9 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
 
 export interface AuroraPillLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
   href: string;
-  /** The words the hover's green sweep runs over, as on the button. */
   shine?: string;
 }
 
-/** The aurora pill as a link, for a pill that goes somewhere: it opens in a new tab and copies like any link. */
 export const AuroraPillLink = forwardRef<HTMLAnchorElement, AuroraPillLinkProps>(
   function AuroraPillLink({ shine, className, children, ...rest }, forwardedRef) {
     const innerRef = useRef<HTMLAnchorElement | null>(null);
