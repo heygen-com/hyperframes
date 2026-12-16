@@ -2,7 +2,12 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { refusedFramePage } from "../index";
-import { previewErrorPage, retryAfterSeconds } from "./previewErrorPage";
+import { Hono } from "hono";
+import {
+  answerRefusedFrameWithPage,
+  previewErrorPage,
+  retryAfterSeconds,
+} from "./previewErrorPage";
 
 describe("a refused preview page", () => {
   it("carries the server's Retry-After so a reload can ask again after it", () => {
@@ -35,6 +40,8 @@ describe("retryAfterSeconds with an HTTP date", () => {
     expect(retryAfterSeconds("99999", now)).toBeUndefined();
     expect(retryAfterSeconds("soon", now)).toBeUndefined();
     expect(retryAfterSeconds("Wed, nonsense", now)).toBeUndefined();
+    expect(retryAfterSeconds("Wed, 1", now)).toBeUndefined();
+    expect(retryAfterSeconds("Abc, 2", now)).toBeUndefined();
   });
 });
 
@@ -91,6 +98,32 @@ describe("refusedFramePage", () => {
       expect(page.headers.get(name)).toBeNull();
     expect(page.headers.get("x-content-type-options")).toBe("nosniff");
     expect(page.headers.get("retry-after")).toBe("1");
+    const { status, text } = await overHttp(page);
+    expect(status).toBe(503);
+    expect(text).toContain("window.__hfPreviewRetryAfter=1;");
+  });
+
+  // fails without the fix: Hono's c.res setter copied the old body's headers back onto the page on the API's own path.
+  it("gives the API's own refused frame load a readable page, the route's body headers gone", async () => {
+    const app = new Hono();
+    app.use("/preview", answerRefusedFrameWithPage("/api/runtime.js"));
+    app.get(
+      "/preview",
+      () =>
+        new Response("not really gzip", {
+          status: 503,
+          headers: {
+            "Retry-After": "1",
+            "Content-Encoding": "gzip",
+            "Content-Length": "15",
+            "Content-Disposition": "attachment",
+            ETag: '"old"',
+          },
+        }),
+    );
+    const page = await app.request("/preview", { headers: { "sec-fetch-dest": "iframe" } });
+    for (const name of ["content-encoding", "content-length", "content-disposition", "etag"])
+      expect(page.headers.get(name)).toBeNull();
     const { status, text } = await overHttp(page);
     expect(status).toBe(503);
     expect(text).toContain("window.__hfPreviewRetryAfter=1;");

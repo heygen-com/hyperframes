@@ -1,3 +1,4 @@
+import type { Context, Next } from "hono";
 import { previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
   refusedPreviewMessage,
@@ -20,11 +21,12 @@ export function previewRefusalPage(
 }
 
 const MAX_RETRY_AFTER_S = 9999;
+const IMF_FIXDATE = /^[A-Z][a-z]{2}, \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/;
 
 export function retryAfterSeconds(header: string | null, now = Date.now()): number | undefined {
   const value = header?.trim() ?? "";
   if (/^\d{1,4}$/.test(value)) return Number(value);
-  const at = /^[A-Za-z]{3}, /.test(value) ? Date.parse(value) : Number.NaN;
+  const at = IMF_FIXDATE.test(value) ? Date.parse(value) : Number.NaN;
   if (Number.isNaN(at)) return undefined;
   return Math.min(MAX_RETRY_AFTER_S, Math.max(0, Math.ceil((at - now) / 1000)));
 }
@@ -59,3 +61,13 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
     headers,
   });
 }
+
+export const answerRefusedFrameWithPage =
+  (runtimeUrl: string) =>
+  async (c: Context, next: Next): Promise<void> => {
+    await next();
+    const page = refusedFramePage(c.req.raw, c.res, runtimeUrl);
+    if (page === c.res) return;
+    c.res = undefined;
+    c.res = page;
+  };

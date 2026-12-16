@@ -117,7 +117,7 @@ async function refuseAsHost(getApi: () => TimelinePlayerApi, answer: Response) {
 
 // fails without the fix: a host answering busy outside the Studio API had no page this reload could read and retry.
 describe("a shadow reload a host refused busy outside the Studio API", () => {
-  it("asks for the page again after the host's Retry-After, its gzip-marked body notwithstanding", async () => {
+  it("asks for the page again after the host's Retry-After", async () => {
     const { getApi, onPreviewReloadFailed } = beginReload();
     const busy = new Response("Studio is busy", {
       status: 503,

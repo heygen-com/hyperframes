@@ -43,7 +43,7 @@ import {
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { refusedFramePage } from "./helpers/previewErrorPage.js";
+import { answerRefusedFrameWithPage } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
@@ -57,12 +57,6 @@ import {
   PREVIEW_STREAM_HEADER,
   transformStreamedPreviewTail,
 } from "./helpers/streamPreviewShell.js";
-
-const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
-  await next();
-  const page = refusedFramePage(c.req.raw, c.res, runtimeUrl);
-  if (page !== c.res) c.res = page;
-};
 
 const siteHeaders = (c: Context) => ({
   fetchSite: c.req.header("sec-fetch-site"),
