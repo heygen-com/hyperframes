@@ -704,6 +704,7 @@ interface PreparedLocalArchive {
   /** Absent when the files left on disk alone are over the upload limit: they are never read. */
   archive?: PublishArchiveResult;
   sizeBytes: number;
+  sizeBasis: ArchiveSizeBasis;
   fileCount: number;
   largestFiles: ArchiveFileSummary[];
   offloaded: OffloadedMedia[];
@@ -747,14 +748,18 @@ async function prepareLocalArchive(
   const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
 
   const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
+  const size = measuredSize({ archive, sizeBytes }, upload, offloaded);
   if (!asJson) {
-    console.log(c.dim(`   ${fileMap.size} files · ${formatBytes(sizeBytes)}`));
+    console.log(
+      c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
+    );
   }
   const largestFiles = summarizeLargestFiles(fileMap);
   const prepared = {
     project,
     archive,
     sizeBytes,
+    sizeBasis: size.basis,
     fileCount: fileMap.size,
     largestFiles,
     offloaded,
@@ -762,7 +767,7 @@ async function prepareLocalArchive(
     leftOut,
     outsideFiles,
   };
-  if (upload) assertArchiveFits(refusedSize({ archive, sizeBytes }, "zip"), largestFiles);
+  if (upload) assertArchiveFits(size, largestFiles);
   if (!asJson && sizeBytes >= ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) {
     reportLargestFiles(prepared);
   }
@@ -924,6 +929,11 @@ export function resolveCloudFpsArg(
 }
 
 export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media";
+const SIZE_WORDS: Record<ArchiveSizeBasis, (size: string) => string> = {
+  zip: (size) => size,
+  projected_zip: (size) => `about ${size} once media moves`,
+  staged_media: (size) => `${size} of large files on disk, not zipped`,
+};
 const MEASURED: Record<ArchiveSizeBasis, string> = {
   zip: "The zip is",
   projected_zip: "The zip would be, after moving media to HeyGen assets,",
@@ -935,6 +945,16 @@ export interface ArchiveSize {
 }
 
 /** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
+/** A zip's size and what it was measured on. A dry run's zip holds stand-in links for media that would move, so its
+ * size is only an estimate. */
+function measuredSize(
+  zip: { archive?: unknown; sizeBytes: number },
+  upload: OffloadOptions["upload"],
+  offloaded: OffloadedMedia[],
+): ArchiveSize {
+  return refusedSize(zip, upload || offloaded.length === 0 ? "zip" : "projected_zip");
+}
+
 export function refusedSize(
   zip: { archive?: unknown; sizeBytes: number },
   built: "zip" | "projected_zip",
@@ -1064,8 +1084,6 @@ function reportLargestFiles(prepared: PreparedLocalArchive): void {
 
 function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   const { sizeBytes } = prepared;
-  const moves = prepared.offloaded.some((item) => !item.kept_in_archive);
-  const { basis } = refusedSize(prepared, moves ? "projected_zip" : "zip");
   if (asJson) {
     console.log(
       JSON.stringify(
@@ -1074,7 +1092,7 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             project: prepared.project.name,
             file_count: prepared.fileCount,
             size_bytes: sizeBytes,
-            size_basis: basis,
+            size_basis: prepared.sizeBasis,
             upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
             exceeds_upload_limit: sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES,
             largest_files: prepared.largestFiles,

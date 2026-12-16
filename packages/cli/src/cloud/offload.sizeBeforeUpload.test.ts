@@ -126,23 +126,30 @@ describe("cloud render size check before upload", () => {
     expect(error.hint).toContain("The large files kept on disk alone come to");
   }, 60_000);
 
-  it("labels a dry run's size as an estimate when media would move", async () => {
-    const dir = makeOverLimitProject();
-    const stay = openSync(join(dir, "raw", "stay.mov"), "w");
-    for (let written = 0; written < 186 * MiB; written += 2 * MiB)
-      writeSync(stay, randomBytes(2 * MiB));
-    closeSync(stay);
+  it.each([
+    ["", "moves out"],
+    ["<!-- hero.png -->", "moves out and stays in the zip"],
+  ])(
+    "labels a dry run's size as an estimate when media %#: %s",
+    async (extraHtml) => {
+      const dir = makeOverLimitProject(extraHtml);
+      const stay = openSync(join(dir, "raw", "stay.mov"), "w");
+      for (let written = 0; written < 186 * MiB; written += 2 * MiB)
+        writeSync(stay, randomBytes(2 * MiB));
+      closeSync(stay);
 
-    const { result, requests } = await renderJson(dir, ["--dry-run"]);
+      const { result, requests } = await renderJson(dir, ["--dry-run"]);
 
-    expect(requests).toEqual([]);
-    expect(result.status).toBe(0);
-    const { archive } = JSON.parse(result.stdout);
-    expect(archive.offloaded_media.map((item: { path: string }) => item.path)).toEqual([
-      "hero.png",
-    ]);
-    expect(archive.size_basis).toBe("projected_zip");
-  }, 60_000);
+      expect(requests).toEqual([]);
+      expect(result.status).toBe(0);
+      const { archive } = JSON.parse(result.stdout);
+      expect(archive.offloaded_media.map((item: { path: string }) => item.path)).toEqual([
+        "hero.png",
+      ]);
+      expect(archive.size_basis).toBe("projected_zip");
+    },
+    60_000,
+  );
 
   it.each([
     ["projected_zip", "media to move, checked before moving it", "The zip would be"],
