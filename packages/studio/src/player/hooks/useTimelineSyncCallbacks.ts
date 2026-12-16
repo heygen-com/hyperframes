@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useRef } from "react";
+import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
@@ -225,11 +226,7 @@ export function useTimelineSyncCallbacks({
       // A read lands only from the frame on screen, and only over nothing newer.
       if (iframe !== onScreen() || !landTimelineRevision(revision)) return false;
       usePlayerStore.getState().setClipManifest(data.clips);
-      // Show root-level clips: no parentCompositionId, OR parent is a "phantom wrapper"
-      const clipCompositionIds = new Set(data.clips.map((c) => c.compositionId).filter(Boolean));
-      const filtered = data.clips.filter(
-        (clip) => !clip.parentCompositionId || !clipCompositionIds.has(clip.parentCompositionId),
-      );
+      const filtered = rootLevelClips(data.clips);
       try {
         const domClipChildren = collectSubCompositionDomChildren(iframeDoc, data.clips, parentMap);
         usePlayerStore.getState().setClipParentMap(parentMap);

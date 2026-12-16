@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runCommand, type CommandDef } from "citty";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";

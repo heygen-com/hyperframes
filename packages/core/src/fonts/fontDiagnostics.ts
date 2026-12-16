@@ -3,6 +3,7 @@ export type FontDiagPath = "bundled_supplement" | "direct_google";
 export interface FontAssetDiag {
   total: number;
   diskCacheHit: number;
+  seedCacheHit?: number;
   fetchedOk: number;
   nonOk: Record<string, number>;
   /** Fetches that ended in an error instead of an HTTP response. */
@@ -41,7 +42,6 @@ const headerText = (headers: Headers, name: string): string =>
 
 export class FontDiagCollector {
   private readonly families: FontFamilyDiag[] = [];
-  private current: FontFamilyDiag | undefined;
   private readonly refusals = new Map<string, number>();
 
   noteRefusal(status: number, headers: Headers): void {
@@ -55,20 +55,17 @@ export class FontDiagCollector {
     return [...this.refusals].map(([kind, seen]) => `${kind}x${seen}`).join(";");
   }
 
-  beginFamily(required: boolean): void {
-    this.current = { required, resolved: false, attempts: [] };
-    this.families.push(this.current);
-  }
-
-  endFamily(resolved: boolean): void {
-    if (this.current) this.current.resolved = resolved;
-    this.current = undefined;
+  openFamily(required: boolean): FontFamilyDiag {
+    const family: FontFamilyDiag = { required, resolved: false, attempts: [] };
+    this.families.push(family);
+    return family;
   }
 
   startAttempt(
     path: FontDiagPath,
     urlSource: FontAttemptDiag["urlSource"],
     textParam: FontAttemptDiag["textParam"],
+    family?: FontFamilyDiag,
   ): FontAttemptDiag {
     const attempt: FontAttemptDiag = {
       path,
@@ -80,7 +77,7 @@ export class FontDiagCollector {
       regexMatches: 0,
       assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
     };
-    this.current?.attempts.push(attempt);
+    family?.attempts.push(attempt);
     return attempt;
   }
 
@@ -131,6 +128,8 @@ export function summarizeFontDiagnostics(
     ],
     ["files_errored", sum(attempts, (attempt) => attempt.assets.errored)],
   ];
+  const seedHits = sum(attempts, (attempt) => attempt.assets.seedCacheHit ?? 0);
+  if (seedHits > 0) fields.push(["files_seed_hit", seedHits]);
   if (refusals) fields.push(["refused", refusals]);
   return fields.map(([name, value]) => `${name}=${value}`).join(" ");
 }

@@ -18,8 +18,8 @@ import {
   narrationVoiceOf,
   type NarrationManifest,
   type NarrationVoiceSettings,
-  narrationTextHash,
 } from "@hyperframes/parsers/narration";
+import { narrationTextHash } from "@hyperframes/parsers/narration-hash";
 import { isFileChanged } from "../timeline/a2Shared.js";
 import { asOneEntry, historyWho } from "./history.js";
 import { planNarrationSet, type NarrationSetPlan, type NarrationTake } from "./planSet.js";

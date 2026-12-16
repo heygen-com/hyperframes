@@ -1,5 +1,5 @@
 // Where the person's head is, read off their own cut-out, so an outline's rings and its words never part.
-import { exec } from "./clip.js";
+import { exec, webmInput } from "./clip.js";
 import { type JsonObject, isObject, objectOf, round } from "./json.js";
 import { Refused } from "./refused.js";
 
@@ -52,7 +52,7 @@ async function crownTrack(
 ): Promise<number[][] | null> {
   const rows = Math.max(1, Math.round(COLUMNS * aspect));
   const { stdout } = await exec("ffmpeg", [
-    ...["-v", "error", "-c:v", "libvpx-vp9", "-i", matte],
+    ...["-v", "error", "-c:v", "libvpx-vp9", ...webmInput(matte)],
     ...[
       "-t",
       String(seconds),

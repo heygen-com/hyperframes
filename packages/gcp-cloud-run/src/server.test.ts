@@ -14,7 +14,8 @@
  * in `packages/producer`. This file pins the adapter glue's contract.
  */
 
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import * as chunkObjectKeys from "../../producer/src/services/distributed/chunkObjectKeys.js";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -230,6 +231,7 @@ describe("dispatch", () => {
         framesEncoded: 30,
         sha256: "b".repeat(64),
         captureMode: "beginframe",
+        launchCaptureMode: "beginframe",
         durationMs: 0,
         planHashMs: 0,
         sessionBootMs: 0,
@@ -239,12 +241,17 @@ describe("dispatch", () => {
         perfPath: `${outputBase}.perf.json`,
       };
     };
+    let assembledModes: unknown;
+    let assembledLaunchModes: unknown;
     const assemble = async (
       _planDir: string,
       _chunks: string[],
       audioPath: string | null,
       finalOutput: string,
+      options?: { chunkCaptureModes?: unknown; chunkLaunchModes?: unknown },
     ): Promise<AssembleResult> => {
+      assembledModes = options?.chunkCaptureModes;
+      assembledLaunchModes = options?.chunkLaunchModes;
       expect(audioPath).not.toBeNull();
       expect(readFileSync(audioPath as string, "utf8")).toBe("AAC");
       writeFileSync(finalOutput, "v2-output");
@@ -316,6 +323,7 @@ describe("dispatch", () => {
             ChunkIndex: chunk.ChunkIndex,
             Attempt: chunk.Attempt,
             CaptureMode: chunk.CaptureMode,
+            LaunchCaptureMode: chunk.LaunchCaptureMode,
             ChunkRecordVersion: chunk.ChunkRecordVersion,
           },
         ],
@@ -329,6 +337,9 @@ describe("dispatch", () => {
     const downloads = gcs.ops.filter((op) => op.kind === "download").map((op) => op.uri);
     expect(downloads).toContain(audioUri);
     expect(downloads).toContain(chunk.ChunkGcsUri);
+    expect(assembledModes).toEqual([chunk.CaptureMode]);
+    expect(chunk.LaunchCaptureMode).toBe("beginframe");
+    expect(assembledLaunchModes).toEqual(["beginframe"]);
   });
 
   it.each([
@@ -431,6 +442,143 @@ describe("dispatch", () => {
     if (retry.Action !== "renderChunk") throw new Error("expected chunk result");
     expect(retry.CaptureMode).toBe("beginframe");
     expect(gcs.objects.get(retry.ChunkGcsUri)?.toString()).toBe("beginframe bytes");
+  });
+  it("stages same-basename chunks at distinct local paths", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/v2/project.tar.gz");
+    const root = mkTmp("hf-v2-chunks-");
+    const planV2WithPublisher = async (
+      _projectDir: string,
+      _config: unknown,
+      publisher: PlanV2ArtifactPublisher,
+    ): Promise<PlanV2Manifest> => {
+      const v1Dir = join(root, "v1");
+      makeMinimalV1PlanDir(v1Dir, true);
+      const planJson = JSON.parse(readFileSync(join(v1Dir, "plan.json"), "utf8"));
+      planJson.chunkCount = 2;
+      planJson.totalFrames = 60;
+      writeFileSync(
+        join(v1Dir, "meta", "chunks.json"),
+        JSON.stringify([
+          { index: 0, startFrame: 0, endFrame: 30 },
+          { index: 1, startFrame: 30, endFrame: 60 },
+        ]),
+      );
+      planJson.planHash = recomputePlanHashFromPlanDir(v1Dir);
+      writeFileSync(join(v1Dir, "plan.json"), JSON.stringify(planJson));
+      return publishPlanV2FromExecutionPlan(v1Dir, publisher);
+    };
+    let stagedPaths: string[] = [];
+    let staged: string[] = [];
+    const assemble = async (
+      _planDir: string,
+      chunkPaths: string[],
+      _audio: string | null,
+      finalOutput: string,
+    ): Promise<AssembleResult> => {
+      stagedPaths = [...chunkPaths];
+      staged = chunkPaths.map((path) => readFileSync(path, "utf8"));
+      writeFileSync(finalOutput, "v2-output");
+      return { framesEncoded: 60, fileSize: 9 };
+    };
+    const deps = depsWith(gcs, { planV2WithPublisher, assemble });
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/v2/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/v2/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2") {
+      throw new Error("expected v2 plan result");
+    }
+    const chunks = ["a", "b"].map((prefix, index) => {
+      const uri = `gs://b/${prefix}/chunks/0000.mp4`;
+      gcs.seed(uri, Buffer.from(`CHUNK-${index}`));
+      return uri;
+    });
+    await dispatch(
+      {
+        Action: "assemble",
+        PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+        PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+        PlanHash: planned.PlanHash,
+        ChunkResults: chunks.map((ChunkGcsUri, ChunkIndex) => ({
+          ChunkIndex,
+          Attempt: "AbCdEf",
+          CaptureMode: "beginframe",
+          ChunkRecordVersion: CHUNK_RECORD_VERSION,
+          ChunkGcsUri,
+        })),
+        AudioGcsUri: null,
+        OutputGcsUri: "gs://b/renders/v2/output.mp4",
+        Format: "mp4",
+      },
+      deps,
+    );
+    expect(new Set(stagedPaths).size).toBe(2);
+    expect(staged).toEqual(["CHUNK-0", "CHUNK-1"]);
+  });
+
+  it("two attempts of one chunk that draw the same attempt id each keep their own bytes", async () => {
+    const gcs = new FakeGcs();
+    await seedProjectTar(gcs, "gs://b/sites/same-id/project.tar.gz");
+    const root = mkTmp("hf-same-id-");
+    let renders = 0;
+    const deps = depsWith(gcs, {
+      planV2WithPublisher: async (
+        _dir: string,
+        _config: unknown,
+        publisher: PlanV2ArtifactPublisher,
+      ) => {
+        makeMinimalV1PlanDir(join(root, "v1"), false);
+        return publishPlanV2FromExecutionPlan(join(root, "v1"), publisher);
+      },
+      renderChunk: async (_planDir: string, _index: number, outputBase: string) => {
+        writeFileSync(outputBase, `attempt ${++renders} bytes`);
+        return chunkResultFor(outputBase);
+      },
+    } as Partial<NonNullable<HandlerDeps["primitives"]>>);
+    const planned = await dispatch(
+      {
+        Action: "plan",
+        ProjectGcsUri: "gs://b/sites/same-id/project.tar.gz",
+        PlanOutputGcsPrefix: "gs://b/renders/same-id/",
+        Config: { fps: 30, width: 640, height: 360, format: "mp4" },
+      },
+      deps,
+    );
+    if (!("PlanProtocol" in planned) || planned.PlanProtocol !== "v2")
+      throw new Error("expected v2");
+    const chunkEvent = {
+      Action: "renderChunk" as const,
+      PlanV2ManifestGcsUri: planned.PlanV2ManifestGcsUri,
+      PlanV2ArtifactGcsPrefix: planned.PlanV2ArtifactGcsPrefix,
+      PlanHash: planned.PlanHash,
+      ChunkIndex: 0,
+      ChunkOutputGcsPrefix: "gs://b/renders/same-id/",
+      Format: "mp4" as const,
+    };
+    // The first two ids drawn are equal, as two 32-bit draws can be.
+    const ids = ["same", "same"];
+    const real = chunkObjectKeys.newChunkAttempt;
+    const drawn = spyOn(chunkObjectKeys, "newChunkAttempt").mockImplementation(
+      () => ids.shift() ?? real(),
+    );
+    try {
+      const first = await dispatch(chunkEvent, deps);
+      const second = await dispatch(chunkEvent, deps);
+      if (first.Action !== "renderChunk" || second.Action !== "renderChunk")
+        throw new Error("expected chunk results");
+      expect(second.ChunkGcsUri).not.toBe(first.ChunkGcsUri);
+      expect(gcs.objects.get(first.ChunkGcsUri)?.toString()).toBe("attempt 1 bytes");
+      expect(gcs.objects.get(second.ChunkGcsUri)?.toString()).toBe("attempt 2 bytes");
+      expect(second.ChunkGcsUri).toContain(`-${second.Attempt}.mp4`);
+    } finally {
+      drawn.mockRestore();
+    }
   });
 
   it("rejects mixed v1/v2 locators at runtime", async () => {
@@ -767,7 +915,10 @@ describe("createApp HTTP mapping", () => {
     expect(await res.json()).toMatchObject({ error: "PLAN_PROTOCOL_UNSUPPORTED" });
   });
 
-  it("refuses, without retry, to assemble chunks captured in different modes", async () => {
+  it.each([
+    ["captured in different modes", ["beginframe", "screenshot"], [undefined, undefined]],
+    ["launched in different modes", ["drawelement", "drawelement"], ["beginframe", "screenshot"]],
+  ] as const)("refuses, without retry, to assemble chunks %s", async (_label, modes, launches) => {
     const gcs = new FakeGcs();
     const res = await createApp(depsWith(gcs)).request("/", {
       method: "POST",
@@ -778,10 +929,11 @@ describe("createApp HTTP mapping", () => {
         PlanV2ManifestGcsUri: "gs://b/renders/r1/v2/manifest.json",
         PlanV2ArtifactGcsPrefix: "gs://b/renders/r1/v2/artifacts/sha256",
         PlanHash: PLAN_HASH,
-        ChunkResults: (["beginframe", "screenshot"] as const).map((CaptureMode, ChunkIndex) => ({
+        ChunkResults: modes.map((CaptureMode, ChunkIndex) => ({
           ChunkIndex,
           Attempt: "AbCdEf",
           CaptureMode,
+          LaunchCaptureMode: launches[ChunkIndex],
           ChunkRecordVersion: CHUNK_RECORD_VERSION,
         })),
         ChunkOutputGcsPrefix: "gs://b/renders/r1",

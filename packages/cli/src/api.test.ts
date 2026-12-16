@@ -16,9 +16,11 @@ import * as pipeline from "./background-removal/pipeline.js";
 import * as manager from "./whisper/manager.js";
 import * as sherpa from "./whisper/sherpa.js";
 import * as whisper from "./whisper/transcribe.js";
+import { computeWorkerSizing as renderWorkerSizing } from "@hyperframes/engine";
 import {
   RemoveBackgroundError,
   TranscribeError,
+  computeWorkerSizing,
   offloadHeavyMedia,
   removeBackground,
   transcribe,
@@ -490,5 +492,16 @@ describe("removeBackground", () => {
 describe("offloadHeavyMedia", () => {
   it("is exported for apps that upload a project's heavy media themselves", () => {
     expect(typeof offloadHeavyMedia).toBe("function");
+  });
+});
+
+// An app sizing a render before it starts (a disk estimate) reads the render's own rule, never a copy of it.
+describe("computeWorkerSizing", () => {
+  it("is the function the render's auto worker count comes from, for the machine passed", () => {
+    expect(computeWorkerSizing).toBe(renderWorkerSizing);
+    const mac = { cpuCount: 14, totalMemoryMb: 1_000_000, heapLimitMb: 1_000_000, cpuQuota: null };
+    expect(computeWorkerSizing(10_000, undefined, { appleGpuDiskCapture: true }, mac).workers).toBe(
+      8,
+    );
   });
 });

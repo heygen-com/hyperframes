@@ -227,6 +227,38 @@ describe("keyframes with several timelines in one file", () => {
   });
 });
 
+describe("keyframes past the timeline read limit", () => {
+  const manyTimelines = wrap(
+    Array.from(
+      { length: 70 },
+      (_, n) => `const t${n} = gsap.timeline(); t${n}.to("#dot", { x: ${n} }, 0);`,
+    ).join("\n"),
+  );
+
+  it("counts the timelines it did not read", () => {
+    const cmp = surfaceComposition(manyTimelines, "index.html", "index.html");
+    expect(cmp.timelinesNotFullyRead).toBe(6);
+    expect(cmp.tweens).toHaveLength(64);
+  });
+
+  it.each([
+    [["--json"], (output: string) => JSON.parse(output).compositions[0].timelinesNotFullyRead],
+    [[], (output: string) => /\d+ timelines not fully read/.exec(output)?.[0]],
+  ])("says so in the output with %j", async (flags, read) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-keyframes-limit-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+    const source = join(dir, "index.html");
+    writeFileSync(source, manyTimelines);
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    onTestFinished(() => log.mockRestore());
+
+    await runCommand(keyframesCommand, { rawArgs: [source, ...flags] });
+
+    const output = log.mock.calls.map((args) => args.join(" ")).join("\n");
+    expect(read(output)).toBe(flags.length > 0 ? 6 : "6 timelines not fully read");
+  });
+});
+
 describe("keyframes multi-stroke traces", () => {
   it("composites ≥2 position strokes on one element into a single trace", () => {
     const html = wrap(`

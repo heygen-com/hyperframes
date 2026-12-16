@@ -16,6 +16,7 @@ vi.mock("../fileServer.js", () => ({
   closeFileServerSafely: () => {},
   VIRTUAL_TIME_SHIM: "",
 }));
+vi.mock("./stages/probeStage.js", () => ({ probeVideoHold: async () => ({}) }));
 import { readPlanReferenceBackground } from "./planReferenceBackground.js";
 
 const chromePath = resolveHeadlessShellPath();
@@ -48,6 +49,8 @@ describe.skipIf(!chromePath)("reference readiness with parked animation frames",
         workDir: "/work",
         cfg: resolveConfig({ playerReadyTimeout: 750 }),
         options: { width: 320, height: 240, fps: { num: 30, den: 1 } },
+        compositionVideos: [],
+        html: "",
         log: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} },
       });
       expect(result).toEqual({ reference_background: { kind: "solid", rgb: [10, 46, 138] } });

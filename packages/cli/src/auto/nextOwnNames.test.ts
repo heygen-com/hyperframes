@@ -44,6 +44,7 @@ const LOOK_ROUND = [
   "p396-look.jpg",
   "opening-look.jpg",
   "edit-p396.html",
+  "passed-p396.json",
   "src-p396.mp4",
   "cut-out-p396",
   "stand-in-39.6-43.2.webm",

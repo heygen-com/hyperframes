@@ -16,6 +16,7 @@ import {
   publishUnlessCancelled,
   renameWithRetry,
   renameWithRetryAsync,
+  retryWindowsHold,
 } from "./renameWithRetry.js";
 
 function failing(code: string, times: number) {
@@ -279,5 +280,20 @@ describe("publishUnlessCancelled", () => {
     } finally {
       file.done();
     }
+  });
+});
+
+describe("retryWindowsHold", () => {
+  // fails without the fix: the rejected open escaped the retry, so the first EBUSY reached the caller.
+  it("waits out a hold on an async operation as it does a sync one", async () => {
+    let tries = 0;
+    const opened = await retryWindowsHold(
+      async () => {
+        if (++tries < 3) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+        return "opened";
+      },
+      { platform: "win32" },
+    );
+    expect({ opened, tries }).toEqual({ opened: "opened", tries: 3 });
   });
 });

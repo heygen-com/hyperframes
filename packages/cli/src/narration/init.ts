@@ -1,16 +1,17 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { applyFileMutations, fileContentVersion } from "@hyperframes/studio-server";
 import {
   NARRATION_FILE,
   NARRATION_LINE_ATTR,
   NARRATION_VERSION,
-  narrationTextHash,
   narrationVoiceKey,
   serializeNarrationManifest,
   type NarrationLine,
   type NarrationManifest,
 } from "@hyperframes/parsers/narration";
+import { narrationTextHash } from "@hyperframes/parsers/narration-hash";
+import { isFileChanged } from "../timeline/a2Shared.js";
 import { asOneEntry, historyWho } from "./history.js";
 import {
   NarrationRefusal,
@@ -45,8 +46,14 @@ interface Draft {
   audio: string;
 }
 
-const readJson = (path: string): Record<string, unknown> | null =>
-  existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>) : null;
+function readJson(path: string): Record<string, unknown> | null {
+  if (!existsSync(path)) return null;
+  try {
+    return JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/, "")) as Record<string, unknown>;
+  } catch (error) {
+    throw new NarrationRefusal(`${basename(path)} is not valid JSON: ${(error as Error).message}`);
+  }
+}
 
 type Json = Record<string, unknown>;
 
@@ -122,21 +129,57 @@ function voicedLine(projectDir: string, draft: Draft, manifest: NarrationManifes
   };
 }
 
-/** Tags the clip that plays each line's audio; returns the edited files and which lines got a clip. */
+/**
+ * Tags the timeline clip that plays each line's audio. Returns each edited file as it was read and
+ * as edited, and which lines got a clip.
+ */
 function linkClips(projectDir: string, lines: NarrationLine[]) {
+  const read = new Map<string, string>();
   const texts = new Map<string, string>();
+  const textOf = (file: string) => {
+    if (!read.has(file)) read.set(file, readText(projectDir, file));
+    return texts.get(file) ?? read.get(file)!;
+  };
   const linked: string[] = [];
   for (const line of lines) {
     const clip = projectHtmlFiles(projectDir)
-      .flatMap((file) => audioTags(file, texts.get(file) ?? readText(projectDir, file)))
-      .find((candidate: AudioTag) => candidate.src === line.audio);
+      .flatMap((file) => audioTags(file, textOf(file)))
+      .find((candidate: AudioTag) => candidate.onTimeline && candidate.src === line.audio);
     if (!clip) continue;
     linked.push(line.id);
     if (clip.line === line.id) continue;
-    const html = texts.get(clip.file) ?? readText(projectDir, clip.file);
-    texts.set(clip.file, setAttributes(html, clip.tag, { [NARRATION_LINE_ATTR]: line.id }));
+    texts.set(
+      clip.file,
+      setAttributes(textOf(clip.file), clip.tag, { [NARRATION_LINE_ATTR]: line.id }),
+    );
   }
-  return { texts, linked };
+  return { read, texts, linked };
+}
+
+/** Writes the tagged clips and narration.json, refusing if a file changed after it was read. */
+function writeInit(
+  projectDir: string,
+  { read, texts }: ReturnType<typeof linkClips>,
+  manifest: NarrationManifest,
+) {
+  try {
+    applyFileMutations(
+      projectDir,
+      [...texts].map(([file, after]) => ({
+        sourceFile: file,
+        absPath: join(projectDir, file),
+        before: read.get(file)!,
+        after,
+        expectedVersion: fileContentVersion(read.get(file)!),
+      })),
+    );
+  } catch (error) {
+    if (isFileChanged(error)) {
+      throw new NarrationRefusal("A project file changed while init ran; run it again");
+    }
+    throw error;
+  }
+  writeFileSync(join(projectDir, NARRATION_FILE), serializeNarrationManifest(manifest));
 }
 
 /**
@@ -169,23 +212,11 @@ export async function runNarrationInit(
     lines: [],
   };
   manifest.lines = drafts.map((draft) => voicedLine(projectDir, draft, manifest));
-  const { texts, linked } = linkClips(projectDir, manifest.lines);
-  await asOneEntry(projectDir, "narration: init", historyWho(options.who), () => {
-    applyFileMutations(
-      projectDir,
-      [...texts].map(([file, after]) => {
-        const before = readText(projectDir, file);
-        return {
-          sourceFile: file,
-          absPath: join(projectDir, file),
-          before,
-          after,
-          expectedVersion: fileContentVersion(before),
-        };
-      }),
-    );
-    writeFileSync(manifestPath, serializeNarrationManifest(manifest));
-  });
+  const links = linkClips(projectDir, manifest.lines);
+  const { texts, linked } = links;
+  await asOneEntry(projectDir, "narration: init", historyWho(options.who), () =>
+    writeInit(projectDir, links, manifest),
+  );
   const lines = manifest.lines.map((line) => line.id);
   return {
     source: mediaUse ? "media-use" : "clips",

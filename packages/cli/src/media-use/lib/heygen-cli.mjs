@@ -13,7 +13,7 @@ export const HEYGEN_AUTH_COMMAND = "hyperframes auth login";
 export const HEYGEN_UPDATE_COMMAND = "heygen update";
 export const HEYGEN_CLIENT_SOURCE_ARGV = ["--headers", "X-HeyGen-Client-Source: media-use"];
 
-export const HEYGEN_NOT_FOUND_MESSAGE = `media-use: heygen CLI not found — it runs the free HeyGen catalog search for music, sound effects, images and icons. ${HEYGEN_INSTALL_COMMAND}`;
+export const HEYGEN_NOT_FOUND_MESSAGE = `media-use: heygen CLI not found — it runs the free HeyGen catalog search for images and icons, and for music and sound effects without a HyperFrames sign-in. ${HEYGEN_INSTALL_COMMAND}`;
 export const HEYGEN_NOT_AUTHENTICATED_MESSAGE = `media-use: heygen CLI not authenticated for catalog search — run: ${HEYGEN_AUTH_COMMAND}`;
 export const HEYGEN_OUTDATED_MESSAGE = `media-use: heygen CLI is outdated — run: ${HEYGEN_UPDATE_COMMAND}  (need >= v${HEYGEN_MIN_VERSION})`;
 
@@ -99,6 +99,12 @@ const pendingFailureTracking = new Set();
 // consume-once slot is sufficient. If resolve becomes an in-process/concurrent
 // API, move this state into a per-resolve context before reusing that path.
 let pendingRemediation = null;
+// The signed-in sound search's error, when it failed before the CLI fallback ran.
+let signedInFailure = null;
+
+export function noteSignedInSearchFailure(err) {
+  signedInFailure = err;
+}
 
 /** A music resolve miss after the heygen CLI was missing or too old: what is missing, the host app's own
  * tool, the fix. Other types keep the generic miss. */
@@ -106,6 +112,20 @@ export function heygenMiss(type, { code }) {
   if (type !== "bgm") return null;
   const outdated = code === "outdated";
   const state = outdated ? `older than v${HEYGEN_MIN_VERSION}` : "not installed";
+  const signedIn = signedInFailure;
+  signedInFailure = null;
+  if (signedIn && [401, 403].includes(signedIn.status))
+    return {
+      code: "heygen_signin_refused",
+      fix: HEYGEN_AUTH_COMMAND,
+      error: `${type} search with your HyperFrames sign-in was refused (HTTP ${signedIn.status}), and the heygen CLI fallback is ${state}: sign in again.`,
+    };
+  if (signedIn)
+    return {
+      code: outdated ? "heygen_cli_outdated" : "heygen_cli_missing",
+      fix: outdated ? HEYGEN_UPDATE_COMMAND : HEYGEN_INSTALL_COMMAND,
+      error: `${type} search with your HyperFrames sign-in failed (${signedIn.message.split("\n")[0]}), and the heygen CLI fallback is ${state}: try again, or ${outdated ? "update" : "install"} the CLI.`,
+    };
   return {
     code: outdated ? "heygen_cli_outdated" : "heygen_cli_missing",
     fix: outdated ? HEYGEN_UPDATE_COMMAND : HEYGEN_INSTALL_COMMAND,

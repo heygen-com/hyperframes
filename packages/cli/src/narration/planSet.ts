@@ -17,8 +17,8 @@ import {
   type NarrationManifest,
   type NarrationVoiceSettings,
   type NarrationWord,
-  narrationTextHash,
 } from "@hyperframes/parsers/narration";
+import { narrationTextHash } from "@hyperframes/parsers/narration-hash";
 import {
   CAPTION_OVERRIDES_FILE,
   NarrationRefusal,

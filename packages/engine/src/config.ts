@@ -9,13 +9,23 @@
 import { tmpdir } from "node:os";
 import { DISTRIBUTED_FPS, type DistributedFps } from "@hyperframes/core/distributed-fps";
 import { chromeMajorCeiling } from "./services/chromeHostCeiling.js";
+import {
+  DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+  PING_EVERY_MS,
+} from "./services/pageResponsiveness.js";
 import { join } from "node:path";
 import {
   getSystemTotalMb,
   isLowMemorySystem,
   LOW_MEMORY_TOTAL_MB_THRESHOLD,
 } from "./services/systemMemory.js";
-import { DEFAULT_VP9_CPU_USED, normalizeVp9CpuUsed } from "./services/vp9Options.js";
+import {
+  DEFAULT_VP9_CPU_USED,
+  DEFAULT_VP9_DEADLINE,
+  isVp9DeadlineSetting,
+  normalizeVp9CpuUsed,
+  type Vp9DeadlineSetting,
+} from "./services/vp9Options.js";
 
 /**
  * Full engine configuration. All fields are wired through the config
@@ -61,6 +71,8 @@ export interface EngineConfig {
    * Off by default: software WebGPU is slow and skips the compositor workaround for HF#3049.
    */
   allowSoftwareWebGpu: boolean;
+  /** With no WebGL context at all, parallel capture drops to one worker instead of refusing. Local renders only. */
+  allowNoWebGlFallback?: boolean;
   enableBrowserPool: boolean;
   browserTimeout: number;
   protocolTimeout: number;
@@ -76,6 +88,8 @@ export interface EngineConfig {
    * `HF_STATIC_DEDUP` in {false,0,off}. Only arms in screenshot capture mode.
    */
   staticFrameDedup: boolean;
+  /** Pre-bake static large CSS blur layers onto canvases at init (`HF_PREBAKE_STATIC_BLUR=false` to disable). */
+  prebakeStaticBlur: boolean;
   /** Opt-in `HF_VIDEO_LAYER_PASSTHROUGH`: ffmpeg composites a full-canvas source video under the page capture. */
   videoLayerPassthrough: boolean;
   /**
@@ -119,6 +133,8 @@ export interface EngineConfig {
   forceScreenshotExplicitlyOptedOut?: boolean;
   /** How long a BeginFrame capture may take to draw its first frame before the render retries by screenshot. */
   beginFrameFirstFrameDeadlineMs?: number;
+  /** How long a capture page's main thread may go without answering before the page is closed; 0 turns it off. */
+  pageUnresponsiveTimeoutMs?: number;
   /**
    * Low-memory render profile. When `true`, the orchestrator collapses the
    * pipeline to its cheapest shape on memory-constrained hosts: it skips the
@@ -165,6 +181,14 @@ export interface EngineConfig {
    * larger quality/size tradeoff. FFmpeg accepts integer values from -8 to 8.
    */
   vp9CpuUsed: number;
+  /**
+   * libvpx-vp9 `-deadline`. `auto` (the default) derives it from the quality
+   * preset; `good` or `realtime` pins it for every WebM encode. libvpx clamps
+   * `vp9CpuUsed` to 5 under `good`, so faster settings need `realtime`.
+   *
+   * Env fallback: `PRODUCER_VP9_DEADLINE`.
+   */
+  vp9Deadline: Vp9DeadlineSetting;
   enableChunkedEncode: boolean;
   chunkSizeFrames: number;
   enableStreamingEncode: boolean;
@@ -319,6 +343,7 @@ export interface CaptureOverrides {
   segmentedMinSeconds?: number;
   shortBandMinFrames?: number;
   shortBandMaxElements?: number;
+  parallelWebmSegments?: boolean;
 }
 
 const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
@@ -346,6 +371,7 @@ const CAPTURE_OVERRIDE_ENV: Record<keyof CaptureOverrides, string> = {
   segmentedMinSeconds: "HF_SEGMENTED_MIN_SECONDS",
   shortBandMinFrames: "HF_DE_SHORT_MIN_FRAMES",
   shortBandMaxElements: "HF_DE_SHORT_MAX_ELEMENTS",
+  parallelWebmSegments: "HF_PARALLEL_WEBM_SEGMENTS",
 };
 
 /** The value that turns a switch on, where it isn't "true". */
@@ -375,6 +401,7 @@ const ROUTING_OVERRIDE_PARSE: Partial<
 > = {
   deParallelRouter: (raw) => !isOffSpelling(raw),
   captureParallelStream: (raw) => !isOffSpelling(raw),
+  parallelWebmSegments: (raw) => !isOffSpelling(raw),
   segmentedCapture: (raw) => (isOffSpelling(raw) ? false : raw === "true" ? true : undefined),
 };
 
@@ -464,6 +491,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   forceScreenshot: false,
   windowsBeginFrame: false,
   staticFrameDedup: true,
+  prebakeStaticBlur: true,
   videoLayerPassthrough: false,
   useDrawElement: true,
   enableDrawElementWorkerEncode: true,
@@ -474,6 +502,7 @@ export const DEFAULT_CONFIG: EngineConfig = {
   enablePageSideCompositing: true,
 
   vp9CpuUsed: DEFAULT_VP9_CPU_USED,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
   enableChunkedEncode: false,
   chunkSizeFrames: 360,
   enableStreamingEncode: true,
@@ -508,7 +537,9 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
   "pageSideCompositingAutoDisabled",
   "forceScreenshotExplicitlyOptedOut",
   "beginFrameFirstFrameDeadlineMs",
+  "pageUnresponsiveTimeoutMs",
   "streamingEncodeAutoDisabledOnWin32Compound",
+  "allowNoWebGlFallback",
   "runtimeManifestPath",
   "extractCacheDir",
   "gpuChoiceFile",
@@ -517,7 +548,11 @@ const OPTIONAL_ENGINE_CONFIG_FIELDS = [
 ] as const;
 
 // Added after the snapshot format shipped: a snapshot written before one gets its default.
-const LATER_ENGINE_CONFIG_DEFAULTS = { windowsBeginFrame: false } as const;
+const LATER_ENGINE_CONFIG_DEFAULTS = {
+  windowsBeginFrame: false,
+  vp9Deadline: DEFAULT_VP9_DEADLINE,
+  prebakeStaticBlur: true,
+} as const;
 
 const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "disableGpu",
@@ -526,6 +561,7 @@ const BOOLEAN_ENGINE_CONFIG_FIELDS = [
   "forceScreenshot",
   "windowsBeginFrame",
   "staticFrameDedup",
+  "prebakeStaticBlur",
   "videoLayerPassthrough",
   "useDrawElement",
   "enableDrawElementWorkerEncode",
@@ -630,6 +666,20 @@ function validateEngineConfigScalars(config: Record<string, unknown>): void {
   if (config.beginFrameFirstFrameDeadlineMs !== undefined) {
     assertEngineConfigNumber(config, "beginFrameFirstFrameDeadlineMs", 1, true);
   }
+  assertPageUnresponsiveTimeout(config);
+}
+
+/** One rule for the config and its environment variable: a whole number of ms, 0 for off. */
+function assertPageUnresponsiveTimeout(config: Record<string, unknown>): void {
+  const value = config.pageUnresponsiveTimeoutMs;
+  if (value === undefined) return;
+  // Under one ping interval the watchdog could not tell a busy page from a slow answer.
+  const offOrPingable = value === 0 || (typeof value === "number" && value >= PING_EVERY_MS);
+  if (Number.isInteger(value) && offOrPingable) return;
+  throw new Error(
+    `Engine config pageUnresponsiveTimeoutMs must be 0 (off) or a whole number of ms >= ${PING_EVERY_MS} ` +
+      `(env PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS), got ${String(value)}`,
+  );
 }
 
 function validateEngineConfigParallelism(config: Record<string, unknown>): void {
@@ -655,6 +705,9 @@ function validateEngineConfigVp9(config: Record<string, unknown>): void {
     config.vp9CpuUsed > 8
   ) {
     throw new Error("Engine config vp9CpuUsed must be an integer in [-8, 8]");
+  }
+  if (!isVp9DeadlineSetting(config.vp9Deadline)) {
+    throw new Error('Engine config vp9Deadline must be "auto", "good" or "realtime"');
   }
 }
 
@@ -720,6 +773,7 @@ function validateOptionalEngineConfigFields(config: Record<string, unknown>): vo
     "pageSideCompositingAutoDisabled",
     "forceScreenshotExplicitlyOptedOut",
     "streamingEncodeAutoDisabledOnWin32Compound",
+    "allowNoWebGlFallback",
   ] as const) {
     if (config[field] !== undefined && typeof config[field] !== "boolean") {
       throw new Error(`Engine config ${field} must be a boolean`);
@@ -1047,6 +1101,11 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     const n = Number(raw);
     return Number.isFinite(n) ? n : fallback;
   };
+  // An unset variable takes the default; anything else must read as a number, which the config check then bounds.
+  const envStrictNum = (key: string, fallback: number): number => {
+    const raw = env(key);
+    return raw === undefined ? fallback : raw.trim() === "" ? Number.NaN : Number(raw);
+  };
   const envBool = (key: string, fallback: boolean): boolean => {
     const raw = env(key);
     if (raw === undefined) return fallback;
@@ -1056,6 +1115,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     const raw = env("PRODUCER_VP9_CPU_USED");
     if (raw === undefined || raw === "") return DEFAULT_CONFIG.vp9CpuUsed;
     return normalizeVp9CpuUsed(Number(raw));
+  };
+  const envVp9Deadline = (): Vp9DeadlineSetting => {
+    const raw = env("PRODUCER_VP9_DEADLINE");
+    return isVp9DeadlineSetting(raw) ? raw : DEFAULT_CONFIG.vp9Deadline;
   };
   const envBrowserGpuMode = (): EngineConfig["browserGpuMode"] => {
     const raw = env("PRODUCER_BROWSER_GPU_MODE");
@@ -1097,6 +1160,10 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
       "PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS",
       DEFAULT_CONFIG.protocolTimeout,
     ),
+    pageUnresponsiveTimeoutMs: envStrictNum(
+      "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
+      DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
+    ),
     expectedChromiumMajor: env("PRODUCER_EXPECTED_CHROMIUM_MAJOR")
       ? Number(env("PRODUCER_EXPECTED_CHROMIUM_MAJOR"))
       : undefined,
@@ -1104,6 +1171,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     forceScreenshot: envBool("PRODUCER_FORCE_SCREENSHOT", DEFAULT_CONFIG.forceScreenshot),
     windowsBeginFrame: envBool("PRODUCER_WINDOWS_BEGINFRAME", DEFAULT_CONFIG.windowsBeginFrame),
     staticFrameDedup: resolveStaticFrameDedup(),
+    prebakeStaticBlur: envBool("HF_PREBAKE_STATIC_BLUR", DEFAULT_CONFIG.prebakeStaticBlur),
     videoLayerPassthrough: envBool(
       "HF_VIDEO_LAYER_PASSTHROUGH",
       DEFAULT_CONFIG.videoLayerPassthrough,
@@ -1121,6 +1189,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     ),
 
     vp9CpuUsed: envVp9CpuUsed(),
+    vp9Deadline: envVp9Deadline(),
     enableChunkedEncode: envBool(
       "PRODUCER_ENABLE_CHUNKED_ENCODE",
       DEFAULT_CONFIG.enableChunkedEncode,
@@ -1336,6 +1405,7 @@ export function resolveConfig(overrides?: Partial<EngineConfig>): EngineConfig {
     // the programmatic API or HF_PAGE_SIDE_COMPOSITING=false.
     merged.pageSideCompositingAutoDisabled = true;
   }
+  assertPageUnresponsiveTimeout(merged as unknown as Record<string, unknown>);
 
   return {
     ...merged,

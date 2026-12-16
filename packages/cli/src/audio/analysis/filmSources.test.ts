@@ -15,6 +15,8 @@ for (const file of ["audio/vo.wav", ".hyperframes/state.wav", ".env.wav"])
   writeFileSync(join(project, file), "x");
 writeFileSync(outside, "x");
 symlinkSync(outside, join(project, "audio", "linked.wav"));
+mkdirSync(join(base, ".ssh"));
+symlinkSync(outside, join(base, ".ssh", "clip.wav"));
 
 const never = () => {
   throw new Error("the render rule is only asked about files outside the project");
@@ -42,6 +44,11 @@ describe("admitsFilmSource", () => {
         path,
       ).toBe(true);
     }
+  });
+
+  // fails without the fix: only the link's target was judged, so a plain target hid the key folder it was named from.
+  it("refuses a file named from a key folder outside the project even when its target is plain", () => {
+    expect(admitsFilmSource(project, join(base, ".ssh", "clip.wav"), () => true)).toBe(false);
   });
 
   it("lets a missing file through, to be reported as missing", () => {

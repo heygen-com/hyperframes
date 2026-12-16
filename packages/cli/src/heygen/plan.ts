@@ -12,6 +12,7 @@ import { readProjectConfig } from "../utils/projectConfig.js";
 export interface Plan {
   plan: string;
   credits: number;
+  canBuyAddons: boolean;
 }
 
 const UNPAID = new Set(["incomplete", "incomplete_expired"]);
@@ -59,6 +60,7 @@ export async function readPlan(stop?: AbortSignal): Promise<Plan | null> {
     return {
       plan: paid ? String(sub.plan_name ?? "paid") : "none",
       credits: Number(usage.remaining_units ?? 0) || 0,
+      canBuyAddons: data.can_buy_addons === true,
     };
   } catch {
     return null;

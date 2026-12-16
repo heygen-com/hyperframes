@@ -11,3 +11,8 @@ it("a root-path clip, read back from preview as its project-relative src, keeps 
     "/api/projects/demo/preview/assets/vo-1.mp3",
   );
 });
+
+it("a clip src from another origin that imitates the preview route gets no peaks URL", () => {
+  const crafted = "http://other.test/api/projects/demo/preview/x%2F..%2F..%2F..%2Fapi%2Fother.mp3";
+  expect(clipPeaksUrl(crafted, "demo")).toBeUndefined();
+});

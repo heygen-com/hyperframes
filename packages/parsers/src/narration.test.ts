@@ -135,6 +135,7 @@ describe("voice and text helpers", () => {
 
   it("normalises whitespace for hashing and compares words without punctuation", () => {
     expect(normalizeNarrationText("  Hello\n  there. ")).toBe("Hello there.");
+    expect(normalizeNarrationText("cafe\u0301")).toBe(normalizeNarrationText("caf\u00e9"));
     expect(narrationComparableWords("Hello, there! It's 47.")).toEqual([
       "hello",
       "there",
@@ -157,5 +158,13 @@ describe("voice and text helpers", () => {
       "well-known",
       "don't",
     ]);
+  });
+
+  it("trims a long run of quotes in linear time", () => {
+    const quotes = "'".repeat(100_000);
+    const started = performance.now();
+    expect(narrationComparableWords(`${quotes}a${quotes}b`)).toEqual([`a${quotes}b`]);
+    expect(narrationComparableWords(quotes)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
   });
 });

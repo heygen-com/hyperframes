@@ -82,18 +82,28 @@ function enclosing(stack: OpenNode[], root: TagNode, index: number): TagNode {
   return top?.node ?? root;
 }
 
-/** Rebuilds nesting from the flat tag list using each tag's close index. */
-function buildTree(ctx: LintContext): TagNode | null {
+const structureTreeCache = new WeakMap<LintContext, TagNode | null>();
+
+function buildTreeUncached(ctx: LintContext): TagNode | null {
   const { rootTag } = ctx;
   const rootEnd = rootTag?.closeIndex;
   if (!rootTag || rootEnd == null) return null;
   const root = toNode(rootTag);
   const stack: OpenNode[] = [{ node: root, end: rootEnd }];
-  for (const tag of ctx.tags.filter((t) => t.index > rootTag.index && t.index < rootEnd)) {
+  for (const tag of ctx.tags) {
+    if (tag.index <= rootTag.index || tag.index >= rootEnd) continue;
     const node = toNode(tag);
     enclosing(stack, root, tag.index).children.push(node);
     if (tag.closeIndex != null) stack.push({ node, end: tag.closeIndex });
   }
+  return root;
+}
+
+/** Rebuilds nesting from the flat tag list using each tag's close index. */
+function buildTree(ctx: LintContext): TagNode | null {
+  if (structureTreeCache.has(ctx)) return structureTreeCache.get(ctx) ?? null;
+  const root = buildTreeUncached(ctx);
+  structureTreeCache.set(ctx, root);
   return root;
 }
 

@@ -54,7 +54,7 @@ pre-commit:
       # an accidental force-add fails before the commit is created.
       run: bun run check:tracked-artifacts
     - name: committed-keys
-      run: bun run check:committed-keys
+      run: node scripts/check-committed-keys.mjs --staged
     - name: filesize
       # Scoped to packages/studio — the 600 LOC limit is a studio architecture
       # standard enforced as part of the App.tsx decomposition work. Player and

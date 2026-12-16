@@ -54,8 +54,9 @@ type Loaded = { analysis: MusicAnalysis } & Beats;
 
 async function analyzeTrack(url: string): Promise<MusicBeatAnalysis> {
   await whenTimelineIdle();
-  const rate = await analysisRateOf([url]);
-  const channels = await readPcmChannels(url, rate, (r) => new OfflineAudioContext(1, 1, r));
+  const pid = usePlayerStore.getState().timelineProjectId;
+  const rate = await analysisRateOf([url], pid);
+  const channels = await readPcmChannels(url, pid, rate, (r) => new OfflineAudioContext(1, 1, r));
   return analyzeMusicFromSignal({ sampleRate: rate, channels }, { pause: whenTimelineIdle });
 }
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { lintProject } from "@hyperframes/lint";
-import { narrationTextHash } from "@hyperframes/parsers/narration";
+import { narrationTextHash } from "@hyperframes/parsers/narration-hash";
 import { locateCaptionArrays } from "@hyperframes/parsers/caption-array";
 import { runCommand } from "citty";
 import { consumeCommandResult } from "../utils/commandResult.js";

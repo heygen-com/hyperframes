@@ -5,8 +5,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /**
- * The agent plugin installs from the repo root, whose bun.lock lists every workspace, so Claude Code installs none of
- * the root's packages. The plugin's scripts may therefore import only Node's built-in modules and their own files.
+ * The Claude Code marketplace plugin installs from `skills/` (no `package.json`), and repo-root
+ * bundles do not install workspace packages either. Plugin scripts may therefore import only
+ * Node's built-in modules and their own files.
  */
 export const PLUGIN_DIRS = ["skills", ".claude-plugin"];
 const SCRIPT = /\.(?:[cm]?js|[cm]?ts)$/;

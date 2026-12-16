@@ -31,7 +31,7 @@ export default defineConfig([
     // The load limit alone, without the element: a host reads it without registering the player.
     entry: [...shared.entry, "src/load-limit.ts"],
     format: ["esm"],
-    dts: true,
+    dts: process.env.HF_SKIP_DTS !== "1",
     clean: true,
     esbuildOptions: (options) => {
       options.external = [...(options.external ?? []), "@hyperframes/core/runtime-script"];
