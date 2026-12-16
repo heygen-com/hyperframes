@@ -19,7 +19,16 @@ import {
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
 import { setTimeout as sleep } from "node:timers/promises";
-import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
+import {
+  hostGate,
+  hostIsPacing,
+  hostServed,
+  pauseHost,
+  rateLimitWaitMs,
+  readsRetryAfter,
+  retryAfterMs,
+  retryWaitMs,
+} from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
 import type { buildConnector } from "undici";
@@ -1696,15 +1705,25 @@ async function downloadWithRetry(
   onTransientRetry?: (error: UrlDownloadError) => void,
   options: UrlDownloadOptions = {},
 ): Promise<string> {
+  const identity = safeDownloadUrlIdentity(url);
   for (let attempt = 0; ; attempt += 1) {
+    await waitForHost(url, identity.host, attempt, signal);
     try {
-      return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
+      const path = await runDownloadAttempt(
+        url,
+        localPath,
+        timeoutMs,
+        attempt + 1,
+        options,
+        signal,
+      );
+      hostServed(identity.host);
+      return path;
     } catch (error) {
       const classified = classifyDownloadFailure(error);
-      const waitMs = retryWaitMs(classified, classified.telemetry?.retryAfterMs, attempt);
+      const waitMs = noteRefusal(identity.host, classified, attempt);
       if (waitMs === undefined) throw finalDownloadError(url, classified, attempt + 1);
       if (classified.retryable) onTransientRetry?.(classified);
-      const identity = safeDownloadUrlIdentity(url);
       emitDownloadTelemetry(options, {
         urlFingerprint: identity.urlFingerprint,
         initialHost: identity.host,
@@ -1714,9 +1733,34 @@ async function downloadWithRetry(
         ...classified.telemetry,
         ...(waitMs > 0 && { waitMs }),
       });
-      await pause(waitMs, signal);
     }
   }
+}
+
+/** Waits out the host's pause, or fails at once with its refusal when it is paused past what we wait for. */
+async function waitForHost(
+  url: string,
+  host: string | undefined,
+  attempt: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  const gate = hostGate(host);
+  if ("refusal" in gate) throw finalDownloadError(url, gate.refusal as UrlDownloadError, attempt);
+  await pause(gate.waitMs, signal);
+}
+
+/** The wait before this download's next attempt, or undefined to stop; a pacing refusal pauses its host for all. */
+function noteRefusal(
+  host: string | undefined,
+  failure: UrlDownloadError,
+  attempt: number,
+): number | undefined {
+  const hostSaid = failure.telemetry?.retryAfterMs;
+  const waitMs = retryWaitMs(failure, hostSaid, attempt);
+  if (failure.kind === "http_transient" && hostIsPacing(failure.status, hostSaid)) {
+    pauseHost(host, waitMs ?? hostSaid ?? rateLimitWaitMs(attempt + 1, undefined) ?? 0, failure);
+  }
+  return waitMs;
 }
 
 async function inspectExistingFile(path: string): Promise<{

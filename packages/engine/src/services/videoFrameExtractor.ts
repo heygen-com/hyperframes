@@ -85,6 +85,7 @@ import {
   UrlDownloadError,
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
+import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -513,8 +514,8 @@ export type VideoExtractionFailureStatusClass =
 
 export interface VideoExtractionFailureRetry {
   phase: "download";
-  used: 0 | 1;
-  budget: 1;
+  used: number;
+  budget: number;
 }
 
 export interface VideoExtractionFailureGroupDetails {
@@ -563,8 +564,8 @@ function downloadFailureGroup(
     statusClass: downloadStatusClass(error),
     retry: {
       phase: "download",
-      used: typeof attempt === "number" && attempt >= 2 ? 1 : 0,
-      budget: 1,
+      used: typeof attempt === "number" ? Math.max(0, attempt - 1) : 0,
+      budget: retryBudget(hostIsPacing(error.status, error.telemetry?.retryAfterMs)),
     },
   };
 }

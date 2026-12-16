@@ -1,5 +1,14 @@
-import { describe, expect, it } from "vitest";
-import { rateLimitWaitMs, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  forgetHostPauses,
+  hostGate,
+  pauseHost,
+  rateLimitWaitMs,
+  retryAfterMs,
+  retryWaitMs,
+} from "./downloadRetryWait.js";
+
+afterEach(forgetHostPauses);
 
 describe("retryAfterMs", () => {
   it("reads delay-seconds and an HTTP date, and nothing else", () => {
@@ -10,6 +19,16 @@ describe("retryAfterMs", () => {
     expect(retryAfterMs("Wed, 16 Dec 2026 19:59:00 GMT", now), "a date already past").toBe(0);
     expect(retryAfterMs("-1", now)).toBeUndefined();
     expect(retryAfterMs("soon", now)).toBeUndefined();
+    for (const loose of [
+      "Mon 5",
+      "Dec 17",
+      "a 5",
+      "Wed Dec 16 20:00:05 2026",
+      "1.5",
+      "9".repeat(400),
+    ]) {
+      expect(retryAfterMs(loose, now), loose).toBeUndefined();
+    }
     expect(retryAfterMs(null, now)).toBeUndefined();
   });
 });
@@ -48,5 +67,45 @@ describe("retryWaitMs", () => {
     expect(retryWaitMs(transient(429), 3_000, 2)).toBeUndefined();
     expect(retryWaitMs(transient(503), 2_000, 1), "a 503 that says when").toBe(2_000);
     expect(retryWaitMs(transient(429), 60_000, 0), "asked for longer than we wait").toBeUndefined();
+  });
+});
+
+describe("hostGate", () => {
+  const refusal = new Error("HTTP 429");
+
+  it("holds every download to a paused host for what is left of the pause, and frees it on success", () => {
+    pauseHost("cdn.example", 3_000, refusal, 0);
+    expect(hostGate("cdn.example", 1_000)).toEqual({ waitMs: 2_000 });
+    expect(hostGate("other.example", 1_000)).toEqual({ waitMs: 0 });
+    expect(hostGate("cdn.example", 5_000)).toEqual({ waitMs: 0 });
+  });
+
+  it("refuses at once, sending nothing, when the host's pause runs past what we wait for", () => {
+    pauseHost("cdn.example", 120_000, refusal, 0);
+    expect(hostGate("cdn.example", 1_000)).toEqual({ refusal });
+  });
+
+  it("forgets a host left alone longer than the refusing budget", () => {
+    pauseHost("cdn.example", 120_000, refusal, 0);
+    expect(hostGate("cdn.example", 30_001)).toEqual({ waitMs: 0 });
+  });
+
+  // fails without the fix: 50 clips on a host that keeps refusing each waited their own retries, one after another.
+  it("bounds a render's wait on a host that keeps refusing: 50 clips end within the budget and one pause", () => {
+    let now = 0;
+    let requests = 0;
+    for (let clip = 0; clip < 50; clip += 1) {
+      for (let attempt = 0; ; attempt += 1) {
+        const gate = hostGate("cdn.example", now);
+        if ("refusal" in gate) break;
+        now += gate.waitMs;
+        requests += 1;
+        const waitMs = retryWaitMs({ kind: "http_transient", status: 429 }, 8_000, attempt);
+        pauseHost("cdn.example", 8_000, refusal, now);
+        if (waitMs === undefined) break;
+      }
+    }
+    expect(now).toBeLessThanOrEqual(30_000 + 8_000);
+    expect(requests).toBeLessThanOrEqual(6);
   });
 });

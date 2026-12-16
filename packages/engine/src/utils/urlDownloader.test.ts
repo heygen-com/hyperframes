@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
+import { forgetHostPauses } from "./downloadRetryWait.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -154,6 +155,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  forgetHostPauses();
   vi.mocked(globalThis.setTimeout).mockRestore();
   heldDeadlines.clear();
   vi.useRealTimers();
@@ -505,6 +507,94 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
       status: 429,
     } satisfies Partial<UrlDownloadError>);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits the host's Retry-After before asking again, and says so", async () => {
+    vi.useRealTimers();
+    const sentAt: number[] = [];
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      sentAt.push(performance.now());
+      return sentAt.length === 1
+        ? new Response(null, { status: 429, headers: { "retry-after": "1" } })
+        : new Response("complete");
+    });
+    stubFetch(fetchMock);
+    const onTelemetry = vi.fn();
+
+    await downloadToTemp(
+      "https://cdn.example/wait.mp4",
+      makeTempDir(),
+      5_000,
+      undefined,
+      undefined,
+      {
+        onTelemetry,
+      },
+    );
+
+    expect(sentAt[1]! - sentAt[0]!).toBeGreaterThanOrEqual(950);
+    expect(onTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({ outcome: "retrying", status: 429, waitMs: 1_000 }),
+    );
+  });
+
+  it("a cancel during the host's wait ends the download as cancelled, with no second request", async () => {
+    vi.useRealTimers();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "5" } }));
+    stubFetch(fetchMock);
+    const cancel = new AbortController();
+    const started = performance.now();
+    setTimeout(() => cancel.abort(), 100);
+
+    await expect(
+      downloadToTemp("https://cdn.example/cancel-wait.mp4", makeTempDir(), 5_000, cancel.signal),
+    ).rejects.toMatchObject({ kind: "cancelled" } satisfies Partial<UrlDownloadError>);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  // fails without the fix: each download asked a host that had just refused another one, so a render's clips
+  // multiplied the requests a rate-limited host saw.
+  it("a host that asked for a long wait gets no request from the next download either", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "120" } }));
+    stubFetch(fetchMock);
+
+    await expect(
+      downloadToTemp("https://cdn.example/first.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 429 });
+    await expect(
+      downloadToTemp("https://cdn.example/second.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({
+      kind: "http_transient",
+      retryable: true,
+      status: 429,
+    } satisfies Partial<UrlDownloadError>);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a refusal that is not pacing (404, or 500 with no Retry-After) does not hold back the next download", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }))
+      .mockResolvedValueOnce(new Response("complete"));
+    stubFetch(fetchMock);
+
+    await expect(
+      downloadToTemp("https://cdn.example/gone.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 404 });
+    await expect(
+      downloadToTemp("https://cdn.example/broken.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 500 });
+    const path = await downloadToTemp("https://cdn.example/fine.mp4", makeTempDir(), 1_000);
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(readFileSync(path, "utf8")).toBe("complete");
   });
 
   it("does not expose a signed URL supplied through hostile HTTP status text", async () => {
