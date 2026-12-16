@@ -18,10 +18,9 @@ function pageThat(answer: Answer) {
         ? Promise.resolve({ result: { value: 0 } })
         : Promise.reject(new Error("Cannot find default execution context")),
   );
-  const page = { createCDPSession: async () => ({ send, detach }) } as unknown as Pick<
-    Page,
-    "createCDPSession"
-  >;
+  const page = {
+    createCDPSession: async () => ({ send, detach, on: vi.fn(), off: vi.fn() }),
+  } as unknown as Pick<Page, "createCDPSession">;
   return { page, send, detach };
 }
 
@@ -107,7 +106,14 @@ describe("a page asked whether it answers after a stall check stops it", () => {
           setTimeout(() => resolve({ result: { value: 0 } }), 10);
         }),
     );
-    const page = { createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }) };
+    const page = {
+      createCDPSession: async () => ({
+        send,
+        detach: vi.fn(async () => {}),
+        on: vi.fn(),
+        off: vi.fn(),
+      }),
+    };
     const watch = watchPageResponsive(page as unknown as Pick<Page, "createCDPSession">, {
       timeoutMs: 30_000,
       pingEveryMs: 100,
@@ -187,7 +193,12 @@ describe("settlePageResponsivenessFailure", () => {
         }),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({
+        send,
+        detach: vi.fn(async () => {}),
+        on: vi.fn(),
+        off: vi.fn(),
+      }),
     } as unknown as Pick<Page, "createCDPSession">;
     const session: {
       pageUnresponsive?: PageScriptBusyError;
@@ -216,16 +227,21 @@ describe("settlePageResponsivenessFailure", () => {
   });
 
   it("does not re-ping in a loop when the CDP target closes", async () => {
-    const send = vi.fn(() =>
+    const send = vi.fn((_method: string) =>
       Promise.reject(new Error("Protocol error (Runtime.evaluate): Target closed")),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({
+        send,
+        detach: vi.fn(async () => {}),
+        on: vi.fn(),
+        off: vi.fn(),
+      }),
     } as unknown as Pick<Page, "createCDPSession">;
     const onUnresponsive = vi.fn();
     const watch = watchPageResponsive(page, { timeoutMs: 45_000, onUnresponsive });
     await vi.advanceTimersByTimeAsync(5_500);
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.filter(([method]) => method === "Runtime.evaluate")).toHaveLength(1);
     expect(onUnresponsive).not.toHaveBeenCalled();
     watch.stop();
   });
@@ -239,7 +255,12 @@ describe("settlePageResponsivenessFailure", () => {
         }),
     );
     const page = {
-      createCDPSession: async () => ({ send, detach: vi.fn(async () => {}) }),
+      createCDPSession: async () => ({
+        send,
+        detach: vi.fn(async () => {}),
+        on: vi.fn(),
+        off: vi.fn(),
+      }),
     } as unknown as Pick<Page, "createCDPSession">;
     const session: {
       pageUnresponsive?: PageScriptBusyError;
@@ -283,5 +304,198 @@ describe("settlePageResponsivenessFailure", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(await settled).toBe(original);
     watch.stop();
+  });
+});
+
+type Frame = {
+  functionName: string;
+  location: { scriptId: string; lineNumber: number; columnNumber: number };
+};
+
+/** A page stuck in its own script: pings never answer, but the debugger can pause it and read the stack. */
+function busyPage(
+  frames: Frame[] | null,
+  scripts: Array<{ scriptId: string; url: string }>,
+  { answersWhilePaused = false } = {},
+) {
+  const pendingPings: Array<() => void> = [];
+  const handlers = new Map<string, Set<(event: unknown) => void>>();
+  const emit = (event: string, data: unknown) => handlers.get(event)?.forEach((h) => h(data));
+  const send = vi.fn((method: string) => {
+    if (method === "Runtime.evaluate") {
+      return new Promise((resolve) => pendingPings.push(() => resolve({ result: { value: 0 } })));
+    }
+    if (method === "Debugger.enable") {
+      for (const script of scripts) emit("Debugger.scriptParsed", script);
+    }
+    if (method === "Debugger.pause" && answersWhilePaused) {
+      // A paused page runs protocol messages, so the ping that was waiting gets its answer.
+      for (const answer of pendingPings.splice(0)) answer();
+    }
+    if (method === "Debugger.pause" && frames) {
+      setTimeout(() => emit("Debugger.paused", { reason: "other", callFrames: frames }), 10);
+    }
+    return Promise.resolve({});
+  });
+  const session = {
+    send,
+    detach: vi.fn(async () => {}),
+    on: (event: string, handler: (e: unknown) => void) => {
+      if (!handlers.has(event)) handlers.set(event, new Set());
+      handlers.get(event)!.add(handler);
+    },
+    off: (event: string, handler: (e: unknown) => void) => handlers.get(event)?.delete(handler),
+  };
+  const page = { createCDPSession: async () => session } as unknown as Pick<
+    Page,
+    "createCDPSession"
+  >;
+  return { page, send, emit };
+}
+
+const at = (
+  scriptId: string,
+  lineNumber: number,
+  columnNumber: number,
+  functionName = "f",
+): Frame => ({
+  functionName,
+  location: { scriptId, lineNumber, columnNumber },
+});
+
+/** The stack the watcher handed to its one `onUnresponsive` call. */
+const stackOf = (onUnresponsive: ReturnType<typeof vi.fn>): Promise<string> => {
+  expect(onUnresponsive).toHaveBeenCalledTimes(1);
+  return onUnresponsive.mock.calls[0]![0] as Promise<string>;
+};
+
+describe("the busy stack reported when the watchdog trips", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("names only the engine's own scripts, never the page's function names or file names", async () => {
+    const { page, send } = busyPage(
+      [at("7", 0, 17, "secretSpin"), at("9", 41, 3, "customerLoop")],
+      [
+        { scriptId: "7", url: "hyperframes://injected/0" },
+        { scriptId: "9", url: "https://customer.example/brand-secret.js" },
+      ],
+    );
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await stackOf(onUnresponsive)).toBe(
+      "busy in: hf:injected/0:1:18 < page:42:4 (2 of 2 frames)",
+    );
+    expect(send).toHaveBeenCalledWith("Debugger.resume");
+  });
+
+  it("keeps at most five frames", async () => {
+    const frames = [0, 1, 2, 3, 4, 5, 6].map((line) => at("9", line, 0));
+    const { page } = busyPage(frames, []);
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await stackOf(onUnresponsive)).toBe(
+      "busy in: page:1:1 < page:2:1 < page:3:1 < page:4:1 < page:5:1 (5 of 7 frames)",
+    );
+  });
+
+  it("does not trust a page script that names itself like an engine script", async () => {
+    const { page } = busyPage(
+      [at("3", 0, 0)],
+      [{ scriptId: "3", url: "hyperframes://injected/0/customer-name" }],
+    );
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await stackOf(onUnresponsive)).toBe("busy in: page:1:1 (1 of 1 frames)");
+  });
+
+  it("names the engine's position scripts too", async () => {
+    const { page } = busyPage(
+      [at("4", 0, 0), at("5", 1, 1)],
+      [
+        { scriptId: "4", url: "hyperframes://position-seek-reapply" },
+        { scriptId: "5", url: "hyperframes://position-edits" },
+      ],
+    );
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(await stackOf(onUnresponsive)).toBe(
+      "busy in: hf:position-seek-reapply:1:1 < hf:position-edits:2:2 (2 of 2 frames)",
+    );
+  });
+
+  it("trips at the limit and reads the stack as unavailable a bounded moment later when the page can't be paused", async () => {
+    const { page } = busyPage(null, []);
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(35_000);
+    const stack = vi.fn();
+    void stackOf(onUnresponsive).then(stack);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stack).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(stack).toHaveBeenCalledWith("busy in: unavailable");
+  });
+
+  it("turns breakpoints off, so a debugger statement in the page never holds it", async () => {
+    const { page, send } = busyPage([at("9", 0, 0)], []);
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(send).toHaveBeenCalledWith("Debugger.setBreakpointsActive", { active: false });
+  });
+
+  it("resumes a pause it did not ask for", async () => {
+    const { page, send, emit } = busyPage([at("9", 0, 0)], []);
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(1);
+    emit("Debugger.paused", { reason: "other", callFrames: [at("9", 0, 0)] });
+    expect(send).toHaveBeenCalledWith("Debugger.resume");
+    expect(onUnresponsive).not.toHaveBeenCalled();
+  });
+
+  it("resumes a pause that lands after the stack read gave up", async () => {
+    const { page, send, emit } = busyPage(null, []);
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(40_000);
+    const resumes = () => send.mock.calls.filter(([method]) => method === "Debugger.resume").length;
+    const before = resumes();
+    emit("Debugger.paused", { reason: "other", callFrames: [at("9", 0, 0)] });
+    expect(resumes()).toBe(before + 1);
+  });
+
+  it("does not take a ping answered while paused for a page that is free again", async () => {
+    const { page } = busyPage([at("9", 0, 0)], [], { answersWhilePaused: true });
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(34_000);
+    const settledAfter = vi.fn();
+    void watch.settle().then(() => settledAfter(onUnresponsive.mock.calls.length));
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(settledAfter).toHaveBeenCalledWith(1);
+  });
+
+  it("keeps the verdict when stopped while the stack is being read", async () => {
+    const { page } = busyPage(null, []);
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(35_500);
+    watch.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await stackOf(onUnresponsive)).toBe("busy in: unavailable");
+  });
+
+  it("still reports the page silent while the stack is being read", async () => {
+    const { page } = busyPage(null, []);
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(36_000);
+    const silence = watch.silence();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await silence).toBeGreaterThan(0);
   });
 });

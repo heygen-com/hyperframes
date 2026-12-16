@@ -153,6 +153,25 @@ describe("prepareAnimatedGifInputs", () => {
     },
   );
 
+  it("resolves an image the disk names in another Unicode form, and refuses one that leads out", () => {
+    const projectDir = makeProject();
+    const outside = mkdtempSync(join(tmpdir(), "hf-gif-unicode-outside-"));
+    try {
+      const named = "Pegatína.gif";
+      writeFileSync(join(projectDir, named.normalize("NFD")), "gif");
+      writeFileSync(join(outside, "secret.gif"), "gif");
+      symlinkSync(join(outside, "secret.gif"), join(projectDir, "Salída.gif".normalize("NFD")));
+      const options = { projectDir, downloadDir: projectDir };
+      expect(resolveLocalImageSourcePath(named.normalize("NFC"), options)).toBe(
+        join(projectDir, named.normalize("NFD")),
+      );
+      expect(resolveLocalImageSourcePath("Salída.gif".normalize("NFC"), options)).toBeNull();
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("never resolves a private project file named by a path spelled outside the project", () => {
     const projectDir = makeProject();
     const alias = `${projectDir}-alias`;
