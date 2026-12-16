@@ -348,7 +348,7 @@ describe("a host that watches the folder: claims and watch events read the named
       });
       try {
         writeFileSync(join(real, "index.html"), "B");
-        history.noteChange(join(realpathSync(real), "index.html"));
+        history.noteChange(join(realpathSync.native(real), "index.html"));
 
         await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]));
       } finally {

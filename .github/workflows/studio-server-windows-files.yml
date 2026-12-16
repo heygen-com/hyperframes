@@ -34,7 +34,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/projectHistory.watched.test.ts
+      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/projectHistory.watched.test.ts --reporter=verbose
         working-directory: packages/studio-server
       - run: npx vitest run src/safePath.eisdir.test.ts
         working-directory: packages/core
