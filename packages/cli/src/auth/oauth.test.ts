@@ -975,6 +975,13 @@ describe("auth/oauth", () => {
       const tokens = { access_token: "at", refresh_token: "rt" };
       await expect(discardIssuedGrant(tokens, issuer, answer(200))).resolves.toBe("revoked");
       await expect(discardIssuedGrant(tokens, issuer, answer(503))).resolves.toBe("unconfirmed");
+      const only = (failing: string) =>
+        (async (_url: string, init?: RequestInit) =>
+          new Response(null, {
+            status: new URLSearchParams(String(init?.body)).get("token") === failing ? 503 : 200,
+          })) as unknown as typeof fetch;
+      await expect(discardIssuedGrant(tokens, issuer, only("rt"))).resolves.toBe("unconfirmed");
+      await expect(discardIssuedGrant(tokens, issuer, only("at"))).resolves.toBe("unconfirmed");
     });
   });
 

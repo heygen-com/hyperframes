@@ -235,11 +235,16 @@ async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<void> {
   try {
     const { access_token, refresh_token, client_id, token_endpoint } = oauth;
     const identity = { client_id, token_endpoint };
-    if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity });
-    }
-    if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity });
+    const refreshed =
+      !refresh_token ||
+      (await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity }));
+    const accessed =
+      !access_token ||
+      (await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity }));
+    if (!refreshed || !accessed) {
+      console.error(
+        c.dim("Note: token revoke was not confirmed; local credentials cleared anyway."),
+      );
     }
   } catch {
     /* Best-effort — never block local wipe on a network/IdP issue. */
