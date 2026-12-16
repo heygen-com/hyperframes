@@ -91,6 +91,8 @@ const DEVICE_REQUEST_TIMEOUT_MS = 15_000;
 export interface AuthorizeFlowOptions {
   /** Override scopes (default `openid profile email`). */
   scope?: string;
+  /** The issuer the caller captured, so issuance and cleanup share one capture. */
+  issuer?: OAuthIssuer;
   /** Inject a custom fetch (used by tests). */
   fetchImpl?: typeof fetch;
   /** Override timeout in ms (default 60 minutes). */
@@ -167,7 +169,7 @@ export async function startAuthorizationCodeFlow(
 ): Promise<AuthorizeFlowResult> {
   const initialSnapshot = readStoreSnapshotOrCorrupt();
   void initialSnapshot.catch(() => {});
-  const issuer = captureIssuer();
+  const issuer = opts.issuer ?? captureIssuer();
   const clientId = issuer.client_id;
   const scope = opts.scope ?? DEFAULT_SCOPES;
   const pkce = generatePkcePair();
@@ -698,6 +700,7 @@ interface RefreshTarget {
   started: string;
   grant: OAuthTokens;
   clientId: string;
+  issuer: OAuthIssuer;
 }
 
 function matchesRefreshTarget(
@@ -724,7 +727,13 @@ async function readRefreshTarget(
     throw ErrLoginChanged();
   }
   assertOAuthIdentity(grant);
-  return { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
+  const clientId = grant.client_id ?? resolveClientId();
+  const issuer = {
+    client_id: clientId,
+    token_endpoint: tokenEndpoint(),
+    revoke_endpoint: revokeEndpoint(),
+  };
+  return { started: generation, grant, clientId, issuer };
 }
 
 async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise<RefreshResult> {
@@ -746,9 +755,13 @@ async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise
 
   const payload = await readJsonOrThrow(res);
   const tokens = parseTokenResponse(payload);
-  // Refresh grant → preserve a refresh_token the server didn't rotate.
-  const committed = await persistOAuth(tokens, target.started, { refreshed: target.grant });
-  return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
+  try {
+    // Refresh grant → preserve a refresh_token the server didn't rotate.
+    const committed = await persistOAuth(tokens, target.started, { refreshed: target.grant });
+    return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
+  } catch (err) {
+    throw withDiscarded(err, await discardIssuedGrant(tokens, target.issuer, fetchImpl));
+  }
 }
 
 export interface RevokeOptions extends RefreshOptions {
