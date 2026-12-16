@@ -637,6 +637,20 @@ describe("buildSubCompositionHtml", () => {
     expect(html).not.toContain('href="_shared.css"');
   });
 
+  it("re-points a sibling ref when the disk names the file in another Unicode form", () => {
+    const image = "Imagén.png";
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><head></head><body></body></html>`,
+      [`design/${image.normalize("NFD")}`]: `png`,
+      "design/frame.html": `<!doctype html><html><body><div data-composition-id="frame"><img src="${image.normalize("NFC")}" alt="" /></div></body></html>`,
+    });
+
+    const html = buildSubCompositionHtml(dir, "design/frame.html", "/api/runtime.js") ?? "";
+
+    const src = /<img[^>]*\ssrc="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(decodeURI(src)).toBe(`design/${image.normalize("NFC")}`);
+  });
+
   it("leaves project-root-relative asset refs alone when no sibling file exists", () => {
     // Registry blocks are installed into a subdirectory but reference assets at
     // the project root (`assets/logo.png`). Those already resolve correctly

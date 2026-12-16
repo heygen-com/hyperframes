@@ -13,6 +13,7 @@ import { collectRuntimeTimelinePayload } from "./timeline";
 import { TYPEGPU_PRESENT_HEARTBEAT_MS } from "./adapters/typegpu";
 import { WebAudioTransport } from "./webAudioTransport";
 import { bytesOfSource } from "./preloadMedia";
+import { hasPendingSeekCompletion, registerSeekCompletion } from "./adapters/seek-dispatch";
 import type { RuntimeTimelineChildLike, RuntimeTimelineLike } from "./types";
 import {
   registerRuntimeDataHandler,
@@ -23,6 +24,9 @@ import gsap from "gsap";
 
 // Importing gsap installs it on window; a test opts in by setting window.gsap itself.
 delete window.gsap;
+// A sleeping ticker wakes on the next tween with the frame function then installed, and under a synchronous stub
+// it requests its next tick inside the current one forever. Kept awake, it stays on the timer it started with.
+gsap.config({ autoSleep: 0 });
 
 it("schedules WebAudio element gain from author volume without bridge volume", () => {
   const source = readFileSync("src/runtime/init.ts", "utf8");
@@ -4905,6 +4909,18 @@ describe("initSandboxRuntimeModular", () => {
     await Promise.resolve();
 
     expect(window.__renderReady).toBe(true);
+  });
+
+  // fails without the fix: a never-loaded video's frame wait outlived teardown and held the next timeline post.
+  it("forgets the seeks a torn-down composition still waits on", () => {
+    document.body.innerHTML = `<div data-composition-id="main" data-root="true"></div>`;
+    window.__timelines = { main: createMockTimeline(10) };
+    initSandboxRuntimeModular();
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame");
+
+    window.__hfRuntimeTeardown?.();
+
+    expect(hasPendingSeekCompletion()).toBe(false);
   });
 
   it("drops motion-blur filters and its window api on teardown", () => {

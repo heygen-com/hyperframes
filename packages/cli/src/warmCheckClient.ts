@@ -30,7 +30,14 @@ export function warmCheckEligible(
   stdoutTTY = process.stdout.isTTY,
   stderrTTY = process.stderr.isTTY,
 ): boolean {
-  return argv[2] === "check" && !stdoutTTY && !stderrTTY && !env.CI && !argv.includes("--help");
+  return (
+    argv[2] === "check" &&
+    !stdoutTTY &&
+    !stderrTTY &&
+    !env.CI &&
+    env.HYPERFRAMES_NO_WARM_CHECK !== "1" &&
+    !argv.includes("--help")
+  );
 }
 
 export function warmCheckOutcome(

@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
-import type { CommandDef } from "citty";
-import { expect, it, vi } from "vitest";
+import { runCommand, type CommandDef } from "citty";
+import { afterEach, expect, it, vi } from "vitest";
 import { showUsage } from "../help.js";
 
 const execFileAsync = promisify(execFile);
@@ -22,6 +22,25 @@ it("`usage --help` leaves the harness reader, and the parsers it compiles as it 
   expect(help).toContain("USAGE");
   expect(loads.harnessUsage).toBe(0);
 });
+
+/** The test runner's own environment without the variables that name a coding agent. */
+function envWithoutHarness(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of ["CLAUDECODE", "CODEX_THREAD_ID", "GROK_AGENT"]) delete env[key];
+  return env;
+}
+
+/** A settings root of the test's own, holding a stored answer when one is given. */
+function settingsRoot(profile: string, harnessUsageAllowed?: boolean): string {
+  const root = join(profile, "settings");
+  mkdirSync(root);
+  if (harnessUsageAllowed !== undefined)
+    writeFileSync(
+      join(root, "config.json"),
+      JSON.stringify({ telemetryEnabled: false, harnessUsageAllowed }),
+    );
+  return root;
+}
 
 const fixtureTiers: Record<string, string> = {
   "claude-code": "max",
@@ -108,7 +127,8 @@ it.concurrent.each(
       writeFileSync(join(profile, path), originalAuth);
       const requests = join(profile, "requests.jsonl");
       const env: NodeJS.ProcessEnv = {
-        ...process.env,
+        ...envWithoutHarness(),
+        HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, true),
         HF_USAGE_FORBID_REQUESTS: "false",
         HF_USAGE_REQUESTS: requests,
         HF_USAGE_HARNESS: harness,
@@ -224,7 +244,8 @@ it.concurrent.each([
         ],
         {
           env: {
-            ...process.env,
+            ...envWithoutHarness(),
+            HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, true),
             HF_USAGE_REQUESTS: requests,
             HF_USAGE_FORBID_REQUESTS: "true",
             CODEX_HOME: profile,
@@ -246,3 +267,155 @@ it.concurrent.each([
     }
   },
 );
+
+const codexUrl = "https://chatgpt.com/backend-api/wham/usage";
+
+/** A Codex profile with a valid sign-in: a run that reaches the reader opens the file and asks the provider. */
+function codexProfile(harnessUsageAllowed?: boolean) {
+  const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
+  const authFile = join(profile, "auth.json");
+  writeFileSync(
+    authFile,
+    JSON.stringify({ tokens: { access_token: "fixture-token", account_id: "fixture-account" } }),
+  );
+  const requests = join(profile, "requests.jsonl");
+  const reads = join(profile, "reads.jsonl");
+  const env: NodeJS.ProcessEnv = {
+    ...envWithoutHarness(),
+    HYPERFRAMES_CONFIG_DIR: settingsRoot(profile, harnessUsageAllowed),
+    HF_USAGE_FORBID_REQUESTS: "false",
+    HF_USAGE_REQUESTS: requests,
+    HF_USAGE_READS: reads,
+    HF_USAGE_HARNESS: "codex",
+    HF_USAGE_URL: codexUrl,
+    HF_USAGE_RESPONSE: JSON.stringify({
+      plan_type: "plus",
+      rate_limit: { secondary_window: { used_percent: 20, limit_window_seconds: 604800 } },
+    }),
+    CODEX_HOME: profile,
+  };
+  const run = async (...flags: string[]) => {
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--import",
+        new URL("./fixtures/usage-transport.mjs", import.meta.url).href,
+        resolve("src/cli.ts"),
+        "usage",
+        "--harness",
+        "codex",
+        "--json",
+        ...flags,
+      ],
+      { cwd: resolve("."), env, encoding: "utf8", timeout: 15000 },
+    );
+    return JSON.parse(stdout);
+  };
+  const signInFileOpened = () =>
+    existsSync(reads) && readFileSync(reads, "utf8").includes(JSON.stringify(authFile));
+  const storedChoice = () =>
+    JSON.parse(readFileSync(join(profile, "settings", "config.json"), "utf8")).harnessUsageAllowed;
+  return { profile, requests, run, signInFileOpened, storedChoice };
+}
+
+it.concurrent("a run with no terminal and no stored yes leaves the sign-in file and the provider alone", async () => {
+  const { profile, requests, run, signInFileOpened, storedChoice } = codexProfile();
+  try {
+    expect(await run()).toEqual({ status: "unknown", reason: "consent_required" });
+    expect(signInFileOpened()).toBe(false);
+    expect(existsSync(requests)).toBe(false);
+    expect(storedChoice()).toBeUndefined();
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it.concurrent("`--allow` stores a yes, and a later plain run reads", async () => {
+  const { profile, requests, run, signInFileOpened, storedChoice } = codexProfile();
+  try {
+    expect(await run("--allow")).toMatchObject({ status: "known", planTier: "plus" });
+    expect(storedChoice()).toBe(true);
+    expect(signInFileOpened()).toBe(true);
+    expect(await run()).toMatchObject({ status: "known", weekly: { remainingPercent: 80 } });
+    expect(readFileSync(requests, "utf8").trim().split("\n")).toEqual([
+      JSON.stringify(codexUrl),
+      JSON.stringify(codexUrl),
+    ]);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+it.concurrent("`--deny` stores a no, also over an earlier yes, and a later plain run stays refused", async () => {
+  const { profile, requests, run, signInFileOpened, storedChoice } = codexProfile(true);
+  try {
+    expect(await run("--deny")).toEqual({ status: "unknown", reason: "consent_denied" });
+    expect(storedChoice()).toBe(false);
+    expect(await run()).toEqual({ status: "unknown", reason: "consent_denied" });
+    expect(signInFileOpened()).toBe(false);
+    expect(existsSync(requests)).toBe(false);
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+});
+
+// In this process, after the subprocess cases are declared: the reader module loads here.
+const stdoutIsTTY = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  if (stdoutIsTTY) Object.defineProperty(process.stdout, "isTTY", stdoutIsTTY);
+  else Reflect.deleteProperty(process.stdout, "isTTY");
+});
+
+/** Runs `usage` here as if typed in a terminal, with no stored answer, and returns what it printed. */
+async function usageInTerminal(
+  harnessEnv: Record<string, string>,
+  otherAgent: string | null = null,
+): Promise<unknown> {
+  const profile = mkdtempSync(join(tmpdir(), "hf-usage-"));
+  try {
+    for (const key of ["CLAUDECODE", "CODEX_THREAD_ID", "GROK_AGENT"])
+      vi.stubEnv(key, harnessEnv[key] ?? "");
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", settingsRoot(profile));
+    Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
+    const printed = vi.spyOn(console, "log").mockImplementation(() => {});
+    const { readConfigFresh } = await import("../telemetry/config.js");
+    readConfigFresh();
+    const system = await import("../telemetry/system.js");
+    const meta = system.getSystemMeta();
+    vi.spyOn(system, "getSystemMeta").mockReturnValue({
+      ...meta,
+      agent_runtime: null,
+      agent_hint: otherAgent,
+    });
+    const usage = (await import("./usage.js")).default as CommandDef;
+    // A harness name the reader does not know: reaching it answers without opening any file.
+    await runCommand(usage, { rawArgs: ["--harness", "none", "--json"] });
+    return JSON.parse(String(printed.mock.calls[0]?.[0]));
+  } finally {
+    rmSync(profile, { recursive: true, force: true });
+  }
+}
+
+it("a person typing it in a terminal reaches the reader with no stored answer", async () => {
+  expect(await usageInTerminal({})).toEqual({ status: "unknown", reason: "unsupported_harness" });
+});
+
+it("an agent this command cannot read usage for still needs a stored yes in a terminal", async () => {
+  expect(await usageInTerminal({}, "some-agent")).toEqual({
+    status: "unknown",
+    reason: "consent_required",
+  });
+});
+
+it("an agent's run needs a stored yes even when its output is a terminal", async () => {
+  const loadsBefore = loads.harnessUsage;
+  expect(await usageInTerminal({ CLAUDECODE: "1" })).toEqual({
+    status: "unknown",
+    reason: "consent_required",
+  });
+  expect(loads.harnessUsage).toBe(loadsBefore);
+});
