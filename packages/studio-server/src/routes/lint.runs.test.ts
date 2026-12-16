@@ -74,25 +74,32 @@ function appFor(
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** A signature read that waits until `count` requests have read theirs, so every request joins the run before the test
+ * acts on it: one still reading the project then would start a run of its own. */
+function heldSignatures(count: number) {
+  const all = Promise.withResolvers<void>();
+  let seen = 0;
+  const signature = async (dir: string) => {
+    try {
+      return await createProjectSignatureAsync(dir);
+    } finally {
+      if (++seen === count) all.resolve();
+      await all.promise;
+    }
+  };
+  return { signature, joined: all.promise };
+}
+
 describe("project lint runs", () => {
   it("shares one run between concurrent requests for the same project", async () => {
     const pool = workerPool();
-    // Every request reads the project's real signature, then waits for the others, so all five join the run before
-    // it finishes: one still reading the project then would start a run of its own.
-    const signed = Promise.withResolvers<void>();
-    let signatures = 0;
-    const signature = async (dir: string) => {
-      const sig = await createProjectSignatureAsync(dir);
-      if (++signatures === 5) signed.resolve();
-      await signed.promise;
-      return sig;
-    };
-    const app = appFor({ demo: projectDir() }, pool.lintProject, signature);
+    const held = heldSignatures(5);
+    const app = appFor({ demo: projectDir() }, pool.lintProject, held.signature);
 
     const requests = Array.from({ length: 5 }, () =>
       app.request("http://localhost/projects/demo/lint"),
     );
-    await signed.promise;
+    await held.joined;
     await vi.waitFor(() => expect(pool.stats().started).toBe(1));
     await tick();
     expect(pool.stats().started).toBe(1);
@@ -118,13 +125,15 @@ describe("project lint runs", () => {
 
   it("aborts a run once no request waits on it", async () => {
     const pool = workerPool();
-    const app = appFor({ demo: projectDir() }, pool.lintProject);
+    const held = heldSignatures(2);
+    const app = appFor({ demo: projectDir() }, pool.lintProject, held.signature);
     const first = new AbortController();
     const second = new AbortController();
 
     const requests = [first, second].map((controller) =>
       app.request("http://localhost/projects/demo/lint", { signal: controller.signal }),
     );
+    await held.joined;
     await vi.waitFor(() => expect(pool.stats().live).toBe(1));
     first.abort();
     await tick();
