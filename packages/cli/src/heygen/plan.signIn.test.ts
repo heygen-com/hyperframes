@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readFileSync, writeFileSync } from "node:fs";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
-import { persistFreshOAuth } from "../auth/oauth.js";
+import { persistFreshOAuth, refreshTokens } from "../auth/oauth.js";
 import { credentialPath } from "../auth/paths.js";
 import { readStore, storeGeneration } from "../auth/store.js";
 
@@ -17,7 +17,10 @@ vi.mock("../auth/oauth.js", async (importOriginal) => {
 
 const { readPlan, signInToOwnSpace } = await import("./plan.js");
 
+const savedLogin = async () => ({ loginId: (await readStore()).credentials.oauth?.login_id ?? "" });
+
 const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
+const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000).toISOString();
 
 describe("a billing read for a bound login whose token expires mid-wait", () => {
   let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
@@ -126,7 +129,12 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     // fails without the fix: billing's poll could read the new workspace against the old baseline.
     const savedAtSwitch: string[] = [];
     const switched = vi.fn(() => void savedAtSwitch.push(readFileSync(credentialPath(), "utf8")));
-    const ok = await signInToOwnSpace(5000, new AbortController().signal, switched);
+    const ok = await signInToOwnSpace(
+      await savedLogin(),
+      5000,
+      new AbortController().signal,
+      switched,
+    );
     expect(ok).toMatchObject({ state: "confirmed", login: { loginId: expect.any(String) } });
     expect(switched).toHaveBeenCalledOnce();
     expect(savedAtSwitch[0]).toContain("refreshed_at");
@@ -163,8 +171,53 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
         return new Response(JSON.stringify({}), { status: 200 });
       }),
     );
-    await expect(signInToOwnSpace(5000, new AbortController().signal, () => {})).rejects.toThrow();
+    await expect(
+      signInToOwnSpace(await savedLogin(), 5000, new AbortController().signal, () => {}),
+    ).rejects.toThrow();
     expect(revoked.sort()).toEqual(["own_at", "own_rt"]);
+  });
+
+  // fails without the fix: a renewal of the same login during the browser wait refused and revoked the new sign-in.
+  it("saves the workspace login when the bound login is only renewed during the browser wait", async () => {
+    await persistFreshOAuth(
+      { access_token: "saved_at", refresh_token: "saved_rt", expires_at: inAnHour() },
+      await storeGeneration(),
+    );
+    const bound = await savedLogin();
+    startFlow.mockImplementationOnce(async () => {
+      await refreshTokens("saved_rt");
+      return {
+        tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 },
+        user: { username: "me0123" },
+      };
+    });
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        urls.push(url);
+        if (url.includes("/token")) {
+          return Response.json({
+            access_token: "renewed_at",
+            refresh_token: "renewed_rt",
+            expires_in: 3600,
+          });
+        }
+        if (url.includes("/users/me"))
+          return Response.json({ code: 100, data: { username: "me0123" } });
+        if (url.includes("/v1/pacific/account.get")) {
+          return Response.json({ code: 100, data: { space_info: { space_id: "me0123" } } });
+        }
+        return Response.json({});
+      }),
+    );
+
+    const ok = await signInToOwnSpace(bound, 5000, new AbortController().signal, vi.fn());
+    expect(ok).toMatchObject({ state: "confirmed" });
+    expect(urls.filter((u) => u.includes("/revoke"))).toHaveLength(0);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("own_at");
   });
 
   it("still refuses and revokes if another login lands during the browser wait after refresh", async () => {
@@ -212,7 +265,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
 
     const switched = vi.fn();
     await expect(
-      signInToOwnSpace(5000, new AbortController().signal, switched),
+      signInToOwnSpace(await savedLogin(), 5000, new AbortController().signal, switched),
     ).rejects.toMatchObject({
       code: "LOGIN_CHANGED",
     });

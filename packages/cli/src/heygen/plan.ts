@@ -4,7 +4,7 @@ import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
-import { pinOAuthLoginId, readStore, storeGeneration } from "../auth/store.js";
+import { pinOAuthLoginId, readStore, storeGeneration, type StoreFence } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
@@ -171,16 +171,17 @@ async function ownWorkspaceFact(
 
 /** Own-space sign-in: `switching` runs once the store accepts the login, `saveFailed` as soon as saving it fails. */
 export async function signInToOwnSpace(
+  bound: ReadAs,
   timeoutMs: number,
   stop: AbortSignal,
   switching: () => void,
   saveFailed?: () => void,
-  bound?: ReadAs,
 ): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
   const started = credential.storeGeneration ?? (await storeGeneration());
-  if (!(await isLoginCurrent(bound))) return null;
+  if (isCredential(bound) || !(await isLoginCurrent(bound))) return null;
+  const replaces = bound.loginId;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
   const issuer = oauthIdentity();
@@ -193,7 +194,12 @@ export async function signInToOwnSpace(
   });
   try {
     stop.throwIfAborted();
-    await persistFreshOAuth(tokens, started, {
+    const fence: StoreFence = {
+      expected: started,
+      allowIf: async (read) =>
+        (await read().catch(() => null))?.credentials.oauth?.login_id === replaces,
+    };
+    await persistFreshOAuth(tokens, fence, {
       signal: stop,
       onAccepted: (id) => {
         loginId = id;
