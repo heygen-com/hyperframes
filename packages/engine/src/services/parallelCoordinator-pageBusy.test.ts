@@ -8,7 +8,7 @@ import { PageScriptBusyError } from "./pageResponsiveness.js";
 type Stage = "setup" | "capture" | "together";
 const pool = vi.hoisted(() => ({
   failures: [] as readonly Error[],
-  stage: "setup" as "setup" | "capture" | "together",
+  stage: "setup" as Stage,
   capturing: 0,
   release: () => {},
   allCapturing: Promise.resolve(),
@@ -29,7 +29,11 @@ vi.mock("./frameCapture.js", () => ({
     if (++pool.capturing === pool.failures.length) pool.release();
     await pool.allCapturing;
     if (pool.stage === "capture") await pool.closed[session.workerId + 1]?.promise;
-    throw pool.failures[session.workerId];
+    const failure = pool.failures[session.workerId];
+    if (pool.stage !== "together" || !(failure instanceof PageScriptBusyError)) throw failure;
+    // As the page watchdog does: the busy verdict sits on the session, and the closed page throws its own error.
+    Object.assign(session, { pageUnresponsive: failure });
+    throw new Error("Protocol error: page closed");
   }),
   captureFrameToBuffer: vi.fn(),
   captureFrameToBufferPipelined: vi.fn(),
@@ -42,8 +46,8 @@ vi.mock("./frameCapture.js", () => ({
 import { executeParallelCapture } from "./parallelCoordinator.js";
 
 /** The pool's failure for `failures`, one per worker. "setup": worker 0's setup throws its own, as the peer-abort test
- * does, and stops its peers. "together": every worker captures, then all throw at once. "capture": the same, but the
- * last first and each other once the one after it is closed, so a non-fatal failure is in before a fatal one stops. */
+ * does, and stops its peers. "together": every worker captures, then all fail at once, a busy one as a real page does.
+ * "capture": every worker captures, then throws, the last first and each other once the one after it is closed. */
 async function poolFailure(failures: readonly Error[], stage: Stage): Promise<unknown> {
   const root = mkdtempSync(join(tmpdir(), "hf-page-busy-"));
   const capturing = Promise.withResolvers<void>();
@@ -86,12 +90,12 @@ describe("a pool whose page script kept a page busy", () => {
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 
-  it("says so when both workers fail of it at once, the second counted as stopped", async () => {
+  it("says so when every worker's page went busy, each counted", async () => {
     const failure = await poolFailure(
       [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],
       "together",
     );
-    expect((failure as Error).message).not.toContain("Worker 1:");
+    expect((failure as Error).message).toMatch(/Worker 0: .*; Worker 1: /);
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 

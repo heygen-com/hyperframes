@@ -1,10 +1,18 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 
 describe("executeParallelCapture peer abort", () => {
+  // The first load of the coordinator's own graph took over 5 s on a busy box; it is paid here, not in a test.
+  beforeAll(async () => {
+    vi.doMock("./frameCapture.js", () => ({}));
+    await import("./parallelCoordinator.js");
+    vi.resetModules();
+    vi.doUnmock("./frameCapture.js");
+  }, 60_000);
+
   afterEach(() => {
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");
