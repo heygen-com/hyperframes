@@ -62,11 +62,16 @@ interface HostPause {
 
 // Shared by every download in the process, renders included: a host limits the client, not one render.
 const pauses = new Map<string, HostPause>();
+let clock = (): number => performance.now();
+
+export function _setHostClockForTests(replacement?: () => number): void {
+  clock = replacement ?? (() => performance.now());
+}
 
 /** Before a request to `host`: how long to wait, or the refusal to fail with at once, sending nothing. */
 export function hostGate(
   host: string | undefined,
-  now = performance.now(),
+  now = clock(),
 ): { waitMs: number } | { refusal: HostRefusal } {
   const pause = host === undefined ? undefined : pauses.get(host);
   if (!pause) return { waitMs: 0 };
@@ -86,7 +91,7 @@ export function pauseHost(
   host: string | undefined,
   waitMs: number,
   refusal: HostRefusal,
-  now = performance.now(),
+  now = clock(),
 ): void {
   if (host === undefined) return;
   const firstAt = pauses.get(host)?.firstAt ?? now;

@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { forgetHostPauses } from "./downloadRetryWait.js";
+import { _setHostClockForTests, forgetHostPauses } from "./downloadRetryWait.js";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -156,6 +156,7 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetHostPauses();
+  _setHostClockForTests();
   vi.mocked(globalThis.setTimeout).mockRestore();
   heldDeadlines.clear();
   vi.useRealTimers();
@@ -581,6 +582,54 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
       expect.objectContaining({ outcome: "held_back", attempt: 1, retryAfterMs: 120_000 }),
     );
     expect((held as UrlDownloadError).telemetry).not.toHaveProperty("finalHost");
+  });
+
+  // fails without the fix: a download asleep on a 1 s pause woke and asked a host that had since asked for a minute.
+  it("a download waiting out a short pause asks again only if no longer pause came meanwhile", async () => {
+    vi.useRealTimers();
+    const answers: ((response: Response) => void)[] = [];
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => new Promise<Response>((resolve) => answers.push(resolve)));
+    stubFetch(fetchMock);
+    const first = downloadToTemp("https://cdn.example/short.mp4", makeTempDir(), 5_000);
+    const second = downloadToTemp("https://cdn.example/long.mp4", makeTempDir(), 5_000);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "1" } }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+
+    await expect(second).rejects.toMatchObject({ status: 429 });
+    await expect(first).rejects.toMatchObject({ kind: "http_transient", status: 429 });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // fails without the fix: the download that used up the host's 30 s announced a retry the gate then refused.
+  it("stops asking a host that kept refusing for 30 s, and announces no retry it will not make", async () => {
+    let now = 0;
+    _setHostClockForTests(() => now);
+    const fetchMock = vi.fn().mockImplementation(async () => {
+      now += 11_000;
+      return new Response(null, { status: 429, headers: { "retry-after": "0" } });
+    });
+    stubFetch(fetchMock);
+    const onTelemetry = vi.fn();
+
+    await expect(
+      downloadToTemp("https://cdn.example/one.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 429 });
+    await expect(
+      downloadToTemp("https://cdn.example/two.mp4", makeTempDir(), 1_000, undefined, undefined, {
+        onTelemetry,
+      }),
+    ).rejects.toMatchObject({ status: 429 });
+    await expect(
+      downloadToTemp("https://cdn.example/three.mp4", makeTempDir(), 1_000),
+    ).rejects.toMatchObject({ status: 429 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
   });
 
   it("a download that succeeds frees its host, even while another just paused it", async () => {
