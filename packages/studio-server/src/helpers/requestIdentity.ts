@@ -191,6 +191,14 @@ export function proxyWorkFromAnotherSite(headers: {
   return !headers.host || !refererNamesHost(headers.referer, headers.host);
 }
 
+export function urlHost(url: string): string | undefined {
+  try {
+    return new URL(url).host || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function documentFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;

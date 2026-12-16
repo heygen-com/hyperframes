@@ -107,7 +107,9 @@ function refuse(getApi: () => TimelinePlayerApi, status: number, retryAfterS?: n
 async function refuseAsHost(getApi: () => TimelinePlayerApi, answer: Response) {
   const gen = shadows(getApi().previewSlots)[0]!.gen;
   // As the server sees the frame's load: happy-dom's Request drops Sec-Fetch headers, as a page's own fetch must.
-  const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
+  const frameLoad = {
+    headers: new Headers({ "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" }),
+  } as Request;
   const html = await refusedFramePage(frameLoad, answer, "/api/runtime.js").text();
   const { win } = makeAdapterWindow();
   const page = new DOMParser().parseFromString(html, "text/html");
@@ -138,7 +140,9 @@ describe("a shadow reload a host refused busy outside the Studio API", () => {
 async function sealedHostRefusal(retryAfter: string) {
   const { iframe } = sealedPreviewFrame();
   watchPreviewFrame(iframe);
-  const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
+  const frameLoad = {
+    headers: new Headers({ "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" }),
+  } as Request;
   const busy = new Response("Studio is busy", {
     status: 503,
     headers: { "Retry-After": retryAfter },

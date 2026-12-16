@@ -1,5 +1,5 @@
 import type { Context, Next } from "hono";
-import { previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
+import { markForAnotherSite, previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
   PREVIEW_FOR_ANOTHER_SITE_META,
   refusedPreviewMessage,
@@ -7,7 +7,7 @@ import {
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_RETRY_AFTER,
 } from "@hyperframes/core/studio-preview-mark";
-import { dropUnsent } from "./requestIdentity.js";
+import { documentFromAnotherSite, dropUnsent, urlHost } from "./requestIdentity.js";
 
 const htmlText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -65,7 +65,13 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
   headers.set("cache-control", "no-store");
   dropUnsent(answer);
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
-  return new Response(previewErrorPage(answer.status, runtimeUrl, retryAfterS), {
+  const page = previewErrorPage(answer.status, runtimeUrl, retryAfterS);
+  const forAnotherSite = documentFromAnotherSite({
+    fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
+    host: request.headers.get("host") ?? urlHost(request.url),
+    referer: request.headers.get("referer") ?? undefined,
+  });
+  return new Response(forAnotherSite ? markForAnotherSite(page) : page, {
     status: answer.status,
     headers,
   });

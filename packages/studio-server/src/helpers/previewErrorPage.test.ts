@@ -1,3 +1,4 @@
+import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -67,27 +68,39 @@ describe("the refusal page's post to Studio", () => {
     const from = html.indexOf("<script>") + "<script>".length;
     return html.slice(from, html.indexOf("</script>", from));
   };
-  const run = (servedToAnotherSite: boolean) => {
+  const posts = async (page: Response) => {
+    const html = await page.text();
     const posted: unknown[] = [];
-    const doc = { querySelector: () => (servedToAnotherSite ? {} : null) };
-    const page = previewErrorPage(503, "/api/runtime.js", 2);
-    new Function("window", "document", "parent", scriptOf(page))({}, doc, {
+    const meta = html.includes(`<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
+    const doc = { querySelector: () => (meta ? {} : null) };
+    new Function("window", "document", "parent", scriptOf(html))({}, doc, {
       postMessage: (data: unknown) => posted.push(data),
     });
     return posted;
   };
+  const busy = () => new Response("busy", { status: 503, headers: { "Retry-After": "2" } });
+  const load = (site: string) => ({ "sec-fetch-dest": "iframe", "sec-fetch-site": site });
+  const told = {
+    source: "hf-preview",
+    type: "preview-error",
+    message: "The preview page could not be loaded (HTTP 503).",
+    retryAfter: 2,
+  };
 
-  // fails without the fix: a page served to another site posted its refusal (a file name, for a too-large page) to it.
-  it("tells Studio the refusal and its retry, and tells a page served to another site nothing", () => {
-    expect(run(false)).toEqual([
-      {
-        source: "hf-preview",
-        type: "preview-error",
-        message: "The preview page could not be loaded (HTTP 503).",
-        retryAfter: 2,
-      },
-    ]);
-    expect(run(true)).toEqual([]);
+  // fails without the fix: a refused frame load from another site was told the refusal, status and Retry-After.
+  it("tells Studio's own frame the refusal and its retry, and a frame on another site nothing", async () => {
+    const at = "http://127.0.0.1/api/projects/p/preview";
+    const direct = (site: string) =>
+      posts(refusedFramePage(new Request(at, { headers: load(site) }), busy(), "/api/runtime.js"));
+    expect(await direct("same-origin")).toEqual([told]);
+    expect(await direct("cross-site")).toEqual([]);
+    const app = new Hono();
+    app.use("/preview", answerRefusedFrameWithPage("/api/runtime.js"));
+    app.get("/preview", busy);
+    const viaApi = async (site: string) =>
+      posts(await app.request("/preview", { headers: load(site) }));
+    expect(await viaApi("same-origin")).toEqual([told]);
+    expect(await viaApi("cross-site")).toEqual([]);
   });
 });
 

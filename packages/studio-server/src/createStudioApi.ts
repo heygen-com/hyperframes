@@ -34,6 +34,7 @@ import {
   documentFromAnotherSite,
   dropUnsent,
   embeddedLoadFromAnotherSite,
+  urlHost,
   namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
@@ -183,14 +184,6 @@ const refuseForAnotherSite = (what: string) => async (c: Context, next: Next) =>
     );
   return next();
 };
-
-function urlHost(url: string): string | undefined {
-  try {
-    return new URL(url).host || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 function urlScheme(url: string): string | undefined {
   try {
