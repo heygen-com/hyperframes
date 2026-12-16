@@ -229,8 +229,7 @@ async function refreshVerifiedCredential(
   const tokens = active.storeGeneration
     ? await refreshTokens(rt, {
         expectedGeneration: active.storeGeneration,
-        expectedAccessToken: active.access_token,
-        expectedLoginId: active.loginId,
+        expectedGrant: active.grant,
         onPersisted: (gen) => {
           nextGen = gen;
         },

@@ -16,6 +16,7 @@ import {
   isHeaderSafe,
   readStore,
   readStoreSnapshot,
+  grantIdentity,
   sameLogoutEpoch,
   type OAuthTokens,
 } from "./store.js";
@@ -60,6 +61,8 @@ interface OAuthCredential {
   refreshable: boolean;
   storeGeneration?: string;
   loginId?: string;
+  /** `grantIdentity` of the saved grant this credential came from. */
+  grant?: string;
 }
 
 export type ResolvedCredential = ApiKeyCredential | OAuthCredential;
@@ -186,10 +189,14 @@ function boundToThisClient(tokens: Parameters<typeof assertOAuthIdentity>[0]): b
 let loginRefreshFailed = false;
 
 export interface RefreshRecoveryPrior {
-  accessToken?: string;
-  refreshToken?: string;
+  grant?: string;
   loginId?: string;
   storeGeneration?: string;
+}
+
+export function recoveryPriorOf(credential: OAuthCredential): RefreshRecoveryPrior {
+  const { grant, loginId, storeGeneration } = credential;
+  return { grant, loginId, storeGeneration };
 }
 
 export interface RefreshRecoveryOptions {
@@ -206,7 +213,7 @@ function isSameRefreshedGrant(
   if (snapshot.generation === prior.storeGeneration) return false;
   if (!sameLogoutEpoch(snapshot.generation, prior.storeGeneration)) return false;
   if (oauth.login_id !== prior.loginId) return false;
-  return prior.accessToken === undefined || oauth.access_token !== prior.accessToken;
+  return prior.grant !== undefined && grantIdentity(oauth) !== prior.grant;
 }
 
 function recoverSameLogin(
@@ -226,20 +233,16 @@ function storeStillMatchesPrior(
   snapshot: Awaited<ReturnType<typeof readStoreSnapshot>> | null,
   prior: RefreshRecoveryPrior,
 ): boolean {
-  if (!snapshot) return false;
-  const currentOAuth = snapshot.store.credentials.oauth;
-  if (!currentOAuth) return false;
-  if (prior.storeGeneration !== undefined && snapshot.generation === prior.storeGeneration) {
-    return true;
-  }
-  if (
-    prior.storeGeneration !== undefined &&
-    !sameLogoutEpoch(snapshot.generation, prior.storeGeneration)
-  ) {
-    return false;
-  }
-  if (prior.loginId !== undefined) return currentOAuth.login_id === prior.loginId;
-  return prior.refreshToken !== undefined && currentOAuth.refresh_token === prior.refreshToken;
+  const current = snapshot?.store.credentials.oauth;
+  if (!snapshot || !current) return false;
+  const started = prior.storeGeneration;
+  if (started !== undefined && snapshot.generation === started) return true;
+  if (started !== undefined && !sameLogoutEpoch(snapshot.generation, started)) return false;
+  return stillTheRefusedGrant(current, prior);
+}
+
+function stillTheRefusedGrant(current: OAuthTokens, prior: RefreshRecoveryPrior): boolean {
+  return prior.grant !== undefined && grantIdentity(current) === prior.grant;
 }
 
 /**
@@ -316,6 +319,7 @@ function pickOAuth(
   if (tokens.scope) out.scope = tokens.scope;
   if (generation) out.storeGeneration = generation;
   if (tokens.login_id) out.loginId = tokens.login_id;
+  out.grant = grantIdentity(tokens);
   return out;
 }
 
@@ -334,6 +338,7 @@ export function applyRefreshedOAuth(
     ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
     ...(fresh.login_id ? { loginId: fresh.login_id } : {}),
     ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
+    grant: grantIdentity(fresh),
   };
 }
 

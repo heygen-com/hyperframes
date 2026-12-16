@@ -50,6 +50,7 @@ import { credentialPath } from "./paths.js";
 import { explainNetworkFailure, provedNotSent } from "../utils/networkFailure.js";
 import {
   isHeaderSafe,
+  grantIdentity,
   logoutEpochOf,
   readStore,
   readStoreSnapshot,
@@ -57,6 +58,7 @@ import {
   sameLogoutEpoch,
   storeGeneration,
   updateStore,
+  withCredentialStoreLock,
   type Credentials,
   type OAuthTokens,
   type StoreFence,
@@ -114,8 +116,8 @@ export interface AuthorizeFlowResult {
 export interface RefreshOptions {
   fetchImpl?: typeof fetch;
   expectedGeneration?: string;
-  expectedAccessToken?: string;
-  expectedLoginId?: string;
+  /** The caller's grant (`grantIdentity`): a changed file is refreshed only while it still holds this grant. */
+  expectedGrant?: string;
   onPersisted?: (generation: string) => void;
 }
 
@@ -572,10 +574,14 @@ function retryAfterSeconds(response: Response, nowMs: number): number | undefine
   return Math.min(Math.max(Math.ceil((retryAt - nowMs) / 1000), 0), MAX_DEVICE_POLL_SECONDS);
 }
 
-const refreshing = new Map<string, Promise<{ tokens: OAuthTokens; storeGeneration: string }>>();
+type RefreshResult = { tokens: OAuthTokens; storeGeneration: string };
 
-function refreshCoalesceKey(target: RefreshTarget, refresh_token: string): string {
-  return `${credentialPath()}\0${logoutEpochOf(target.started)}\0${target.grant.login_id ?? ""}\0${target.grant.access_token}\0${refresh_token}`;
+const refreshing = new Map<string, Promise<RefreshResult>>();
+const lastCommitted = new Map<string, { key: string; result: RefreshResult; seq: number }>();
+let commits = 0;
+
+function refreshKey(target: RefreshTarget): string {
+  return `${credentialPath()}\0${logoutEpochOf(target.started)}\0${grantIdentity(target.grant)}`;
 }
 
 /** Refresh the stored login. Calls that overlap in this process share one request, since the server rotates the token. */
@@ -583,16 +589,64 @@ export async function refreshTokens(
   refresh_token: string,
   opts: RefreshOptions = {},
 ): Promise<OAuthTokens> {
+  const readFrom = commits;
   const target = await readRefreshTarget(refresh_token, opts);
-  const key = refreshCoalesceKey(target, refresh_token);
-  let pending = refreshing.get(key);
-  if (!pending) {
-    pending = refreshOnce(refresh_token, target, opts).finally(() => refreshing.delete(key));
-    refreshing.set(key, pending);
-  }
-  const { tokens, storeGeneration: persistedGeneration } = await pending;
-  opts.onPersisted?.(persistedGeneration);
+  const key = refreshKey(target);
+  const shared = refreshing.get(key) ?? (await chooseRefresh(key, target, readFrom, opts)).result;
+  const { tokens, storeGeneration } = await shared;
+  opts.onPersisted?.(storeGeneration);
   return tokens;
+}
+
+/** Both callers skip the lock-free check, as two that read before either registered would. */
+export async function _chooseRefreshForTests(refresh_token: string, opts: RefreshOptions) {
+  const readFrom = commits;
+  const target = await readRefreshTarget(refresh_token, opts);
+  return await chooseRefresh(refreshKey(target), target, readFrom, opts);
+}
+
+/**
+ * Under the store lock: join the running exchange, adopt one that committed after this caller began reading,
+ * or register one to start once unlocked.
+ */
+async function chooseRefresh(
+  key: string,
+  target: RefreshTarget,
+  readFrom: number,
+  opts: RefreshOptions,
+): Promise<{ result: Promise<RefreshResult> }> {
+  let start: (() => void) | undefined;
+  try {
+    return await withCredentialStoreLock(async () => {
+      const running = refreshing.get(key);
+      if (running) return { result: running };
+      const { generation, store } = await readStoreSnapshot();
+      const saved = store.credentials.oauth;
+      const last = lastCommitted.get(credentialPath());
+      const superseded = last?.key === key && readFrom < last.seq ? last.result : undefined;
+      const expected = superseded ?? { tokens: target.grant, storeGeneration: target.started };
+      if (
+        !sameOAuthGrant(saved, expected.tokens) ||
+        !sameLogoutEpoch(generation, expected.storeGeneration)
+      ) {
+        throw ErrLoginChanged();
+      }
+      if (superseded)
+        return { result: Promise.resolve({ ...superseded, storeGeneration: generation }) };
+      const gate = new Promise<void>((resolve) => (start = resolve));
+      const result = gate
+        .then(() => refreshOnce(target, opts))
+        .then((committed) => {
+          lastCommitted.set(credentialPath(), { key, result: committed, seq: ++commits });
+          return committed;
+        })
+        .finally(() => refreshing.delete(key));
+      refreshing.set(key, result);
+      return { result };
+    });
+  } finally {
+    start?.();
+  }
 }
 
 async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParams) {
@@ -610,15 +664,7 @@ async function postToTokenEndpoint(fetchImpl: typeof fetch, body: URLSearchParam
 }
 
 function sameOAuthGrant(current: OAuthTokens | undefined, expected: OAuthTokens): boolean {
-  if (!current) return false;
-  return (
-    current.access_token === expected.access_token &&
-    current.refresh_token === expected.refresh_token &&
-    current.expires_at === expected.expires_at &&
-    current.login_id === expected.login_id &&
-    current.client_id === expected.client_id &&
-    current.token_endpoint === expected.token_endpoint
-  );
+  return current !== undefined && grantIdentity(current) === grantIdentity(expected);
 }
 
 function sameOAuthSession(current: OAuthTokens | undefined, prior: OAuthTokens): boolean {
@@ -658,10 +704,9 @@ function matchesRefreshTarget(
   opts: RefreshOptions,
 ): grant is OAuthTokens {
   if (!grant || grant.refresh_token !== refresh_token) return false;
-  if (opts.expectedLoginId !== undefined && grant.login_id !== opts.expectedLoginId) return false;
+  if (opts.expectedGrant !== undefined && grantIdentity(grant) !== opts.expectedGrant) return false;
   if (generation === started) return true;
-  if (!sameLogoutEpoch(generation, started)) return false;
-  return opts.expectedAccessToken !== undefined && grant.access_token === opts.expectedAccessToken;
+  return opts.expectedGrant !== undefined && sameLogoutEpoch(generation, started);
 }
 
 async function readRefreshTarget(
@@ -678,15 +723,11 @@ async function readRefreshTarget(
   return { started: generation, grant, clientId: grant.client_id ?? resolveClientId() };
 }
 
-async function refreshOnce(
-  refresh_token: string,
-  target: RefreshTarget,
-  opts: RefreshOptions,
-): Promise<{ tokens: OAuthTokens; storeGeneration: string }> {
+async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise<RefreshResult> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const body = new URLSearchParams({
     grant_type: "refresh_token",
-    refresh_token,
+    refresh_token: target.grant.refresh_token ?? "",
     client_id: target.clientId,
   });
 
@@ -962,13 +1003,15 @@ function nextOAuthRecord(
   tokens: OAuthTokens,
   refreshed: boolean,
 ): OAuthTokens {
-  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID() };
+  const revision = randomUUID();
+  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID(), revision };
   return {
     ...existing,
     ...tokens,
     expires_at: tokens.expires_at,
     ...oauthIdentity(),
     login_id: existing?.login_id ?? randomUUID(),
+    revision,
   };
 }
 
@@ -1029,7 +1072,10 @@ async function verifiedSession(
     credentials = {};
   }
   return withUserInfo(
-    { ...credentials, oauth: { ...tokens, login_id: loginId, ...oauthIdentity() } },
+    {
+      ...credentials,
+      oauth: { ...tokens, login_id: loginId, ...oauthIdentity(), revision: randomUUID() },
+    },
     user,
     { type: "oauth", login_id: loginId },
   );

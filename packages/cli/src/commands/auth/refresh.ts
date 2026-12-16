@@ -12,6 +12,7 @@ import { terminalLines } from "@hyperframes/core";
 import { defineCommand } from "../../utils/defineCommand.js";
 import {
   assertOAuthConfiguredOrExit,
+  grantIdentity,
   isAuthError,
   readStoreSnapshot,
   refreshTokens,
@@ -39,8 +40,7 @@ export default defineCommand({
       // use a stale snapshot and risks clobbering concurrent writes.
       await refreshTokens(credentials.oauth.refresh_token, {
         expectedGeneration: generation,
-        expectedAccessToken: credentials.oauth.access_token,
-        expectedLoginId: credentials.oauth.login_id,
+        expectedGrant: grantIdentity(credentials.oauth),
       });
       console.log(c.success("✓ Refreshed OAuth access token."));
     } catch (err) {

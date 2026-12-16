@@ -11,6 +11,7 @@ export {
   hasPreservedUnknownData,
   isHeaderSafe,
   pinOAuthLoginId,
+  grantIdentity,
   readStoreSnapshot,
   sameLogoutEpoch,
   sameOAuthSession,
