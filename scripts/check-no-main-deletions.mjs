@@ -2352,9 +2352,14 @@ function main() {
   );
   const isAgreed = (path) => ALLOWED_DELETIONS.has(path) && !inUse.has(path);
   const agreed = allDeleted.filter(isAgreed);
-  const deleted = allDeleted.filter((path) => !isAgreed(path));
-  for (const path of inUse)
-    console.error(`${path} is agreed, but docs/ on this branch still loads it`);
+  // A moved catalog asset is gone from the URL its payloads load, like a deleted one.
+  const movedInUse = catalogFontsInUse(
+    renamed.map(({ from }) => from),
+    docsFilesMentioning,
+  );
+  const deleted = [...allDeleted.filter((path) => !isAgreed(path)), ...movedInUse];
+  for (const path of [...inUse, ...movedInUse])
+    console.error(`${path} is gone on this branch, but docs/ still loads it`);
 
   if (agreed.length > 0) {
     console.log(`${agreed.length} deletion(s) agreed in ALLOWED_DELETIONS:`);

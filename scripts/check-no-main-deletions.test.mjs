@@ -117,3 +117,27 @@ test("the in-use check leaves agreed deletions outside the catalog assets alone"
     [],
   );
 });
+
+test("a catalog font moved away while a payload still loads its old path is caught", () => {
+  // `git diff -M` reports a byte-identical move as R100, not D; the old URL
+  // still 404s for every payload that names it.
+  const { renamed } = classify(
+    "R100\tdocs/public/catalog/assets/9fca1e9095ed2949.woff2\tdocs/public/catalog/fonts/9fca1e9095ed2949.woff2\n",
+  );
+  const loads = (name) =>
+    name === "9fca1e9095ed2949.woff2" ? ["docs/catalog/blocks/camcorder-hud.mdx"] : [];
+  assert.deepEqual(
+    catalogFontsInUse(
+      renamed.map(({ from }) => from),
+      loads,
+    ),
+    ["docs/public/catalog/assets/9fca1e9095ed2949.woff2"],
+  );
+  assert.deepEqual(
+    catalogFontsInUse(
+      renamed.map(({ from }) => from),
+      () => [],
+    ),
+    [],
+  );
+});
