@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CaptureFailure,
+  PageScriptBusyError,
   processCompositionAudio,
   type AudioFailureDiagnostic,
 } from "@hyperframes/engine";
@@ -100,6 +101,7 @@ describe("render diagnostic wire", () => {
     expect(line).not.toContain(PRIVATE);
   });
 
+  const BUSY = new PageScriptBusyError(60_000).message;
   it.each([
     [
       new RenderQualityError([
@@ -161,6 +163,26 @@ describe("render diagnostic wire", () => {
     [
       new CaptureFailure({ kind: "protocol_timeout", message: PRIVATE }),
       "CAPTURE_PROTOCOL_TIMEOUT",
+    ],
+    [new PageScriptBusyError(60_000), "CAPTURE_PAGE_BUSY"],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; diagnostics: ENOENT: no such file, open '${PRIVATE}'; Worker 1: ${BUSY}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: true,
+        pageErrorLines: [PRIVATE],
+      }),
+      "CAPTURE_PAGE_BUSY",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; Worker 1: Target closed ${PRIVATE}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: false,
+      }),
+      "CAPTURE_AUTHORING",
     ],
     [new Error(PRIVATE), "RENDER_FAILED"],
     [

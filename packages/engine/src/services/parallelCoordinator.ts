@@ -43,7 +43,11 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
-import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
+import {
+  isPageScriptBusyError,
+  sessionFailure,
+  stalledSessionFailure,
+} from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1484,10 +1488,15 @@ export async function executeParallelCapture(
       representative && !errors.some((result) => result.failure === representative)
         ? `${representative.message}; `
         : "";
+    const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
+      pageBusy:
+        !poolReason &&
+        causes.length > 0 &&
+        causes.every((result) => isPageScriptBusyError(result.failure ?? new Error(result.error))),
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),

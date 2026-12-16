@@ -5,7 +5,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { classifyCaptureFailure, resolveConfig } from "@hyperframes/engine";
+import { classifyCaptureFailure, isPageBusyOnly, resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob, isPageScriptBusyError } from "./renderOrchestrator.js";
 import { resolveCaptureStallTimeoutMs } from "./render/stages/captureStreamingStage.js";
 import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
@@ -109,6 +109,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
     it(`fails once as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
       const { error, ms } = await renderWith(workers);
       expect(isPageScriptBusyError(error)).toBe(true);
+      expect(isPageBusyOnly(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
       expect(ms).toBeLessThan(Number(STALL_MS));
       expect(

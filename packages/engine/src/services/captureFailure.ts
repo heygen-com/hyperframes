@@ -1,4 +1,5 @@
 import { hasFrameLocation } from "@hyperframes/core";
+import { isPageScriptBusyError } from "./pageResponsiveness.js";
 
 export type CaptureFailureKind =
   | "cancelled"
@@ -26,6 +27,8 @@ export class CaptureFailure extends Error {
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
   readonly launchModes: readonly string[];
+  /** Whether a busy page script is the whole failure: for a pool, every worker that failed, not one beside another. */
+  readonly pageBusy: boolean;
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -36,6 +39,7 @@ export class CaptureFailure extends Error {
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
     launchModes?: readonly string[];
+    pageBusy?: boolean;
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -50,6 +54,7 @@ export class CaptureFailure extends Error {
     this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
     this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
     this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageBusy = input.pageBusy ?? pageBusyOf(input.cause, this);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
@@ -249,6 +254,19 @@ export function classifyCaptureFailure(
     workerDiagnostics: options.workerDiagnostics ?? prior?.workerDiagnostics,
     pageErrorLines: options.pageErrorLines ?? prior?.pageErrorLines,
   });
+}
+
+/** A failure's own verdict when none was given: its cause's, else whether it names a busy page itself. */
+function pageBusyOf(cause: unknown, failure: Error): boolean {
+  return cause instanceof Error ? isPageBusyOnly(cause) : isPageScriptBusyError(failure);
+}
+
+/** Whether a render failed only because its page script kept the page busy: the first capture failure on its cause
+ * chain says so, else the chain names a busy page. */
+export function isPageBusyOnly(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++)
+    if (at instanceof CaptureFailure) return at.pageBusy;
+  return isPageScriptBusyError(error);
 }
 
 export function isTransientBrowserError(error: unknown): boolean {
