@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerLintRoutes } from "./lint";
+import { createProjectSignatureAsync } from "../helpers/projectSignature";
 import { stubAdapter } from "./stubAdapter.test-helpers";
 import type { ProjectLintResult, StudioApiAdapter } from "../types";
 
@@ -52,9 +53,14 @@ function workerPool() {
   };
 }
 
-function appFor(dirsById: Record<string, string>, lintProject: StudioApiAdapter["lintProject"]) {
+function appFor(
+  dirsById: Record<string, string>,
+  lintProject: StudioApiAdapter["lintProject"],
+  getProjectSignature?: StudioApiAdapter["getProjectSignature"],
+) {
   const adapter: StudioApiAdapter = {
     ...stubAdapter(""),
+    getProjectSignature,
     resolveProject: async (id: string) => {
       const dir = dirsById[id];
       return dir ? { id, dir } : null;
@@ -71,11 +77,22 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 describe("project lint runs", () => {
   it("shares one run between concurrent requests for the same project", async () => {
     const pool = workerPool();
-    const app = appFor({ demo: projectDir() }, pool.lintProject);
+    // Every request reads the project's real signature, then waits for the others, so all five join the run before
+    // it finishes: one still reading the project then would start a run of its own.
+    const signed = Promise.withResolvers<void>();
+    let signatures = 0;
+    const signature = async (dir: string) => {
+      const sig = await createProjectSignatureAsync(dir);
+      if (++signatures === 5) signed.resolve();
+      await signed.promise;
+      return sig;
+    };
+    const app = appFor({ demo: projectDir() }, pool.lintProject, signature);
 
     const requests = Array.from({ length: 5 }, () =>
       app.request("http://localhost/projects/demo/lint"),
     );
+    await signed.promise;
     await vi.waitFor(() => expect(pool.stats().started).toBe(1));
     await tick();
     expect(pool.stats().started).toBe(1);
