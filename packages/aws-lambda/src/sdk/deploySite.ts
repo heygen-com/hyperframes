@@ -11,7 +11,7 @@
  * where `siteId` is derived from a SHA-256 over the project files.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { S3Client } from "@aws-sdk/client-s3";
@@ -100,6 +100,7 @@ export async function ensureSiteStored(
   site: SiteHandle,
   s3: S3Client,
   projectDir?: string,
+  includeOutsideFiles = false,
 ): Promise<SiteHandle> {
   if (!isSiteManifestUri(site.projectS3Uri)) return site;
   const { bucket } = parseS3Uri(site.projectS3Uri);
@@ -119,7 +120,8 @@ export async function ensureSiteStored(
         await ensureContentStoreObject(s3, bucket, sha256, sizeBytes);
       } catch (error) {
         if ((error as Error).name !== "PLAN_ARTIFACT_MISSING") throw error;
-        if (!projectDir || !(await restorable(projectDir, path, sha256)))
+        const outside = includeOutsideFiles ? "include" : "exclude";
+        if (!projectDir || !(await restorable(projectDir, path, sha256, outside)))
           return void missing.push(path);
         await putContentStoreFile(s3, join(projectDir, path), bucket, sha256);
       }
@@ -139,10 +141,14 @@ export async function ensureSiteStored(
   }
 }
 
-async function restorable(projectDir: string, path: string, sha256: string): Promise<boolean> {
-  const localPath = join(projectDir, path);
-  if (!existsSync(localPath) || !siteSelectsFile(projectDir, path, "include")) return false;
-  return (await sha256File(localPath)) === sha256;
+async function restorable(
+  projectDir: string,
+  path: string,
+  sha256: string,
+  outside: "include" | "exclude",
+): Promise<boolean> {
+  if (!siteSelectsFile(projectDir, path, outside)) return false;
+  return (await sha256File(join(projectDir, path))) === sha256;
 }
 
 async function tarballSite(site: SiteHandle, s3: S3Client, bucket: string): Promise<SiteHandle> {

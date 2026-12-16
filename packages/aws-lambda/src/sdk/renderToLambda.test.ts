@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SFNClient } from "@aws-sdk/client-sfn";
@@ -276,10 +284,17 @@ describe("renderToLambda", () => {
       s3.ops.length = 0;
       return { site, expiredKey };
     }
-    const renderWith = (s3: FakeS3, sfn: FakeSFN, site: SiteHandle, dir?: string) =>
+    const renderWith = (
+      s3: FakeS3,
+      sfn: FakeSFN,
+      site: SiteHandle,
+      dir?: string,
+      includeOutsideFiles?: boolean,
+    ) =>
       renderToLambda({
         siteHandle: site,
         projectDir: dir,
+        includeOutsideFiles,
         bucketName: "test-bucket",
         stateMachineArn: "arn:aws:states:us-east-1:123456789012:stateMachine:hf",
         config: baseConfig,
@@ -398,6 +413,58 @@ describe("renderToLambda", () => {
       }
       expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
     });
+
+    // fails without the fix: restore always read files linked in from outside, whatever the render asked for.
+    it("re-uploads a file linked in from outside only when the render includes outside files", async () => {
+      const s3 = new FakeS3();
+      const sfn = new FakeSFN();
+      const outside = mkdtempSync(join(tmpdir(), "hf-restore-outside-"));
+      try {
+        writeFileSync(join(outside, "logo.txt"), "outside logo");
+        symlinkSync(join(outside, "logo.txt"), join(projectDir, "logo.txt"));
+        const site = await deploySite({
+          projectDir,
+          bucketName: "test-bucket",
+          includeOutsideFiles: true,
+          s3: asS3Client(s3),
+        });
+        const digest = createHash("sha256").update("outside logo").digest("hex");
+        const expiredKey = `test-bucket/cas/sha256/${digest.slice(0, 2)}/${digest}`;
+        expect(s3.existing.delete(expiredKey)).toBe(true);
+        s3.ops.length = 0;
+
+        await expect(renderWith(s3, sfn, site, projectDir)).rejects.toMatchObject({
+          name: "SITE_FILES_MISSING",
+        });
+        expect(s3.ops.filter((op) => op.kind === "put")).toHaveLength(0);
+        await renderWith(s3, sfn, site, projectDir, true);
+        expect(
+          s3.ops.filter((op) => op.kind === "put").map((op) => `${op.bucket}/${op.key}`),
+        ).toEqual([expiredKey]);
+        expect(sfn.starts).toHaveLength(1);
+      } finally {
+        rmSync(outside, { recursive: true, force: true });
+      }
+    });
+
+    // fails without the fix: an entry that could not be read was reported as an expired file.
+    it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+      "names an entry it cannot read instead of calling it expired",
+      async () => {
+        const s3 = new FakeS3();
+        const sfn = new FakeSFN();
+        const { site } = await deployThenExpire(s3);
+        chmodSync(projectDir, 0o000);
+        try {
+          await expect(renderWith(s3, sfn, site, projectDir)).rejects.toThrow(
+            /cannot read index\.html/,
+          );
+        } finally {
+          chmodSync(projectDir, 0o700);
+        }
+        expect(sfn.starts).toHaveLength(0);
+      },
+    );
 
     it("without a project dir, refuses with the missing-file count before starting", async () => {
       const s3 = new FakeS3();

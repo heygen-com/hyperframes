@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -225,6 +227,50 @@ describe("listSiteFiles / hashProjectDir", () => {
     } finally {
       chmodSync(join(dir, "locked"), 0o700);
     }
+  });
+
+  // fails without the fix: a missing project root threw where a missing entry counts as not selected.
+  it("treats a missing project root as not selected, and throws when the root cannot be inspected", () => {
+    const parent = tempDir();
+    expect(siteSelectsFile(join(parent, "gone"), "index.html", "include")).toBe(false);
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    mkdirSync(join(parent, "project"));
+    chmodSync(parent, 0o000);
+    try {
+      expect(() => siteSelectsFile(join(parent, "project"), "index.html", "include")).toThrow(
+        /EACCES/,
+      );
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  });
+
+  // fails without the fix: the upload listed a name its own site manifest then refused to read.
+  it.skipIf(process.platform === "win32")(
+    "refuses to upload a name a site manifest cannot carry",
+    () => {
+      const dir = project();
+      writeFileSync(join(dir, "odd\\name.png"), "png");
+      expect(() => listSiteFiles(dir)).toThrow(/cannot upload odd\\name\.png/);
+    },
+  );
+
+  // fails without the fix: under a filesystem root every file counted as linked in from outside.
+  it.skipIf(process.platform === "win32")(
+    "selects a file under a filesystem root as inside it",
+    () => {
+      const file = join(realpathSync(project()), "index.html");
+      expect(siteSelectsFile("/", file.slice(1), "exclude")).toBe(true);
+    },
+  );
+
+  it("keeps a skipped folder skipped when a case-insensitive volume finds it under another case", () => {
+    const dir = project();
+    mkdirSync(join(dir, "output"));
+    writeFileSync(join(dir, "output", "frame.png"), "png");
+    expect(siteSelectsFile(dir, "output/frame.png", "include")).toBe(false);
+    if (!existsSync(join(dir, "OUTPUT"))) return; // a case-sensitive volume has no second spelling
+    expect(siteSelectsFile(dir, "Output/frame.png", "include")).toBe(false);
   });
 
   it("names the private files an upload left out in one line, and says nothing when none was", () => {

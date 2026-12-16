@@ -11,9 +11,10 @@
 
 import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { join, resolve, sep } from "node:path";
+import { join, resolve } from "node:path";
 import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-path";
 import { inCredentialFolder } from "@hyperframes/parsers/private-path";
+import { isPathInside } from "../../utils/paths.js";
 import { PLAN_PROJECT_DIR_SKIP_SEGMENTS } from "./plan.js";
 
 // Bump when the hashed set changes so uploads cached under an older scheme are never reused.
@@ -22,6 +23,11 @@ const READ_CHUNK_BYTES = 256 * 1024;
 
 /** Whether a site's `/`-separated project path is one no upload ships: env, Git, credentials, tool or app state. */
 export const isPrivateSitePath = (relPath: string): boolean => isStudioPrivatePath(relPath);
+
+/** Whether a site manifest can carry `relPath`: `/`-separated segments, none empty, `.` or `..`, and no backslash. */
+export const isSiteManifestPath = (relPath: string): boolean =>
+  !relPath.includes("\\") &&
+  relPath.split("/").every((part) => part !== "" && part !== "." && part !== "..");
 
 /**
  * Whether {@link listSiteFiles} would select `relPath`, a `/`-separated path under `projectDir`: each folder on its
@@ -33,14 +39,13 @@ export function siteSelectsFile(
   relPath: string,
   outside: "include" | "exclude",
 ): boolean {
+  if (!isSiteManifestPath(relPath)) return false;
   const parts = relPath.split("/");
-  if (relPath.includes("\\") || parts.some((part) => part === "" || part === "." || part === ".."))
-    return false;
-  if (PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(parts[0]!)) return false;
   const lexical = resolve(projectDir);
-  const root = realpathSync(lexical);
-  const ancestors = new Set([root]);
   try {
+    const root = realpathSync(lexical);
+    if (PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(spelledOnDisk(lexical, parts[0]!))) return false;
+    const ancestors = new Set([root]);
     return parts.every((_, at) => {
       const rel = parts.slice(0, at + 1).join("/");
       const entry = siteEntry(lexical, root, join(lexical, rel), rel);
@@ -56,6 +61,18 @@ export function siteSelectsFile(
     throw err;
   }
 }
+
+function spelledOnDisk(dir: string, name: string): string {
+  if (!SKIP_SEGMENTS_LOWER.has(name.toLowerCase()) || PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(name))
+    return name;
+  const names = readdirSync(dir);
+  if (names.includes(name)) return name;
+  return names.find((entry) => entry.toLowerCase() === name.toLowerCase()) ?? name;
+}
+
+const SKIP_SEGMENTS_LOWER = new Set(
+  [...PLAN_PROJECT_DIR_SKIP_SEGMENTS].map((s) => s.toLowerCase()),
+);
 
 const isMissing = (err: unknown): boolean => {
   const { code, cause } = err as { code?: string; cause?: { code?: string } };
@@ -105,7 +122,7 @@ export function listSiteFiles(
     if (entry.kind === "private") return void onPrivate?.(relPath);
     if (entry.kind === "skipped") return;
     if (entry.outside && onOutside !== "include") return void onOutside(relPath);
-    if (entry.kind === "file") return void files.push(relPath);
+    if (entry.kind === "file") return void files.push(shippable(relPath));
     // A folder linking back to an ancestor is skipped rather than walked forever.
     if (ancestors.has(entry.real)) return;
     ancestors.add(entry.real);
@@ -122,8 +139,14 @@ export function listSiteFiles(
   return files;
 }
 
-const outsideFolder = (root: string, real: string): boolean =>
-  real !== root && !real.startsWith(root + sep);
+const outsideFolder = (root: string, real: string): boolean => !isPathInside(real, root);
+
+function shippable(relPath: string): string {
+  if (isSiteManifestPath(relPath)) return relPath;
+  throw new Error(
+    `[listSiteFiles] cannot upload ${printablePath(relPath)}: a site path cannot hold a backslash. Rename it.`,
+  );
+}
 
 const keyFolderLink = (root: string, full: string, real: string): boolean =>
   outsideFolder(root, real) && (inCredentialFolder(full) || inCredentialFolder(real));

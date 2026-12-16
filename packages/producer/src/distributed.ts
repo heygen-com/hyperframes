@@ -139,6 +139,7 @@ export {
 export {
   hashProjectDir,
   isPrivateSitePath,
+  isSiteManifestPath,
   siteSelectsFile,
   listSiteFiles,
   listSiteFilesForUpload,
