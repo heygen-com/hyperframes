@@ -171,6 +171,7 @@ interface Scan {
   callbacks: WeakMap<Ast, Source[]>;
   heldNames: Map<object, Set<string>>;
   boundTo: WeakMap<Ast, [string, object]>;
+  unresolved: Source[];
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
   markup: Kind;
@@ -1117,7 +1118,7 @@ function paramsHanded(node: Ast, frames: Frame[], scan: Scan): void {
 function paramHanded(at: Ast, fn: Ast, list: Ast, frames: Frame[], scan: Scan, quiet: boolean) {
   const fns = handedFns(fn, frames, scan);
   scan.handing.push({ fns, args: [], unknown: true, receivers: [], frames, elements: [list] });
-  for (const one of fns) callbackGiven(one, { values: [list], frames, plain: false }, scan);
+  handedOn(fn, { values: [list], frames, plain: false }, true, frames, scan);
   const call = { callee: fn, name: calledName(fn) ?? "", args: [list], unknown: false };
   if (!quiet && !isFnNode(fn)) unnamedWrites(at, call, frames, scan);
 }
@@ -1352,13 +1353,26 @@ function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
   const all = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
   const member = call.callee.type === "MemberExpression";
   const own = member && HANDS_OWN.has(call.name) ? [call.callee.object] : [];
+  const runs = RUNS_ARGS.has(call.name) || call.name === "delayedCall";
   call.args.forEach((arg, at) => {
     const rest = [...own, ...call.args.filter((_, k) => k !== at)].filter(isData);
     const others = { values: rest, frames, plain: false };
     for (const one of choices(arg))
       if (isFnNode(one)) callbackGiven(one, all, scan);
-      else for (const fn of handedFns(one, frames, scan)) callbackGiven(fn, others, scan);
+      else handedOn(one, others, runs, frames, scan);
   });
+}
+
+function handedOn(one: unknown, source: Source, runs: boolean, frames: Frame[], scan: Scan): void {
+  const fns = handedFns(one, frames, scan);
+  for (const fn of fns) callbackGiven(fn, source, scan);
+  if (runs && !fns.length && carries(one)) scan.unresolved.push(source);
+}
+
+function unresolvedInto(scan: Scan): void {
+  const unbound = scan.seen.flatMap(([fn]) => (scan.bound.has(fn) ? [] : [fn]));
+  const loose = new Set([...scan.held.flatMap((one) => one.fns), ...unbound]);
+  for (const source of scan.unresolved) for (const fn of loose) callbackGiven(fn, source, scan);
 }
 
 const QUICK = new Set(["quickSetter", "quickTo"]);
@@ -1414,13 +1428,14 @@ function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
 }
 
 function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
-  const key = literalKey(call.args[1]);
-  if (key === null || call.unknown) return;
+  if (call.unknown)
+    return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
+  const key = step(literalKey(call.args[1]));
   scan.writes.push([
     scan.tree,
     () => {
       for (const source of setterGiven(node, frames, scan))
-        for (const path of [[step(key)], [ITEM, step(key)]])
+        for (const path of [[key], [ITEM, key]])
           intoObject(call.args[0], frames, path, source, scan);
     },
   ]);
@@ -2004,6 +2019,7 @@ export function makersOf(trees: Ast[]): Makers {
     callbacks: new WeakMap(),
     heldNames: new Map(),
     boundTo: new WeakMap(),
+    unresolved: [],
     consts: new WeakMap(),
     tags: kindOf(tagFrom, true),
     markup: kindOf(markupFrom, false, true),
@@ -2039,6 +2055,7 @@ export function makersOf(trees: Ast[]): Makers {
   keysNamed(scan);
   for (const [tree, write] of scan.writes) bounded([tree], scan, write);
   handingInto(scan);
+  unresolvedInto(scan);
   const named = [...trees.reduce((into, tree) => markupNames(tree, into), new Set<string>())];
   for (const one of scan.keyed)
     for (const value of one.sink(keyTexts(one.key, one.frames, scan) ?? named))

@@ -64,6 +64,17 @@ describe("a page function handed by name is judged by what it is run with", () =
     ["a second name", `const cb = setSrc;\n  [${FAR}].forEach(cb);`],
     ["a choice of functions", `[${FAR}].forEach(Date.now() > 0 ? setSrc : null);`],
     ["a loop that waits on the clock", `if (Date.now() > 1e15) [${FAR}].forEach(setSrc);`],
+    ["a list's element", `const fs = [setSrc];\n  [${FAR}].forEach(fs[0]);`],
+    ["an element of a list written in place", `[${FAR}].forEach([setSrc][0]);`],
+    ["a list's element read by a method", `const fs = [setSrc];\n  [${FAR}].forEach(fs.at(0));`],
+    [
+      "a list's element given a timeline's call params",
+      `const fs = [setSrc];\n  tl.call(fs[0], [${FAR}], 0);`,
+    ],
+    [
+      "a list's element given a tween's complete params",
+      `const fs = [setSrc];\n  gsap.set("#title", { x: 0, onComplete: fs[0], onCompleteParams: [${FAR}] });`,
+    ],
   ])("refuses an address built in code handed through %s", (_, line) => refused(line));
 
   it.each([
