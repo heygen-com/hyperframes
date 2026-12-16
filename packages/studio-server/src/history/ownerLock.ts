@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -185,11 +185,14 @@ async function releaseOwn(file: string): Promise<void> {
  * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
  * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
-async function evictDeadOwner(file: string, onlyTakerHere: () => boolean): Promise<boolean> {
+async function evictDeadOwner(
+  file: string,
+  onlyTakerHere: () => Promise<boolean>,
+): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    const leftByThisProcess = holder === process.pid && onlyTakerHere();
+    const leftByThisProcess = holder === process.pid && (await onlyTakerHere());
     if (holder === null || (!leftByThisProcess && !(await deadHolder(evictor, holder))))
       return false;
     await rm(evictor, { force: true });
@@ -247,8 +250,7 @@ function countTaker(lock: string, by: 1 | -1): void {
 
 async function folderIdentity(home: string): Promise<string> {
   const { dev, ino } = await stat(home, { bigint: true });
-  const diskWithoutFileIds = ino === 0n;
-  return diskWithoutFileIds ? await realpath(home) : `${dev}:${ino}`;
+  return `${dev}:${ino}`;
 }
 
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
@@ -265,12 +267,13 @@ async function attemptClaim(
   file: string,
   urlFile: string,
   deadline: number,
-  onlyTakerHere: () => boolean,
+  onlyTakerHere: () => Promise<boolean>,
 ): Promise<Attempt> {
   if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  const leftByThisProcess = pid === process.pid && onlyTakerHere() && (await holdsLock(file, pid));
+  const leftByThisProcess =
+    pid === process.pid && (await onlyTakerHere()) && (await holdsLock(file, pid));
   if (leftByThisProcess) {
     await releaseOwn(file);
     return "retry";
@@ -299,7 +302,10 @@ export async function takeHistoryOwnership(
     let next: Attempt = "wait";
     countTaker(lock, 1);
     try {
-      next = await attemptClaim(file, urlFile, deadline, () => takersInThisProcess.get(lock) === 1);
+      next = await attemptClaim(file, urlFile, deadline, async () => {
+        if (takersInThisProcess.get(lock) !== 1) return false;
+        return (await folderIdentity(home).catch(() => null)) === lock;
+      });
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) {
         countTaker(lock, -1);
@@ -324,8 +330,10 @@ export async function takeHistoryOwnership(
     throw error;
   }
   const release = async () => {
-    if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
-    await releaseOwn(file);
+    const stillThisFolder = (await folderIdentity(home).catch(() => null)) === held;
+    if (stillThisFolder && (await servedBy(file, urlFile, process.pid)))
+      await rm(urlFile, { force: true });
+    if (stillThisFolder) await releaseOwn(file);
     countTaker(held, -1);
   };
   let released: Promise<void> | undefined;

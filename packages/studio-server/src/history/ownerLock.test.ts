@@ -671,17 +671,67 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     await other();
   });
 
-  it("treats a folder on a disk without file ids as one lock by its real path", async () => {
+  it("treats every folder on a disk without file ids as one lock", async () => {
     vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
       options?.bigint
         ? { ...(await realStat(path, { bigint: true })), ino: 0n }
         : realStat(path)) as typeof stat);
-    const home = newHome();
-    const release = await takeHistoryOwnership(home, 100);
-    symlinkSync(home, `${home}-link`);
-    homes.push(`${home}-link`);
-    await expect(takeHistoryOwnership(`${home}-link`, 100)).rejects.toThrow(HistoryBusyError);
+    const parent = newHome();
+    const release = await takeHistoryOwnership(join(parent, "lock"), 100);
+    renameSync(parent, `${parent}-moved`);
+    homes.push(`${parent}-moved`);
+    await expect(takeHistoryOwnership(join(`${parent}-moved`, "lock"), 100)).rejects.toThrow(
+      HistoryBusyError,
+    );
+    renameSync(`${parent}-moved`, parent);
     await release();
+  });
+
+  it("still waits when the folder is replaced at its path in the middle of an attempt", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const holder = await takeHistoryOwnership(home, 100);
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    let hold = true;
+    vi.mocked(writeFile).mockImplementation((async (path: string, ...rest: unknown[]) => {
+      if (hold && String(path).includes("owner.pid-")) {
+        hold = false;
+        entered();
+        await freed;
+      }
+      return (realWriteFile as (...args: unknown[]) => Promise<void>)(path, ...rest);
+    }) as typeof writeFile);
+    const taker = takeHistoryOwnership(home, 200);
+    await inside;
+    renameSync(parent, `${parent}-away`);
+    homes.push(`${parent}-away`);
+    await holder();
+    mkdirSync(home, { recursive: true });
+    const other = await takeHistoryOwnership(home, 100);
+    free();
+
+    await expect(taker).rejects.toThrow(HistoryBusyError);
+
+    await other();
+  });
+
+  // fails without the fix: the release found the newer holder's lock at the old path and removed it.
+  it("a release after its folder moved leaves the lock of the folder now at that path", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const first = await takeHistoryOwnership(home, 100);
+    renameSync(parent, `${parent}-moved`);
+    homes.push(`${parent}-moved`);
+    const second = await takeHistoryOwnership(home, 100);
+
+    await first();
+
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    await expect(takeHistoryOwnership(home, 100)).rejects.toThrow(HistoryBusyError);
+    await second();
   });
 
   it("still waits for a lock another caller in this process holds", async () => {
