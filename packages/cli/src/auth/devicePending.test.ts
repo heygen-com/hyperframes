@@ -232,6 +232,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "dead-login-id",
         clientId: "client-a",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
         claimedBy: deadOwner,
       }),
       { mode: 0o600 },
@@ -260,6 +261,7 @@ describe("single-lock devicePending handoff", () => {
           loginId: "dead-login-id",
           clientId: "client-a",
           tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+          revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
           claimedBy: `99999999:${liveParts[1]}:${liveParts[2]}:${liveParts[3]}`,
           ...(idle === undefined ? {} : { pollIdle: idle }),
         }),
@@ -328,6 +330,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "l1",
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
       }),
       JSON.stringify({
         ...sampleIssued(),
@@ -336,6 +339,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "l1",
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
       }),
       JSON.stringify({
         ...sampleIssued(),
@@ -344,6 +348,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "l1",
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
       }),
       JSON.stringify({
         ...sampleIssued(),
@@ -352,6 +357,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "l1",
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
       }),
       JSON.stringify({
         ...sampleIssued(),
@@ -360,6 +366,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "l1",
         clientId: "client-b",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
       }),
     ]) {
       await fs.writeFile(pendingFile(dir), bad, { mode: 0o600 });
@@ -401,6 +408,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "foreign-login",
         clientId: "client-a",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
         claimedBy: foreignOwner,
         commitDeadline: deadline,
       }),
@@ -420,6 +428,7 @@ describe("single-lock devicePending handoff", () => {
         loginId: "foreign-login-2",
         clientId: "client-a",
         tokenEndpoint: "https://api2.heygen.com/v1/oauth/token",
+        revokeEndpoint: "https://api2.heygen.com/v1/oauth/revoke",
         claimedBy: foreignOwner,
         commitDeadline: deadline,
       }),

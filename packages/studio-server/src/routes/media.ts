@@ -7,7 +7,7 @@ import { requestedProjectPath } from "../helpers/requestSubPath.js";
 import {
   mkdirWithinProject,
   pinWritableWithinProject,
-  resolveWithinProject,
+  resolveWithinProjectAnyForm,
   resolveWritableWithinProject,
 } from "../helpers/safePath.js";
 import { probeMediaMetadata, type MediaMetadata } from "../helpers/mediaMetadata.js";
@@ -158,7 +158,7 @@ export function registerMediaRoutes(
       return c.json({ error: "media metadata requires a project-local asset" }, 400);
     }
 
-    const filePath = resolveWithinProject(project.dir, assetPath);
+    const filePath = await resolveWithinProjectAnyForm(project.dir, assetPath);
     if (!filePath) return c.json({ error: "forbidden" }, 403);
     const stat = statSync(filePath, { throwIfNoEntry: false });
     if (!stat) return c.json({ error: "media not found" }, 404);
@@ -191,7 +191,7 @@ export function registerMediaRoutes(
         return c.json({ error: "background removal requires a project-local media asset" }, 400);
       }
 
-      const inputPath = resolveWithinProject(project.dir, inputAssetPath);
+      const inputPath = await resolveWithinProjectAnyForm(project.dir, inputAssetPath);
       if (!inputPath) return c.json({ error: "forbidden" }, 403);
       if (!existsSync(inputPath)) return c.json({ error: "input media not found" }, 404);
 

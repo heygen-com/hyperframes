@@ -57,6 +57,7 @@
     },
     "./theme.css": "./src/styles/theme.css",
     "./components.css": "./src/styles/components.css",
+    "./aurora-pill.css": "./src/styles/aurora-pill.css",
     "./styles.css": "./src/styles/studio.css",
     "./package.json": "./package.json"
   },
@@ -100,6 +101,7 @@
       },
       "./theme.css": "./src/styles/theme.css",
       "./components.css": "./src/styles/components.css",
+      "./aurora-pill.css": "./src/styles/aurora-pill.css",
       "./styles.css": "./dist/styles.css",
       "./package.json": "./package.json"
     },

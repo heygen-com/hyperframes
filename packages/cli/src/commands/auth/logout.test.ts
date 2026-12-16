@@ -11,6 +11,7 @@ const revokeHook = vi.hoisted(() => ({
   whileRevoking: undefined as ((token: string) => Promise<void>) | undefined,
   tokens: [] as string[],
   passThrough: false,
+  ok: true,
 }));
 vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
@@ -22,6 +23,7 @@ vi.mock("../../auth/index.js", async (orig) => {
         return await actual.revokeTokens(token, opts);
       }
       await revokeHook.whileRevoking?.(token);
+      return revokeHook.ok;
     },
   };
 });
@@ -33,6 +35,7 @@ beforeEach(async () => {
   revokeHook.whileRevoking = undefined;
   revokeHook.tokens = [];
   revokeHook.passThrough = false;
+  revokeHook.ok = true;
   vi.spyOn(console, "log").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
@@ -226,6 +229,44 @@ it("advances generation on repeat full logout so a pending sign-in holding the o
   await expect(
     updateStore(afterFirst, async () => ({ api_key: "hg_late_sign_in" })),
   ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+});
+
+// fails without the fix: logout said local credentials were cleared before a clear that was then refused.
+it("says nothing was cleared when the revoke is unconfirmed and the clear is refused", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await writeStore({ oauth: { access_token: "old-at", refresh_token: "old-rt" } });
+  revokeHook.ok = false;
+  let ran = false;
+  revokeHook.whileRevoking = async () => {
+    if (ran) return;
+    ran = true;
+    await writeStore({ oauth: { access_token: "new-at", refresh_token: "new-rt" } });
+  };
+  const cmd = (await import("./logout.js")).default;
+  await expect(
+    (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({ args: { yes: true } }),
+  ).rejects.toThrow(CliRuntimeError);
+  const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+  expect(printed).not.toContain("cleared");
+  expect(printed).toContain("it was kept");
+});
+
+// fails without the fix: an unconfirmed revoke printed its note before the clear it reports.
+it("notes an unconfirmed revoke after the clear succeeds", async () => {
+  const order: string[] = [];
+  vi.spyOn(console, "error").mockImplementation((line: string) => void order.push(`err:${line}`));
+  vi.spyOn(console, "log").mockImplementation((line: string) => void order.push(`log:${line}`));
+  await writeStore({ oauth: { access_token: "old-at", refresh_token: "old-rt" } });
+  revokeHook.ok = false;
+  const cmd = (await import("./logout.js")).default;
+  await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+    args: { yes: true },
+  });
+  const signedOut = order.findIndex((line) => line.includes("Signed out"));
+  const note = order.findIndex((line) => line.includes("not confirmed"));
+  expect(signedOut).toBeGreaterThanOrEqual(0);
+  expect(note).toBeGreaterThan(signedOut);
+  expect((await readStore()).credentials.oauth).toBeUndefined();
 });
 
 it("keeps a newer valid login that repaired a corrupt credential file before full logout takes the lock", async () => {

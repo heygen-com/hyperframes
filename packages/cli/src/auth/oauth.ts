@@ -167,8 +167,8 @@ export async function startAuthorizationCodeFlow(
 ): Promise<AuthorizeFlowResult> {
   const initialSnapshot = readStoreSnapshotOrCorrupt();
   void initialSnapshot.catch(() => {});
-  const clientId = resolveClientId();
-  const issuer = oauthIdentity();
+  const issuer = captureIssuer();
+  const clientId = issuer.client_id;
   const scope = opts.scope ?? DEFAULT_SCOPES;
   const pkce = generatePkcePair();
   const state = generateState();
@@ -230,8 +230,7 @@ export async function startAuthorizationCodeFlow(
     return { tokens, user };
   } catch (err) {
     // A login that was issued but not stored or returned is handed back.
-    await discardIssuedGrant(tokens, issuer, opts.fetchImpl);
-    throw err;
+    throw withDiscarded(err, await discardIssuedGrant(tokens, issuer, opts.fetchImpl));
   }
 }
 
@@ -761,31 +760,38 @@ export interface RevokeOptions extends RefreshOptions {
   oauth?: Pick<OAuthTokens, "client_id" | "token_endpoint">;
 }
 
-/**
- * RFC 7009 revoke. Best-effort: never throws. A hung IdP or unset
- * client_id MUST NOT block local logout — both are caught here so the
- * caller can wipe local state immediately afterward regardless.
- */
-export type OAuthIssuer = Pick<OAuthTokens, "client_id" | "token_endpoint">;
+/** Who issued a grant this process holds: captured before its flow starts, used through cleanup. */
+export type OAuthIssuer = { client_id: string; token_endpoint: string; revoke_endpoint: string };
 
-/** Revokes a grant this process was issued, with the issuer captured when its flow began. */
+export function captureIssuer(): OAuthIssuer {
+  return { ...oauthIdentity(), revoke_endpoint: revokeEndpoint() };
+}
+
+type Discarded = "revoked" | "unconfirmed";
+
+/** The cleanup outcome travels with the error that ended the flow. */
+export function withDiscarded(err: unknown, discarded: Discarded): unknown {
+  if (err instanceof Error) Object.assign(err, { discarded });
+  return err;
+}
+
+/** Revokes a grant this process was issued at its issuer's own revoke URL; never re-resolves it. */
 export async function discardIssuedGrant(
   tokens: OAuthTokens,
   issuer: OAuthIssuer,
   fetchImpl?: typeof fetch,
-): Promise<"revoked" | "unconfirmed"> {
-  const base = { fetchImpl, oauth: issuer };
-  const access = await revokeTokens(tokens.access_token, {
-    ...base,
-    token_type_hint: "access_token",
-  });
-  const refresh =
-    !tokens.refresh_token ||
-    (await revokeTokens(tokens.refresh_token, { ...base, token_type_hint: "refresh_token" }));
+): Promise<Discarded> {
+  const send = (token: string, hint: "access_token" | "refresh_token") =>
+    postRevoke(token, hint, issuer.client_id, issuer.revoke_endpoint, { fetchImpl });
+  const access = await send(tokens.access_token, "access_token");
+  const refresh = !tokens.refresh_token || (await send(tokens.refresh_token, "refresh_token"));
   return access && refresh ? "revoked" : "unconfirmed";
 }
 
-/** True only when the revoke endpoint answered 2xx. */
+/**
+ * RFC 7009 revoke of a stored grant, checked against the current configuration. Best-effort:
+ * never throws, so a hung IdP or unset client_id never blocks local logout. True only on 2xx.
+ */
 export async function revokeTokens(token: string, opts: RevokeOptions = {}): Promise<boolean> {
   let clientId: string;
   try {
@@ -805,19 +811,26 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
     // OAuth not configured — nothing to revoke server-side.
     return false;
   }
+  return postRevoke(token, opts.token_type_hint, clientId, revokeEndpoint(), opts);
+}
 
+async function postRevoke(
+  token: string,
+  hint: RevokeOptions["token_type_hint"],
+  clientId: string,
+  endpoint: string,
+  opts: Pick<RevokeOptions, "fetchImpl" | "timeoutMs">,
+): Promise<boolean> {
   const fetchImpl = opts.fetchImpl ?? fetch;
   const params: Record<string, string> = { token, client_id: clientId };
-  if (opts.token_type_hint) params["token_type_hint"] = opts.token_type_hint;
-  const body = new URLSearchParams(params);
-
+  if (hint) params["token_type_hint"] = hint;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? REVOKE_TIMEOUT_MS);
   try {
-    const res = await fetchImpl(revokeEndpoint(), {
+    const res = await fetchImpl(endpoint, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: body.toString(),
+      body: new URLSearchParams(params).toString(),
       signal: controller.signal,
     });
     return res.ok;

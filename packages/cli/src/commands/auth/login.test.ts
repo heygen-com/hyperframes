@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { oauthIdentity } from "../../auth/config.js";
+import { captureIssuer } from "../../auth/oauth.js";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -197,6 +197,7 @@ describe("auth login", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
     await envFixture.restore();
     for (const [key, value] of Object.entries(runtimeEnv)) {
       if (value === undefined) delete process.env[key];
@@ -876,12 +877,12 @@ describe("auth login", () => {
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       1,
       "device-at",
-      expect.objectContaining({ token_type_hint: "access_token", oauth: oauthIdentity() }),
+      expect.objectContaining({ token_type_hint: "access_token", oauth: captureIssuer() }),
     );
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       2,
       "device-rt",
-      expect.objectContaining({ token_type_hint: "refresh_token", oauth: oauthIdentity() }),
+      expect.objectContaining({ token_type_hint: "refresh_token", oauth: captureIssuer() }),
     );
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("device", "rejected");
   });
@@ -1090,7 +1091,7 @@ describe("auth login", () => {
       verifyState.reject = true;
       verifyState.detail = ODD;
       await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
-      expectShown(console.error, "no credential was saved.");
+      expectShown(console.error, "no credential was saved; it was revoked.");
     });
 
     // fails without the fix: the raw reason is printed.
@@ -1374,6 +1375,7 @@ describe("auth login", () => {
       expiresAt: codeExpiry,
     });
     await runCommand({});
+    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
 
     const realNow = Date.now();
     const nowSpy = vi.spyOn(Date, "now");
@@ -1392,7 +1394,9 @@ describe("auth login", () => {
     }
     expect(deviceAuth.revoke).toHaveBeenCalledWith("too-late-at", {
       token_type_hint: "access_token",
-      oauth: expect.objectContaining({ client_id: expect.any(String) }),
+      oauth: expect.objectContaining({
+        revoke_endpoint: "https://api2.heygen.com/v1/oauth/revoke",
+      }),
     });
     expect((await readStore()).source).toBe("absent");
 

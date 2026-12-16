@@ -12,8 +12,10 @@ import { join } from "node:path";
 import { oauthIdentity } from "./config.js";
 import { ErrDeviceLoginFile, ErrLoginChanged } from "./errors.js";
 import {
+  captureIssuer,
   normalizeSafeVerificationUri,
   stillTheLoginSince,
+  type OAuthIssuer,
   type IssuedDeviceAuthorization,
 } from "./oauth.js";
 import { configDir } from "./paths.js";
@@ -44,6 +46,7 @@ export type PendingDeviceLogin = IssuedDeviceAuthorization & {
   loginId: string;
   clientId: string;
   tokenEndpoint: string;
+  revokeEndpoint: string;
   claimedBy?: string;
   commitDeadline?: number;
   /** True only while no token poll for this code can be in flight; absent means unproven. */
@@ -70,6 +73,7 @@ const REQUIRED_STRINGS = [
   "loginId",
   "clientId",
   "tokenEndpoint",
+  "revokeEndpoint",
 ] as const;
 
 const OPTIONAL_STRINGS = ["verificationUriComplete", "priorLoginId", "claimedBy"] as const;
@@ -131,6 +135,15 @@ function matchesCurrentIdentity(pending: PendingDeviceLogin): boolean {
   return (
     pending.clientId === identity.client_id && pending.tokenEndpoint === identity.token_endpoint
   );
+}
+
+/** The issuer that issued this device code, as saved with it. */
+export function issuerOf(pending: PendingDeviceLogin): OAuthIssuer {
+  return {
+    client_id: pending.clientId,
+    token_endpoint: pending.tokenEndpoint,
+    revoke_endpoint: pending.revokeEndpoint,
+  };
 }
 
 /** The login the attempt began with, as the shared fence reads it. Unknown means OAuth was saved. */
@@ -267,14 +280,15 @@ export async function savePendingDeviceLogin(
   now?: number | (() => number),
 ): Promise<SavePendingResult> {
   const clock = readClock(now);
-  const identity = oauthIdentity();
+  const issuer = captureIssuer();
   const candidate: PendingDeviceLogin = {
     ...issued,
     started,
     ...(priorLoginId ? { priorLoginId } : {}),
     loginId: randomUUID(),
-    clientId: identity.client_id,
-    tokenEndpoint: identity.token_endpoint,
+    clientId: issuer.client_id,
+    tokenEndpoint: issuer.token_endpoint,
+    revokeEndpoint: issuer.revoke_endpoint,
     pollIdle: true,
   };
   return withCredentialStoreLock(async () => {

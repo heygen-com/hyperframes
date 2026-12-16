@@ -35,17 +35,27 @@ export class CliUsageError extends Error {
   }
 }
 
+export type FailureDetails = Readonly<Record<string, number | string>>;
+
 export class CliRuntimeError extends Error {
   readonly result: CommandResult;
   readonly code: string;
+  readonly details?: FailureDetails;
 
   constructor(
     message = "Command failed",
-    options: { exitCode?: number; presented?: boolean; cause?: unknown; code?: string } = {},
+    options: {
+      exitCode?: number;
+      presented?: boolean;
+      cause?: unknown;
+      code?: string;
+      details?: FailureDetails;
+    } = {},
   ) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause });
     this.name = "CliRuntimeError";
     this.code = options.code ?? "runtime_error";
+    this.details = options.details;
     this.result = {
       exitCode: options.exitCode ?? 1,
       kind: "runtime_error",
@@ -65,8 +75,13 @@ export class CliResultSignal extends Error {
   }
 }
 
-export function failCommand(exitCode = 1, cause?: unknown, code?: string): never {
-  throw new CliRuntimeError("Command failed", { exitCode, presented: true, cause, code });
+export function failCommand(
+  exitCode = 1,
+  cause?: unknown,
+  code?: string,
+  details?: FailureDetails,
+): never {
+  throw new CliRuntimeError("Command failed", { exitCode, presented: true, cause, code, details });
 }
 
 export function failUsage(exitCode = USAGE_EXIT_CODE): never {

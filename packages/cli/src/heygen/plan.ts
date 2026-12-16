@@ -1,10 +1,11 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
 import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
-import { oauthIdentity } from "../auth/config.js";
 import {
   persistVerifiedOAuthSession,
+  captureIssuer,
   discardIssuedGrant,
+  withDiscarded,
   startAuthorizationCodeFlow,
   toStoredUserInfo,
 } from "../auth/oauth.js";
@@ -52,8 +53,12 @@ export async function bindBillingLogin(): Promise<ReadAs> {
     if (credential.type !== "oauth" || envCredentialVar(credential.source)) return credential;
     const pinned = await pinOAuthLoginId();
     const saved = pinned.kind === "readable" ? pinned.store.credentials.oauth : undefined;
-    if (!saved?.login_id || saved.access_token !== credential.access_token) return NO_LOGIN;
-    return { loginId: saved.login_id };
+    if (!saved?.login_id) return NO_LOGIN;
+    const same = credential.loginId
+      ? saved.login_id === credential.loginId
+      : saved.access_token === credential.access_token &&
+        saved.refresh_token === credential.refresh_token;
+    return same ? { loginId: saved.login_id } : NO_LOGIN;
   } catch {
     return NO_LOGIN;
   }
@@ -190,7 +195,7 @@ export async function signInToOwnSpace(
   const priorOAuth = snapshot.generation === started ? snapshot.store.credentials.oauth : undefined;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
-  const issuer = oauthIdentity();
+  const issuer = captureIssuer();
   const { tokens, user } = await startAuthorizationCodeFlow({
     workspaceHint: username,
     sameAccountAs: username,
@@ -208,8 +213,7 @@ export async function signInToOwnSpace(
     });
   } catch (err) {
     saveFailed?.();
-    await discardIssuedGrant(tokens, issuer);
-    throw err;
+    throw withDiscarded(err, await discardIssuedGrant(tokens, issuer));
   }
   return ownWorkspaceFact({ loginId }, username, stop);
 }
