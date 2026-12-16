@@ -32,8 +32,10 @@ const INDEX = `<!DOCTYPE html>
 </html>
 `;
 // Below the stall window, so the page watchdog is the check that names the page.
-const STALL_MS = "20000";
+const STALL_MS = "30000";
 const WATCHDOG_MS = "5000";
+// Closing the page fails the render within a few seconds; without the close only the stall window, far later, could.
+const AFTER_CLOSE_MS = 10_000;
 
 /** The setting of the check that called the page busy, read from the busy error in the failure's cause chain. */
 function decidingSetting(error: unknown): string | undefined {
@@ -84,8 +86,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
     let pageClosedAt: number | undefined;
     const warn = console.warn;
     const spy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
-      if (String(args[0]).startsWith("[FrameCapture] page unresponsive"))
-        pageClosedAt ??= Date.now();
+      if (String(args[0]).startsWith("[FrameCapture] page unresponsive")) pageClosedAt = Date.now();
       warn(...args);
     });
     const saved = [process.env.HF_DE_STALL_MS, process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS];
@@ -132,8 +133,8 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
       expect(isPageScriptBusyError(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
       expect(decidingSetting(error)).toBe("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS");
-      // Closing the page ends the render; the stall window, the next check that could, is far longer.
-      expect(failedAfterPageClosedMs).toBeLessThan(Number(STALL_MS) / 2);
+      expect(failedAfterPageClosedMs, "the watchdog never closed the page").toBeDefined();
+      expect(failedAfterPageClosedMs).toBeLessThan(AFTER_CLOSE_MS);
       expect(
         warnings.filter((message) =>
           /re-rendering|retrying|resuming|calibration failed|trying once more/.test(message),
