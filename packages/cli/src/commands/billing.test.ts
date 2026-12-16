@@ -1022,7 +1022,7 @@ describe("billing from a team space", () => {
   const resetOwn = () =>
     Object.defineProperty(held, "own", { configurable: true, writable: true, value: undefined });
 
-  // fails without the fix: one failed read after the switch stopped every later read, so the payment was missed.
+  // fails without the fix: one failed read after the switch stops every later read, so the payment is missed.
   it("keeps reading the own workspace after its first read fails, and finishes on the payment", async () => {
     ownReads(null, { plan: "pro", credits: 500 });
     try {
@@ -1032,7 +1032,7 @@ describe("billing from a team space", () => {
     }
   });
 
-  // fails without the fix: an unreadable plan in the own workspace was reported as the team's refusal.
+  // fails without the fix: an unreadable plan in the own workspace is reported as the team's refusal.
   it("says the own workspace's plan could not be read, not that the team refused", async () => {
     ownReads(null);
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -1045,7 +1045,7 @@ describe("billing from a team space", () => {
     expect(events.failed).toEqual([]);
   });
 
-  // fails without the fix: the poll armed one more sleep after the outcome, holding the command open.
+  // fails without the fix: the poll arms one more sleep after the outcome, holding the command open.
   it("leaves no timer armed once the outcome is accepted", async () => {
     vi.spyOn(console, "log").mockImplementation(() => undefined);
     vi.useFakeTimers();

@@ -107,13 +107,13 @@ afterEach(() => {
 });
 
 describe("readPlan", () => {
-  // fails without the fix: a success with no plan fields read as Free with no credits.
+  // fails without the fix: a success with no plan fields reads as Free with no credits.
   it("reads no plan from a success that is not a plan answer", async () => {
     answer({});
     expect(await readPlan()).toBeNull();
   });
 
-  // fails without the fix: the same token saved again under a new login still counted as the accepted one.
+  // fails without the fix: the same token saved again under a new login counts as the accepted one.
   it("reads nothing for an accepted login once the saved login is a different one", async () => {
     signIn.stored.push({ access_token: "own" });
     answer({ subscription: null, usage: { remaining_units: 5 } });
@@ -412,7 +412,7 @@ describe("a team member's checkout", () => {
     expect(lookups()).toBe(before);
   });
 
-  // fails without the fix: a lookup answered after the login was replaced still confirmed the workspace.
+  // fails without the fix: a lookup answered for a login that is no longer saved confirms the workspace.
   it("proves nothing when the login is replaced while the workspace lookup is in flight", async () => {
     vi.stubGlobal("fetch", async () => {
       signIn.storeNow = { access_token: "own", login_id: "login-other" };
@@ -580,7 +580,7 @@ describe("where a purchase came from", () => {
     await expect(createCheckout("plans", {})).rejects.toMatchObject({ answered });
   });
 
-  // fails without the fix: a link answered for a login replaced in the meantime was handed on.
+  // fails without the fix: a link answered for a login that is no longer saved is handed on.
   it("withholds a checkout link when the login is replaced while the checkout is created", async () => {
     signIn.stored.push({ access_token: "own" });
     const login = { loginId: "login-own", accessToken: "own" };
