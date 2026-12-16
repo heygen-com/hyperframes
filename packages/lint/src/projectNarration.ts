@@ -9,9 +9,7 @@ import {
   AUDIO_META_FILE,
   NARRATION_FILE,
   NARRATION_LINE_ATTR,
-  narrationAudioHash,
   narrationComparableWords,
-  narrationTextHash,
   narrationVoiceKey,
   narrationTimingsOf,
   parseNarrationManifest,
@@ -19,6 +17,7 @@ import {
   type NarrationManifest,
   type NarrationTiming,
 } from "@hyperframes/parsers/narration";
+import { narrationAudioHash, narrationTextHash } from "@hyperframes/parsers/narration-hash";
 import type { HyperframeLintFinding } from "./types";
 
 /** A clip's length may differ from its line's by this much before it counts as drift. */
@@ -107,19 +106,20 @@ interface CaptionContext {
 
 /**
  * The one clip an untagged caption word belongs to. Its window opens CAPTION_EPS before each clip,
- * so on back-to-back clips a word can fall in two; it then goes to the clip whose voice says a word
- * nearest to it, else the clip it starts in. So no word counts for two lines.
+ * so on back-to-back clips a word can fall in two. It then goes to the clip whose voice says a word
+ * nearest to it, or, if either clip has no timings, to the later clip: it is shown early for that
+ * one. So no word counts for two lines.
  */
 function clipOf(word: CaptionWord, captions: CaptionContext) {
   const near = captions.clips.filter(
     (clip) => word.at >= clip.start - CAPTION_EPS && word.at < clip.end,
   );
   if (near.length < 2) return near[0];
-  const distance = (clip: NarrationClip) =>
-    Math.min(...(captions.expected.get(clip) ?? []).map((at) => Math.abs(at - word.at)));
-  const nearest = [...near].sort((a, b) => distance(a) - distance(b))[0]!;
-  if (Number.isFinite(distance(nearest))) return nearest;
-  return near.find((clip) => word.at >= clip.start) ?? near[0];
+  const voices = near.map((clip) => captions.expected.get(clip) ?? []);
+  if (voices.some((said) => said.length === 0))
+    return near.reduce((later, clip) => (clip.start > later.start ? clip : later));
+  const distances = voices.map((said) => Math.min(...said.map((at) => Math.abs(at - word.at))));
+  return near[distances.indexOf(Math.min(...distances))];
 }
 
 /** The caption words that show a line: those tagged with it, else untagged words in its clip. */
@@ -275,7 +275,7 @@ function captionContext(
 function captionsMissing(manifest: NarrationManifest, words: CaptionWord[] | null) {
   const { file, array } = manifest.captions ?? {};
   if (words || (!file && !array)) return [];
-  const named = [array && `array \`${array}\``, file && `in ${file}`].filter(Boolean).join(" ");
+  const named = `array${array ? ` \`${array}\`` : ""}${file ? ` in ${file}` : ""}`;
   return [
     finding(
       "narration_captions_not_found",

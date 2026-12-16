@@ -36,6 +36,7 @@ export default defineConfig({
     mediaTiming: "src/mediaTiming.ts",
     referenceResolver: "src/referenceResolver.ts",
     narration: "src/narration.ts",
+    narrationHash: "src/narrationHash.ts",
     captionArray: "src/captionArray.ts",
   },
   format: ["esm"],

@@ -212,6 +212,12 @@
       "types": "./dist/narration.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./narration-hash": {
+      "source": "./src/narrationHash.ts",
+      "runtime": "./dist/narrationHash.js",
+      "types": "./dist/narrationHash.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./caption-array": {
       "source": "./src/captionArray.ts",
       "runtime": "./dist/captionArray.js",

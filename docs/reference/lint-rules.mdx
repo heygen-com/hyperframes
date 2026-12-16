@@ -1007,7 +1007,7 @@ Source: `packages/lint/src/projectNarration.ts`. These run only when the project
 
 ### `narration_captions_out_of_sync`
 
-**Warning.** The caption words that show a line (tagged with `"line": "<id>"`, or untagged words inside its clip; where back-to-back clips overlap by the 0.1 s tolerance, an untagged word counts for the clip whose voice says a word nearest to it) differ in number from the voice's words in `audio_meta.json`, or one starts more than 0.1 s from where the voice says it. Without `audio_meta.json`: a tagged word starts outside the line's clip.
+**Warning.** The caption words that show a line (tagged with `"line": "<id>"`, or untagged words inside its clip; where back-to-back clips overlap by the 0.1 s tolerance, an untagged word counts for the clip whose voice says a word nearest to it, or for the later clip when either has no timings) differ in number from the voice's words in `audio_meta.json`, or one starts more than 0.1 s from where the voice says it. Without `audio_meta.json`: a tagged word starts outside the line's clip.
 
 **Fix:** Re-time the line's caption words from its voice.
 

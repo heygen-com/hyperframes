@@ -220,6 +220,12 @@
       "import": "./src/narration.ts",
       "types": "./src/narration.ts"
     },
+    "./narration-hash": {
+      "bun": "./src/narrationHash.ts",
+      "node": "./dist/narrationHash.js",
+      "import": "./src/narrationHash.ts",
+      "types": "./src/narrationHash.ts"
+    },
     "./caption-array": {
       "bun": "./src/captionArray.ts",
       "node": "./dist/captionArray.js",
@@ -400,6 +406,11 @@
         "import": "./dist/narration.js",
         "types": "./dist/narration.d.ts",
         "default": "./dist/narration.js"
+      },
+      "./narration-hash": {
+        "import": "./dist/narrationHash.js",
+        "types": "./dist/narrationHash.d.ts",
+        "default": "./dist/narrationHash.js"
       },
       "./caption-array": {
         "import": "./dist/captionArray.js",
