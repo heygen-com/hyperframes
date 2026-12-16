@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertArchiveFits,
+  describeSize,
+  measuredSize,
   refusedSize,
   logsTick,
   resolveCloudFpsArg,
@@ -288,6 +290,7 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
         ...process.env,
         CI: "1",
         HEYGEN_API_URL: "http://127.0.0.1:1",
+        HEYGEN_API_BASE: "http://127.0.0.1:1",
         HEYGEN_API_KEY: "test",
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
         HOME: dir,
@@ -543,5 +546,36 @@ describe("reencodeProgressLines", () => {
       },
     ]);
     vi.restoreAllMocks();
+  });
+});
+
+describe("measuredSize", () => {
+  const moved = [{ path: "hero.png", size_bytes: 1, action: "upload" as const }];
+  it.each([
+    ["an upload that moved media", { archive: {}, sizeBytes: 5 }, true, moved, "zip"],
+    ["a dry run that moves nothing", { archive: {}, sizeBytes: 5 }, false, [], "zip"],
+    [
+      "a dry run that would move media",
+      { archive: {}, sizeBytes: 5 },
+      false,
+      moved,
+      "projected_zip",
+    ],
+    ["no zip built, on an upload", { sizeBytes: 5 }, true, moved, "staged_media"],
+    ["no zip built, on a dry run", { sizeBytes: 5 }, false, [], "staged_media"],
+  ] as const)("labels %s", (_name, zip, uploading, offloaded, basis) => {
+    const upload = uploading ? async () => ({ asset_id: "a", url: "u" }) : undefined;
+    expect(measuredSize(zip, upload, [...offloaded])).toEqual({ sizeBytes: 5, basis });
+  });
+
+  it("says an estimate as one, and a size of files on disk as not zipped", () => {
+    const sizeBytes = 12 * 1024 * 1024;
+    expect(describeSize({ sizeBytes, basis: "zip" })).not.toMatch(/about|once|disk/);
+    expect(describeSize({ sizeBytes, basis: "projected_zip" })).toMatch(
+      /^about .+ once media moves$/,
+    );
+    expect(describeSize({ sizeBytes, basis: "staged_media" })).toMatch(
+      /of large files on disk, not zipped$/,
+    );
   });
 });

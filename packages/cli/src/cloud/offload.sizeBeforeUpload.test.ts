@@ -127,11 +127,11 @@ describe("cloud render size check before upload", () => {
   }, 60_000);
 
   it.each([
-    ["", "moves out"],
-    ["<!-- hero.png -->", "moves out and stays in the zip"],
+    ["moves out", ""],
+    ["moves out and stays in the zip", "<!-- hero.png -->"],
   ])(
-    "labels a dry run's size as an estimate when media %#: %s",
-    async (extraHtml) => {
+    "labels a dry run's size as an estimate when media %s",
+    async (_name, extraHtml) => {
       const dir = makeOverLimitProject(extraHtml);
       const stay = openSync(join(dir, "raw", "stay.mov"), "w");
       for (let written = 0; written < 186 * MiB; written += 2 * MiB)
@@ -200,7 +200,7 @@ async function renderJson(dir: string, extra: string[] = []) {
       CI: "1",
       HEYGEN_API_KEY: "test_key",
       HEYGEN_API_URL: `http://127.0.0.1:${port}`,
-      // The addresses cloud render sends to, so one inherited from a shell can't take a request past the recorder.
+      // Every HeyGen address the CLI reads, so one inherited from a shell can't take a request past the recorder.
       HEYGEN_API_BASE: `http://127.0.0.1:${port}`,
       HYPERFRAMES_PUBLISHED_PROJECTS_API_URL: `http://127.0.0.1:${port}`,
       HYPERFRAMES_NO_UPDATE_CHECK: "1",

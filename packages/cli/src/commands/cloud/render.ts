@@ -750,9 +750,7 @@ async function prepareLocalArchive(
   const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
   const size = measuredSize({ archive, sizeBytes }, upload, offloaded);
   if (!asJson) {
-    console.log(
-      c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
-    );
+    console.log(c.dim(`   ${fileMap.size} files · ${describeSize(size)}`));
   }
   const largestFiles = summarizeLargestFiles(fileMap);
   const prepared = {
@@ -944,8 +942,12 @@ export interface ArchiveSize {
   basis: ArchiveSizeBasis;
 }
 
-/** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
-function measuredSize(
+/** The size line's words for a measured size. */
+export const describeSize = ({ sizeBytes, basis }: ArchiveSize) =>
+  SIZE_WORDS[basis](formatBytes(sizeBytes));
+
+/** The zip a run reports: the one it sends, or on a dry run that would move media, an estimate of it. */
+export function measuredSize(
   zip: { archive?: unknown; sizeBytes: number },
   upload: OffloadOptions["upload"],
   offloaded: OffloadedMedia[],
@@ -953,6 +955,7 @@ function measuredSize(
   return refusedSize(zip, upload || offloaded.length === 0 ? "zip" : "projected_zip");
 }
 
+/** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
 export function refusedSize(
   zip: { archive?: unknown; sizeBytes: number },
   built: "zip" | "projected_zip",
