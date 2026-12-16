@@ -9,7 +9,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -166,8 +166,8 @@ async function renderJson(dir: string) {
   onTestFinished(() => void server.close());
   const { port } = server.address() as { port: number };
 
-  const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
-    encoding: "utf-8",
+  // Run without blocking this process, so the recorder above can take a request while the CLI runs.
+  const child = spawn("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
     timeout: 30_000,
     env: {
       ...process.env,
@@ -178,6 +178,9 @@ async function renderJson(dir: string) {
       HOME: dir,
     },
   });
-
-  return { result, requests };
+  const out = { stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => (out.stdout += chunk));
+  child.stderr.on("data", (chunk) => (out.stderr += chunk));
+  const status = await new Promise<number | null>((done) => child.on("close", done));
+  return { result: { status, ...out }, requests };
 }
