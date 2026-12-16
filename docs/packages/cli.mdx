@@ -1453,6 +1453,11 @@ When `check` or the deprecated `validate` fails because no browser can be set up
 on Linux ARM64, the reason stays on the failure line and the setup commands
 follow it on lines of their own, ready to copy. `--json` output is unchanged.
 
+Run from a script or agent (no terminal on stdout or stderr) outside CI, `check`
+leaves a warm process and its browser running for 5 minutes, so the next check
+starts faster. Set `HYPERFRAMES_NO_WARM_CHECK=1` to always run cold and keep no
+browser in the background, for example on a machine short on memory.
+
 `check` runs the linter first. A lint error fails the check but does not stop
 it: the browser checks still run and both are reported, unless the lint error
 leaves no composition to load (a root with no `data-composition-id`).
