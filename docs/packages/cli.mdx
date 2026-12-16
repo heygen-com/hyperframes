@@ -1234,6 +1234,10 @@ the private preview token in `~/.local/state/hyperframes/auth/preview-token`
 (`%LOCALAPPDATA%\hyperframes` on Windows). Any other request gets a 401, and a
 page opened without a key says to open the printed link. This holds on every
 address the preview answers, a LAN address or an allowed tunnel host included.
+A browser sends no fetch metadata over plain HTTP to a LAN address, so there
+the cookie counts only when the request's `Origin` or `Referer` names the
+preview. An address typed into a new tab on such a host needs the printed link
+again.
 
 A link's code expires after an hour, and a preview that restarts makes a new
 key, so an open Studio tab asks for a new link. Run `preview` or

@@ -6,6 +6,7 @@ import {
   STUDIO_KEY_PARAM,
   studioLinkCodeState,
 } from "@hyperframes/core/preview-proof";
+import { isLoopbackHost } from "@hyperframes/studio-server/request-identity";
 
 const FRAME_TOKEN_PATH = /^\/api\/projects\/[^/]+\/preview\/~[\w-]{43}(\/|$)/;
 const PUBLIC_CODE_PATHS = new Set(["/__hyperframes_config", "/api/runtime.js", "/favicon.svg"]);
@@ -37,9 +38,21 @@ function cookieName(c: Context): string {
   return `hf_studio_${port || "80"}`;
 }
 
+function namesHost(address: string | undefined, host: string): boolean {
+  return !!address && URL.canParse(address) && new URL(address).host === host.toLowerCase();
+}
+
+// A browser sends no fetch metadata over plain HTTP to a LAN address; there Origin or Referer must name this server.
+function cookieMayCount(c: Context): boolean {
+  const site = c.req.header("sec-fetch-site");
+  if (site !== undefined) return FETCH_SITES_THAT_MAY_USE_THE_COOKIE.has(site);
+  const host = c.req.header("host") ?? "";
+  if (host === "" || isLoopbackHost(host)) return false;
+  return namesHost(c.req.header("origin") ?? c.req.header("referer"), host);
+}
+
 function cookieAccepted(c: Context, keys: StudioKeys): boolean {
-  if (!FETCH_SITES_THAT_MAY_USE_THE_COOKIE.has(c.req.header("sec-fetch-site") ?? "")) return false;
-  return sameKey(getCookie(c, cookieName(c)), keys.session);
+  return cookieMayCount(c) && sameKey(getCookie(c, cookieName(c)), keys.session);
 }
 
 function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKeys): Response {
@@ -47,7 +60,7 @@ function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKey
   const target = JSON.stringify(`${url.pathname}${url.search}`).replaceAll("<", "\\u003c");
   setCookie(c, cookieName(c), keys.session, { path: "/", httpOnly: true, sameSite: "Strict" });
   c.header("Cache-Control", "no-store");
-  c.header("Referrer-Policy", "no-referrer");
+  c.header("Referrer-Policy", "origin");
   return c.html(
     `<!doctype html><meta charset="utf-8"><title>HyperFrames Studio</title>` +
       `<script>location.replace(${target} + location.hash)</script>`,
@@ -85,6 +98,7 @@ export function requireStudioKey(keys: StudioKeys, now: () => number = Date.now)
     if (code !== "valid") return refuse(c, code === "expired" || headerCode === "expired");
     if (c.req.method === "GET" && SHELL_PATHS.has(url.pathname))
       return keepSessionAndDropCodeFromAddress(c, url, keys);
+    // A valid code also serves any other route directly, for its hour.
     return next();
   };
 }

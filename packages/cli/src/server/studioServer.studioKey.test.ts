@@ -44,10 +44,14 @@ beforeEach(() => {
   writeStudioIndexHtml(hooks.studioDir);
   mkdirSync(path.join(fixture.projectDir, "assets"));
   writeFileSync(path.join(fixture.projectDir, "assets", "logo.svg"), "<svg/>");
+  vi.stubEnv("HYPERFRAMES_PREVIEW_ALLOWED_HOSTS", "192.168.1.5");
   server = createStudioServer({ projectDir: fixture.projectDir, studioKey: KEY });
 });
 
-afterEach(() => cleanupStudioServerRoot(server, root, () => (hooks.studioDir = "")));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  return cleanupStudioServerRoot(server, root, () => (hooks.studioDir = ""));
+});
 
 function send(target: string, init: RequestInit = {}): Promise<Response> {
   return Promise.resolve(server.app.request(target, init, LOCAL_PEER));
@@ -129,6 +133,24 @@ describe("a preview started with a Studio key", () => {
     expect((await api()).status).toBe(401);
     const headerOnly = { host: "localhost:3002", "x-hyperframes-studio-key": session };
     expect((await send(project(), { headers: headerOnly })).status).toBe(200);
+  });
+
+  it("takes the cookie without fetch metadata only on a LAN address, from this server's pages", async () => {
+    const lan = "192.168.1.5:3002";
+    const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, { headers: { host: lan } });
+    expect(opened.headers.get("referrer-policy")).toBe("origin");
+    const session = /hf_studio_3002=([0-9a-f]{64})/.exec(opened.headers.get("set-cookie") ?? "");
+    const cookie = `hf_studio_3002=${session?.[1]}`;
+    const from = (host: string, extra: Record<string, string>) =>
+      send(project(), { headers: { host, cookie, ...extra } });
+    expect((await from(lan, { referer: `http://${lan}/` })).status).toBe(200);
+    expect((await from(lan, { origin: `http://${lan}` })).status).toBe(200);
+    const shell = await send("/", { headers: { host: lan, cookie, referer: `http://${lan}/` } });
+    expect(shell.status).toBe(200);
+    expect((await from(lan, { referer: "http://192.168.1.5:4000/" })).status).toBe(401);
+    expect((await from(lan, { origin: "http://192.168.1.5:4000" })).status).toBe(401);
+    expect((await from(lan, {})).status).toBe(401);
+    expect((await from("localhost:3002", { referer: "http://localhost:3002/" })).status).toBe(401);
   });
 
   it("ignores a cookie another port set", async () => {
