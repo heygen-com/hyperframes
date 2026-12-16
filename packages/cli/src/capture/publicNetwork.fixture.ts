@@ -43,13 +43,15 @@ if (exitAfterMs) {
     process.exit(0);
   }, exitAfterMs);
 }
-// HF_TEST_TIMES: where this process notes, on its own clock, when it printed and when it exited.
-const timesFile = process.env.HF_TEST_TIMES ?? "";
+const ownClockTimesFile = process.env.HF_TEST_TIMES ?? "";
 let printedAt: number | undefined;
 process.on("exit", () => {
-  if (!timesFile) return;
-  writeFileSync(`${timesFile}.part`, JSON.stringify({ printedAt, exitedAt: performance.now() }));
-  renameSync(`${timesFile}.part`, timesFile);
+  if (!ownClockTimesFile) return;
+  writeFileSync(
+    `${ownClockTimesFile}.part`,
+    JSON.stringify({ printedAt, exitedAt: performance.now() }),
+  );
+  renameSync(`${ownClockTimesFile}.part`, ownClockTimesFile);
 });
 const { resolvePublicAddress } = await import("@hyperframes/engine/public-network");
 const outcome = await resolvePublicAddress("assets.capture-fixture.com").catch(
