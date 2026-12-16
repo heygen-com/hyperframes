@@ -31,9 +31,19 @@ const INDEX = `<!DOCTYPE html>
 </body>
 </html>
 `;
-// Below the stall window, so only the page watchdog can end the render this early.
+// Below the stall window, so the page watchdog is the check that names the page.
 const STALL_MS = "20000";
 const WATCHDOG_MS = "5000";
+
+/** The setting of the check that called the page busy, read from the busy error in the failure's cause chain. */
+function decidingSetting(error: unknown): string | undefined {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (/^\[Render\] The composition's script kept the page busy/.test(at.message)) {
+      return /(\w+) sets how long the page may stay busy/.exec(at.message)?.[1];
+    }
+  }
+  return undefined;
+}
 
 describe("the page watchdog's default", () => {
   it("fires before the capture stall window ends", () => {
@@ -68,12 +78,11 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
   async function renderWith(
     workers: number | undefined,
     limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
-  ): Promise<{ error: unknown; ms: number }> {
+  ): Promise<unknown> {
     warnings.length = 0;
     const saved = [process.env.HF_DE_STALL_MS, process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS];
     process.env.HF_DE_STALL_MS = limits.stall;
     process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = limits.watchdog;
-    const started = Date.now();
     try {
       const job = createRenderJob({
         fps: 30,
@@ -95,7 +104,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
         () => null,
         (err: unknown) => err,
       );
-      return { error, ms: Date.now() - started };
+      return error;
     } finally {
       const [stall, watchdog] = saved;
       if (stall === undefined) delete process.env.HF_DE_STALL_MS;
@@ -107,10 +116,10 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
 
   for (const workers of [1, 2, undefined] as const) {
     it(`fails once as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
-      const { error, ms } = await renderWith(workers);
+      const error = await renderWith(workers);
       expect(isPageScriptBusyError(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
-      expect(ms).toBeLessThan(Number(STALL_MS));
+      expect(decidingSetting(error)).toBe("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS");
       expect(
         warnings.filter((message) =>
           /re-rendering|retrying|calibration failed|trying once more/.test(message),
@@ -121,12 +130,12 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
 
   // A stall window under the watchdog, as BeginFrame's first-frame deadline sets: the stall check names the page.
   it("fails once as the page's script when the stall check trips before the watchdog", async () => {
-    const { error, ms } = await renderWith(2, { stall: "5000", watchdog: "30000" });
+    const error = await renderWith(2, { stall: "5000", watchdog: "30000" });
     expect(isPageScriptBusyError(error)).toBe(true);
     expect(classifyCaptureFailure(error).kind).toBe("authoring");
     expect(warnings.filter((message) => /re-rendering|retrying|timed out/.test(message))).toEqual(
       [],
     );
-    expect(ms).toBeLessThan(30_000);
+    expect(decidingSetting(error)).toBe("HF_DE_STALL_MS");
   }, 120_000);
 });
