@@ -169,9 +169,7 @@ interface Scan {
   /** What a classic script's top-level names and undeclared names are given, shared by every script. */
   globals: Map<string, Source[]>;
   callbacks: WeakMap<Ast, Source[]>;
-  /** Names read other than as a callee, by the scope that binds them. */
   heldNames: Map<object, Set<string>>;
-  /** Calls whose result is a declared name's value, with that name and its scope. */
   boundTo: WeakMap<Ast, [string, object]>;
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
@@ -1347,11 +1345,9 @@ function callbackGiven(fn: Ast, source: Source, scan: Scan): void {
 const choices = (value: unknown): unknown[] =>
   (isAst(value) ? CHOSEN[value.type]?.(value).flatMap(choices) : undefined) ?? [value];
 
-/** Calls that run a function they are handed with their own object's elements, or what it holds. */
 const HANDS_OWN = new Set([...ITERATES, "then", "replace", "replaceAll", "sort", "toSorted"]);
 
-// A function written in place is given what the whole call reads; one handed by name, the call's other arguments and,
-// for a list's loop, the list.
+// One handed by name is given the call's other arguments and, for a list's loop, the list.
 function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
   const all = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
   const member = call.callee.type === "MemberExpression";
@@ -1367,8 +1363,7 @@ function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
 
 const QUICK = new Set(["quickSetter", "quickTo"]);
 
-// interpolate with its mutate flag writes each key of its end onto its start. The flag is not read: the write is
-// assumed.
+// interpolate with its mutate flag writes each key of its end onto its start; the flag is not read.
 function interpolated(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
   if (call.unknown)
     return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
@@ -1379,7 +1374,6 @@ function interpolated(node: Ast, call: Call, frames: Frame[], scan: Scan): void 
 
 const GLOBAL = {};
 
-/** The scope a name is bound in, with a classic script's top-level names shared by every script. */
 function bindingOf(name: string, frames: Frame[]): object {
   const frame = frameOf(name, frames);
   return frame && !shared(frame.node) ? frame : GLOBAL;
@@ -1401,8 +1395,7 @@ function setterBound(node: Ast, frames: Frame[], scan: Scan): void {
 const callsName = (site: Site, [name, binding]: [string, object]) =>
   isNamed(site.call.callee) && site.call.name === name && bindingOf(name, site.frames) === binding;
 
-// A setter is given what each call of it passes, at once or by the name bound to it. Held any other way, it may be
-// given anything, and the call that made it stands for that.
+// A setter held other than by one name or a call at once may be given anything: the call that made it stands for that.
 function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
   const bound = scan.boundTo.get(node);
   const sites = scan.sites.filter(
@@ -1420,7 +1413,6 @@ function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
   ];
 }
 
-// gsap sets the key on the target, or on each of a list of targets, to what the setter is given.
 function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
   const key = literalKey(call.args[1]);
   if (key === null || call.unknown) return;
