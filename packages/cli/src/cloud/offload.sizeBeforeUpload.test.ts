@@ -149,6 +149,7 @@ describe("cloud render size check before upload", () => {
       expect(error.details.size_basis).toBe(basis);
       expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
       expect(error.hint).toContain(words);
+      expect(error.hint).toContain("Largest files left to upload:");
     },
     60_000,
   );
