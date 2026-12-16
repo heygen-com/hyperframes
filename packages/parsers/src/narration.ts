@@ -249,6 +249,32 @@ export function narrationVoiceKey(
   return [voice.provider, voice.voice, voice.speed, voice.lang].join(":");
 }
 
+export const NARRATION_CAPTION_EPS = 0.1;
+
+export interface NarrationClipWindow {
+  start: number;
+  end: number;
+  /** When the clip's voice says each word, on the same clock; empty when unknown. */
+  said: ReadonlyArray<number>;
+}
+
+/**
+ * The clip (index, or -1) an untagged caption word at `at` belongs to. Where two windows meet: the
+ * clip whose voice says a word nearest to it, or the later one when either has no timings.
+ */
+export function narrationClipOfWord(at: number, clips: ReadonlyArray<NarrationClipWindow>): number {
+  const near = clips.flatMap((clip, index) =>
+    at >= clip.start - NARRATION_CAPTION_EPS && at < clip.end ? [index] : [],
+  );
+  if (near.length < 2) return near[0] ?? -1;
+  const start = (index: number) => clips[index]!.start;
+  if (near.some((index) => clips[index]!.said.length === 0))
+    return near.reduce((later, index) => (start(index) > start(later) ? index : later));
+  const distance = (index: number) =>
+    Math.min(...clips[index]!.said.map((when) => Math.abs(when - at)));
+  return near.reduce((best, index) => (distance(index) < distance(best) ? index : best));
+}
+
 /**
  * The text as it is hashed: NFC-normalised with whitespace collapsed, so a reflowed line, or the
  * same accent typed another way, is not a changed line.

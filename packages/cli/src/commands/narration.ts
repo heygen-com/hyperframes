@@ -139,7 +139,7 @@ const subCommands = {
       voice?: string;
       speed?: string;
       "dry-run": boolean;
-      retime: boolean;
+      "allow-overlap": boolean;
       force: boolean;
       who?: string;
     }>(
@@ -163,11 +163,11 @@ const subCommands = {
             default: false,
             description: "Show what would change; write nothing",
           },
-          retime: {
+          "allow-overlap": {
             type: "boolean",
-            default: true,
+            default: false,
             description:
-              "Refuse a longer take that runs into the next narration clip (--no-retime keeps it)",
+              "Keep a longer take that runs into the next narration clip, instead of refusing it",
           },
           force: {
             type: "boolean",
@@ -190,7 +190,7 @@ const subCommands = {
           voice: args.voice,
           speed,
           dryRun: args["dry-run"],
-          allowOverlap: !args.retime,
+          allowOverlap: args["allow-overlap"],
           force: args.force,
           who: args.who,
         });

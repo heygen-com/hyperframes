@@ -11,8 +11,11 @@ import {
   AUDIO_META_FILE,
   NARRATION_FILE,
   findNarrationLine,
+  narrationClipOfWord,
+  narrationTimingsOf,
   narrationVoiceKey,
   serializeNarrationManifest,
+  type NarrationClipWindow,
   type NarrationLine,
   type NarrationManifest,
   type NarrationVoiceSettings,
@@ -110,27 +113,71 @@ function checkOverlap(
   const message = `The new take (${round3(take.durationSeconds)}s) runs into line ${next.line}, which starts at ${next.start}s on the same track`;
   if (!allowOverlap) {
     throw new NarrationRefusal(
-      `${message}. Shorten the line, move line ${next.line}, or pass --no-retime to accept the overlap`,
+      `${message}. Shorten the line, move line ${next.line}, or pass --allow-overlap to keep it`,
     );
   }
-  work.warnings.push(`${message}; kept because of --no-retime.`);
+  work.warnings.push(`${message}; kept because of --allow-overlap.`);
 }
 
-/** Indices of the caption words that show the line: tagged ones, else untagged words in its old clip. */
-function shownIndices(
-  array: CaptionArrayLocation,
-  line: NarrationLine,
-  from: number,
-  length: number,
-) {
+/** The project as read, before this plan's edits. */
+function originalOf(work: Working, projectDir: string, file: string): string {
+  textOf(work, projectDir, file);
+  return work.originals.get(file)!;
+}
+
+const sameFile = (a: string, b: string) => a.replace(/^\.\//, "") === b.replace(/^\.\//, "");
+
+interface ClipWindows {
+  lines: string[];
+  windows: NarrationClipWindow[];
+}
+
+type Timings = ReturnType<typeof narrationTimingsOf>;
+
+/** When the line's own voice says each word, from `start`; empty without its timings. */
+function saidFrom(start: number, line: NarrationLine, timings: Timings): number[] {
+  const timing = timings?.get(line.id);
+  if (!timing || (timing.path !== undefined && !sameFile(timing.path, line.audio))) return [];
+  return timing.words.map((word) => start + word.start);
+}
+
+/** Every narration clip's caption window, on the caption file's clock, as lint places them. */
+function clipWindows(
+  projectDir: string,
+  manifest: NarrationManifest,
+  work: Working,
+  origin: number,
+): ClipWindows {
+  const timings = existsSync(join(projectDir, AUDIO_META_FILE))
+    ? narrationTimingsOf(originalOf(work, projectDir, AUDIO_META_FILE))
+    : null;
+  const result: ClipWindows = { lines: [], windows: [] };
+  for (const file of projectHtmlFiles(projectDir)) {
+    const fileStart = compositionOrigin(projectDir, file) - origin;
+    for (const clip of audioTags(file, originalOf(work, projectDir, file))) {
+      const line = clip.onTimeline ? findNarrationLine(manifest, clip.line ?? "") : undefined;
+      if (!line) continue;
+      const start = fileStart + clip.start;
+      result.lines.push(line.id);
+      result.windows.push({
+        start,
+        end: start + clip.duration,
+        said: saidFrom(start, line, timings),
+      });
+    }
+  }
+  return result;
+}
+
+/** Indices of the caption words that show the line: tagged ones, else the untagged words lint gives it. */
+function shownIndices(array: CaptionArrayLocation, line: NarrationLine, clips: ClipWindows) {
   const tagged = array.words.flatMap((word, index) => (word.line === line.id ? [index] : []));
+  const ownerOf = (at: number) => clips.lines[narrationClipOfWord(at, clips.windows)];
   const indices =
     tagged.length > 0
       ? tagged
       : array.words.flatMap((word, index) =>
-          !word.line && word.startTime >= from - 0.1 && word.startTime < from + length
-            ? [index]
-            : [],
+          !word.line && ownerOf(word.startTime) === line.id ? [index] : [],
         );
   const contiguous = indices.every((index, i) => i === 0 || index === indices[i - 1]! + 1);
   if (!contiguous) {
@@ -170,7 +217,7 @@ function planCaptions(
   const array = pickCaptionArray(locateCaptionArrays(html), target.array.name)!;
   // Caption times are local to the file holding them.
   const clipStart = compositionOrigin(projectDir, clip.file) + clip.start - target.origin;
-  const indices = shownIndices(array, line, clipStart, clip.duration);
+  const indices = shownIndices(array, line, clipWindows(projectDir, manifest, work, target.origin));
   const index = indices[0] ?? array.words.findIndex((word) => word.startTime >= clipStart);
   const at = index < 0 ? array.words.length : index;
   const added = newCaptionWords(take, line.id, clipStart);

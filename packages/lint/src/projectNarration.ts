@@ -7,12 +7,16 @@ import {
 } from "@hyperframes/parsers/caption-array";
 import {
   AUDIO_META_FILE,
+  NARRATION_CAPTION_EPS,
   NARRATION_FILE,
   NARRATION_LINE_ATTR,
+  narrationClipOfWord,
   narrationComparableWords,
   narrationVoiceKey,
+  narrationVoiceOf,
   narrationTimingsOf,
   parseNarrationManifest,
+  type NarrationClipWindow,
   type NarrationLine,
   type NarrationManifest,
   type NarrationTiming,
@@ -23,7 +27,7 @@ import type { HyperframeLintFinding } from "./types";
 /** A clip's length may differ from its line's by this much before it counts as drift. */
 const DURATION_EPS = 0.05;
 /** A caption word may start this far from where its line's voice says it before it counts as drift. */
-const CAPTION_EPS = 0.1;
+const CAPTION_EPS = NARRATION_CAPTION_EPS;
 
 interface HtmlSource {
   html: string;
@@ -52,8 +56,12 @@ const finding = (
   fixHint: string,
 ): HyperframeLintFinding => ({ code, severity, message, fixHint, file: NARRATION_FILE });
 
-const SET_FIX =
-  "Run `hyperframes narration set <id>` to re-voice the line and update its captions.";
+/** `narration set` re-voices Kokoro lines only; a line from another voice goes back through media-use. */
+function revoiceFix(manifest: NarrationManifest, line: NarrationLine) {
+  if (narrationVoiceOf(line, manifest.defaults).provider === "kokoro")
+    return `Run \`hyperframes narration set ${line.id}\` to re-voice the line and update its captions.`;
+  return "Re-voice the line with media-use (`--only tts`, just this line in the request), re-time its caption words, then update the line's `voiced` record.";
+}
 
 function staleReasons(projectDir: string, manifest: NarrationManifest, line: NarrationLine) {
   const reasons: string[] = [];
@@ -100,26 +108,12 @@ interface CaptionContext {
   words: CaptionWord[];
   /** Every clip linked to a narration line, for placing untagged words. */
   clips: ReadonlyArray<NarrationClip>;
-  /** When each clip's voice says its words (global seconds), from audio_meta.json. */
-  expected: ReadonlyMap<NarrationClip, number[]>;
+  /** Each clip's window and when its voice says its words, from audio_meta.json. */
+  windows: NarrationClipWindow[];
 }
 
-/**
- * The one clip an untagged caption word belongs to. Its window opens CAPTION_EPS before each clip,
- * so on back-to-back clips a word can fall in two. It then goes to the clip whose voice says a word
- * nearest to it, or, if either clip has no timings, to the later clip: it is shown early for that
- * one. So no word counts for two lines.
- */
 function clipOf(word: CaptionWord, captions: CaptionContext) {
-  const near = captions.clips.filter(
-    (clip) => word.at >= clip.start - CAPTION_EPS && word.at < clip.end,
-  );
-  if (near.length < 2) return near[0];
-  const voices = near.map((clip) => captions.expected.get(clip) ?? []);
-  if (voices.some((said) => said.length === 0))
-    return near.reduce((later, clip) => (clip.start > later.start ? clip : later));
-  const distances = voices.map((said) => Math.min(...said.map((at) => Math.abs(at - word.at))));
-  return near[distances.indexOf(Math.min(...distances))];
+  return captions.clips[narrationClipOfWord(word.at, captions.windows)];
 }
 
 /** The caption words that show a line: those tagged with it, else untagged words in its clip. */
@@ -158,6 +152,7 @@ function syncProblem(shown: CaptionWord[], clip: NarrationClip, timing?: Narrati
 }
 
 function captionFindings(
+  fix: string,
   line: NarrationLine,
   clip: NarrationClip,
   captions: CaptionContext,
@@ -171,7 +166,7 @@ function captionFindings(
         "narration_captions_out_of_sync",
         "warning",
         `Narration line ${line.id}: ${detail}.`,
-        SET_FIX,
+        fix,
       ),
     ];
   }
@@ -212,7 +207,7 @@ function lineFindings(
         "narration_audio_stale",
         "warning",
         `Narration line ${line.id} needs re-voicing: ${stale.join(", ")}.`,
-        SET_FIX,
+        revoiceFix(manifest, line),
       ),
     );
   }
@@ -244,7 +239,8 @@ function lineFindings(
       ),
     );
   }
-  if (captions) findings.push(...captionFindings(line, clip, captions, timing));
+  if (captions)
+    findings.push(...captionFindings(revoiceFix(manifest, line), line, clip, captions, timing));
   return findings;
 }
 
@@ -254,21 +250,17 @@ function captionContext(
   words: CaptionWord[],
   timings: Map<string, NarrationTiming> | null,
 ): CaptionContext {
-  const expected = new Map<NarrationClip, number[]>();
   const linked: NarrationClip[] = [];
+  const windows: NarrationClipWindow[] = [];
   for (const line of manifest.lines) {
-    const mine = clips.filter((clip) => clip.narrationLine === line.id);
-    linked.push(...mine);
     const timing = timingOf(line, timings);
-    for (const clip of mine) {
-      if (timing)
-        expected.set(
-          clip,
-          timing.words.map((word) => clip.start + word.start),
-        );
+    for (const clip of clips.filter((candidate) => candidate.narrationLine === line.id)) {
+      linked.push(clip);
+      const said = (timing?.words ?? []).map((word) => clip.start + word.start);
+      windows.push({ start: clip.start, end: clip.end, said });
     }
   }
-  return { words, clips: linked, expected };
+  return { words, clips: linked, windows };
 }
 
 /** An info when narration.json names a caption file or array that isn't there, so checks don't stop unseen. */

@@ -195,6 +195,28 @@ describe("narration lint", () => {
     ]);
   });
 
+  it("points a Kokoro line at narration set, and any other voice back to media-use", async () => {
+    const fixesFor = async (provider: string) => {
+      const dir = narratedProject({
+        manifest: editLine(0, (line) => {
+          line.text = "Hi there.";
+          line.provider = provider;
+        }),
+      });
+      const { results } = await lintProject(dir);
+      return results
+        .flatMap((entry) => entry.result.findings)
+        .filter((finding) => finding.code === "narration_audio_stale")
+        .map((finding) => finding.fixHint);
+    };
+    expect(await fixesFor("kokoro")).toEqual([
+      "Run `hyperframes narration set l1` to re-voice the line and update its captions.",
+    ]);
+    const [cloud] = await fixesFor("elevenlabs");
+    expect(cloud).toContain("media-use");
+    expect(cloud).not.toContain("narration set");
+  });
+
   it("reports a line whose text, voice or WAV changed since it was voiced", async () => {
     const dir = narratedProject({
       manifest: editLine(0, (line) => {

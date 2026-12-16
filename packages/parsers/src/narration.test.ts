@@ -3,6 +3,7 @@ import {
   narrationComparableWords,
   narrationTimingsOf,
   narrationVoiceKey,
+  narrationClipOfWord,
   normalizeNarrationText,
   parseNarrationManifest,
   serializeNarrationManifest,
@@ -166,5 +167,32 @@ describe("voice and text helpers", () => {
     expect(narrationComparableWords(`${quotes}a${quotes}b`)).toEqual([`a${quotes}b`]);
     expect(narrationComparableWords(quotes)).toEqual([]);
     expect(performance.now() - started).toBeLessThan(500);
+  });
+});
+
+describe("narrationClipOfWord", () => {
+  const l1 = { start: 0, end: 1, said: [0.1, 0.5] };
+  const l2 = { start: 1, end: 2, said: [1.1, 1.5] };
+
+  it("places a word in the clip it falls in, opening each window 0.1 s early", () => {
+    expect(narrationClipOfWord(0.5, [l1, l2])).toBe(0);
+    expect(narrationClipOfWord(1.5, [l1, l2])).toBe(1);
+    expect(narrationClipOfWord(2.5, [l1, l2])).toBe(-1);
+    expect(narrationClipOfWord(-0.05, [l1])).toBe(0);
+  });
+
+  it("gives a word where two clips meet to the one whose voice says a word nearest to it", () => {
+    expect(narrationClipOfWord(0.95, [l1, l2])).toBe(1);
+    expect(narrationClipOfWord(0.95, [{ ...l1, said: [0.1, 0.9] }, l2])).toBe(0);
+  });
+
+  it("gives it to the later clip when either has no timings", () => {
+    expect(
+      narrationClipOfWord(0.95, [
+        { ...l1, said: [0.1, 0.9] },
+        { ...l2, said: [] },
+      ]),
+    ).toBe(1);
+    expect(narrationClipOfWord(0.95, [{ ...l1, said: [] }, l2])).toBe(1);
   });
 });

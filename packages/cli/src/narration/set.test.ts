@@ -266,7 +266,9 @@ describe("narration set", () => {
     );
     expect(JSON.parse(read("narration.json")).lines[1].text).toBe("Fourteen renewals");
     const kept = await runNarrationSet({ dir, line: "l2", text: long, allowOverlap: true });
-    expect(kept.kind === "written" && kept.warnings[0]).toContain("kept because of --no-retime");
+    expect(kept.kind === "written" && kept.warnings[0]).toContain(
+      "kept because of --allow-overlap",
+    );
   });
 
   it("refuses, and writes nothing, when a file changes while the line is voiced", async () => {
@@ -284,6 +286,54 @@ describe("narration set", () => {
     expect(existsSync(join(dir, `assets/voice/l2-${sha256("WAV:Hi").slice(0, 8)}.wav`))).toBe(
       false,
     );
+  });
+
+  it("replaces only its own untagged words where clips meet, as lint counts them", async () => {
+    const { dir, read, write } = project();
+    // l2 now starts as l1 ends, and its first caption word shows 0.05 s early, inside l1's clip.
+    const untagged = [
+      { text: "Hello", start: 0.1, end: 0.4 },
+      { text: "there", start: 0.5, end: 0.8 },
+      { text: "Fourteen", start: 0.95, end: 1.4 },
+      { text: "renewals", start: 1.5, end: 1.8 },
+    ];
+    write(
+      "index.html",
+      read("index.html")
+        .replace('data-start="2"', 'data-start="1"')
+        .replace(
+          /const TRANSCRIPT = [\s\S]*?\];/,
+          `const TRANSCRIPT = ${JSON.stringify(untagged)};`,
+        ),
+    );
+    write("caption-overrides.json", "[]");
+    await runNarrationSet({ dir, line: "l1", text: "Hi friend" });
+    const words = locateCaptionArrays(read("index.html"))[0]!.words;
+    expect(words.map((word) => [word.text, word.line])).toEqual([
+      ["Hi", "l1"],
+      ["friend", "l1"],
+      ["Fourteen", undefined],
+      ["renewals", undefined],
+    ]);
+  });
+
+  it("also refuses when the caption file narration.json names, outside compositions/, changes", async () => {
+    const { dir, read, write } = project();
+    const transcript = /const TRANSCRIPT = [\s\S]*?\];/.exec(read("index.html"))![0];
+    write("extra/captions.html", `<script>\n${transcript}\n</script>\n`);
+    write(
+      "narration.json",
+      read("narration.json").replace('"file": "index.html"', '"file": "extra/captions.html"'),
+    );
+    synthesizeMock.mockImplementationOnce(async (text: string, outputPath: string) => {
+      write("extra/captions.html", read("extra/captions.html").replace("Hello", "Howdy"));
+      writeFileSync(outputPath, `WAV:${text}`);
+      return { outputPath, sampleRate: 24000, durationSeconds: 0.6, langApplied: true };
+    });
+    await expect(runNarrationSet({ dir, line: "l2", text: "Hi" })).rejects.toThrow(
+      "changed while the line was re-voiced",
+    );
+    expect(read("extra/captions.html")).toContain("Howdy");
   });
 
   it("keeps a re-voiced line's overrides when its word count is unchanged, and files one history entry", async () => {

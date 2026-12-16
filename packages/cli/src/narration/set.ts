@@ -121,9 +121,10 @@ function alreadyVoiced(
 }
 
 /** The files `set` may rewrite, as they were before the slow voicing step began. */
-function snapshot(projectDir: string): Map<string, string> {
+function snapshot(projectDir: string, manifest: NarrationManifest): Map<string, string> {
   const files = [
     ...projectHtmlFiles(projectDir),
+    ...(manifest.captions?.file ? [manifest.captions.file] : []),
     CAPTION_OVERRIDES_FILE,
     NARRATION_FILE,
     AUDIO_META_FILE,
@@ -186,7 +187,7 @@ export async function runNarrationSet(options: NarrationSetOptions): Promise<Nar
   if (!options.force && alreadyVoiced(projectDir, manifest, line.id, text, voiceKey)) {
     return { kind: "unchanged", line: line.id };
   }
-  const atStart = snapshot(projectDir);
+  const atStart = snapshot(projectDir, manifest);
   const scratch = mkdtempSync(join(tmpdir(), "hf-narration-"));
   try {
     const voiced = await voiceInScratch(text, resolved, scratch);

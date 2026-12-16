@@ -2094,13 +2094,13 @@ npx hyperframes narration set l2 --dry-run           # what would change, writte
 | `check`           | The narration findings from `lint`; exits 1 when any warning remains.                                                                                                                                                                                                              |
 | `set <id> [text]` | Re-voice one line with Kokoro, transcribe that clip alone outside the project, then update the clip's `src` and `data-duration`, that line's caption words, `caption-overrides.json`, `narration.json` and the line's voice in `audio_meta.json` together, as one `history` entry. |
 
-| Flag (`set`)  | Description                                                                       |
-| ------------- | --------------------------------------------------------------------------------- |
-| `--voice`     | Kokoro voice for this line                                                        |
-| `--speed`     | Speech speed for this line (0.1 to 3)                                             |
-| `--dry-run`   | Show what would change; write nothing                                             |
-| `--no-retime` | Keep a longer take that runs into the next narration clip, instead of refusing it |
-| `--force`     | Re-voice even when the text, voice and WAV are unchanged                          |
+| Flag (`set`)      | Description                                                                       |
+| ----------------- | --------------------------------------------------------------------------------- |
+| `--voice`         | Kokoro voice for this line                                                        |
+| `--speed`         | Speech speed for this line (0.1 to 3)                                             |
+| `--dry-run`       | Show what would change; write nothing                                             |
+| `--allow-overlap` | Keep a longer take that runs into the next narration clip, instead of refusing it |
+| `--force`         | Re-voice even when the text, voice and WAV are unchanged                          |
 
 Every command also takes `--dir` and `--json` (each finding in the JSON names its line as `lineId`);
 `init` and `set` take `--who` (your agent name, for the `history` entry). `set` re-voices with
