@@ -84,8 +84,6 @@ const encoderMessageOf = (error: unknown) =>
     .map((seen) => ENCODER_MESSAGES.find(([words]) => words.test(seen.message))?.[1])
     .find(Boolean);
 
-/** A code the failure states itself, ahead of its words: a busy worker's diagnostics can name a file error that is
- * not why it failed. */
 function verdictCodeOf(error: unknown): string | undefined {
   if (error instanceof RenderQualityError && error.warnings[0])
     return error.warnings[0].code.toUpperCase();

@@ -27,7 +27,6 @@ export class CaptureFailure extends Error {
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
   readonly launchModes: readonly string[];
-  /** Whether a busy page script is the whole failure: for a pool, every worker that failed, not one beside another. */
   readonly pageBusy: boolean;
 
   constructor(input: {
@@ -256,13 +255,10 @@ export function classifyCaptureFailure(
   });
 }
 
-/** A failure's own verdict when none was given: its cause's, else whether it names a busy page itself. */
 function pageBusyOf(cause: unknown, failure: Error): boolean {
   return cause instanceof Error ? isPageBusyOnly(cause) : isPageScriptBusyError(failure);
 }
 
-/** Whether a render failed only because its page script kept the page busy: the first capture failure on its cause
- * chain says so, else the chain names a busy page. */
 export function isPageBusyOnly(error: unknown): boolean {
   for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++)
     if (at instanceof CaptureFailure) return at.pageBusy;
