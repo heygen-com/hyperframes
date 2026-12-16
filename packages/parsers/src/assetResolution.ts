@@ -178,6 +178,7 @@ const entryInAnyUnicodeForm = (entries: string[], name: string): string | undefi
  * A file named on a Mac (NFD) and linked as typed (NFC) opens where names are exact (Windows, Linux); null if none.
  */
 export function existingInAnyUnicodeForm(root: string, file: string): string | null {
+  if (!isWithinProjectRoot(root, file)) return null;
   if (existsSync(file)) return file;
   const names = namesInside(root, file);
   if (!names) return null;
@@ -202,6 +203,7 @@ export function fileInAnyUnicodeForm(root: string, file: string): string {
 
 /** `fileInAnyUnicodeForm` without blocking the event loop, for a server whose project may sit on a slow drive. */
 export async function fileInAnyUnicodeFormOff(root: string, file: string): Promise<string> {
+  if (!isWithinProjectRoot(root, file)) return file;
   const exists = (path: string) =>
     stat(path).then(
       () => true,
@@ -225,12 +227,13 @@ export async function fileInAnyUnicodeFormOff(root: string, file: string): Promi
 
 /** The first candidate that exists as written, else the first that exists in another Unicode form under its root. */
 function firstExisting(candidates: string[], rootOf: (file: string) => string): string | undefined {
-  return (
-    candidates.find(existsSync) ??
-    candidates
-      .map((file) => fileInAnyUnicodeForm(rootOf(file), file))
-      .find((file, i) => file !== candidates[i])
-  );
+  const asWritten = candidates.find(existsSync);
+  if (asWritten) return asWritten;
+  for (const file of candidates) {
+    const found = existingInAnyUnicodeForm(rootOf(file), file);
+    if (found) return found;
+  }
+  return undefined;
 }
 
 /** The project file a data-composition-src names, as the preview reads it; null when it leaves the project. */

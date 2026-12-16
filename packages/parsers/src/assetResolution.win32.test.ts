@@ -13,7 +13,19 @@ vi.mock("node:fs", async () => {
     touched.push(path);
     return present.has(path);
   };
-  return { ...fs, existsSync, default: { ...fs, existsSync } };
+  const readdirSync = (path: string) => {
+    touched.push(path);
+    return [];
+  };
+  return { ...fs, existsSync, readdirSync, default: { ...fs, existsSync, readdirSync } };
+});
+vi.mock("node:fs/promises", async () => {
+  const fs = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+  const look = async (path: string) => {
+    touched.push(path);
+    throw new Error("ENOENT");
+  };
+  return { ...fs, stat: look, readdir: look, default: { ...fs, stat: look, readdir: look } };
 });
 // file: URLs read as Windows reads them: file://host/share/x is \\host\share\x.
 vi.mock("node:url", async () => {
@@ -31,6 +43,8 @@ const {
   resolveProjectRelativeSrc,
   srcOnAnotherNetworkRoot,
   projectAssetExists,
+  existingInAnyUnicodeForm,
+  fileInAnyUnicodeFormOff,
 } = await import("./assetResolution.js");
 const { rewriteAssetPath } = await import("./rewriteSubCompPaths.js");
 const { resolve } = await import("node:path");
@@ -253,5 +267,28 @@ describe("resolveProjectRelativeSrc under Windows rules", () => {
     expect(resolveProjectRelativeSrc("file:///D:/media/clip.mp4", PROJECT)).toBe(
       "D:\\media\\clip.mp4",
     );
+  });
+});
+
+describe("the Unicode-form walks under Windows rules", () => {
+  it.each([
+    "\\\\host\\share\\a.gif",
+    "//host/share/b.gif",
+    "\\\\?\\UNC\\host\\share\\e.gif",
+    "\\\\.\\pipe\\g.gif",
+    "..\\outside\\probe.mp3",
+  ])("never look at %s, outside the project", async (src) => {
+    const file = resolve(PROJECT, src);
+    touched.length = 0;
+    expect(existingInAnyUnicodeForm(PROJECT, file)).toBeNull();
+    expect(await fileInAnyUnicodeFormOff(PROJECT, file)).toBe(file);
+    expect(touched).toEqual([]);
+  });
+
+  it("still looks inside the project", async () => {
+    const file = resolve(PROJECT, "Canción.mp3");
+    touched.length = 0;
+    await fileInAnyUnicodeFormOff(PROJECT, file);
+    expect(touched).toContain(file);
   });
 });

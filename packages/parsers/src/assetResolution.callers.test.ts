@@ -19,18 +19,23 @@ function calls(text: string): string[] {
   return found;
 }
 
-it("leaves no rewriteAssetPath caller checking a sibling by its name as written", () => {
-  const files = execFileSync("git", ["grep", "-lF", CALL, "--", "packages/*/src/*"], {
-    cwd: REPO,
-    encoding: "utf8",
-  })
-    .split("\n")
-    .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
-  expect(files.length).toBeGreaterThan(0);
-  const offenders = files.flatMap((file) =>
-    calls(readFileSync(join(REPO, file), "utf8"))
-      .filter((call) => call.includes("existsSync"))
-      .map((call) => `${file}: ${call}`),
-  );
-  expect(offenders).toEqual([]);
-});
+// A scan of the repo through git: seconds when the machine is busy, so not the 5 s unit-test budget.
+it(
+  "leaves no rewriteAssetPath caller checking a sibling by its name as written",
+  { timeout: 30_000 },
+  () => {
+    const files = execFileSync("git", ["grep", "-lF", CALL, "--", "packages/*/src/*"], {
+      cwd: REPO,
+      encoding: "utf8",
+    })
+      .split("\n")
+      .filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+    expect(files.length).toBeGreaterThan(0);
+    const offenders = files.flatMap((file) =>
+      calls(readFileSync(join(REPO, file), "utf8"))
+        .filter((call) => call.includes("existsSync"))
+        .map((call) => `${file}: ${call}`),
+    );
+    expect(offenders).toEqual([]);
+  },
+);

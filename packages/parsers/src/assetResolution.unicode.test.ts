@@ -42,6 +42,14 @@ describe("a media src and its file named in different Unicode forms", () => {
     expect(resolveCompositionSrc(dir, encodeURI(written))).toBe(join(dir, file));
   });
 
+  it.each([
+    { name: "a ligature", disk: "ﬁlmación.mp3", written: "filmación.mp3" },
+    { name: "fullwidth letters", disk: "ｃａｎｃｉóｎ.mp3", written: "canción.mp3" },
+  ])("matches canonical forms only, never $name that NFKC would fold", ({ disk, written }) => {
+    const dir = project([disk]);
+    expect(existingInAnyUnicodeForm(dir, join(dir, written))).toBeNull();
+  });
+
   it("finds it inside a folder whose name differs in form too", () => {
     const dir = project([`${FOLDER_NFD}/${SONG_NFD}`]);
     const written = `${"Música".normalize("NFC")}/${SONG_NFC}`;
