@@ -24,7 +24,32 @@ const FORMAT_PRIORITY: Record<FontFileFormat, number> = {
   ttc: 4,
 };
 
+const WEIGHT_TOKENS: Record<string, string> = {
+  thin: "100",
+  hairline: "100",
+  ultralight: "200",
+  extralight: "200",
+  light: "300",
+  semilight: "300",
+  regular: "400",
+  normal: "400",
+  book: "400",
+  roman: "400",
+  medium: "500",
+  demibold: "600",
+  semibold: "600",
+  bold: "700",
+  extrabold: "800",
+  ultrabold: "800",
+  heavy: "800",
+  black: "900",
+  ultrablack: "950",
+};
+
+const WEIGHT_TOKENS_SORTED = Object.entries(WEIGHT_TOKENS).sort(([a], [b]) => b.length - a.length);
+
 const STYLE_SUFFIXES = new Set([
+  ...Object.keys(WEIGHT_TOKENS),
   "black",
   "bold",
   "book",
@@ -49,8 +74,6 @@ const STYLE_SUFFIXES = new Set([
   "ultra",
   "ultralight",
 ]);
-
-const REGULAR_TOKENS = new Set(["regular", "roman", "normal", "book"]);
 
 const cache = new Map<string, LocatedFont | null>();
 
@@ -130,9 +153,8 @@ export function toFamilyName(fileName: string): string | null {
 }
 
 function isRegularWeight(fileName: string): boolean {
-  const lower = fileName.toLowerCase();
-  if (REGULAR_TOKENS.has(lower.replace(FONT_EXT_RE, "").split(/[-_ ]/).pop() ?? "")) return true;
-  return !lower.includes("bold") && !lower.includes("italic") && !lower.includes("light");
+  const { weight, style } = inferWeightAndStyle(fileName);
+  return weight === "400" && style === "normal";
 }
 
 export function fontDirectories(): string[] {
@@ -273,29 +295,6 @@ export interface LocatedFontVariant extends LocatedFont {
   style: "normal" | "italic";
   face?: number;
 }
-
-const WEIGHT_TOKENS: Record<string, string> = {
-  thin: "100",
-  hairline: "100",
-  ultralight: "200",
-  extralight: "200",
-  light: "300",
-  regular: "400",
-  normal: "400",
-  book: "400",
-  roman: "400",
-  medium: "500",
-  demibold: "600",
-  semibold: "600",
-  bold: "700",
-  extrabold: "800",
-  ultrabold: "800",
-  heavy: "800",
-  black: "900",
-  ultrablack: "950",
-};
-
-const WEIGHT_TOKENS_SORTED = Object.entries(WEIGHT_TOKENS).sort(([a], [b]) => b.length - a.length);
 
 function inferWeightAndStyle(fileName: string): { weight: string; style: "normal" | "italic" } {
   const styleWords = familyAndStyleWords(fileName.replace(FONT_EXT_RE, "")).style.join("");

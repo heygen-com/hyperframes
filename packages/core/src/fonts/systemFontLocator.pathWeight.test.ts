@@ -4,13 +4,19 @@ import { basename, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "hf-Bold-Light-Italic-home-"));
+vi.mock("node:child_process", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:child_process")>()),
+  execFileSync: () => {
+    throw Object.assign(new Error("fc-match not found"), { code: "ENOENT" });
+  },
+}));
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
   platform: () => "linux",
   homedir: () => home,
 }));
 
-const { locateSystemFontVariants } = await import("./systemFontLocator");
+const { locateSystemFont, locateSystemFontVariants } = await import("./systemFontLocator");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
@@ -48,11 +54,27 @@ describe("system font weights and styles", () => {
         "HfWords-SemiBold.ttf",
         "HfWords-ExtraLight.ttf",
         "HfWords-BoldOblique.ttf",
+        "HfWords-Ultrabold.ttf",
+        "HfWords-Semilight.ttf",
       ]),
     ).toEqual([
       "HfWords-BoldOblique.ttf 700 italic",
       "HfWords-ExtraLight.ttf 200 normal",
       "HfWords-SemiBold.ttf 600 normal",
+      "HfWords-Semilight.ttf 300 normal",
+      "HfWords-Ultrabold.ttf 800 normal",
     ]);
+    expect(facesOf("Hf Lower", ["HfLower-Extralight.ttf"])).toEqual([
+      "HfLower-Extralight.ttf 200 normal",
+    ]);
+  });
+
+  // fails without the fix: "light" in the family and an unknown "black" decided which file was the regular one.
+  it("pick the regular file by the same style words", () => {
+    facesOf("Hf Raleway", ["HfRaleway-Black.ttf", "HfRaleway-Bold.ttf", "HfRaleway-Regular.ttf"]);
+    facesOf("Hf Lighthouse", ["HfLighthouse.ttf", "HfLighthouse-Bold.ttf"]);
+
+    expect(basename(locateSystemFont("Hf Raleway")!.path)).toBe("HfRaleway-Regular.ttf");
+    expect(basename(locateSystemFont("Hf Lighthouse")!.path)).toBe("HfLighthouse.ttf");
   });
 });
