@@ -930,7 +930,10 @@ export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSu
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",
   );
-  failCommand();
+  failCommand(1, undefined, "archive_too_large", {
+    size_bytes: sizeBytes,
+    upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
+  });
 }
 
 /** Under --json, a line on stderr per whole percent a re-encode makes (per second when its length is unknown),

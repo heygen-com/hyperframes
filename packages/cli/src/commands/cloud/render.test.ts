@@ -266,6 +266,37 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     expect(archive.exceeds_upload_limit).toBe(true);
     expect(archive.largest_files[0]).toEqual({ path: "raw/take.mov", size_bytes: 2 ** 32 + 1 });
   });
+
+  it("refuses the upload with a code and the exact sizes in the --json failure", () => {
+    const dir = writeComposition(1920, 1080);
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!-- raw/take.mov -->${readFileSync(join(dir, "index.html"), "utf-8")}`,
+    );
+    mkdirSync(join(dir, "raw"));
+    writeFileSync(join(dir, "raw", "take.mov"), "");
+    truncateSync(join(dir, "raw", "take.mov"), 2 ** 32 + 1);
+    const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
+      encoding: "utf-8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        CI: "1",
+        HEYGEN_API_URL: "http://127.0.0.1:1",
+        HEYGEN_API_KEY: "test",
+        HYPERFRAMES_NO_UPDATE_CHECK: "1",
+        HOME: dir,
+      },
+    });
+
+    expect(result.status).toBe(1);
+    const { error } = JSON.parse(result.stdout) as {
+      error: { code: string; details: Record<string, number> };
+    };
+    expect(error.code).toBe("archive_too_large");
+    expect(error.details.upload_limit_bytes).toBe(200 * 1024 * 1024);
+    expect(error.details.size_bytes).toBeGreaterThanOrEqual(2 ** 32 + 1);
+  });
 });
 
 describe("assertArchiveFits", () => {
