@@ -26,8 +26,17 @@ it("reports mkdtemp beside a project path in any package, with its line", () => 
     tree({
       "packages/cli/src/a.ts": `import x from "y";\n${BARE}`,
       "packages/engine/src/deep/b.mjs": "await mkdtemp(join(out, 'x-'));",
+      "packages/engine/src/c.ts": `${BARE} // staging`,
+      "packages/engine/src/testing/d.ts": BARE,
+      "packages/engine/src/e.test-helpers.ts": BARE,
     }),
-    ["cli/src/a.ts:2", "engine/src/deep/b.mjs:1"],
+    [
+      "cli/src/a.ts:2",
+      "engine/src/c.ts:1",
+      "engine/src/deep/b.mjs:1",
+      "engine/src/e.test-helpers.ts:1",
+      "engine/src/testing/d.ts:1",
+    ],
   );
 });
 
