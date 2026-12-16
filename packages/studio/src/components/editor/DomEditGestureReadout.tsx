@@ -20,7 +20,7 @@ function positionGestureReadout(
   const readout = gesture.readout;
   if (!readout) return;
   const placed = placeChip(readout, text);
-  label.style.left = `${placed.left}px`;
+  label.style.left = `${placed.right}px`;
   label.style.top = `${placed.top}px`;
 }
 
@@ -68,7 +68,7 @@ export function DomEditGestureReadout({ gestureRef }: DomEditGestureReadoutProps
       aria-hidden="true"
       data-dom-edit-gesture-readout="true"
       className="pointer-events-none absolute z-50 flex h-8 items-center gap-2 rounded-lg border border-border bg-raised px-3 text-xs whitespace-nowrap text-studio-text tabular-nums shadow-[0_8px_24px_rgba(0,0,0,0.55)]"
-      style={{ display: "none" }}
+      style={{ display: "none", transform: "translateX(-100%)" }}
     />
   );
 }

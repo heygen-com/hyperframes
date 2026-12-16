@@ -1,6 +1,5 @@
 import type { GestureReadoutState } from "./domEditGestureReadoutState";
 import type { OverlayRect } from "./domEditOverlayGeometry";
-import { GAP_PX as TOOLBAR_GAP_PX, TOOLBAR_HEIGHT_PX } from "./InlineTextToolbar";
 
 const GAP_PX = 8;
 const EDGE_PX = 4;
@@ -20,7 +19,7 @@ interface Box {
 }
 
 export interface ChipPlacement {
-  left: number;
+  right: number;
   top: number;
 }
 
@@ -67,12 +66,10 @@ export function placeChip(readout: GestureReadoutState, text: string): ChipPlace
   const box = visibleBox(readout);
   const width = text.length * CHAR_PX + CHIP_PADDING_PX;
   const rect = paintedBox(readout.rect);
-  const toolbarBelow =
-    readout.basis.overlayRect.top + rect.top - TOOLBAR_GAP_PX < TOOLBAR_HEIGHT_PX;
-  const below =
-    rect.top + rect.height + GAP_PX + (toolbarBelow ? TOOLBAR_GAP_PX + TOOLBAR_HEIGHT_PX : 0);
-  const right = Math.min(rect.left + rect.width, box.maxX);
-  const left = Math.max(box.minX, right - width);
-  const floor = clearOfToolbar(box, left + width, box.minY) ? box.minY : box.toolbarBottom;
-  return { left, top: Math.min(box.maxY - CHIP_HEIGHT_PX, Math.max(floor, below)) };
+  const right = Math.max(box.minX + width, Math.min(rect.left + rect.width, box.maxX));
+  const floor = clearOfToolbar(box, right, box.minY) ? box.minY : box.toolbarBottom;
+  const below = rect.top + rect.height + GAP_PX;
+  const above = rect.top - GAP_PX - CHIP_HEIGHT_PX;
+  const top = below + CHIP_HEIGHT_PX <= box.maxY || above < floor ? below : above;
+  return { right, top: Math.min(box.maxY - CHIP_HEIGHT_PX, Math.max(floor, top)) };
 }

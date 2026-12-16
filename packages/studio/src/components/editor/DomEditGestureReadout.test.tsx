@@ -3,7 +3,6 @@ import React, { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomEditGestureReadout } from "./DomEditGestureReadout";
-import { GAP_PX as TOOLBAR_GAP_PX, TOOLBAR_HEIGHT_PX } from "./InlineTextToolbar";
 import {
   createGestureReadout,
   updateGestureReadout,
@@ -200,55 +199,51 @@ describe("gesture readout", () => {
     view.end();
     expect(view.label.style.display).toBe("none");
   });
+  /** The chip's right edge: its left style, with the chip drawn to the left of it. */
+  const chipRight = (view: ReturnType<typeof mount>) => {
+    expect(view.label.style.transform).toBe("translateX(-100%)");
+    return view.label.style.left;
+  };
   // fails without the fix: no side fit an element filling the stage, so the chip was clamped to the top centre.
   it("puts the chip in the stage's bottom-right corner for an element filling the stage", () => {
     const view = mount("drag", { width: 1000, height: 800 });
     view.move(0, 0);
     view.draw();
-    const width = view.gestureRef.current!.readout!.text.length * 8 + 36;
-    expect(view.label.style.left).toBe(`${496 - width}px`);
+    expect(chipRight(view)).toBe("496px");
     expect(view.label.style.top).toBe("364px");
   });
-  /** The chip's width as placement reckons it, from the readout's own text. */
-  const chipWidth = (view: ReturnType<typeof mount>) =>
-    view.gestureRef.current!.readout!.text.length * 8 + 36;
   it("sits just below the element, its right edge on the element's right edge", () => {
     const view = mount("drag");
     view.move(300, 200);
     view.draw();
-    expect(view.label.style.left).toBe(`${200 - chipWidth(view)}px`);
+    expect(chipRight(view)).toBe("200px");
     expect(view.label.style.top).toBe("138px");
   });
-  it("stays inside the stage's bottom edge when there is no room below the element", () => {
-    const view = mount("drag");
-    view.move(300, 700);
+  // fails without the fix: a card on the stage's bottom edge, as captions and lower thirds sit, had the chip over it.
+  it("goes just above an element on the stage's bottom edge, never over it", () => {
+    const view = mount("drag", { width: 420, height: 140 });
+    view.move(300, 660);
     view.draw();
-    expect(view.label.style.left).toBe(`${200 - chipWidth(view)}px`);
-    expect(view.label.style.top).toBe("364px");
-  });
-  it("sits below the text toolbar when that toolbar drops under the element", () => {
-    const view = mount("drag");
-    view.move(300, 10);
-    view.draw();
-    expect(view.label.style.top).toBe(`${5 + 30 + 8 + TOOLBAR_GAP_PX + TOOLBAR_HEIGHT_PX}px`);
+    expect(chipRight(view)).toBe("360px");
+    expect(view.label.style.top).toBe(`${330 - 8 - 32}px`);
   });
   it("keeps the chip inside the stage's right and left edges", () => {
     const right = mount("drag");
     right.move(1800, 700);
     right.draw();
-    expect(right.label.style.left).toBe(`${496 - chipWidth(right)}px`);
-    expect(right.label.style.top).toBe("364px");
+    expect(chipRight(right)).toBe("496px");
     const left = mount("drag");
     left.move(-900, 900);
     left.draw();
-    expect(left.label.style.left).toBe("4px");
+    const width = left.gestureRef.current!.readout!.text.length * 8 + 36;
+    expect(chipRight(left)).toBe(`${4 + width}px`);
     expect(left.label.style.top).toBe("364px");
   });
   it("drops below the snap toolbar's band at the stage's top right", () => {
     const view = mount("drag");
     view.move(900, -100);
     view.draw();
-    expect(view.label.style.left).toBe(`${496 - chipWidth(view)}px`);
+    expect(chipRight(view)).toBe("496px");
     expect(view.label.style.top).toBe("40px");
   });
   it("while rotating, places from the rotated box and keeps the angle apart from the size", () => {
