@@ -43,7 +43,7 @@ import {
   persistVerifiedOAuthSession,
   pollIssuedDeviceAuthorization,
   releasePendingClaim,
-  revokeTokens,
+  discardIssuedGrant,
   savePendingDeviceLogin,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
@@ -59,6 +59,8 @@ import {
   type UserInfo,
 } from "../../auth/index.js";
 import type { OAuthTokens } from "../../auth/store.js";
+import type { OAuthIssuer } from "../../auth/oauth.js";
+import { oauthIdentity } from "../../auth/config.js";
 import { profileFor } from "../../auth/user.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
@@ -138,6 +140,9 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     return;
   }
   const { pending, started, priorOAuth } = start;
+  const issuer = pending
+    ? { client_id: pending.clientId, token_endpoint: pending.tokenEndpoint }
+    : oauthIdentity();
   let tokens: OAuthTokens | null;
   try {
     tokens = await deviceTokens(pending, started, priorOAuth?.login_id);
@@ -149,6 +154,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
 
   const user = await verifyAndSaveDeviceSession(
     tokens,
+    issuer,
     started,
     priorOAuth,
     pending,
@@ -195,6 +201,7 @@ async function resolveDeviceStart(
 
 async function verifyAndSaveDeviceSession(
   tokens: OAuthTokens,
+  issuer: OAuthIssuer,
   started: string,
   priorOAuth: OAuthTokens | undefined,
   pending: PendingDeviceLogin | null,
@@ -204,7 +211,7 @@ async function verifyAndSaveDeviceSession(
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
-    await revokeDeviceTokens(tokens);
+    await discardIssuedGrant(tokens, issuer);
     if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "rejected");
     console.error(
@@ -233,15 +240,9 @@ async function verifyAndSaveDeviceSession(
       await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
     }
   } catch (err) {
-    await revokeDeviceTokens(tokens);
     if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "flow_error");
-    console.error(
-      c.error(
-        `Could not save the verified device session; it was revoked. ${terminalLines((err as Error).message)}`,
-      ),
-    );
-    failCommand();
+    await failUnsavedDeviceLogin(tokens, issuer, err);
   }
   return user;
 }
@@ -337,16 +338,19 @@ function issuedCredential(tokens: { access_token: string; refresh_token?: string
   };
 }
 
-async function revokeDeviceTokens(tokens: {
-  access_token: string;
-  refresh_token?: string;
-}): Promise<void> {
-  await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
-  if (tokens.refresh_token) {
-    await revokeTokens(tokens.refresh_token, {
-      token_type_hint: "refresh_token",
-    });
-  }
+async function failUnsavedDeviceLogin(
+  tokens: OAuthTokens,
+  issuer: OAuthIssuer,
+  err: unknown,
+): Promise<never> {
+  const discarded = await discardIssuedGrant(tokens, issuer);
+  const outcome = discarded === "revoked" ? "it was revoked" : "revoking it was not confirmed";
+  console.error(
+    c.error(
+      `Could not save the verified device session; ${outcome}. ${terminalLines((err as Error).message)}`,
+    ),
+  );
+  return failCommand();
 }
 
 // fallow-ignore-next-line complexity

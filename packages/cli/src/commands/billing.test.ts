@@ -171,11 +171,11 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
     readOffer: async (stop?: AbortSignal) =>
       held.realOffer ? real.readOffer(stop) : (held.offer ?? {}),
     signInToOwnSpace: async (
+      bound: unknown,
       _ms: number,
       stop?: AbortSignal,
       switching?: () => void,
       saveFailed?: () => void,
-      bound?: unknown,
     ) => {
       if (bound !== TEAM_LOGIN || held.replaced) return null;
       terminal.switches++;

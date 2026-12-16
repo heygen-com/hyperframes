@@ -316,6 +316,7 @@ it("mints login_id on fresh install, preserves it across token rotation, and cle
           headers: { "content-type": "application/json" },
         })) as typeof fetch,
     });
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -753,7 +754,7 @@ it("preserves a newer API key saved while pinOAuthLoginId waits for the lock on 
   );
 
   const oauthMod = await import("../../auth/oauth.js");
-  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(true);
 
   let lockHeld!: () => void;
   const held = new Promise<void>((r) => {
@@ -818,7 +819,7 @@ it("refuses to clear a newer API key written after a partial logout while pinOAu
   );
 
   const oauthMod = await import("../../auth/oauth.js");
-  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(true);
 
   let lockHeld!: () => void;
   const held = new Promise<void>((r) => {

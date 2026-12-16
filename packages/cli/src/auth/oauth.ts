@@ -168,6 +168,7 @@ export async function startAuthorizationCodeFlow(
   const initialSnapshot = readStoreSnapshotOrCorrupt();
   void initialSnapshot.catch(() => {});
   const clientId = resolveClientId();
+  const issuer = oauthIdentity();
   const scope = opts.scope ?? DEFAULT_SCOPES;
   const pkce = generatePkcePair();
   const state = generateState();
@@ -229,11 +230,7 @@ export async function startAuthorizationCodeFlow(
     return { tokens, user };
   } catch (err) {
     // A login that was issued but not stored or returned is handed back.
-    const { fetchImpl } = opts;
-    await revokeTokens(tokens.access_token, { fetchImpl, token_type_hint: "access_token" });
-    if (tokens.refresh_token) {
-      await revokeTokens(tokens.refresh_token, { fetchImpl, token_type_hint: "refresh_token" });
-    }
+    await discardIssuedGrant(tokens, issuer, opts.fetchImpl);
     throw err;
   }
 }
@@ -758,7 +755,27 @@ export interface RevokeOptions extends RefreshOptions {
  * client_id MUST NOT block local logout — both are caught here so the
  * caller can wipe local state immediately afterward regardless.
  */
-export async function revokeTokens(token: string, opts: RevokeOptions = {}): Promise<void> {
+export type OAuthIssuer = Pick<OAuthTokens, "client_id" | "token_endpoint">;
+
+/** Revokes a grant this process was issued, with the issuer captured when its flow began. */
+export async function discardIssuedGrant(
+  tokens: OAuthTokens,
+  issuer: OAuthIssuer,
+  fetchImpl?: typeof fetch,
+): Promise<"revoked" | "unconfirmed"> {
+  const base = { fetchImpl, oauth: issuer };
+  const access = await revokeTokens(tokens.access_token, {
+    ...base,
+    token_type_hint: "access_token",
+  });
+  const refresh =
+    !tokens.refresh_token ||
+    (await revokeTokens(tokens.refresh_token, { ...base, token_type_hint: "refresh_token" }));
+  return access && refresh ? "revoked" : "unconfirmed";
+}
+
+/** True only when the revoke endpoint answered 2xx. */
+export async function revokeTokens(token: string, opts: RevokeOptions = {}): Promise<boolean> {
   let clientId: string;
   try {
     clientId = resolveClientId();
@@ -775,7 +792,7 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
     }
   } catch {
     // OAuth not configured — nothing to revoke server-side.
-    return;
+    return false;
   }
 
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -797,8 +814,10 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
         c.dim(`Note: token revoke returned HTTP ${res.status}; local credentials cleared anyway.`),
       );
     }
+    return res.ok;
   } catch {
     /* timeout or network error — silent, this is best-effort */
+    return false;
   } finally {
     clearTimeout(timer);
   }

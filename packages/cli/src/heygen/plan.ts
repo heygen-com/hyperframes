@@ -4,7 +4,7 @@ import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import {
   persistVerifiedOAuthSession,
-  revokeTokens,
+  discardIssuedGrant,
   startAuthorizationCodeFlow,
   toStoredUserInfo,
 } from "../auth/oauth.js";
@@ -176,17 +176,17 @@ async function ownWorkspaceFact(
 
 /** Own-space sign-in: `switching` runs once the store accepts the login, `saveFailed` as soon as saving it fails. */
 export async function signInToOwnSpace(
+  bound: ReadAs,
   timeoutMs: number,
   stop: AbortSignal,
   switching: () => void,
   saveFailed?: () => void,
-  bound?: ReadAs,
 ): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
   const snapshot = await readStoreSnapshot();
   const started = credential.storeGeneration ?? snapshot.generation;
-  if (!(await isLoginCurrent(bound))) return null;
+  if (isCredential(bound) || !(await isLoginCurrent(bound))) return null;
   const priorOAuth = snapshot.generation === started ? snapshot.store.credentials.oauth : undefined;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
@@ -208,10 +208,7 @@ export async function signInToOwnSpace(
     });
   } catch (err) {
     saveFailed?.();
-    await revokeTokens(tokens.access_token, { token_type_hint: "access_token", oauth: issuer });
-    if (tokens.refresh_token) {
-      await revokeTokens(tokens.refresh_token, { token_type_hint: "refresh_token", oauth: issuer });
-    }
+    await discardIssuedGrant(tokens, issuer);
     throw err;
   }
   return ownWorkspaceFact({ loginId }, username, stop);
