@@ -96,6 +96,14 @@ vi.mock("../auth/oauth.js", () => ({
   },
   revokeTokens: async (token: string) => {
     signIn.revoked.push(token);
+    return true;
+  },
+  discardIssuedGrant: async (tokens: { access_token: string; refresh_token?: string }) => {
+    signIn.revoked.push(
+      tokens.access_token,
+      ...(tokens.refresh_token ? [tokens.refresh_token] : []),
+    );
+    return "revoked";
   },
 }));
 const returnRefused = vi.hoisted(() => vi.fn());

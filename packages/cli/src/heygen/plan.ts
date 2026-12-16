@@ -4,7 +4,7 @@ import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import {
   persistVerifiedOAuthSession,
-  revokeTokens,
+  discardIssuedGrant,
   startAuthorizationCodeFlow,
   toStoredUserInfo,
 } from "../auth/oauth.js";
@@ -208,10 +208,7 @@ export async function signInToOwnSpace(
     });
   } catch (err) {
     saveFailed?.();
-    await revokeTokens(tokens.access_token, { token_type_hint: "access_token", oauth: issuer });
-    if (tokens.refresh_token) {
-      await revokeTokens(tokens.refresh_token, { token_type_hint: "refresh_token", oauth: issuer });
-    }
+    await discardIssuedGrant(tokens, issuer);
     throw err;
   }
   return ownWorkspaceFact({ loginId }, username, stop);

@@ -77,6 +77,7 @@ it("keeps a replacement sign-in that landed while logout was revoking", async ()
   const oauthMod = await import("../../auth/oauth.js");
   vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
     await writeStore({ oauth: { access_token: "new-at", refresh_token: "new-rt" } });
+    return true;
   });
   const cmd = (await import("./logout.js")).default;
   await expect(
@@ -173,6 +174,7 @@ it("mints login_id on fresh install, preserves it across token rotation, and cle
           headers: { "content-type": "application/json" },
         })) as typeof fetch,
     });
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -213,6 +215,7 @@ it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke unde
           )) as typeof fetch,
       });
     }
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -255,6 +258,7 @@ it("clears a pre-upgrade OAuth record (no login_id) that rotates mid-revoke unde
           )) as typeof fetch,
       });
     }
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -314,6 +318,7 @@ it.each([false, true])(
     vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
       await clearOAuth(credentialPath());
       genAfterOtherLogout = await storeGeneration();
+      return true;
     });
 
     const cmd = (await import("./logout.js")).default;
@@ -344,6 +349,7 @@ it.each([false, true])(
       await deleteStore();
       await writeStore({ api_key: "hg_same_key" });
       genAfterResave = await storeGeneration();
+      return true;
     });
 
     const cmd = (await import("./logout.js")).default;
@@ -370,6 +376,7 @@ it("does not overwrite a newer tombstone generation when an unrelated full logou
   vi.spyOn(oauthMod, "revokeTokens").mockImplementationOnce(async () => {
     await deleteStore();
     genAfterOtherLogout = await storeGeneration();
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -441,6 +448,7 @@ it("preserves a newly saved same-value API key in a mixed OAuth+API-key store du
       api_key: "hg_same_mixed",
       api_key_id: "key-id-2",
     }));
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -464,6 +472,7 @@ it("preserves a newly saved same-value API key in a mixed OAuth+API-key store du
       ...(await read()).credentials,
       api_key: "hg_legacy_same",
     }));
+    return true;
   });
   const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
   await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
@@ -490,6 +499,7 @@ it("preserves a newly saved same-value API key in a mixed OAuth+API-key store du
         oauth: { ...cur.oauth!, access_token: "at_3_rotated", refresh_token: "rt_3_rotated" },
       };
     });
+    return true;
   });
   await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
     args: { yes: true },
@@ -508,6 +518,7 @@ it("does not double-revoke tokens when no rotation occurred during logout", asyn
   const oauthMod = await import("../../auth/oauth.js");
   vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
     revoked.push(token);
+    return true;
   });
 
   const cmd = (await import("./logout.js")).default;
@@ -540,6 +551,7 @@ it.each([false, true])(
     const oauthMod = await import("../../auth/oauth.js");
     vi.spyOn(oauthMod, "revokeTokens").mockImplementation(async (token: string) => {
       revoked.push(token);
+      return true;
     });
 
     // Hold the store lock while logout enters pinOAuthLoginId and install a newer login before releasing.
@@ -613,7 +625,7 @@ it("preserves a newer API key saved while pinOAuthLoginId waits for the lock on 
   );
 
   const oauthMod = await import("../../auth/oauth.js");
-  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(true);
 
   let lockHeld!: () => void;
   const held = new Promise<void>((r) => {
@@ -678,7 +690,7 @@ it("refuses to clear a newer API key written after a partial logout while pinOAu
   );
 
   const oauthMod = await import("../../auth/oauth.js");
-  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(undefined);
+  vi.spyOn(oauthMod, "revokeTokens").mockResolvedValue(true);
 
   let lockHeld!: () => void;
   const held = new Promise<void>((r) => {

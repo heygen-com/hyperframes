@@ -41,6 +41,7 @@ const deviceChallenge = vi.hoisted(() => ({
   verificationUriComplete: undefined as string | undefined,
 }));
 
+const discard = vi.hoisted(() => ({ result: "revoked" as "revoked" | "unconfirmed" }));
 const deviceAuth = vi.hoisted(() => ({
   start: vi.fn(async (options?: { onChallenge?: (value: unknown) => void }) => {
     options?.onChallenge?.({
@@ -73,7 +74,7 @@ const deviceAuth = vi.hoisted(() => ({
     async (..._args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> =>
       "mock-login-id",
   ),
-  revoke: vi.fn(async () => {}),
+  revoke: vi.fn(async (_token: string, _opts?: unknown) => true),
 }));
 
 const usersByToken = vi.hoisted((): Record<string, Record<string, unknown>> => ({}));
@@ -116,6 +117,16 @@ vi.mock("../../auth/index.js", async (orig) => {
     pollIssuedDeviceAuthorization: deviceAuth.poll,
     persistVerifiedOAuthSession: deviceAuth.persist,
     revokeTokens: deviceAuth.revoke,
+    discardIssuedGrant: async (
+      tokens: { access_token: string; refresh_token?: string },
+      oauth: unknown,
+    ) => {
+      await deviceAuth.revoke(tokens.access_token, { token_type_hint: "access_token", oauth });
+      if (tokens.refresh_token) {
+        await deviceAuth.revoke(tokens.refresh_token, { token_type_hint: "refresh_token", oauth });
+      }
+      return discard.result;
+    },
   };
 });
 
@@ -168,6 +179,7 @@ describe("auth login", () => {
     for (const token of Object.keys(usersByToken)) delete usersByToken[token];
     for (const fn of Object.values(telemetry)) fn.mockClear();
     for (const fn of Object.values(deviceAuth)) fn.mockClear();
+    discard.result = "revoked";
     for (const fn of Object.values(browserAuth)) fn.mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -544,6 +556,7 @@ describe("auth login", () => {
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
       "absent",
+      {},
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
@@ -614,6 +627,31 @@ describe("auth login", () => {
     await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
     expect((await readStore()).credentials.oauth?.access_token).toBe("competing-at");
+  });
+
+  // fails without the fix: a device save failure said "it was revoked" when no revoke was confirmed.
+  it("says revoking was not confirmed when the device save fails and the revoke is not confirmed", async () => {
+    await writeStore({ oauth: { access_token: "old-at", login_id: "same-login" } });
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({ oauth: { access_token: "competing-at", login_id: "other-login" } });
+      return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+    discard.result = "unconfirmed";
+    verifyState.user = { email: "device@example.com" };
+
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain("revoking it was not confirmed");
+    expect(printed).not.toContain("it was revoked");
+    expect(deviceAuth.revoke).toHaveBeenCalledWith(
+      "device-at",
+      expect.objectContaining({
+        oauth: expect.objectContaining({ client_id: expect.any(String) }),
+      }),
+    );
   });
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {

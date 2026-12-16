@@ -44,6 +44,7 @@ export {
   pollIssuedDeviceAuthorization,
   refreshTokens,
   revokeTokens,
+  discardIssuedGrant,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,

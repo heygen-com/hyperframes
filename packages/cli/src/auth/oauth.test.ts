@@ -9,6 +9,7 @@ import { withUserInfo } from "./user.js";
 import { startLoopback } from "./loopback.js";
 import {
   _chooseRefreshForTests,
+  discardIssuedGrant,
   parseTokenResponse,
   persistFreshOAuth,
   persistVerifiedOAuthSession,
@@ -965,6 +966,18 @@ describe("auth/oauth", () => {
     });
   });
 
+  describe("discardIssuedGrant", () => {
+    // fails without the fix: cleanup could not tell a revoked grant from one the server never confirmed.
+    it("says revoked only when every token was revoked", async () => {
+      const issuer = oauthIdentity();
+      const answer = (status: number) =>
+        (async () => new Response(null, { status })) as unknown as typeof fetch;
+      const tokens = { access_token: "at", refresh_token: "rt" };
+      await expect(discardIssuedGrant(tokens, issuer, answer(200))).resolves.toBe("revoked");
+      await expect(discardIssuedGrant(tokens, issuer, answer(503))).resolves.toBe("unconfirmed");
+    });
+  });
+
   describe("revokeTokens", () => {
     it("does not revoke another client's stored grant", async () => {
       await writeUnboundStore({
@@ -984,7 +997,7 @@ describe("auth/oauth", () => {
       const fetchImpl = (async () => {
         throw new Error("connection refused");
       }) as unknown as typeof fetch;
-      await expect(revokeTokens("any_token", { fetchImpl })).resolves.toBeUndefined();
+      await expect(revokeTokens("any_token", { fetchImpl })).resolves.toBe(false);
     });
 
     it("respects the timeout", async () => {
@@ -1022,7 +1035,7 @@ describe("auth/oauth", () => {
       // a value AND nulling the default isn't possible from a test — instead
       // verify that the function never throws via the standard path.
       const fetchImpl = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
-      await expect(revokeTokens("tok", { fetchImpl })).resolves.toBeUndefined();
+      await expect(revokeTokens("tok", { fetchImpl })).resolves.toBe(true);
     });
   });
 
@@ -1479,6 +1492,20 @@ describe("auth/oauth", () => {
       );
 
       expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: cleanup reread the unreadable file for the issuer and revoked nothing.
+    it("revokes the new login with its own issuer when the credentials file became unreadable", async () => {
+      await signedInAsAlice();
+      const path = (await import("./paths.js")).credentialPath();
+      const inner = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        if (String(url).endsWith("/v3/users/me")) await fs.writeFile(path, "{not json");
+        return inner(url, init);
+      }) as typeof fetch;
+
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toThrow();
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 

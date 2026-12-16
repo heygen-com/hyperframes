@@ -37,7 +37,7 @@ import {
   isAuthError,
   isHeaderSafe,
   readStoreSnapshotOrCorrupt,
-  revokeTokens,
+  discardIssuedGrant,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -53,6 +53,7 @@ import {
   type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
+import { oauthIdentity } from "../../auth/config.js";
 import { withUserInfo } from "../../auth/user.js";
 import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
@@ -122,6 +123,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   trackAuthLoginStarted("device");
   const { generation: started, store } = await readStoreSnapshotOrCorrupt();
   const priorOAuth = store?.credentials.oauth;
+  const issuer = oauthIdentity();
 
   let tokens: OAuthTokens | null;
   try {
@@ -137,7 +139,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
-    await revokeDeviceTokens(tokens);
+    await discardIssuedGrant(tokens, issuer);
     trackAuthLoginFailed("device", "rejected");
     console.error(
       c.error(
@@ -148,22 +150,12 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   }
 
   try {
-    if (priorOAuth) {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
-        priorOAuth,
-      });
-    } else {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
-    }
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+      ...(priorOAuth ? { priorOAuth } : {}),
+    });
   } catch (err) {
-    await revokeDeviceTokens(tokens);
     trackAuthLoginFailed("device", "flow_error");
-    console.error(
-      c.error(
-        `Could not save the verified device session; it was revoked. ${terminalLines((err as Error).message)}`,
-      ),
-    );
-    failCommand();
+    await failUnsavedDeviceLogin(tokens, issuer, err);
   }
 
   const who = telemetryIdentity(user);
@@ -235,16 +227,19 @@ function issuedCredential(tokens: { access_token: string; refresh_token?: string
   };
 }
 
-async function revokeDeviceTokens(tokens: {
-  access_token: string;
-  refresh_token?: string;
-}): Promise<void> {
-  await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
-  if (tokens.refresh_token) {
-    await revokeTokens(tokens.refresh_token, {
-      token_type_hint: "refresh_token",
-    });
-  }
+async function failUnsavedDeviceLogin(
+  tokens: OAuthTokens,
+  issuer: ReturnType<typeof oauthIdentity>,
+  err: unknown,
+): Promise<never> {
+  const discarded = await discardIssuedGrant(tokens, issuer);
+  const outcome = discarded === "revoked" ? "it was revoked" : "revoking it was not confirmed";
+  console.error(
+    c.error(
+      `Could not save the verified device session; ${outcome}. ${terminalLines((err as Error).message)}`,
+    ),
+  );
+  return failCommand();
 }
 
 // fallow-ignore-next-line complexity
