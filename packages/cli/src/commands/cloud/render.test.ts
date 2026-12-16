@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertArchiveFits,
+  measuredSize,
   refusedSize,
   logsTick,
   resolveCloudFpsArg,
@@ -127,6 +128,7 @@ describe("cloud render --dry-run", () => {
           size_bytes: number;
           upload_limit_bytes: number;
           exceeds_upload_limit: boolean;
+          size_basis: string;
           largest_files: Array<{ path: string }>;
         };
       };
@@ -134,6 +136,7 @@ describe("cloud render --dry-run", () => {
       expect(payload.archive.size_bytes).toBeGreaterThan(0);
       expect(payload.archive.upload_limit_bytes).toBe(200 * 1024 * 1024);
       expect(payload.archive.exceeds_upload_limit).toBe(false);
+      expect(payload.archive.size_basis).toBe("zip");
       expect(payload.archive.largest_files.map((file) => file.path)).toContain("asset.bin");
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -261,10 +264,12 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     const { archive } = JSON.parse(result.stdout) as {
       archive: {
         exceeds_upload_limit: boolean;
+        size_basis: string;
         largest_files: Array<{ path: string; size_bytes: number }>;
       };
     };
     expect(archive.exceeds_upload_limit).toBe(true);
+    expect(archive.size_basis).toBe("staged_media");
     expect(archive.largest_files[0]).toEqual({ path: "raw/take.mov", size_bytes: 2 ** 32 + 1 });
   });
 
@@ -284,6 +289,7 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
         ...process.env,
         CI: "1",
         HEYGEN_API_URL: "http://127.0.0.1:1",
+        HEYGEN_API_BASE: "http://127.0.0.1:1",
         HEYGEN_API_KEY: "test",
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
         HOME: dir,
@@ -539,5 +545,25 @@ describe("reencodeProgressLines", () => {
       },
     ]);
     vi.restoreAllMocks();
+  });
+});
+
+describe("measuredSize", () => {
+  const moved = [{ path: "hero.png", size_bytes: 1, action: "upload" as const }];
+  it.each([
+    ["an upload that moved media", { archive: {}, sizeBytes: 5 }, true, moved, "zip"],
+    ["a dry run that moves nothing", { archive: {}, sizeBytes: 5 }, false, [], "zip"],
+    [
+      "a dry run that would move media",
+      { archive: {}, sizeBytes: 5 },
+      false,
+      moved,
+      "projected_zip",
+    ],
+    ["no zip built, on an upload", { sizeBytes: 5 }, true, moved, "staged_media"],
+    ["no zip built, on a dry run", { sizeBytes: 5 }, false, [], "staged_media"],
+  ] as const)("labels %s", (_name, zip, uploading, offloaded, basis) => {
+    const upload = uploading ? async () => ({ asset_id: "a", url: "u" }) : undefined;
+    expect(measuredSize(zip, upload, [...offloaded])).toEqual({ sizeBytes: 5, basis });
   });
 });

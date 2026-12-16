@@ -127,6 +127,31 @@ describe("cloud render size check before upload", () => {
   }, 60_000);
 
   it.each([
+    ["moves out", ""],
+    ["moves out and stays in the zip", "<!-- hero.png -->"],
+  ])(
+    "labels a dry run's size as an estimate when media %s",
+    async (_name, extraHtml) => {
+      const dir = makeOverLimitProject(extraHtml);
+      const stay = openSync(join(dir, "raw", "stay.mov"), "w");
+      for (let written = 0; written < 186 * MiB; written += 2 * MiB)
+        writeSync(stay, randomBytes(2 * MiB));
+      closeSync(stay);
+
+      const { result, requests } = await renderJson(dir, ["--dry-run"]);
+
+      expect(requests).toEqual([]);
+      expect(result.status).toBe(0);
+      const { archive } = JSON.parse(result.stdout);
+      expect(archive.offloaded_media.map((item: { path: string }) => item.path)).toEqual([
+        "hero.png",
+      ]);
+      expect(archive.size_basis).toBe("projected_zip");
+    },
+    60_000,
+  );
+
+  it.each([
     ["projected_zip", "media to move, checked before moving it", "The zip would be"],
     ["zip", "nothing to move, checked on the final zip", "The zip is"],
   ])(
@@ -157,7 +182,7 @@ describe("cloud render size check before upload", () => {
 });
 
 /** `cloud render --json` of `dir` against a local API that records every request it gets. */
-async function renderJson(dir: string) {
+async function renderJson(dir: string, extra: string[] = []) {
   const requests: string[] = [];
   const server = createServer((req, res) => {
     requests.push(`${req.method} ${req.url}`);
@@ -168,13 +193,16 @@ async function renderJson(dir: string) {
   const { port } = server.address() as { port: number };
 
   // Run without blocking this process, so the recorder above can take a request while the CLI runs.
-  const child = spawn("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
+  const child = spawn("bun", ["run", cliEntry, "cloud", "render", dir, "--json", ...extra], {
     timeout: 30_000,
     env: {
       ...process.env,
       CI: "1",
       HEYGEN_API_KEY: "test_key",
       HEYGEN_API_URL: `http://127.0.0.1:${port}`,
+      // The API addresses cloud render sends to, so a shell's own can't bypass the recorder.
+      HEYGEN_API_BASE: `http://127.0.0.1:${port}`,
+      HYPERFRAMES_PUBLISHED_PROJECTS_API_URL: `http://127.0.0.1:${port}`,
       HYPERFRAMES_NO_UPDATE_CHECK: "1",
       HOME: dir,
     },
