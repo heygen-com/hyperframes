@@ -27,8 +27,6 @@ export function previewErrorPage(status: number, runtimeUrl: string, retryAfterS
   return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS);
 }
 
-/** A frame's refused load as a page that says so and reloads after the answer's Retry-After; any other answer as it
- * is. A host that answers outside the Studio API (a busy worker) passes its answer here so a film frame retries too. */
 export function refusedFramePage(request: Request, answer: Response, runtimeUrl: string): Response {
   if (request.headers.get("sec-fetch-dest") !== "iframe" || answer.status < 400) return answer;
   const headers = new Headers(answer.headers);
