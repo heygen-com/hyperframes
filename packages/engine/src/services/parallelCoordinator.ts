@@ -1113,14 +1113,13 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
   return session.browserConsoleBuffer.filter((line) => line.includes("PAGEERROR"));
 }
 
-// What the shared abort does to the other workers; any other first failure is a cause of its own and stays first.
 const ABORT_CONSEQUENCES: ReadonlySet<CaptureFailure["kind"]> = new Set([
   "cancelled",
   "protocol_timeout",
   "transient_browser",
 ]);
 
-/** A page the watchdog found busy explains the pool's stop over a peer's failure that only the abort caused. */
+/** The page the watchdog found busy, over a first failure the shared abort caused; any other first failure stays. */
 export function poolRepresentativeFailure(
   errors: readonly Pick<WorkerResult, "failure">[],
   firstFatal: CaptureFailure | undefined,
