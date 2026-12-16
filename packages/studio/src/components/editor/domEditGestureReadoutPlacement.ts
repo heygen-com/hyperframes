@@ -1,4 +1,4 @@
-import type { GestureReadoutSide, GestureReadoutState } from "./domEditGestureReadoutState";
+import type { GestureReadoutState } from "./domEditGestureReadoutState";
 import type { OverlayRect } from "./domEditOverlayGeometry";
 import { GAP_PX as TOOLBAR_GAP_PX, TOOLBAR_HEIGHT_PX } from "./InlineTextToolbar";
 
@@ -10,8 +10,6 @@ const CHIP_HEIGHT_PX = 32;
 const CHAR_PX = 8;
 const CHIP_PADDING_PX = 36;
 
-const SIDES: readonly GestureReadoutSide[] = ["below", "right", "left", "above"];
-
 interface Box {
   minX: number;
   minY: number;
@@ -21,17 +19,9 @@ interface Box {
   toolbarLeft: number;
 }
 
-interface Spot {
-  x: number;
-  y: number;
-  fits: boolean;
-}
-
 export interface ChipPlacement {
-  side: GestureReadoutSide;
   left: number;
   top: number;
-  transform: string;
 }
 
 function visibleBox(readout: GestureReadoutState): Box {
@@ -73,72 +63,18 @@ function paintedBox(rect: OverlayRect): OverlayRect {
   };
 }
 
-function fitsBeside(box: Box, x0: number, x1: number, top: number): boolean {
-  const inside =
-    x0 >= box.minX && x1 <= box.maxX && top >= box.minY && top + CHIP_HEIGHT_PX <= box.maxY;
-  return inside && clearOfToolbar(box, x1, top);
-}
-
-function chipSpots(
-  readout: GestureReadoutState,
-  box: Box,
-  width: number,
-): Record<GestureReadoutSide, Spot> {
-  const rect = paintedBox(readout.rect);
-  const right = rect.left + rect.width;
-  const bottom = rect.top + rect.height;
-  const centre = rect.left + rect.width / 2;
-  const middle = rect.top + rect.height / 2 - CHIP_HEIGHT_PX / 2;
-  const toolbarBelow =
-    readout.basis.overlayRect.top + rect.top - TOOLBAR_GAP_PX < TOOLBAR_HEIGHT_PX;
-  const toolbarBand = toolbarBelow ? 0 : TOOLBAR_GAP_PX + TOOLBAR_HEIGHT_PX;
-  return {
-    below: {
-      x: centre,
-      y: bottom + GAP_PX,
-      fits: !toolbarBelow && bottom + GAP_PX + CHIP_HEIGHT_PX <= box.maxY,
-    },
-    right: {
-      x: right + GAP_PX,
-      y: middle,
-      fits: fitsBeside(box, right + GAP_PX, right + GAP_PX + width, middle),
-    },
-    left: {
-      x: rect.left - GAP_PX,
-      y: middle,
-      fits: fitsBeside(box, rect.left - GAP_PX - width, rect.left - GAP_PX, middle),
-    },
-    above: { x: centre, y: rect.top - GAP_PX - toolbarBand - CHIP_HEIGHT_PX, fits: true },
-  };
-}
-
-function chooseSide(
-  kept: GestureReadoutSide | undefined,
-  spots: Record<GestureReadoutSide, Spot>,
-): GestureReadoutSide {
-  if (kept && spots[kept].fits) return kept;
-  return SIDES.find((side) => spots[side].fits) ?? "above";
-}
-
-const TRANSFORMS: Record<GestureReadoutSide, string> = {
-  below: "translateX(-50%)",
-  above: "translateX(-50%)",
-  left: "translateX(-100%)",
-  right: "none",
-};
-
+/** Where the chip sits: its right edge on the element's painted right edge, just below it (and below the text toolbar
+ * when that toolbar drops under the element), each axis kept inside the visible stage, clear of the snap toolbar. */
 export function placeChip(readout: GestureReadoutState, text: string): ChipPlacement {
   const box = visibleBox(readout);
   const width = text.length * CHAR_PX + CHIP_PADDING_PX;
-  const spots = chipSpots(readout, box, width);
-  const side = chooseSide(readout.side, spots);
-  const spot = spots[side];
-  const centred = TRANSFORMS[side] === "translateX(-50%)";
-  const left = centred
-    ? Math.max(box.minX + width / 2, Math.min(box.maxX - width / 2, spot.x))
-    : spot.x;
-  const chipRight = side === "right" ? left + width : side === "left" ? left : left + width / 2;
-  const floor = clearOfToolbar(box, chipRight, box.minY) ? box.minY : box.toolbarBottom;
-  const top = Math.min(box.maxY - CHIP_HEIGHT_PX, Math.max(floor, spot.y));
-  return { side, left, top, transform: TRANSFORMS[side] };
+  const rect = paintedBox(readout.rect);
+  const toolbarBelow =
+    readout.basis.overlayRect.top + rect.top - TOOLBAR_GAP_PX < TOOLBAR_HEIGHT_PX;
+  const below =
+    rect.top + rect.height + GAP_PX + (toolbarBelow ? TOOLBAR_GAP_PX + TOOLBAR_HEIGHT_PX : 0);
+  const right = Math.min(rect.left + rect.width, box.maxX);
+  const left = Math.max(box.minX, right - width);
+  const floor = clearOfToolbar(box, left + width, box.minY) ? box.minY : box.toolbarBottom;
+  return { left, top: Math.min(box.maxY - CHIP_HEIGHT_PX, Math.max(floor, below)) };
 }

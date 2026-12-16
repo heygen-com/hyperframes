@@ -20,10 +20,8 @@ function positionGestureReadout(
   const readout = gesture.readout;
   if (!readout) return;
   const placed = placeChip(readout, text);
-  readout.side = placed.side;
   label.style.left = `${placed.left}px`;
   label.style.top = `${placed.top}px`;
-  label.style.transform = placed.transform;
 }
 
 function renderFields(label: HTMLDivElement, text: string): void {

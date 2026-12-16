@@ -3,6 +3,7 @@ import React, { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DomEditGestureReadout } from "./DomEditGestureReadout";
+import { GAP_PX as TOOLBAR_GAP_PX, TOOLBAR_HEIGHT_PX } from "./InlineTextToolbar";
 import {
   createGestureReadout,
   updateGestureReadout,
@@ -31,6 +32,7 @@ function mount(
   kind: "drag" | "resize" | "rotate",
   {
     overlayWidth = 500,
+    width = 100,
     height = 60,
     stageHeight = 400,
     angle = undefined as number | undefined,
@@ -52,7 +54,6 @@ function mount(
   doc.body.append(composition);
   let x = 70.25;
   let y = 40.75;
-  const width = 100;
   overlay.getBoundingClientRect = () => new DOMRect(20, 30, overlayWidth, 400);
   iframe.getBoundingClientRect = () => new DOMRect(20, 30, overlayWidth, stageHeight);
   composition.getBoundingClientRect = () => new DOMRect(0, 0, 1000, 800);
@@ -199,62 +200,56 @@ describe("gesture readout", () => {
     view.end();
     expect(view.label.style.display).toBe("none");
   });
-  it("sits below the element, centred, clear of the text toolbar above it", () => {
+  // fails without the fix: no side fit an element filling the stage, so the chip was clamped to the top centre.
+  it("puts the chip in the stage's bottom-right corner for an element filling the stage", () => {
+    const view = mount("drag", { width: 1000, height: 800 });
+    view.move(0, 0);
+    view.draw();
+    const width = view.gestureRef.current!.readout!.text.length * 8 + 36;
+    expect(view.label.style.left).toBe(`${496 - width}px`);
+    expect(view.label.style.top).toBe("364px");
+  });
+  /** The chip's width as placement reckons it, from the readout's own text. */
+  const chipWidth = (view: ReturnType<typeof mount>) =>
+    view.gestureRef.current!.readout!.text.length * 8 + 36;
+  it("sits just below the element, its right edge on the element's right edge", () => {
     const view = mount("drag");
     view.move(300, 200);
     view.draw();
-    expect(view.label.style.left).toBe("175px");
+    expect(view.label.style.left).toBe(`${200 - chipWidth(view)}px`);
     expect(view.label.style.top).toBe("138px");
-    expect(view.label.style.transform).toBe("translateX(-50%)");
   });
-  it("goes beside the element when there is no room below it", () => {
+  it("stays inside the stage's bottom edge when there is no room below the element", () => {
     const view = mount("drag");
     view.move(300, 700);
     view.draw();
-    expect(view.label.style.left).toBe("208px");
-    expect(view.label.style.top).toBe("349px");
-    expect(view.label.style.transform).toBe("none");
-    view.move(880, 700);
-    view.draw();
-    expect(view.label.style.left).toBe("432px");
-    expect(view.label.style.transform).toBe("translateX(-100%)");
+    expect(view.label.style.left).toBe(`${200 - chipWidth(view)}px`);
+    expect(view.label.style.top).toBe("364px");
   });
-  it("goes above the toolbar's band when neither below nor either side has room", () => {
-    const view = mount("drag", { overlayWidth: 150 });
-    view.move(100, 700);
-    view.draw();
-    expect(view.label.style.top).toBe("266px");
-    expect(view.label.style.transform).toBe("translateX(-50%)");
-  });
-  it("is not placed below an element whose toolbar has dropped below it", () => {
+  it("sits below the text toolbar when that toolbar drops under the element", () => {
     const view = mount("drag");
     view.move(300, 10);
     view.draw();
-    expect(view.label.style.transform).toBe("translateX(-100%)");
-    expect(view.label.style.left).toBe("142px");
+    expect(view.label.style.top).toBe(`${5 + 30 + 8 + TOOLBAR_GAP_PX + TOOLBAR_HEIGHT_PX}px`);
   });
-  it("keeps its side for the whole gesture while that side still fits", () => {
-    const view = mount("drag");
-    view.move(300, 700);
-    view.draw();
-    expect(view.label.style.transform).toBe("none");
-    view.move(300, 200);
-    view.draw();
-    expect(view.label.style.left).toBe("208px");
-    expect(view.label.style.top).toBe("99px");
-    view.move(900, 200);
-    view.draw();
-    expect(view.label.style.transform).toBe("translateX(-50%)");
+  it("keeps the chip inside the stage's right and left edges", () => {
+    const right = mount("drag");
+    right.move(1800, 700);
+    right.draw();
+    expect(right.label.style.left).toBe(`${496 - chipWidth(right)}px`);
+    expect(right.label.style.top).toBe("364px");
+    const left = mount("drag");
+    left.move(-900, 900);
+    left.draw();
+    expect(left.label.style.left).toBe("4px");
+    expect(left.label.style.top).toBe("364px");
   });
-  it("clamps the label inside the visible overlay at either edge", () => {
+  it("drops below the snap toolbar's band at the stage's top right", () => {
     const view = mount("drag");
     view.move(900, -100);
     view.draw();
+    expect(view.label.style.left).toBe(`${496 - chipWidth(view)}px`);
     expect(view.label.style.top).toBe("40px");
-    view.move(-900, 900);
-    view.draw();
-    expect(view.label.style.left).toBe("78px");
-    expect(view.label.style.top).toBe("364px");
   });
   it("while rotating, places from the rotated box and keeps the angle apart from the size", () => {
     const view = mount("rotate");
@@ -294,30 +289,6 @@ describe("gesture readout", () => {
     view.move(300, 200);
     view.draw();
     expect(view.label.style.top).toBe("148px");
-  });
-  it("never puts a side chip off the stage, left or right, even when that side was kept", () => {
-    const first = mount("drag");
-    first.move(-900, 700);
-    first.draw();
-    expect(first.label.style.transform).toBe("translateX(-50%)");
-    const second = mount("drag");
-    second.move(1800, 700);
-    second.draw();
-    expect(second.label.style.transform).toBe("translateX(-50%)");
-    const keptRight = mount("drag");
-    keptRight.move(300, 700);
-    keptRight.draw();
-    expect(keptRight.label.style.transform).toBe("none");
-    keptRight.move(-900, 700);
-    keptRight.draw();
-    expect(keptRight.label.style.transform).toBe("translateX(-50%)");
-    const keptLeft = mount("drag");
-    keptLeft.move(880, 700);
-    keptLeft.draw();
-    expect(keptLeft.label.style.transform).toBe("translateX(-100%)");
-    keptLeft.move(1800, 700);
-    keptLeft.draw();
-    expect(keptLeft.label.style.transform).toBe("translateX(-50%)");
   });
   const inside = (label: HTMLElement, top: number, bottom: number) => {
     const y = Number.parseFloat(label.style.top);
