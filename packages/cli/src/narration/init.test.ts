@@ -170,6 +170,44 @@ describe("narration init", () => {
     expect(await narrationFindings(dir)).toEqual([]);
   });
 
+  it("reads an audio_meta.json saved with a BOM, and refuses a broken one without a stack", async () => {
+    const { dir, read, write } = project();
+    write("audio_meta.json", `\uFEFF${read("audio_meta.json")}`);
+    expect((await runNarrationInit({ dir })).lines).toEqual(["l1", "l2", "l3"]);
+    const broken = project();
+    broken.write("audio_meta.json", "{ not json");
+    await expect(runNarrationInit({ dir: broken.dir })).rejects.toThrow(
+      "audio_meta.json is not valid JSON",
+    );
+  });
+
+  it("links the timeline clip, not another <audio> with the same file", async () => {
+    const { dir, read, write } = project();
+    write(
+      "index.html",
+      read("index.html").replace(
+        '<audio id="vo-l1"',
+        '<audio id="preview" src="assets/voice/l1.wav"></audio>\n    <audio id="vo-l1"',
+      ),
+    );
+    const result = await runNarrationInit({ dir });
+    expect(result.linked).toEqual(["l1", "l2", "l3"]);
+    expect(read("index.html")).toContain('<audio id="preview" src="assets/voice/l1.wav"></audio>');
+    expect(await narrationFindings(dir)).toEqual([]);
+  });
+
+  it("refuses, and keeps the edit, when a file changes while init runs", async () => {
+    const { dir, read, write } = project();
+    historyDeps.findServer = async () => {
+      write("index.html", read("index.html").replace("Hello", "Hi"));
+      return null;
+    };
+    await expect(runNarrationInit({ dir })).rejects.toThrow("changed while init ran");
+    expect(read("index.html")).toContain('"Hi"');
+    expect(read("index.html")).not.toContain("data-narration-line");
+    expect(() => read("narration.json")).toThrow();
+  });
+
   it("refuses a project with nothing to adopt", async () => {
     const { dir } = project({ mediaUse: false });
     await expect(runNarrationInit({ dir })).rejects.toThrow("Nothing to adopt");
@@ -213,7 +251,7 @@ describe("narration list and check", () => {
     );
     const { out, exitCode } = await narration(["check", "--dir", dir]);
     expect(out.ok).toBe(false);
-    expect(out.findings.map((f: { code: string; line: string }) => [f.code, f.line])).toEqual([
+    expect(out.findings.map((f: { code: string; lineId: string }) => [f.code, f.lineId])).toEqual([
       ["narration_audio_stale", "l2"],
       ["narration_transcript_mismatch", "l2"],
     ]);

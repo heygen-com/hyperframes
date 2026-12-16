@@ -12,11 +12,11 @@ import {
 import {
   NARRATION_FILE,
   NARRATION_LINE_ATTR,
-  narrationAudioHash,
   parseNarrationManifest,
   type NarrationCaptions,
   type NarrationManifest,
 } from "@hyperframes/parsers/narration";
+import { narrationAudioHash } from "@hyperframes/parsers/narration-hash";
 
 /** A narration command that cannot go ahead; the command prints its message, never a stack. */
 export class NarrationRefusal extends Error {}
@@ -58,6 +58,8 @@ export interface AudioTag {
   duration: number;
   track: string | undefined;
   line: string | undefined;
+  /** Placed on the timeline (data-track-index and data-start), the clips lint checks. */
+  onTimeline: boolean;
 }
 
 function attributeOf(tag: HtmlOpeningTagSpan, name: string): string | undefined {
@@ -77,6 +79,9 @@ export function audioTags(file: string, html: string): AudioTag[] {
       duration: Number(attributeOf(tag, "data-duration") ?? Number.NaN),
       track: attributeOf(tag, "data-track-index"),
       line: attributeOf(tag, NARRATION_LINE_ATTR),
+      onTimeline:
+        Boolean(attributeOf(tag, "data-track-index")) &&
+        attributeOf(tag, "data-start") !== undefined,
     }));
 }
 

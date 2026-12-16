@@ -342,7 +342,7 @@ export function lintProjectNarration(
         clips.filter((clip) => clip.narrationLine === line.id),
         captions,
         timings,
-      ),
+      ).map((lineFinding) => ({ ...lineFinding, narrationLine: line.id })),
     ),
   ];
 }
