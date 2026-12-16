@@ -63,8 +63,11 @@ export function noteAdded(
     for (const part of value.split(/[\s,]+/))
       if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
   };
-  const readerOf = (key: string): ((value: string) => void) | undefined =>
-    key === "style" ? style : one.has(key) ? at : many.has(key) ? listed : undefined;
+  const readerOf = (key: string) => {
+    if (key === "style") return style;
+    if (one.has(key)) return at;
+    return many.has(key) ? listed : undefined;
+  };
   const attr = (key: string, value: string | null) => {
     if (key.startsWith("on")) noted.add(`on ${key}`);
     else if (value) readerOf(key)?.(value);

@@ -297,6 +297,10 @@ const outsideComments = (html: string) =>
 /** The addresses off its own origin that a page writes, as the browser resolves them; read as text where the parser
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
+  return new Set([...writtenOffsite(page)].filter((one) => URL.canParse(one)));
+}
+
+function writtenOffsite(page: string): Set<string> {
   try {
     return reachOf(page).offsite;
   } catch {
