@@ -1070,6 +1070,22 @@ describe("auth/oauth", () => {
       await expect(discardIssuedGrant(tokens, issuer, only("rt"))).resolves.toBe("unconfirmed");
       await expect(discardIssuedGrant(tokens, issuer, only("at"))).resolves.toBe("unconfirmed");
     });
+
+    // fails without the fix: the revoke followed a redirect away from the verified revoke URL.
+    it("counts a redirected revoke as unconfirmed without following it", async () => {
+      const modes: Array<RequestRedirect | undefined> = [];
+      const fetchImpl = (async (_url: string, init?: RequestInit) => {
+        modes.push(init?.redirect);
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://elsewhere.example/" },
+        });
+      }) as unknown as typeof fetch;
+      await expect(
+        discardIssuedGrant({ access_token: "at" }, captureIssuer(), fetchImpl),
+      ).resolves.toBe("unconfirmed");
+      expect(modes).toEqual(["manual"]);
+    });
   });
 
   // fails without the fix: cleanup re-resolved the revoke URL and client from the current configuration.
@@ -2496,6 +2512,28 @@ describe("auth/oauth", () => {
         afterUnredeemedPoll: async (interval: number) => void marked.push(interval),
       });
       expect(marked).toEqual([25]);
+    });
+
+    // fails without the fix: a Retry-After too large for a number saved an interval of Infinity.
+    it("keeps a slow_down interval finite and within the code's lifetime", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const marked: number[] = [];
+      const replies = [
+        Response.json(
+          { error: "slow_down" },
+          { status: 429, headers: { "retry-after": "9".repeat(400) } },
+        ),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-huge"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => replies.shift()!,
+        afterUnredeemedPoll: async (interval: number) => void marked.push(interval),
+      });
+      expect(marked).toHaveLength(1);
+      expect(marked[0]).toBeGreaterThan(0);
+      expect(marked[0]).toBeLessThanOrEqual(60);
     });
 
     // fails without the fix: the 429 status alone read as slow down, and the next poll redeemed the code.

@@ -1384,6 +1384,17 @@ describe("auth login", () => {
     await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  // fails without the fix: a handoff saved with another revoke URL was resumed and cleaned up there.
+  it("refuses a handed-off code saved for another revoke URL before any exchange or cleanup", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+    await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("revokes late tokens arriving at/after commitDeadline and retires timed-out poll claims", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     const codeExpiry = Date.now() + 600_000;
@@ -1396,7 +1407,6 @@ describe("auth login", () => {
       expiresAt: codeExpiry,
     });
     await runCommand({});
-    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
 
     const realNow = Date.now();
     const nowSpy = vi.spyOn(Date, "now");

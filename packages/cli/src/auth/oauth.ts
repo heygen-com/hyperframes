@@ -440,7 +440,8 @@ async function pollDeviceToken(
     const result = await recordedPoll(runtime, issuance.deviceCode, deadline);
     if (result.tokens) return result.tokens;
     if (result.slowDown) {
-      intervalSeconds = Math.max(intervalSeconds + 5, result.retryAfterSeconds ?? 0);
+      const asked = Math.max(intervalSeconds + 5, result.retryAfterSeconds ?? 0);
+      intervalSeconds = Math.min(asked, Math.max(Math.ceil((deadline - runtime.now()) / 1000), 1));
     }
     await runtime.afterUnredeemedPoll?.(intervalSeconds);
   }
@@ -867,6 +868,7 @@ async function postRevoke(
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params).toString(),
+      redirect: "manual",
       signal: controller.signal,
     });
     return res.ok;

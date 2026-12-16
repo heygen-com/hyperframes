@@ -9,7 +9,6 @@
 import { randomUUID } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
-import { oauthIdentity } from "./config.js";
 import { ErrDeviceLoginFile, ErrLoginChanged } from "./errors.js";
 import {
   captureIssuer,
@@ -130,10 +129,12 @@ function parsePending(raw: string): PendingDeviceLogin | null {
   return withSafeVerificationUris(obj as unknown as PendingDeviceLogin);
 }
 
-function matchesCurrentIdentity(pending: PendingDeviceLogin): boolean {
-  const identity = oauthIdentity();
+function matchesCurrentIssuer(pending: PendingDeviceLogin): boolean {
+  const issuer = captureIssuer();
   return (
-    pending.clientId === identity.client_id && pending.tokenEndpoint === identity.token_endpoint
+    pending.clientId === issuer.client_id &&
+    pending.tokenEndpoint === issuer.token_endpoint &&
+    pending.revokeEndpoint === issuer.revoke_endpoint
   );
 }
 
@@ -180,7 +181,7 @@ function isConsumedForCurrentSession(
   priorOAuth: OAuthTokens | undefined,
 ): boolean {
   if (!priorOAuth || priorOAuth.login_id !== pending.loginId) return false;
-  if (!matchesCurrentIdentity(pending)) return false;
+  if (!matchesCurrentIssuer(pending)) return false;
   if (!matchesStoredOAuthIdentity(priorOAuth, pending)) return false;
   return matchesConsumedEpoch(currentGen, pending.started);
 }
@@ -193,7 +194,7 @@ function matchesClaimedRecord(current: PendingDeviceLogin, expected: PendingDevi
     current.claimedBy !== undefined &&
     current.claimedBy === expected.claimedBy &&
     deadlineOf(current) === deadlineOf(expected) &&
-    matchesCurrentIdentity(current)
+    matchesCurrentIssuer(current)
   );
 }
 
@@ -254,7 +255,7 @@ async function isExistingLivePending(
   clock: () => number,
 ): Promise<boolean> {
   if (isConsumedForCurrentSession(existing, currentGen, credentials?.oauth)) return false;
-  if (!matchesCurrentIdentity(existing)) return false;
+  if (!matchesCurrentIssuer(existing)) return false;
   if (!isPendingCurrent(existing, currentGen, credentials)) return false;
   if (existing.claimedBy) {
     const state = await classifyLockOwner(existing.claimedBy);
@@ -351,7 +352,7 @@ export async function claimPendingDeviceLogin(
       await unlinkPendingBestEffort();
       return { status: "consumed", pending: parsed, credentials: store.credentials };
     }
-    if (!matchesCurrentIdentity(parsed)) {
+    if (!matchesCurrentIssuer(parsed)) {
       await unlinkPendingBestEffort();
       return { status: "config_mismatch", pending: parsed };
     }
