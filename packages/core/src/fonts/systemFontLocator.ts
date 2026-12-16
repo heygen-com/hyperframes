@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { readSfntFaces } from "./sfntNames.js";
 
 export const SYSTEM_FONT_SIZE_LIMIT = 5 * 1024 * 1024;
@@ -313,7 +313,7 @@ export function locateSystemFontVariants(
     allCandidates.push(...collectCandidatesFromDir(dir, normalized));
   }
   for (const c of allCandidates) {
-    const { weight, style } = inferWeightAndStyle(c.path);
+    const { weight, style } = inferWeightAndStyle(basename(c.path));
     variants.push({ path: c.path, format: c.format, weight, style });
   }
   if (variants.length === 0 && options.byInnerName) {
