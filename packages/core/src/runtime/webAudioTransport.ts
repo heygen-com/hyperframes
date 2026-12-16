@@ -647,7 +647,6 @@ export class WebAudioTransport {
       );
       const dipNode = this._ctx.createGain();
       sourceNode.connect(dipNode);
-      this._captureOut.set(el, "graph");
       const { fx, laneNode, clipGainNode, fades } = attachClipStages(
         this._ctx,
         el,
@@ -684,6 +683,7 @@ export class WebAudioTransport {
       // Keep that upstream stage at unity so the existing downstream gain is
       // the single owner of author × user volume and automation.
       setRuntimeVolume(el, 1);
+      this._captureOut.set(el, "graph");
       this._activeSources.push(scheduled);
       this._paused = false;
       return scheduled;
@@ -1333,12 +1333,17 @@ export class WebAudioTransport {
     return !this._paused && this._activeSources.some((source) => source.el === el);
   }
 
-  /** The graph this element's sound depends on, and whether anything carries it to the output now. */
-  graphFor(el: HTMLMediaElement): { context: AudioContext; routed: boolean } | null {
+  /** The graph this element's sound depends on, whether anything carries it to the output, and whether a decoded
+   *  buffer plays it in the element's place. */
+  graphFor(
+    el: HTMLMediaElement,
+  ): { context: AudioContext; routed: boolean; buffered: boolean } | null {
     if (!this._ctx) return null;
-    if (this.ownsElement(el)) return { context: this._ctx, routed: true };
+    if (this.ownsElement(el)) return { context: this._ctx, routed: true, buffered: true };
     const out = this._captureOut.get(el);
-    return out === undefined ? null : { context: this._ctx, routed: out !== "none" };
+    return out === undefined
+      ? null
+      : { context: this._ctx, routed: out !== "none", buffered: false };
   }
 
   destroy(): void {

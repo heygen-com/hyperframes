@@ -254,10 +254,11 @@ export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
   ];
   if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate) return null;
   const parsed = { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate };
-  if (raw.unheardOn === undefined && raw.audioRate === undefined) return parsed;
-  const unheardOn = countsOf(raw.unheardOn, UNHEARD_CAUSES);
-  const audioRate = boundedNonNegInt(raw.audioRate, MAX_TROUBLE);
-  return unheardOn && audioRate !== undefined ? { ...parsed, unheardOn, audioRate } : null;
+  const unheardOn = raw.unheardOn === undefined ? null : countsOf(raw.unheardOn, UNHEARD_CAUSES);
+  const audioRate =
+    raw.audioRate === undefined ? null : boundedNonNegInt(raw.audioRate, MAX_TROUBLE);
+  if (unheardOn === undefined || audioRate === undefined) return null;
+  return { ...parsed, ...(unheardOn && { unheardOn }), ...(audioRate !== null && { audioRate }) };
 }
 
 export function parsePreviewFacts(value: unknown): PreviewFacts | null {

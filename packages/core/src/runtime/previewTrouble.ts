@@ -20,7 +20,6 @@ export const PREVIEW_TROUBLE = {
   /** One tick never speaks for more than this, so a page that slept adds no time. */
   maxStepMs: 250,
   reportEveryMs: 1000,
-  /** A graph that starts or resumes takes a moment; only a longer gap is counted as unheard. */
   unheardAfterMs: 500,
   stalledAfterMs: 250,
 } as const;
@@ -44,7 +43,7 @@ export type TroubleTick = {
   localSound: (el: HTMLMediaElement) => boolean;
 };
 
-export type AudioGraphOf = { context: BaseAudioContext; routed: boolean };
+export type AudioGraphOf = { context: BaseAudioContext; routed: boolean; buffered: boolean };
 
 const HAVE_CURRENT_DATA = 2;
 const MB = 1024 * 1024;
@@ -97,7 +96,8 @@ let drifting = new WeakSet<HTMLMediaElement>();
 let copyMaking = new WeakSet<HTMLMediaElement>();
 let copyEnded = new WeakSet<HTMLMediaElement>();
 let clipEnds = new WeakMap<HTMLMediaElement, number>();
-let unheard = new WeakMap<HTMLMediaElement, { since: number; at: number; held: Unheard | null }>();
+let unheard = new WeakMap<HTMLMediaElement, { tick: number; held: Unheard | null }>();
+let ticks = 0;
 let graphClock: { context: BaseAudioContext; time: number; movedAt: number } | null = null;
 let dirty = false;
 let timer: ReturnType<typeof setTimeout> | undefined;
@@ -115,6 +115,7 @@ export function resetPreviewTrouble(): void {
   copyEnded = new WeakSet();
   clipEnds = new WeakMap();
   unheard = new WeakMap();
+  ticks = 0;
   graphClock = null;
   dirty = false;
   timer = undefined;
@@ -205,32 +206,24 @@ function noteUnheard(
   step: number,
 ): void {
   if (graph) trouble.audioRate = graph.context.sampleRate;
-  const playing = graph !== null && (!el.paused || graph.routed) && hasSound(el);
+  const playing = graph !== null && (!el.paused || graph.buffered) && hasSound(el);
   const cause = playing ? unheardCause(graph, tick.nowMs) : null;
-  if (cause) countUnheard(el, cause, tick.nowMs, step);
+  if (cause) countUnheard(el, cause, step);
   else unheard.delete(el);
 }
 
-function countUnheard(
-  el: HTMLMediaElement,
-  cause: PreviewUnheardCause,
-  nowMs: number,
-  step: number,
-): void {
+function countUnheard(el: HTMLMediaElement, cause: PreviewUnheardCause, step: number): void {
   const was = unheard.get(el);
-  const gap =
-    was && nowMs - was.at <= PREVIEW_TROUBLE.maxStepMs
-      ? was
-      : { since: nowMs, at: nowMs, held: noUnheard() };
-  const into = gap.held ?? trouble.unheardOn;
-  if (gap === was) into[cause] += step;
+  const gap = was?.tick === ticks - 1 ? was : { tick: ticks, held: noUnheard() };
   let held = gap.held;
-  if (held && nowMs - gap.since >= PREVIEW_TROUBLE.unheardAfterMs) {
+  if (gap === was) (held ?? trouble.unheardOn)[cause] += step;
+  const heldMs = held ? Object.values(held).reduce((sum, ms) => sum + ms, 0) : 0;
+  if (held && heldMs >= PREVIEW_TROUBLE.unheardAfterMs) {
     for (const key of Object.keys(held) as PreviewUnheardCause[])
       trouble.unheardOn[key] += held[key];
     held = null;
   }
-  unheard.set(el, { since: gap.since, at: nowMs, held });
+  unheard.set(el, { tick: ticks, held });
 }
 
 function noteBlank(el: HTMLMediaElement, step: number): void {
@@ -261,8 +254,8 @@ function noteDrift(tick: TroubleTick, clip: RuntimeMediaClip, held: HeldReason):
 /** One transport tick: what the clips in their window show and sound like while the film plays. */
 export function noteTroubleTick(tick: TroubleTick): void {
   for (const clip of tick.clips) clipEnds.set(clip.el, clip.end);
+  ticks += 1;
   if (!tick.playing) {
-    unheard = new WeakMap();
     last = stuckSince = null;
     stuckCounted = false;
     return;
@@ -273,7 +266,6 @@ export function noteTroubleTick(tick: TroubleTick): void {
   noteStuck(tick, step);
   for (const clip of tick.clips)
     if (isInClipWindow(tick.filmTime, clip.start, clip.end)) noteClip(tick, clip, step);
-    else unheard.delete(clip.el);
   last = { nowMs: tick.nowMs, filmTime: tick.filmTime };
   if (JSON.stringify(trouble) !== before) changed();
 }
