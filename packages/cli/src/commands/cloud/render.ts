@@ -942,11 +942,9 @@ export interface ArchiveSize {
   basis: ArchiveSizeBasis;
 }
 
-/** The size line's words for a measured size. */
 export const describeSize = ({ sizeBytes, basis }: ArchiveSize) =>
   SIZE_WORDS[basis](formatBytes(sizeBytes));
 
-/** The zip a run reports: the one it sends, or on a dry run that would move media, an estimate of it. */
 export function measuredSize(
   zip: { archive?: unknown; sizeBytes: number },
   upload: OffloadOptions["upload"],
