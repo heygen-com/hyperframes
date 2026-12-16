@@ -1,4 +1,5 @@
 import { promises as dns } from "node:dns";
+import { renameSync, writeFileSync } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 
 const server = process.env.HF_TEST_DNS ?? "";
@@ -42,8 +43,17 @@ if (exitAfterMs) {
     process.exit(0);
   }, exitAfterMs);
 }
+// HF_TEST_TIMES: where this process notes, on its own clock, when it printed and when it exited.
+const timesFile = process.env.HF_TEST_TIMES ?? "";
+let printedAt: number | undefined;
+process.on("exit", () => {
+  if (!timesFile) return;
+  writeFileSync(`${timesFile}.part`, JSON.stringify({ printedAt, exitedAt: performance.now() }));
+  renameSync(`${timesFile}.part`, timesFile);
+});
 const { resolvePublicAddress } = await import("@hyperframes/engine/public-network");
 const outcome = await resolvePublicAddress("assets.capture-fixture.com").catch(
   (error: Error) => error.message,
 );
 process.stdout.write(`${outcome}\n`);
+printedAt = performance.now();
