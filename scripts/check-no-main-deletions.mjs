@@ -2297,6 +2297,36 @@ export function classify(nameStatus) {
   return { deleted, renamed };
 }
 
+const CATALOG_ASSETS = "docs/public/catalog/assets/";
+
+/**
+ * Agreed catalog font deletions that the branch still uses.
+ *
+ * A catalog font is named by its content hash and loaded by the block payloads
+ * that ask for that name. Its entry above says nothing uses it, which holds only
+ * once the regenerated payloads land in the same change; deleting it in any
+ * other branch would break the published blocks that still load it.
+ * `findUses(name)` returns the files on the branch that mention the name.
+ */
+export function catalogFontsInUse(paths, findUses) {
+  return paths.filter(
+    (path) =>
+      path.startsWith(CATALOG_ASSETS) && findUses(path.slice(CATALOG_ASSETS.length)).length > 0,
+  );
+}
+
+function docsFilesMentioning(name) {
+  try {
+    const out = execFileSync("git", ["grep", "-l", "-F", name, "HEAD", "--", "docs"], {
+      encoding: "utf8",
+    });
+    return out.split("\n").filter(Boolean);
+  } catch (error) {
+    if (error.status === 1) return []; // git grep exits 1 when nothing matches
+    throw error;
+  }
+}
+
 // a script entry point
 // fallow-ignore-next-line complexity
 function main() {
@@ -2314,8 +2344,17 @@ function main() {
   }
 
   const { deleted: allDeleted, renamed } = classify(diff);
-  const agreed = allDeleted.filter((path) => ALLOWED_DELETIONS.has(path));
-  const deleted = allDeleted.filter((path) => !ALLOWED_DELETIONS.has(path));
+  const inUse = new Set(
+    catalogFontsInUse(
+      allDeleted.filter((path) => ALLOWED_DELETIONS.has(path)),
+      docsFilesMentioning,
+    ),
+  );
+  const isAgreed = (path) => ALLOWED_DELETIONS.has(path) && !inUse.has(path);
+  const agreed = allDeleted.filter(isAgreed);
+  const deleted = allDeleted.filter((path) => !isAgreed(path));
+  for (const path of inUse)
+    console.error(`${path} is agreed, but docs/ on this branch still loads it`);
 
   if (agreed.length > 0) {
     console.log(`${agreed.length} deletion(s) agreed in ALLOWED_DELETIONS:`);

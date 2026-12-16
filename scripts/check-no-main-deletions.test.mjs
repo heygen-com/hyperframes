@@ -1,7 +1,12 @@
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
-import { ALLOWED_DELETIONS, classify, parseBase } from "./check-no-main-deletions.mjs";
+import {
+  ALLOWED_DELETIONS,
+  catalogFontsInUse,
+  classify,
+  parseBase,
+} from "./check-no-main-deletions.mjs";
 
 test("a branch that only adds reports nothing", () => {
   const { deleted, renamed } = classify("A\tpackages/cli/src/new.ts\nM\tpackages/cli/src/old.ts\n");
@@ -85,4 +90,30 @@ test("the Plan v1 cleanup allowlist is limited to samples and the rollout harnes
     /completed Plan v1-to-v2 rollout harness/,
   );
   assert.equal(ALLOWED_DELETIONS.has("packages/producer/src/services/distributed/plan.ts"), false);
+});
+
+test("an agreed catalog font still loaded by a payload is not let through", () => {
+  // The entry is written for the publish that also rewrites the payloads; the
+  // same deletion in another branch would break the blocks that load the font.
+  const font = "docs/public/catalog/assets/9fca1e9095ed2949.woff2";
+  const uses = { "9fca1e9095ed2949.woff2": ["docs/public/catalog/blocks/camcorder-hud.json"] };
+  assert.deepEqual(
+    catalogFontsInUse([font], (name) => uses[name] ?? []),
+    [font],
+  );
+});
+
+test("an agreed catalog font goes once its last payload stops loading it", () => {
+  const font = "docs/public/catalog/assets/9fca1e9095ed2949.woff2";
+  assert.deepEqual(
+    catalogFontsInUse([font], () => []),
+    [],
+  );
+});
+
+test("the in-use check leaves agreed deletions outside the catalog assets alone", () => {
+  assert.deepEqual(
+    catalogFontsInUse(["docs/gone.md"], () => ["docs/index.mdx"]),
+    [],
+  );
 });
