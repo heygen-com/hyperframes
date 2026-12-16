@@ -1,3 +1,4 @@
+import { isMemberGroupHidden } from "../audioGroups";
 import { postRuntimeMessage } from "./bridge";
 import { isInClipWindow } from "./clipWindow";
 import { isVideoElement } from "./domRealm";
@@ -39,7 +40,7 @@ export type TroubleTick = {
   soundElsewhere: (el: HTMLMediaElement) => boolean;
   /** The audio graph this element's sound depends on, null when the element sounds on its own. */
   audioGraph: (el: HTMLMediaElement) => AudioGraphOf | null;
-  /** The runtime means this element to be heard here: the preview isn't muted and no parent plays it. */
+  /** The runtime means this element to be heard here: preview not muted or at volume 0, no parent plays it. */
   localSound: (el: HTMLMediaElement) => boolean;
 };
 
@@ -66,7 +67,7 @@ const noUnheard = (): Unheard => ({
   unrouted: 0,
 });
 
-type Counted = PreviewTrouble & { unheardOn: Unheard; audioRate: number };
+type Counted = PreviewTrouble & { unheardOn: Unheard };
 
 const fresh = (): Counted => ({
   blankMs: 0,
@@ -83,7 +84,6 @@ const fresh = (): Counted => ({
   copiesAbandoned: buckets(),
   copiesLate: buckets(),
   unheardOn: noUnheard(),
-  audioRate: 0,
 });
 
 let trouble = fresh();
@@ -96,7 +96,8 @@ let drifting = new WeakSet<HTMLMediaElement>();
 let copyMaking = new WeakSet<HTMLMediaElement>();
 let copyEnded = new WeakSet<HTMLMediaElement>();
 let clipEnds = new WeakMap<HTMLMediaElement, number>();
-let unheard = new WeakMap<HTMLMediaElement, { tick: number; held: Unheard | null }>();
+type Gap = { tick: number; at: number; held: Unheard | null };
+let unheard = new WeakMap<HTMLMediaElement, Gap>();
 let ticks = 0;
 let graphClock: { context: BaseAudioContext; time: number; movedAt: number } | null = null;
 let dirty = false;
@@ -154,6 +155,13 @@ function sizeOf(el: HTMLMediaElement): keyof PreviewSizeBuckets {
 const hasSound = (el: HTMLMediaElement) =>
   !el.defaultMuted && (!isVideoElement(el) || factsOf(el)?.hasAudio === true);
 
+/** The film means it to be heard: not at volume 0, not on a hidden track or in a muted group. */
+const meantToSound = (el: HTMLMediaElement) =>
+  hasSound(el) &&
+  parseFloat(el.dataset.volume ?? "1") !== 0 &&
+  el.closest("[data-hidden]") === null &&
+  !isMemberGroupHidden(el.ownerDocument, el);
+
 function stuckCause(tick: TroubleTick): PreviewStuckCause {
   const el = tick.waitingOn;
   if (!el) return "other";
@@ -206,24 +214,34 @@ function noteUnheard(
   step: number,
 ): void {
   if (graph) trouble.audioRate = graph.context.sampleRate;
-  const playing = graph !== null && (!el.paused || graph.buffered) && hasSound(el);
+  const playing = graph !== null && (!el.paused || graph.buffered) && meantToSound(el);
   const cause = playing ? unheardCause(graph, tick.nowMs) : null;
-  if (cause) countUnheard(el, cause, step);
+  if (cause) countUnheard(el, cause, tick.nowMs, step);
   else unheard.delete(el);
 }
 
-function countUnheard(el: HTMLMediaElement, cause: PreviewUnheardCause, step: number): void {
+function gapGoesOn(was: Gap | undefined, nowMs: number): was is Gap {
+  return was?.tick === ticks - 1 && nowMs - was.at <= PREVIEW_TROUBLE.maxStepMs;
+}
+
+function publishedOnceLong(held: Unheard): Unheard | null {
+  const heldMs = Object.values(held).reduce((sum, ms) => sum + ms, 0);
+  if (heldMs < PREVIEW_TROUBLE.unheardAfterMs) return held;
+  for (const key of Object.keys(held) as PreviewUnheardCause[]) trouble.unheardOn[key] += held[key];
+  return null;
+}
+
+function countUnheard(
+  el: HTMLMediaElement,
+  cause: PreviewUnheardCause,
+  nowMs: number,
+  step: number,
+): void {
   const was = unheard.get(el);
-  const gap = was?.tick === ticks - 1 ? was : { tick: ticks, held: noUnheard() };
-  let held = gap.held;
-  if (gap === was) (held ?? trouble.unheardOn)[cause] += step;
-  const heldMs = held ? Object.values(held).reduce((sum, ms) => sum + ms, 0) : 0;
-  if (held && heldMs >= PREVIEW_TROUBLE.unheardAfterMs) {
-    for (const key of Object.keys(held) as PreviewUnheardCause[])
-      trouble.unheardOn[key] += held[key];
-    held = null;
-  }
-  unheard.set(el, { tick: ticks, held });
+  const goesOn = gapGoesOn(was, nowMs);
+  const held = goesOn ? was.held : noUnheard();
+  if (goesOn) (held ?? trouble.unheardOn)[cause] += step;
+  unheard.set(el, { tick: ticks, at: nowMs, held: held && publishedOnceLong(held) });
 }
 
 function noteBlank(el: HTMLMediaElement, step: number): void {

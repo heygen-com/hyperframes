@@ -77,6 +77,11 @@ function play(
 }
 
 let wallNow = 0;
+function wrapHidden(el: HTMLElement): void {
+  const track = document.createElement("div");
+  track.setAttribute("data-hidden", "");
+  track.append(el);
+}
 /** An audio graph whose clock follows the ticks unless `frozen`. */
 function graphOf(
   state: string,
@@ -151,6 +156,7 @@ describe("preview trouble", () => {
   });
 
   it("counts nothing while a routed clip plays through a running graph, and notes the graph's rate", () => {
+    expect(previewTrouble().audioRate).toBeUndefined();
     play([clip("audio", "/music.mp3")], 0, 1000, { graph: graphOf("running") });
     const trouble = previewTrouble();
     expect(Object.values(trouble.unheardOn)).toEqual([0, 0, 0, 0, 0]);
@@ -237,6 +243,30 @@ describe("preview trouble", () => {
       startMs: 2_000_000,
     });
     expect(previewTrouble().unheardOn.suspended).toBe(1000);
+  });
+
+  it("ends a gap across a hole in the samples, counting nothing over it", () => {
+    const music = clip("audio", "/music.mp3");
+    const suspended = graphOf("suspended");
+    play([music], 0, 300, { graph: suspended, startMs: 1_000_000 });
+    play([music], 5.3, 300, { graph: suspended, startMs: 1_005_300 });
+    expect(previewTrouble().unheardOn.suspended).toBe(0);
+  });
+
+  it.each([
+    ["at volume 0", (el: HTMLElement) => el.setAttribute("data-volume", "0")],
+    ["on a hidden track", (el: HTMLElement) => wrapHidden(el)],
+    ["in a muted group", (el: HTMLElement) => el.setAttribute("data-audio-group", "muted-bus")],
+  ])("counts nothing unheard for a clip the film keeps silent %s", (_, silence) => {
+    const bus = document.createElement("hf-audio-group");
+    bus.id = "muted-bus";
+    bus.setAttribute("data-hidden", "");
+    document.body.append(bus);
+    const music = clip("audio", "/music.mp3");
+    silence(music.el);
+    play([music], 0, 1000, { graph: graphOf("suspended") });
+    bus.remove();
+    expect(previewTrouble().unheardOn.suspended).toBe(0);
   });
 
   it("counts nothing unheard while the runtime means a clip to be quiet here, but does for one a decoded buffer plays", () => {

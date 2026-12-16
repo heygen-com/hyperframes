@@ -6725,7 +6725,11 @@ export function initSandboxRuntimeModular(): void {
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
           audioGraph: (el) => webAudio.graphFor(el),
-          localSound: (el) => !state.bridgeMuted && !state.mediaOutputMuted && !claimedByParent(el),
+          localSound: (el) =>
+            !state.bridgeMuted &&
+            !state.mediaOutputMuted &&
+            state.bridgeVolume > 0 &&
+            !claimedByParent(el),
         });
         noteTimingTick({
           nowMs,
