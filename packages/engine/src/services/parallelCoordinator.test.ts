@@ -7,6 +7,7 @@ import {
   calculateOptimalWorkers,
   computeWorkerSizing,
   createPoolFailureHandler,
+  poolRepresentativeFailure,
   distributeFrames,
   distributeFramesInterleaved,
   expectedFramesForTask,
@@ -767,6 +768,25 @@ describe("isPoolFatalWorkerFailure", () => {
     expect(isPoolFatalWorkerFailure(failure("authoring"), true)).toBe(true);
     // Cancelled means the pool is already aborting: nothing to propagate.
     expect(isPoolFatalWorkerFailure(failure("cancelled"), true)).toBe(false);
+  });
+});
+
+describe("poolRepresentativeFailure", () => {
+  const failure = (kind: CaptureFailure["kind"]) => new CaptureFailure({ kind, message: kind });
+
+  it("names the worker whose page stalled, though a peer's timeout reached the pool first", () => {
+    const timeout = failure("timeout");
+    const busyPage = failure("authoring");
+    expect(poolRepresentativeFailure([{ failure: timeout }, { failure: busyPage }], timeout)).toBe(
+      busyPage,
+    );
+  });
+
+  it("keeps the first fatal failure when no page is at fault", () => {
+    const first = failure("timeout");
+    expect(poolRepresentativeFailure([{ failure: failure("io") }, { failure: first }], first)).toBe(
+      first,
+    );
   });
 });
 

@@ -89,6 +89,8 @@ export async function settlePageResponsivenessFailure(
 // Below the capture stall window (60 s), so the watchdog names a page that never answers first.
 export const DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS = 45_000;
 export const PING_EVERY_MS = 5_000;
+// Node fires a timer up to 1 ms early as performance.now() counts, so a full interval can read 4999.x ms.
+const TIMER_EARLY_MS = 1;
 const BUSY_STACK_WAIT_MS = 2_000;
 const BUSY_STACK_FRAMES = 5;
 // Any frame outside the engine's own scripts prints as "page", with no URL or function name of the customer's.
@@ -172,7 +174,7 @@ export function watchPageResponsive(
   };
   const check = (session: CDPSession) => {
     if (pinging) {
-      if (clock.idle(pingEveryMs) < timeoutMs) return;
+      if (clock.idle(pingEveryMs) + TIMER_EARLY_MS < timeoutMs) return;
       clearInterval(timer);
       const busyStack = readBusyStack(session);
       onUnresponsive(busyStack);
@@ -255,7 +257,10 @@ export function watchPageResponsive(
         const follow = (answered: boolean) =>
           answered ? finish(0) : probes.has(cancel) && void pinging?.then(follow);
         void pinging!.then(follow);
-        wait = setTimeout(() => finish(idleAfter(false)), pingEveryMs - out);
+        wait = setTimeout(
+          () => finish(idleAfter(false)),
+          Math.ceil(pingEveryMs - out) + TIMER_EARLY_MS,
+        );
       }, 20);
     });
   const settle = (): Promise<void> =>

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Page } from "puppeteer-core";
 import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
 import {
@@ -242,6 +242,38 @@ describe("watchPageResponsive", () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(await verdict).toBe(session.pageUnresponsive);
     expect(session.pageUnresponsive).toBeInstanceOf(PageScriptBusyError);
+  });
+
+  /** performance.now() a whole ms behind from 10 s on: what a timer that fires early reads. */
+  function timersFireEarlyFrom10s() {
+    const start = Date.now();
+    vi.spyOn(performance, "now").mockImplementation(() => {
+      const at = Date.now() - start;
+      return at - (at >= 10_000 ? 1 : 0);
+    });
+    onTestFinished(() => vi.restoreAllMocks());
+  }
+
+  it("trips one interval after its unanswered ping even when the check's timer fires early", async () => {
+    timersFireEarlyFrom10s();
+    const { page } = pageThat("never");
+    const onUnresponsive = vi.fn();
+    const watch = watchPageResponsive(page, { timeoutMs: 5_000, onUnresponsive });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+    watch.stop();
+  });
+
+  it("calls the page silent at the end of its interval even when the probe's timer fires early", async () => {
+    timersFireEarlyFrom10s();
+    const { page } = pageThat("never");
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(6_000);
+    let silentMs: number | undefined;
+    void watch.silence().then((ms) => (silentMs = ms));
+    await vi.advanceTimersByTimeAsync(4_100);
+    expect(silentMs).toBeGreaterThanOrEqual(5_000);
+    watch.stop();
   });
 
   it("stops pinging once stopped, and a limit of 0 turns it off", async () => {

@@ -1109,6 +1109,18 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
   return session.browserConsoleBuffer.filter((line) => line.includes("PAGEERROR"));
 }
 
+/** A worker whose own page stalled the pool explains it; a peer's timeout is only the shared abort, even if first. */
+export function poolRepresentativeFailure(
+  errors: readonly Pick<WorkerResult, "failure">[],
+  firstFatal: CaptureFailure | undefined,
+): CaptureFailure | undefined {
+  return (
+    errors.find((result) => result.failure?.kind === "authoring")?.failure ??
+    firstFatal ??
+    errors.find((result) => result.failure)?.failure
+  );
+}
+
 /**
  * The pool's single failure gate. Both halves of the contract the streaming
  * stage relies on live here so they can be pinned without a browser: the
@@ -1476,8 +1488,7 @@ export async function executeParallelCapture(
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
     const errorMessages = formatPoolFailure(errors);
-    const representative =
-      failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
+    const representative = poolRepresentativeFailure(errors, failureHandler.firstFatalFailure());
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
     // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
     const poolReason =
