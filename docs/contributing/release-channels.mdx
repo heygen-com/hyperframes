@@ -48,6 +48,8 @@ The publish workflow checks out the exact PR merge SHA, verifies it before publi
 
 Within five minutes of the merge, check that the approval is there to give: `gh api repos/heygen-com/hyperframes/actions/runs/<run id>/pending_deployments` lists `npm-publish`. GitHub can show the job as waiting while that list is empty, and then nothing can approve it. If so, cancel the run, re-run only the Publish job (`gh api -X POST repos/heygen-com/hyperframes/actions/jobs/<Publish job id>/rerun`), and approve its fresh request. GitHub refuses the run-level and failed-jobs reruns after a cancel. The job rerun reuses the bundle the run's pack job built.
 
+A run packed before a check it should have passed landed on `main` still waits at that approval. Reject its pending deployment, never approve it, and start a fresh run: rerun the release's own merged-PR event, or for a prerelease push a new tag.
+
 If that workflow needs recovery, rerun its original merged-PR event. Stable tag pushes and manual dispatches do not publish, so recovery cannot select a different commit.
 
 For hotfixes, branch from the last stable tag, cherry-pick only the fix, publish the patch release, then merge or cherry-pick the same fix back into the prerelease branch.
