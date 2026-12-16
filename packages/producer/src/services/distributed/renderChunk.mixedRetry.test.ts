@@ -11,11 +11,20 @@ const stage = vi.hoisted(() => ({
   events: [] as string[],
   calls: 0,
   encoders: 0,
+  deferredSignals: [] as Array<AbortSignal | undefined>,
   /** Kept frames in both modes, or only screenshot frames beside a BeginFrame session that wrote none. */
   first: "mixed" as "mixed" | "unused-session",
   /** Holds the first encoder's stop until `releaseStop`. */
   holdStop: false,
   releaseStop: undefined as undefined | (() => void),
+}));
+
+vi.mock("../render/deferredVideoFrames.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../render/deferredVideoFrames.js")>()),
+  extractDeferredFrames: async (input: { signal?: AbortSignal }) => {
+    stage.deferredSignals.push(input.signal);
+    return [];
+  },
 }));
 
 vi.mock("../render/stages/captureStage.js", async (importOriginal) => ({
@@ -73,6 +82,7 @@ beforeEach(() => {
   stage.events = [];
   stage.calls = 0;
   stage.encoders = 0;
+  stage.deferredSignals = [];
   stage.first = "mixed";
   stage.holdStop = false;
   stage.releaseStop = undefined;
@@ -128,4 +138,16 @@ it("keeps a chunk whose kept frames share one mode, though a session that wrote 
   });
   expect(result.captureMode).toBe("screenshot");
   expect(stage.calls).toBe(1);
+});
+
+// fails without the fix: renderChunk drops options.signal before extractDeferredVideoFramesForChunk.
+it("forwards options.signal into deferred video extraction during renderChunk", async () => {
+  stage.first = "unused-session";
+  writeFileSync(join(planDir, "meta/videos.json"), JSON.stringify({ videos: [], extracted: [] }));
+  const cancel = new AbortController();
+  await renderChunk(planDir, 0, join(planDir, "chunk.mp4"), {
+    maxCaptureWorkers: 4,
+    signal: cancel.signal,
+  });
+  expect(stage.deferredSignals).toEqual([cancel.signal]);
 });

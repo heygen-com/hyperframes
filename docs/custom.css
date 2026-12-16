@@ -558,11 +558,6 @@ samp {
     display: none;
   }
 
-  /* Discord: the icon and the live "online" count say enough; the server name only repeats the logo. */
-  #navbar a[href^="https://discord.gg/"] > span.truncate {
-    display: none;
-  }
-
   #navbar a[title="heygen-com/hyperframes"] > span:not(.truncate) {
     display: flex !important;
     color: var(--hf-heading);
@@ -1365,7 +1360,12 @@ div.h-px.bg-gray-100 {
     margin-left: 16px;
   }
 
-  /* The Download pill is ink with paper text, like hyperframes.dev's `.sr-pill`. */
+  #navbar img.nav-logo {
+    height: 1.25rem;
+    width: auto;
+  }
+
+  /* The primary pill is ink with paper text, like hyperframes.dev's `.sr-pill`. */
   #navbar a.group > span.bg-primary-dark {
     background: var(--hf-heading) !important;
     border-radius: 999px;

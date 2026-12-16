@@ -8,6 +8,7 @@ import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
 import { primeFrameToken } from "../lib/frameToken";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
+import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
@@ -380,6 +381,80 @@ describe("preview errors", () => {
   });
 });
 
+describe("a first load whose page the server is still building", () => {
+  const shownError = (host: HTMLElement) =>
+    host.querySelector('[data-testid="composition-preview-error"]') !== null;
+  const timedOut = new CustomEvent("error", {
+    detail: { message: "Composition timeline not found after 90s" },
+  });
+
+  /** The player's frame, connected under its addressed player, still on its first blank document. */
+  async function blankFramePlayer() {
+    vi.useFakeTimers();
+    onPlayerConnect = (next) => {
+      const frame = next.iframeElement;
+      next.shadowRoot!.append(frame);
+      Object.defineProperty(frame, "contentDocument", {
+        value: { URL: "about:blank", readyState: "complete" },
+        configurable: true,
+      });
+    };
+    const mounted = await mountPlayer();
+    const arrive = () =>
+      Object.defineProperty(mounted.player.iframeElement, "contentDocument", {
+        value: { URL: "http://localhost/api/projects/demo/preview", readyState: "complete" },
+        configurable: true,
+      });
+    return { ...mounted, arrive };
+  }
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  afterEach(() => void vi.useRealTimers());
+
+  // fails without the fix: the player's own limit passed while the page was still being built, and Studio showed
+  // "Composition timeline not found" for a film that came up once its page arrived.
+  it("keeps waiting past the player's limit, and comes up once its page arrives", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(30_000);
+    expect(shownError(host)).toBe(false);
+
+    arrive();
+    await wait(1_000);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+  });
+
+  it("fails once its page arrived and its timeline still did not come within the player's limit", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    arrive();
+    await wait(1_000);
+    expect(shownError(host)).toBe(false);
+
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails once the server's own page deadline and the player's limit pass with the page never sent", async () => {
+    const { host, player } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(STUDIO_PREVIEW_PAGE_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+
+    await wait(2 * LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails at the player's limit when the page has already arrived", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    arrive();
+    act(() => void player.dispatchEvent(timedOut));
+    expect(shownError(host)).toBe(true);
+  });
+});
+
 describe("a host's sandbox origin", () => {
   const token = "T".repeat(43);
   /** Tickets in the form the server mints them: 43 base64url characters. */
@@ -407,6 +482,24 @@ describe("a host's sandbox origin", () => {
   afterEach(() => {
     primeFrameToken(null);
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: the sealed frame got its address only after the page's own ticket read answered.
+  it("sets a primed sealed preview's address in the turn it mounts, with no token or ticket read first", async () => {
+    let answer!: (response: Response) => void;
+    const lookups = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)));
+    primeFrameToken({ projectId: "demo", token, ticket: TICKET });
+    await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
+    expect(lookups.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/projects/demo/frame-token",
+    ]);
+    answer({ ok: true, json: async () => ({ token }) } as Response);
   });
 
   // fails without the fix: a read that rejected left the attempt open, with no player, failure or Retry.
@@ -1610,6 +1703,21 @@ describe("ready to show", () => {
 
     shaderState(el, true);
     expect(onReadyToShowChange).toHaveBeenLastCalledWith(false);
+  });
+
+  // fails without the fix: a reload waited for every transition to warm, which outlasts its budget on slow machines.
+  it("lets a reload's player show while its shader transitions warm, under the player's own card", async () => {
+    const onReadyToShowChange = vi.fn();
+    const { player } = await mountPlayer({ onReadyToShowChange, readyWhileShaderWarms: true });
+    const el = player as TestHyperframesPlayer;
+
+    loadAndReady(el);
+    await twoFrames();
+    expect(onReadyToShowChange).not.toHaveBeenCalledWith(true);
+
+    shaderState(el, true);
+    await twoFrames();
+    expect(onReadyToShowChange).toHaveBeenLastCalledWith(true);
   });
 
   it("does not fire for a document that failed to load", async () => {

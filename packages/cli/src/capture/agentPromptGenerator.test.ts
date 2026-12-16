@@ -27,6 +27,16 @@ describe("generateAgentPrompt", () => {
     expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toBe(prompt);
   });
 
+  it("tells the agent how a captured animation is saved and which player build plays it", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-agent-prompt-"));
+    generateAgentPrompt(dir, "https://example.com", tokens, undefined, false, true);
+    const prompt = readFileSync(join(dir, "AGENTS.md"), "utf8");
+    expect(prompt).toContain("`extracted/lottie-manifest.json`");
+    expect(prompt).toContain("plain keyframe data");
+    expect(prompt).toContain("light build of lottie-web");
+    expect(prompt).toContain("rendererSettings: { runExpressions: false }");
+  });
+
   it("keeps text the page chose out of the agent files", () => {
     dir = mkdtempSync(join(tmpdir(), "hf-agent-prompt-"));
     const page = {

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { CACHE_DIR_NAME as PROXY_CACHE_DIR_NAME } from "@hyperframes/studio-server/proxy-transcoder";
 import type { CheckOptions, CheckReport } from "./checkTypes.js";
 import { readRecordTail, writeRecord } from "./projectRecords.js";
@@ -12,9 +13,18 @@ const TOOL_OWNED = new Set([
   "cache",
   "history-id",
   "video-state.json",
+  "video-state.json.bak",
   "video-state-lock",
   "project.lock",
 ]);
+
+function isToolOwned(name: string): boolean {
+  return (
+    TOOL_OWNED.has(name) ||
+    name.startsWith("video-state.json.invalid-") ||
+    (name.startsWith("video-state.json") && isAtomicTempPath(name))
+  );
+}
 // Bigger files (video, audio) are not read: size, mtime and ctime (which a tool cannot restore) stand for them.
 const HASH_CONTENT_UP_TO = 2 * 1024 * 1024;
 // Environment that changes what a check loads or how long it waits, so it is part of the key.
@@ -62,7 +72,7 @@ function hashTree(dir: string, prefix: string, hash: ReturnType<typeof createHas
   );
   for (const entry of entries) {
     if (entry.name === ".git" || entry.name === PROXY_CACHE_DIR_NAME) continue;
-    if (prefix === `${PROJECT_STATE_DIR}/` && TOOL_OWNED.has(entry.name)) continue;
+    if (prefix === `${PROJECT_STATE_DIR}/` && isToolOwned(entry.name)) continue;
     if (entry.name === "node_modules")
       throw new Uncacheable("node_modules can hold code the page runs");
     const path = join(dir, entry.name);

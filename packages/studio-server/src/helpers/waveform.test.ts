@@ -10,6 +10,8 @@ describe("buildWaveformCacheKey", () => {
   it("is stable for the same file", () => {
     const a = buildWaveformCacheKey("assets/music-bed.m4a", { size: 4187869, mtimeMs: 1000 });
     const b = buildWaveformCacheKey("assets/music-bed.m4a", { size: 4187869, mtimeMs: 1000 });
+    expect(typeof a).toBe("string");
+    expect(a.length).toBeGreaterThan(0);
     expect(a).toBe(b);
   });
 

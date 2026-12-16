@@ -6,7 +6,7 @@ description: "Connect a same-origin composition iframe to the SDK for hit-testin
 The SDK's `PreviewAdapter` interface decouples the editing model from the visual surface. For browser-based editors, `createIframePreviewAdapter` bridges the SDK to a same-origin `<iframe>` containing the composition, giving you synchronous hit-testing, 60fps drag preview, and selection management — all without touching the model until the user commits.
 
 <Note>
-  The iframe must be same-origin (e.g. `srcdoc` or a `blob:` URL). Cross-origin iframe access throws a `DOMException`; the adapter does not guard this, so enforcing same-origin is the caller's responsibility.
+  This guide uses the same-origin adapter, which gives the composition's scripts full access to your page. For a composition you did not write, use [`createSealedIframePreviewAdapter`](/sdk/reference/adapters#createsealediframepreviewadapter): the frame is sandboxed, and hit-tests become `await preview.pickAt(x, y)`.
 </Note>
 
 ## Embedding the composition

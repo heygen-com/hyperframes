@@ -1,7 +1,13 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
-import { fetchDocumentTicket, previewUnderFrameToken, primeFrameToken } from "./frameToken";
+import {
+  PRIMED_TICKET_MS,
+  fetchDocumentTicket,
+  previewUnderFrameToken,
+  primeFrameToken,
+} from "./frameToken";
+import { setPreviewStageUnseen } from "./seenTimeout";
 
 const LOOKUP_DEADLINE_MS = loadLimitMs();
 
@@ -96,6 +102,79 @@ it("gives up on a token lookup that never answers at the deadline, and hands bac
   }
 });
 
+/** A lookup that never answers, and whether it has settled yet. */
+function pendingLookup() {
+  answer("pending");
+  const lookup = { settled: false, loaded: previewUnderFrameToken("/api/projects/demo/preview") };
+  void lookup.loaded.then(() => (lookup.settled = true));
+  return lookup;
+}
+
+function stubVisibility(initial: DocumentVisibilityState) {
+  let state = initial;
+  vi.spyOn(document, "visibilityState", "get").mockImplementation(() => state);
+  return (next: DocumentVisibilityState) => {
+    state = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
+}
+
+// fails without the fix: the deadline ran while the window was hidden, so a hidden sealed load gave up.
+it("does not give up on a lookup while the window is hidden, and gives up a full deadline after it shows", async () => {
+  vi.useFakeTimers();
+  try {
+    const show = stubVisibility("hidden");
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    show("visible");
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS - 1);
+    expect(lookup.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a deadline that came due while the computer slept gave up before the page drew a frame.
+it("does not give up on a lookup whose deadline passes before a frame is drawn, and starts it over at the next frame", async () => {
+  vi.useFakeTimers();
+  try {
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      frames.push(callback),
+    );
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    vi.mocked(window.requestAnimationFrame).mockRestore();
+    for (const frame of frames.splice(0)) frame(performance.now());
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: the lookup's deadline ignored a covered stage, which the reload's own wait honours.
+it("does not give up on a lookup while the preview's stage is unseen, and gives up once it is seen", async () => {
+  vi.useFakeTimers();
+  let unseen = true;
+  const forget = setPreviewStageUnseen(() => unseen);
+  try {
+    const lookup = pendingLookup();
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS * 3);
+    expect(lookup.settled).toBe(false);
+    unseen = false;
+    await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
+    await expect(lookup.loaded).resolves.toBeNull();
+  } finally {
+    forget();
+    vi.useRealTimers();
+  }
+});
+
 const answerInTurn = (tokens: unknown[]) =>
   vi
     .spyOn(globalThis, "fetch")
@@ -155,4 +234,53 @@ it("never loads under a primed token outside the server's form", async () => {
   await expect(previewUnderFrameToken("/api/projects/demo/preview")).resolves.toBe(
     `/api/projects/demo/preview/~${CURRENT}`,
   );
+});
+
+const TICKET = { ticket: "K".repeat(43), secret: "S".repeat(43) };
+
+// fails without the fix: a sealed preview always waited for the ticket endpoint, which never answers here.
+it("takes the ticket a host primed beside the token once, without asking the ticket endpoint", async () => {
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "my film", token: PRIMED, ticket: TICKET });
+  await expect(fetchDocumentTicket("/api/projects/my%20film/preview")).resolves.toEqual(TICKET);
+  expect(fetch).not.toHaveBeenCalled();
+
+  void fetchDocumentTicket("/api/projects/my%20film/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/my%20film/preview-ticket", expect.anything());
+});
+
+it("asks for a fresh ticket in place of one primed for another project, misshapen, or held too long", async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = answer("pending");
+    const asks = () =>
+      fetch.mock.calls.filter(([url]) => String(url).endsWith("/preview-ticket")).length;
+    primeFrameToken({ projectId: "old", token: PRIMED, ticket: TICKET });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: { ticket: "t", secret: "s" } });
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    primeFrameToken({ projectId: "demo", token: PRIMED, ticket: TICKET });
+    vi.advanceTimersByTime(PRIMED_TICKET_MS);
+    void fetchDocumentTicket("/api/projects/demo/preview");
+    expect(asks()).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+// fails without the fix: a host that primed a spent ticket again had it handed out again, and the page loaded refused.
+it("never hands out a ticket it already handed out, even when a host primes it again", async () => {
+  const SPENT = { ticket: "D".repeat(43), secret: "E".repeat(43) };
+  const fetch = answer("pending");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  await expect(fetchDocumentTicket("/api/projects/demo/preview")).resolves.toEqual(SPENT);
+  primeFrameToken({
+    projectId: "other",
+    token: PRIMED,
+    ticket: { ...SPENT, ticket: "O".repeat(43) },
+  });
+  await fetchDocumentTicket("/api/projects/other/preview");
+  primeFrameToken({ projectId: "demo", token: PRIMED, ticket: SPENT });
+  void fetchDocumentTicket("/api/projects/demo/preview");
+  expect(fetch).toHaveBeenCalledWith("/api/projects/demo/preview-ticket", expect.anything());
 });

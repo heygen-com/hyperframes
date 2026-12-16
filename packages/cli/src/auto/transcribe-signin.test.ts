@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type Clip, wordsOf } from "./clip.js";
 import { useCli } from "./cutouts.js";
@@ -75,7 +76,7 @@ describe.runIf(hasTools)("transcribing on HeyGen with no sign-in", () => {
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
     vi.stubEnv("CI", "1");
-    useCli("bun", ["run", cliEntry]);
+    useCli(() => [findTrustedExecutable("bun") ?? "bun", ["run", cliEntry]]);
     const given: Clip = {
       src: "clip.wav",
       path: clip,

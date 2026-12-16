@@ -1,19 +1,24 @@
 import { stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
-import { servesProjectPath } from "../helpers/outsideFile.js";
+import { servesProjectMedia } from "../helpers/outsideFile.js";
 import type { Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
 import {
   decodeAudioPeaks,
   buildWaveformCacheKey,
   readCachedPeaks,
-  writeWaveformCache,
+  scheduleWaveformCacheWrite,
+  type WriteWaveformCacheOptions,
 } from "../helpers/waveform.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { decodeShared } from "../helpers/audioDecodes.js";
 import { registerPcmRoutes } from "./pcm.js";
 
-export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): void {
+export function registerWaveformRoutes(
+  api: Hono,
+  adapter: StudioApiAdapter,
+  cacheOptions?: WriteWaveformCacheOptions,
+): void {
   registerPcmRoutes(api, adapter);
   api.get("/projects/:id/waveform/*", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
@@ -22,7 +27,7 @@ export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): vo
     const assetPath = requestSubPath(c.req.url, "projects/:id/waveform");
     if (assetPath === null) return c.json({ error: "file not found" }, 404);
     const audioPath = resolve(project.dir, assetPath);
-    if (!(await servesProjectPath(adapter, project.dir, audioPath))) {
+    if (!(await servesProjectMedia(adapter, project.dir, audioPath))) {
       return c.json({ error: "file not found" }, 404);
     }
     const stats = await stat(audioPath).catch(() => undefined);
@@ -46,12 +51,7 @@ export function registerWaveformRoutes(api: Hono, adapter: StudioApiAdapter): vo
       return c.json({ error: "failed to decode audio" }, 500);
     }
 
-    try {
-      writeWaveformCache(cachePath, peaks);
-    } catch {
-      // cache write failure is non-fatal
-    }
-
+    scheduleWaveformCacheWrite(cachePath, peaks, cacheOptions);
     return c.json({ peaks });
   });
 }

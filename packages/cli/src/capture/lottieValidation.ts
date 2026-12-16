@@ -59,6 +59,61 @@ export function validLottieJson(source: string): boolean {
   }
 }
 
+export function plainLottieJson(source: string): string | null {
+  if (!validLottieJson(source)) return null;
+  const value: unknown = JSON.parse(source);
+  if (!record(value)) return null;
+  delete value.segments;
+  dropExpressions(value);
+  embeddedAssetsOnly(value);
+  if (record(value.fonts)) dropFontFiles(value.fonts);
+  return JSON.stringify(value);
+}
+
+function embeddedAssetsOnly(animation: Record<string, unknown>): void {
+  if ("assets" in animation) animation.assets = records(animation.assets);
+  for (const asset of records(animation.assets)) embeddedDataOnly(asset);
+  for (const [, slot] of jsonChildren(animation.slots)) {
+    if (record(slot) && record(slot.p)) embeddedDataOnly(slot.p);
+  }
+}
+
+function dropFontFiles(fonts: Record<string, unknown>): void {
+  if ("list" in fonts) fonts.list = records(fonts.list);
+  for (const font of records(fonts.list)) if ("fPath" in font) font.fPath = "";
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.filter(record) : [];
+}
+
+function keyframeNumbers(value: unknown): boolean {
+  return (
+    typeof value === "number" ||
+    record(value) ||
+    (Array.isArray(value) && value.every((item) => typeof item === "number"))
+  );
+}
+
+function dropExpressions(root: unknown): void {
+  const pending = [root];
+  while (pending.length) {
+    const value = pending.pop();
+    if (record(value) && "x" in value && !keyframeNumbers(value.x)) delete value.x;
+    for (const [, child] of jsonChildren(value)) pending.push(child);
+  }
+}
+
+const EMPTY_DATA_FILE = "data:application/json,{}";
+
+function embeddedDataOnly(asset: Record<string, unknown>): void {
+  if (asset.t === 3) asset.p = EMPTY_DATA_FILE;
+  if (!("p" in asset) && !("u" in asset)) return;
+  asset.u = "";
+  asset.e = 1;
+  if (typeof asset.p !== "string" || !/^data:/i.test(asset.p)) asset.p = "";
+}
+
 function validLottieTiming(value: Record<string, unknown>): boolean {
   if (value.fr !== undefined && (typeof value.fr !== "number" || value.fr <= 0 || value.fr > 240))
     return false;

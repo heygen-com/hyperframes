@@ -6,9 +6,13 @@ import { join } from "node:path";
 import { registerPeakRoutes } from "./peaks";
 import { AUDIO_DECODE_LIMIT } from "../helpers/audioDecodes";
 import { stubAdapter } from "./stubAdapter.test-helpers";
+import { withPrivateFilesAndStudioPreparedFile } from "./privateMedia.test-helpers";
 
 const dirs: string[] = [];
-afterEach(() => {
+const pendingCacheWrites: Promise<void>[] = [];
+const cache = { track: (done: Promise<void>) => void pendingCacheWrites.push(done) };
+afterEach(async () => {
+  await Promise.allSettled(pendingCacheWrites.splice(0));
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -19,7 +23,7 @@ function setup(decode: (path: string) => Promise<number[]>) {
   mkdirSync(join(dir, "media"));
   writeFileSync(join(dir, "media", "talk.mp4"), "video");
   const app = new Hono();
-  registerPeakRoutes(app, stubAdapter(dir), decode);
+  registerPeakRoutes(app, stubAdapter(dir), decode, cache);
   return app;
 }
 
@@ -77,7 +81,7 @@ describe("GET /projects/:id/peaks/*", () => {
     const files = Array.from({ length: AUDIO_DECODE_LIMIT * 2 }, (_, i) => `clip-${i}.wav`);
     for (const file of files) writeFileSync(join(dir, file), "audio");
     const app = new Hono();
-    registerPeakRoutes(app, stubAdapter(dir), decode);
+    registerPeakRoutes(app, stubAdapter(dir), decode, cache);
 
     const gone = files.map(() => new AbortController());
     const requests = files.map((file, i) =>
@@ -121,5 +125,25 @@ describe("GET /projects/:id/peaks/*", () => {
     expect(
       (await app.request("http://localhost/projects/p/peaks/..%2F..%2Fetc%2Fpasswd")).status,
     ).toBe(404);
+  });
+
+  // fails without the fix: a private file's peaks were decoded and returned to the project's script.
+  it("answers a private file exactly as a missing one, and still decodes Studio's own prepared file", async () => {
+    const decode = vi.fn(async () => [0.5]);
+    const dir = mkdtempSync(join(tmpdir(), "hf-peaks-private-"));
+    dirs.push(dir);
+    const app = new Hono();
+    registerPeakRoutes(app, stubAdapter(dir), decode, cache);
+    const missing = await app.request("http://localhost/projects/p/peaks/nothing.wav");
+    const missingBody = await missing.json();
+    for (const path of await withPrivateFilesAndStudioPreparedFile(dir)) {
+      const res = await app.request(`http://localhost/projects/p/peaks/${path}`);
+      expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
+    }
+    expect(decode).not.toHaveBeenCalled();
+    const ok = await app.request(
+      "http://localhost/projects/p/peaks/.hyperframes/prepared-assets/gif/ok.wav",
+    );
+    expect(await ok.json()).toEqual({ binSeconds: 0.05, bins: [0.5] });
   });
 });

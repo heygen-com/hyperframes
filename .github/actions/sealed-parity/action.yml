@@ -1,19 +1,30 @@
 name: Sealed parity
-description: Runs each manifest row's tests unsealed and sealed, compares the two, and gates Studio's default (after setup-test-workspace).
+description: Reads each manifest row's unsealed and sealed verdicts (from precomputed Vitest JSON reports or a direct run), compares the two, and gates Studio's default.
 inputs:
   edit-accuracy-gates:
     description: A folder holding the edit accuracy gate's unsealed/gate.json and sealed/cross/gate.json, where both ran.
+    default: ""
+  reports-dir:
+    description: Optional folder holding precomputed Vitest JSON reports (e.g. from test-studio shards) that already ran both modes.
     default: ""
 runs:
   using: composite
   steps:
     - shell: bash
       run: node scripts/ci/sealed-parity.mjs check
-    - shell: bash
+    - if: inputs.reports-dir != ''
+      shell: bash
+      env:
+        GATES: ${{ inputs.edit-accuracy-gates }}
+        REPORTS: ${{ inputs.reports-dir }}
+      run: node scripts/ci/sealed-parity.mjs from-reports "$REPORTS" "$RUNNER_TEMP/unsealed.json" "$RUNNER_TEMP/sealed.json" --edit-accuracy-unsealed "$GATES/unsealed/gate.json" --edit-accuracy-sealed "$GATES/sealed/cross/gate.json"
+    - if: inputs.reports-dir == ''
+      shell: bash
       env:
         GATES: ${{ inputs.edit-accuracy-gates }}
       run: node scripts/ci/sealed-parity.mjs run unsealed "$RUNNER_TEMP/unsealed.json" --edit-accuracy "$GATES/unsealed/gate.json"
-    - shell: bash
+    - if: inputs.reports-dir == ''
+      shell: bash
       env:
         GATES: ${{ inputs.edit-accuracy-gates }}
       run: node scripts/ci/sealed-parity.mjs run sealed "$RUNNER_TEMP/sealed.json" --edit-accuracy "$GATES/sealed/cross/gate.json"

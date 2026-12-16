@@ -26,6 +26,16 @@ function getWithHost(port: number, path: string, host: string): Promise<Answer> 
   });
 }
 
+const INERT_REFUSAL = {
+  "content-type": "text/plain; charset=utf-8",
+  "x-content-type-options": "nosniff",
+  "cache-control": "no-store",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+  "content-security-policy": "sandbox; default-src 'none'; frame-ancestors 'none'",
+  "x-frame-options": "DENY",
+};
+
 describe("createFileServer Host and framing", () => {
   let projectDir: string;
   let server: FileServerHandle | undefined;
@@ -89,6 +99,28 @@ describe("createFileServer Host and framing", () => {
     expect(response.headers.get("content-security-policy")).toBe("frame-ancestors 'self'");
     expect(response.headers.get("x-frame-options")).toBe("SAMEORIGIN");
   });
+
+  // fails without the fix: the page and its files were served whatever the query carried.
+  it.each(["/index.html?code=c&state=s", "/?code=c", "/style.css?state=s", "/missing.html?code=c"])(
+    "refuses %s as play and present do, on any Host",
+    async (path) => {
+      const { port } = await serve();
+      for (const host of [`127.0.0.1:${port}`, `rebound.example:${port}`]) {
+        const answer = await getWithHost(port, path, host);
+        expect(answer.status).toBe(404);
+        expect(answer.headers).toMatchObject(INERT_REFUSAL);
+        expect(answer.body).toBe("Not found");
+      }
+    },
+  );
+
+  it.each(["/index.html?codec=h264&statement=1", "/style.css?v=2", "/index.html?CODE=c"])(
+    "still serves %s",
+    async (path) => {
+      const { port } = await serve();
+      expect((await getWithHost(port, path, `127.0.0.1:${port}`)).status).toBe(200);
+    },
+  );
 });
 
 describe("createFileServer render seek settings", () => {

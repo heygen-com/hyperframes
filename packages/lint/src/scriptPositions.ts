@@ -97,3 +97,43 @@ export function containingCallOffset(
   }
   return start;
 }
+
+function callChainRootSource(scriptContent: string, node: Node): string | null {
+  let current: Node | undefined = node;
+  while (current?.type === "CallExpression") {
+    const callee: CallExpression["callee"] = (current as CallExpression).callee;
+    current = callee.type === "MemberExpression" ? callee.object : undefined;
+  }
+  return current ? scriptContent.slice(current.start, current.end).trim() : null;
+}
+
+/** Source offset of a `<timelineName>.<method>(...)` call matching `targetSelector` when literal. */
+export function timelineCallOffset(
+  script: ExtractedBlock,
+  timelineName: string,
+  method: string,
+  targetSelector: string,
+  occurrenceIndex = 0,
+): number | undefined {
+  const matching: Array<{ call: CallExpression; offset: number }> = [];
+  for (const call of callsFor(script)) {
+    const { callee } = call;
+    if (
+      callee.type !== "MemberExpression" ||
+      callee.computed ||
+      callee.property.type !== "Identifier" ||
+      callee.property.name !== method
+    ) {
+      continue;
+    }
+    if (callChainRootSource(script.content, callee.object) !== timelineName) continue;
+    matching.push({ call, offset: callee.property.start });
+  }
+  matching.sort((a, b) => a.offset - b.offset);
+  const literalMatch = matching.filter(({ call }) => {
+    const first = call.arguments[0];
+    return first?.type === "Literal" && first.value === targetSelector;
+  });
+  const pool = literalMatch.length > 0 ? literalMatch : matching;
+  return pool[occurrenceIndex]?.offset ?? pool[0]?.offset;
+}

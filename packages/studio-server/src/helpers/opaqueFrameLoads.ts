@@ -9,6 +9,8 @@ import {
   PREVIEW_EXPOSED_HEADERS,
   PROXY_WAIT_ALLOWED_HEADERS,
 } from "./captureLoads.js";
+import { namesPage } from "./requestIdentity.js";
+import { PREVIEW_STREAM_HEADER, transformStreamedPreviewTail } from "./streamPreviewShell.js";
 
 const ANY_FILE_THE_PREVIEW_SERVES = /./;
 const GRANTED_TYPES = new Map([
@@ -88,13 +90,19 @@ function withSeekReapplyArmedForAnyEdit(html: string): string {
 }
 
 async function underToken(res: Response, headers: Headers, projectId: string, token: string) {
-  if (res.status !== 200 || !headers.get("content-type")?.startsWith("text/html"))
+  if (res.status !== 200 || !namesPage(headers.get("content-type")))
     return new Response(res.body, { status: res.status, headers });
   const base = previewBase(projectId);
+  const rewrite = (html: string) =>
+    withSeekReapplyArmedForAnyEdit(html.replaceAll(base, `${base}~${token}/`));
   headers.delete("content-length");
-  const rebased = (await res.text()).replaceAll(base, `${base}~${token}/`);
-  const html = withSeekReapplyArmedForAnyEdit(rebased);
-  return new Response(html, { status: res.status, headers });
+  if (headers.get(PREVIEW_STREAM_HEADER) === "1" && res.body) {
+    return new Response(transformStreamedPreviewTail(res.body, rewrite), {
+      status: res.status,
+      headers,
+    });
+  }
+  return new Response(rewrite(await res.text()), { status: res.status, headers });
 }
 
 export function relativeTokenPath(url: URL, token: string): string {
@@ -115,6 +123,11 @@ const tabOutlivedItsToken = (c: Context) =>
 const frameTokenLoads = new WeakSet<Request>();
 
 export const loadedThroughFrameToken = (request: Request) => frameTokenLoads.has(request);
+
+export function asSameFrameTokenLoad(from: Request, copy: Request): Request {
+  if (frameTokenLoads.has(from)) frameTokenLoads.add(copy);
+  return copy;
+}
 
 // Every opaque frame sends `Origin: null`, so the grant goes only to `preview/~<token>/` paths, which only the
 // Studio's own pages can learn. The token path serves the plain path's response, its document re-based under the token.

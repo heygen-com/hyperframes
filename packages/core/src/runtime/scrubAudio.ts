@@ -1,5 +1,6 @@
 // Plays a brief slice of the music track while Studio drags the playhead, like an NLE scrub. Repeated calls keep it
 // playing; it pauses 140 ms after the last one and gives the element back its muted state and volume.
+import { setRuntimeVolume } from "./runtimeVolume";
 import { previewElementFinder, type PreviewTarget } from "../studioPreviewMark";
 import { isAudioElement } from "./domRealm";
 import { mediaElementTime } from "./mediaClock";
@@ -36,7 +37,7 @@ export function createScrubAudio({ lease, release }: PausedMediaLease) {
     try {
       el.pause();
       if (prevMuted !== null) el.muted = prevMuted;
-      if (prevVolume !== null) el.volume = prevVolume;
+      if (prevVolume !== null) setRuntimeVolume(el, prevVolume);
     } catch {
       /* ignore */
     }
@@ -53,7 +54,7 @@ export function createScrubAudio({ lease, release }: PausedMediaLease) {
     lease(el);
     try {
       el.muted = false;
-      el.volume = SCRUB_VOLUME * volume;
+      setRuntimeVolume(el, SCRUB_VOLUME * volume);
       if (Math.abs(el.currentTime - time) > 0.04) el.currentTime = mediaElementTime(time);
       if (el.paused) void el.play().catch(() => {});
     } catch {

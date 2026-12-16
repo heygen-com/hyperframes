@@ -68,7 +68,7 @@ function publish(temp, path) {
 const WINDOWS_HOLD = new Set(["EPERM", "EACCES", "EBUSY"]);
 const HOLD_BACKOFF_MS = [10, 20, 40, 80, 160, 320, 640];
 
-function renameRidingWindowsHolds(from, to) {
+export function renameRidingWindowsHolds(from, to) {
   for (let attempt = 0; ; attempt++) {
     try {
       return renameSync(from, to);

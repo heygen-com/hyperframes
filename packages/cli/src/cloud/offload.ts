@@ -142,11 +142,18 @@ export type UploadableFile = { filename: string; contentType: string } & (
   | { path: string; size: number }
 );
 
+export interface OffloadUploadInfo {
+  relativePath: string;
+}
+
 export interface OffloadOptions {
   /** Cache key namespace, so assets from one API host are never reused on another. */
   apiBaseUrl: string;
   /** Absent on a dry run: nothing is encoded, uploaded or fetched. */
-  upload?: (file: UploadableFile) => Promise<{ asset_id: string; url: string }>;
+  upload?: (
+    file: UploadableFile,
+    info: OffloadUploadInfo,
+  ) => Promise<{ asset_id: string; url: string }>;
   fetchImpl?: typeof fetch;
   cachePath?: string;
   /** The composition the render starts from; its animated GIFs are prepared as video. */
@@ -848,7 +855,7 @@ async function uploadOnce(
   if (plan.preset && !Buffer.isBuffer(staged)) assertUnchanged(staged);
   const size = "bytes" in file ? file.bytes.byteLength : file.size;
   assertFitsAsset(path, file.filename, size);
-  const asset = await upload(file);
+  const asset = await upload(file, { relativePath: path });
   if (!Buffer.isBuffer(staged)) assertUnchanged(staged);
   if (plan.key !== undefined) {
     ctx.cache[plan.key] = { asset_id: asset.asset_id, url: asset.url, size_bytes: size };

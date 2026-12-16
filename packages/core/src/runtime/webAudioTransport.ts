@@ -1,3 +1,4 @@
+import { setRuntimeVolume } from "./runtimeVolume.js";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import {
   attachElementFxChain,
@@ -676,7 +677,7 @@ export class WebAudioTransport {
       // Chrome applies HTMLMediaElement.volume before MediaElementAudioSource.
       // Keep that upstream stage at unity so the existing downstream gain is
       // the single owner of author × user volume and automation.
-      el.volume = 1;
+      setRuntimeVolume(el, 1);
       this._activeSources.push(scheduled);
       this._paused = false;
       return scheduled;
@@ -1253,7 +1254,7 @@ export class WebAudioTransport {
     }
     if (isBufferSource(source)) source.el.muted = source.priorMuted;
     else {
-      source.el.volume = source.priorVolume;
+      setRuntimeVolume(source.el, source.priorVolume);
       // Captured, it has no native output; outside a play it sounds through the destination.
       if (this._ctx && keepsSounding) source.sourceNode.connect(this._ctx.destination);
     }
@@ -1284,7 +1285,7 @@ export class WebAudioTransport {
     for (const source of this._activeSources) {
       if (source.el !== el) continue;
       try {
-        if (source.sourceKind === "media-element") source.el.volume = 1;
+        if (source.sourceKind === "media-element") setRuntimeVolume(source.el, 1);
         source.gainNode.gain.value = clampAudioGain(source.fades ? unfadedVolume : volume);
         source.clipGainNode.gain.value = clampAudioGain(clipGain);
       } catch (err) {

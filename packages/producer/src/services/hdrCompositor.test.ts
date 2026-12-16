@@ -3,8 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { ElementStackingInfo } from "@hyperframes/engine";
+import { encodePng } from "../../../engine/src/utils/alphaBlit.js";
 import {
+  type HdrCompositeContext,
   blitHdrVideoLayer,
+  drawPrecapturedFrame,
   sanitizeTransitionMeta,
   selectDomLayerShowIds,
 } from "./hdrCompositor.js";
@@ -183,5 +186,23 @@ describe("sanitizeTransitionMeta", () => {
     );
     expect(kept).toEqual([{ ...good, shader: "crossfade" }, good, good, good]);
     expect(sanitizeTransitionMeta({ length: 1 }, warn)).toEqual([]);
+  });
+});
+
+describe("drawPrecapturedFrame", () => {
+  it("refuses a precaptured frame of another size than the canvas", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-precaptured-"));
+    try {
+      writeFileSync(
+        join(dir, "frame_000000.png"),
+        encodePng(4, 2, new Uint8Array(4 * 2 * 4).fill(255)),
+      );
+      const ctx = { precapturedFramesDir: dir, width: 2, height: 2, compositeTransfer: "srgb" };
+      expect(() =>
+        drawPrecapturedFrame(ctx as unknown as HdrCompositeContext, 0, Buffer.alloc(2 * 2 * 6)),
+      ).toThrow("precaptured frame 0 is 4x2, the canvas 2x2");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
