@@ -602,7 +602,7 @@ function planTransientResume(
   },
 ): number | null {
   if (ctx.abortSignal?.aborted) return null;
-  const failure = classifyCaptureFailure(error, { signal: ctx.abortSignal });
+  const failure = classifyCaptureFailure(error);
   const missing = findMissingFrameRanges(ctx.rangeFrames, ctx.framesDir, ctx.frameExt);
   const [firstMissing] = missing;
   if (!firstMissing) return null;

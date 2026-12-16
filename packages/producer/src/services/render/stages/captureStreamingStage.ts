@@ -1019,6 +1019,7 @@ export async function runCaptureStreamingStage(
         // The first guard or write failure aborts the drain queue so parked peers reject, not
         // deadlock.
         let parallelDrainError: Error | null = null;
+        let stageOwnFailure = false;
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
@@ -1037,7 +1038,10 @@ export async function runCaptureStreamingStage(
             quiet.reset();
           },
           onError: (e) => {
-            if (!parallelDrainError) parallelDrainError = e;
+            if (!parallelDrainError) {
+              parallelDrainError = e;
+              stageOwnFailure = true;
+            }
             stallController.abort(e);
           },
         });
@@ -1062,6 +1066,7 @@ export async function runCaptureStreamingStage(
             const refusedByOwnStallStop = e === stallController.signal.reason;
             if (!parallelDrainError && !refusedByOwnStallStop) {
               parallelDrainError = e;
+              stageOwnFailure = true;
               if (segmentPool) stallController.abort(e);
               else parallelQueue.abort(e);
             }
@@ -1188,7 +1193,7 @@ export async function runCaptureStreamingStage(
           if (
             !segmentPool &&
             stalled &&
-            !parallelDrainError &&
+            !stageOwnFailure &&
             abortSignal?.aborted !== true &&
             !parallelQueue.isWriting() &&
             writtenFrames > resumeFrom &&

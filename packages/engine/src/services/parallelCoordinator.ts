@@ -441,7 +441,7 @@ export function withParallelWorkerDeadline<T>(
 ): Promise<T> {
   if (signal?.aborted) {
     promise.catch(() => {});
-    return Promise.reject(new Error("Parallel worker cancelled", { cause: signal?.reason }));
+    return Promise.reject(new Error("Parallel worker cancelled", { cause: signal.reason }));
   }
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
