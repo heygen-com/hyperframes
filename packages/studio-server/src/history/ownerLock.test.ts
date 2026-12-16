@@ -5,15 +5,17 @@ import {
   existsSync,
   linkSync,
   lstatSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, open, rename, rm, writeFile } from "node:fs/promises";
+import { link, open, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -53,6 +55,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     link: vi.fn(actual.link),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
+    stat: vi.fn(actual.stat),
     writeFile: vi.fn(actual.writeFile),
   };
 });
@@ -62,6 +65,7 @@ const {
   link: realLink,
   rename: realRename,
   rm: realRm,
+  stat: realStat,
   writeFile: realWriteFile,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
@@ -84,6 +88,7 @@ afterEach(() => {
   vi.mocked(link).mockImplementation(realLink);
   vi.mocked(rename).mockImplementation(realRename);
   vi.mocked(rm).mockImplementation(realRm);
+  vi.mocked(stat).mockImplementation(realStat);
   vi.mocked(writeFile).mockImplementation(realWriteFile);
   stall.ms = 0;
   stall.spans = [];
@@ -267,6 +272,35 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     await release();
   });
 
+  it("leaves an evict lock another caller here is using", async () => {
+    const home = newHome();
+    writeFileSync(join(home, "owner.pid"), dead[0]!);
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    let hold = true;
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (hold && String(path).endsWith("owner.pid.start")) {
+        hold = false;
+        entered();
+        await freed;
+      }
+      return realRm(path, options);
+    });
+    const first = takeHistoryOwnership(home, 1_000);
+    await inside;
+
+    const second = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
+
+    expect(existsSync(join(home, "owner.pid.evict"))).toBe(true);
+    free();
+    await (
+      await first
+    )();
+    expect(second).toBeInstanceOf(HistoryBusyError);
+  });
+
   it("waits instead of retrying at once when an evict lock goes away without this open removing it", async () => {
     const home = newHome();
     const evictor = join(home, "owner.pid.evict");
@@ -424,6 +458,7 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
     );
     expect(readdirSync(home)).toEqual([]);
     vi.mocked(rename).mockImplementation(realRename);
+    writeFileSync(join(home, "owner.pid"), String(process.pid));
     const release = await takeHistoryOwnership(home, 100);
     await release();
   });
@@ -602,6 +637,50 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
       HistoryBusyError,
     );
     await rename(`${parent}-moved`, parent);
+    await release();
+  });
+
+  it("still waits when the folder is replaced at its path while it waits", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const holder = await takeHistoryOwnership(home, 100);
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    let holdNext = true;
+    vi.mocked(open).mockImplementation((async (path: string, ...rest: unknown[]) => {
+      if (holdNext && String(path).endsWith("owner.pid.start")) {
+        holdNext = false;
+        entered();
+        await freed;
+      }
+      return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
+    }) as typeof realOpen);
+    const waiter = takeHistoryOwnership(home, 300);
+    await inside;
+    renameSync(parent, `${parent}-away`);
+    mkdirSync(home, { recursive: true });
+    homes.push(`${parent}-away`);
+    await holder();
+    const other = await takeHistoryOwnership(home, 100);
+    free();
+
+    await expect(waiter).rejects.toThrow(HistoryBusyError);
+
+    await other();
+  });
+
+  it("treats a folder on a disk without file ids as one lock by its real path", async () => {
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
+      options?.bigint
+        ? { ...(await realStat(path, { bigint: true })), ino: 0n }
+        : realStat(path)) as typeof stat);
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 100);
+    symlinkSync(home, `${home}-link`);
+    homes.push(`${home}-link`);
+    await expect(takeHistoryOwnership(`${home}-link`, 100)).rejects.toThrow(HistoryBusyError);
     await release();
   });
 

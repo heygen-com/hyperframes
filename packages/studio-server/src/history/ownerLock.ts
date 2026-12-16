@@ -270,7 +270,7 @@ async function attemptClaim(
   if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  const leftByThisProcess = pid === process.pid && onlyTakerHere();
+  const leftByThisProcess = pid === process.pid && onlyTakerHere() && (await holdsLock(file, pid));
   if (leftByThisProcess) {
     await releaseOwn(file);
     return "retry";
@@ -293,20 +293,23 @@ export async function takeHistoryOwnership(
   const urlFile = join(home, "owner-url.json");
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
-  const lock = await folderIdentity(home);
-  const onlyTakerHere = () => takersInThisProcess.get(lock) === 1;
+  let held = "";
   for (;;) {
+    const lock = await folderIdentity(home);
     let next: Attempt = "wait";
     countTaker(lock, 1);
     try {
-      next = await attemptClaim(file, urlFile, deadline, onlyTakerHere);
+      next = await attemptClaim(file, urlFile, deadline, () => takersInThisProcess.get(lock) === 1);
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) {
         countTaker(lock, -1);
         throw error;
       }
     }
-    if (next === "claimed") break;
+    if (next === "claimed") {
+      held = lock;
+      break;
+    }
     countTaker(lock, -1);
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
@@ -316,14 +319,14 @@ export async function takeHistoryOwnership(
     try {
       await releaseOwn(file);
     } finally {
-      countTaker(lock, -1);
+      countTaker(held, -1);
     }
     throw error;
   }
   const release = async () => {
     if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
     await releaseOwn(file);
-    countTaker(lock, -1);
+    countTaker(held, -1);
   };
   let released: Promise<void> | undefined;
   return () =>
