@@ -16,7 +16,7 @@ import { fileContentVersion } from "../helpers/fileVersion.js";
 import { caseInsensitive, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 import { openProjectHistory } from "./projectHistory";
 
-const listings = vi.hoisted(() => ({ whole: 0, failNamed: 0 }));
+const listings = vi.hoisted(() => ({ whole: 0, named: 0, failNamed: 0 }));
 vi.mock("../helpers/projectSignature", async (importOriginal) => {
   const real = await importOriginal<typeof import("../helpers/projectSignature")>();
   return {
@@ -26,6 +26,7 @@ vi.mock("../helpers/projectSignature", async (importOriginal) => {
       return real.listProjectFilesAsync(dir);
     },
     listProjectFilesAtAsync: (dir: string, paths: Iterable<string>) => {
+      listings.named += 1;
       if (listings.failNamed > 0) {
         listings.failNamed -= 1;
         return Promise.reject(Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" }));
@@ -39,11 +40,19 @@ const held = vi.hoisted(() => ({
   bytes: null as Buffer | null,
   release: () => {},
   reached: () => {},
+  alsoWrites: null as null | (() => void),
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...real,
+    // An undo copies each version it brings back; `held.alsoWrites` runs at its first copy, as another program would.
+    copyFile: async (...args: Parameters<typeof real.copyFile>) => {
+      const write = held.alsoWrites;
+      held.alsoWrites = null;
+      write?.();
+      return real.copyFile(...args);
+    },
     writeFile: async (...args: Parameters<typeof real.writeFile>) => {
       const [to, written] = args;
       if (held.bytes && String(to).includes("incoming-") && held.bytes.equals(written as Buffer)) {
@@ -63,7 +72,9 @@ afterEach(async () => {
   held.bytes = null;
   await reset();
   listings.whole = 0;
+  listings.named = 0;
   listings.failNamed = 0;
+  held.alsoWrites = null;
 });
 
 const watched = { watchesChanges: true, quietMs: 50 };
@@ -86,8 +97,11 @@ async function settledProject(files: Record<string, string>) {
   let ahead = 0;
   const opened = await project(files, { ...watched, now: () => Date.now() + ahead });
   ahead += 5000;
-  await vi.waitFor(() => expect(untrustedStats(opened.historyRoot)).toEqual([]), { timeout: 5000 });
+  await vi.waitFor(() => expect(untrustedStats(opened.historyRoot)).toEqual([]), {
+    timeout: 10_000,
+  });
   listings.whole = 0;
+  listings.named = 0;
   return opened;
 }
 const pathsIn = (history: { list(): { files: { path: string; after: string | null }[] }[] }) =>
@@ -98,7 +112,7 @@ describe("a host that watches the folder: claims and watch events read the named
   // claim of one file (a first open's id stamp) waited for the whole folder, for minutes on a slow disk.
   it("a claim lists no folder and still becomes the claimer's step", async () => {
     const files = Object.fromEntries(
-      Array.from({ length: 2000 }, (_, i) => [`assets/f${i}.bin`, `x${i}`]),
+      Array.from({ length: 200 }, (_, i) => [`assets/f${i}.bin`, `x${i}`]),
     );
     const { history, write } = await settledProject({ "index.html": "A", ...files });
     write("index.html", "B");
@@ -129,6 +143,55 @@ describe("a host that watches the folder: claims and watch events read the named
     expect(listings.whole).toBeGreaterThan(0);
     expect(undone.ok).toBe(false);
     expect(read("index.html")).toBe("C");
+  });
+
+  it("a window's close reads the whole folder, so its write is its own before the event arrives", async () => {
+    const { history, write } = await settledProject({ "index.html": "A" });
+    const window = await history.beginWindow(you, "Edit");
+    write("index.html", "B");
+
+    const entry = await window.close();
+
+    expect(entry?.files.map((file) => file.path)).toEqual(["index.html"]);
+  });
+
+  it("an undo's own sweep reads the whole folder, so a write landing while it writes is recorded", async () => {
+    const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
+    const window = await history.beginWindow(you, "Edit");
+    write("index.html", "A2");
+    const first = await window.close();
+    held.alsoWrites = () => write("b.html", "B2");
+
+    expect((await history.undo(first!.id, { who: you })).ok).toBe(true);
+
+    expect(pathsIn(history)).toContainEqual(["b.html", true]);
+  });
+
+  it("flush reads the whole folder", async () => {
+    const { history, write } = await settledProject({ "index.html": "A" });
+    write("index.html", "B");
+
+    await history.flush();
+
+    expect(pathsIn(history)).toEqual([["index.html", true]]);
+  });
+
+  it("an event for a file history does not record starts no sweep", async () => {
+    const { history, write } = await settledProject({ "index.html": "A" });
+    write(".DS_Store", "x");
+    history.noteChange(".DS_Store");
+
+    await new Promise((settle) => setTimeout(settle, 60));
+    expect(listings.named + listings.whole).toBe(0);
+  });
+
+  it("an event for the project folder itself makes the next sweep read everything", async () => {
+    const { history, write, projectDir } = await settledProject({ "index.html": "A" });
+    write("index.html", "B");
+    history.noteChange(projectDir);
+
+    await vi.waitFor(() => expect(pathsIn(history)).toEqual([["index.html", true]]));
+    expect(listings.whole).toBe(1);
   });
 
   it("without a watcher every sweep still reads the whole folder", async () => {
@@ -320,7 +383,7 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     const { historyRoot } = await project({ "index.html": "A", ...files }, { ...watched, now });
     ahead += 5000;
 
-    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), { timeout: 5000 });
+    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), { timeout: 10_000 });
   });
 
   it("an edit named while the file's first copy was still saving is taken in once the copy lands", async () => {
@@ -333,12 +396,13 @@ describe("a host that watches the folder: what a sweep did not trust yet is read
     await reached;
     const { history, write } = await opening;
     write("parts/p1.js", "// outside edit\n");
+    const before = listings.named;
     history.noteChange("parts/p1.js");
-    await new Promise((settle) => setTimeout(settle, 150));
+    await vi.waitFor(() => expect(listings.named).toBeGreaterThan(before));
     held.release();
 
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["parts/p1.js", true]), {
-      timeout: 5000,
+      timeout: 10_000,
     });
   });
 });

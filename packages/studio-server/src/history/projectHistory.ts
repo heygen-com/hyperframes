@@ -1280,7 +1280,10 @@ class Engine {
     reads: "named" | "all" = "all",
   ): Promise<void> {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
-    if ((await this.folderAnswer()) !== "here") return;
+    if ((await this.folderAnswer()) !== "here") {
+      this.nextSweepReadsAll = true;
+      return;
+    }
     const sweptAt = this.now();
     const { scope, listed } = await this.sweepListing(asItStands, reads);
     try {
@@ -1764,20 +1767,21 @@ class Engine {
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
   noteChange(path: string): void {
     const named = this.projectPathOf(path);
+    if (named === "") return this.noteUnseen();
     if (named === null) return;
-    for (const kept of KEPT_HIDDEN_PATHS)
-      if (kept.startsWith(`${named}/`)) this.namedSinceLastSweep.add(kept);
+    const names = [...KEPT_HIDDEN_PATHS].filter((kept) => kept.startsWith(`${named}/`));
     if (affectsProjectSignatureByName(this.dir, join(this.dir, named)) && this.records(named))
-      this.namedSinceLastSweep.add(named);
+      names.push(named);
+    if (!names.length) return;
+    for (const name of names) this.namedSinceLastSweep.add(name);
     this.sweepIn(20);
   }
 
-  /** `path` relative to the project, as the folder's own path or its real one names it; null when outside both. */
+  /** `path` relative to the project ("" for the folder), as its own path or its real one names it; null outside. */
   projectPathOf(path: string): string | null {
     for (const root of [this.dir, this.realDir].filter(Boolean)) {
       const inside = relative(root, resolve(root, path));
-      if (inside && !inside.startsWith("..") && !isAbsolute(inside))
-        return inside.split(sep).join("/");
+      if (!inside.startsWith("..") && !isAbsolute(inside)) return inside.split(sep).join("/");
     }
     return null;
   }
