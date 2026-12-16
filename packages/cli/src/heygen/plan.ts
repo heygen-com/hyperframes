@@ -4,7 +4,7 @@ import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
-import { readStore, storeGeneration } from "../auth/store.js";
+import { pinOAuthLoginId, readStore, storeGeneration } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
@@ -28,42 +28,47 @@ export const billingBaseUrl = () => resolveCloudBaseUrl().replace("://api.", ":/
 const timeoutOrStop = (ms: number, stop?: AbortSignal) =>
   stop ? AbortSignal.any([stop, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 
-export type AcceptedLogin = { loginId: string; accessToken: string };
+// A login is its id: a refresh of the same login keeps it; a new save or another login does not.
+export type AcceptedLogin = { loginId: string };
 
 export type WorkspaceFact = { state: "confirmed" | "elsewhere" | "unknown"; login: AcceptedLogin };
 
-// A re-save or a rotation of the same login is a new login here: it has to earn its own proof.
 // What billing reads as: the saved login it bound (checked on every use), or a credential no sign-in replaces.
 export type ReadAs = AcceptedLogin | ResolvedCredential;
 
 const isCredential = (as: ReadAs): as is ResolvedCredential => "type" in as;
 
 // A login that is never the saved one: a run that could not bind reads nothing.
-const NO_LOGIN: AcceptedLogin = { loginId: "", accessToken: "" };
+const NO_LOGIN: AcceptedLogin = { loginId: "" };
 
 export async function bindBillingLogin(): Promise<ReadAs> {
   try {
     const credential = await refreshIfNeeded(await resolveCredential());
     if (credential.type !== "oauth" || envCredentialVar(credential.source)) return credential;
-    const saved = (await readStore()).credentials.oauth;
-    if (!saved?.login_id || saved.access_token !== credential.access_token) return credential;
-    return { loginId: saved.login_id, accessToken: saved.access_token };
+    const pinned = await pinOAuthLoginId();
+    const saved = pinned.kind === "readable" ? pinned.store.credentials.oauth : undefined;
+    if (!saved?.login_id || saved.access_token !== credential.access_token) return NO_LOGIN;
+    return { loginId: saved.login_id };
   } catch {
     return NO_LOGIN;
   }
 }
 
-async function assertCurrent(login: ReadAs | undefined): Promise<void> {
-  if (!login || isCredential(login)) return;
+async function savedToken(login: AcceptedLogin): Promise<string> {
   const saved = (await readStore()).credentials.oauth;
-  if (saved?.login_id !== login.loginId || saved.access_token !== login.accessToken) {
+  if (!saved?.login_id || saved.login_id !== login.loginId) {
     throw new Error("the saved sign-in changed since it was accepted");
   }
+  return saved.access_token;
+}
+
+async function assertCurrent(login: ReadAs | undefined): Promise<void> {
+  if (login && !isCredential(login)) await savedToken(login);
 }
 
 async function headersFor(login: AcceptedLogin): Promise<Record<string, string>> {
-  await assertCurrent(login);
-  return bearerHeaders(login.accessToken);
+  await refreshIfNeeded(await resolveCredential()).catch(() => undefined);
+  return bearerHeaders(await savedToken(login));
 }
 
 const resolveHeaders = (as?: ReadAs) => {
@@ -201,7 +206,7 @@ export async function signInToOwnSpace(
     }
     throw err;
   }
-  return ownWorkspaceFact({ loginId, accessToken: tokens.access_token }, username, stop);
+  return ownWorkspaceFact({ loginId }, username, stop);
 }
 
 export function checkoutSkill(named?: unknown, projectDir = process.cwd()): string | undefined {

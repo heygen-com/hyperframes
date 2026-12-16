@@ -46,6 +46,7 @@ const held = vi.hoisted(() => ({
   loginsRead: [] as unknown[],
   replaced: false,
   replaceOnCheckout: false,
+  firstOwnRead: undefined as Promise<unknown> | undefined,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -183,7 +184,7 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       terminal.inOwn = true;
       const state =
         terminal.lands === "unknown" ? "unknown" : terminal.lands ? "confirmed" : "elsewhere";
-      return { state, login: { loginId: "own-login", accessToken: "own_at" } };
+      return { state, login: { loginId: "own-login" } };
     },
     createCheckout: async (...args: unknown[]) => {
       if (held.dispatch) await held.dispatch;
@@ -198,6 +199,14 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
     },
     readPlan: async (stop?: AbortSignal, login?: unknown) => {
       held.loginsRead.push(login);
+      if (
+        (login as { loginId?: string } | undefined)?.loginId === "own-login" &&
+        held.firstOwnRead
+      ) {
+        const first = held.firstOwnRead;
+        held.firstOwnRead = undefined;
+        return first;
+      }
       if (plan.calls === 0 && held.firstRead) {
         plan.calls++;
         return held.firstRead;
@@ -260,6 +269,7 @@ afterEach(() => {
     loginsRead: [],
     replaced: false,
     replaceOnCheckout: false,
+    firstOwnRead: undefined,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -1065,7 +1075,7 @@ describe("billing from a team space", () => {
     terminal.checkoutError = await teamRefusal();
     terminal.errorOnce = true;
     await subscribe();
-    const own = { loginId: "own-login", accessToken: "own_at" };
+    const own = { loginId: "own-login" };
     expect(held.loginsRead).toContainEqual(own);
     expect(terminal.args.at(-1)?.[3]).toMatchObject({ login: own });
   });
@@ -1089,6 +1099,30 @@ describe("billing from a team space", () => {
     } finally {
       resetOwn();
     }
+  });
+
+  // fails without the fix: the own-workspace sign-in started for a run whose bound login had been replaced.
+  it("starts no own-workspace sign-in once the bound login is no longer saved", async () => {
+    held.replaced = true;
+    held.team = { plan: "pro", credits: 100 };
+    await addCredits("--needed", "400");
+    expect(terminal.switches).toBe(0);
+  });
+
+  // fails without the fix: a late first read replaced the baseline a poll had set, so a later read looked bought.
+  it("keeps the first baseline when the switch's own first read answers after a poll", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    held.team = { plan: "pro", credits: 100 };
+    held.own = { plan: "pro", credits: 300 };
+    let answer!: (plan: unknown) => void;
+    held.firstOwnRead = new Promise((resolve) => (answer = resolve));
+    const run = await deadlineRun(["add-credits", "--timeout", "8"], () =>
+      answer({ plan: "pro", credits: 200, canBuyAddons: true }),
+    );
+    expect(run.said).not.toContain("✓ Done");
   });
 
   // fails without the fix: an unreadable plan in the own workspace is reported as the team's refusal.

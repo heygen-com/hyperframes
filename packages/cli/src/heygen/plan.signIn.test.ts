@@ -79,7 +79,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     const savedAtSwitch: string[] = [];
     const switched = vi.fn(() => void savedAtSwitch.push(readFileSync(credentialPath(), "utf8")));
     const ok = await signInToOwnSpace(5000, new AbortController().signal, switched);
-    expect(ok).toMatchObject({ state: "confirmed", login: { accessToken: "own_at" } });
+    expect(ok).toMatchObject({ state: "confirmed", login: { loginId: expect.any(String) } });
     expect(switched).toHaveBeenCalledOnce();
     expect(savedAtSwitch[0]).toContain("refreshed_at");
     expect(savedAtSwitch[0]).not.toContain("own_at");

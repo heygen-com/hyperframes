@@ -41,6 +41,10 @@ vi.mock("../auth/store.js", () => ({
       oauth: signIn.storeNow ?? { ...(signIn.stored.at(-1) as object), login_id: "login-own" },
     },
   }),
+  pinOAuthLoginId: async () => ({
+    kind: "readable",
+    store: { credentials: { oauth: signIn.storeNow } },
+  }),
 }));
 vi.mock("../auth/client.js", () => ({
   bearerHeaders: (token: string) => ({ authorization: `Bearer ${token}` }),
@@ -108,13 +112,15 @@ afterEach(() => {
 });
 
 describe("the login billing binds", () => {
-  // fails without the fix: billing had no single login to carry through a purchase.
-  it("binds the saved login by its id, and binds nothing it cannot read", async () => {
+  // fails without the fix: a saved login that could not be identified ran billing unchecked.
+  it("binds the saved login by its id, and a login it cannot identify to nothing", async () => {
     signIn.storeNow = { access_token: "t", login_id: "login-saved" };
     try {
-      expect(await bindBillingLogin()).toEqual({ loginId: "login-saved", accessToken: "t" });
+      expect(await bindBillingLogin()).toEqual({ loginId: "login-saved" });
       signIn.storeNow = { access_token: "other", login_id: "login-saved" };
-      expect(await bindBillingLogin()).toMatchObject({ type: "oauth", access_token: "t" });
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+      signIn.storeNow = { access_token: "t" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
     } finally {
       signIn.storeNow = undefined;
     }
@@ -126,7 +132,7 @@ describe("the login billing binds", () => {
     signIn.storeNow = { access_token: "now", login_id: "login-now" };
     try {
       const url = await pageUrl("plans", {
-        credential: { loginId: "login-old", accessToken: "old" },
+        credential: { loginId: "login-old" },
       });
       expect(new URL(url).searchParams.get("workspace_hint")).toBeNull();
     } finally {
@@ -147,10 +153,26 @@ describe("readPlan", () => {
     signIn.stored.push({ access_token: "own" });
     answer({ subscription: null, usage: { remaining_units: 5 } });
     try {
-      expect(await readPlan(undefined, { loginId: "login-old", accessToken: "own" })).toBeNull();
+      expect(await readPlan(undefined, { loginId: "login-old" })).toBeNull();
     } finally {
       signIn.stored.length = 0;
     }
+  });
+
+  // fails without the fix: a refresh of the bound login read as a replacement, so a paid run timed out.
+  it("keeps reading for the bound login after its token is refreshed, with the new token", async () => {
+    signIn.storeNow = { access_token: "refreshed", login_id: "login-own" };
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { headers: Record<string, string> }) => {
+      seen.push(init.headers.authorization ?? "");
+      return Response.json({ data: { subscription: null, usage: { remaining_units: 7 } } });
+    });
+    try {
+      expect(await readPlan(undefined, { loginId: "login-own" })).toMatchObject({ credits: 7 });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(seen).toEqual(["Bearer refreshed"]);
   });
 
   // fails without the fix: every read left an abort listener on the caller's stop signal.
@@ -612,7 +634,7 @@ describe("where a purchase came from", () => {
   // fails without the fix: a link answered for a login that is no longer saved is handed on.
   it("withholds a checkout link when the login is replaced while the checkout is created", async () => {
     signIn.stored.push({ access_token: "own" });
-    const login = { loginId: "login-own", accessToken: "own" };
+    const login = { loginId: "login-own" };
     vi.stubGlobal("fetch", async () => {
       signIn.storeNow = { access_token: "own", login_id: "login-other" };
       return Response.json({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_9" } });
