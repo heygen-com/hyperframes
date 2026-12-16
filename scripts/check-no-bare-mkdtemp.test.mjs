@@ -21,7 +21,7 @@ function tree(files) {
 const BARE = "const dir = mkdtempSync(join(projectDir, '.stage-'));";
 
 // fails without the fix: the rule lived in core's unit suite, where walking every package timed out on a busy machine.
-// Each path below pins one edge of the rule: loosening a comment, folder or test-file pattern drops one from the list.
+// Each engine path below is one a looser comment, folder, test-file or allow-list match would stop reporting.
 it("reports mkdtemp beside a project path in any package, with its line", () => {
   assert.deepEqual(
     tree({
@@ -34,6 +34,10 @@ it("reports mkdtemp beside a project path in any package, with its line", () => 
       "packages/engine/src/distributed/g.ts": BARE,
       "packages/engine/src/contest/h.ts": BARE,
       "packages/engine/src/transparency-test.ts": BARE,
+      "packages/engine/src/fixtures/i.ts": BARE,
+      "packages/engine/src/j.fixtures.ts": BARE,
+      "packages/engine/src/k.ts": "const d = await fs.mkdtemp(join(projectDir, 'x-'));",
+      "packages/engine/src/server.ts": BARE,
     }),
     [
       "cli/src/a.ts:2",
@@ -43,6 +47,10 @@ it("reports mkdtemp beside a project path in any package, with its line", () => 
       "engine/src/distributed/g.ts:1",
       "engine/src/e.test-helpers.ts:1",
       "engine/src/f.ts:1",
+      "engine/src/fixtures/i.ts:1",
+      "engine/src/j.fixtures.ts:1",
+      "engine/src/k.ts:1",
+      "engine/src/server.ts:1",
       "engine/src/testing/d.ts:1",
       "engine/src/transparency-test.ts:1",
     ],
