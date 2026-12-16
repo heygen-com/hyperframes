@@ -38,6 +38,11 @@ const held = vi.hoisted(() => ({
   own: undefined as { plan: string; credits: number } | undefined,
   signedOut: false,
   releaseRead: undefined as (() => void) | undefined,
+  keepRead: false,
+  readSignal: undefined as AbortSignal | undefined,
+  cleanup: undefined as Promise<void> | undefined,
+  firstRead: undefined as Promise<null> | undefined,
+  commit: undefined as Promise<boolean> | undefined,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -87,9 +92,10 @@ const scriptedRead = (calls: number) =>
     : held.reads?.[Math.min(calls, held.reads.length) - 1];
 
 /** The poll's read stays open until the failing sign-in releases it with a paid plan. */
-function heldPollRead() {
+function heldPollRead(stop?: AbortSignal) {
   if (!terminal.saveFails || plan.calls !== 2) return undefined;
   plan.calls++;
+  held.readSignal = stop;
   return new Promise((resolve) => {
     held.releaseRead = () => resolve({ plan: "pro", credits: 500, canBuyAddons: true });
   });
@@ -105,6 +111,45 @@ function planRead(stop?: AbortSignal) {
   return { plan: paid ? "pro" : "none", credits: paid ? 500 : 0, canBuyAddons: paid };
 }
 
+/** The save waits for the lock until `stop` aborts it, which reports a failed save as the real one does. */
+function saveCancelledBy(stop?: AbortSignal, saveFailed?: () => void) {
+  return new Promise((_, reject) =>
+    stop?.addEventListener(
+      "abort",
+      () => {
+        saveFailed?.();
+        reject((terminal.signInStopped = true));
+      },
+      { once: true },
+    ),
+  );
+}
+
+/** The store accepted the save; the rename's outcome is `commit`, as a pending commit would be. */
+async function commitHeld(
+  commit: Promise<boolean>,
+  switching?: () => void,
+  saveFailed?: () => void,
+) {
+  switching?.();
+  try {
+    await commit;
+  } catch (error) {
+    saveFailed?.();
+    throw error;
+  }
+}
+
+async function failSave(switching?: () => void, saveFailed?: () => void) {
+  await new Promise((r) => setTimeout(r, 3000));
+  if (terminal.saveFails === "after accepting") switching?.();
+  saveFailed?.();
+  if (!held.keepRead) held.releaseRead?.();
+  await (held.cleanup ?? new Promise((r) => setTimeout(r, terminal.cleanupMs)));
+  terminal.cleanedUp = true;
+  throw new Error("could not save the new login");
+}
+
 vi.mock("../heygen/plan.js", async (importOriginal) => {
   const real = await importOriginal<typeof import("../heygen/plan.js")>();
   return {
@@ -118,21 +163,9 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       saveFailed?: () => void,
     ) => {
       terminal.switches++;
-      if (terminal.signInWaits)
-        await new Promise((_, reject) =>
-          stop?.addEventListener("abort", () => reject((terminal.signInStopped = true)), {
-            once: true,
-          }),
-        );
-      if (terminal.saveFails) {
-        await new Promise((r) => setTimeout(r, 3000));
-        if (terminal.saveFails === "after accepting") switching?.();
-        saveFailed?.();
-        held.releaseRead?.();
-        await new Promise((r) => setTimeout(r, terminal.cleanupMs));
-        terminal.cleanedUp = true;
-        throw new Error("could not save the new login");
-      }
+      if (terminal.signInWaits) await saveCancelledBy(stop, saveFailed);
+      if (terminal.saveFails) await failSave(switching, saveFailed);
+      if (held.commit) await commitHeld(held.commit, switching, saveFailed);
       switching?.();
       terminal.inOwn = true;
       return terminal.lands;
@@ -145,7 +178,10 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       terminal.args.push(args);
       return held.checkout ?? "https://checkout.stripe.com/c/pay/cs_test_1";
     },
-    readPlan: async (stop?: AbortSignal) => heldPollRead() ?? planRead(stop),
+    readPlan: async (stop?: AbortSignal) =>
+      plan.calls === 0 && held.firstRead
+        ? (plan.calls++, held.firstRead)
+        : (heldPollRead(stop) ?? planRead(stop)),
   };
 });
 
@@ -195,6 +231,11 @@ afterEach(() => {
     own: undefined,
     signedOut: false,
     releaseRead: undefined,
+    keepRead: false,
+    readSignal: undefined,
+    cleanup: undefined,
+    firstRead: undefined,
+    commit: undefined,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -695,8 +736,9 @@ describe("billing from a team space", () => {
     expect(events.timeout).toEqual([]);
   });
 
-  // fails without the fix: the sign-in kept waiting after the open page had taken the payment.
+  // fails without the fix: the save the payment cancelled was reported as a failed save, and Done never printed.
   it("stops the sign-in when the open page takes the payment while it waits", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
     terminal.checkoutError = await teamRefusal();
     terminal.errorOnce = true;
     terminal.signInWaits = true;
@@ -710,6 +752,199 @@ describe("billing from a team space", () => {
     expect(terminal.inOwn).toBe(false);
     expect(terminal.checkouts).toBe(0);
     expect(printed).toContain("✓ Done: pro plan, 500 credits.");
+    expect(error.mock.calls.flat().join("\n")).not.toContain("could not be saved");
+  });
+
+  // fails without the fix: the deadline's cancellation of the save was reported as a failed save.
+  it("reports the deadline, not a failed save, when time runs out while the sign-in waits", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    terminal.signInWaits = true;
+    await subscribe();
+    expect(terminal.signInStopped).toBe(true);
+    const said = error.mock.calls.flat().join("\n");
+    expect(said).toContain("Still waiting on the plans page");
+    expect(said).not.toContain("could not be saved");
+    expect(events.timeout).toEqual([{ action: "subscribe" }]);
+  });
+
+  // fails without the fix: the command waited on the open plan read and on revocation before it ended.
+  it("settles on a failed save while a plan read ignores the abort and revocation still runs", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    terminal.checkoutError = await teamRefusal();
+    terminal.errorOnce = true;
+    terminal.saveFails = "refused";
+    held.keepRead = true;
+    let finishCleanup!: () => void;
+    held.cleanup = new Promise((resolve) => {
+      finishCleanup = resolve;
+    });
+    never.paid = false;
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    let settled = false;
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "60"] })
+      .catch(() => undefined)
+      .finally(() => {
+        settled = true;
+      });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(settled).toBe(true);
+    expect(held.readSignal?.aborted).toBe(true);
+    expect(terminal.cleanedUp).toBe(false);
+    held.releaseRead?.();
+    finishCleanup();
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    vi.useRealTimers();
+    expect(terminal.cleanedUp).toBe(true);
+    expect(log.mock.calls.flat().join("\n")).not.toContain("✓ Done");
+    expect(error.mock.calls.flat().join("\n")).toContain("could not be saved. Run this again.");
+  });
+
+  it("opens no browser for a checkout link that arrives after the deadline", async () => {
+    let answer!: (link: string) => void;
+    held.checkout = new Promise((resolve) => {
+      answer = resolve;
+    });
+    terminal.attended = true;
+    terminal.enter = true;
+    never.paid = false;
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "4"] }).catch(
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(terminal.checkouts).toBe(1);
+    answer("https://checkout.stripe.com/c/pay/cs_late");
+    await vi.advanceTimersByTimeAsync(0);
+    await done;
+    vi.useRealTimers();
+    expect(opened).not.toContain("https://checkout.stripe.com/c/pay/cs_late");
+    expect(events.timeout).toEqual([{ action: "subscribe" }]);
+    expect(error.mock.calls.flat().join("\n")).toContain("it may still complete");
+    expect(consumeCommandResult().exitCode).toBe(124);
+  });
+
+  const deadlineRun = async (rawArgs: string[], whileHeld?: () => void) => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    let settled = false;
+    let failed = false;
+    const done = runCommand(billing, { rawArgs })
+      .catch(() => void (failed = true))
+      .finally(() => void (settled = true));
+    await vi.advanceTimersByTimeAsync(4500);
+    const settledByDeadline = settled;
+    whileHeld?.();
+    await vi.advanceTimersByTimeAsync(7000);
+    await done;
+    vi.useRealTimers();
+    const said = [...log.mock.calls, ...error.mock.calls].flat().join("\n");
+    return { said, settledByDeadline, failed };
+  };
+
+  // fails without the fix: the command waited on the page link's lookup and opened the page after its deadline.
+  it("settles on the deadline while the page link is still being prepared, and opens no page", async () => {
+    let answer!: () => void;
+    const lookup = new Promise<void>((resolve) => (answer = resolve));
+    vi.stubGlobal("fetch", async () => {
+      await lookup;
+      return new Response(JSON.stringify({ data: { space_info: { space_id: "sp-1" } } }));
+    });
+    never.paid = false;
+    const run = await deadlineRun(["subscribe", "--timeout", "4"], answer);
+    expect(run.settledByDeadline).toBe(true);
+    expect(opened).toEqual([]);
+    expect(run.said).toContain("Still waiting on the plans page");
+  });
+
+  // fails without the fix: the command waited on the first plan read past its deadline.
+  it("settles on the deadline while the first plan read hangs, and opens no page", async () => {
+    let answer!: (plan: null) => void;
+    held.firstRead = new Promise((resolve) => (answer = resolve));
+    const run = await deadlineRun(["subscribe", "--timeout", "4"], () => answer(null));
+    expect(run.settledByDeadline).toBe(true);
+    expect(opened).toEqual([]);
+  });
+
+  // fails without the fix: the Enter read saw the payment, but only the poll could end the wait, so it timed out.
+  it("reports Done when the Enter read finds the payment and every later read fails", async () => {
+    terminal.attended = true;
+    terminal.enter = true;
+    held.reads = [{ plan: "none", credits: 0 }, { plan: "pro", credits: 500 }, null];
+    const run = await deadlineRun(["subscribe", "--timeout", "60"]);
+    expect(run.said).toContain("✓ Done: pro plan, 500 credits.");
+    expect(terminal.checkouts).toBe(0);
+  });
+
+  // fails without the fix: the poll woke after the deadline and read the plan once more.
+  it("starts no plan read once the outcome is settled", async () => {
+    never.paid = false;
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "3"] }).catch(
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(3100);
+    const readsAtDeadline = plan.calls;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await done;
+    vi.useRealTimers();
+    expect(plan.calls).toBe(readsAtDeadline);
+  });
+
+  describe("when the deadline wins while the own workspace's sign-in is being saved", () => {
+    const ownSpaceDeadline = async (commit: Promise<boolean>, whileHeld?: () => void) => {
+      terminal.attended = true;
+      terminal.enter = true;
+      terminal.checkoutError = await teamRefusal();
+      terminal.errorOnce = true;
+      never.paid = false;
+      held.commit = commit;
+      return deadlineRun(["subscribe", "--timeout", "4"], whileHeld);
+    };
+
+    // fails without the fix: the deadline report said nothing about the saved login.
+    it("says the sign-in now uses the own workspace once the pending save commits", async () => {
+      let commit!: (ok: boolean) => void;
+      const run = await ownSpaceDeadline(new Promise((resolve) => (commit = resolve)), () =>
+        commit(true),
+      );
+      expect(run.said).toContain("Your sign-in now uses your own workspace.");
+      expect(run.said).not.toContain("was not confirmed");
+      expect(terminal.cleanedUp).toBe(false);
+    });
+
+    it("says the save is unconfirmed, and revokes nothing, while it is still pending", async () => {
+      const run = await ownSpaceDeadline(new Promise(() => undefined));
+      expect(run.said).toContain("Saving your own workspace's sign-in was not confirmed");
+      expect(run.said).not.toContain("now uses your own workspace");
+      expect(terminal.cleanedUp).toBe(false);
+      expect(consumeCommandResult().exitCode).toBe(124);
+    });
+
+    it("says the sign-in now uses the own workspace when the save had already committed", async () => {
+      const run = await ownSpaceDeadline(Promise.resolve(true));
+      expect(run.said).toContain("Your sign-in now uses your own workspace.");
+    });
+
+    it("reports a save that fails within the wait as a failed save, not the deadline", async () => {
+      let fail!: (error: Error) => void;
+      const run = await ownSpaceDeadline(new Promise((_, reject) => (fail = reject)), () =>
+        fail(new Error("rename failed")),
+      );
+      expect(run.said).toContain("could not be saved. Run this again.");
+      expect(run.said).not.toContain("Still waiting");
+      expect(run.failed).toBe(true);
+    });
   });
 
   it("opens no sign-in when no one is at the terminal", async () => {
@@ -807,7 +1042,9 @@ describe("billing outcomes", () => {
     vi.useRealTimers();
     expect(events.timeout).toEqual([{ action: "subscribe" }]);
     expect(events.failed).toEqual([]);
-    expect(error.mock.calls.flat().join("\n")).toContain("Still waiting");
+    expect(error.mock.calls.flat().join("\n")).toContain(
+      "Time ran out after a checkout was started; it may still complete.",
+    );
     expect(consumeCommandResult().exitCode).toBe(124);
   });
 
