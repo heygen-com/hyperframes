@@ -7,6 +7,7 @@ import { testProcessIsAlive, waitForTestCondition } from "../utils/processTestUt
 import { systemLookupInKillableChild } from "@hyperframes/engine/public-network";
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "publicNetwork.fixture.ts");
+const HALF_THE_SHORTEST_LOOKUP_TIMER_MS = 2_500;
 
 /** What the fixture printed, and how long its process lived after printing it. */
 async function resolveInChild(
@@ -45,19 +46,19 @@ describe.concurrent("publicNetwork process resolution", () => {
   it("gives up when neither DNS nor the system lookup answers, and the process is gone right after", async () => {
     const run = await resolveInChild("silent", "stall");
     expect(run.printed).toBe("DNS timed out");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.livedOnMs).toBeLessThan(HALF_THE_SHORTEST_LOOKUP_TIMER_MS);
   }, 30_000);
 
   it("falls back to the system answer when DNS gives none", async () => {
     const run = await resolveInChild("silent", "8.8.4.4");
     expect(run.printed).toBe("8.8.4.4");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.livedOnMs).toBeLessThan(HALF_THE_SHORTEST_LOOKUP_TIMER_MS);
   }, 30_000);
 
   it("uses the DNS answer without asking the system", async () => {
     const run = await resolveInChild("answer", "8.8.4.4", "93.184.216.34");
     expect(run.printed).toBe("93.184.216.34");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.livedOnMs).toBeLessThan(HALF_THE_SHORTEST_LOOKUP_TIMER_MS);
   }, 30_000);
 
   it("takes the hosts file's answer over the DNS one, as the system lookup does", async () => {
