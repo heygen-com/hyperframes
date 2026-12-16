@@ -21,7 +21,7 @@ describe("warmCheckEligible", () => {
     expect(warmCheckEligible(["node", "hyperframes", "lint", "."], {}, false, false)).toBe(false);
   });
 
-  it("stays cold, leaving no browser behind, when HYPERFRAMES_NO_WARM_CHECK=1", () => {
+  it("keeps check cold only when HYPERFRAMES_NO_WARM_CHECK=1", () => {
     expect(warmCheckEligible(argv, { HYPERFRAMES_NO_WARM_CHECK: "1" }, false, false)).toBe(false);
     expect(warmCheckEligible(argv, { HYPERFRAMES_NO_WARM_CHECK: "0" }, false, false)).toBe(true);
   });

@@ -1453,11 +1453,6 @@ When `check` or the deprecated `validate` fails because no browser can be set up
 on Linux ARM64, the reason stays on the failure line and the setup commands
 follow it on lines of their own, ready to copy. `--json` output is unchanged.
 
-Run from a script or agent (no terminal on stdout or stderr) outside CI, `check`
-leaves a warm process and its browser running for 5 minutes, so the next check
-starts faster. Set `HYPERFRAMES_NO_WARM_CHECK=1` to always run cold and keep no
-browser in the background, for example on a machine short on memory.
-
 `check` runs the linter first. A lint error fails the check but does not stop
 it: the browser checks still run and both are reported, unless the lint error
 leaves no composition to load (a root with no `data-composition-id`).
@@ -1527,6 +1522,11 @@ A Chrome that is not ready 3 minutes after the check begins to start it ends the
 may still be downloading: run `hyperframes browser ensure` once, then run check again. A check that makes
 no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is longer, also ends with
 `check_deadline`, naming the phase it was in and the script that had not finished.
+
+Run from a script or agent (neither stdout nor stderr is a terminal) outside CI,
+`check` leaves a warm process and its browser running for 5 minutes, so the next
+check starts faster. Set `HYPERFRAMES_NO_WARM_CHECK=1` to run cold and start no
+warm process, for example on a machine short on memory.
 
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
 configured seek samples falls inside `--range`; a requested gate never silently
