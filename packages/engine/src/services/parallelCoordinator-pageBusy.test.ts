@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
-type Stage = "setup" | "capture" | "together";
+type Stage = "setup" | "capture" | "together" | "deadline";
 const pool = vi.hoisted(() => ({
   failures: [] as readonly Error[],
   stage: "setup" as Stage,
@@ -30,10 +30,13 @@ vi.mock("./frameCapture.js", () => ({
     await pool.allCapturing;
     if (pool.stage === "capture") await pool.closed[session.workerId + 1]?.promise;
     const failure = pool.failures[session.workerId];
-    if (pool.stage !== "together" || !(failure instanceof PageScriptBusyError)) throw failure;
-    // As the page watchdog does: the busy verdict sits on the session, and the closed page throws its own error.
-    Object.assign(session, { pageUnresponsive: failure });
-    throw new Error("Protocol error: page closed");
+    // A busy page's verdict sits on its session: a capture call that settles rethrows it, one the pool's own
+    // deadline cuts short ends on the closed page's error instead.
+    if (failure instanceof PageScriptBusyError)
+      Object.assign(session, { pageUnresponsive: failure });
+    if (pool.stage === "deadline" && failure instanceof PageScriptBusyError)
+      throw new Error("Protocol error: page closed");
+    throw failure;
   }),
   captureFrameToBuffer: vi.fn(),
   captureFrameToBufferPipelined: vi.fn(),
@@ -46,8 +49,8 @@ vi.mock("./frameCapture.js", () => ({
 import { executeParallelCapture } from "./parallelCoordinator.js";
 
 /** The pool's failure for `failures`, one per worker. "setup": worker 0's setup throws its own, as the peer-abort test
- * does, and stops its peers. "together": every worker captures, then all fail at once, a busy one as a real page does.
- * "capture": every worker captures, then throws, the last first and each other once the one after it is closed. */
+ * does, and stops its peers. "together": every worker captures, then all fail at once; "deadline": the same, a busy one
+ * cut short by the pool. "capture": the same, the last first and each other once the one after it is closed. */
 async function poolFailure(failures: readonly Error[], stage: Stage): Promise<unknown> {
   const root = mkdtempSync(join(tmpdir(), "hf-page-busy-"));
   const capturing = Promise.withResolvers<void>();
@@ -90,12 +93,15 @@ describe("a pool whose page script kept a page busy", () => {
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 
-  it("says so when every worker's page went busy, each counted", async () => {
+  it.each([
+    ["together", /\(1 other worker was stopped after this failure\)$/],
+    ["deadline", /Worker 0: .*; Worker 1: /],
+  ] as const)("says so when every worker's page went busy at once (%s)", async (stage, named) => {
     const failure = await poolFailure(
       [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],
-      "together",
+      stage,
     );
-    expect((failure as Error).message).toMatch(/Worker 0: .*; Worker 1: /);
+    expect((failure as Error).message).toMatch(named);
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 
