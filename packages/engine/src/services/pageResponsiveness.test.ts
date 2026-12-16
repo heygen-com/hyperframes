@@ -12,12 +12,15 @@ type Answer = "never" | "answers" | "errors";
 
 function pageThat(answer: Answer) {
   const detach = vi.fn(async () => {});
-  const send = vi.fn(() =>
-    answer === "never"
-      ? new Promise<never>(() => {})
-      : answer === "answers"
-        ? Promise.resolve({ result: { value: 0 } })
-        : Promise.reject(new Error("Cannot find default execution context")),
+  // Registration runs on the blank page before navigation, so it answers; only the ping meets the page's script.
+  const send = vi.fn((method: string) =>
+    method !== "Runtime.evaluate"
+      ? Promise.resolve({})
+      : answer === "never"
+        ? new Promise<never>(() => {})
+        : answer === "answers"
+          ? Promise.resolve({ result: { value: 0 } })
+          : Promise.reject(new Error("Cannot find default execution context")),
   );
   const page = {
     createCDPSession: async () => ({ send, detach, on: vi.fn(), off: vi.fn() }),
@@ -411,19 +414,20 @@ describe("settlePageResponsivenessFailure", () => {
   });
 
   it("keeps counting silence when a shorter CDP protocolTimeout rejects the ping itself", async () => {
-    const send = vi.fn(
-      () =>
-        new Promise<never>((_, reject) => {
-          setTimeout(
-            () =>
-              reject(
-                new Error(
-                  "Runtime.evaluate timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.",
+    const send = vi.fn((method: string) =>
+      method !== "Runtime.evaluate"
+        ? Promise.resolve({})
+        : new Promise<never>((_, reject) => {
+            setTimeout(
+              () =>
+                reject(
+                  new Error(
+                    "Runtime.evaluate timed out. Increase the 'protocolTimeout' setting in launch/connect calls for a higher timeout if needed.",
+                  ),
                 ),
-              ),
-            30_000,
-          );
-        }),
+              30_000,
+            );
+          }),
     );
     const page = {
       createCDPSession: async () => ({
@@ -460,8 +464,10 @@ describe("settlePageResponsivenessFailure", () => {
   });
 
   it("does not re-ping in a loop when the CDP target closes", async () => {
-    const send = vi.fn((_method: string) =>
-      Promise.reject(new Error("Protocol error (Runtime.evaluate): Target closed")),
+    const send = vi.fn((method: string) =>
+      method !== "Runtime.evaluate"
+        ? Promise.resolve({})
+        : Promise.reject(new Error("Protocol error (Runtime.evaluate): Target closed")),
     );
     const page = {
       createCDPSession: async () => ({

@@ -7,7 +7,6 @@ import {
   calculateOptimalWorkers,
   computeWorkerSizing,
   createPoolFailureHandler,
-  poolRepresentativeFailure,
   distributeFrames,
   distributeFramesInterleaved,
   expectedFramesForTask,
@@ -29,7 +28,7 @@ import {
   type WorkerResult,
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
-import { CaptureFailure } from "./captureFailure.js";
+import { CaptureFailure, classifyCaptureFailure } from "./captureFailure.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("mergeWorkerFrames", () => {
@@ -772,39 +771,33 @@ describe("isPoolFatalWorkerFailure", () => {
   });
 });
 
-describe("poolRepresentativeFailure", () => {
-  const failure = (kind: CaptureFailure["kind"]) => new CaptureFailure({ kind, message: kind });
+describe("the failure a pool reports when one page is busy", () => {
   const busyPage = () =>
-    new CaptureFailure({
-      kind: "authoring",
-      message: "busy",
-      cause: new PageScriptBusyError(45_000),
+    classifyCaptureFailure(new PageScriptBusyError(45_000, { step: "seeking the timeline" }));
+  const timeout = new Error("Runtime.callFunctionOn timed out");
+
+  it("keeps a peer's timeout that came before any stop, over a busy page that came after", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
     });
+    const first = classifyCaptureFailure(timeout, { signal: new AbortController().signal });
+    handler.onFailure(first);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(first);
+  });
 
-  it.each(["cancelled", "protocol_timeout", "transient_browser"] as const)(
-    "names the busy page over a first %s failure the shared abort caused",
-    (kind) => {
-      const first = failure(kind);
-      const busy = busyPage();
-      expect(poolRepresentativeFailure([{ failure: first }, { failure: busy }], first)).toBe(busy);
-    },
-  );
-
-  it.each(["memory_exhaustion", "verification", "io", "unknown", "authoring"] as const)(
-    "keeps a first %s failure, a cause of its own, over the busy page",
-    (kind) => {
-      const first = failure(kind);
-      expect(poolRepresentativeFailure([{ failure: first }, { failure: busyPage() }], first)).toBe(
-        first,
-      );
-    },
-  );
-
-  it("never lets an authoring failure that is not the busy page replace a timeout", () => {
-    const first = failure("protocol_timeout");
-    expect(
-      poolRepresentativeFailure([{ failure: first }, { failure: failure("authoring") }], first),
-    ).toBe(first);
+  it("names the busy page over a peer's failure that the caller's stop caused", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    handler.onFailure(classifyCaptureFailure(timeout, { signal: stop.signal }));
+    const busy = busyPage();
+    handler.onFailure(busy);
+    expect(handler.firstFatalFailure()).toBe(busy);
   });
 });
 

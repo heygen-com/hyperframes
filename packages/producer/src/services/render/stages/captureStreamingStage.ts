@@ -1175,9 +1175,9 @@ export async function runCaptureStreamingStage(
           if (!segmentPool) await parallelQueue.flush();
         } catch (err) {
           input.observedModes?.addPool(err);
-          // A page the pool found busy is the verdict, over a resume and over a peer's failure the hook saw first.
-          if (abortSignal?.aborted !== true && isPageScriptBusyError(err))
-            throw poolFailure(err, lastBrowserConsole);
+          // A page the pool found busy is the verdict over a resume; a failure of the stage's own still comes first.
+          if (abortSignal?.aborted !== true && isPageScriptBusyError(parallelDrainError ?? err))
+            throw poolFailure(parallelDrainError ?? err, lastBrowserConsole);
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
           // writing falls through.

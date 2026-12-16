@@ -117,6 +117,8 @@ function formatBusyStack(
  * ping unanswered, asking it once when none is out; 0 means it answered within one ping interval.
  * On a trip it pauses the page (debugger on from attach, breakpoints off) and passes `onUnresponsive` its stack.
  */
+export type UnwatchedReason = string | undefined;
+
 export function watchPageResponsive(
   page: Pick<Page, "createCDPSession">,
   options: {
@@ -128,7 +130,7 @@ export function watchPageResponsive(
   stop: () => void;
   silence: () => Promise<number>;
   settle: () => Promise<void>;
-  ready: Promise<void>;
+  ready: Promise<UnwatchedReason>;
 } {
   const { timeoutMs, onUnresponsive } = options;
   if (!(timeoutMs > 0)) {
@@ -136,7 +138,7 @@ export function watchPageResponsive(
       stop: () => {},
       silence: async () => 0,
       settle: async () => {},
-      ready: Promise.resolve(),
+      ready: Promise.resolve(undefined),
     };
   }
   const pingEveryMs = Math.min(options.pingEveryMs ?? PING_EVERY_MS, timeoutMs);
@@ -153,17 +155,21 @@ export function watchPageResponsive(
   const notify = () => {
     while (waiters.length > 0) waiters.pop()!();
   };
-  let markReady = () => {};
-  const ready = new Promise<void>((resolve) => (markReady = resolve));
-  const registrationBound = setTimeout(() => markReady(), pingEveryMs);
-  const finishRegistration = () => {
+  let markReady: (unwatched: UnwatchedReason) => void = () => {};
+  const ready = new Promise<UnwatchedReason>((resolve) => (markReady = resolve));
+  const finishRegistration = (unwatched?: string) => {
     clearTimeout(registrationBound);
-    markReady();
+    markReady(unwatched);
+    if (unwatched) stop();
   };
+  const registrationBound = setTimeout(
+    () => finishRegistration(`progress binding not registered within ${pingEveryMs} ms`),
+    pingEveryMs,
+  );
   const detach = () => {
     stopped = true;
     clearInterval(timer);
-    finishRegistration();
+    finishRegistration("the watch stopped before its progress binding was registered");
     for (const cancel of [...probes]) cancel();
     void client?.detach().catch(() => {});
   };
@@ -289,36 +295,42 @@ export function watchPageResponsive(
   // Nothing is timed until the session attaches: a page that can't be attached to is never called unresponsive.
   void Promise.resolve()
     .then(() => page.createCDPSession())
-    .then((session) => {
-      if (stopped) {
-        void session.detach().catch(() => {});
-        return;
-      }
-      client = session;
-      session.on("Debugger.scriptParsed", (event) => {
-        const engineScript = ENGINE_SCRIPT_URL.exec(event.url);
-        if (engineScript) engineScripts.set(event.scriptId, `hf:${engineScript[1]}`);
-      });
-      const resumePauseNotAwaited = () => {
-        if (!readingStack) void session.send("Debugger.resume").catch(() => {});
-      };
-      session.on("Debugger.paused", resumePauseNotAwaited);
-      void session.send("Debugger.enable").then(
-        () => {
-          debuggerOn = true;
-        },
-        () => {},
-      );
-      void session.send("Debugger.setBreakpointsActive", { active: false }).catch(() => {});
-      session.on("Runtime.bindingCalled", (event: { name: string }) => {
-        if (event.name === HF_PAGE_PROGRESS_BINDING) clock.reset();
-      });
-      void session
-        .send("Runtime.enable")
-        .then(() => session.send("Runtime.addBinding", { name: HF_PAGE_PROGRESS_BINDING }))
-        .then(finishRegistration, finishRegistration);
-      timer = setInterval(() => check(session), pingEveryMs);
-      timer.unref?.();
-    }, finishRegistration);
+    .then(
+      (session) => {
+        if (stopped) {
+          void session.detach().catch(() => {});
+          return;
+        }
+        client = session;
+        session.on("Debugger.scriptParsed", (event) => {
+          const engineScript = ENGINE_SCRIPT_URL.exec(event.url);
+          if (engineScript) engineScripts.set(event.scriptId, `hf:${engineScript[1]}`);
+        });
+        const resumePauseNotAwaited = () => {
+          if (!readingStack) void session.send("Debugger.resume").catch(() => {});
+        };
+        session.on("Debugger.paused", resumePauseNotAwaited);
+        void session.send("Debugger.enable").then(
+          () => {
+            debuggerOn = true;
+          },
+          () => {},
+        );
+        void session.send("Debugger.setBreakpointsActive", { active: false }).catch(() => {});
+        session.on("Runtime.bindingCalled", (event: { name: string }) => {
+          if (event.name === HF_PAGE_PROGRESS_BINDING) clock.reset();
+        });
+        void session
+          .send("Runtime.enable")
+          .then(() => session.send("Runtime.addBinding", { name: HF_PAGE_PROGRESS_BINDING }))
+          .then(
+            () => finishRegistration(),
+            (error: unknown) => finishRegistration(`progress binding refused: ${String(error)}`),
+          );
+        timer = setInterval(() => check(session), pingEveryMs);
+        timer.unref?.();
+      },
+      (error: unknown) => finishRegistration(`no CDP session: ${String(error)}`),
+    );
   return { stop, silence: () => probe(), settle, ready };
 }

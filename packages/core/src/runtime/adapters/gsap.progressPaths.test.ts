@@ -114,6 +114,15 @@ describe("progress reports on every seek path", () => {
       expect(events).toEqual(["draw", "progress"]);
     });
 
+    it("completes the seek when the host's progress callback throws", () => {
+      Reflect.set(window, HF_PAGE_PROGRESS_BINDING, () => {
+        throw new Error("host callback failed");
+      });
+      const timeline = { seek: vi.fn(), pause: vi.fn() };
+      expect(() => seek(timeline as unknown as RuntimeTimelineLike)).not.toThrow();
+      expect(timeline.seek).toHaveBeenCalled();
+    });
+
     it("does not report when the seek throws", () => {
       const { events } = recorder();
       const timeline = {

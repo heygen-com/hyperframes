@@ -6,6 +6,8 @@ import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
 import { createCaptureSession, initializeSession } from "./frameCapture.js";
 
 let openGate = () => {};
+let bindingRefused = false;
+let pingsHang = false;
 const goto = vi.fn(async () => null);
 
 vi.mock("./browserManager.js", async (importOriginal) => ({
@@ -31,8 +33,10 @@ vi.mock("./browserManager.js", async (importOriginal) => ({
             off: () => {},
             send: async (method: string, params?: { name?: string }) => {
               if (method === "Runtime.addBinding" && params?.name === HF_PAGE_PROGRESS_BINDING) {
+                if (bindingRefused) throw new Error("Runtime.addBinding refused");
                 await gate;
               }
+              if (method === "Runtime.evaluate" && pingsHang) await new Promise(() => {});
               return {};
             },
           }),
@@ -49,6 +53,8 @@ const dirs: string[] = [];
 afterEach(() => {
   vi.useRealTimers();
   goto.mockClear();
+  bindingRefused = false;
+  pingsHang = false;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -71,6 +77,56 @@ describe("a capture session's entry page", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(goto).toHaveBeenCalledOnce();
     expect(String(await init)).toContain("entry page loaded");
+    session.stopResponsivenessWatch?.();
+  });
+
+  async function silentPageSession() {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"],
+    });
+    pingsHang = true;
+    const dir = mkdtempSync(join(tmpdir(), "hf-page-watch-gate-"));
+    dirs.push(dir);
+    const session = await createCaptureSession(
+      "http://localhost:0",
+      dir,
+      { width: 640, height: 360, fps: { num: 30, den: 1 }, format: "jpeg" },
+      null,
+      { forceScreenshot: true, browserGpuMode: "auto", pageUnresponsiveTimeoutMs: 10_000 },
+    );
+    void initializeSession(session).catch(() => {});
+    return session;
+  }
+
+  it.each([
+    { path: "refused", refuse: true, reason: "progress binding refused" },
+    {
+      path: "answered after the ping interval",
+      refuse: false,
+      reason: "progress binding not registered within",
+    },
+  ])(
+    "loads and never calls a silent page busy when its progress binding is $path",
+    async ({ refuse, reason }) => {
+      bindingRefused = refuse;
+      const session = await silentPageSession();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(goto).toHaveBeenCalledOnce();
+      expect(session.browserConsoleBuffer.join("\n")).toContain(`[Browser:UNWATCHED] ${reason}`);
+      openGate();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(session.pageUnresponsive).toBeUndefined();
+      session.stopResponsivenessWatch?.();
+    },
+  );
+
+  it("calls a silent page busy once its progress binding is registered", async () => {
+    const session = await silentPageSession();
+    await vi.advanceTimersByTimeAsync(0);
+    openGate();
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(goto).toHaveBeenCalledOnce();
+    expect(session.pageUnresponsive).toBeDefined();
     session.stopResponsivenessWatch?.();
   });
 });

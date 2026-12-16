@@ -43,11 +43,7 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
-import {
-  isPageScriptBusyError,
-  sessionFailure,
-  stalledSessionFailure,
-} from "./pageResponsiveness.js";
+import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1113,22 +1109,6 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
   return session.browserConsoleBuffer.filter((line) => line.includes("PAGEERROR"));
 }
 
-const ABORT_CONSEQUENCES: ReadonlySet<CaptureFailure["kind"]> = new Set([
-  "cancelled",
-  "protocol_timeout",
-  "transient_browser",
-]);
-
-/** The page the watchdog found busy, over a first failure the shared abort caused; any other first failure stays. */
-export function poolRepresentativeFailure(
-  errors: readonly Pick<WorkerResult, "failure">[],
-  firstFatal: CaptureFailure | undefined,
-): CaptureFailure | undefined {
-  const busyPage = errors.find((result) => isPageScriptBusyError(result.failure))?.failure;
-  if (busyPage && (!firstFatal || ABORT_CONSEQUENCES.has(firstFatal.kind))) return busyPage;
-  return firstFatal ?? errors.find((result) => result.failure)?.failure;
-}
-
 /**
  * The pool's single failure gate. Both halves of the contract the streaming
  * stage relies on live here so they can be pinned without a browser: the
@@ -1488,7 +1468,8 @@ export async function executeParallelCapture(
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
     const errorMessages = formatPoolFailure(errors);
-    const representative = poolRepresentativeFailure(errors, failureHandler.firstFatalFailure());
+    const representative =
+      failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
     // A failure the pool raised itself (the memory watch) is in no worker's result: name it ahead of the workers' own.
     const poolReason =
