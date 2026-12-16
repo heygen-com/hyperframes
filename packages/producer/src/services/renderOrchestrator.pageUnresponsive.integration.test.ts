@@ -4,7 +4,7 @@
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { classifyCaptureFailure, resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob, isPageScriptBusyError } from "./renderOrchestrator.js";
 import { resolveCaptureStallTimeoutMs } from "./render/stages/captureStreamingStage.js";
@@ -78,8 +78,16 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
   async function renderWith(
     workers: number | undefined,
     limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
-  ): Promise<unknown> {
+  ): Promise<{ error: unknown; failedAfterPageClosedMs?: number }> {
     warnings.length = 0;
+    // The watchdog warns as it closes the page: time the failure from there, not from browser start-up.
+    let pageClosedAt: number | undefined;
+    const warn = console.warn;
+    const spy = vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      if (String(args[0]).startsWith("[FrameCapture] page unresponsive"))
+        pageClosedAt ??= Date.now();
+      warn(...args);
+    });
     const saved = [process.env.HF_DE_STALL_MS, process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS];
     process.env.HF_DE_STALL_MS = limits.stall;
     process.env.PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS = limits.watchdog;
@@ -104,8 +112,12 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
         () => null,
         (err: unknown) => err,
       );
-      return error;
+      return {
+        error,
+        failedAfterPageClosedMs: pageClosedAt === undefined ? undefined : Date.now() - pageClosedAt,
+      };
     } finally {
+      spy.mockRestore();
       const [stall, watchdog] = saved;
       if (stall === undefined) delete process.env.HF_DE_STALL_MS;
       else process.env.HF_DE_STALL_MS = stall;
@@ -116,13 +128,15 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
 
   for (const workers of [1, 2, undefined] as const) {
     it(`fails once as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
-      const error = await renderWith(workers);
+      const { error, failedAfterPageClosedMs } = await renderWith(workers);
       expect(isPageScriptBusyError(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
       expect(decidingSetting(error)).toBe("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS");
+      // Closing the page ends the render; the stall window, the next check that could, is far longer.
+      expect(failedAfterPageClosedMs).toBeLessThan(Number(STALL_MS) / 2);
       expect(
         warnings.filter((message) =>
-          /re-rendering|retrying|calibration failed|trying once more/.test(message),
+          /re-rendering|retrying|resuming|calibration failed|trying once more/.test(message),
         ),
       ).toEqual([]);
     }, 120_000);
@@ -130,12 +144,12 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
 
   // A stall window under the watchdog, as BeginFrame's first-frame deadline sets: the stall check names the page.
   it("fails once as the page's script when the stall check trips before the watchdog", async () => {
-    const error = await renderWith(2, { stall: "5000", watchdog: "30000" });
+    const { error } = await renderWith(2, { stall: "5000", watchdog: "30000" });
     expect(isPageScriptBusyError(error)).toBe(true);
     expect(classifyCaptureFailure(error).kind).toBe("authoring");
-    expect(warnings.filter((message) => /re-rendering|retrying|timed out/.test(message))).toEqual(
-      [],
-    );
+    expect(
+      warnings.filter((message) => /re-rendering|retrying|resuming|timed out/.test(message)),
+    ).toEqual([]);
     expect(decidingSetting(error)).toBe("HF_DE_STALL_MS");
   }, 120_000);
 });
