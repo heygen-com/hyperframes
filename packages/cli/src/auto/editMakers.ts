@@ -169,6 +169,10 @@ interface Scan {
   /** What a classic script's top-level names and undeclared names are given, shared by every script. */
   globals: Map<string, Source[]>;
   callbacks: WeakMap<Ast, Source[]>;
+  /** Names read other than as a callee, by the scope that binds them. */
+  heldNames: Map<object, Set<string>>;
+  /** Calls whose result is a declared name's value, with that name and its scope. */
+  boundTo: WeakMap<Ast, [string, object]>;
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
   markup: Kind;
@@ -1373,13 +1377,61 @@ function interpolated(node: Ast, call: Call, frames: Frame[], scan: Scan): void 
   wroteInto(start, [ANY], [end], frames, scan, true);
 }
 
-// The function quickSetter or quickTo returns sets the key on its target, or on each of a list of targets, to what it
-// is later given. Those calls are not followed: the value is the call that made the setter, which no text folds to.
+const GLOBAL = {};
+
+/** The scope a name is bound in, with a classic script's top-level names shared by every script. */
+function bindingOf(name: string, frames: Frame[]): object {
+  const frame = frameOf(name, frames);
+  return frame && !shared(frame.node) ? frame : GLOBAL;
+}
+
+function nameHeld(node: Ast, frames: Frame[], scan: Scan): void {
+  if (scan.called.has(node)) return;
+  const name = String(node.name);
+  const binding = bindingOf(name, frames);
+  scan.heldNames.set(binding, (scan.heldNames.get(binding) ?? new Set()).add(name));
+}
+
+function setterBound(node: Ast, frames: Frame[], scan: Scan): void {
+  const id = node.id;
+  if (isNamed(id) && isAst(node.init))
+    scan.boundTo.set(node.init, [String(id.name), bindingOf(String(id.name), frames)]);
+}
+
+const callsName = (site: Site, [name, binding]: [string, object]) =>
+  isNamed(site.call.callee) && site.call.name === name && bindingOf(name, site.frames) === binding;
+
+// A setter is given what each call of it passes, at once or by the name bound to it. Held any other way, it may be
+// given anything, and the call that made it stands for that.
+function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
+  const bound = scan.boundTo.get(node);
+  const sites = scan.sites.filter(
+    (site) => site.call.callee === node || (bound !== undefined && callsName(site, bound)),
+  );
+  const held = bound ? scan.heldNames.get(bound[1])?.has(bound[0]) : !sites.length;
+  const unknown = { values: [node], frames, plain: false };
+  return [
+    ...(held ? [unknown] : []),
+    ...sites.map((site) =>
+      site.call.unknown
+        ? unknown
+        : { values: site.call.args.map(argValue).filter(isAst), frames: site.frames, plain: false },
+    ),
+  ];
+}
+
+// gsap sets the key on the target, or on each of a list of targets, to what the setter is given.
 function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
   const key = literalKey(call.args[1]);
   if (key === null || call.unknown) return;
-  for (const path of [[step(key)], [ITEM, step(key)]])
-    wroteInto(call.args[0], path, [node], frames, scan);
+  scan.writes.push([
+    scan.tree,
+    () => {
+      for (const source of setterGiven(node, frames, scan))
+        for (const path of [[step(key)], [ITEM, step(key)]])
+          intoObject(call.args[0], frames, path, source, scan);
+    },
+  ]);
 }
 
 function helperWrites(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
@@ -1627,12 +1679,15 @@ function fieldGiven(node: Ast, frames: Frame[], scan: Scan): void {
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
   NewExpression: onNew,
-  Identifier: (node, frames, scan) =>
-    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan),
+  Identifier: (node, frames, scan) => {
+    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan);
+    nameHeld(node, frames, scan);
+  },
   MemberExpression: (node, _, scan) => onProperty(node, scan),
   ObjectPattern: (node, _, scan) => onPattern(node, scan),
   AssignmentExpression: onAssign,
   VariableDeclarator: (node, frames, scan) => {
+    setterBound(node, frames, scan);
     namedFrom(node.id, node.init, frames, scan);
     wrote(node.id, [node.init], frames, scan, { plain: true });
   },
@@ -1955,6 +2010,8 @@ export function makersOf(trees: Ast[]): Makers {
     returns: new Map(),
     globals: new Map(),
     callbacks: new WeakMap(),
+    heldNames: new Map(),
+    boundTo: new WeakMap(),
     consts: new WeakMap(),
     tags: kindOf(tagFrom, true),
     markup: kindOf(markupFrom, false, true),
