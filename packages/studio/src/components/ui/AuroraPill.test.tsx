@@ -61,15 +61,27 @@ it("a pill that goes somewhere is a real link with the pill's face and words to 
   expect(link.querySelector(".hf-trim-shine")?.textContent).toBe("Install");
 });
 
-it("a link marked unavailable keeps no address and calls none of its host's handlers, so nothing follows it", () => {
+it("a link marked unavailable is still named a link, and says it is unavailable", () => {
+  const link = mountHost(
+    <AuroraPillLink href="/download" aria-disabled>
+      Install
+    </AuroraPillLink>,
+  ).querySelector("a")!;
+  expect(link.getAttribute("role")).toBe("link");
+  expect(link.getAttribute("aria-disabled")).toBe("true");
+});
+
+it("a link marked unavailable has no address and runs no handler of its host's", () => {
   const pressed = vi.fn();
   const host = mountHost(
     <AuroraPillLink
       href="/download"
       aria-disabled="true"
       onClick={pressed}
+      onClickCapture={pressed}
       onAuxClick={pressed}
       onKeyDown={pressed}
+      onKeyUp={pressed}
     >
       Install
     </AuroraPillLink>,
@@ -80,6 +92,7 @@ it("a link marked unavailable keeps no address and calls none of its host's hand
     link.click();
     link.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
     link.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
+    link.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, key: "Enter" }));
   });
   expect(pressed).not.toHaveBeenCalled();
 });

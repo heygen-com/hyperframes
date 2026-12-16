@@ -363,16 +363,16 @@ export const AuroraPill = forwardRef<HTMLButtonElement, AuroraPillProps>(functio
   );
 });
 
+const inert = <T extends object>(props: T) =>
+  Object.fromEntries(Object.entries(props).filter(([name]) => !/^on[A-Z]/.test(name)));
+
 export interface AuroraPillLinkProps extends AnchorHTMLAttributes<HTMLAnchorElement> {
   href: string;
   shine?: string;
 }
 
 export const AuroraPillLink = forwardRef<HTMLAnchorElement, AuroraPillLinkProps>(
-  function AuroraPillLink(
-    { shine, className, children, href, onClick, onAuxClick, onKeyDown, ...rest },
-    forwardedRef,
-  ) {
+  function AuroraPillLink({ shine, className, children, href, ...rest }, forwardedRef) {
     const innerRef = useRef<HTMLAnchorElement | null>(null);
     const ref = useBothRefs(innerRef, forwardedRef);
     const off = disabledBy(rest);
@@ -381,8 +381,7 @@ export const AuroraPillLink = forwardRef<HTMLAnchorElement, AuroraPillLinkProps>
       <a
         ref={ref}
         className={cn("hf-trim hf-aurora", className)}
-        {...(!off && { href, onClick, onAuxClick, onKeyDown })}
-        {...rest}
+        {...(off ? { ...inert(rest), role: "link", "aria-disabled": "true" } : { href, ...rest })}
       >
         <PillFace shine={shine}>{children}</PillFace>
       </a>
