@@ -40,8 +40,10 @@ const STYLE_SUFFIXES = new Set([
   "light",
   "medium",
   "normal",
+  "oblique",
   "regular",
   "roman",
+  "semi",
   "semibold",
   "thin",
   "ultra",
@@ -106,20 +108,24 @@ function extensionToFormat(ext: string): FontFileFormat {
   return "ttf";
 }
 
-export function toFamilyName(fileName: string): string | null {
-  const withoutExt = fileName.replace(FONT_EXT_RE, "");
-  if (!withoutExt || withoutExt.startsWith(".")) return null;
-  const spaced = withoutExt
+function familyAndStyleWords(withoutExt: string): { family: string[]; style: string[] } {
+  const family = withoutExt
     .replace(/[_-]+/g, " ")
     .replace(/([a-z])([A-Z])/g, "$1 $2")
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/\s+/g, " ")
-    .trim();
-  const words = spaced.split(" ").filter(Boolean);
-  while (words.length > 1 && STYLE_SUFFIXES.has((words.at(-1) ?? "").toLowerCase())) {
-    words.pop();
+    .split(/\s+/)
+    .filter(Boolean);
+  const style: string[] = [];
+  while (family.length > 1 && STYLE_SUFFIXES.has((family.at(-1) ?? "").toLowerCase())) {
+    style.unshift(family.pop()!.toLowerCase());
   }
-  const family = words.join(" ").trim();
+  return { family, style };
+}
+
+export function toFamilyName(fileName: string): string | null {
+  const withoutExt = fileName.replace(FONT_EXT_RE, "");
+  if (!withoutExt || withoutExt.startsWith(".")) return null;
+  const family = familyAndStyleWords(withoutExt).family.join(" ").trim();
   return family.length >= 2 ? family : null;
 }
 
@@ -292,10 +298,11 @@ const WEIGHT_TOKENS: Record<string, string> = {
 const WEIGHT_TOKENS_SORTED = Object.entries(WEIGHT_TOKENS).sort(([a], [b]) => b.length - a.length);
 
 function inferWeightAndStyle(fileName: string): { weight: string; style: "normal" | "italic" } {
-  const lower = fileName.toLowerCase().replace(FONT_EXT_RE, "");
-  const style = lower.includes("italic") || lower.includes("oblique") ? "italic" : "normal";
+  const styleWords = familyAndStyleWords(fileName.replace(FONT_EXT_RE, "")).style.join("");
+  const style =
+    styleWords.includes("italic") || styleWords.includes("oblique") ? "italic" : "normal";
   for (const [token, weight] of WEIGHT_TOKENS_SORTED) {
-    if (lower.includes(token)) return { weight, style };
+    if (styleWords.includes(token)) return { weight, style };
   }
   return { weight: "400", style };
 }

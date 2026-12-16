@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
-const home = mkdtempSync(join(tmpdir(), "hf-Bold-Light-home-"));
+const home = mkdtempSync(join(tmpdir(), "hf-Bold-Light-Italic-home-"));
 vi.mock("node:os", async (importOriginal) => ({
   ...(await importOriginal<typeof import("node:os")>()),
   platform: () => "linux",
@@ -14,15 +14,45 @@ const { locateSystemFontVariants } = await import("./systemFontLocator");
 
 afterAll(() => rmSync(home, { recursive: true, force: true }));
 
-describe("system font weights", () => {
-  // fails without the fix: the weight was read from the whole path, so this folder made the regular face 700.
+function facesOf(family: string, files: string[]) {
+  mkdirSync(join(home, ".fonts"), { recursive: true });
+  for (const file of files) writeFileSync(join(home, ".fonts", file), "");
+  return locateSystemFontVariants(family)
+    .map((v) => `${v.path.split("/").pop()} ${v.weight} ${v.style}`)
+    .sort();
+}
+
+describe("system font weights and styles", () => {
+  // fails without the fix: the whole path was read, so this folder's name made the Bold face 300.
   it("come from the file name, never from the folders above it", () => {
-    mkdirSync(join(home, ".fonts"), { recursive: true });
-    writeFileSync(join(home, ".fonts", "HfPathProbe-Regular.ttf"), "");
-    writeFileSync(join(home, ".fonts", "HfPathProbe-Bold.ttf"), "");
+    expect(facesOf("Hf Path Probe", ["HfPathProbe-Regular.ttf", "HfPathProbe-Bold.ttf"])).toEqual([
+      "HfPathProbe-Bold.ttf 700 normal",
+      "HfPathProbe-Regular.ttf 400 normal",
+    ]);
+  });
 
-    const weights = locateSystemFontVariants("Hf Path Probe").map((v) => v.weight);
+  // fails without the fix: "book" in the family read as the weight, so the Bold file took the regular face.
+  it("come from the style words, never from the family's own name", () => {
+    expect(facesOf("Hf Bookerly", ["HfBookerly-Regular.ttf", "HfBookerly-Bold.ttf"])).toEqual([
+      "HfBookerly-Bold.ttf 700 normal",
+      "HfBookerly-Regular.ttf 400 normal",
+    ]);
+    expect(facesOf("Hf Blackout", ["HfBlackout-Bold.ttf"])).toEqual([
+      "HfBlackout-Bold.ttf 700 normal",
+    ]);
+  });
 
-    expect(weights.sort()).toEqual(["400", "700"]);
+  it("read every style word after the family", () => {
+    expect(
+      facesOf("Hf Words", [
+        "HfWords-SemiBold.ttf",
+        "HfWords-ExtraLight.ttf",
+        "HfWords-BoldOblique.ttf",
+      ]),
+    ).toEqual([
+      "HfWords-BoldOblique.ttf 700 italic",
+      "HfWords-ExtraLight.ttf 200 normal",
+      "HfWords-SemiBold.ttf 600 normal",
+    ]);
   });
 });
