@@ -1257,6 +1257,46 @@ export const ALLOWED_DELETIONS = new Map([
     "#4056 the avatar promo card hosts its video, audio and fonts on the CDN instead of the repo",
   ],
   [
+    "docs/public/catalog/assets/33e36a8542f94c35.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/57dacd2ef96ca543.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/68c23b7290680c2b.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/6ea12fa77b5d9e7c.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/9fca1e9095ed2949.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/b7ee14896537ab8f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/bf2af2f207d8289f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/d446a78da686ab7e.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/e3292e3f83690316.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/fa10510792f83e65.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
     "docs/public/catalog/assets/0743c9b7b918b0d9.woff2",
     "#4056 regenerated catalog font files are content-hashed, so a re-hashed file replaces the old one",
   ],
