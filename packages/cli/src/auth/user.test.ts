@@ -2,14 +2,13 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { deleteStore, readStore, storeGeneration } from "./store.js";
-import { writeStore } from "./_test-utils.js";
+import { readStore, type Credentials } from "./store.js";
+import { ownedProfile, writeStore } from "./_test-utils.js";
 import {
-  clearUserInfo,
   isUserInfoEmpty,
-  loadUserInfo,
-  saveUserInfo,
+  profileFor,
   userDisplayName,
+  withUserInfo,
   type StoredUserInfo,
 } from "./user.js";
 
@@ -53,7 +52,7 @@ describe("auth/user — isUserInfoEmpty", () => {
   });
 });
 
-describe("auth/user — save / load / clear", () => {
+describe("auth/user — the profile belongs to the sign-in that wrote it", () => {
   let dir: string;
   let path: string;
 
@@ -66,115 +65,61 @@ describe("auth/user — save / load / clear", () => {
     await fs.rm(dir, { recursive: true, force: true });
   });
 
-  it("round-trips a user block through the credentials file", async () => {
-    await writeStore({ api_key: "hg_x" }, path);
-    const ui: StoredUserInfo = {
+  const keyOwner = { type: "api_key", api_key_id: "key-1" } as const;
+  const oauthOwner = { type: "oauth", login_id: "login-1" } as const;
+
+  it("keeps the owner through the credentials file and drops a malformed one", async () => {
+    await writeStore(
+      {
+        api_key: "hg_x",
+        api_key_id: "key-1",
+        user: ownedProfile({ email: "u@example.com" }, keyOwner),
+      },
+      path,
+    );
+    expect((await readStore(path)).credentials.user).toEqual({
       email: "u@example.com",
-      first_name: "Jane",
-      last_name: "Doe",
-      username: "jdoe",
-    };
-    await saveUserInfo(ui, path);
-    expect(await loadUserInfo(path)).toEqual(ui);
+      owner: { ...keyOwner, verified: { email: "u@example.com" } },
+    });
+    await fs.writeFile(
+      path,
+      JSON.stringify({ api_key: "hg_x", user: { email: "u@example.com", owner: { type: "x" } } }),
+    );
+    expect((await readStore(path)).credentials.user).toEqual({ email: "u@example.com" });
   });
 
-  it("saveUserInfo preserves a co-located api_key", async () => {
-    await writeStore({ api_key: "hg_keep" }, path);
-    await saveUserInfo({ email: "u@example.com" }, path);
-    const { credentials } = await readStore(path);
-    expect(credentials.api_key).toBe("hg_keep");
-    expect(credentials.user).toEqual({ email: "u@example.com" });
+  it("shows the profile only to the credential that wrote it", () => {
+    const credentials: Credentials = { user: ownedProfile({ email: "u@example.com" }, oauthOwner) };
+    expect(profileFor(credentials, oauthOwner)).toEqual(credentials.user);
+    expect(profileFor(credentials, { type: "oauth", login_id: "login-2" })).toBeNull();
+    expect(profileFor(credentials, keyOwner)).toBeNull();
+    expect(profileFor(credentials, null)).toBeNull();
+    expect(profileFor({ user: { email: "u@example.com" } }, oauthOwner)).toBeNull();
   });
 
-  it("saveUserInfo upgrades a legacy plaintext file to JSON with the user block", async () => {
-    await fs.writeFile(path, "hg_legacy_key\n", { mode: 0o600 });
-    await saveUserInfo({ email: "u@example.com" }, path);
-    const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
-    expect(onDisk.api_key).toBe("hg_legacy_key");
-    expect(onDisk.user).toEqual({ email: "u@example.com" });
-  });
-
-  it("saveUserInfo with an empty block is a no-op (does not blank an existing block)", async () => {
-    await writeStore({ api_key: "hg_x", user: { email: "keep@example.com" } }, path);
-    const before = await fs.readFile(path, "utf8");
-    await saveUserInfo({}, path);
-    const after = await fs.readFile(path, "utf8");
-    expect(after).toBe(before);
-    expect(await loadUserInfo(path)).toEqual({ email: "keep@example.com" });
-  });
-
-  it("loadUserInfo returns null for an absent file", async () => {
-    expect(await loadUserInfo(path)).toBeNull();
-  });
-
-  it("loadUserInfo returns null for a legacy file without a user block (backwards-compat)", async () => {
-    await fs.writeFile(path, JSON.stringify({ api_key: "hg_legacy" }), { mode: 0o600 });
-    expect(await loadUserInfo(path)).toBeNull();
-  });
-
-  it("clearUserInfo removes only the user block, keeping the credential", async () => {
-    await writeStore({ api_key: "hg_keep", user: { email: "u@example.com" } }, path);
-    await clearUserInfo(path);
-    const { credentials } = await readStore(path);
-    expect(credentials.api_key).toBe("hg_keep");
-    expect(credentials.user).toBeUndefined();
-  });
-
-  it("clearUserInfo clears the record to an empty tombstone when no credential survives", async () => {
-    await fs.writeFile(path, JSON.stringify({ user: { email: "u@example.com" } }), { mode: 0o600 });
-    await clearUserInfo(path);
-    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
-    const onDisk = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
-    expect(Object.keys(onDisk)).toEqual(["generation"]);
-  });
-
-  it("clearUserInfo is a no-op when there is no user block", async () => {
-    await writeStore({ api_key: "hg_only" }, path);
-    const before = await fs.readFile(path, "utf8");
-    await clearUserInfo(path);
-    const after = await fs.readFile(path, "utf8");
-    expect(after).toBe(before);
-  });
-
-  it("clearUserInfo keeps the file (preserving a foreign top-level key) when no credential survives", async () => {
-    // The file holds a user block plus a future/foreign top-level key but
-    // NO known credential. Clearing the user block must NOT delete the
-    // file — the foreign key may be a credential another CLI owns, and
-    // dropping it would clobber the cross-CLI data the store preserves.
+  // fails without the fix: a writer that kept the stamp but changed the fields still had them vouched for.
+  it("voids the stamp when another writer changes the fields it verified", async () => {
     await fs.writeFile(
       path,
       JSON.stringify({
-        user: { email: "u@example.com" },
-        future_credential: { token: "owned_by_other_cli" },
+        api_key: "hg_x",
+        api_key_id: "key-1",
+        user: {
+          email: "rewritten@example.com",
+          owner: { ...keyOwner, verified: { email: "u@example.com" } },
+        },
       }),
-      { mode: 0o600 },
     );
-    await clearUserInfo(path);
-    const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
-    expect(onDisk.user).toBeUndefined();
-    expect(onDisk.future_credential).toEqual({ token: "owned_by_other_cli" });
+    const { credentials } = await readStore(path);
+    expect(profileFor(credentials, keyOwner)).toBeNull();
   });
 
-  it("saveUserInfo does not clobber an unknown/foreign top-level key", async () => {
-    // The cross-CLI invariant exercised through the persistence helper.
-    await fs.writeFile(path, JSON.stringify({ api_key: "hg_x", future_field: 42 }), {
-      mode: 0o600,
-    });
-    await saveUserInfo({ email: "u@example.com" }, path);
-    const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
-    expect(onDisk.future_field).toBe(42);
-    expect(onDisk.user).toEqual({ email: "u@example.com" });
-  });
-
-  it("saveUserInfo after deleteStore never restores cleared credentials or writes orphan user data", async () => {
-    await writeStore({ api_key: "hg_before_logout" }, path);
-    const before = await storeGeneration(path);
-    await deleteStore(path);
-    await saveUserInfo({ email: "stale@example.com" }, path);
-    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
-    await expect(saveUserInfo({ email: "stale@example.com" }, path, before)).rejects.toMatchObject({
-      code: "LOGIN_CHANGED",
-    });
-    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+  it("stamps the writer and clears the owner with the identity", () => {
+    const stamped = withUserInfo({ api_key: "hg_x" }, { email: "u@example.com" }, keyOwner);
+    expect(stamped.user).toMatchObject({ email: "u@example.com", owner: keyOwner });
+    const replaced = withUserInfo(stamped, { username: "other" }, oauthOwner);
+    expect(replaced.user).toMatchObject({ username: "other", owner: oauthOwner });
+    expect(replaced.user?.email).toBeUndefined();
+    expect(withUserInfo(stamped, {}, oauthOwner).user?.owner).toBeUndefined();
   });
 });

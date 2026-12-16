@@ -1,9 +1,11 @@
 import { promises as fs } from "node:fs";
+import { captureIssuer } from "../../auth/oauth.js";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deleteStore, readStore } from "../../auth/store.js";
+import { persistVerifiedOAuthSession as realPersistVerifiedOAuthSession } from "../../auth/oauth.js";
 import { writeStore } from "../../auth/_test-utils.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
 import { CliRuntimeError, registerRootExitRequester } from "../../utils/commandResult.js";
@@ -40,6 +42,7 @@ const deviceChallenge = vi.hoisted(() => ({
   verificationUriComplete: undefined as string | undefined,
 }));
 
+const discard = vi.hoisted(() => ({ result: "revoked" as "revoked" | "unconfirmed" }));
 const deviceAuth = vi.hoisted(() => ({
   start: vi.fn(async (options?: { onChallenge?: (value: unknown) => void }) => {
     options?.onChallenge?.({
@@ -68,8 +71,11 @@ const deviceAuth = vi.hoisted(() => ({
     refresh_token: "device-rt",
     token_type: "Bearer",
   })),
-  persist: vi.fn(async () => {}),
-  revoke: vi.fn(async () => {}),
+  persist: vi.fn(
+    async (..._args: Parameters<typeof realPersistVerifiedOAuthSession>): Promise<string> =>
+      "mock-login-id",
+  ),
+  revoke: vi.fn(async (_token: string, _opts?: unknown) => true),
 }));
 
 const usersByToken = vi.hoisted((): Record<string, Record<string, unknown>> => ({}));
@@ -112,6 +118,16 @@ vi.mock("../../auth/index.js", async (orig) => {
     pollIssuedDeviceAuthorization: deviceAuth.poll,
     persistVerifiedOAuthSession: deviceAuth.persist,
     revokeTokens: deviceAuth.revoke,
+    discardIssuedGrant: async (
+      tokens: { access_token: string; refresh_token?: string },
+      oauth: unknown,
+    ) => {
+      await deviceAuth.revoke(tokens.access_token, { token_type_hint: "access_token", oauth });
+      if (tokens.refresh_token) {
+        await deviceAuth.revoke(tokens.refresh_token, { token_type_hint: "refresh_token", oauth });
+      }
+      return discard.result;
+    },
   };
 });
 
@@ -164,6 +180,7 @@ describe("auth login", () => {
     for (const token of Object.keys(usersByToken)) delete usersByToken[token];
     for (const fn of Object.values(telemetry)) fn.mockClear();
     for (const fn of Object.values(deviceAuth)) fn.mockClear();
+    discard.result = "revoked";
     for (const fn of Object.values(browserAuth)) fn.mockClear();
     vi.spyOn(console, "log").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
@@ -235,6 +252,16 @@ describe("auth login", () => {
       first_name: "Jane",
       last_name: "Doe",
       username: "jdoe",
+      owner: {
+        type: "api_key",
+        api_key_id: credentials.api_key_id,
+        verified: {
+          email: "jane@example.com",
+          first_name: "Jane",
+          last_name: "Doe",
+          username: "jdoe",
+        },
+      },
     });
   });
 
@@ -327,7 +354,14 @@ describe("auth login", () => {
 
     const onDisk = JSON.parse(await fs.readFile(join(dir, "credentials"), "utf8"));
     expect(onDisk.api_key).toBe("hg_goodkey456");
-    expect(onDisk.user).toEqual({ email: "jane@example.com" });
+    expect(onDisk.user).toEqual({
+      email: "jane@example.com",
+      owner: {
+        type: "api_key",
+        api_key_id: onDisk.api_key_id,
+        verified: { email: "jane@example.com" },
+      },
+    });
     expect(onDisk.future_field).toEqual({ x: 1 });
   });
 
@@ -523,6 +557,7 @@ describe("auth login", () => {
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
       "absent",
+      {},
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
@@ -537,14 +572,87 @@ describe("auth login", () => {
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       1,
       "device-at",
-      expect.objectContaining({ token_type_hint: "access_token" }),
+      expect.objectContaining({ token_type_hint: "access_token", oauth: captureIssuer() }),
     );
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       2,
       "device-rt",
-      expect.objectContaining({ token_type_hint: "refresh_token" }),
+      expect.objectContaining({ token_type_hint: "refresh_token", oauth: captureIssuer() }),
     );
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("device", "rejected");
+  });
+
+  it("saves a device re-sign-in over a saved OAuth login after a mid-flow refresh and rejects a competing login", async () => {
+    await writeStore({
+      oauth: { access_token: "old-at", refresh_token: "old-rt", login_id: "same-login" },
+    });
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({
+        oauth: {
+          access_token: "refreshed-at",
+          refresh_token: "rotated-rt",
+          login_id: "same-login",
+        },
+      });
+      return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    verifyState.user = { email: "device@example.com" };
+    await runCommand({ device: true });
+
+    expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
+
+    // Competing OAuth login during the device wait must still refuse and revoke the device tokens.
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({
+        oauth: {
+          access_token: "competing-at",
+          refresh_token: "competing-rt",
+          login_id: "other-login",
+        },
+      });
+      return {
+        access_token: "stale-device-at",
+        refresh_token: "stale-device-rt",
+        token_type: "Bearer",
+      };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
+    expect((await readStore()).credentials.oauth?.access_token).toBe("competing-at");
+  });
+
+  // fails without the fix: a device save failure said "it was revoked" when no revoke was confirmed.
+  it("says revoking was not confirmed when the device save fails and the revoke is not confirmed", async () => {
+    await writeStore({ oauth: { access_token: "old-at", login_id: "same-login" } });
+    deviceAuth.start.mockImplementationOnce(async () => {
+      await writeStore({ oauth: { access_token: "competing-at", login_id: "other-login" } });
+      return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
+    });
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+    discard.result = "unconfirmed";
+    verifyState.user = { email: "device@example.com" };
+
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain("revoking it was not confirmed");
+    expect(printed).not.toContain("it was revoked");
+    expect(deviceAuth.revoke).toHaveBeenCalledWith(
+      "device-at",
+      expect.objectContaining({
+        oauth: expect.objectContaining({ client_id: expect.any(String) }),
+      }),
+    );
   });
 
   it("reports the account a browser login just signed in, not a host token in the environment", async () => {
@@ -678,7 +786,7 @@ describe("auth login", () => {
       verifyState.reject = true;
       verifyState.detail = ODD;
       await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
-      expectShown(console.error, "no credential was saved.");
+      expectShown(console.error, "no credential was saved; it was revoked.");
     });
 
     // fails without the fix: the raw reason is printed.

@@ -2,13 +2,13 @@ import { mkdir } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
-import { persistFreshOAuth as persistOAuthFenced } from "../../auth/oauth.js";
-import { storeGeneration, type OAuthTokens } from "../../auth/store.js";
-import { consumeCommandResult } from "../../utils/commandResult.js";
+import { ownedProfile, writeStore } from "../../auth/_test-utils.js";
+import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
+import { persistFreshOAuth as persistAt } from "../../auth/oauth.js";
+import { grantIdentity, readStore, storeGeneration, type OAuthTokens } from "../../auth/store.js";
 
-const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
-  persistOAuthFenced(tokens, await storeGeneration());
+const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
+import { consumeCommandResult } from "../../utils/commandResult.js";
 
 // Mock only AuthClient so the live /v3/users/me probe is controllable;
 // keep the real store/resolver/user helpers so the test exercises the
@@ -22,18 +22,36 @@ const probeState = vi.hoisted(
       apiDetail: "service unavailable",
       offline: false,
       user: { email: "live@example.com" },
+      triggerRefresh: false,
+      refreshExtra: {},
+      refreshCalls: [] as Array<{ rt: string; opts: Record<string, unknown> | undefined }>,
+      whileCheckingUser: undefined as (() => Promise<void>) | undefined,
     }) as {
       apiReject: boolean;
       apiDetail: string;
       offline: boolean;
       user: Record<string, unknown>;
+      triggerRefresh: boolean;
+      refreshExtra: Record<string, unknown>;
+      refreshCalls: Array<{ rt: string; opts: Record<string, unknown> | undefined }>;
+      whileCheckingUser?: () => Promise<void>;
     },
 );
 
 vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   class MockAuthClient {
-    async getCurrentUser(): Promise<Record<string, unknown>> {
+    private readonly onRefresh?: (rt: string) => Promise<unknown>;
+    constructor(opts?: { onUnauthenticatedRefresh?: (rt: string) => Promise<unknown> }) {
+      this.onRefresh = opts?.onUnauthenticatedRefresh;
+    }
+    async getCurrentUser(cred?: { refresh_token?: string }): Promise<Record<string, unknown>> {
+      if (probeState.whileCheckingUser) {
+        await probeState.whileCheckingUser();
+      }
+      if (probeState.triggerRefresh && this.onRefresh && cred?.refresh_token) {
+        await this.onRefresh(cred.refresh_token);
+      }
       if (probeState.offline) {
         const { explainNetworkFailure } = await import("../../utils/networkFailure.js");
         const lookup = Object.assign(new Error("getaddrinfo ENOTFOUND api.heygen.com"), {
@@ -51,8 +69,30 @@ vi.mock("../../auth/index.js", async (orig) => {
       return probeState.user;
     }
   }
-  return { ...actual, AuthClient: MockAuthClient };
+  return {
+    ...actual,
+    AuthClient: MockAuthClient,
+    refreshTokens: async (rt: string, opts?: Record<string, unknown>) => {
+      if (probeState.triggerRefresh) {
+        probeState.refreshCalls.push({ rt, opts });
+        return { access_token: "fresh-at", refresh_token: rt, ...probeState.refreshExtra };
+      }
+      return actual.refreshTokens(rt, opts);
+    },
+  };
 });
+
+const KEY_OWNER = { type: "api_key", api_key_id: "key-1" } as const;
+
+/** Writes `email` as the profile of the OAuth login saved now, as its sign-in would. */
+async function stampOAuthProfile(email: string): Promise<void> {
+  const { storeGeneration: gen, updateStore } = await import("../../auth/store.js");
+  await updateStore(await gen(), async (read) => {
+    const { credentials } = await read();
+    const loginId = credentials.oauth?.login_id ?? "";
+    return { ...credentials, user: ownedProfile({ email }, { type: "oauth", login_id: loginId }) };
+  });
+}
 
 describe("auth status — persisted user block surface", () => {
   let envFixture: EnvFixture;
@@ -64,6 +104,10 @@ describe("auth status — persisted user block surface", () => {
     probeState.apiDetail = "service unavailable";
     probeState.offline = false;
     probeState.user = { email: "live@example.com" };
+    probeState.triggerRefresh = false;
+    probeState.refreshExtra = {};
+    probeState.refreshCalls = [];
+    probeState.whileCheckingUser = undefined;
     stdout = [];
     consumeCommandResult();
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => {
@@ -223,7 +267,11 @@ describe("auth status — persisted user block surface", () => {
   it("surfaces the persisted user block (with resolved display_name) for a file credential", async () => {
     await writeStore({
       api_key: "hg_x",
-      user: { email: "jane@example.com", first_name: "Jane", last_name: "Doe", username: "jdoe" },
+      api_key_id: "key-1",
+      user: ownedProfile(
+        { email: "jane@example.com", first_name: "Jane", last_name: "Doe", username: "jdoe" },
+        KEY_OWNER,
+      ),
     });
 
     const code = await runStatus(true);
@@ -264,7 +312,11 @@ describe("auth status — persisted user block surface", () => {
   });
 
   it("falls back to the cached identity in human output when the live probe fails", async () => {
-    await writeStore({ api_key: "hg_x", user: { email: "cached@example.com" } });
+    await writeStore({
+      api_key: "hg_x",
+      api_key_id: "key-1",
+      user: ownedProfile({ email: "cached@example.com" }, KEY_OWNER),
+    });
     probeState.apiReject = true;
 
     const code = await runStatus(false);
@@ -276,7 +328,11 @@ describe("auth status — persisted user block surface", () => {
   });
 
   it("reports an unreachable API as such, with the host and a next step, instead of a bare fetch failure", async () => {
-    await writeStore({ api_key: "hg_x", user: { email: "cached@example.com" } });
+    await writeStore({
+      api_key: "hg_x",
+      api_key_id: "key-1",
+      user: ownedProfile({ email: "cached@example.com" }, KEY_OWNER),
+    });
     probeState.offline = true;
 
     expect(await runStatus(true)).toBe(1);
@@ -347,7 +403,11 @@ describe("auth status — persisted user block surface", () => {
 
     // fails without the fix: the failure reason and the cached name are printed as they arrived.
     it("shows control characters in a failed check and the cached account as text", async () => {
-      await writeStore({ api_key: "hg_x", user: { email: `${ODD}@example.com` } });
+      await writeStore({
+        api_key: "hg_x",
+        api_key_id: "key-1",
+        user: ownedProfile({ email: `${ODD}@example.com` }, KEY_OWNER),
+      });
       probeState.apiReject = true;
       probeState.apiDetail = `down ${ODD}`;
       expect(await runStatus(false)).toBe(1);
@@ -391,5 +451,201 @@ describe("auth status — persisted user block surface", () => {
         expectNoRawCodes(stderr.join("\n"));
       },
     );
+
+    it("forwards the saved grant when retrying an unauthenticated status check", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+      probeState.triggerRefresh = true;
+      expect(await runStatus(true)).toBe(0);
+      expect(probeState.refreshCalls).toHaveLength(1);
+      expect(probeState.refreshCalls[0]).toMatchObject({
+        rt: "rt",
+        opts: {
+          expectedGrant: grantIdentity((await readStore()).credentials.oauth!),
+        },
+      });
+    });
+
+    it("sends the verified credential to readPlan instead of re-reading a concurrent login from disk", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at_A", refresh_token: "rt_A", expires_at });
+      await stampOAuthProfile("a@example.com");
+
+      const planAuthHeaders: Array<string | null> = [];
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (String(url).includes("/v1/payment/hyperframes/subscription")) {
+          const headers = new Headers(init?.headers);
+          planAuthHeaders.push(headers.get("authorization"));
+          return new Response(
+            JSON.stringify({
+              data: {
+                subscription: { plan_name: "pro", status: "active" },
+                usage: { remaining_units: 99 },
+              },
+            }),
+          );
+        }
+        return new Response("{}");
+      });
+
+      probeState.whileCheckingUser = async () => {
+        await persistFreshOAuth({ access_token: "at_B", refresh_token: "rt_B", expires_at });
+        await stampOAuthProfile("b@example.com");
+      };
+
+      expect(await runStatus(true)).toBe(0);
+      expect(planAuthHeaders).toEqual(["Bearer at_A"]);
+      expect(lastJson()).toMatchObject({
+        persisted_user: { email: "a@example.com" },
+        hyperframes: { plan: "pro", credits: 99 },
+      });
+    });
+
+    // fails without the fix: the billing link's workspace was looked up with the login saved mid-check.
+    it("looks up the billing link's workspace with the verified credential", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at_A", refresh_token: "rt_A", expires_at });
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        const auth = new Headers(init?.headers).get("authorization");
+        if (String(url).includes("/v1/payment/hyperframes/subscription")) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                subscription: { plan_name: "pro", status: "active" },
+                usage: { remaining_units: 0 },
+              },
+            }),
+          );
+        }
+        if (String(url).includes("/v1/pacific/account.get")) {
+          const space = auth === "Bearer at_A" ? "space-A" : "space-B";
+          return new Response(JSON.stringify({ data: { space_info: { space_id: space } } }));
+        }
+        return new Response("{}");
+      });
+      probeState.whileCheckingUser = async () => {
+        await persistFreshOAuth({ access_token: "at_B", refresh_token: "rt_B", expires_at });
+      };
+
+      expect(await runStatus(false)).toBe(0);
+      const out = stdout.join("\n");
+      expect(out).toContain("workspace_hint=space-A");
+      expect(out).not.toContain("space-B");
+    });
+
+    // fails without the fix: an API-key save kept the OAuth grant and overwrote the shared user block.
+    it("omits the cached account when an API key and an OAuth grant share the file", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+      const { storeGeneration: gen, updateStore } = await import("../../auth/store.js");
+      await updateStore(await gen(), async (read) => ({
+        ...(await read()).credentials,
+        api_key: "hg_key_owner",
+        api_key_id: "key-1",
+        user: { email: "key-owner@example.com" },
+      }));
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ type: "oauth", persisted_user: null });
+    });
+
+    // fails without the fix: status kept the old token's expiry and scope after a reactive refresh.
+    it("reports the expiry and scope of the token a reactive refresh verified", async () => {
+      const oldExpiry = new Date(Date.now() + 3_600_000).toISOString();
+      const newExpiry = new Date(Date.now() + 7_200_000).toISOString();
+      await persistFreshOAuth({
+        access_token: "at",
+        refresh_token: "rt",
+        expires_at: oldExpiry,
+        scope: "old-scope",
+      });
+      probeState.triggerRefresh = true;
+      probeState.refreshExtra = { expires_at: newExpiry, scope: "new-scope" };
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ expires_at: newExpiry, scope: "new-scope" });
+    });
+
+    // fails without the fix: keep-key logout left the OAuth sign-in's profile, shown as the key's account.
+    it("shows no cached account for a key once the OAuth sign-in that wrote the profile is gone (T3)", async () => {
+      await writeStore({
+        api_key: "hg_key",
+        api_key_id: "key-1",
+        user: ownedProfile({ email: "key-owner@example.com" }, KEY_OWNER),
+      });
+      const { persistVerifiedOAuthSession } = await import("../../auth/oauth.js");
+      const { clearOAuth } = await import("../../auth/store.js");
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistVerifiedOAuthSession(
+        { access_token: "at", refresh_token: "rt", expires_at },
+        { email: "oauth-owner@example.com" },
+        await storeGeneration(),
+      );
+      expect(await clearOAuth()).toBe("cleared");
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ type: "api_key", persisted_user: null });
+      probeState.offline = true;
+      await runStatus(false);
+      expect(stdout.join("\n")).not.toContain("oauth-owner@example.com");
+    });
+
+    it("shows a profile only to the sign-in that wrote it as the credentials change hands (T4)", async () => {
+      const expires_at = new Date(Date.now() + 3_600_000).toISOString();
+      await persistFreshOAuth({ access_token: "at", refresh_token: "rt", expires_at });
+      await stampOAuthProfile("oauth-owner@example.com");
+      const { storeGeneration: gen, updateStore, clearOAuth } = await import("../../auth/store.js");
+      const { withUserInfo } = await import("../../auth/user.js");
+      await updateStore(await gen(), async (read) =>
+        withUserInfo(
+          { ...(await read()).credentials, api_key: "hg_key", api_key_id: "key-1" },
+          { email: "key-owner@example.com" },
+          KEY_OWNER,
+        ),
+      );
+
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ type: "oauth", persisted_user: null });
+      expect(await clearOAuth()).toBe("cleared");
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({
+        type: "api_key",
+        persisted_user: { email: "key-owner@example.com" },
+      });
+    });
+
+    // fails without the fix: a profile from before owners were recorded was shown as the key's account.
+    it("shows no cached account from a profile that records no owner (T5)", async () => {
+      await writeStore({ api_key: "hg_key", user: { email: "legacy@example.com" } });
+      expect(await runStatus(true)).toBe(0);
+      expect(lastJson()).toMatchObject({ persisted_user: null });
+    });
+
+    // fails without the fix: the refresh before the check kept the old token's scope.
+    it("reports the scope and expiry of the token a proactive refresh committed (T6)", async () => {
+      const newExpiry = Date.now() + 7_200_000;
+      vi.stubGlobal("fetch", async (url: string) =>
+        String(url).includes("/token")
+          ? Response.json({
+              access_token: "fresh-at",
+              refresh_token: "fresh-rt",
+              expires_in: 7_200,
+              scope: "new-scope",
+              token_type: "Bearer",
+            })
+          : new Response("{}"),
+      );
+      await persistFreshOAuth({
+        access_token: "old-at",
+        refresh_token: "old-rt",
+        expires_at: new Date(Date.now() - 60_000).toISOString(),
+        scope: "old-scope",
+      });
+
+      expect(await runStatus(true)).toBe(0);
+      const json = lastJson();
+      expect(json).toMatchObject({ scope: "new-scope" });
+      expect(Math.abs(Date.parse(String(json["expires_at"])) - newExpiry)).toBeLessThan(60_000);
+    });
   });
 });

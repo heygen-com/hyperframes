@@ -8,12 +8,14 @@
       ]
     },
     "oauth-flows": {
-      "sealed": false,
+      "sealed": true,
       "checks": [
         { "file": "packages/cli/src/cloud/index.continuity.test.ts" },
         { "file": "packages/cli/src/auto/ask.continuity.test.ts" },
-        { "file": "packages/cli/src/share/auth.ts", "contains": "preRefreshSession" },
-        { "file": "packages/cli/src/commands/auth/status.ts", "contains": "expectedLoginId" },
+        { "file": "packages/cli/src/share/auth.ts", "contains": "refreshShareOAuth" },
+        { "file": "packages/cli/src/auth/user.ts", "contains": "profileFor" },
+        { "file": "packages/cli/src/auth/resolver.ts", "contains": "applyRefreshedOAuth" },
+        { "file": "packages/cli/src/commands/auth/status.ts", "contains": "expectedGrant" },
         { "file": "packages/cli/src/heygen/plan.ts", "contains": "buildAuthHeaders" }
       ]
     },

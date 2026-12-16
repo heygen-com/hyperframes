@@ -36,9 +36,10 @@ import {
   assertOAuthConfiguredOrExit,
   isAuthError,
   isHeaderSafe,
-  isUserInfoEmpty,
   readStoreSnapshotOrCorrupt,
-  revokeTokens,
+  captureIssuer,
+  discardIssuedGrant,
+  type OAuthIssuer,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -54,6 +55,7 @@ import {
   type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
+import { withUserInfo } from "../../auth/user.js";
 import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
 import { c } from "../../ui/colors.js";
@@ -120,7 +122,9 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
-  const { generation: started } = await readStoreSnapshotOrCorrupt();
+  const { generation: started, store } = await readStoreSnapshotOrCorrupt();
+  const priorOAuth = store?.credentials.oauth;
+  const issuer = captureIssuer();
 
   let tokens: OAuthTokens | null;
   try {
@@ -136,27 +140,17 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
-    await revokeDeviceTokens(tokens);
     trackAuthLoginFailed("device", "rejected");
-    console.error(
-      c.error(
-        `HeyGen could not verify the approved device session; no credential was saved. ${terminalLines((err as Error).message)}`,
-      ),
-    );
-    failCommand();
+    return failUnsavedDeviceLogin(tokens, issuer, err, false);
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+      ...(priorOAuth ? { priorOAuth } : {}),
+    });
   } catch (err) {
-    await revokeDeviceTokens(tokens);
     trackAuthLoginFailed("device", "flow_error");
-    console.error(
-      c.error(
-        `Could not save the verified device session; it was revoked. ${terminalLines((err as Error).message)}`,
-      ),
-    );
-    failCommand();
+    return failUnsavedDeviceLogin(tokens, issuer, err, true);
   }
 
   const who = telemetryIdentity(user);
@@ -228,16 +222,22 @@ function issuedCredential(tokens: { access_token: string; refresh_token?: string
   };
 }
 
-async function revokeDeviceTokens(tokens: {
-  access_token: string;
-  refresh_token?: string;
-}): Promise<void> {
-  await revokeTokens(tokens.access_token, { token_type_hint: "access_token" });
-  if (tokens.refresh_token) {
-    await revokeTokens(tokens.refresh_token, {
-      token_type_hint: "refresh_token",
-    });
-  }
+async function failUnsavedDeviceLogin(
+  tokens: OAuthTokens,
+  issuer: OAuthIssuer,
+  err: unknown,
+  verified: boolean,
+): Promise<never> {
+  const discarded = await discardIssuedGrant(tokens, issuer);
+  const outcome = discarded === "revoked" ? "it was revoked" : "revoking it was not confirmed";
+  console.error(
+    c.error(
+      verified
+        ? `Could not save the verified device session; ${outcome}. ${terminalLines((err as Error).message)}`
+        : `HeyGen could not verify the approved device session, so no credential was saved; ${outcome}. ${terminalLines((err as Error).message)}`,
+    ),
+  );
+  return failCommand();
 }
 
 // fallow-ignore-next-line complexity
@@ -354,19 +354,11 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     } catch {
       existing = {};
     }
-    const next: Credentials = { ...existing, api_key: key, api_key_id: randomUUID() };
-    if (isUserInfoEmpty(storedUser)) {
-      delete next.user;
-    } else {
-      next.user = {
-        ...existing.user,
-        email: storedUser.email,
-        first_name: storedUser.first_name,
-        last_name: storedUser.last_name,
-        username: storedUser.username,
-      };
-    }
-    return next;
+    const apiKeyId = randomUUID();
+    return withUserInfo({ ...existing, api_key: key, api_key_id: apiKeyId }, storedUser, {
+      type: "api_key",
+      api_key_id: apiKeyId,
+    });
   });
   const identity = userDisplayName(storedUser) ?? "(unknown user)";
   console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));

@@ -1,14 +1,14 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setupTempAuthEnv, writeStore } from "./_test-utils.js";
-import { persistFreshOAuth as persistOAuthFenced } from "./oauth.js";
+import { setupTempAuthEnv } from "./_test-utils.js";
+import { persistFreshOAuth as persistAt } from "./oauth.js";
 import { storeGeneration, type OAuthTokens } from "./store.js";
-import { withMediaAuthEnvironment } from "./media-environment.js";
-import { loadProjectDotEnv } from "../utils/dotEnv.js";
 
-const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
-  persistOAuthFenced(tokens, await storeGeneration());
+const persistFreshOAuth = async (tokens: OAuthTokens) => persistAt(tokens, await storeGeneration());
+import { withMediaAuthEnvironment } from "./media-environment.js";
+import { writeStore } from "./_test-utils.js";
+import { loadProjectDotEnv } from "../utils/dotEnv.js";
 
 describe("media-use authentication", () => {
   let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;
@@ -166,6 +166,28 @@ describe("media-use authentication", () => {
       expect(env.HEYGEN_API_KEY).toBe("env-key");
       expect(env.HYPERFRAMES_MEDIA_CREDENTIAL).toBe("api_key");
     });
+  });
+
+  it("refuses to switch accounts or fall back to HEYGEN_API_KEY when another login replaces the store during media refresh", async () => {
+    await persistFreshOAuth({
+      access_token: "expired-a",
+      refresh_token: "rt-a",
+      expires_at: new Date(Date.now() - 60 * 1000).toISOString(),
+    });
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => {
+        await persistFreshOAuth({ access_token: "account-b", refresh_token: "rt-b" });
+        return new Response(
+          JSON.stringify({ access_token: "refreshed-a", refresh_token: "rt-a2", expires_in: 3600 }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }),
+    );
+    const run = vi.fn();
+    await expect(withMediaAuthEnvironment(run)).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    expect(run).not.toHaveBeenCalled();
   });
 
   it("still fails when the login cannot be refreshed and no env key is set", async () => {

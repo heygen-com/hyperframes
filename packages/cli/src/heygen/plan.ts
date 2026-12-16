@@ -1,10 +1,16 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
 import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
-import { oauthIdentity } from "../auth/config.js";
-import { persistFreshOAuth, revokeTokens, startAuthorizationCodeFlow } from "../auth/oauth.js";
+import {
+  persistVerifiedOAuthSession,
+  captureIssuer,
+  discardIssuedGrant,
+  withDiscarded,
+  startAuthorizationCodeFlow,
+  toStoredUserInfo,
+} from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
-import { pinOAuthLoginId, readStore, storeGeneration, type StoreFence } from "../auth/store.js";
+import { pinOAuthLoginId, readStore, readStoreSnapshot } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
@@ -47,8 +53,12 @@ export async function bindBillingLogin(): Promise<ReadAs> {
     if (credential.type !== "oauth" || envCredentialVar(credential.source)) return credential;
     const pinned = await pinOAuthLoginId();
     const saved = pinned.kind === "readable" ? pinned.store.credentials.oauth : undefined;
-    if (!saved?.login_id || saved.access_token !== credential.access_token) return NO_LOGIN;
-    return { loginId: saved.login_id };
+    if (!saved?.login_id) return NO_LOGIN;
+    const same = credential.loginId
+      ? saved.login_id === credential.loginId
+      : saved.access_token === credential.access_token &&
+        saved.refresh_token === credential.refresh_token;
+    return same ? { loginId: saved.login_id } : NO_LOGIN;
   } catch {
     return NO_LOGIN;
   }
@@ -179,40 +189,32 @@ export async function signInToOwnSpace(
 ): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
   if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
-  const started = credential.storeGeneration ?? (await storeGeneration());
+  const snapshot = await readStoreSnapshot();
+  const started = credential.storeGeneration ?? snapshot.generation;
   if (isCredential(bound) || !(await isLoginCurrent(bound))) return null;
-  const replaces = bound.loginId;
+  const priorOAuth = snapshot.generation === started ? snapshot.store.credentials.oauth : undefined;
   const { username } = await new AuthClient().getCurrentUser(credential);
   if (!username) return null;
-  const issuer = oauthIdentity();
-  let loginId = "";
-  const { tokens } = await startAuthorizationCodeFlow({
+  const issuer = captureIssuer();
+  const { tokens, user } = await startAuthorizationCodeFlow({
+    issuer,
     workspaceHint: username,
+    sameAccountAs: username,
     timeoutMs,
     signal: stop,
     persist: false,
   });
+  let loginId: string;
   try {
     stop.throwIfAborted();
-    const fence: StoreFence = {
-      expected: started,
-      allowIf: async (read) =>
-        (await read().catch(() => null))?.credentials.oauth?.login_id === replaces,
-    };
-    await persistFreshOAuth(tokens, fence, {
+    loginId = await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
       signal: stop,
-      onAccepted: (id) => {
-        loginId = id;
-        switching();
-      },
+      onAccepted: switching,
+      ...(priorOAuth ? { priorOAuth } : {}),
     });
   } catch (err) {
     saveFailed?.();
-    await revokeTokens(tokens.access_token, { token_type_hint: "access_token", oauth: issuer });
-    if (tokens.refresh_token) {
-      await revokeTokens(tokens.refresh_token, { token_type_hint: "refresh_token", oauth: issuer });
-    }
-    throw err;
+    throw withDiscarded(err, await discardIssuedGrant(tokens, issuer));
   }
   return ownWorkspaceFact({ loginId }, username, stop);
 }

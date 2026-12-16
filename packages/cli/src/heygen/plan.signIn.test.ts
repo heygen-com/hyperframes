@@ -152,7 +152,10 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     );
     startFlow.mockImplementationOnce(async () => {
       writeFileSync(credentialPath(), "{not json", { mode: 0o600 });
-      return { tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 } };
+      return {
+        tokens: { access_token: "own_at", refresh_token: "own_rt", expires_in: 3600 },
+        user: { username: "me0123" },
+      };
     });
     const revoked: string[] = [];
     vi.stubGlobal(
@@ -173,7 +176,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     );
     await expect(
       signInToOwnSpace(await savedLogin(), 5000, new AbortController().signal, () => {}),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED", discarded: "revoked" });
     expect(revoked.sort()).toEqual(["own_at", "own_rt"]);
   });
 

@@ -11,7 +11,8 @@ export {
   hasPreservedUnknownData,
   isHeaderSafe,
   pinOAuthLoginId,
-  readStore,
+  grantIdentity,
+  readStoreSnapshot,
   readStoreSnapshotOrCorrupt,
   sameLogoutEpoch,
   sameOAuthSession,
@@ -26,7 +27,7 @@ export type {
   StoredUserInfo,
 } from "./store.js";
 
-export { isUserInfoEmpty, loadUserInfo, userDisplayName } from "./user.js";
+export { userDisplayName } from "./user.js";
 
 export { configDir, credentialPath } from "./paths.js";
 
@@ -43,6 +44,9 @@ export {
   pollIssuedDeviceAuthorization,
   refreshTokens,
   revokeTokens,
+  discardIssuedGrant,
+  captureIssuer,
+  type OAuthIssuer,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,

@@ -6,7 +6,8 @@ import { refreshTokens } from "./oauth.js";
 import { AuthError, isAuthError } from "./errors.js";
 import {
   afterRefreshFailure,
-  resolveCredential,
+  applyRefreshedOAuth,
+  recoveryPriorOf,
   tryResolveCredential,
   type ResolvedCredential,
 } from "./resolver.js";
@@ -34,9 +35,20 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
     (credential.refreshable || expiresDuringHelper)
   ) {
     const refreshToken = credential.refresh_token;
-    credential = await refreshTokens(refreshToken).then(
-      () => resolveCredential(),
-      (error: unknown) => afterRefreshFailure(error, refreshToken),
+    const prior = credential;
+    let nextGeneration = prior.storeGeneration;
+    const refreshed = prior.storeGeneration
+      ? refreshTokens(refreshToken, {
+          expectedGeneration: prior.storeGeneration,
+          expectedGrant: prior.grant,
+          onPersisted: (gen) => {
+            nextGeneration = gen;
+          },
+        })
+      : refreshTokens(refreshToken);
+    credential = await refreshed.then(
+      (fresh) => applyRefreshedOAuth(prior, fresh, nextGeneration),
+      (error: unknown) => afterRefreshFailure(error, recoveryPriorOf(prior), { envFallback: true }),
     );
   }
 

@@ -1,30 +1,11 @@
 /**
- * Persistence + display helpers for the friendly-display `user` block in
- * the HyperFrames `~/.hyperframes/credentials` file.
- *
- * The `user` block is additive METADATA captured at login time from
- * `GET /v3/users/me` — NOT a credential. It lets `auth status` (and the
- * post-login "Logged in as ..." line) show a recognizable identity
- * without re-hitting the API on every invocation, and keeps working when
- * the API is unreachable.
- *
- * This file is SHARED with the Go `heygen` CLI, which writes the same
- * `user` block (see `heygen-cli/internal/auth/user_store.go`). Persisting
- * here goes through `updateStore`, which locks and round-trips every
- * unrecognized key — so saving our user block never clobbers a key the
- * other CLI wrote.
+ * Display helpers for the friendly-display `user` block in the HyperFrames
+ * `~/.hyperframes/credentials` file: additive metadata from `GET /v3/users/me`,
+ * not a credential. The Go `heygen` CLI writes the same block
+ * (`heygen-cli/internal/auth/user_store.go`).
  */
 
-import { credentialPath } from "./paths.js";
-import {
-  readStore,
-  readStoreSnapshot,
-  updateStore,
-  hasPreservedUnknownData,
-  type Credentials,
-  type StoreFence,
-  type StoredUserInfo,
-} from "./store.js";
+import type { Credentials, ProfileFields, ProfileOwner, StoredUserInfo } from "./store.js";
 
 export type { StoredUserInfo } from "./store.js";
 
@@ -61,77 +42,49 @@ function combineName(first?: string, last?: string): string {
   return first || last || "";
 }
 
-/**
- * Persist the friendly-display block, preserving any co-located api_key /
- * oauth blocks and unknown/foreign keys. An all-empty `StoredUserInfo`
- * is a no-op (the caller should typically gate on `isUserInfoEmpty`
- * before calling, but we guard here too so a failed probe can't blank an
- * existing block by accident).
- *
- * A broken pre-existing file surfaces as a thrown `ErrInvalidStore` from
- * `readStore` — callers treat persistence as best-effort and warn rather
- * than fail the login.
- */
-export async function saveUserInfo(
+/** The user block after `owner` signs in as `info`; a sign-in with no identity leaves an unowned, empty block. */
+export function withUserInfo(
+  credentials: Credentials,
   info: StoredUserInfo,
-  path = credentialPath(),
-  fence?: StoreFence,
-): Promise<void> {
-  if (isUserInfoEmpty(info)) return;
-  let targetFence = fence;
-  if (!targetFence) {
-    const { generation, store } = await readStoreSnapshot(path);
-    if (store.source === "absent") return;
-    targetFence = generation;
-  }
-  await updateStore(
-    targetFence,
-    async (read) => {
-      const { credentials, source } = await read();
-      if (fence === undefined && source === "absent") return undefined;
-      return { ...credentials, user: { ...info } };
-    },
-    path,
-  );
+  owner: ProfileOwner,
+): Credentials {
+  const next: Credentials = { ...credentials };
+  const empty = isUserInfoEmpty(info);
+  if (empty && !credentials.user) return next;
+  next.user = {
+    ...credentials.user,
+    email: empty ? undefined : info.email,
+    first_name: empty ? undefined : info.first_name,
+    last_name: empty ? undefined : info.last_name,
+    username: empty ? undefined : info.username,
+    owner: empty ? undefined : { ...owner, verified: fieldsOf(info) },
+  };
+  return next;
 }
 
-/**
- * Read the friendly-display block. Returns `null` when the file is absent
- * or carries no `user` block (a pre-this-change login). Genuine parse
- * errors propagate so the caller can warn rather than silently pretend
- * the file is clean.
- */
-export async function loadUserInfo(path = credentialPath()): Promise<StoredUserInfo | null> {
-  const { credentials, source } = await readStore(path);
-  if (source === "absent") return null;
-  if (!credentials.user || isUserInfoEmpty(credentials.user)) return null;
-  return credentials.user;
+const FIELDS = ["email", "first_name", "last_name", "username"] as const;
+
+function fieldsOf(u: ProfileFields): ProfileFields {
+  const out: ProfileFields = {};
+  for (const key of FIELDS) if (u[key]) out[key] = u[key];
+  return out;
 }
 
-/**
- * Remove the friendly-display block, leaving any co-located credential
- * (and unknown/foreign keys) intact. When neither a known credential nor
- * preserved unknown data survives, the record is cleared to a tombstone.
- */
-export async function clearUserInfo(path = credentialPath(), fence?: StoreFence): Promise<void> {
-  let targetFence = fence;
-  if (!targetFence) {
-    const { generation, store } = await readStoreSnapshot(path);
-    if (store.source === "absent" || !store.credentials.user) return;
-    targetFence = generation;
-  }
-  await updateStore(
-    targetFence,
-    async (read) => {
-      const { credentials, source } = await read();
-      if (source === "absent" || !credentials.user) return undefined;
-      const next: Credentials = { ...credentials };
-      delete next.user;
-      if (!next.api_key && !next.oauth && !hasPreservedUnknownData(next)) {
-        return null;
-      }
-      return next;
-    },
-    path,
-  );
+function sameFields(a: ProfileFields, b: ProfileFields): boolean {
+  return FIELDS.every((key) => (a[key] || undefined) === (b[key] || undefined));
+}
+
+function sameOwner(a: ProfileOwner, b: ProfileOwner): boolean {
+  if (a.type === "api_key") return b.type === "api_key" && a.api_key_id === b.api_key_id;
+  return b.type === "oauth" && a.login_id === b.login_id;
+}
+
+/** The cached profile, only when `owner` is the credential whose sign-in wrote it. */
+export function profileFor(
+  credentials: Credentials,
+  owner: ProfileOwner | null,
+): StoredUserInfo | null {
+  const user = credentials.user;
+  if (!owner || !user?.owner || isUserInfoEmpty(user)) return null;
+  return sameOwner(user.owner, owner) && sameFields(user, user.owner.verified) ? user : null;
 }

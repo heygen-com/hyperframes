@@ -10,7 +10,13 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { _resetLoginRefreshFailureForTests } from "./resolver.js";
-import { updateStore, type Credentials } from "./store.js";
+import {
+  updateStore,
+  type Credentials,
+  type ProfileFields,
+  type ProfileOwner,
+  type StoredUserInfo,
+} from "./store.js";
 
 export async function writeStore(credentials: Credentials, path?: string): Promise<void> {
   await updateStore({ expected: "", allowIf: async () => true }, async () => credentials, path);
@@ -67,4 +73,9 @@ export async function setupTempAuthEnv(prefix = "hf-auth-test-"): Promise<EnvFix
   };
 
   return { dir, restore };
+}
+
+/** A `user` block as the sign-in of `owner` writes it. */
+export function ownedProfile(fields: ProfileFields, owner: ProfileOwner): StoredUserInfo {
+  return { ...fields, owner: { ...owner, verified: { ...fields } } };
 }

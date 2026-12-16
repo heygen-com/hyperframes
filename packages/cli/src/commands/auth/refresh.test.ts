@@ -1,16 +1,26 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { AuthError } from "../../auth/errors.js";
+import { grantIdentity } from "../../auth/store.js";
 
-const refresh = vi.hoisted(() => ({ error: null as Error | null }));
+const refresh = vi.hoisted(() => ({
+  error: null as Error | null,
+  calls: [] as Array<{ rt: string; opts: Record<string, unknown> | undefined }>,
+}));
 
 vi.mock("../../auth/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../auth/index.js")>()),
   assertOAuthConfiguredOrExit: () => undefined,
-  readStore: async () => ({
-    source: "file",
-    credentials: { oauth: { refresh_token: "stored" } },
+  readStoreSnapshot: async () => ({
+    generation: "gen-1",
+    store: {
+      source: "file_json",
+      credentials: {
+        oauth: { access_token: "at-1", refresh_token: "stored", login_id: "login-refresh-1" },
+      },
+    },
   }),
-  refreshTokens: async () => {
+  refreshTokens: async (rt: string, opts?: Record<string, unknown>) => {
+    refresh.calls.push({ rt, opts });
     if (refresh.error) throw refresh.error;
   },
 }));
@@ -19,7 +29,26 @@ import refreshCommand from "./refresh.js";
 
 afterEach(() => {
   refresh.error = null;
+  refresh.calls = [];
   vi.restoreAllMocks();
+});
+
+it("forwards the saved grant alongside expectedGeneration", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  await refreshCommand.run?.({ args: {}, rawArgs: [] } as never);
+  expect(refresh.calls).toEqual([
+    {
+      rt: "stored",
+      opts: {
+        expectedGeneration: "gen-1",
+        expectedGrant: grantIdentity({
+          access_token: "at-1",
+          refresh_token: "stored",
+          login_id: "login-refresh-1",
+        }),
+      },
+    },
+  ]);
 });
 
 // fails without the fix: the refusal and its hint reached the terminal with their control characters live.

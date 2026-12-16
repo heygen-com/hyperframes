@@ -63,7 +63,7 @@ export default defineCommand({
       );
     }
     const targetOAuth = snapshot.kind === "readable" ? snapshot.store.credentials.oauth : undefined;
-    await bestEffortRevoke(targetOAuth);
+    const revoked = await bestEffortRevoke(targetOAuth);
 
     if (keepApiKey && snapshot.kind === "readable") {
       let removedOAuth: OAuthTokens | undefined;
@@ -74,12 +74,13 @@ export default defineCommand({
         },
       });
       if (result === "login_changed") reportLoginChanged();
-      await bestEffortRevokeRotated(targetOAuth, removedOAuth);
+      const confirmed = await bestEffortRevokeRotated(targetOAuth, removedOAuth, revoked);
       console.log(c.success("✓ OAuth session removed. API key retained."));
+      noteUnconfirmedRevoke(confirmed);
       return;
     }
     const { keptConcurrentApiKey, removedOAuth } = await clearAllAfterRevoke(snapshot, targetOAuth);
-    await bestEffortRevokeRotated(targetOAuth, removedOAuth);
+    const confirmed = await bestEffortRevokeRotated(targetOAuth, removedOAuth, revoked);
     if (keptConcurrentApiKey) {
       console.log(
         c.success(
@@ -87,11 +88,13 @@ export default defineCommand({
             "signing out; run this again to remove it.",
         ),
       );
+      noteUnconfirmedRevoke(confirmed);
       return;
     }
     console.log(
       c.success(`✓ Signed out. Cleared saved credentials in ${terminalText(credentialPath())}.`),
     );
+    noteUnconfirmedRevoke(confirmed);
   },
 });
 
@@ -196,17 +199,19 @@ function changedToken(next: string | undefined, prev: string | undefined): strin
 async function bestEffortRevokeRotated(
   alreadyRevoked: OAuthTokens | undefined,
   removed: OAuthTokens | undefined,
-): Promise<void> {
-  if (!removed) return;
+  revoked: boolean,
+): Promise<boolean> {
+  if (!removed) return revoked;
   const extraRefresh = changedToken(removed.refresh_token, alreadyRevoked?.refresh_token);
   const extraAccess = changedToken(removed.access_token, alreadyRevoked?.access_token);
-  if (!extraRefresh && !extraAccess) return;
-  await bestEffortRevoke({
+  if (!extraRefresh && !extraAccess) return revoked;
+  const rotated = await bestEffortRevoke({
     access_token: extraAccess ?? "",
     refresh_token: extraRefresh,
     client_id: removed.client_id,
     token_endpoint: removed.token_endpoint,
   });
+  return revoked && rotated;
 }
 
 function warnIfEnvCredentialActive(): void {
@@ -230,19 +235,29 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<void> {
-  if (!oauth) return;
+function noteUnconfirmedRevoke(revoked: boolean): void {
+  if (!revoked) {
+    console.error(
+      c.dim("Note: revoking the session was not confirmed; local credentials were cleared."),
+    );
+  }
+}
+
+async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<boolean> {
+  if (!oauth) return true;
   try {
     const { access_token, refresh_token, client_id, token_endpoint } = oauth;
     const identity = { client_id, token_endpoint };
-    if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity });
-    }
-    if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity });
-    }
+    const refreshed =
+      !refresh_token ||
+      (await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity }));
+    const accessed =
+      !access_token ||
+      (await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity }));
+    return refreshed && accessed;
   } catch {
     /* Best-effort — never block local wipe on a network/IdP issue. */
+    return false;
   }
 }
 

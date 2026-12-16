@@ -17,13 +17,19 @@ const signIn = vi.hoisted(() => ({
   hints: [] as unknown[],
   stored: [] as unknown[],
   expectedGenerations: [] as unknown[],
+  profiles: [] as unknown[],
   persistOpts: [] as unknown[],
   revoked: [] as unknown[],
   persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  snapshotGeneration: "gen-from-resolver",
+  snapshotOAuth: undefined as { access_token: string; login_id?: string } | undefined,
   flowError: undefined as unknown,
+  sameAccountAs: undefined as string | undefined,
   storeNow: undefined as unknown,
+  issuers: [] as unknown[],
+  resolvedLoginId: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -31,11 +37,18 @@ vi.mock("../auth/resolver.js", () => ({
     access_token: "t",
     source: signIn.source,
     storeGeneration: "gen-from-resolver",
+    ...(signIn.resolvedLoginId ? { loginId: signIn.resolvedLoginId } : {}),
   }),
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
 }));
 vi.mock("../auth/store.js", () => ({
-  storeGeneration: async () => "gen-fallback",
+  readStoreSnapshot: async () => ({
+    generation: signIn.snapshotGeneration,
+    store: {
+      credentials: signIn.snapshotOAuth ? { oauth: signIn.snapshotOAuth } : {},
+      source: signIn.snapshotOAuth ? "file_json" : "absent",
+    },
+  }),
   readStore: async () => ({
     credentials: {
       oauth: signIn.storeNow ?? { ...(signIn.stored.at(-1) as object), login_id: "login-own" },
@@ -48,6 +61,10 @@ vi.mock("../auth/store.js", () => ({
 }));
 vi.mock("../auth/client.js", () => ({
   bearerHeaders: (token: string) => ({ authorization: `Bearer ${token}` }),
+  buildAuthHeaders: (credential: { access_token?: string; key?: string }) =>
+    credential.key
+      ? { "x-api-key": credential.key }
+      : { authorization: `Bearer ${credential.access_token}` },
   AuthClient: class {
     getCurrentUser = async () => ({ username: "me0123" });
   },
@@ -56,20 +73,48 @@ vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.issuers.push((opts as { issuer?: unknown }).issuer);
+    signIn.sameAccountAs = (opts as { sameAccountAs?: string }).sameAccountAs;
     signIn.whileWaiting?.();
     if (signIn.flowError) throw signIn.flowError;
     if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own", refresh_token: "own_rt" } };
+    return {
+      tokens: { access_token: "own", refresh_token: "own_rt" },
+      user: { username: "me0123" },
+    };
   },
-  persistFreshOAuth: async (tokens: unknown, expected: unknown, opts?: unknown) => {
+  toStoredUserInfo: (user: { username?: string }) => ({ username: user.username }),
+  persistVerifiedOAuthSession: async (
+    tokens: unknown,
+    profile: unknown,
+    expected: unknown,
+    opts?: unknown,
+  ) => {
+    signIn.profiles.push(profile);
     signIn.expectedGenerations.push(expected);
     signIn.persistOpts.push(opts);
     if (signIn.persistError) throw signIn.persistError;
     (opts as { onAccepted?: (id: string) => void } | undefined)?.onAccepted?.("login-own");
     signIn.stored.push(tokens);
+    return "login-own";
   },
   revokeTokens: async (token: string) => {
     signIn.revoked.push(token);
+    return true;
+  },
+  captureIssuer: () => ({ client_id: "c", token_endpoint: "t", revoke_endpoint: "r" }),
+  withDiscarded: (err: unknown, discarded: string) =>
+    err instanceof Error ? Object.assign(err, { discarded }) : err,
+  discardIssuedGrant: async (
+    tokens: { access_token: string; refresh_token?: string },
+    issuer?: unknown,
+  ) => {
+    signIn.issuers.push(issuer);
+    signIn.revoked.push(
+      tokens.access_token,
+      ...(tokens.refresh_token ? [tokens.refresh_token] : []),
+    );
+    return "revoked";
   },
 }));
 const returnRefused = vi.hoisted(() => vi.fn());
@@ -103,11 +148,14 @@ afterEach(() => {
     hints: [],
     stored: [],
     expectedGenerations: [],
+    profiles: [],
     persistOpts: [],
     revoked: [],
     persistError: undefined,
     flowError: undefined,
     whileWaiting: undefined,
+    snapshotGeneration: "gen-from-resolver",
+    snapshotOAuth: undefined,
   });
 });
 
@@ -124,6 +172,23 @@ describe("the login billing binds", () => {
       signIn.storeNow = { access_token: "t" };
       expect(await bindBillingLogin()).toEqual({ loginId: "" });
     } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
+  // fails without the fix: a new save of the same token between the first read and the pin was adopted.
+  it("binds nothing when the login read first is replaced by a save of the same token", async () => {
+    signIn.resolvedLoginId = "login-read";
+    signIn.storeNow = { access_token: "t", login_id: "login-new" };
+    try {
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+      signIn.storeNow = { access_token: "t", login_id: "login-read" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "login-read" });
+      signIn.resolvedLoginId = undefined;
+      signIn.storeNow = { access_token: "t", refresh_token: "other", login_id: "login-new" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+    } finally {
+      signIn.resolvedLoginId = undefined;
       signIn.storeNow = undefined;
     }
   });
@@ -409,12 +474,32 @@ describe("a team member's checkout", () => {
       state: "confirmed",
     });
     expect(signIn.hints).toEqual(["me0123"]);
+    // fails without the fix: the renewal was judged against the saved profile, not the account it verified.
+    expect(signIn.sameAccountAs).toBe("me0123");
     expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
+    expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
+    // fails without the fix: the new login was saved without the profile its sign-in verified.
+    expect(signIn.profiles).toEqual([{ username: "me0123" }]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
       state: "elsewhere",
     });
+  });
+
+  it("revokes the new login when another sign-in won first, telling billing before it revokes", async () => {
+    signedInAs("me0123");
+    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
+    const switching = vi.fn();
+    const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
+    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /login changed/,
+    );
+    expect(saveFailed).toHaveBeenCalledOnce();
+    expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
+    expect(signIn.revoked).toEqual(["own", "own_rt"]);
+    expect(switching).not.toHaveBeenCalled();
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
@@ -441,6 +526,21 @@ describe("a team member's checkout", () => {
   });
 
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
+  // fails without the fix: the flow captured its own issuer, apart from the one billing revokes with.
+  it("hands the browser flow the issuer it revokes with", async () => {
+    signedInAs("me0123");
+    signIn.issuers.length = 0;
+    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
+    try {
+      await expect(signInToOwnSpace(OWN, 60_000, stop, vi.fn())).rejects.toThrow();
+    } finally {
+      signIn.persistError = undefined;
+    }
+    const [flow, cleanup] = signIn.issuers;
+    expect(flow).toBeDefined();
+    expect(cleanup).toBe(flow);
+  });
+
   it("gives its sign-in no way to accept a different account", async () => {
     signedInAs("me0123");
     await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
@@ -513,21 +613,24 @@ describe("a team member's checkout", () => {
     expect(signIn.hints).toEqual([]);
   });
 
-  it("fences workspace sign-in with the captured generation and stop signal, revoking on LOGIN_CHANGED", async () => {
+  it("passes priorOAuth from the matching snapshot and never borrows a newer snapshot's login", async () => {
     signedInAs("me0123");
-    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
-    const switching = vi.fn();
-    const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
-    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
-      /login changed/,
-    );
-    expect(saveFailed).toHaveBeenCalledOnce();
-    expect(signIn.expectedGenerations).toEqual([
-      expect.objectContaining({ expected: "gen-from-resolver" }),
+    signIn.snapshotGeneration = "gen-from-resolver";
+    signIn.snapshotOAuth = { access_token: "prior-at", login_id: "login-1" };
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
+    expect(signIn.persistOpts).toEqual([
+      {
+        signal: stop,
+        onAccepted: expect.any(Function),
+        priorOAuth: { access_token: "prior-at", login_id: "login-1" },
+      },
     ]);
+
+    signIn.persistOpts.length = 0;
+    signIn.snapshotGeneration = "gen-newer-login";
+    signIn.snapshotOAuth = { access_token: "other-at", login_id: "login-2" };
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
-    expect(signIn.revoked).toEqual(["own", "own_rt"]);
-    expect(switching).not.toHaveBeenCalled();
   });
 });
 

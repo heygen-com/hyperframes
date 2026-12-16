@@ -4,8 +4,13 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
-import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
-import { type Credentials } from "./store.js";
+import {
+  afterRefreshFailure,
+  recoveryPriorOf,
+  resolveCredential,
+  tryResolveCredential,
+} from "./resolver.js";
+import { deleteStore, grantIdentity, type Credentials } from "./store.js";
 import { writeStore as writeUnboundStore } from "./_test-utils.js";
 import {
   inheritProjectEnvOrigins,
@@ -92,44 +97,180 @@ describe("auth/resolver", () => {
     expect(await resolveCredential()).toMatchObject({ type: "api_key", key: "gateway-token" });
   });
 
-  it("uses the env key for the rest of the process once HeyGen refuses to refresh the login", async () => {
+  it("uses the env key for the rest of the process only when the caller explicitly opts in and HeyGen refuses the same login", async () => {
     await writeStore({
-      oauth: { access_token: "at", refresh_token: "rt", expires_at: anHourAgo() },
+      oauth: {
+        access_token: "at",
+        refresh_token: "rt",
+        expires_at: anHourAgo(),
+        login_id: "login-1",
+      },
     });
+    const prior = await resolveCredential();
+    expect(prior).toMatchObject({ type: "oauth", loginId: "login-1" });
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    const priorRef = recoveryPriorOf(prior);
+
     const refused = ErrRefreshFailed("invalid_grant", { refused: true });
-    await expect(afterRefreshFailure(refused, "rt")).rejects.toMatchObject({
-      code: "REFRESH_FAILED",
-    });
+    await expect(
+      afterRefreshFailure(refused, priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
     expect(await resolveCredential()).toMatchObject({ type: "oauth", refreshable: true });
 
     process.env["HEYGEN_API_KEY"] = "env-key";
+    // Omitted envFallback must NOT fall back to the env key.
+    await expect(afterRefreshFailure(refused, priorRef)).rejects.toMatchObject({
+      code: "REFRESH_FAILED",
+    });
+    await expect(
+      afterRefreshFailure(refused, priorRef, { envFallback: false }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
     // A server error or a login another process is changing says nothing about the grant.
-    await expect(afterRefreshFailure(ErrApi(503, "down"), "rt")).rejects.toMatchObject({
-      code: "API_ERROR",
-    });
-    await expect(afterRefreshFailure(ErrLoginChanged(), "rt")).rejects.toMatchObject({
-      code: "LOGIN_CHANGED",
-    });
+    await expect(
+      afterRefreshFailure(ErrApi(503, "down"), priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "API_ERROR" });
+    await expect(
+      afterRefreshFailure(ErrLoginChanged(), priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
     // Nor does a reply the CLI couldn't read.
     await expect(
-      afterRefreshFailure(ErrRefreshFailed("no access_token"), "rt"),
+      afterRefreshFailure(ErrRefreshFailed("no access_token"), priorRef, { envFallback: true }),
     ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
     expect(await resolveCredential()).toMatchObject({ type: "oauth", refreshable: true });
 
     const fallback = { type: "api_key", key: "env-key", source: "env" };
-    expect(await afterRefreshFailure(refused, "rt")).toEqual(fallback);
+    expect(await afterRefreshFailure(refused, priorRef, { envFallback: true })).toEqual(fallback);
     expect(await resolveCredential()).toEqual(fallback);
   });
 
-  it("picks up a fresh login after LOGIN_CHANGED even when the refresh token did not rotate", async () => {
+  it("picks up a fresh token for the same loginId in the same logout epoch even when the refresh token did not rotate", async () => {
+    await writeStore({
+      oauth: {
+        access_token: "stale-at",
+        refresh_token: "same-rt",
+        expires_at: anHourAgo(),
+        login_id: "login-1",
+      },
+    });
+    const prior = await resolveCredential();
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    await writeStore({
+      oauth: {
+        access_token: "fresh-at",
+        refresh_token: "same-rt",
+        expires_at: inOneHour(),
+        login_id: "login-1",
+      },
+    });
+    expect(await afterRefreshFailure(ErrLoginChanged(), recoveryPriorOf(prior))).toMatchObject({
+      type: "oauth",
+      access_token: "fresh-at",
+      loginId: "login-1",
+      refreshable: false,
+    });
+  });
+
+  it("refuses recovery and env-key fallback when another login or logout replaced the store", async () => {
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    await writeStore({
+      oauth: {
+        access_token: "a-stale",
+        refresh_token: "a-rt",
+        expires_at: anHourAgo(),
+        login_id: "login-a",
+      },
+    });
+    const prior = await resolveCredential();
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    const priorRef = recoveryPriorOf(prior);
+
+    // Another account signs in on disk.
+    await writeStore({
+      oauth: {
+        access_token: "b-fresh",
+        refresh_token: "b-rt",
+        expires_at: inOneHour(),
+        login_id: "login-b",
+      },
+    });
+    await expect(
+      afterRefreshFailure(ErrLoginChanged(), priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    await expect(
+      afterRefreshFailure(ErrRefreshFailed("invalid_grant", { refused: true }), priorRef, {
+        envFallback: true,
+      }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
+
+    // Logout advances the epoch, even if the same login_id somehow reappears afterward.
+    await deleteStore();
+    await writeStore({
+      oauth: {
+        access_token: "relogged-fresh",
+        refresh_token: "a-rt2",
+        expires_at: inOneHour(),
+        login_id: "login-a",
+      },
+    });
+    await expect(
+      afterRefreshFailure(ErrLoginChanged(), priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    await expect(
+      afterRefreshFailure(ErrRefreshFailed("invalid_grant", { refused: true }), priorRef, {
+        envFallback: true,
+      }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
+  });
+
+  it("allows initial opted-in env fallback for an unchanged pre-upgrade legacy file, and fails closed once changed", async () => {
+    process.env["HEYGEN_API_KEY"] = "env-key";
+    const past = new Date(Date.now() - 60_000).toISOString();
+    // Write a raw pre-upgrade JSON store (no generation field, no login_id).
+    await fs.writeFile(
+      join(dir, "credentials"),
+      JSON.stringify({
+        oauth: {
+          ...oauthIdentity(),
+          access_token: "legacy-at",
+          refresh_token: "legacy-rt",
+          expires_at: past,
+        },
+      }),
+      { mode: 0o600 },
+    );
+    const prior = await resolveCredential();
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    const priorRef = recoveryPriorOf(prior);
+    const refused = ErrRefreshFailed("invalid_grant", { refused: true });
+    expect(await afterRefreshFailure(refused, priorRef, { envFallback: true })).toEqual({
+      type: "api_key",
+      key: "env-key",
+      source: "env",
+    });
+
+    // Once the legacy store changes (e.g. replaced or logged out), fallback must fail closed.
+    await deleteStore();
+    await writeStore({
+      oauth: {
+        access_token: "new-at",
+        refresh_token: "legacy-rt",
+        expires_at: past,
+      },
+    });
+    await expect(
+      afterRefreshFailure(refused, priorRef, { envFallback: true }),
+    ).rejects.toMatchObject({ code: "REFRESH_FAILED" });
+  });
+
+  it("fails closed when the prior snapshot has no loginId", async () => {
     await writeStore({
       oauth: { access_token: "fresh-at", refresh_token: "same-rt", expires_at: inOneHour() },
     });
-    expect(await afterRefreshFailure(ErrLoginChanged(), "same-rt")).toMatchObject({
-      type: "oauth",
-      access_token: "fresh-at",
-      refreshable: false,
-    });
+    const prior = await resolveCredential();
+    if (prior.type !== "oauth") throw new Error("expected oauth");
+    await expect(
+      afterRefreshFailure(ErrLoginChanged(), recoveryPriorOf(prior)),
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
 
   it("prefers a host app's HEYGEN_ACCESS_TOKEN over the login and env keys", async () => {
@@ -325,10 +466,19 @@ describe("auth/resolver", () => {
     it("never replaces a login HeyGen refused to refresh", async () => {
       await projectEnvKey(`refused-key-${String(record)}`, record);
       await writeStore({
-        oauth: { access_token: "at", refresh_token: "rt", expires_at: anHourAgo() },
+        oauth: {
+          access_token: "at",
+          refresh_token: "rt",
+          expires_at: anHourAgo(),
+          login_id: "login-project",
+        },
       });
+      const prior = await resolveCredential();
+      if (prior.type !== "oauth") throw new Error("expected oauth");
       const refused = ErrRefreshFailed("invalid_grant", { refused: true });
-      await expect(afterRefreshFailure(refused, "rt")).rejects.toBe(refused);
+      await expect(
+        afterRefreshFailure(refused, recoveryPriorOf(prior), { envFallback: true }),
+      ).rejects.toBe(refused);
       expect(await resolveCredential()).toMatchObject({ type: "oauth", refreshable: true });
     });
   });
@@ -639,5 +789,51 @@ describe("auth/resolver with heygenApiBase", () => {
     expect(buildAuthHeaders(await resolveCredential())).toMatchObject({
       authorization: "Bearer own-at",
     });
+  });
+});
+
+describe("applyRefreshedOAuth", () => {
+  const before = {
+    type: "oauth" as const,
+    access_token: "old-at",
+    refresh_token: "old-rt",
+    expires_at: new Date("2026-01-01T00:00:00Z"),
+    scope: "old-scope",
+    loginId: "login-1",
+    storeGeneration: "epoch-1/write-1:aaaa",
+    source: "file_json" as const,
+    refreshable: true,
+  };
+
+  it("takes the committed reply's token, expiry, scope and generation", async () => {
+    const { applyRefreshedOAuth } = await import("./resolver.js");
+    expect(
+      applyRefreshedOAuth(
+        before,
+        { access_token: "new-at", expires_at: "2026-02-01T00:00:00.000Z", scope: "new-scope" },
+        "epoch-1/write-2:bbbb",
+      ),
+    ).toEqual({
+      ...before,
+      access_token: "new-at",
+      expires_at: new Date("2026-02-01T00:00:00.000Z"),
+      scope: "new-scope",
+      storeGeneration: "epoch-1/write-2:bbbb",
+      refreshable: false,
+      grant: grantIdentity({
+        access_token: "new-at",
+        expires_at: "2026-02-01T00:00:00.000Z",
+        scope: "new-scope",
+      }),
+    });
+  });
+
+  it("keeps the scope the reply leaves out and reports no expiry it did not give", async () => {
+    const { applyRefreshedOAuth } = await import("./resolver.js");
+    const after = applyRefreshedOAuth(before, { access_token: "new-at" }, undefined);
+    expect(after.scope).toBe("old-scope");
+    expect(after.expires_at).toBeUndefined();
+    expect(after.refresh_token).toBe("old-rt");
+    expect(after.storeGeneration).toBe("epoch-1/write-1:aaaa");
   });
 });
