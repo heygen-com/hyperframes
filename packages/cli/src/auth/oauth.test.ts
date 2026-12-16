@@ -401,6 +401,55 @@ describe("auth/oauth", () => {
         expect(revoked).toEqual(["new_at", "new_rt"]);
       });
 
+      const refreshUnder = (answer: OAuthTokens, during: () => Promise<unknown>) => {
+        const revoked: string[] = [];
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (String(url).endsWith("/oauth/revoke")) {
+            revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+            return new Response(null, { status: 200 });
+          }
+          await during();
+          return Response.json({ ...answer, expires_in: 3600 });
+        }) as typeof fetch;
+        return { revoked, fetchImpl };
+      };
+
+      // fails without the fix: a refused refresh revoked the refresh token the server echoed, still saved.
+      it("keeps an echoed refresh token live when a refused refresh is cleaned up", async () => {
+        await writeLegacyFile();
+        const run = refreshUnder({ access_token: "new_at", refresh_token: "legacy_rt" }, () =>
+          deleteStore(),
+        );
+        await expect(
+          refreshTokens("legacy_rt", {
+            expectedGeneration: await storeGeneration(),
+            expectedGrant: await grantNow(),
+            fetchImpl: run.fetchImpl,
+          }),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect(run.revoked).toEqual(["new_at"]);
+      });
+
+      // fails without the fix: a refused refresh revoked the pair another process had just saved.
+      it("revokes nothing another process has saved when its refresh is refused", async () => {
+        await writeLegacyFile();
+        const run = refreshUnder({ access_token: "new_at", refresh_token: "new_rt" }, async () =>
+          persistFreshOAuth(
+            { access_token: "new_at", refresh_token: "new_rt" },
+            await storeGeneration(),
+          ),
+        );
+        await expect(
+          refreshTokens("legacy_rt", {
+            expectedGeneration: await storeGeneration(),
+            expectedGrant: await grantNow(),
+            fetchImpl: run.fetchImpl,
+          }),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+        expect(run.revoked).toEqual([]);
+        expect((await readStore()).credentials.oauth?.refresh_token).toBe("new_rt");
+      });
+
       // fails without the fix: the second caller met the file's first new-format write and got LOGIN_CHANGED.
       it("lets a caller that read the old file join the exchange after an unrelated write", async () => {
         await writeLegacyFile();
