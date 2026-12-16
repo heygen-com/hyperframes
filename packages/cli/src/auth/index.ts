@@ -45,6 +45,8 @@ export {
   refreshTokens,
   revokeTokens,
   discardIssuedGrant,
+  captureIssuer,
+  type OAuthIssuer,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,

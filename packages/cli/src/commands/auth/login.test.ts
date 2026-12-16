@@ -1,5 +1,5 @@
 import { promises as fs } from "node:fs";
-import { oauthIdentity } from "../../auth/config.js";
+import { captureIssuer } from "../../auth/oauth.js";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -572,12 +572,12 @@ describe("auth login", () => {
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       1,
       "device-at",
-      expect.objectContaining({ token_type_hint: "access_token", oauth: oauthIdentity() }),
+      expect.objectContaining({ token_type_hint: "access_token", oauth: captureIssuer() }),
     );
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       2,
       "device-rt",
-      expect.objectContaining({ token_type_hint: "refresh_token", oauth: oauthIdentity() }),
+      expect.objectContaining({ token_type_hint: "refresh_token", oauth: captureIssuer() }),
     );
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("device", "rejected");
   });
@@ -786,7 +786,7 @@ describe("auth login", () => {
       verifyState.reject = true;
       verifyState.detail = ODD;
       await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
-      expectShown(console.error, "no credential was saved.");
+      expectShown(console.error, "no credential was saved; it was revoked.");
     });
 
     // fails without the fix: the raw reason is printed.

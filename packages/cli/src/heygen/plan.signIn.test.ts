@@ -176,7 +176,7 @@ describe("signInToOwnSpace with real refresh and store modules", () => {
     );
     await expect(
       signInToOwnSpace(await savedLogin(), 5000, new AbortController().signal, () => {}),
-    ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+    ).rejects.toMatchObject({ code: "LOGIN_CHANGED", discarded: "revoked" });
     expect(revoked.sort()).toEqual(["own_at", "own_rt"]);
   });
 

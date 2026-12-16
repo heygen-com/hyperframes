@@ -9,6 +9,7 @@ import { withUserInfo } from "./user.js";
 import { startLoopback } from "./loopback.js";
 import {
   _chooseRefreshForTests,
+  captureIssuer,
   discardIssuedGrant,
   parseTokenResponse,
   persistFreshOAuth,
@@ -969,7 +970,7 @@ describe("auth/oauth", () => {
   describe("discardIssuedGrant", () => {
     // fails without the fix: cleanup could not tell a revoked grant from one the server never confirmed.
     it("says revoked only when every token was revoked", async () => {
-      const issuer = oauthIdentity();
+      const issuer = captureIssuer();
       const answer = (status: number) =>
         (async () => new Response(null, { status })) as unknown as typeof fetch;
       const tokens = { access_token: "at", refresh_token: "rt" };
@@ -983,6 +984,26 @@ describe("auth/oauth", () => {
       await expect(discardIssuedGrant(tokens, issuer, only("rt"))).resolves.toBe("unconfirmed");
       await expect(discardIssuedGrant(tokens, issuer, only("at"))).resolves.toBe("unconfirmed");
     });
+  });
+
+  // fails without the fix: cleanup re-resolved the revoke URL and client from the current configuration.
+  it("revokes at the captured issuer's own revoke URL after the configuration changes", async () => {
+    const issuer = captureIssuer();
+    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+    vi.stubEnv("HYPERFRAMES_OAUTH_CLIENT_ID", "other-client");
+    const sent: Array<{ url: string; client: string | null }> = [];
+    const fetchImpl = (async (url: string, init?: RequestInit) => {
+      sent.push({ url, client: new URLSearchParams(String(init?.body)).get("client_id") });
+      return new Response(null, { status: 200 });
+    }) as unknown as typeof fetch;
+    try {
+      await expect(discardIssuedGrant({ access_token: "at" }, issuer, fetchImpl)).resolves.toBe(
+        "revoked",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(sent).toEqual([{ url: issuer.revoke_endpoint, client: issuer.client_id }]);
   });
 
   describe("revokeTokens", () => {
@@ -1500,6 +1521,24 @@ describe("auth/oauth", () => {
 
       expect((await readStore()).credentials.oauth).toBeUndefined();
       expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    // fails without the fix: the browser flow dropped whether its cleanup revoke was confirmed.
+    it("keeps whether the new login's revoke was confirmed on the error it throws", async () => {
+      vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+      await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toMatchObject({
+        message: "disk full",
+        discarded: "revoked",
+      });
+      vi.spyOn(fs, "rename").mockRejectedValueOnce(new Error("disk full"));
+      const inner = signInAs(BOB);
+      const revokeDown = (async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).endsWith("/oauth/revoke")
+          ? new Response(null, { status: 503 })
+          : inner(url, init)) as typeof fetch;
+      await expect(startAuthorizationCodeFlow({ fetchImpl: revokeDown })).rejects.toMatchObject({
+        discarded: "unconfirmed",
+      });
     });
 
     // fails without the fix: cleanup reread the unreadable file for the issuer and revoked nothing.

@@ -28,6 +28,7 @@ const signIn = vi.hoisted(() => ({
   flowError: undefined as unknown,
   sameAccountAs: undefined as string | undefined,
   storeNow: undefined as unknown,
+  resolvedLoginId: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({
@@ -35,6 +36,7 @@ vi.mock("../auth/resolver.js", () => ({
     access_token: "t",
     source: signIn.source,
     storeGeneration: "gen-from-resolver",
+    ...(signIn.resolvedLoginId ? { loginId: signIn.resolvedLoginId } : {}),
   }),
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
 }));
@@ -98,6 +100,9 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.revoked.push(token);
     return true;
   },
+  captureIssuer: () => ({ client_id: "c", token_endpoint: "t", revoke_endpoint: "r" }),
+  withDiscarded: (err: unknown, discarded: string) =>
+    err instanceof Error ? Object.assign(err, { discarded }) : err,
   discardIssuedGrant: async (tokens: { access_token: string; refresh_token?: string }) => {
     signIn.revoked.push(
       tokens.access_token,
@@ -161,6 +166,23 @@ describe("the login billing binds", () => {
       signIn.storeNow = { access_token: "t" };
       expect(await bindBillingLogin()).toEqual({ loginId: "" });
     } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
+  // fails without the fix: a new save of the same token between the first read and the pin was adopted.
+  it("binds nothing when the login read first is replaced by a save of the same token", async () => {
+    signIn.resolvedLoginId = "login-read";
+    signIn.storeNow = { access_token: "t", login_id: "login-new" };
+    try {
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+      signIn.storeNow = { access_token: "t", login_id: "login-read" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "login-read" });
+      signIn.resolvedLoginId = undefined;
+      signIn.storeNow = { access_token: "t", refresh_token: "other", login_id: "login-new" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+    } finally {
+      signIn.resolvedLoginId = undefined;
       signIn.storeNow = undefined;
     }
   });

@@ -37,7 +37,9 @@ import {
   isAuthError,
   isHeaderSafe,
   readStoreSnapshotOrCorrupt,
+  captureIssuer,
   discardIssuedGrant,
+  type OAuthIssuer,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -53,7 +55,6 @@ import {
   type IssuedDeviceAuthorization,
   type UserInfo,
 } from "../../auth/index.js";
-import { oauthIdentity } from "../../auth/config.js";
 import { withUserInfo } from "../../auth/user.js";
 import type { OAuthTokens } from "../../auth/store.js";
 import { telemetryIdentity } from "../../auth/telemetryIdentity.js";
@@ -123,7 +124,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   trackAuthLoginStarted("device");
   const { generation: started, store } = await readStoreSnapshotOrCorrupt();
   const priorOAuth = store?.credentials.oauth;
-  const issuer = oauthIdentity();
+  const issuer = captureIssuer();
 
   let tokens: OAuthTokens | null;
   try {
@@ -139,14 +140,8 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   try {
     user = await new AuthClient().getCurrentUser(issuedCredential(tokens));
   } catch (err) {
-    await discardIssuedGrant(tokens, issuer);
     trackAuthLoginFailed("device", "rejected");
-    console.error(
-      c.error(
-        `HeyGen could not verify the approved device session; no credential was saved. ${terminalLines((err as Error).message)}`,
-      ),
-    );
-    failCommand();
+    return failUnsavedDeviceLogin(tokens, issuer, err, false);
   }
 
   try {
@@ -155,7 +150,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
     });
   } catch (err) {
     trackAuthLoginFailed("device", "flow_error");
-    await failUnsavedDeviceLogin(tokens, issuer, err);
+    return failUnsavedDeviceLogin(tokens, issuer, err, true);
   }
 
   const who = telemetryIdentity(user);
@@ -229,14 +224,17 @@ function issuedCredential(tokens: { access_token: string; refresh_token?: string
 
 async function failUnsavedDeviceLogin(
   tokens: OAuthTokens,
-  issuer: ReturnType<typeof oauthIdentity>,
+  issuer: OAuthIssuer,
   err: unknown,
+  verified: boolean,
 ): Promise<never> {
   const discarded = await discardIssuedGrant(tokens, issuer);
   const outcome = discarded === "revoked" ? "it was revoked" : "revoking it was not confirmed";
   console.error(
     c.error(
-      `Could not save the verified device session; ${outcome}. ${terminalLines((err as Error).message)}`,
+      verified
+        ? `Could not save the verified device session; ${outcome}. ${terminalLines((err as Error).message)}`
+        : `HeyGen could not verify the approved device session, so no credential was saved; ${outcome}. ${terminalLines((err as Error).message)}`,
     ),
   );
   return failCommand();
