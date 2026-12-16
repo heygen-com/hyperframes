@@ -924,6 +924,11 @@ export function resolveCloudFpsArg(
 }
 
 export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media";
+const MEASURED: Record<ArchiveSizeBasis, string> = {
+  zip: "The zip is",
+  projected_zip: "The zip would be, after moving media to HeyGen assets,",
+  staged_media: "The large files kept on disk alone come to",
+};
 export interface ArchiveSize {
   sizeBytes: number;
   basis: ArchiveSizeBasis;
@@ -944,7 +949,7 @@ export function assertArchiveFits(
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
   errorBox(
     "Project too large for cloud render",
-    `The zip is ${formatBytes(sizeBytes)} after moving media to HeyGen assets, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left in it:\n${largestFiles
+    `${MEASURED[basis]} ${formatBytes(sizeBytes)}, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left in it:\n${largestFiles
       .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`)
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",

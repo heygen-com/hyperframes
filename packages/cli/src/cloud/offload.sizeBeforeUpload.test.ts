@@ -123,21 +123,33 @@ describe("cloud render size check before upload", () => {
     expect(JSON.parse(result.stdout).error.details.size_basis).toBe("staged_media");
   });
 
-  it("labels the refused size as the projected zip when that zip was built", async () => {
-    const dir = makeOverLimitProject();
-    const stay = openSync(join(dir, "raw", "stay.mov"), "w");
-    for (let written = 0; written < 200 * MiB; written += 8 * MiB)
-      writeSync(stay, randomBytes(8 * MiB));
-    closeSync(stay);
+  it.each([
+    ["projected_zip", "media to move, checked before moving it", "The zip would be"],
+    ["zip", "nothing to move, checked on the final zip", "The zip is"],
+  ])(
+    "labels a built zip over the limit %s (%s)",
+    async (basis, _when, words) => {
+      const dir = makeOverLimitProject();
+      if (basis === "zip") {
+        rmSync(join(dir, "hero.png"));
+        writeFileSync(join(dir, "index.html"), "<!doctype html><!-- raw/stay.mov --><html></html>");
+      }
+      const stay = openSync(join(dir, "raw", "stay.mov"), "w");
+      for (let written = 0; written < 200 * MiB; written += 8 * MiB)
+        writeSync(stay, randomBytes(8 * MiB));
+      closeSync(stay);
 
-    const { result, requests } = await renderJson(dir);
+      const { result, requests } = await renderJson(dir);
 
-    expect(requests).toEqual([]);
-    const { error } = JSON.parse(result.stdout);
-    expect(error.code).toBe("archive_too_large");
-    expect(error.details.size_basis).toBe("projected_zip");
-    expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
-  }, 60_000);
+      expect(requests).toEqual([]);
+      const { error } = JSON.parse(result.stdout);
+      expect(error.code).toBe("archive_too_large");
+      expect(error.details.size_basis).toBe(basis);
+      expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
+      expect(result.stdout + result.stderr).toContain(words);
+    },
+    60_000,
+  );
 });
 
 /** `cloud render --json` of `dir` against a local API that records every request it gets. */
