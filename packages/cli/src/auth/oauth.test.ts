@@ -381,6 +381,26 @@ describe("auth/oauth", () => {
         expect((await readStore()).credentials.oauth).toBeUndefined();
       });
 
+      // fails without the fix: a refresh whose commit lost to a logout left its new tokens live.
+      it("revokes the tokens a refresh was issued when a logout wins the commit", async () => {
+        await writeLegacyFile();
+        const revoked: string[] = [];
+        const exchange = tokenFetchAfter(() => deleteStore());
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (!String(url).endsWith("/oauth/revoke")) return exchange(url, init);
+          revoked.push(new URLSearchParams(String(init?.body)).get("token") ?? "");
+          return new Response(null, { status: 200 });
+        }) as typeof fetch;
+        await expect(
+          refreshTokens("legacy_rt", {
+            expectedGeneration: await storeGeneration(),
+            expectedGrant: await grantNow(),
+            fetchImpl,
+          }),
+        ).rejects.toMatchObject({ code: "LOGIN_CHANGED", discarded: "revoked" });
+        expect(revoked).toEqual(["new_at", "new_rt"]);
+      });
+
       // fails without the fix: the second caller met the file's first new-format write and got LOGIN_CHANGED.
       it("lets a caller that read the old file join the exchange after an unrelated write", async () => {
         await writeLegacyFile();

@@ -520,6 +520,13 @@ describe("a team member's checkout", () => {
   });
 
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
+  // fails without the fix: the flow captured its own issuer, apart from the one billing revokes with.
+  it("hands the browser flow the issuer it revokes with", async () => {
+    signedInAs("me0123");
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
+    expect(signIn.options).toContain("issuer");
+  });
+
   it("gives its sign-in no way to accept a different account", async () => {
     signedInAs("me0123");
     await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
