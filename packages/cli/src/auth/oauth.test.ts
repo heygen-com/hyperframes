@@ -430,6 +430,23 @@ describe("auth/oauth", () => {
         expect(run.revoked).toEqual(["new_at"]);
       });
 
+      // fails without the fix: with the file unreadable, cleanup revoked tokens it could not prove unsaved.
+      it("leaves a refused refresh's tokens live when the credentials file cannot be read", async () => {
+        await writeLegacyFile();
+        const path = (await import("./paths.js")).credentialPath();
+        const run = refreshUnder({ access_token: "new_at", refresh_token: "new_rt" }, () =>
+          fs.writeFile(path, "{not json"),
+        );
+        await expect(
+          refreshTokens("legacy_rt", {
+            expectedGeneration: await storeGeneration(),
+            expectedGrant: await grantNow(),
+            fetchImpl: run.fetchImpl,
+          }),
+        ).rejects.toMatchObject({ discarded: "unconfirmed" });
+        expect(run.revoked).toEqual([]);
+      });
+
       // fails without the fix: a refused refresh revoked the pair another process had just saved.
       it("revokes nothing another process has saved when its refresh is refused", async () => {
         await writeLegacyFile();
