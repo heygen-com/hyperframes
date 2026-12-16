@@ -35,6 +35,7 @@ import {
   dropUnsent,
   embeddedLoadFromAnotherSite,
   urlHost,
+  urlScheme,
   namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
@@ -184,14 +185,6 @@ const refuseForAnotherSite = (what: string) => async (c: Context, next: Next) =>
     );
   return next();
 };
-
-function urlScheme(url: string): string | undefined {
-  try {
-    return new URL(url).protocol.replace(/:$/, "") || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const REFUSAL_WHYS: ReadonlySet<string> = new Set<StudioRefusalWhy>([
   "nul",

@@ -6,7 +6,13 @@ import {
   STUDIO_PREVIEW_ERRORS,
   STUDIO_PREVIEW_RETRY_AFTER,
 } from "@hyperframes/core/studio-preview-mark";
-import { documentFromAnotherSite, dropUnsent, urlHost } from "./requestIdentity.js";
+import {
+  documentFromAnotherSite,
+  dropUnsent,
+  firstForwarded,
+  urlHost,
+  urlScheme,
+} from "./requestIdentity.js";
 
 const htmlText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -65,10 +71,13 @@ export function previewErrorPage(
   return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS, studioOrigin);
 }
 
-function originOf(url: string): string | undefined {
+function browserOrigin(request: Request): string | undefined {
+  const header = (name: string) => request.headers.get(name) ?? undefined;
+  const proto = firstForwarded(header("x-forwarded-proto")) ?? urlScheme(request.url);
+  const host = firstForwarded(header("x-forwarded-host")) ?? header("host") ?? urlHost(request.url);
+  if ((proto !== "http" && proto !== "https") || !host) return undefined;
   try {
-    const { origin } = new URL(url);
-    return origin === "null" ? undefined : origin;
+    return new URL(`${proto}://${host}`).origin;
   } catch {
     return undefined;
   }
@@ -87,7 +96,7 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
     host: request.headers.get("host") ?? urlHost(request.url),
     referer: request.headers.get("referer") ?? undefined,
   });
-  const studioOrigin = forAnotherSite ? undefined : originOf(request.url);
+  const studioOrigin = forAnotherSite ? undefined : browserOrigin(request);
   const page = previewErrorPage(answer.status, runtimeUrl, retryAfterS, studioOrigin);
   return new Response(forAnotherSite ? markForAnotherSite(page) : page, {
     status: answer.status,

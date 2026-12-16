@@ -101,6 +101,28 @@ describe("the refusal page's post to Studio", () => {
     expect(await viaApi("cross-site")).toEqual([]);
   });
 
+  // fails without the fix: behind a proxy the page named the backend's http origin, so the https parent heard nothing.
+  it("names the origin the browser used when a proxy forwards an https Studio to an http listener", async () => {
+    const proxied = {
+      ...load("same-origin"),
+      host: "127.0.0.1:3002",
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": "studio.example.com",
+    };
+    const at = "http://127.0.0.1:3002/api/projects/p/preview";
+    const direct = refusedFramePage(
+      new Request(at, { headers: proxied }),
+      busy(),
+      "/api/runtime.js",
+    );
+    expect(await posts(direct)).toEqual([[told, "https://studio.example.com"]]);
+    const app = new Hono();
+    app.use("/preview", answerRefusedFrameWithPage("/api/runtime.js"));
+    app.get("/preview", busy);
+    const viaApi = await app.request("http://127.0.0.1:3002/preview", { headers: proxied });
+    expect(await posts(viaApi)).toEqual([[told, "https://studio.example.com"]]);
+  });
+
   it("tells no one when there is no origin to send to", async () => {
     const noUrl = { url: "", headers: new Headers(load("same-origin")) } as Request;
     expect(await posts(refusedFramePage(noUrl, busy(), "/api/runtime.js"))).toEqual([]);
