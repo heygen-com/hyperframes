@@ -2130,6 +2130,11 @@ and lock files, tool and agent configuration, scripts that Node tooling may run,
 and hidden or private files keep their current content. Change those in your
 editor.
 
+A file that came from someone else stays received when `undo` or `restore` puts
+back an earlier version of it, even after it was renamed in Studio. When the
+received-files record cannot be updated at that moment, the project counts as
+received until the next `undo`, step or `restore` updates it.
+
 Studio never writes TypeScript, JSX or CommonJS files (`.ts`, `.tsx`, `.mts`,
 `.cts`, `.jsx`, `.cjs`). It writes `.js` and `.mjs` files, and files with no
 extension, only when no `package.json` in their folder or any folder above it
@@ -2139,6 +2144,11 @@ refuses a file whose name plus a module extension names a file beside it, such a
 Folders are not affected. A project from `hyperframes init` keeps its composition
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
+
+Studio and `hyperframes add` also never write a file named `HEAD`, in any folder
+and any letter case, or an editor workspace file (`*.code-workspace`). Git takes a
+folder holding `HEAD` as a repository, and an editor loads settings and tasks from
+a workspace file.
 
 ### `auto`
 
@@ -2787,7 +2797,7 @@ and `--project [dir]` rewrites
 `hyperframes@<version>` script pins in a project's `package.json`.
 Foreground and background CLI updates run the global package manager from your home directory.
 Run global CLI updates directly from your shell. An npm, pnpm, or Bun package script can pass project settings to its children, so the CLI skips self-installation in that context.
-On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr.
+On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr. On Windows, no folder above the home directory may hold a `node_modules` folder, a `package.json` or an `.npmrc`, because npm would load it. The manual Windows command the CLI prints checks the same folders before it runs `npx`.
 
 `--check --json` returns:
 
@@ -2990,8 +3000,10 @@ installs the core set if it is missing. It never refreshes or removes a skill yo
 
 The install runs `npx` from your home directory, never from the project or the temp
 folder. On POSIX systems the home directory must belong to the effective user and allow
-writes only by its owner, as for CLI updates. When it is missing or another account can
-write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+writes only by its owner, as for CLI updates. On Windows no folder above it may hold a
+`node_modules` folder, a `package.json` or an `.npmrc`. When it is missing, another account can
+write it or a folder above it holds one of those, `skills` and `skills update` stop with that
+reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 

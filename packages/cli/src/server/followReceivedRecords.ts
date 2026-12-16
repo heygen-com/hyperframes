@@ -7,6 +7,7 @@ import { resolveWritableWithinProject } from "@hyperframes/studio-server/safe-pa
 import {
   dropReceivedArrivals,
   dropReceivedLeavers,
+  keepListedContentBeforeSave,
   keepListedInFolder,
   onDiskPath,
   plannedReceivedChange,
@@ -174,6 +175,7 @@ function followSaves(app: Hono, projectDir: string): void {
       if (saved === null) return notFound(c);
       const paths = saved.flatMap((path) => writablePath(projectDir, path) ?? []);
       try {
+        await keepListedContentBeforeSave(projectDir, paths.filter(isFile));
         await relistReceivedContent(projectDir, paths.filter(isFile));
       } catch {
         return busy(c);
