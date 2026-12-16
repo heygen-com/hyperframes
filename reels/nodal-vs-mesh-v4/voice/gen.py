@@ -12,7 +12,7 @@ for i,t in enumerate(LINES,1):
     out=f"line{i}.wav"
     if os.path.exists(out): continue
     body={"contents":[{"parts":[{"text":STYLE+t}]}],"generationConfig":{"responseModalities":["AUDIO"],"speechConfig":{"voiceConfig":{"prebuiltVoiceConfig":{"voiceName":VOICE}}}}}
-    for a in range(2):
+    for a in range(8):
         try:
             r=urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent",json.dumps(body).encode(),{"Content-Type":"application/json","x-goog-api-key":k})
             d=json.load(urllib.request.urlopen(r,timeout=180)); pcm=base64.b64decode(d['candidates'][0]['content']['parts'][0]['inlineData']['data']); break

@@ -47,8 +47,8 @@ const T = {
   mAll: [L(1, 1.2), L(1, 1.6), L(1, 2.0)], hook: [L(1, 1.2), L(1, 2.9)],
   w: [L(3, 0.0), L(3, 0.55), L(3, 1.1)], wend: L(3, 1.7), res: [L(3, 1.75), L(3, 2.15), L(3, 2.55)], vlit: L(3, 2.8), vtf: [L(3, 2.9), L(3, 3.9)], mland: L(3, 4.2),
   nundim: L(4, 0), node: L(4, 0.3), arrow: [L(4, 0.9), L(4, 1.2), L(4, 1.5), L(4, 1.8)], sumzero: L(4, 2.6),
-  nfly: [L(4, 1.5), L(4, 1.9), L(4, 2.3), L(4, 2.7)], zero: L(4, 3.0), step: L(5, 0.4), nres: L(5, 1.5), nland: L(5, 1.8),
-  same: L(6, 0.0), end: L(6, 0.45), card1: L(6, 0.8), card2: L(6, 1.4), verdict: L(6, 2.1), clear: DUR - 1.0, back: DUR - 0.5,
+  nfly: [L(4, 1.5), L(4, 1.9), L(4, 2.3), L(4, 2.7)], zero: L(4, 3.0), step: L(5, 0.4), nres: L(5, 1.8), nland: L(5, 2.1),
+  same: L(6, 0.0), end: L(6, 0.35), card1: L(6, 0.7), card2: L(6, 1.2), verdict: L(6, 1.9), clear: DUR - 1.0, back: DUR - 0.5,
   dimMesh: [L(4, 0), L(6, 0)],
 };
 const GEO = { circ: { x: 60, y: 250, w: 960, h: 350 }, nod: { x: 60, y: 610, w: 960, h: 310 }, mesh: { x: 60, y: 932, w: 960, h: 448 }, banner: { x: 130, y: 1392, w: 820, h: 100 } };

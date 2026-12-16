@@ -11,7 +11,7 @@ sr, bed = wavfile.read(root / "assets" / "sfx.wav"); bed = bed.astype(np.float64
 assert sr == SR and n == int(DUR * SR)
 voice = np.zeros(n); act = np.zeros(n)
 hp = butter(2, 80, "hp", fs=SR, output="sos")
-for i in range(1, 10):
+for i in range(1, 7):
     r, x = wavfile.read(root / "voice" / f"t{i}.wav"); assert r == 24000
     x = resample_poly(x.astype(np.float64) / 32768, 2, 1); x = sosfilt(hp, x)
     rms = np.sqrt(np.mean(x[np.abs(x) > 0.02 * np.max(np.abs(x))] ** 2)); x *= 0.09 / rms              # every line at the same speech level
