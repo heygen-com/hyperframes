@@ -158,11 +158,14 @@ function watchHistory(page) {
   return { replies, at, stop: () => page.off("response", read) };
 }
 
+const studioKeyOf = (url) => new URL(url).searchParams.get("hf_key");
+
 /** Whether every group the gestures took is already an entry in the history list, polled for `ms`. */
-async function groupsListed(listUrl, ids, ms = 3000) {
+async function groupsListed(listUrl, ids, key, ms = 3000) {
   if (!listUrl || !ids.length) return null;
+  const headers = key ? { "x-hyperframes-studio-key": key } : {};
   for (const deadline = Date.now() + ms; ; await sleep(100)) {
-    const view = await fetch(listUrl)
+    const view = await fetch(listUrl, { headers })
       .then((r) => r.json())
       .catch(() => null);
     const listed = new Set((view?.entries ?? []).map((entry) => entry.id));
@@ -527,7 +530,13 @@ export async function runSequence(args) {
 }
 
 // fallow-ignore-next-line complexity
-async function measureSequence({ spec, dir, files, evidence }, session, control, watcher, history) {
+async function measureSequence(
+  { spec, dir, files, evidence, url },
+  session,
+  control,
+  watcher,
+  history,
+) {
   const { page, pre, zoom, shoot, consoleErrors } = session;
   const ctx = { A: session.ctx, B: { ...session.ctx, handles: null, selector: "#other" } };
   const state = {
@@ -611,7 +620,7 @@ async function measureSequence({ spec, dir, files, evidence }, session, control,
   const ids = groups.stack.toReversed();
   const groupsOk = !groups.faults.length && groups.stack.length === state.depth;
   // Each gesture is its own entry in the list once its saves are in, before anything else happens.
-  const listed = await groupsListed(history.at.list, groups.stack);
+  const listed = await groupsListed(history.at.list, groups.stack, studioKeyOf(url));
   // A settled case knows each step's bytes (its saves ended before the next step); a fast one only
   // where all are undone and all redone, since one gesture may write more than once.
   const stack = [];

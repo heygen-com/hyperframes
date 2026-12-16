@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { STUDIO_KEY_HEADER, studioClientKey } from "@hyperframes/core/preview-proof";
 import {
   existsSync,
   mkdirSync,
@@ -594,11 +595,12 @@ describe("history routes", () => {
   });
 
   it("send Studio's edit to the process that owns the history, so it is the person's entry there", async () => {
-    const { projectDir, owner, desktop } = await ownedElsewhere();
+    const { projectDir, owner, desktop, keys } = await ownedElsewhere();
     writeFileSync(join(projectDir, "index.html"), "B");
 
     const claim = await desktop("/claim", { label: "Color", paths: ["index.html"] });
     expect(claim.status).toBe(200);
+    expect(keys).toEqual([studioClientKey()]);
     expect(owner.list().at(-1)).toMatchObject({ label: "Color", who: { name: "You" } });
     expect(await (await desktop("/step", { direction: "back" })).json()).toMatchObject({
       ok: true,
@@ -643,6 +645,7 @@ async function ownedElsewhere(advertised?: string) {
   writeFileSync(join(projectDir, "index.html"), "A");
   const historyRoot = tempDir("hf-history-owned-root-");
   let owner: ProjectHistory | null = null;
+  const keys: (string | undefined)[] = [];
   const resolveProject = (id: string) => (id === "demo" ? { id, dir: projectDir } : null);
   const served = createStudioApi({
     listProjects: () => [],
@@ -654,6 +657,7 @@ async function ownedElsewhere(advertised?: string) {
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const headers = req.headers as Record<string, string>;
+    keys.push(headers[STUDIO_KEY_HEADER]);
     const reply = await served.request(req.url ?? "/", { method: req.method, headers, body });
     res.writeHead(reply.status, Object.fromEntries(reply.headers));
     res.end(Buffer.from(await reply.arrayBuffer()));
@@ -670,7 +674,7 @@ async function ownedElsewhere(advertised?: string) {
   } as unknown as StudioApiAdapter);
   const desktop = (path: string, body: object) =>
     api.request(`/projects/demo/history${path}`, { method: "POST", body: JSON.stringify(body) });
-  return { projectDir, historyRoot, ownerUrl, owner, desktop };
+  return { projectDir, historyRoot, ownerUrl, owner, desktop, keys };
 }
 
 it("checkpoints pending writes without closing an agent window", async () => {

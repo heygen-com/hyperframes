@@ -1,3 +1,4 @@
+import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import type { Context, Hono } from "hono";
 import type { StudioApiAdapter } from "../types.js";
 import { createWriteToken } from "../helpers/fileVersion.js";
@@ -118,6 +119,7 @@ async function forward(c: Context, target: string): Promise<Response> {
   const reply = await fetch(target, {
     method: c.req.method,
     headers: {
+      ...studioKeyHeaders(),
       "content-type": c.req.header("content-type") ?? "application/json",
       ...(token && { "X-Hyperframes-Write-Token": token }),
     },

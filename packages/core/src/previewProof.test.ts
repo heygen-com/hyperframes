@@ -17,6 +17,10 @@ import {
   previewTokenDir,
   previewTokenPath,
   provesPreviewOwner,
+  STUDIO_KEY_HEADER,
+  studioClientKey,
+  studioKeyHeaders,
+  withStudioKey,
 } from "./previewProof";
 
 const KNOWN = "a".repeat(64);
@@ -97,5 +101,28 @@ describe("preview proof", () => {
     for (const nonce of [null, "", "short", "../x", "G".repeat(32)]) {
       expect(previewProof(nonce, endpoint, config, token)).toBeNull();
     }
+  });
+});
+
+describe("studio key", () => {
+  const token = "e".repeat(64);
+
+  it("is the same for one user's token and different for another's", () => {
+    expect(studioClientKey(token)).toMatch(/^[0-9a-f]{64}$/);
+    expect(studioClientKey(token)).toBe(studioClientKey(token));
+    expect(studioClientKey("f".repeat(64))).not.toBe(studioClientKey(token));
+    expect(studioClientKey(null)).toBeNull();
+    expect(studioKeyHeaders(null)).toEqual({});
+    expect(studioKeyHeaders("k")).toEqual({ [STUDIO_KEY_HEADER]: "k" });
+  });
+
+  it("goes into a link before its fragment", () => {
+    expect(withStudioKey("http://localhost:3002/#project/demo", "k")).toBe(
+      "http://localhost:3002/?hf_key=k#project/demo",
+    );
+    expect(withStudioKey("http://localhost:3002/thumb?t=2", "k")).toBe(
+      "http://localhost:3002/thumb?t=2&hf_key=k",
+    );
+    expect(withStudioKey("http://localhost:3002/", null)).toBe("http://localhost:3002/");
   });
 });

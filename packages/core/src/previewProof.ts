@@ -108,3 +108,24 @@ export function provesPreviewOwner(
   if (!expected || typeof proof !== "string" || proof.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(expected), Buffer.from(proof));
 }
+
+/** Carries this user's Studio key on requests the CLI and Studio make to a preview. */
+export const STUDIO_KEY_HEADER = "x-hyperframes-studio-key";
+
+export function studioClientKey(token = previewToken()): string | null {
+  if (!token) return null;
+  return createHmac("sha256", token).update("hyperframes studio client").digest("hex");
+}
+
+export function studioKeyHeaders(key = studioClientKey()): Record<string, string> {
+  return key ? { [STUDIO_KEY_HEADER]: key } : {};
+}
+
+export const STUDIO_KEY_PARAM = "hf_key";
+
+export function withStudioKey(url: string, key: string | null): string {
+  if (!key) return url;
+  const at = url.indexOf("#");
+  const [base, hash] = at < 0 ? [url, ""] : [url.slice(0, at), url.slice(at)];
+  return `${base}${base.includes("?") ? "&" : "?"}${STUDIO_KEY_PARAM}=${key}${hash}`;
+}

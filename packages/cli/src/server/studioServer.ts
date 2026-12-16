@@ -5,7 +5,12 @@
  * providing a CLI-specific adapter for single-project, in-process rendering.
  */
 
-import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/core/preview-proof";
+import {
+  PREVIEW_NONCE_HEADER,
+  previewProof,
+  previewToken,
+  STUDIO_KEY_HEADER,
+} from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -47,6 +52,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
+import { requireStudioKey } from "./studioKeyGate.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -444,6 +450,8 @@ export interface StudioServerOptions {
   /** Where project histories are kept; defaults to ~/.cache/hyperframes/history. */
   historyRoot?: string;
   origin?: () => string | undefined;
+  /** When set, every route but public code and frame-token paths needs this key; `hyperframes preview` sets it. */
+  studioKey?: string;
 }
 
 export interface StudioServer {
@@ -1047,6 +1055,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     );
   });
 
+  if (options.studioKey) app.use(requireStudioKey(options.studioKey));
+
   // Config probe endpoint — used by port detection to identify existing
   // HyperFrames instances and reuse them instead of spawning duplicates.
   // See portUtils.ts detectHyperframesServer() for the consumer.
@@ -1373,9 +1383,12 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     // (`HYPERFRAMES_PREVIEW_HOST=0.0.0.0`) needs it to stay in agreement with
     // the CLI. See buildStudioHeadScriptsForHost.
     const headScript = buildStudioHeadScriptsForHost(buildRuntimeEnvScript(), c.req.header("host"));
+    const keyMeta = options.studioKey
+      ? `<meta name="${STUDIO_KEY_HEADER}" content="${options.studioKey}">`
+      : "";
     html = html.replace(
       "<head>",
-      `<head><meta name="hyperframes-local-share" content="1">${headScript}`,
+      `<head><meta name="hyperframes-local-share" content="1">${keyMeta}${headScript}`,
     );
     // The shell names the current hashed bundle, so it always revalidates.
     // `no-cache` not `no-store`: same refetch without an ETag, but `no-store`
