@@ -179,16 +179,15 @@ describe("file server IPv6 wildcard bind", () => {
 });
 
 describe("file server referenced dot-fonts", () => {
-  // The first hidden-font lookup loads the shared reference scanner (seconds cold on a busy runner): pay it in setup.
+  // The first hidden-font lookup loads the reference scanner (seconds cold on a busy runner): pay it here.
   beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-font-warm-"));
     try {
       writeFileSync(join(dir, "index.html"), '<link rel="preload" as="font" href=".w.woff2">');
       writeFileSync(join(dir, ".w.woff2"), "w");
       const { referencedFontResponse } = await import("@hyperframes/share/referencedFont.mjs");
-      await (
-        await referencedFontResponse(dir, new URL("http://127.0.0.1/.w.woff2"), "GET")
-      )?.text();
+      const warm = await referencedFontResponse(dir, new URL("http://127.0.0.1/.w.woff2"), "GET");
+      expect(await warm?.text()).toBe("w");
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
