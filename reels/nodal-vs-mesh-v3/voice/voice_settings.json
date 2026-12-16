@@ -12,5 +12,9 @@
   "Now nodal. One unknown, the top node voltage. Every branch current leaves that node, and they all add to zero.",
   "V minus twelve over two, plus V over six, plus V minus two over four, plus V over six, equals zero. Times twelve: thirteen V equals seventy-eight. V is six volts.",
   "Same answer. So count first: nodes minus one, or one per window. Here, one beats three."
- ]
+ ],
+ "note": "gemini-2.5-pro-preview-tts returned 429 (free tier limit 0 for this key); gemini-2.5-flash-preview-tts used instead",
+ "files": "lineN.wav = raw API output (24 kHz mono PCM16); tN.wav = same, leading/trailing silence trimmed (-45 dB), the ones placed in the video",
+ "mix": "each trimmed line levelled to the same speech RMS, 80 Hz high-pass, placed at its start time (0.4 s gaps); music+SFX bed ducked 13 dB under speech (250 ms hold, 120 ms release); limiter, -14 LUFS, TP -2.2 dBFS (AAC measure: -14.1 LUFS / -1.9 dBFS)",
+ "video": "x264 crf 35 preset slow, 2160x3840 60 fps, 84 s"
 }
