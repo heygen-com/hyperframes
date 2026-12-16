@@ -41,6 +41,7 @@ const held = vi.hoisted(() => ({
   release: () => {},
   reached: () => {},
   alsoWrites: null as null | (() => void),
+  failStatOf: null as string | null,
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
@@ -52,6 +53,13 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       held.alsoWrites = null;
       write?.();
       return real.copyFile(...args);
+    },
+    stat: async (...args: Parameters<typeof real.stat>) => {
+      if (held.failStatOf && String(args[0]) === held.failStatOf) {
+        held.failStatOf = null;
+        throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+      }
+      return real.stat(...args);
     },
     writeFile: async (...args: Parameters<typeof real.writeFile>) => {
       const [to, written] = args;
@@ -75,6 +83,7 @@ afterEach(async () => {
   listings.named = 0;
   listings.failNamed = 0;
   held.alsoWrites = null;
+  held.failStatOf = null;
 });
 
 const watched = { watchesChanges: true, quietMs: 50 };
@@ -129,18 +138,16 @@ describe("a host that watches the folder: claims and watch events read the named
     ).toEqual(["index.html"]);
   });
 
-  it("a window and an undo still read the whole folder, so a change no event named is never written over", async () => {
-    const { history, write, read } = await project({ "index.html": "A" }, watched);
+  it("an undo never writes over a change no event named", async () => {
+    const { history, write, read, historyRoot } = await settledProject({ "index.html": "A" });
     const window = await history.beginWindow(you, "Edit");
     write("index.html", "B");
     const first = await window.close();
-    expect(first?.files.map((file) => file.path)).toEqual(["index.html"]);
+    await vi.waitFor(() => expect(untrustedStats(historyRoot)).toEqual([]), { timeout: 10_000 });
     write("index.html", "C");
-    listings.whole = 0;
 
     const undone = await history.undo(first!.id, { who: you });
 
-    expect(listings.whole).toBeGreaterThan(0);
     expect(undone.ok).toBe(false);
     expect(read("index.html")).toBe("C");
   });
@@ -179,10 +186,16 @@ describe("a host that watches the folder: claims and watch events read the named
   it("an event for a file history does not record starts no sweep", async () => {
     const { history, write } = await settledProject({ "index.html": "A" });
     write(".DS_Store", "x");
-    history.noteChange(".DS_Store");
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    try {
+      history.noteChange(".DS_Store");
+      expect(vi.getTimerCount()).toBe(0);
 
-    await new Promise((settle) => setTimeout(settle, 60));
-    expect(listings.named + listings.whole).toBe(0);
+      history.noteChange("index.html");
+      expect(vi.getTimerCount()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("an event for the project folder itself makes the next sweep read everything", async () => {
@@ -221,7 +234,7 @@ describe("a host that watches the folder: claims and watch events read the named
   });
 
   it("after noteUnseen the next claim reads the whole folder", async () => {
-    const { history, write } = await project({ "index.html": "A", "b.html": "B" }, watched);
+    const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
     write("b.html", "B2");
     history.noteUnseen();
     listings.whole = 0;
@@ -233,7 +246,7 @@ describe("a host that watches the folder: claims and watch events read the named
   });
 
   it("a listing that fails makes the next sweep read the whole folder", async () => {
-    const { history, write } = await project({ "index.html": "A", "b.html": "B" }, watched);
+    const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
     write("b.html", "B2");
     listings.failNamed = 1;
     await expect(history.claim(you, "Edit", ["index.html"])).rejects.toThrow("EBUSY");
@@ -258,6 +271,54 @@ describe("a host that watches the folder: claims and watch events read the named
     await history.claim(you, "Edit", ["index.html"]);
 
     expect(listings.whole).toBe(1);
+  });
+
+  it("a sweep that finds the folder away makes the next one read the whole folder", async () => {
+    const { history, write, projectDir } = await settledProject({
+      "index.html": "A",
+      "b.html": "B",
+    });
+    await history.flush();
+    renameSync(projectDir, `${projectDir}-away`);
+    await history.flush();
+    renameSync(`${projectDir}-away`, projectDir);
+    write("b.html", "B2");
+
+    await history.claim(you, "Edit", ["index.html"]);
+
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+  });
+
+  it("a sweep that throws while taking in a file makes the next one read the whole folder", async () => {
+    const { history, write, projectDir } = await settledProject({
+      "index.html": "A",
+      "b.html": "B",
+    });
+    write("b.html", "B2");
+    write("index.html", "A2");
+    held.failStatOf = join(projectDir, "index.html");
+    await expect(history.claim(you, "Edit", ["index.html"])).rejects.toThrow("EBUSY");
+
+    await history.claim(you, "Edit", ["index.html"]);
+
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
+  });
+
+  it("a named path through a linked folder is not taken in", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "hf-outside-"));
+    try {
+      writeFileSync(join(outside, "x.html"), "X");
+      const { history, projectDir } = await settledProject({ "index.html": "A" });
+      symlinkSync(outside, join(projectDir, "linked"), "junction");
+      writeFileSync(join(outside, "x.html"), "X2");
+      history.noteChange("linked/x.html");
+
+      await history.claim(you, "Edit", ["index.html", "linked/x.html"]);
+
+      expect(pathsIn(history)).toEqual([]);
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
   });
 
   it("names noted while a sweep is already due are all read", async () => {

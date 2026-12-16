@@ -662,19 +662,21 @@ class Engine {
 
   /** On a disk where `A` and `a` are one name, each listed path as its folder spells it, once. */
   async spelledOnDisk(listed: readonly ListedFile[]): Promise<ListedFile[]> {
-    const folders = new Map<string, Promise<string[]>>();
-    const entriesOf = (folder: string) => {
+    const folders = new Map<string, Promise<Map<string, string>>>();
+    const spellingsIn = (folder: string) => {
       let names = folders.get(folder);
-      if (!names) folders.set(folder, (names = readdir(join(this.dir, folder)).catch(() => [])));
+      if (!names) {
+        const read = readdir(join(this.dir, folder)).catch(() => [] as string[]);
+        names = read.then((all) => new Map(all.map((name) => [this.nameKey(name), name])));
+        folders.set(folder, names);
+      }
       return names;
     };
     const spelled = new Map<string, ListedFile>();
     for (const file of listed) {
       let path = "";
       for (const segment of file.path.split("/")) {
-        const key = this.nameKey(segment);
-        const onDisk =
-          (await entriesOf(path)).find((name) => this.nameKey(name) === key) ?? segment;
+        const onDisk = (await spellingsIn(path)).get(this.nameKey(segment)) ?? segment;
         path = path ? `${path}/${onDisk}` : onDisk;
       }
       spelled.set(this.nameKey(path), { ...file, path });
