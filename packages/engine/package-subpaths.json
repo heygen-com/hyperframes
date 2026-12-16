@@ -31,6 +31,12 @@
       "types": "./dist/services/systemMemory.d.ts",
       "environments": ["bun", "node"]
     },
+    "./worker-sizing": {
+      "source": "./src/services/workerSizing.ts",
+      "runtime": "./dist/services/workerSizing.js",
+      "types": "./dist/services/workerSizing.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./wsl-host": {
       "source": "./src/services/wslHost.ts",
       "runtime": "./dist/services/wslHost.js",

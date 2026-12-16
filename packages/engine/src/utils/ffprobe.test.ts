@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { EventEmitter } from "events";
 import { spawnSync } from "child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
@@ -10,6 +9,7 @@ import {
   extractPngMetadataFromBuffer,
   formatFfmpegSeconds,
   parseFrameRate,
+  probeImageColorSpaceFast,
 } from "./ffprobe.js";
 
 function crc32(buf: Buffer): number {
@@ -60,6 +60,12 @@ function buildMinimalPng(options?: {
     : buildPngWithChunks([ihdr, cicp, idat, iend]);
 }
 
+// A module a test mocks stays mocked until unmocked, so any later test that imports ffprobe.js would get it.
+afterEach(() => {
+  vi.resetModules();
+  for (const mod of ["child_process", "fs", "node:zlib"]) vi.doUnmock(mod);
+});
+
 describe("extractMediaMetadata", () => {
   it("reads HDR PNG cICP metadata when ffprobe color fields are absent", async () => {
     const fixturePath = resolve(
@@ -78,10 +84,6 @@ describe("extractMediaMetadata", () => {
 });
 
 describe("a phone clip's display size", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   async function probed(stream: Record<string, unknown>) {
     const { spawn } = createSpawnSpy([
       {
@@ -135,10 +137,6 @@ describe("a phone clip's display size", () => {
 });
 
 describe("extractMediaMetadata nb_frames duration cross-check", () => {
-  afterEach(() => {
-    vi.resetModules();
-  });
-
   it("never reads a non-PNG video's bytes looking for PNG colour metadata", async () => {
     const { spawn } = createSpawnSpy([
       {
@@ -341,14 +339,103 @@ describe("extractPngMetadataFromBuffer", () => {
       height: 1,
     });
   });
+
+  it("stops walking SDR PNGs at IDAT without validating IDAT payload bytes", () => {
+    const ihdr = pngChunk("IHDR", [0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0, 0, 0]);
+    const truncatedIdatHeader = Buffer.from([0, 0x0f, 0xff, 0xff, 73, 68, 65, 84]);
+    const buf = Buffer.concat([buildPngWithChunks([ihdr]), truncatedIdatHeader]);
+    expect(extractPngMetadataFromBuffer(buf)).toEqual({
+      width: 4,
+      height: 2,
+      colorSpace: null,
+    });
+  });
+});
+
+describe("probeImageColorSpaceFast", () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("detects HDR PQ PNG cICP from header without spawning ffprobe", async () => {
+    const fixturePath = resolve(
+      __dirname,
+      "../../../producer/tests/hdr-regression/src/hdr-photo-pq.png",
+    );
+    expect(await probeImageColorSpaceFast(fixturePath)).toEqual({
+      handled: true,
+      colorSpace: {
+        colorPrimaries: "bt2020",
+        colorTransfer: "smpte2084",
+        colorSpace: "gbr",
+      },
+    });
+  });
+
+  it("handles SDR PNGs (including >16 KiB pre-IDAT chunks) and known SDR image formats", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-probe-"));
+    tempDirs.push(dir);
+
+    const ihdr = pngChunk("IHDR", [0, 0, 0, 10, 0, 0, 0, 10, 8, 2, 0, 0, 0]);
+    const bigText = pngChunk("tEXt", new Array(20_000).fill(65));
+    const cicp = pngChunk("cICP", [9, 18, 0, 1]);
+    const idat = pngChunk("IDAT", [0x78, 0x9c, 0x03, 0x00, 0x00, 0x00, 0x00, 0x01]);
+    const iend = pngChunk("IEND", []);
+
+    const sdrPng = join(dir, "sdr.png");
+    writeFileSync(sdrPng, buildPngWithChunks([ihdr, bigText, idat, iend]));
+    expect(await probeImageColorSpaceFast(sdrPng)).toEqual({ handled: true, colorSpace: null });
+
+    const hlgAfterBigText = join(dir, "hlg.png");
+    writeFileSync(hlgAfterBigText, buildPngWithChunks([ihdr, bigText, cicp, idat, iend]));
+    expect(await probeImageColorSpaceFast(hlgAfterBigText)).toEqual({
+      handled: true,
+      colorSpace: {
+        colorPrimaries: "bt2020",
+        colorTransfer: "arib-std-b67",
+        colorSpace: "gbr",
+      },
+    });
+
+    const jpg = join(dir, "photo.jpg");
+    writeFileSync(jpg, Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46]));
+    expect(await probeImageColorSpaceFast(jpg)).toEqual({ handled: true, colorSpace: null });
+
+    const webp = join(dir, "photo.webp");
+    writeFileSync(webp, Buffer.from("RIFF\x10\x00\x00\x00WEBPVP8 "));
+    expect(await probeImageColorSpaceFast(webp)).toEqual({ handled: true, colorSpace: null });
+
+    const gif = join(dir, "anim.gif");
+    writeFileSync(gif, Buffer.from("GIF89a\x01\x00\x01\x00"));
+    expect(await probeImageColorSpaceFast(gif)).toEqual({ handled: true, colorSpace: null });
+
+    const svg = join(dir, "icon.svg");
+    writeFileSync(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"></svg>');
+    expect(await probeImageColorSpaceFast(svg)).toEqual({ handled: true, colorSpace: null });
+  });
+
+  it("defers AVIF, corrupt PNGs, empty files, and missing paths to ffprobe", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-fast-img-fallback-"));
+    tempDirs.push(dir);
+
+    const avif = join(dir, "hdr.avif");
+    writeFileSync(avif, Buffer.from("\x00\x00\x00\x1cftypavif\x00\x00\x00\x00"));
+    expect(await probeImageColorSpaceFast(avif)).toEqual({ handled: false });
+
+    const empty = join(dir, "empty.png");
+    writeFileSync(empty, Buffer.alloc(0));
+    expect(await probeImageColorSpaceFast(empty)).toEqual({ handled: false });
+
+    const badPng = join(dir, "bad.png");
+    writeFileSync(badPng, buildMinimalPng({ invalidCrc: true }));
+    expect(await probeImageColorSpaceFast(badPng)).toEqual({ handled: false });
+
+    expect(await probeImageColorSpaceFast(join(dir, "missing.png"))).toEqual({ handled: false });
+  });
 });
 
 describe("probeMediaProfile", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it.each([
     { format_name: "tty", codec_name: "ansi" },
     { format_name: "bin", codec_name: "bintext" },
@@ -736,11 +823,6 @@ function createSpawnSpy(outcomes: SpawnOutcome[]): {
 }
 
 describe("media metadata cache invalidation", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("refreshes video metadata after an in-place file change", async () => {
     const dir = mkdtempSync(resolve(tmpdir(), "hf-video-metadata-change-"));
     const file = resolve(dir, "video.mp4");
@@ -1005,8 +1087,6 @@ describe("ffprobe missing-binary fallback", () => {
   }
 
   afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
     if (originalFfprobePath === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
     else process.env.HYPERFRAMES_FFPROBE_PATH = originalFfprobePath;
     if (originalPath === undefined) delete process.env.PATH;
@@ -1627,11 +1707,6 @@ describe("ffprobe missing-binary fallback", () => {
 });
 
 describe("ffprobe option separator", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("places -- before the file path so paths starting with - are not parsed as options", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -1867,11 +1942,6 @@ describe("PNG chunk walk — integrity of the fallback itself", () => {
 });
 
 describe("crc32 works on every runtime the package declares", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("node:zlib");
-  });
-
   /** Load ffprobe.ts as it would evaluate on Node 22.0/22.1. */
   async function loadWithoutNativeCrc32() {
     const actual = await vi.importActual<typeof import("node:zlib")>("node:zlib");
@@ -1908,11 +1978,6 @@ describe("crc32 works on every runtime the package declares", () => {
 });
 
 describe("audio duration decode probe never fails the call and needs no profile allowlist", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   const aacStream = (profile?: string) =>
     JSON.stringify({
       streams: [
@@ -2094,11 +2159,6 @@ describe.skipIf(!HAS_FFPROBE)(
 );
 
 describe("final video frame timestamp probes", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   it("normalizes absolute frame PTS by the selected video stream start", async () => {
     const { spawn, calls } = createSpawnSpy([
       {
@@ -2246,11 +2306,6 @@ describe("final video frame timestamp probes", () => {
 });
 
 describe("runFfprobe process and stream handling", () => {
-  afterEach(() => {
-    vi.resetModules();
-    vi.doUnmock("child_process");
-  });
-
   // Regression: `--` protects "-intro.mp4" but not a path of exactly "-",
   // which ffprobe rewrites to fd: AFTER option parsing and then reads stdin.
   // With stdin left as an unwritten pipe the probe hung for the full 30s
@@ -2316,7 +2371,7 @@ describe("runFfprobe process and stream handling", () => {
 
 describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files", () => {
   let dir: string;
-  const encode = (name: string, args: string[]): string => {
+  const encode = (name: string, args: string[], color = "red@0.5"): string => {
     const out = join(dir, name);
     const res = spawnSync("ffmpeg", [
       "-v",
@@ -2324,7 +2379,7 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
       "-f",
       "lavfi",
       "-i",
-      "color=c=red@0.5:s=64x64:d=1,format=rgba",
+      `color=c=${color}:s=64x64:d=1,format=rgba`,
       ...args,
       "-y",
       out,
@@ -2337,6 +2392,11 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
   let opaqueVp9: string;
   let opaqueVp8: string;
   let mpeg4: string;
+  // Chrome's MediaRecorder writes alpha_mode=1 on every VP8/VP9 WebM, opaque or not.
+  const chromeTag = ["-metadata:s:v:0", "alpha_mode=1"];
+  let taggedOpaqueVp9: string;
+  let taggedOpaqueVp8: string;
+  let alphaStartingOpaque: string;
   beforeAll(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-decoded-alpha-"));
     alpha = encode("alpha.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"]);
@@ -2352,6 +2412,25 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
     opaqueVp9 = encode("opaque-vp9.webm", ["-c:v", "libvpx-vp9", "-pix_fmt", "yuv420p"]);
     opaqueVp8 = encode("opaque-vp8.webm", ["-c:v", "libvpx", "-pix_fmt", "yuv420p"]);
     mpeg4 = encode("opaque.mp4", ["-c:v", "mpeg4", "-pix_fmt", "yuv420p"]);
+    taggedOpaqueVp9 = encode("tagged-opaque-vp9.webm", [
+      "-c:v",
+      "libvpx-vp9",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    taggedOpaqueVp8 = encode("tagged-opaque-vp8.webm", [
+      "-c:v",
+      "libvpx",
+      "-pix_fmt",
+      "yuv420p",
+      ...chromeTag,
+    ]);
+    alphaStartingOpaque = encode(
+      "alpha-starting-opaque.webm",
+      ["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p"],
+      "red",
+    );
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -2364,19 +2443,35 @@ describe.skipIf(!HAS_FFPROBE)("VP8/VP9 decoded alpha plane probe on real files",
     expect(await probeDecodedAlphaPlane(join(dir, "missing.webm"), "libvpx-vp9")).toBeUndefined();
   });
 
-  it("extractMediaMetadata records alphaPlaneDecoded=false only for untagged VP8/VP9", async () => {
+  it("extractMediaMetadata records whether VP8/VP9 decodes an alpha plane, tagged or not", async () => {
     const { extractMediaMetadata } = await import("./ffprobe.js");
     const vp9 = await extractMediaMetadata(opaqueVp9);
     expect(vp9).toMatchObject({ videoCodec: "vp9", hasAlpha: false, alphaPlaneDecoded: false });
     const vp8 = await extractMediaMetadata(opaqueVp8);
     expect(vp8).toMatchObject({ videoCodec: "vp8", hasAlpha: false, alphaPlaneDecoded: false });
-    // Tagged alpha is already decided by hasAlpha, so it is not probed.
-    const tagged = await extractMediaMetadata(alpha);
-    expect(tagged.hasAlpha).toBe(true);
-    expect("alphaPlaneDecoded" in tagged).toBe(false);
+    expect(await extractMediaMetadata(alpha)).toMatchObject({
+      hasAlpha: true,
+      alphaPlaneDecoded: true,
+    });
     const other = await extractMediaMetadata(mpeg4);
     expect(other.videoCodec).toBe("mpeg4");
     expect("alphaPlaneDecoded" in other).toBe(false);
+  });
+
+  it("extracts a tagged VP8/VP9 clip as JPEG only when it decodes with no alpha plane", async () => {
+    const { extractMediaMetadata } = await import("./ffprobe.js");
+    const { resolveFrameFormat } = await import("../services/videoFrameExtractor.js");
+    const formatOf = async (file: string) => {
+      const meta = await extractMediaMetadata(file);
+      expect(meta.hasAlpha).toBe(true);
+      return resolveFrameFormat(meta);
+    };
+    expect(await formatOf(taggedOpaqueVp9)).toBe("jpg");
+    expect(await formatOf(taggedOpaqueVp8)).toBe("jpg");
+    expect(await formatOf(alpha)).toBe("png");
+    expect(await formatOf(alphaVp8)).toBe("png");
+    // Its first frames are fully opaque, but the alpha plane is there for the frames after them.
+    expect(await formatOf(alphaStartingOpaque)).toBe("png");
   });
 });
 
@@ -2494,5 +2589,118 @@ describe("a video whose headers state no duration", () => {
       vi.resetModules();
       vi.doUnmock("child_process");
     }
+  });
+});
+
+describe("extractAudioMetadata local PCM WAV fast path", () => {
+  it("reads intact PCM WAV headers without spawning ffprobe, and falls back when byteRate is misstated", async () => {
+    const dir = mkdtempSync(resolve(tmpdir(), "hf-wav-fast-probe-"));
+    const intactPath = resolve(dir, "intact.wav");
+    const badRatePath = resolve(dir, "bad-rate.wav");
+    const dataBytes = 48_000 * 2;
+    const wav = Buffer.alloc(44 + dataBytes);
+    wav.write("RIFF", 0, "ascii");
+    wav.writeUInt32LE(36 + dataBytes, 4);
+    wav.write("WAVE", 8, "ascii");
+    wav.write("fmt ", 12, "ascii");
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(48_000, 24);
+    wav.writeUInt32LE(96_000, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write("data", 36, "ascii");
+    wav.writeUInt32LE(dataBytes, 40);
+    writeFileSync(intactPath, wav);
+
+    const badWav = Buffer.from(wav);
+    badWav.writeUInt32LE(192_000, 28);
+    writeFileSync(badRatePath, badWav);
+
+    const { spawn, calls } = createSpawnSpy([
+      {
+        kind: "exit",
+        code: 0,
+        stdout: JSON.stringify({
+          streams: [
+            {
+              codec_type: "audio",
+              codec_name: "pcm_s16le",
+              sample_rate: "48000",
+              channels: 1,
+              bits_per_sample: 16,
+              bit_rate: "1536000",
+              duration: "0.500000",
+            },
+          ],
+          format: { duration: "0.500000", bit_rate: "1536000" },
+        }),
+      },
+      NO_DECODED_FRAMES,
+    ]);
+    vi.resetModules();
+    vi.doMock("child_process", () => ({ spawn }));
+    const { extractAudioMetadata: mocked } = await import("./ffprobe.js");
+    try {
+      const intact = await mocked(intactPath);
+      expect(calls).toHaveLength(0);
+      expect(intact).toMatchObject({
+        durationSeconds: 1,
+        streamDurationSeconds: 1,
+        sampleRate: 48_000,
+        channels: 1,
+        audioCodec: "pcm_s16le",
+        misstatedByteRate: false,
+        audioStream: 0,
+      });
+
+      const bad = await mocked(badRatePath);
+      expect(calls.length).toBeGreaterThan(0);
+      expect(bad.misstatedByteRate).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      vi.resetModules();
+      vi.doUnmock("child_process");
+    }
+  });
+});
+
+describe("metadata probe cache AsyncLocalStorage retention", () => {
+  it("drops settled probe promises so cached metadata does not retain the caller AsyncLocalStorage store", async () => {
+    const { AsyncLocalStorage } = await import("node:async_hooks");
+    const { setFlagsFromString } = await import("node:v8");
+    const { runInNewContext } = await import("node:vm");
+    const { readMetadataCache, writeMetadataCache } = await import("./ffprobe.js");
+    setFlagsFromString("--expose-gc");
+    const gc = runInNewContext("gc") as () => void;
+
+    const als = new AsyncLocalStorage<{ marker: string }>();
+    const cache = new Map<
+      string,
+      Parameters<typeof writeMetadataCache<{ duration: number }>>[0] extends Map<string, infer V>
+        ? V
+        : never
+    >();
+
+    let storeRef!: WeakRef<{ marker: string }>;
+    const populate = async () => {
+      const store = { marker: "render-job-context" };
+      storeRef = new WeakRef(store);
+      await als.run(store, async () => {
+        const probe = Promise.resolve({ duration: 12.5 });
+        writeMetadataCache(cache, "/tmp/clip.mp4", "id-1", probe);
+        await probe;
+      });
+    };
+    await populate();
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    gc();
+
+    expect(storeRef.deref()).toBeUndefined();
+    expect(await readMetadataCache(cache, "/tmp/clip.mp4", "id-1")).toEqual({ duration: 12.5 });
   });
 });

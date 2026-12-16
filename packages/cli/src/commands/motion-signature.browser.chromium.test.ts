@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 // Real-Chromium pins for motion-signature.browser.js: the happy-dom suite fakes getComputedStyle, this one
 // asserts the same branches against Blink, using the exact scripts `hyperframes check` injects.
 // Skipped without a local Chrome; opt-in on Windows (HYPERFRAMES_BROWSER_TESTS=1), where its launch timed out.

@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.17",
+  "version": "0.10.46",
   "description": "",
   "repository": {
     "type": "git",
@@ -56,6 +56,12 @@
       "import": "./src/beats/index.ts",
       "types": "./src/beats/index.ts"
     },
+    "./timeline-import": {
+      "bun": "./src/timelineImport/index.ts",
+      "node": "./dist/timelineImport/index.js",
+      "import": "./src/timelineImport/index.ts",
+      "types": "./src/timelineImport/index.ts"
+    },
     "./html-attr-safety": {
       "bun": "./src/utils/htmlAttrSafety.ts",
       "node": "./dist/utils/htmlAttrSafety.js",
@@ -97,6 +103,12 @@
       "node": "./dist/atomicFile.js",
       "import": "./src/atomicFile.ts",
       "types": "./src/atomicFile.ts"
+    },
+    "./load-limit": {
+      "bun": "./src/loadLimit.ts",
+      "node": "./dist/loadLimit.js",
+      "import": "./src/loadLimit.ts",
+      "types": "./src/loadLimit.ts"
     },
     "./preview-proof": {
       "bun": "./src/previewProof.ts",
@@ -350,6 +362,12 @@
       "import": "./src/audio/audioFxTail.ts",
       "types": "./src/audio/audioFxTail.ts"
     },
+    "./audio-fx-processors": {
+      "bun": "./src/audio/audioFxProcessors.ts",
+      "node": "./dist/audio/audioFxProcessors.js",
+      "import": "./src/audio/audioFxProcessors.ts",
+      "types": "./src/audio/audioFxProcessors.ts"
+    },
     "./audio-fx-runtime": {
       "bun": "./src/generated/audio-fx-runtime-inline.ts",
       "node": "./dist/generated/audio-fx-runtime-inline.js",
@@ -368,6 +386,12 @@
       "import": "./src/mediaLink.ts",
       "types": "./src/mediaLink.ts"
     },
+    "./clip-split": {
+      "bun": "./src/clipSplit.ts",
+      "node": "./dist/clipSplit.js",
+      "import": "./src/clipSplit.ts",
+      "types": "./src/clipSplit.ts"
+    },
     "./audio-groups": {
       "bun": "./src/audioGroups.ts",
       "node": "./dist/audioGroups.js",
@@ -385,6 +409,18 @@
       "node": "./dist/clipFacts.js",
       "import": "./src/clipFacts.ts",
       "types": "./src/clipFacts.ts"
+    },
+    "./timeline-lanes": {
+      "bun": "./src/timelineLanes.ts",
+      "node": "./dist/timelineLanes.js",
+      "import": "./src/timelineLanes.ts",
+      "types": "./src/timelineLanes.ts"
+    },
+    "./timeline-lanes-html": {
+      "bun": "./src/timelineLanesHtml.ts",
+      "node": "./dist/timelineLanesHtml.js",
+      "import": "./src/timelineLanesHtml.ts",
+      "types": "./src/timelineLanesHtml.ts"
     },
     "./audible-video": {
       "bun": "./src/audibleVideo.ts",
@@ -609,6 +645,12 @@
       "import": "./src/compiler/pngColourTags.ts",
       "types": "./src/compiler/pngColourTags.ts"
     },
+    "./runtime/hit-test": {
+      "bun": "./src/runtime/hitTest.ts",
+      "node": "./dist/runtime/hitTest.js",
+      "import": "./src/runtime/hitTest.ts",
+      "types": "./src/runtime/hitTest.ts"
+    },
     "./runtime/position-edits": {
       "bun": "./src/runtime/positionEdits.ts",
       "node": "./dist/runtime/positionEdits.js",
@@ -755,6 +797,7 @@
     },
     "./schemas/registry.json": "./schemas/registry.json",
     "./schemas/registry-item.json": "./schemas/registry-item.json",
+    "./schemas/timeline-import.json": "./schemas/timeline-import.json",
     "./timeline-asset-id": {
       "bun": "./src/timelineAssetId.ts",
       "node": "./dist/timelineAssetId.js",
@@ -796,6 +839,11 @@
         "types": "./dist/beats/index.d.ts",
         "default": "./dist/beats/index.js"
       },
+      "./timeline-import": {
+        "import": "./dist/timelineImport/index.js",
+        "types": "./dist/timelineImport/index.d.ts",
+        "default": "./dist/timelineImport/index.js"
+      },
       "./html-attr-safety": {
         "import": "./dist/utils/htmlAttrSafety.js",
         "types": "./dist/utils/htmlAttrSafety.d.ts",
@@ -830,6 +878,11 @@
         "import": "./dist/atomicFile.js",
         "types": "./dist/atomicFile.d.ts",
         "default": "./dist/atomicFile.js"
+      },
+      "./load-limit": {
+        "import": "./dist/loadLimit.js",
+        "types": "./dist/loadLimit.d.ts",
+        "default": "./dist/loadLimit.js"
       },
       "./preview-proof": {
         "import": "./dist/previewProof.js",
@@ -1041,6 +1094,11 @@
         "types": "./dist/audio/audioFxTail.d.ts",
         "default": "./dist/audio/audioFxTail.js"
       },
+      "./audio-fx-processors": {
+        "import": "./dist/audio/audioFxProcessors.js",
+        "types": "./dist/audio/audioFxProcessors.d.ts",
+        "default": "./dist/audio/audioFxProcessors.js"
+      },
       "./audio-fx-runtime": {
         "import": "./dist/generated/audio-fx-runtime-inline.js",
         "types": "./dist/generated/audio-fx-runtime-inline.d.ts",
@@ -1056,6 +1114,11 @@
         "types": "./dist/mediaLink.d.ts",
         "default": "./dist/mediaLink.js"
       },
+      "./clip-split": {
+        "import": "./dist/clipSplit.js",
+        "types": "./dist/clipSplit.d.ts",
+        "default": "./dist/clipSplit.js"
+      },
       "./audio-groups": {
         "import": "./dist/audioGroups.js",
         "types": "./dist/audioGroups.d.ts",
@@ -1070,6 +1133,16 @@
         "import": "./dist/clipFacts.js",
         "types": "./dist/clipFacts.d.ts",
         "default": "./dist/clipFacts.js"
+      },
+      "./timeline-lanes": {
+        "import": "./dist/timelineLanes.js",
+        "types": "./dist/timelineLanes.d.ts",
+        "default": "./dist/timelineLanes.js"
+      },
+      "./timeline-lanes-html": {
+        "import": "./dist/timelineLanesHtml.js",
+        "types": "./dist/timelineLanesHtml.d.ts",
+        "default": "./dist/timelineLanesHtml.js"
       },
       "./audible-video": {
         "import": "./dist/audibleVideo.js",
@@ -1257,6 +1330,11 @@
         "types": "./dist/compiler/pngColourTags.d.ts",
         "default": "./dist/compiler/pngColourTags.js"
       },
+      "./runtime/hit-test": {
+        "import": "./dist/runtime/hitTest.js",
+        "types": "./dist/runtime/hitTest.d.ts",
+        "default": "./dist/runtime/hitTest.js"
+      },
       "./runtime/position-edits": {
         "import": "./dist/runtime/positionEdits.js",
         "types": "./dist/runtime/positionEdits.d.ts",
@@ -1379,6 +1457,7 @@
       },
       "./schemas/registry.json": "./schemas/registry.json",
       "./schemas/registry-item.json": "./schemas/registry-item.json",
+      "./schemas/timeline-import.json": "./schemas/timeline-import.json",
       "./timeline-asset-id": {
         "import": "./dist/timelineAssetId.js",
         "types": "./dist/timelineAssetId.d.ts",
@@ -1389,15 +1468,17 @@
     "types": "./dist/index.d.ts"
   },
   "scripts": {
-    "build": "bun run build:fonts && bun run build:svg-selector-aliases && bun run build:hyperframes-runtime && bun run build:position-edits-render && bun run build:audio-fx-runtime && tsc && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
+    "build": "node scripts/build-prereqs.mjs && node ../../scripts/tsc-build.mjs && node ../../scripts/rewrite-relative-import-extensions.mjs dist",
     "build:fonts": "node scripts/build-fonts.mjs",
-    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run build:audio-fx-runtime && vitest run",
+    "test": "bun run check:position-edits-render && bun run check:svg-selector-aliases && bun run check:audio-fx-worklets && bun run build:audio-fx-runtime && vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "test:runtime-coverage": "vitest run --coverage src/runtime",
-    "typecheck": "tsc --noEmit && bun run typecheck:runtime",
-    "typecheck:runtime": "tsc --noEmit -p tsconfig.runtime.json",
+    "typecheck": "node ../../node_modules/typescript-native/bin/tsc --noEmit && bun run typecheck:runtime",
+    "typecheck:runtime": "node ../../node_modules/typescript-native/bin/tsc --noEmit -p tsconfig.runtime.json",
     "lint:runtime-preview-guards": "bun scripts/lint-runtime-preview-guards.ts",
+    "build:audio-fx-worklets": "tsx scripts/build-audio-fx-worklets.ts",
+    "check:audio-fx-worklets": "bun run build:audio-fx-worklets && git diff --exit-code -- src/generated/audio-fx-worklets-inline.ts",
     "build:audio-fx-runtime": "tsx scripts/build-audio-fx-runtime.ts",
     "build:hyperframes-runtime": "tsx scripts/build-hyperframes-runtime-artifact.ts",
     "build:position-edits-render": "tsx scripts/build-position-edits-render.ts",
@@ -1438,6 +1519,9 @@
     "@fontsource/league-gothic": "^5.2.8",
     "@fontsource/montserrat": "^5.2.8",
     "@fontsource/noto-sans-jp": "^5.2.9",
+    "@fontsource/noto-sans-kr": "^5.2.9",
+    "@fontsource/noto-sans-sc": "^5.2.9",
+    "@fontsource/noto-sans-tc": "^5.2.9",
     "@fontsource/nunito": "^5.2.7",
     "@fontsource/open-sans": "^5.2.7",
     "@fontsource/oswald": "^5.2.8",

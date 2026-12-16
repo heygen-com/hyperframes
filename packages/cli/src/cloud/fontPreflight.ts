@@ -1,4 +1,7 @@
 // Carries the system fonts a project uses inside its zip, as the cloud has no copy of them.
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { terminalText } from "@hyperframes/core";
 import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
 import { loadProducer } from "../utils/producer.js";
@@ -72,6 +75,26 @@ async function unresolvedCloudFonts(
   }
 }
 
+const PAGE_FILE = /\.(?:html?|css|m?js|json|svg)$/i;
+
+async function unresolvedInStaged(
+  fileMap: Map<string, StagedFile>,
+  entryFile: string | undefined,
+  run: Injector,
+): Promise<string[]> {
+  const dir = await mkdtemp(join(tmpdir(), "hf-font-check-"));
+  try {
+    for (const [path, file] of fileMap) {
+      if (!PAGE_FILE.test(path)) continue;
+      await mkdir(dirname(join(dir, path)), { recursive: true });
+      await writeFile(join(dir, path), readStaged(file));
+    }
+    return await unresolvedCloudFonts(dir, entryFile, run);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 const faceFamily = (face: string) =>
   /font-family\s*:\s*(?:"([^"]+)"|'([^']+)'|([^;}"']+))/i
     .exec(face)
@@ -112,16 +135,23 @@ export async function embedSystemFonts(
   );
   const missing = wanted.filter((family) => !found.has(family.toLowerCase()));
   const faces = [captured, ...missing.map(placeholderFace)].filter(Boolean).join("\n");
-  const entry = opts.fileMap.get(opts.entryPath);
-  if (!entry) return missing;
-  const html = readStaged(entry).toString("utf-8");
+  if (!opts.fileMap.has(opts.entryPath)) return missing;
+  addToHead(opts.fileMap, opts.entryPath, faces);
+  const refused = await unresolvedInStaged(opts.fileMap, opts.entryFile, run);
+  const more = refused.filter((family) => !missing.includes(family));
+  if (more.length > 0)
+    addToHead(opts.fileMap, opts.entryPath, more.map(placeholderFace).join("\n"));
+  return [...missing, ...more];
+}
+
+function addToHead(fileMap: Map<string, StagedFile>, entryPath: string, faces: string) {
+  const html = readStaged(fileMap.get(entryPath)!).toString("utf-8");
   const tag = `<style data-hf-system-fonts>${faces}</style>`;
   const at = html.search(/<\/head>/i);
-  opts.fileMap.set(
-    opts.entryPath,
+  fileMap.set(
+    entryPath,
     Buffer.from(at < 0 ? tag + html : html.slice(0, at) + tag + html.slice(at), "utf-8"),
   );
-  return missing;
 }
 
 /** One line per font that is not on this computer: the cloud renders it with the same fallback a local render uses. */

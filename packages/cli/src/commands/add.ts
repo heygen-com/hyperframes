@@ -4,12 +4,12 @@ import type { Example } from "./_examples.js";
 import { failCaught } from "../utils/jsonError.js";
 
 export const examples: Example[] = [
-  ["Add a block to the current project", "hyperframes add claude-code-window"],
-  ["Add a component effect", "hyperframes add shader-wipe"],
+  ["Add a block to the current project", "hyperframes add code-shader-dissolve"],
+  ["Add a component effect", "hyperframes add directional-wipe"],
   ["Add all HTML-in-Canvas blocks", "hyperframes add html-in-canvas"],
   ["Add all caption blocks", "hyperframes add captions"],
-  ["Target a specific project directory", "hyperframes add shader-wipe --dir ./my-video"],
-  ["Skip the clipboard copy (CI/headless)", "hyperframes add shader-wipe --no-clipboard"],
+  ["Target a specific project directory", "hyperframes add directional-wipe --dir ./my-video"],
+  ["Skip the clipboard copy (CI/headless)", "hyperframes add directional-wipe --no-clipboard"],
 ];
 
 import { existsSync, readFileSync } from "node:fs";
@@ -157,10 +157,18 @@ export function componentMount(html: string): { id: string; duration?: string } 
   return { id, ...(duration ? { duration } : {}) };
 }
 
+function timelineNote(html: string): string {
+  const marker = html.indexOf("Timeline integration:");
+  if (marker < 0) return "";
+  const lineEnd = html.indexOf("\n", marker);
+  if (lineEnd < 0) return "";
+  const noteEnd = html.indexOf("-->", lineEnd + 1);
+  return noteEnd < 0 ? "" : html.slice(lineEnd + 1, noteEnd);
+}
+
 /** The timeline lines a paste component documents in its "Timeline integration" note. */
 export function timelineIntegrationLines(html: string): string[] {
-  const note = /Timeline integration:[^\n]*\n([\s\S]*?)-->/.exec(html)?.[1] ?? "";
-  return note
+  return timelineNote(html)
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
@@ -689,7 +697,7 @@ export default defineCommand({
     name: {
       type: "positional",
       description:
-        "Registry item name or tag. Single items install directly (e.g. shader-wipe). " +
+        "Registry item name or tag. Single items install directly (e.g. directional-wipe). " +
         "If the name matches a tag instead, all blocks with that tag are installed (e.g. html-in-canvas, captions). " +
         "Give several names to install each of them in one call.",
       required: true,

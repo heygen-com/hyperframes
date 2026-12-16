@@ -1,16 +1,15 @@
 // What each effect's fit is told on its first ask, beside the goal, the actions and the page: its seconds and words, three
 // stills, the head, the hands, the light, the template's own words, its handbook, the style and the switches it carries.
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { promisify } from "node:util";
 import { dirname, join } from "node:path";
-import { between, lightSaid, sheet } from "./clip.js";
+import { between, exec, lightSaid, pictureInput, sheet } from "./clip.js";
 import { defaultsOf } from "./defaults.js";
 import { pageTexts } from "./pageText.js";
 import { sampleTexts } from "./fit.js";
 import { type JsonObject, listOf, objectOf } from "./json.js";
 import { captionBand } from "./layout.js";
 import { type Effect, handbook, WITHOUT } from "./library.js";
+import { makeFile } from "./output.js";
 import { wantsHands } from "./motion.js";
 import { cutOutOf, type Placed, sheetText } from "./plan.js";
 import { roomOf } from "./parts.js";
@@ -105,11 +104,9 @@ export function lookOf(effect: Effect): string | null {
   return existsSync(file) ? file : null;
 }
 
-const exec = promisify(execFile);
-
 async function besideLook(stills: string, look: string, file: string): Promise<string> {
   await exec("ffmpeg", [
-    ...["-v", "error", "-y", "-i", stills, "-i", look],
+    ...["-v", "error", "-y", ...pictureInput(stills), ...pictureInput(look)],
     ...["-filter_complex", "[1:v][0:v]scale=w=-2:h=rh[l];[0:v][l]hstack=inputs=2"],
     ...["-frames:v", "1", "-q:v", "4", file],
   ]);
@@ -119,7 +116,10 @@ async function besideLook(stills: string, look: string, file: string): Promise<s
 /** The stills with the reference on their right, the one there is alone, or none. */
 async function pictureOf(stills: string | null, look: string | null, file: string) {
   if (!stills || !look) return stills ?? look;
-  return besideLook(stills, look, file).catch(() => stills);
+  return makeFile(file, (fresh) => besideLook(stills, look, fresh)).then(
+    () => file,
+    () => stills,
+  );
 }
 
 const LOOK_SAID =

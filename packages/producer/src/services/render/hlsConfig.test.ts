@@ -1,6 +1,5 @@
 import { describe, expect, it } from "bun:test";
 import {
-  DEFAULT_HLS_SEGMENT_SECONDS,
   resolveHlsEncoderGopLock,
   resolveHlsGopSize,
   resolveHlsSegmentSeconds,
@@ -59,7 +58,6 @@ describe("validateHlsRenderConfig", () => {
 
 describe("resolveHlsSegmentSeconds", () => {
   it("defaults to 4 s and honors an explicit value", () => {
-    expect(DEFAULT_HLS_SEGMENT_SECONDS).toBe(4);
     expect(resolveHlsSegmentSeconds({ format: "hls" })).toBe(4);
     expect(resolveHlsSegmentSeconds({ format: "hls", hlsSegmentSeconds: 6 })).toBe(6);
   });

@@ -48,7 +48,7 @@ describe("setDuckUnderVoice", () => {
       if (value === null) bed.removeAttribute(attr);
       else bed.setAttribute(attr, value);
     });
-    await expect(setDuckUnderVoice(doc, bed, true, write)).resolves.toBe("ducked");
+    await expect(setDuckUnderVoice(doc, bed, true, write, "p")).resolves.toBe("ducked");
     expect(readBedCarve(bed)).toEqual({ enabled: true, sources: ["voiceover"], strength: 0.25 });
   });
 
@@ -62,7 +62,7 @@ describe("setDuckUnderVoice", () => {
       if (value !== null) bed.setAttribute(attr, value);
     });
     const group = vi.fn(async () => {});
-    await setDuckUnderVoice(doc, bed, true, write, group);
+    await setDuckUnderVoice(doc, bed, true, write, "p", group);
     expect(group).toHaveBeenCalledWith(["voiceover", "narration"], "voiceover-2");
     expect(readBedCarve(bed)?.sources).toEqual(["voiceover-2"]);
   });
@@ -72,7 +72,7 @@ describe("setDuckUnderVoice", () => {
     const bed = doc.getElementById("music");
     if (!bed) throw new Error("fixture");
     const write = vi.fn(async () => {});
-    await expect(setDuckUnderVoice(doc, bed, true, write)).resolves.toBe("no-voice");
+    await expect(setDuckUnderVoice(doc, bed, true, write, "p")).resolves.toBe("no-voice");
     expect(write).not.toHaveBeenCalled();
   });
 
@@ -106,9 +106,15 @@ describe("setDuckUnderVoice", () => {
     bed.setAttribute("data-fx-chain", JSON.stringify(chain));
     bed.setAttribute("data-automation", JSON.stringify(automation));
     const writes: Array<[string, string | null]> = [];
-    await setDuckUnderVoice(doc, bed, false, async (attr, value) => {
-      writes.push([attr, value]);
-    });
+    await setDuckUnderVoice(
+      doc,
+      bed,
+      false,
+      async (attr, value) => {
+        writes.push([attr, value]);
+      },
+      "p",
+    );
     const byAttr = new Map(writes);
     expect(JSON.parse(byAttr.get("data-fx-carve") ?? "{}").enabled).toBe(false);
     expect(byAttr.get("data-automation")).toBeNull();

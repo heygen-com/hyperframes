@@ -1,5 +1,6 @@
 // Values an effect cannot play: one of another kind than the template's own, and a time past the effect's end.
 import { g, isObject, type Json, type JsonObject } from "./json.js";
+import { valuesUnsafe } from "./paramSafe.js";
 
 /** Values compose writes itself, in the clip's seconds. */
 const OWN = new Set(["footage", "source"]);
@@ -81,8 +82,8 @@ function slotsWrong(defaults: JsonObject | null, params: JsonObject, slots: Json
   return out;
 }
 
-/** Why values given to an effect `length` s long cannot play: each kind its template's own value does not share, and
- * the times past its end, when what they time would never show. */
+/** Why values given to an effect `length` s long cannot play: each kind its template's own value does not share, the
+ * times past its end, when what they time would never show, and what they would add to the page. */
 export function valuesWrong(
   defaults: JsonObject | null,
   params: JsonObject,
@@ -96,6 +97,8 @@ export function valuesWrong(
     lateTimes(value, length, key, key, late);
   }
   out.push(...slotsWrong(defaults, params, slots));
+  const given = Object.entries({ ...slots, ...params }).filter(([name]) => !OWN.has(name));
+  out.push(...valuesUnsafe(defaults, Object.fromEntries(given)));
   if (late.length)
     out.push(
       `${late.join(", ")} s ${late.length > 1 ? "are" : "is"} past the effect's end at ${g(length)} s: every time counts from its own start and falls within 0 to ${g(length)} s`,

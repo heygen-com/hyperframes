@@ -1,0 +1,237 @@
+import { postRuntimeMessage } from "./bridge";
+import { isInClipWindow } from "./clipWindow";
+import { isVideoElement } from "./domRealm";
+import { mediaSourceTimeAt } from "./media";
+import { sourceFactsOfSrc } from "./mediaSourceLookup";
+import { unproxiedSrc } from "./proxySrc";
+import { wallSetTimeout } from "./wallClock";
+import type {
+  PreviewSizeBuckets,
+  PreviewStuckCause,
+  PreviewTrouble,
+  RuntimeMediaClip,
+} from "./types";
+
+/** Every number of the rule lives here. */
+export const PREVIEW_TROUBLE = {
+  stuckAfterMs: 2000,
+  driftSeconds: 0.25,
+  /** One tick never speaks for more than this, so a page that slept adds no time. */
+  maxStepMs: 250,
+  reportEveryMs: 1000,
+} as const;
+
+/** Why a clip has no file while it is due: held for its lighter copy. */
+export type HeldReason = "copy" | null;
+
+export type TroubleTick = {
+  nowMs: number;
+  filmTime: number;
+  playing: boolean;
+  clips: readonly RuntimeMediaClip[];
+  /** The first clip playback is holding for, if any. */
+  waitingOn: HTMLMediaElement | undefined;
+  heldReason: (el: HTMLMediaElement) => HeldReason;
+  /** WebAudio or a parent composition plays this element's sound, so a paused element is not silence. */
+  soundElsewhere: (el: HTMLMediaElement) => boolean;
+};
+
+const HAVE_CURRENT_DATA = 2;
+const MB = 1024 * 1024;
+const ERROR_CODES = ["aborted", "network", "decode", "unsupported"] as const;
+
+const buckets = (): PreviewSizeBuckets => ({
+  under_100mb: 0,
+  to_1gb: 0,
+  to_4gb: 0,
+  over_4gb: 0,
+  unknown: 0,
+});
+
+const fresh = (): PreviewTrouble => ({
+  blankMs: 0,
+  blankClips: 0,
+  silentMs: 0,
+  silentClips: 0,
+  stuckEpisodes: 0,
+  stuckMs: 0,
+  stuckOn: { copy: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+  driftEpisodes: 0,
+  driftMaxMs: 0,
+  mediaErrors: { aborted: 0, network: 0, decode: 0, unsupported: 0 },
+  copiesFailed: buckets(),
+  copiesAbandoned: buckets(),
+  copiesLate: buckets(),
+});
+
+let trouble = fresh();
+let last: { nowMs: number; filmTime: number } | null = null;
+let stuckSince: number | null = null;
+let stuckCounted = false;
+let blank = new WeakSet<HTMLMediaElement>();
+let silent = new WeakSet<HTMLMediaElement>();
+let drifting = new WeakSet<HTMLMediaElement>();
+let copyMaking = new WeakSet<HTMLMediaElement>();
+let copyEnded = new WeakSet<HTMLMediaElement>();
+let clipEnds = new WeakMap<HTMLMediaElement, number>();
+let dirty = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+
+/** For tests: forget everything counted. */
+export function resetPreviewTrouble(): void {
+  trouble = fresh();
+  last = null;
+  stuckSince = null;
+  stuckCounted = false;
+  blank = new WeakSet();
+  silent = new WeakSet();
+  drifting = new WeakSet();
+  copyMaking = new WeakSet();
+  copyEnded = new WeakSet();
+  clipEnds = new WeakMap();
+  dirty = false;
+  timer = undefined;
+}
+
+export const previewTrouble = (): PreviewTrouble => structuredClone(trouble);
+
+function changed(): void {
+  dirty = true;
+  if (timer !== undefined) return;
+  timer = wallSetTimeout(() => {
+    timer = undefined;
+    if (!dirty) return;
+    dirty = false;
+    postRuntimeMessage({
+      source: "hf-preview",
+      type: "preview-trouble",
+      trouble: previewTrouble(),
+    });
+  }, PREVIEW_TROUBLE.reportEveryMs);
+}
+
+const factsOf = (el: HTMLMediaElement) => {
+  const src = unproxiedSrc(el);
+  return src === null ? null : sourceFactsOfSrc(src);
+};
+
+function sizeOf(el: HTMLMediaElement): keyof PreviewSizeBuckets {
+  const bytes = factsOf(el)?.bytes;
+  if (bytes === undefined) return "unknown";
+  if (bytes < 100 * MB) return "under_100mb";
+  if (bytes < 1024 * MB) return "to_1gb";
+  return bytes < 4096 * MB ? "to_4gb" : "over_4gb";
+}
+
+const hasSound = (el: HTMLMediaElement) =>
+  !el.defaultMuted && (!isVideoElement(el) || factsOf(el)?.hasAudio === true);
+
+function stuckCause(tick: TroubleTick): PreviewStuckCause {
+  const el = tick.waitingOn;
+  if (!el) return "other";
+  const held = tick.heldReason(el);
+  if (held) return held;
+  if (el.getAttribute("src") === null && !el.currentSrc) return "no_src";
+  return el.seeking ? "seeking" : "buffering";
+}
+
+function noteStuck(tick: TroubleTick, step: number): void {
+  if (!last || tick.filmTime !== last.filmTime) {
+    stuckSince = null;
+    stuckCounted = false;
+    return;
+  }
+  stuckSince ??= last.nowMs;
+  if (stuckCounted) trouble.stuckMs += step;
+  else if (tick.nowMs - stuckSince >= PREVIEW_TROUBLE.stuckAfterMs) {
+    stuckCounted = true;
+    trouble.stuckEpisodes += 1;
+    trouble.stuckOn[stuckCause(tick)] += 1;
+    trouble.stuckMs += Math.round(tick.nowMs - stuckSince);
+  }
+}
+
+function noteClip(tick: TroubleTick, clip: RuntimeMediaClip, step: number): void {
+  const held = tick.heldReason(clip.el);
+  const { el } = clip;
+  if (isVideoElement(el) && held) noteBlank(el, step);
+  if ((held || el.paused) && hasSound(el) && !tick.soundElsewhere(el)) noteSilent(el, step);
+  noteDrift(tick, clip, held);
+}
+
+function noteBlank(el: HTMLMediaElement, step: number): void {
+  trouble.blankMs += step;
+  if (!blank.has(el)) trouble.blankClips += 1;
+  blank.add(el);
+}
+
+function noteSilent(el: HTMLMediaElement, step: number): void {
+  trouble.silentMs += step;
+  if (!silent.has(el)) trouble.silentClips += 1;
+  silent.add(el);
+}
+
+function noteDrift(tick: TroubleTick, clip: RuntimeMediaClip, held: HeldReason): void {
+  const { el } = clip;
+  const drawing = isVideoElement(el) && !held && !el.paused && !el.seeking;
+  const off = Math.abs(el.currentTime - mediaSourceTimeAt(clip, tick.filmTime));
+  if (!drawing || el.readyState < HAVE_CURRENT_DATA || off <= PREVIEW_TROUBLE.driftSeconds) {
+    drifting.delete(el);
+    return;
+  }
+  if (!drifting.has(el)) trouble.driftEpisodes += 1;
+  drifting.add(el);
+  trouble.driftMaxMs = Math.max(trouble.driftMaxMs, Math.round(off * 1000));
+}
+
+/** One transport tick: what the clips in their window show and sound like while the film plays. */
+export function noteTroubleTick(tick: TroubleTick): void {
+  for (const clip of tick.clips) clipEnds.set(clip.el, clip.end);
+  if (!tick.playing) {
+    last = stuckSince = null;
+    stuckCounted = false;
+    return;
+  }
+  const gap = last ? tick.nowMs - last.nowMs : 0;
+  const step = Math.round(Math.max(0, Math.min(gap, PREVIEW_TROUBLE.maxStepMs)));
+  const before = JSON.stringify(trouble);
+  noteStuck(tick, step);
+  for (const clip of tick.clips)
+    if (isInClipWindow(tick.filmTime, clip.start, clip.end)) noteClip(tick, clip, step);
+  last = { nowMs: tick.nowMs, filmTime: tick.filmTime };
+  if (JSON.stringify(trouble) !== before) changed();
+}
+
+/** A lighter copy's end, once per clip: failed, dropped before it was ready, or ready after its clip had passed. */
+export function noteCopyEnd(el: HTMLMediaElement, end: "ready" | "failed" | "dropped"): void {
+  if (copyEnded.has(el) || (end === "dropped" && !copyMaking.has(el))) return;
+  copyEnded.add(el);
+  copyMaking.delete(el);
+  const clipEnd = clipEnds.get(el);
+  const late = end === "ready" && clipEnd !== undefined && last !== null && last.filmTime > clipEnd;
+  if (end === "ready" && !late) return;
+  const counts = { failed: trouble.copiesFailed, dropped: trouble.copiesAbandoned }[
+    end as "failed"
+  ];
+  (late ? trouble.copiesLate : counts)[sizeOf(el)] += 1;
+  changed();
+}
+
+/** A copy being made, a new one after an earlier end included. */
+export function noteCopyStarted(el: HTMLMediaElement): void {
+  copyMaking.add(el);
+  copyEnded.delete(el);
+}
+
+/** Counts each media element's error by its code; returns the stop. */
+export function watchMediaErrors(doc: Document): () => void {
+  const onError = (event: Event) => {
+    const code = (event.target as HTMLMediaElement | null)?.error?.code;
+    const name = code === undefined ? undefined : ERROR_CODES[code - 1];
+    if (!name) return;
+    trouble.mediaErrors[name] += 1;
+    changed();
+  };
+  doc.addEventListener("error", onError, true);
+  return () => doc.removeEventListener("error", onError, true);
+}

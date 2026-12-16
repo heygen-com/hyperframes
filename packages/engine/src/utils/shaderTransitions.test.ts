@@ -308,7 +308,12 @@ describe("hash", () => {
   });
 
   it("is deterministic for the same inputs", () => {
-    expect(hash(3.14, 2.71)).toBe(hash(3.14, 2.71));
+    const first = hash(3.14, 2.71);
+    expect(typeof first).toBe("number");
+    expect(Number.isFinite(first)).toBe(true);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(1);
+    expect(hash(3.14, 2.71)).toBe(first);
   });
 
   it("returns different values for different inputs", () => {
@@ -337,7 +342,12 @@ describe("vnoise", () => {
   });
 
   it("is deterministic for the same inputs", () => {
-    expect(vnoise(3.14, 2.71)).toBe(vnoise(3.14, 2.71));
+    const first = vnoise(3.14, 2.71);
+    expect(typeof first).toBe("number");
+    expect(Number.isFinite(first)).toBe(true);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThanOrEqual(1);
+    expect(vnoise(3.14, 2.71)).toBe(first);
   });
 
   it("returns [0,1] range over a grid", () => {
@@ -367,7 +377,11 @@ describe("vnoise", () => {
 
 describe("fbm", () => {
   it("is deterministic for the same inputs", () => {
-    expect(fbm(1.5, 2.3)).toBe(fbm(1.5, 2.3));
+    const first = fbm(1.5, 2.3);
+    expect(typeof first).toBe("number");
+    expect(Number.isFinite(first)).toBe(true);
+    expect(first).toBeGreaterThan(0);
+    expect(fbm(1.5, 2.3)).toBe(first);
   });
 
   it("returns consistent known values", () => {
@@ -568,8 +582,8 @@ describe("all transitions smoke test", () => {
         fn?.(from, to, out, 8, 8, 1);
         const o = (4 * 8 + 4) * 6;
         // At progress=1 the result should be the `to` pixel (R=10000).
-        // Tighter than the previous halfway midpoint (25000) so that any
-        // transition that is still half-blended will fail.
+        // Bound both sides so a no-op transition (0) and a half-blended one both fail.
+        expect(out.readUInt16LE(o)).toBeGreaterThan(5000);
         expect(out.readUInt16LE(o)).toBeLessThan(15000);
       });
     });
@@ -608,6 +622,7 @@ describe("all transitions: midpoint regressions (p=0.5)", () => {
         expect(fn).toBeDefined();
         const out = Buffer.alloc(w * h * 6);
         fn?.(from, to, out, w, h, 0.5);
+        expect(out.equals(zeros)).toBe(false);
         expect(out.equals(from)).toBe(false);
       });
 
@@ -616,6 +631,7 @@ describe("all transitions: midpoint regressions (p=0.5)", () => {
         expect(fn).toBeDefined();
         const out = Buffer.alloc(w * h * 6);
         fn?.(from, to, out, w, h, 0.5);
+        expect(out.equals(zeros)).toBe(false);
         expect(out.equals(to)).toBe(false);
       });
 
@@ -634,6 +650,7 @@ describe("all transitions: midpoint regressions (p=0.5)", () => {
         const out2 = Buffer.alloc(w * h * 6);
         fn?.(from, to, out1, w, h, 0.5);
         fn?.(from, to, out2, w, h, 0.5);
+        expect(out1.equals(zeros)).toBe(false);
         expect(out2.equals(out1)).toBe(true);
       });
     });
@@ -657,6 +674,7 @@ describe("hdrToLinear / linearToHdr", () => {
         }
         const original = Buffer.from(buf);
         hdrToLinear(buf, transfer);
+        expect(buf.equals(original)).toBe(false);
         linearToHdr(buf, transfer);
         for (let i = 0; i < values.length; i++) {
           const got = buf.readUInt16LE(i * 2);
@@ -687,6 +705,7 @@ describe("hdrToLinear / linearToHdr", () => {
           buf.writeUInt16LE(steps[i] ?? 0, i * 2);
         }
         hdrToLinear(buf, transfer);
+        expect(buf.readUInt16LE(4 * 2)).toBeLessThan(20000);
         let prev = 0;
         for (let i = 0; i < steps.length; i++) {
           const val = buf.readUInt16LE(i * 2);
@@ -735,6 +754,29 @@ describe("convertTransfer", () => {
     convertTransfer(buf, "hlg", "pq");
     expect(buf.readUInt16LE(0)).not.toBe(before);
   });
+
+  it("aligned Uint16Array fast paths match unaligned fallback bit-for-bit", () => {
+    const src = Buffer.alloc(64 * 2);
+    for (let i = 0; i < 64; i++) src.writeUInt16LE((i * 1023) & 65535, i * 2);
+    const makeUnaligned = (b: Buffer) => {
+      const backed = Buffer.alloc(b.length + 1);
+      b.copy(backed, 1);
+      return backed.subarray(1);
+    };
+    for (const run of [
+      (b: Buffer) => hdrToLinear(b, "pq"),
+      (b: Buffer) => linearToHdr(b, "hlg"),
+      (b: Buffer) => convertTransfer(b, "hlg", "pq"),
+      (b: Buffer) => convertTransfer(b, "pq", "hlg"),
+    ]) {
+      const aligned = Buffer.from(src);
+      const unaligned = makeUnaligned(src);
+      run(aligned);
+      run(unaligned);
+      expect(aligned.equals(src)).toBe(false);
+      expect(aligned.equals(unaligned)).toBe(true);
+    }
+  });
 });
 
 describe("TRANSITIONS lookup", () => {
@@ -744,4 +786,85 @@ describe("TRANSITIONS lookup", () => {
       expect(TRANSITIONS[name] ?? crossfade).toBe(crossfade);
     },
   );
+});
+
+describe("Uint16Array transition parity and vnoise cache", () => {
+  it("matches odd-byteOffset buffers byte-for-byte across every registered transition", () => {
+    const w = 16;
+    const h = 12;
+    const bytes = w * h * 6;
+    const fromAligned = Buffer.alloc(bytes);
+    const toAligned = Buffer.alloc(bytes);
+    for (let i = 0; i < w * h * 3; i++) {
+      fromAligned.writeUInt16LE((i * 37 + (i >> 3) * 101) & 0xffff, i * 2);
+      toAligned.writeUInt16LE((65535 - ((i * 53 + (i >> 2) * 197) & 0xffff)) & 0xffff, i * 2);
+    }
+
+    const unalignedFromBacking = Buffer.alloc(bytes + 3, 0xaa);
+    const unalignedToBacking = Buffer.alloc(bytes + 3, 0xbb);
+    const unalignedOutBacking = Buffer.alloc(bytes + 3, 0xcc);
+    const fromUnaligned = unalignedFromBacking.subarray(1, 1 + bytes);
+    const toUnaligned = unalignedToBacking.subarray(1, 1 + bytes);
+    const outUnaligned = unalignedOutBacking.subarray(1, 1 + bytes);
+    fromAligned.copy(fromUnaligned);
+    toAligned.copy(toUnaligned);
+
+    expect(fromUnaligned.byteOffset & 1).toBe(1);
+    expect(outUnaligned.byteOffset & 1).toBe(1);
+
+    const outAligned = Buffer.alloc(bytes);
+    for (const [name, fn] of Object.entries(TRANSITIONS)) {
+      for (const p of [0, 0.42, 1]) {
+        outAligned.fill(0);
+        outUnaligned.fill(0);
+        fn(fromAligned, toAligned, outAligned, w, h, p);
+        fn(fromUnaligned, toUnaligned, outUnaligned, w, h, p);
+        expect(
+          outAligned.some((b) => b !== 0),
+          `${name} wrote pixels at p=${p}`,
+        ).toBe(true);
+        expect(outAligned.equals(outUnaligned), `${name} at p=${p}`).toBe(true);
+      }
+    }
+    expect(unalignedOutBacking[0]).toBe(0xcc);
+    expect(unalignedOutBacking[1 + bytes]).toBe(0xcc);
+  });
+
+  it("matches direct hash() evaluation in vnoise across tile wrap-around, negatives, and out-of-range coordinates", () => {
+    const refVnoise = (px: number, py: number): number => {
+      const ix = Math.floor(px);
+      const iy = Math.floor(py);
+      let fx = px - ix;
+      let fy = py - iy;
+      fx = fx * fx * fx * (fx * (fx * 6 - 15) + 10);
+      fy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+      return (
+        hash(ix, iy) * (1 - fx) * (1 - fy) +
+        hash(ix + 1, iy) * fx * (1 - fy) +
+        hash(ix, iy + 1) * (1 - fx) * fy +
+        hash(ix + 1, iy + 1) * fx * fy
+      );
+    };
+
+    const coords: Array<[number, number]> = [
+      [0.25, 0.75],
+      [128.25, 0.75], // same 128x128 cache slot as (0, 0)
+      [0.25, 128.75], // same cache slot along Y
+      [-0.5, -0.5],
+      [-128.5, -128.5],
+      [32767.4, -32767.6], // boundary of int16 cache key range
+      [40000.25, -40000.75], // outside cache key range
+    ];
+    const seen = new Set<number>();
+    for (const [px, py] of coords) {
+      const got = vnoise(px, py);
+      expect(typeof got).toBe("number");
+      expect(Number.isFinite(got)).toBe(true);
+      expect(got).toBe(refVnoise(px, py));
+      seen.add(got);
+    }
+    expect(seen.size).toBeGreaterThan(1);
+    // Re-querying original tile after wrap-around eviction still returns exact value
+    expect(vnoise(0.25, 0.75)).toBe(refVnoise(0.25, 0.75));
+  });
 });

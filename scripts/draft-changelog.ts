@@ -12,6 +12,7 @@ import {
   type InlineValueOption,
 } from "./cli-options.ts";
 import { releaseVersionOf, skipsChangelog } from "./changelog-skip.mjs";
+import { commitsSinceLastRelease, unlistedCommits } from "./ci/release-only-diff.mjs";
 import {
   CHANGELOG_REVIEW_TODO,
   CHANGELOG_STYLE_NOTE,
@@ -70,6 +71,7 @@ export type ParsedCommit = RawCommit & {
 type DraftOutput = {
   releaseNotes: string;
   docsUpdate: string;
+  base: Baseline;
 };
 
 type MutableOptions = Omit<Options, "version"> & {
@@ -124,7 +126,7 @@ function createDraft(options: Options): DraftOutput {
   const releaseNotes = renderReleaseNotes(options.version, options.date, base.label, parsedCommits);
   const docsUpdate = renderDocsUpdate(options.version, options.date, base.label, parsedCommits);
 
-  return { releaseNotes, docsUpdate };
+  return { releaseNotes, docsUpdate, base };
 }
 
 function outputDraft(options: Options, draft: DraftOutput) {
@@ -140,6 +142,63 @@ function outputDraft(options: Options, draft: DraftOutput) {
 
   writeReleaseNotes(options.version, draft.releaseNotes, options.force);
   prependDocsUpdate(options.version, draft.docsUpdate);
+  backfillRelease(draft.base);
+}
+
+/** The commits in the release at `releaseRef` that `notes` does not link: merged after its notes were cut. */
+export function lateCommits(releaseRef: string, notes: string): RawCommit[] {
+  return unlistedCommits(commitsSinceLastRelease(`${releaseRef}^1`), notes).map(
+    ({ sha, subject }: { sha: string; subject: string }) => ({
+      sha,
+      shortSha: sha.slice(0, 10),
+      author: "",
+      subject,
+    }),
+  );
+}
+
+export function alsoInThisRelease(
+  late: RawCommit[],
+  renderBullet: (commit: ParsedCommit) => string,
+) {
+  return `## Also in this release\n\n${late.map((commit) => renderBullet(parseCommit(commit))).join("\n")}`;
+}
+
+/** `changelog` with `section` at the end of the v`version` entry, above its commit-range link. */
+export function withSectionInEntry(changelog: string, version: string, section: string) {
+  const start = changelog.indexOf(`label="HyperFrames v${version}"`);
+  if (start < 0) return changelog;
+  const end = changelog.indexOf("</Update>", start);
+  const range = changelog.indexOf("[View the full commit range]", start);
+  const at = range >= 0 && range < end ? range : end;
+  return `${changelog.slice(0, at)}${section}\n\n${changelog.slice(at)}`;
+}
+
+function backfillRelease(base: Baseline) {
+  const version = base.label.replace(/^v/, "");
+  const notesPath = join(ROOT, "releases", `v${version}.md`);
+  let notes: string;
+  try {
+    notes = readFileSync(notesPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const late = lateCommits(base.ref, notes);
+  if (late.length === 0) return;
+  writeFileSync(
+    notesPath,
+    `${notes.trimEnd()}\n\n${alsoInThisRelease(late, renderCommitBullet)}\n`,
+  );
+  const changelogPath = join(ROOT, "docs", "changelog.mdx");
+  const changelog = readFileSync(changelogPath, "utf-8");
+  writeFileSync(
+    changelogPath,
+    withSectionInEntry(changelog, version, alsoInThisRelease(late, renderMdxCommitBullet)),
+  );
+  console.log(
+    `Added ${late.length} commit(s) merged after the v${version} cut to its notes and changelog entry`,
+  );
 }
 
 export function parseArgs(args: string[]): Options {

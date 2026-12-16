@@ -669,6 +669,23 @@ const overlayRect = (page, selector) =>
     }),
   );
 
+// The centre, else halfway to a corner: a person clicks the part of an element that another
+// selection's handles (always-live hit strips just outside its box) do not cover.
+function clickCandidates(c, quad) {
+  return [c, ...quad.map((p) => [(c[0] + p[0]) / 2, (c[1] + p[1]) / 2])];
+}
+
+async function uncoveredPoint(page, c, quad) {
+  for (const p of clickCandidates(c, quad)) {
+    const onHandle = await page.evaluate(
+      ([x, y]) => document.elementFromPoint(x, y)?.tagName === "BUTTON",
+      p,
+    );
+    if (!onHandle) return p;
+  }
+  return c;
+}
+
 export async function selectTarget(ctx, m) {
   const c = m.map.toScreen(centre(m.visible));
   const want = m.visible.map(m.map.toScreen);
@@ -686,10 +703,11 @@ export async function selectTarget(ctx, m) {
       if (await isSelected()) return true;
     return false;
   };
-  await ctx.page.mouse.click(c[0], c[1]);
+  const [x, y] = await uncoveredPoint(ctx.page, c, want);
+  await ctx.page.mouse.click(x, y);
   if (await waitSelected()) return;
   // A nested composition's child takes a second click to enter the composition.
-  await ctx.page.mouse.click(c[0], c[1], { count: 2 });
+  await ctx.page.mouse.click(x, y, { count: 2 });
   if (!(await waitSelected())) {
     const boxes = await overlayRect(ctx.page, "[data-dom-edit-selection-box]");
     throw new Error(

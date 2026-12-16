@@ -2,7 +2,7 @@
 
 import React, { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { DesignPanelInputProvider } from "../../contexts/DesignPanelInputContext";
 import { __resetDesignInputThrottle } from "../../utils/designInputTracking";
 import type { PropertyPanelProps } from "./propertyPanelHelpers";
@@ -41,6 +41,11 @@ vi.mock("../../contexts/StudioContext", async () => {
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 let roots: Root[] = [];
+
+// The coverage tests each re-import PropertyPanel; loading its module graph cold takes seconds on a busy runner.
+beforeAll(async () => {
+  await import("./PropertyPanel");
+}, 60_000);
 
 beforeEach(() => {
   trackStudioEvent.mockReset();

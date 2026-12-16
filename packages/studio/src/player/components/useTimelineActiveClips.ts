@@ -64,10 +64,22 @@ function collectTimelineClipRecords(container: HTMLElement): ActiveClipRecord[] 
     .filter((record): record is ActiveClipRecord => record !== null);
 }
 
-function getActiveClipIds(records: ActiveClipRecord[], time: number): Set<string> {
-  return new Set(
-    records.filter((record) => isTimelineIntervalActive(record, time)).map((record) => record.id),
-  );
+function syncClipRecordActive(
+  record: ActiveClipRecord,
+  previous: Set<string>,
+  time: number,
+  syncAll: boolean,
+): void {
+  const isActive = isTimelineIntervalActive(record, time);
+  const wasActive = previous.has(record.id);
+  if (syncAll || wasActive !== isActive) {
+    record.element.toggleAttribute("data-active", isActive);
+  }
+  if (isActive) {
+    if (!wasActive) previous.add(record.id);
+  } else if (wasActive) {
+    previous.delete(record.id);
+  }
 }
 
 function applyActiveClipDiff(
@@ -76,15 +88,10 @@ function applyActiveClipDiff(
   time: number,
   syncAll = false,
 ): void {
-  const next = getActiveClipIds(records, time);
-  for (const record of records) {
-    const isActive = next.has(record.id);
-    if (syncAll || previous.has(record.id) !== isActive) {
-      record.element.toggleAttribute("data-active", isActive);
-    }
+  if (syncAll) previous.clear();
+  for (let i = 0; i < records.length; i++) {
+    syncClipRecordActive(records[i]!, previous, time, syncAll);
   }
-  previous.clear();
-  for (const id of next) previous.add(id);
 }
 
 export function updateTimelineActiveClipClasses(
@@ -105,6 +112,8 @@ export function useTimelineActiveClips({
 }: UseTimelineActiveClipsInput): void {
   const recordsRef = useRef<ActiveClipRecord[]>([]);
   const previousActiveIdsRef = useRef(new Set<string>());
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
   const refreshRecords = useCallback(
     (time: number) => {
       const scroll = scrollRef.current;
@@ -120,8 +129,11 @@ export function useTimelineActiveClips({
   );
 
   useLayoutEffect(() => {
-    refreshRecords(currentTime);
-  }, [clipStateVersion, currentTime, elementStateVersion, refreshRecords]);
+    refreshRecords(currentTimeRef.current);
+  }, [clipStateVersion, elementStateVersion, refreshRecords]);
+  useLayoutEffect(() => {
+    applyActiveClipDiff(recordsRef.current, previousActiveIdsRef.current, currentTime);
+  }, [currentTime]);
   useMountEffect(() =>
     liveTime.subscribe((time) => {
       applyActiveClipDiff(recordsRef.current, previousActiveIdsRef.current, time);

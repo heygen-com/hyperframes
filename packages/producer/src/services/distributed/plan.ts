@@ -5,7 +5,7 @@ import {
   createReferenceBackgroundRecorder,
   type ReferenceBackgroundResult,
 } from "@hyperframes/engine";
-import { audioFailureDiagnostics } from "@hyperframes/engine";
+import { audioFailureDiagnostics, type CaptureSession } from "@hyperframes/engine";
 /**
  * Activity A of the distributed render pipeline.
  *
@@ -131,6 +131,8 @@ import {
   type PlanSizeRootKind,
 } from "./planSize.js";
 import { removeWorkDir } from "./removeWorkDir.js";
+import type { CompiledComposition } from "../htmlCompiler.js";
+import { readTransitionRanges, shouldUseLayeredComposite } from "../hdrCompositor.js";
 
 /**
  * Caller-supplied configuration for a distributed render. `fps`, `width`,
@@ -972,6 +974,8 @@ function buildLockedRenderConfig(input: {
   chunksCarryAudio: boolean;
   separateAudio: boolean;
   setupChecked: boolean;
+  blendsShaderTransitions: boolean;
+  transitionFrames: LockedRenderConfig["transitionFrames"];
 }): LockedRenderConfig {
   const { config, forceScreenshot, deviceScaleFactor, ffmpegVersion } = input;
   const { encoder, pixelFormat, preset } = resolveEncoderTriple(config);
@@ -986,7 +990,11 @@ function buildLockedRenderConfig(input: {
     captureMode: forceScreenshot ? "screenshot" : "beginframe",
     forceScreenshot,
     deviceScaleFactor,
-    useLayeredHdrComposite: false,
+    useLayeredHdrComposite: input.blendsShaderTransitions,
+    ...(input.blendsShaderTransitions &&
+      input.transitionFrames && {
+        transitionFrames: input.transitionFrames,
+      }),
     browserGpuMode: "software",
     // Match `LOCKED_WARMUP_TICKS` in `frameCapture.ts` — kept as a literal so
     // a worker that ships a different value will trip `PLAN_HASH_MISMATCH`
@@ -1025,6 +1033,18 @@ function buildLockedRenderConfig(input: {
   };
 }
 
+/** Chunks blend shader transitions on the layered path when single-pass would. */
+export function chunksBlendShaderTransitions(
+  compiled: Pick<CompiledComposition, "hasShaderTransitions">,
+  format: DistributedRenderConfig["format"],
+): boolean {
+  return shouldUseLayeredComposite({
+    hasHdrContent: false,
+    hasShaderTransitions: compiled.hasShaderTransitions,
+    isPngSequence: format === "png-sequence",
+  });
+}
+
 /** Only mp4 without `cfr` can skip the assemble-time join; `cfr` re-encodes the joined video. */
 function carriesChunkAudio(
   config: Pick<DistributedRenderConfig, "format" | "cfr">,
@@ -1051,8 +1071,9 @@ type EncoderTriple = {
 };
 
 function resolveEncoderTriple(config: DistributedRenderConfig): EncoderTriple {
+  const quality = config.quality ?? "standard";
   if (config.format === "mp4") {
-    return resolveMp4EncoderTriple(config.codec);
+    return resolveMp4EncoderTriple(config.codec, quality);
   }
   if (config.codec !== undefined) {
     throw new Error(
@@ -1062,14 +1083,13 @@ function resolveEncoderTriple(config: DistributedRenderConfig): EncoderTriple {
         `libvpx-vp9, and png-sequence has no encoder.`,
     );
   }
-  return resolveNonMp4EncoderTriple(
-    config.format,
-    config.quality ?? "standard",
-    config.proresProfile,
-  );
+  return resolveNonMp4EncoderTriple(config.format, quality, config.proresProfile);
 }
 
-function resolveMp4EncoderTriple(codec: DistributedRenderConfig["codec"]): EncoderTriple {
+function resolveMp4EncoderTriple(
+  codec: DistributedRenderConfig["codec"],
+  quality: "draft" | "standard" | "high",
+): EncoderTriple {
   const c = codec ?? "h264";
   // Explicit unknown-codec throw rather than silent fall-through to h264.
   // A JS caller building config from JSON who passes `codec: "h266"` or
@@ -1082,10 +1102,12 @@ function resolveMp4EncoderTriple(codec: DistributedRenderConfig["codec"]): Encod
         `received ${JSON.stringify(c)}. Omit codec to default to h264.`,
     );
   }
-  if (c === "h265") {
-    return { encoder: "libx265-software", pixelFormat: "yuv420p", preset: "medium" };
-  }
-  return { encoder: "libx264-software", pixelFormat: "yuv420p", preset: "medium" };
+  const { pixelFormat, preset } = getEncoderPreset(quality, "mp4", undefined, undefined, "420", c);
+  return {
+    encoder: c === "h265" ? "libx265-software" : "libx264-software",
+    pixelFormat,
+    preset,
+  };
 }
 
 function resolveNonMp4EncoderTriple(
@@ -1424,6 +1446,23 @@ async function compilePlanComposition(
   });
   logPlanStage(log, "probe", stageStarted);
   const setupChecked = probeResult.probeSession !== null;
+  const blendsShaderTransitions = chunksBlendShaderTransitions(probeResult.compiled, config.format);
+  // Left unset when no page could be read: every chunk then blends.
+  let transitionFrames: LockedRenderConfig["transitionFrames"];
+  const readTransitionFrames = async (page: CaptureSession["page"]) => {
+    try {
+      const ranges = await readTransitionRanges(
+        page,
+        fpsToNumber(job.config.fps),
+        (message, meta) => log.warn(message, meta),
+      );
+      transitionFrames = ranges.map(({ startFrame, endFrame }) => ({ startFrame, endFrame }));
+    } catch (error) {
+      log.warn("[plan] shader transitions unreadable; every chunk blends", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
   if (!probeResult.probeSession) {
     stageStarted = Date.now();
     Object.assign(
@@ -1433,7 +1472,11 @@ async function compilePlanComposition(
         workDir,
         cfg,
         log,
+        signal: abortSignal,
+        compositionVideos: composition.videos,
+        html: probeResult.compiled.html,
         options: { width, height, fps: job.config.fps, variables: job.config.variables },
+        ...(blendsShaderTransitions && { alsoRead: readTransitionFrames }),
       }),
     );
     assertNotAborted();
@@ -1449,6 +1492,9 @@ async function compilePlanComposition(
     totalFrames,
     fps: fpsToNumber(job.config.fps),
   });
+  if (blendsShaderTransitions && probeResult.probeSession) {
+    await readTransitionFrames(probeResult.probeSession.page);
+  }
   if (probeResult.fileServer) closeFileServerSafely(probeResult.fileServer, "plan", log);
   if (probeResult.probeSession) {
     // Close inside a try/catch — leaking a Chrome process here would mask
@@ -1486,6 +1532,8 @@ async function compilePlanComposition(
     height,
     totalFrames,
     setupChecked,
+    blendsShaderTransitions,
+    transitionFrames,
   };
 }
 
@@ -1712,6 +1760,7 @@ export async function buildLocalExecutionPlan(
           variables: config.variables,
           cfg: { ...cfg, forceScreenshot, forceScreenshotExplicitlyOptedOut: !forceScreenshot },
           log,
+          ...(c.abortSignal && { signal: c.abortSignal }),
         }).finally(() => logPlanStage(log, "frame-cost", stageStarted))
       : undefined,
   ]);
@@ -1766,6 +1815,7 @@ export async function buildLocalExecutionPlan(
         planDir,
         chunks,
         fps: { num: config.fps, den: 1 },
+        ...(c.abortSignal && { signal: c.abortSignal }),
       });
       logPlanStage(log, "audio-slices", stageStarted);
     }
@@ -1788,6 +1838,8 @@ export async function buildLocalExecutionPlan(
     chunksCarryAudio,
     separateAudio,
     setupChecked: setupChecked || frameCostOutcome.value !== undefined,
+    blendsShaderTransitions: c.blendsShaderTransitions,
+    transitionFrames: c.transitionFrames,
   });
 
   // ── Freeze the plan ──

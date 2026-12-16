@@ -118,7 +118,7 @@ export async function renderToLambda(opts: RenderToLambdaOptions): Promise<Rende
   const outputS3Uri = formatS3Uri({ bucket: opts.bucketName, key: outputKey });
 
   const site = opts.siteHandle
-    ? await ensureSiteStored(opts.siteHandle, s3, opts.projectDir)
+    ? await ensureSiteStored(opts.siteHandle, s3, opts.projectDir, opts.includeOutsideFiles)
     : await deploySite({
         projectDir: opts.projectDir as string,
         bucketName: opts.bucketName,

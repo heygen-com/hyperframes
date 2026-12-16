@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
+import { resetPreviewTiming } from "./previewTiming";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
@@ -240,6 +241,49 @@ it("waits for real data ahead: a starved clip reporting a little future data doe
 
   voiceReady.bufferedTo = 2;
   playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+function suspendedWithItsFile(
+  voice: HTMLMediaElement,
+  voiceReady: { value: number; bufferedTo?: number },
+  wakes: boolean,
+) {
+  voiceReady.bufferedTo = 4;
+  const { get, set } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  const seeks: number[] = [];
+  Object.defineProperty(voice, "currentTime", {
+    get,
+    set: (t: number) => {
+      seeks.push(t);
+      set!.call(voice, t);
+      if (wakes) voiceReady.value = 4;
+    },
+    configurable: true,
+  });
+  return seeks;
+}
+
+it("a held clip whose player sleeps with its file buffered is sought to its own time and the film resumes", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+
+  playFor(0.4);
+  expect(seeks).toEqual([]);
+  playFor(0.6);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(0.3);
+});
+
+it("a held clip is sought to its own time once per hold, then given up on as before", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+
+  playFor(7);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  playFor(2);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
@@ -484,6 +528,32 @@ it("a seek that keeps playing during a hold for data plays on once the track is 
   mark.remove();
   expect(window.__player!.getTime()).toBeGreaterThan(0.5);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("counts a scene start that waits on media as that scene's hold in previewtiming", () => {
+  const scenes =
+    '<div data-composition-id="scene-a" data-start="0" data-duration="2"></div>' +
+    '<div data-composition-id="scene-b" data-start="2" data-duration="8"></div>';
+  resetPreviewTiming();
+  const { voiceReady, playFor } = playPodcast(2, "audio", scenes, 4);
+
+  playFor(2.5);
+  expect(window.__player!.getTime()).toBeLessThan(2.1);
+  voiceReady.value = 4;
+  playFor(0.5);
+  window.__player!.pause();
+  playFor(0.1);
+
+  const timings = vi
+    .mocked(window.parent.postMessage)
+    .mock.calls.map(
+      ([m]) =>
+        m as { type?: string; timing?: { playback: { holds: number; worstScene: unknown } } },
+    )
+    .filter((m) => m?.type === "preview-timing");
+  const playback = timings.at(-1)!.timing!.playback;
+  expect(playback.holds).toBe(1);
+  expect(playback.worstScene).toMatchObject({ startS: 2, holds: 1 });
 });
 
 afterEach(() => {

@@ -35,8 +35,8 @@ function readSchedule(): {
 describe("shard planner fixture discovery", () => {
   it("sees every fixture the harness can actually run", () => {
     // The planner matches on directory layout only; the harness additionally
-    // validates meta.json and drops invalid fixtures with a warning. So the
-    // harness set is a subset. It must never contain something the planner
+    // validates meta.json and fails on an invalid one. So the harness set is
+    // never larger. It must never contain something the planner
     // missed — that would be a fixture CI silently stops scheduling.
     const harnessIds = discoverTestSuites(TESTS_DIR, []).map((suite) => suite.id);
     const plannerIds = new Set(discoverFixtures(TESTS_DIR));
@@ -45,13 +45,10 @@ describe("shard planner fixture discovery", () => {
   });
 
   it("schedules exactly the fixtures the harness can run, minus explicit exclusions", () => {
-    // Subset alone is not enough. The matrix is built from planner discovery,
-    // which only looks at directory layout, while the harness additionally
-    // validates meta.json and drops what fails. So a scheduled fixture whose
-    // meta.json later goes invalid would keep its slot in a shard, be skipped
-    // at run time with a console warning, and leave the shard green — the
-    // fixture stops running and nothing goes red. Pinning set equality is what
-    // makes that show up as a failing test.
+    // Subset alone is not enough: the matrix comes from planner discovery
+    // (directory layout only). Set equality makes a fixture on disk that is
+    // neither scheduled nor excluded fail here; an invalid meta.json already
+    // fails the harness itself.
     const excluded = new Set(Object.keys(readSchedule().excluded ?? {}));
     const harnessRunnable = discoverTestSuites(TESTS_DIR, [])
       .map((suite) => suite.id)

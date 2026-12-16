@@ -45,6 +45,7 @@ import {
   detectTransfer,
   extractAllVideoFrames,
   extractMediaMetadata,
+  probeImageColorSpaceFast,
   gradingKeepsSdr,
   isVideoPastTimelineEnd,
   isHdrColorSpace,
@@ -64,20 +65,17 @@ import {
   videoAudioId,
   type ShownBox,
 } from "@hyperframes/engine";
-import {
-  collectVideoMetadataHints,
-  collectVideoReadinessSkipIds,
-  type RenderJob,
-} from "../../renderOrchestrator.js";
+import { heldVideoCaptureOptions, type RenderJob } from "../../renderOrchestrator.js";
 import {
   materializeExtractedFramesForCompiledDir,
   reportExtractProgress,
+  reportStageFramesProgress,
   type CompositionMetadata,
 } from "../shared.js";
 import type { ProgressCallback } from "../../renderOrchestrator.js";
 import { REMOTE_MEDIA_SUBDIR } from "../../htmlCompiler.js";
 import { resolveRenderFpsConfig } from "../../fileServer.js";
-import type { ProducerLogger } from "../../../logger.js";
+import { logErrorStack, type ProducerLogger } from "../../../logger.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import { rendersSdrOnly } from "../hdrMode.js";
 import { mediaAssetRoots } from "../../assetMediaType.js";
@@ -405,18 +403,25 @@ function applyVideoExtractionFailurePolicy(
  * over one unreadable image. A probe that can't read a file must skip it, not
  * kill the render.
  */
-async function probeColorSpaceSafely(
+export async function probeColorSpaceSafely(
   path: string,
   log: ProducerLogger | undefined,
+  signal?: AbortSignal,
 ): Promise<VideoColorSpace | null> {
+  if (signal?.aborted) return null;
+  const fast = await probeImageColorSpaceFast(path);
+  if (fast.handled) return fast.colorSpace;
+  if (signal?.aborted) return null;
   try {
-    const meta = await extractMediaMetadata(path);
+    const meta = await extractMediaMetadata(path, { signal });
     return meta.colorSpace;
   } catch (error) {
+    if (signal?.aborted) return null;
     log?.warn("HDR color-space probe failed; treating source as SDR", {
       path,
       error: error instanceof Error ? error.message : String(error),
     });
+    logErrorStack(log, "HDR color-space probe failed", error);
     return null;
   }
 }
@@ -537,7 +542,7 @@ export async function runExtractVideosStage(
         // through the SDR fallback with wrong color (PRINFRA-349 symptom c).
         const imgPath = resolveProjectRelativeSrc(img.src, projectDir, compiledDir);
         if (!opensLocally(imgPath, assetRoots)) return null;
-        const colorSpace = await probeColorSpaceSafely(imgPath, log);
+        const colorSpace = await probeColorSpaceSafely(imgPath, log, abortSignal);
         if (isHdrColorSpace(colorSpace)) {
           nativeHdrImageIds.add(img.id);
           imageTransfers.set(img.id, detectTransfer(colorSpace));
@@ -547,6 +552,7 @@ export async function runExtractVideosStage(
       }),
     );
     imageColorSpaces.push(...probed);
+    assertNotAborted();
   }
 
   if (skipFrameExtractionIds.length > 0) {
@@ -608,8 +614,12 @@ export async function runExtractVideosStage(
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
 
-    materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
+    await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
+      assertNotAborted,
+      onProgress: ({ done, total }) => {
+        reportStageFramesProgress(job, done, total, input.onProgress);
+      },
     });
 
     if (extractionResult.extracted.length > 0) {
@@ -619,11 +629,10 @@ export async function runExtractVideosStage(
         resolveRenderFpsConfig(job.config.fps).value,
       );
     }
-    videoReadinessSkipIds = collectVideoReadinessSkipIds(
+    ({ skipReadinessVideoIds: videoReadinessSkipIds, videoMetadataHints } = heldVideoCaptureOptions(
       nativeHdrVideoIds,
       extractionResult.extracted,
-    );
-    videoMetadataHints = collectVideoMetadataHints(extractionResult.extracted);
+    ));
 
     appendAutoDetectedVideoAudio(composition, extractionResult.extracted);
   }
@@ -752,6 +761,7 @@ export async function appendVideoAudioFromProbe(input: VideoAudioProbeInput): Pr
         video,
         metadata,
         resolveVideoExtractionWindow(video, metadata, composition.duration),
+        input.signal,
       );
       if (window.durationSeconds <= 0) return null;
       rebaseVideoToWindow(video, window);

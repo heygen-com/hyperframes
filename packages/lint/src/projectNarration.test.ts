@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { lintProject } from "./project.js";
-import { narrationTextHash } from "@hyperframes/parsers/narration";
+import { narrationTextHash } from "@hyperframes/parsers/narration-hash";
 
 // Keep project lint tests independent of the host's ffprobe installation.
 vi.mock("node:child_process", () => {
@@ -330,6 +330,25 @@ describe("narration lint", () => {
     expect(await narrationFindings(dir)).toEqual([]);
   });
 
+  it("gives an early word to the next line when that line has no timings", async () => {
+    const backToBack: Line[] = [
+      LINES[0]!,
+      { id: "l2", text: "Next up.", start: 1.2, duration: 1, words: [] },
+    ];
+    const untagged = [
+      { text: "Hello", start: 0.1, end: 0.4 },
+      { text: "there.", start: 0.5, end: 0.9 },
+      { text: "Next", start: 1.17, end: 1.5 },
+      { text: "up.", start: 1.6, end: 2 },
+    ];
+    const dir = narratedProject({ lines: backToBack, captions: untagged });
+    const metaPath = join(dir, "audio_meta.json");
+    const meta = JSON.parse(readFileSync(metaPath, "utf8"));
+    meta.voices = meta.voices.filter((voice: { id: string }) => voice.id !== "l2");
+    writeFileSync(metaPath, JSON.stringify(meta));
+    expect(await narrationFindings(dir)).toEqual([]);
+  });
+
   it("places captions in a mounted scene at the scene's start", async () => {
     expect(await narrationFindings(narratedProject({ captionsInScene: true }))).toEqual([]);
     // Scene words are relative to the scene's start (2 s); move one and the offset must show.
@@ -360,6 +379,12 @@ describe("narration lint", () => {
     });
     expect(await narrationFindings(missing)).toEqual([
       "info narration_captions_not_found: narration.json names the caption array `script` in captions.html, but no such caption array was found, so captions are not checked.",
+    ]);
+    const fileOnly = narratedProject({
+      manifest: (manifest) => ({ ...manifest, captions: { file: "captions.html" } }),
+    });
+    expect(await narrationFindings(fileOnly)).toEqual([
+      "info narration_captions_not_found: narration.json names the caption array in captions.html, but no such caption array was found, so captions are not checked.",
     ]);
   });
 

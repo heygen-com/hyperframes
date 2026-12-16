@@ -1,4 +1,4 @@
-import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
+import type { GsapAnimation, PropertyGroupName } from "@hyperframes/core/gsap-parser";
 import {
   HF_AUDIO_FX_ATTR,
   serializeAudioFxChain,
@@ -15,7 +15,11 @@ import { runtimeAudioId } from "../lib/timelineElementHelpers";
 import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 import { isAudioOnlyTrack } from "../../utils/timelineInspector";
 import { TimelineFxButton } from "./TimelineFxButton";
-import { getTimelinePropertyLanes } from "./TimelinePropertyLanes";
+import {
+  getTimelinePropertyLanes,
+  lanesOnTrackRows,
+  type TimelinePropertyLane,
+} from "./TimelinePropertyLanes";
 import { elementFxChain, groupAutomationLanes, isCarveLane } from "./automationLaneData";
 import { AUTOMATION_LANE_H } from "./automationLaneHeight";
 import { clipTimingStart } from "../../hooks/gsapShared";
@@ -60,6 +64,8 @@ interface TimelineTrackHeaderProps {
   /** The track's active keyframe clip (selected, else primary) — the one whose
    *  disclosure + property rows this header shows, whether expanded or not. */
   keyframeClip: TimelineElement | null;
+  /** The track's property rows ({@link trackPropertyGroups}) for `keyframeClip`'s lanes; absent, its own. */
+  propertyRows?: readonly PropertyGroupName[];
   /** Every clip on this track. Automation rows are the track's, unioned over
    *  these, so they stop changing with the selection. */
   trackElements: readonly TimelineElement[];
@@ -92,6 +98,7 @@ export function TimelineTrackHeader({
   lanesId,
   contentOrigin,
   keyframeClip,
+  propertyRows,
   trackElements,
   clipCount,
   isExpanded,
@@ -112,10 +119,14 @@ export function TimelineTrackHeader({
   const clipPercentage = keyframeClip
     ? ((currentTime - keyframeClip.start) / keyframeClip.duration) * 100
     : 0;
+  const onTrackRows = (own: TimelinePropertyLane[]) =>
+    lanesOnTrackRows(propertyRows ?? own.map((lane) => lane.group), own, animations);
   const lanes = keyframeClip
     ? // clipTimingStart, not the raw start: an expanded sub-comp child's start is
       // host-absolute while its tweens are local to its own file.
-      getTimelinePropertyLanes(animations, clipTimingStart(keyframeClip), keyframeClip.duration)
+      onTrackRows(
+        getTimelinePropertyLanes(animations, clipTimingStart(keyframeClip), keyframeClip.duration),
+      )
     : [];
   // Label mode = keyframe view; the label column stays LABEL_COL_W (Timeline.tsx
   // owns the gutter past it, so a 0% diamond isn't clipped by this panel).

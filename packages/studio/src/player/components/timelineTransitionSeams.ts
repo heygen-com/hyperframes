@@ -1,3 +1,4 @@
+import { isTransitionPair } from "@hyperframes/core/clip-facts";
 import type { TimelineElement } from "../store/playerStore";
 
 export interface TimelineTransitionSeam {
@@ -5,10 +6,6 @@ export interface TimelineTransitionSeam {
   incoming: TimelineElement;
   centerTime: number;
   duration: number;
-}
-
-export function isTransitionPair(a: TimelineElement, b: TimelineElement): boolean {
-  return Boolean(a.transitionLabel && a.transitionLabel === b.transitionLabel);
 }
 
 export function deriveTimelineTransitionSeams(

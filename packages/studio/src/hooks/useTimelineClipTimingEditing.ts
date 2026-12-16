@@ -26,7 +26,11 @@ import { cutoverCommittedOrThrow, sdkTimingPersist, type CutoverResult } from ".
 
 type SdkCommit = Extract<CutoverResult, { status: "committed" }>;
 import type { TimelineMoveUpdates, UseTimelineEditingOptions } from "./useTimelineEditingTypes";
-import { getStudioSaveErrorMessage, getStudioSaveErrorTone } from "../utils/studioSaveDiagnostics";
+import {
+  getStudioSaveErrorMessage,
+  getStudioSaveErrorTone,
+  toastFailure,
+} from "../utils/studioSaveDiagnostics";
 import {
   enqueueTimelineEdit,
   keepUnlessItOverlaps,
@@ -222,7 +226,11 @@ export function useTimelineClipTimingEditing({
           .catch((error) => {
             // Failed persist: revert the optimistic duration readout + live root.
             whileShown(editQueueRef, rollbackDuration);
-            showToast(getStudioSaveErrorMessage(error), getStudioSaveErrorTone(error));
+            showToast(
+              getStudioSaveErrorMessage(error),
+              getStudioSaveErrorTone(error),
+              toastFailure("move", error),
+            );
             throw error;
           });
       };
@@ -330,7 +338,11 @@ export function useTimelineClipTimingEditing({
       return persistDone.catch((error) => {
         // Failed persist: revert the optimistic duration readout + live root.
         whileShown(editQueueRef, rollbackDuration);
-        showToast(getStudioSaveErrorMessage(error), getStudioSaveErrorTone(error));
+        showToast(
+          getStudioSaveErrorMessage(error),
+          getStudioSaveErrorTone(error),
+          toastFailure("resize", error),
+        );
         throw error;
       });
     },
