@@ -2,10 +2,13 @@ import { mkdir } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { writeStore } from "../../auth/store.js";
-import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
-import { persistFreshOAuth } from "../../auth/oauth.js";
+import { setupTempAuthEnv, writeStore, type EnvFixture } from "../../auth/_test-utils.js";
+import { persistFreshOAuth as persistOAuthFenced } from "../../auth/oauth.js";
+import { storeGeneration, type OAuthTokens } from "../../auth/store.js";
 import { consumeCommandResult } from "../../utils/commandResult.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
+  persistOAuthFenced(tokens, await storeGeneration());
 
 // Mock only AuthClient so the live /v3/users/me probe is controllable;
 // keep the real store/resolver/user helpers so the test exercises the

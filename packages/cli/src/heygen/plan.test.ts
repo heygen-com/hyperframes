@@ -3,8 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+const authHook = vi.hoisted(() => ({ after: undefined as (() => void) | undefined }));
 vi.mock("../cloud/auth.js", () => ({
-  resolveCloudAuthHeaders: async () => ({ "x-api-key": "k" }),
+  resolveCloudAuthHeaders: async () => {
+    authHook.after?.();
+    return { "x-api-key": "k" };
+  },
   resolveCloudBaseUrl: () => "https://api.example.test",
   refreshIfNeeded: async (credential: unknown) => credential,
 }));
@@ -12,14 +16,38 @@ const signIn = vi.hoisted(() => ({
   source: "file_json",
   hints: [] as unknown[],
   stored: [] as unknown[],
+  expectedGenerations: [] as unknown[],
+  persistOpts: [] as unknown[],
+  revoked: [] as unknown[],
+  persistError: undefined as unknown,
   whileWaiting: undefined as (() => void) | undefined,
   options: [] as string[],
+  flowError: undefined as unknown,
+  storeNow: undefined as unknown,
 }));
 vi.mock("../auth/resolver.js", () => ({
-  resolveCredential: async () => ({ type: "oauth", access_token: "t", source: signIn.source }),
+  resolveCredential: async () => ({
+    type: "oauth",
+    access_token: "t",
+    source: signIn.source,
+    storeGeneration: "gen-from-resolver",
+  }),
   envCredentialVar: (source: string) => (source.startsWith("env") ? "HEYGEN_API_KEY" : undefined),
 }));
+vi.mock("../auth/store.js", () => ({
+  storeGeneration: async () => "gen-fallback",
+  readStore: async () => ({
+    credentials: {
+      oauth: signIn.storeNow ?? { ...(signIn.stored.at(-1) as object), login_id: "login-own" },
+    },
+  }),
+  pinOAuthLoginId: async () => ({
+    kind: "readable",
+    store: { credentials: { oauth: signIn.storeNow } },
+  }),
+}));
 vi.mock("../auth/client.js", () => ({
+  bearerHeaders: (token: string) => ({ authorization: `Bearer ${token}` }),
   AuthClient: class {
     getCurrentUser = async () => ({ username: "me0123" });
   },
@@ -29,16 +57,27 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
     signIn.whileWaiting?.();
+    if (signIn.flowError) throw signIn.flowError;
     if (opts.persist !== false) signIn.stored.push("by the flow");
-    return { tokens: { access_token: "own" } };
+    return { tokens: { access_token: "own", refresh_token: "own_rt" } };
   },
-  persistFreshOAuth: async (tokens: unknown) => void signIn.stored.push(tokens),
+  persistFreshOAuth: async (tokens: unknown, expected: unknown, opts?: unknown) => {
+    signIn.expectedGenerations.push(expected);
+    signIn.persistOpts.push(opts);
+    if (signIn.persistError) throw signIn.persistError;
+    (opts as { onAccepted?: (id: string) => void } | undefined)?.onAccepted?.("login-own");
+    signIn.stored.push(tokens);
+  },
+  revokeTokens: async (token: string) => {
+    signIn.revoked.push(token);
+  },
 }));
 const returnRefused = vi.hoisted(() => vi.fn());
 vi.mock("../telemetry/events.js", () => ({ trackBillingCheckoutReturnRefused: returnRefused }));
 
 const {
   addonBlocks,
+  bindBillingLogin,
   checkoutSkill,
   cliCheckoutLink,
   createCheckout,
@@ -59,10 +98,96 @@ const answer = (data: unknown) =>
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
-  Object.assign(signIn, { source: "file_json", hints: [], stored: [], whileWaiting: undefined });
+  Object.assign(signIn, {
+    source: "file_json",
+    hints: [],
+    stored: [],
+    expectedGenerations: [],
+    persistOpts: [],
+    revoked: [],
+    persistError: undefined,
+    flowError: undefined,
+    whileWaiting: undefined,
+  });
+});
+
+const OWN = { loginId: "login-own" };
+
+describe("the login billing binds", () => {
+  // fails without the fix: a saved login that could not be identified ran billing unchecked.
+  it("binds the saved login by its id, and a login it cannot identify to nothing", async () => {
+    signIn.storeNow = { access_token: "t", login_id: "login-saved" };
+    try {
+      expect(await bindBillingLogin()).toEqual({ loginId: "login-saved" });
+      signIn.storeNow = { access_token: "other", login_id: "login-saved" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+      signIn.storeNow = { access_token: "t" };
+      expect(await bindBillingLogin()).toEqual({ loginId: "" });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
+  // fails without the fix: the page's workspace hint came from whatever login was saved at the time.
+  it("names no workspace on the page when the bound login is no longer saved", async () => {
+    signedInAs("space-A");
+    signIn.storeNow = { access_token: "now", login_id: "login-now" };
+    try {
+      const url = await pageUrl("plans", {
+        credential: { loginId: "login-old" },
+      });
+      expect(new URL(url).searchParams.get("workspace_hint")).toBeNull();
+    } finally {
+      signIn.storeNow = undefined;
+    }
+  });
 });
 
 describe("readPlan", () => {
+  // fails without the fix: a success with no plan fields reads as Free with no credits.
+  it("reads no plan from a success that is not a plan answer", async () => {
+    answer({});
+    expect(await readPlan()).toBeNull();
+  });
+
+  // fails without the fix: the same token saved again under a new login counts as the accepted one.
+  it("reads nothing for an accepted login once the saved login is a different one", async () => {
+    signIn.stored.push({ access_token: "own" });
+    answer({ subscription: null, usage: { remaining_units: 5 } });
+    try {
+      expect(await readPlan(undefined, { loginId: "login-old" })).toBeNull();
+    } finally {
+      signIn.stored.length = 0;
+    }
+  });
+
+  // fails without the fix: a refresh of the bound login read as a replacement, so a paid run timed out.
+  it("keeps reading for the bound login after its token is refreshed, with the new token", async () => {
+    signIn.storeNow = { access_token: "refreshed", login_id: "login-own" };
+    const seen: string[] = [];
+    vi.stubGlobal("fetch", async (_url: string, init: { headers: Record<string, string> }) => {
+      seen.push(init.headers.authorization ?? "");
+      return Response.json({ data: { subscription: null, usage: { remaining_units: 7 } } });
+    });
+    try {
+      expect(await readPlan(undefined, { loginId: "login-own" })).toMatchObject({ credits: 7 });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(seen).toEqual(["Bearer refreshed"]);
+  });
+
+  // fails without the fix: every read left an abort listener on the caller's stop signal.
+  it("leaves no abort listener on the stop signal once a read is done", async () => {
+    const { getEventListeners } = await import("node:events");
+    const stop = new AbortController();
+    for (let i = 0; i < 3; i++) {
+      answer({ subscription: null, usage: { remaining_units: 0 } });
+      await readPlan(stop.signal);
+    }
+    expect(getEventListeners(stop.signal, "abort")).toHaveLength(0);
+  });
+
   it("reads the plan the way the subscription route sends it", async () => {
     answer({
       subscription: { plan_name: "pro", status: "active" },
@@ -247,9 +372,10 @@ describe("createCheckout", () => {
       sent.push(JSON.parse(init.body));
       return new Response(JSON.stringify({ data: { url: "https://evil.test/pay" } }));
     });
-    await expect(createCheckout("credits", offer, 2500)).rejects.toThrow(
-      /would not open a checkout/,
-    );
+    await expect(createCheckout("credits", offer, 2500)).rejects.toMatchObject({
+      answered: false,
+      message: expect.stringMatching(/may still have been created/),
+    });
     expect(sent[0]).toEqual({ quantity: 3, currency: "usd", unit_amount: 100 });
   });
 });
@@ -279,12 +405,16 @@ describe("a team member's checkout", () => {
   it("signs in again with the person's own space picked, and says whether it landed there", async () => {
     signedInAs("me0123");
     const switching = vi.fn();
-    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(true);
+    expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
+      state: "confirmed",
+    });
     expect(signIn.hints).toEqual(["me0123"]);
-    expect(signIn.stored).toEqual([{ access_token: "own" }]);
+    expect(signIn.stored).toEqual([{ access_token: "own", refresh_token: "own_rt" }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
-    expect(await signInToOwnSpace(60_000, stop, switching)).toBe(false);
+    expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
+      state: "elsewhere",
+    });
   });
 
   // fails without the fix: billing stopped while the browser was open, and the sign-in still stored its login.
@@ -293,23 +423,111 @@ describe("a team member's checkout", () => {
     const stopping = new AbortController();
     signIn.whileWaiting = () => stopping.abort();
     const switching = vi.fn();
-    await expect(signInToOwnSpace(60_000, stopping.signal, switching)).rejects.toThrow();
+    await expect(signInToOwnSpace(OWN, 60_000, stopping.signal, switching)).rejects.toThrow();
     expect(signIn.stored).toEqual([]);
     expect(switching).not.toHaveBeenCalled();
+  });
+
+  it("tells billing nothing when the browser sign-in fails before any save", async () => {
+    signedInAs("me0123");
+    signIn.flowError = new Error("the browser sign-in timed out");
+    const switching = vi.fn();
+    const saveFailed = vi.fn();
+    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /timed out/,
+    );
+    expect(switching).not.toHaveBeenCalled();
+    expect(saveFailed).not.toHaveBeenCalled();
   });
 
   // Billing never means to change accounts, so its sign-in gets nobody to ask and a different account is refused.
   it("gives its sign-in no way to accept a different account", async () => {
     signedInAs("me0123");
-    await signInToOwnSpace(60_000, stop, vi.fn());
+    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.options).not.toContain("confirmAccountSwitch");
+  });
+
+  // fails without the fix: a failed workspace lookup could still name a workspace and count as a match.
+  it("proves nothing from a workspace lookup that did not succeed", async () => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ data: { space_info: { space_id: "me0123" } } }, { status: 500 }),
+    );
+    expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toMatchObject({ state: "unknown" });
+  });
+
+  // fails without the fix: the lookup used whatever login was saved by then, not the one this sign-in saved.
+  it("proves nothing when the saved login changed before the workspace lookup", async () => {
+    signedInAs("me0123");
+    const lookups = () => asked.filter((url) => url.includes("account.get")).length;
+    const before = lookups();
+    const replaced = () => void (signIn.storeNow = { access_token: "someone-else" });
+    try {
+      expect(await signInToOwnSpace(OWN, 60_000, stop, replaced)).toMatchObject({
+        state: "unknown",
+      });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(lookups()).toBe(before);
+  });
+
+  // fails without the fix: a lookup answered for a login that is no longer saved confirms the workspace.
+  it("proves nothing when the login is replaced while the workspace lookup is in flight", async () => {
+    vi.stubGlobal("fetch", async () => {
+      signIn.storeNow = { access_token: "own", login_id: "login-other" };
+      return Response.json({ data: { space_info: { space_id: "me0123" } } });
+    });
+    try {
+      expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toMatchObject({
+        state: "unknown",
+      });
+    } finally {
+      signIn.storeNow = undefined;
+    }
+  });
+
+  // fails without the fix: the sign-in started for whichever login was saved by then, not the run's.
+  it("starts no sign-in once the run's bound login is no longer saved", async () => {
+    signedInAs("me0123");
+    signIn.storeNow = { access_token: "t", login_id: "login-now" };
+    try {
+      expect(await signInToOwnSpace({ loginId: "login-run" }, 60_000, stop, vi.fn())).toBeNull();
+    } finally {
+      signIn.storeNow = undefined;
+    }
+    expect(signIn.hints).toEqual([]);
+  });
+
+  // fails without the fix: a run bound to a key started a sign-in for a login saved after it bound.
+  it("starts no sign-in for a run bound to a key", async () => {
+    signedInAs("me0123");
+    const key = { type: "api_key", key: "team-key", source: "file_json" } as const;
+    expect(await signInToOwnSpace(key, 60_000, stop, vi.fn())).toBeNull();
+    expect(signIn.hints).toEqual([]);
   });
 
   it("never opens a sign-in for a key or token from the environment, which a new sign-in cannot replace", async () => {
     signIn.source = "env";
     signedInAs("me0123");
-    expect(await signInToOwnSpace(60_000, stop, vi.fn())).toBe(false);
+    expect(await signInToOwnSpace(OWN, 60_000, stop, vi.fn())).toBeNull();
     expect(signIn.hints).toEqual([]);
+  });
+
+  it("fences workspace sign-in with the captured generation and stop signal, revoking on LOGIN_CHANGED", async () => {
+    signedInAs("me0123");
+    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
+    const switching = vi.fn();
+    const saveFailed = vi.fn(() => expect(signIn.revoked).toEqual([]));
+    await expect(signInToOwnSpace(OWN, 60_000, stop, switching, saveFailed)).rejects.toThrow(
+      /login changed/,
+    );
+    expect(saveFailed).toHaveBeenCalledOnce();
+    expect(signIn.expectedGenerations).toEqual([
+      expect.objectContaining({ expected: "gen-from-resolver" }),
+    ]);
+    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
+    expect(signIn.revoked).toEqual(["own", "own_rt"]);
+    expect(switching).not.toHaveBeenCalled();
   });
 });
 
@@ -400,11 +618,72 @@ describe("where a purchase came from", () => {
             JSON.stringify({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_3" } }),
           );
     });
-    expect(await createCheckout("plans", {})).toBe("https://checkout.stripe.com/c/pay/cs_test_3");
+    const dispatched: boolean[] = [];
+    const onDispatch = (sent: boolean) => void dispatched.push(sent);
+    expect(await createCheckout("plans", {}, undefined, { onDispatch })).toBe(
+      "https://checkout.stripe.com/c/pay/cs_test_3",
+    );
+    // fails without the fix: the refused first attempt still counted as a sent checkout during the retry.
+    expect(dispatched).toEqual([true, false, true]);
     expect(sent).toHaveLength(2);
     expect(sent[1]).not.toHaveProperty("return_url");
     expect(sent[1]!.request_id).not.toBe(sent[0]!.request_id);
     expect(returnRefused).toHaveBeenCalledTimes(1);
+  });
+
+  // fails without the fix: billing stopped right after the headers were ready, and the checkout was still sent.
+  it("dispatches nothing when billing stops just after the sign-in headers are ready", async () => {
+    const stopping = new AbortController();
+    authHook.after = () => queueMicrotask(() => stopping.abort());
+    const fetched = vi.fn();
+    vi.stubGlobal("fetch", fetched);
+    const dispatched: boolean[] = [];
+    try {
+      await expect(
+        createCheckout("plans", {}, undefined, {
+          stop: stopping.signal,
+          onDispatch: (sent) => void dispatched.push(sent),
+        }),
+      ).rejects.toThrow();
+    } finally {
+      authHook.after = undefined;
+    }
+    expect(dispatched).toEqual([]);
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: a gateway failure or an unreadable reply after dispatch read as a definite refusal.
+  it.each([
+    ["a gateway failure", false, () => new Response("bad gateway", { status: 502 })],
+    ["an unreadable success", false, () => new Response("not json", { status: 200 })],
+    ["a refusal with a reason", true, () => Response.json({ message: "no" }, { status: 400 })],
+    ["a client error with no reason", false, () => Response.json({ foo: 1 }, { status: 400 })],
+  ])("marks %s as answered: %s", async (_label, answered, reply) => {
+    vi.stubGlobal("fetch", async () => reply());
+    await expect(createCheckout("plans", {})).rejects.toMatchObject({ answered });
+  });
+
+  // fails without the fix: a link answered for a login that is no longer saved is handed on.
+  it("withholds a checkout link when the login is replaced while the checkout is created", async () => {
+    signIn.stored.push({ access_token: "own" });
+    const login = { loginId: "login-own" };
+    vi.stubGlobal("fetch", async () => {
+      signIn.storeNow = { access_token: "own", login_id: "login-other" };
+      return Response.json({ data: { url: "https://checkout.stripe.com/c/pay/cs_test_9" } });
+    });
+    const dispatched: boolean[] = [];
+    try {
+      await expect(
+        createCheckout("plans", {}, undefined, {
+          login,
+          onDispatch: (s) => void dispatched.push(s),
+        }),
+      ).rejects.toMatchObject({ answered: false, message: expect.stringMatching(/not opened/) });
+    } finally {
+      signIn.storeNow = undefined;
+      signIn.stored.length = 0;
+    }
+    expect(dispatched).toEqual([true]);
   });
 
   it("does not retry any other refusal", async () => {

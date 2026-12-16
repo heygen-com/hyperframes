@@ -3087,6 +3087,14 @@ account shows the change, so an agent's run carries on by itself. The page is on
 the web app at hyperframes.studio. `HYPERFRAMES_PLANS_URL` and
 `HYPERFRAMES_CREDITS_URL` point it at another page.
 
+When only the team's admin can buy and someone is at the terminal, it offers to sign you in to your own
+workspace and buy there. The first thing to happen ends the wait: the page takes the payment, your own
+workspace already covers the run (`Already covered`), that sign-in cannot be saved (run the command again), it was
+saved but its workspace could not be confirmed (run `hyperframes auth status` to check), it went to another
+workspace, or `--timeout` runs out. When time runs out after a checkout was started, it says the checkout may still
+complete; run the command again to check. If the plan cannot be read when you press Enter, no checkout opens there;
+finish on the page.
+
 With no action it shows your plan and, on a paid plan, the page where you manage or cancel it
 (hyperframes.studio/billing, `HYPERFRAMES_BILLING_URL` points it elsewhere). `--manage` opens that page;
 when no one is at the terminal it prints the link instead.

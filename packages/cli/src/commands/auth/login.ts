@@ -23,25 +23,22 @@ import {
  *     source of truth for whether the key is actually valid — we do
  *     NOT shape-check the prefix (real keys come in multiple formats:
  *     `sk_V2_…`, `hg_…`, partner keys, etc.).
- *   - Verify via `GET /v3/users/me`. On 401, roll back to the previous
- *     state. Network/5xx errors keep the new credential in place per
- *     the transient-blip rationale.
+ *   - Verify via `GET /v3/users/me` before writing; a rejected key never
+ *     touches disk, and a verified key commits with its user metadata in
+ *     one fenced `updateStore` rename.
  */
 
+import { randomUUID } from "node:crypto";
 import { defineCommand } from "../../utils/defineCommand.js";
 import { stdin as input } from "node:process";
 import {
   AuthClient,
   assertOAuthConfiguredOrExit,
-  clearUserInfo,
-  deleteStore,
-  hasPreservedUnknownData,
   isAuthError,
   isHeaderSafe,
   isUserInfoEmpty,
-  readStore,
+  readStoreSnapshotOrCorrupt,
   revokeTokens,
-  saveUserInfo,
   persistVerifiedOAuthSession,
   startAuthorizationCodeFlow,
   clearPendingDeviceLogin,
@@ -51,8 +48,8 @@ import {
   savePendingDeviceLogin,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
+  updateStore,
   userDisplayName,
-  writeStore,
   type Credentials,
   type IssuedDeviceAuthorization,
   type UserInfo,
@@ -123,6 +120,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("device");
+  const { generation: started } = await readStoreSnapshotOrCorrupt();
 
   let tokens: OAuthTokens | null;
   try {
@@ -149,7 +147,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   }
 
   try {
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user));
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
   } catch (err) {
     await revokeDeviceTokens(tokens);
     trackAuthLoginFailed("device", "flow_error");
@@ -312,38 +310,13 @@ async function confirmAccountSwitch(
   }
 }
 
-/**
- * Persist the friendly-display block (best-effort). A non-empty block is
- * saved; an empty one (the API returned no identity fields) clears any
- * stale block so a wrong account can't surface in `auth status`. A
- * persist/clear failure is warned, never fatal — the credential is valid
- * on disk and that's what matters.
- */
-async function persistUserInfo(user: UserInfo): Promise<void> {
-  const stored = toStoredUserInfo(user);
-  try {
-    if (isUserInfoEmpty(stored)) {
-      await clearUserInfo();
-    } else {
-      await saveUserInfo(stored);
-    }
-  } catch (err) {
-    console.error(
-      c.dim(`(warning: could not persist user info: ${terminalLines((err as Error).message)})`),
-    );
-  }
-}
-
 // fallow-ignore-next-line complexity
 async function runApiKeyLogin(inlineKey: string): Promise<void> {
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
   trackAuthLoginStarted("api_key");
+  const { generation: started } = await readStoreSnapshotOrCorrupt();
 
-  // collectApiKey throws when the user cancels the interactive prompt (Ctrl-C)
-  // or when no key arrives on stdin before the timeout — both are "user walked
-  // away", the abandonment signal we most want. Record it before the error
-  // propagates so `started` still reconciles to `completed + failed`.
   let key: string;
   try {
     key = await collectApiKey(inlineKey);
@@ -358,9 +331,6 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
   if (!isHeaderSafe(key)) {
-    // CR/LF in the value would smuggle headers when the key is sent
-    // via `x-api-key`. The backend handles "wrong key" itself, but
-    // header-injection has to be caught here.
     trackAuthLoginFailed("api_key", "invalid_input");
     console.error(c.error("API key must not contain newline or control characters."));
     failCommand();
@@ -371,70 +341,48 @@ async function runApiKeyLogin(inlineKey: string): Promise<void> {
     failCommand();
   }
 
-  const previous = await snapshotStore();
-  const next: Credentials = { ...previous, api_key: key };
-  await writeStore(next);
-
-  const user = await verifyAndReport(key);
+  const user = await fetchVerifiedUser(key);
   if (!user) {
     trackAuthLoginFailed("api_key", "rejected");
-    await rollback(previous);
     failCommand();
   }
+  const storedUser = toStoredUserInfo(user);
+  await updateStore(started, async (read) => {
+    let existing: Credentials = {};
+    try {
+      ({ credentials: existing } = await read());
+    } catch {
+      existing = {};
+    }
+    const next: Credentials = { ...existing, api_key: key, api_key_id: randomUUID() };
+    if (isUserInfoEmpty(storedUser)) {
+      delete next.user;
+    } else {
+      next.user = {
+        ...existing.user,
+        email: storedUser.email,
+        first_name: storedUser.first_name,
+        last_name: storedUser.last_name,
+        username: storedUser.username,
+      };
+    }
+    return next;
+  });
+  const identity = userDisplayName(storedUser) ?? "(unknown user)";
+  console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
   const who = telemetryIdentity(user);
   if (who) identifyUser(who.distinctId, who.traits);
   trackAuthLoginCompleted("api_key", who?.distinctId);
 }
 
-async function snapshotStore(): Promise<Credentials> {
-  try {
-    const { credentials } = await readStore();
-    return { ...credentials };
-  } catch {
-    return {};
-  }
-}
-
-async function rollback(previous: Credentials): Promise<void> {
-  try {
-    if (previous.api_key || previous.oauth || hasPreservedUnknownData(previous)) {
-      // Restore the prior state. This branch also covers the case where
-      // the only prior content was an unknown/foreign top-level key (a
-      // future credential another CLI owns): writing `previous` back
-      // re-emits that key, so the rollback doesn't clobber cross-CLI data
-      // the file had before this login attempt.
-      await writeStore(previous);
-      console.error(c.dim("Rolled back to the previous credential."));
-    } else {
-      // No prior credential and nothing worth preserving — restore true
-      // absence. Leaving the rejected key on disk would make the next
-      // `auth status` / command silently resolve a known-bad key.
-      await deleteStore();
-      console.error(c.dim("Removed the rejected credential."));
-    }
-  } catch (err) {
-    console.error(c.error(`Failed to roll back: ${terminalLines((err as Error).message)}`));
-  }
-}
-
-// Returns the verified user on success (so the caller can attribute the
-// completed sign-in to that identity), or null when the backend rejects the
-// key. Other errors propagate.
-// fallow-ignore-next-line complexity
-async function verifyAndReport(key: string): Promise<UserInfo | null> {
+async function fetchVerifiedUser(key: string): Promise<UserInfo | null> {
   const client = new AuthClient();
   try {
-    const user = await client.getCurrentUser({
+    return await client.getCurrentUser({
       type: "api_key",
       key,
       source: "file_json",
     });
-    // Persist the friendly-display block next to the now-verified api_key
-    // so `auth status` can show a recognizable identity. Best-effort.
-    await persistUserInfo(user);
-    const identity = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-    console.log(c.success(`✓ API key saved. Authenticated as ${terminalText(identity)}.`));
-    return user;
   } catch (err) {
     if (isAuthError(err) && err.code === "UNAUTHENTICATED") {
       console.error(

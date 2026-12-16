@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
-import { persistFreshOAuth } from "../auth/oauth.js";
+import { persistFreshOAuth as persistOAuthFenced } from "../auth/oauth.js";
 import { resolveCredential } from "../auth/resolver.js";
+import { storeGeneration, type OAuthTokens } from "../auth/store.js";
 import { forceRefreshCredentials, refreshIfNeeded, resolveCloudAuthHeaders } from "./auth.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
+  persistOAuthFenced(tokens, await storeGeneration());
 
 const anHourAgo = () => new Date(Date.now() - 60 * 60 * 1000).toISOString();
 
@@ -205,5 +209,51 @@ describe("cloud auth: login vs HEYGEN_API_KEY", () => {
     expect((await resolveCloudAuthHeaders())["authorization"]).toBe("Bearer revoked");
     await forceRefreshCredentials();
     expect((await resolveCloudAuthHeaders())["x-api-key"]).toBe("env-key");
+  });
+
+  it("returns the post-refresh storeGeneration so a fenced follow-up write succeeds", async () => {
+    await persistFreshOAuth({
+      access_token: "stale",
+      refresh_token: "rt",
+      expires_at: anHourAgo(),
+    });
+    const before = await storeGeneration();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => tokenResponse()),
+    );
+    const credential = await resolveCredential();
+    const refreshed = await refreshIfNeeded(credential);
+    const after = await storeGeneration();
+
+    expect(after).not.toBe(before);
+    expect(refreshed.type).toBe("oauth");
+    if (refreshed.type !== "oauth") throw new Error("expected oauth credential");
+    expect(refreshed.storeGeneration).toBe(after);
+    await expect(
+      persistOAuthFenced(
+        { access_token: "next", refresh_token: "next_rt" },
+        refreshed.storeGeneration!,
+      ),
+    ).resolves.toBeUndefined();
+  });
+
+  it("delivers the post-refresh storeGeneration to overlapping callers sharing one refresh", async () => {
+    await persistFreshOAuth({
+      access_token: "stale",
+      refresh_token: "rt",
+      expires_at: anHourAgo(),
+    });
+    const fetchMock = vi.fn(async () => tokenResponse());
+    vi.stubGlobal("fetch", fetchMock);
+    const first = await resolveCredential();
+    const second = await resolveCredential();
+
+    const [a, b] = await Promise.all([refreshIfNeeded(first), refreshIfNeeded(second)]);
+    const after = await storeGeneration();
+    expect(fetchMock).toHaveBeenCalledOnce();
+    if (a.type !== "oauth" || b.type !== "oauth") throw new Error("expected oauth credentials");
+    expect(a.storeGeneration).toBe(after);
+    expect(b.storeGeneration).toBe(after);
   });
 });

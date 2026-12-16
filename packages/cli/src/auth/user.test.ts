@@ -2,7 +2,8 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readStore, writeStore } from "./store.js";
+import { deleteStore, readStore, storeGeneration } from "./store.js";
+import { writeStore } from "./_test-utils.js";
 import {
   clearUserInfo,
   isUserInfoEmpty,
@@ -119,12 +120,12 @@ describe("auth/user — save / load / clear", () => {
     expect(credentials.user).toBeUndefined();
   });
 
-  it("clearUserInfo removes the whole file when no credential survives", async () => {
-    // A file holding ONLY a user block (no credential) — clearing leaves
-    // nothing, so the file should be removed entirely.
+  it("clearUserInfo clears the record to an empty tombstone when no credential survives", async () => {
     await fs.writeFile(path, JSON.stringify({ user: { email: "u@example.com" } }), { mode: 0o600 });
     await clearUserInfo(path);
-    await expect(fs.access(path)).rejects.toThrow();
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    const onDisk = JSON.parse(await fs.readFile(path, "utf8")) as Record<string, unknown>;
+    expect(Object.keys(onDisk)).toEqual(["generation"]);
   });
 
   it("clearUserInfo is a no-op when there is no user block", async () => {
@@ -163,5 +164,17 @@ describe("auth/user — save / load / clear", () => {
     const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
     expect(onDisk.future_field).toBe(42);
     expect(onDisk.user).toEqual({ email: "u@example.com" });
+  });
+
+  it("saveUserInfo after deleteStore never restores cleared credentials or writes orphan user data", async () => {
+    await writeStore({ api_key: "hg_before_logout" }, path);
+    const before = await storeGeneration(path);
+    await deleteStore(path);
+    await saveUserInfo({ email: "stale@example.com" }, path);
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
+    await expect(saveUserInfo({ email: "stale@example.com" }, path, before)).rejects.toMatchObject({
+      code: "LOGIN_CHANGED",
+    });
+    expect(await readStore(path)).toEqual({ credentials: {}, source: "absent" });
   });
 });

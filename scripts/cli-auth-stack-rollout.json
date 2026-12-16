@@ -1,0 +1,35 @@
+{
+  "parts": {
+    "store-cas": {
+      "sealed": true,
+      "checks": [
+        { "file": "packages/cli/src/auth/store.ts", "contains": "api_key_id" },
+        { "file": "packages/cli/src/commands/auth/logout.ts", "contains": "isNewOrAmbiguousApiKey" }
+      ]
+    },
+    "oauth-flows": {
+      "sealed": false,
+      "checks": [
+        { "file": "packages/cli/src/cloud/index.continuity.test.ts" },
+        { "file": "packages/cli/src/auto/ask.continuity.test.ts" },
+        { "file": "packages/cli/src/share/auth.ts", "contains": "preRefreshSession" },
+        { "file": "packages/cli/src/commands/auth/status.ts", "contains": "expectedLoginId" },
+        { "file": "packages/cli/src/heygen/plan.ts", "contains": "buildAuthHeaders" }
+      ]
+    },
+    "device-handoff": {
+      "sealed": false,
+      "checks": [
+        { "file": "packages/cli/src/auth/store.ts", "contains": "classifyLockOwner" },
+        { "file": "packages/cli/src/auth/store.ts", "contains": "beforeRename" },
+        { "file": "packages/cli/src/auth/devicePending.ts", "contains": "CLAIM_VERIFY_GRACE_MS" },
+        { "file": "packages/cli/src/auth/devicePending.ts", "contains": "readPendingRawUnlocked" },
+        {
+          "file": "packages/cli/src/auth/devicePending.ts",
+          "contains": "isConsumedForCurrentSession"
+        },
+        { "file": "packages/cli/src/auth/devicePending.test.ts" }
+      ]
+    }
+  }
+}

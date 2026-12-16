@@ -10,7 +10,7 @@ import {
   tryResolveCredential,
   type ResolvedCredential,
 } from "./resolver.js";
-import { writeStore } from "./store.js";
+import { updateStore } from "./store.js";
 
 // Avatar helpers can poll for five minutes after submitting paid work.
 const MIN_HELPER_TOKEN_LIFETIME_MS = 10 * 60 * 1000;
@@ -70,14 +70,15 @@ async function passChosenCredential(
     delete env.HEYGEN_API_KEY;
     delete env.HYPERFRAMES_API_KEY;
     env.HEYGEN_ACCESS_TOKEN = credential.access_token;
-    await writeStore(
-      {
+    await updateStore(
+      "absent",
+      async () => ({
         oauth: {
           access_token: credential.access_token,
           expires_at: credential.expires_at?.toISOString(),
           token_type: "Bearer",
         },
-      },
+      }),
       join(dir, "credentials"),
     );
   } else if (credential?.type === "api_key") {

@@ -1,11 +1,14 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setupTempAuthEnv } from "./_test-utils.js";
-import { persistFreshOAuth } from "./oauth.js";
+import { setupTempAuthEnv, writeStore } from "./_test-utils.js";
+import { persistFreshOAuth as persistOAuthFenced } from "./oauth.js";
+import { storeGeneration, type OAuthTokens } from "./store.js";
 import { withMediaAuthEnvironment } from "./media-environment.js";
-import { writeStore } from "./store.js";
 import { loadProjectDotEnv } from "../utils/dotEnv.js";
+
+const persistFreshOAuth = async (tokens: OAuthTokens): Promise<void> =>
+  persistOAuthFenced(tokens, await storeGeneration());
 
 describe("media-use authentication", () => {
   let fixture: Awaited<ReturnType<typeof setupTempAuthEnv>>;

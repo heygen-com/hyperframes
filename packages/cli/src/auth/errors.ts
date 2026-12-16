@@ -13,6 +13,8 @@ export type AuthErrorCode =
   | "REFRESH_FAILED"
   | "LOGIN_EXPIRED"
   | "LOGIN_CHANGED"
+  | "STORE_BUSY"
+  | "STORE_LOCK_UNSUPPORTED"
   | "GATEWAY_NEEDS_KEY";
 
 export class AuthError extends Error {

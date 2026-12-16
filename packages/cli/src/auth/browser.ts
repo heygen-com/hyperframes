@@ -14,7 +14,12 @@ export interface OpenBrowserResult {
   opened: boolean;
 }
 
-export async function openBrowser(url: string): Promise<OpenBrowserResult> {
+export async function openBrowser(
+  url: string,
+  stop?: AbortSignal,
+  stillValid: () => Promise<boolean> = async () => true,
+): Promise<OpenBrowserResult> {
+  if (stop?.aborted) return { opened: false };
   const log = process.env["HF_BROWSER_LOG"];
   if (log) {
     appendFileSync(log, `${url}\n`);
@@ -26,10 +31,13 @@ export async function openBrowser(url: string): Promise<OpenBrowserResult> {
   }
   try {
     const open = (await import("open")).default;
+    if (stop?.aborted || !(await stillValid())) return { opened: false };
     await open(url);
     return { opened: true };
   } catch (err) {
-    printManualInstructions(url, normalizeErrorMessage(err));
+    if (!stop?.aborted && (await stillValid())) {
+      printManualInstructions(url, normalizeErrorMessage(err));
+    }
     return { opened: false };
   }
 }

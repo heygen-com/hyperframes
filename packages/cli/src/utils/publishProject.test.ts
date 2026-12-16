@@ -40,7 +40,7 @@ vi.mock("../auth/oauth.js", () => ({
 
 import { ErrRefreshFailed } from "../auth/errors.js";
 import { setupTempAuthEnv } from "../auth/_test-utils.js";
-import { writeStore } from "../auth/store.js";
+import { writeStore } from "../auth/_test-utils.js";
 
 import {
   buildPublishFileMap,

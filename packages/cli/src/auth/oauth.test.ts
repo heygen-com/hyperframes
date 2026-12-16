@@ -16,7 +16,8 @@ import {
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
 } from "./oauth.js";
-import { readStore, writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import { readStore, storeGeneration, type Credentials } from "./store.js";
+import { writeStore as writeUnboundStore } from "./_test-utils.js";
 
 // Mock the interactive bits so startAuthorizationCodeFlow runs headless.
 vi.mock("./loopback.js", () => ({
@@ -459,8 +460,34 @@ describe("auth/oauth", () => {
 
       await expect(startAuthorizationCodeFlow()).rejects.toThrow("stop here");
 
-      expect(vi.mocked(openBrowser).mock.calls).toEqual([["http://127.0.0.1:12345/oauth/start"]]);
+      expect(vi.mocked(openBrowser).mock.calls.map(([url]) => url)).toEqual([
+        "http://127.0.0.1:12345/oauth/start",
+      ]);
       expect(new URL(startUrl.mock.calls[0]?.[0] ?? "").searchParams.get("state")).toBeTruthy();
+    });
+
+    // fails without the fix: a sign-in stopped while its listener started still opened the browser.
+    it("opens nothing when stopped while the listener starts, and closes it", async () => {
+      vi.mocked(openBrowser).mockClear();
+      const loopback = loopbackStub("60 minutes");
+      const stop = new AbortController();
+      vi.mocked(startLoopback).mockImplementationOnce(async () => (stop.abort(), loopback));
+      await expect(startAuthorizationCodeFlow({ signal: stop.signal })).rejects.toThrow();
+      expect(openBrowser).not.toHaveBeenCalled();
+      expect(loopback.close).toHaveBeenCalled();
+    });
+
+    // fails without the fix: instructions to wait for the callback printed after the sign-in was stopped.
+    it("prints no waiting line when stopped while the browser opens", async () => {
+      const loopback = loopbackStub("60 minutes");
+      vi.mocked(startLoopback).mockResolvedValueOnce(loopback);
+      const stop = new AbortController();
+      vi.mocked(openBrowser).mockImplementationOnce(async () => (stop.abort(), { opened: true }));
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      log.mockClear();
+      await expect(startAuthorizationCodeFlow({ signal: stop.signal })).rejects.toThrow();
+      expect(log.mock.calls.flat().join("\n")).not.toContain("Waiting for callback");
+      expect(loopback.close).toHaveBeenCalled();
     });
 
     it("closes the listener when the browser step throws", async () => {
@@ -782,6 +809,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -804,6 +832,7 @@ describe("auth/oauth", () => {
       await persistVerifiedOAuthSession(
         { access_token: "device-at", refresh_token: "device-rt" },
         { email: "new@example.com" },
+        await storeGeneration(),
       );
 
       const onDisk = JSON.parse(await fs.readFile(path, "utf8"));
@@ -881,7 +910,7 @@ describe("auth/oauth", () => {
       );
       expect((await readStore()).source).toBe("absent");
 
-      await persistFreshOAuth(tokens);
+      await persistFreshOAuth(tokens, await storeGeneration());
       expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     });
 

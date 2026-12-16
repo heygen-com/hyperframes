@@ -56,8 +56,15 @@ export async function refreshIfNeeded(
   if (credential.type !== "oauth") return credential;
   if (!credential.refreshable || !credential.refresh_token) return credential;
   let fresh;
+  let nextGeneration = credential.storeGeneration;
   try {
-    fresh = await refreshTokens(credential.refresh_token);
+    fresh = credential.storeGeneration
+      ? await refreshTokens(credential.refresh_token, {
+          onPersisted: (gen) => {
+            nextGeneration = gen;
+          },
+        })
+      : await refreshTokens(credential.refresh_token);
   } catch (err) {
     if (opts.envFallback === false) throw err;
     return await afterRefreshFailure(err, credential.refresh_token);
@@ -68,6 +75,7 @@ export async function refreshIfNeeded(
     expires_at: parseDateOrUndef(fresh.expires_at),
     refreshable: false,
     ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
+    ...(nextGeneration ? { storeGeneration: nextGeneration } : {}),
   };
 }
 

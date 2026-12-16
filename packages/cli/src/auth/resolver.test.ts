@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
 import { afterRefreshFailure, resolveCredential, tryResolveCredential } from "./resolver.js";
-import { writeStore as writeUnboundStore, type Credentials } from "./store.js";
+import { type Credentials } from "./store.js";
+import { writeStore as writeUnboundStore } from "./_test-utils.js";
 import {
   inheritProjectEnvOrigins,
   loadProjectDotEnv,
@@ -118,6 +119,17 @@ describe("auth/resolver", () => {
     const fallback = { type: "api_key", key: "env-key", source: "env" };
     expect(await afterRefreshFailure(refused, "rt")).toEqual(fallback);
     expect(await resolveCredential()).toEqual(fallback);
+  });
+
+  it("picks up a fresh login after LOGIN_CHANGED even when the refresh token did not rotate", async () => {
+    await writeStore({
+      oauth: { access_token: "fresh-at", refresh_token: "same-rt", expires_at: inOneHour() },
+    });
+    expect(await afterRefreshFailure(ErrLoginChanged(), "same-rt")).toMatchObject({
+      type: "oauth",
+      access_token: "fresh-at",
+      refreshable: false,
+    });
   });
 
   it("prefers a host app's HEYGEN_ACCESS_TOKEN over the login and env keys", async () => {

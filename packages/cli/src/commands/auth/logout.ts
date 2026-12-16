@@ -2,7 +2,7 @@ import { terminalText } from "@hyperframes/core";
 import { isUnattended } from "../../utils/attendedTerminal.js";
 import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 /**
- * `hyperframes auth logout` — remove the credential file. With
+ * `hyperframes auth logout` — clear saved credentials. With
  * `--keep-api-key`, only the OAuth block is cleared (no-op for
  * API-key-only stores).
  *
@@ -13,12 +13,23 @@ import { CliUsageError, failCommand } from "../../utils/commandResult.js";
 import { defineCommand } from "../../utils/defineCommand.js";
 import {
   ENV_CREDENTIAL_VAR,
+  ErrInvalidStore,
   clearOAuth,
+  clearUnreadableStore,
   configDir,
   credentialPath,
-  deleteStore,
-  readStore,
+  hasPreservedUnknownData,
+  isAuthError,
+  pinOAuthLoginId,
   revokeTokens,
+  sameLogoutEpoch,
+  sameOAuthSession,
+  updateStore,
+  type Credentials,
+  type LogoutSnapshot,
+  type OAuthTokens,
+  type ReadResult,
+  type StoreFence,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
 
@@ -45,19 +56,158 @@ export default defineCommand({
       failCommand();
     }
 
-    // Best-effort revoke before we wipe local state. RFC 7009 says
-    // success is empty 200 — we ignore failure either way.
-    await bestEffortRevoke();
+    const snapshot = await runLogoutWrite(() => pinOAuthLoginId());
+    if (keepApiKey && snapshot.kind !== "readable") {
+      throw ErrInvalidStore(
+        `unable to retain API key from unreadable or corrupt ${credentialPath()}`,
+      );
+    }
+    const targetOAuth = snapshot.kind === "readable" ? snapshot.store.credentials.oauth : undefined;
+    await bestEffortRevoke(targetOAuth);
 
-    if (keepApiKey) {
-      await clearOAuth();
+    if (keepApiKey && snapshot.kind === "readable") {
+      let removedOAuth: OAuthTokens | undefined;
+      const result = await clearOAuth(credentialPath(), targetOAuth, {
+        expected: snapshot.generation,
+        onRemoved: (oauth) => {
+          removedOAuth = oauth;
+        },
+      });
+      if (result === "login_changed") reportLoginChanged();
+      await bestEffortRevokeRotated(targetOAuth, removedOAuth);
       console.log(c.success("✓ OAuth session removed. API key retained."));
       return;
     }
-    await deleteStore();
-    console.log(c.success(`✓ Signed out. Removed ${terminalText(credentialPath())}.`));
+    const { keptConcurrentApiKey, removedOAuth } = await clearAllAfterRevoke(snapshot, targetOAuth);
+    await bestEffortRevokeRotated(targetOAuth, removedOAuth);
+    if (keptConcurrentApiKey) {
+      console.log(
+        c.success(
+          "✓ OAuth session removed. Kept the API key, since it may have been saved while " +
+            "signing out; run this again to remove it.",
+        ),
+      );
+      return;
+    }
+    console.log(
+      c.success(`✓ Signed out. Cleared saved credentials in ${terminalText(credentialPath())}.`),
+    );
   },
 });
+
+function dropOAuth(credentials: Credentials): Credentials | null {
+  const next: Credentials = { ...credentials };
+  delete next.oauth;
+  if (!next.api_key && !hasPreservedUnknownData(next)) return null;
+  return next;
+}
+
+function reportLoginChanged(): never {
+  console.error(
+    c.error("A sign-in finished while signing out, so it was kept. Run this again to sign it out."),
+  );
+  failCommand();
+}
+
+async function runLogoutWrite<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (isAuthError(err) && err.code === "LOGIN_CHANGED") reportLoginChanged();
+    throw err;
+  }
+}
+
+function isNewOrAmbiguousApiKey(
+  current: ReadResult,
+  currentGen: string,
+  snapshot: Extract<LogoutSnapshot, { kind: "readable" }>,
+): boolean {
+  const key = current.credentials.api_key;
+  if (key === undefined) return false;
+  if (key !== snapshot.baselineApiKey) return true;
+  if (currentGen === snapshot.baselineKeyGen) return false;
+  if (snapshot.baselineApiKeyId !== undefined) {
+    return current.credentials.api_key_id !== snapshot.baselineApiKeyId;
+  }
+  return true;
+}
+
+function buildFullLogoutFence(expected: string, targetOAuth: OAuthTokens | undefined): StoreFence {
+  return {
+    expected,
+    allowIf: async (read, currentGen) => {
+      if (!sameLogoutEpoch(currentGen, expected)) return false;
+      if (!targetOAuth) return false;
+      let current: ReadResult;
+      try {
+        current = await read();
+      } catch {
+        return false;
+      }
+      return (
+        current.credentials.oauth !== undefined &&
+        sameOAuthSession(current.credentials.oauth, targetOAuth)
+      );
+    },
+  };
+}
+
+async function clearAllAfterRevoke(
+  snapshot: LogoutSnapshot,
+  targetOAuth: OAuthTokens | undefined,
+): Promise<{ keptConcurrentApiKey: boolean; removedOAuth?: OAuthTokens }> {
+  if (snapshot.kind === "unreadable") {
+    await runLogoutWrite(() => clearUnreadableStore());
+    return { keptConcurrentApiKey: false };
+  }
+  if (snapshot.kind === "corrupt") {
+    await runLogoutWrite(() =>
+      updateStore(snapshot.generation, async () => null, undefined, { bumpLogoutEpoch: true }),
+    );
+    return { keptConcurrentApiKey: false };
+  }
+  const fence = buildFullLogoutFence(snapshot.generation, targetOAuth);
+  let keptConcurrentApiKey = false;
+  let removedOAuth: OAuthTokens | undefined;
+  await runLogoutWrite(() =>
+    updateStore(
+      fence,
+      async (read, currentGen) => {
+        const current = await read();
+        if (current.credentials.oauth) removedOAuth = current.credentials.oauth;
+        if (current.source === "absent" || !isNewOrAmbiguousApiKey(current, currentGen, snapshot)) {
+          return null;
+        }
+        keptConcurrentApiKey = true;
+        return current.credentials.oauth ? dropOAuth(current.credentials) : current.credentials;
+      },
+      undefined,
+      { bumpLogoutEpoch: true },
+    ),
+  );
+  return { keptConcurrentApiKey, removedOAuth };
+}
+
+function changedToken(next: string | undefined, prev: string | undefined): string | undefined {
+  return next && next !== prev ? next : undefined;
+}
+
+async function bestEffortRevokeRotated(
+  alreadyRevoked: OAuthTokens | undefined,
+  removed: OAuthTokens | undefined,
+): Promise<void> {
+  if (!removed) return;
+  const extraRefresh = changedToken(removed.refresh_token, alreadyRevoked?.refresh_token);
+  const extraAccess = changedToken(removed.access_token, alreadyRevoked?.access_token);
+  if (!extraRefresh && !extraAccess) return;
+  await bestEffortRevoke({
+    access_token: extraAccess ?? "",
+    refresh_token: extraRefresh,
+    client_id: removed.client_id,
+    token_endpoint: removed.token_endpoint,
+  });
+}
 
 function warnIfEnvCredentialActive(): void {
   const active = Object.values(ENV_CREDENTIAL_VAR).filter((name) => process.env[name]);
@@ -80,20 +230,16 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-// fallow-ignore-next-line complexity
-async function bestEffortRevoke(): Promise<void> {
+async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<void> {
+  if (!oauth) return;
   try {
-    const { credentials, source } = await readStore();
-    if (source === "absent" || !credentials.oauth) return;
-    const { access_token, refresh_token } = credentials.oauth;
-    // Revoke the refresh_token first (per RFC 7009, that typically
-    // invalidates all derived access tokens), but also revoke the
-    // access_token explicitly to cover servers that don't cascade.
+    const { access_token, refresh_token, client_id, token_endpoint } = oauth;
+    const identity = { client_id, token_endpoint };
     if (refresh_token) {
-      await revokeTokens(refresh_token, { token_type_hint: "refresh_token" });
+      await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity });
     }
     if (access_token) {
-      await revokeTokens(access_token, { token_type_hint: "access_token" });
+      await revokeTokens(access_token, { token_type_hint: "access_token", oauth: identity });
     }
   } catch {
     /* Best-effort — never block local wipe on a network/IdP issue. */
