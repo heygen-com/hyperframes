@@ -179,6 +179,9 @@ jobs:
               - "skills-manifest.json"
               - "scripts/lint-skills.ts"
               - "scripts/check-skill-mirror.mjs"
+              - "scripts/check-skill-list.mjs"
+              - "CLAUDE.md"
+              - "README.md"
               - "package.json"
               - ".github/workflows/ci.yml"
               - ".github/actions/install-ffmpeg-linux/**"
@@ -237,7 +240,9 @@ jobs:
               - "packages/studio/index.html"
               - "packages/studio/vite.*.ts"
               - "packages/studio/public/**"
+              - "packages/studio/scripts/**"
               - "packages/studio/tests/e2e/edit-accuracy/**"
+              - "packages/studio/tests/packByTime.mjs"
               - "packages/studio/tests/sealed-parity/manifest.json"
               - "scripts/ci/sealed-parity.mjs"
               - "packages/studio/tests/e2e/webmcp-host.mjs"
@@ -277,6 +282,7 @@ jobs:
               - "packages/*/package-subpaths.json"
               - "scripts/package-subpaths.mjs"
               - "scripts/rewrite-relative-import-extensions.mjs"
+              - "scripts/tsc-build.mjs"
               - "scripts/ci/base-file.sh"
               - "scripts/ci/edit-accuracy-shard.sh"
               - "scripts/ci/install-workspace-dependencies.sh"
@@ -293,7 +299,7 @@ jobs:
   release-checks:
     name: Release checks
     needs: changes
-    # The queue also runs this on a release, so a commit merged after the notes were drafted fails here.
+    # The queue runs it too, on what the release owns; commits merged after the cut join the notes at publish.
     if: ${{ (github.event_name == 'merge_group' && needs.changes.outputs.release_diff == 'true') || needs.changes.outputs.release_only == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 4
@@ -301,7 +307,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - run: node scripts/ci/release-only-diff.mjs --verify
+      - run: node scripts/ci/release-only-diff.mjs --verify ${{ github.event_name == 'merge_group' && '--queue' || '' }}
 
   gcp-beginframe-contract:
     name: GCP BeginFrame image contract
@@ -311,8 +317,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/buildkit-builder
       - name: Build BeginFrame contract image
         # A hung bun install (Dockerfile.test, run 35468046055) would
@@ -348,8 +352,6 @@ jobs:
           echo "::error::Release checks did not succeed (${{ needs.release-checks.result }}); see that job. A release with stale notes or mixed versions cannot merge."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -357,7 +359,16 @@ jobs:
       - run: corepack enable
       - run: corepack prepare pnpm@10.17.1 --activate
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
       # A budget a pull request raises is judged against its base; the merge queue checks sizes only.
       - name: Read the base branch's size budgets
@@ -390,16 +401,24 @@ jobs:
         preview: ${{ fromJSON(needs.changes.outputs.edit_accuracy_previews) }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
         env:
+          HF_SKIP_DTS: "1"
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: ${{ matrix.preview == 'sealed' && '1' || '0' }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -421,7 +440,6 @@ jobs:
         if: github.event_name == 'merge_group'
         with:
           ref: ${{ github.event.merge_group.base_sha }}
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         if: github.event_name == 'merge_group'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
@@ -430,11 +448,21 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
         if: github.event_name == 'merge_group'
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name == 'merge_group'
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
       - id: build
         if: github.event_name == 'merge_group'
         continue-on-error: true
         run: bash scripts/ci/install-workspace-dependencies.sh && bun run build
         env:
+          HF_SKIP_DTS: "1"
+          PUPPETEER_SKIP_DOWNLOAD: "true"
           VITE_STUDIO_OPAQUE_PREVIEW_ENABLED: "1"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: steps.build.outcome == 'success'
@@ -453,14 +481,22 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
           fetch-depth: 0
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun scripts/generate-registry-items.ts
       - run: bun run lint
 
@@ -483,6 +519,14 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
+      # Read-only restore; preflight saves on main pushes so PR runs never evict the shared cache.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
@@ -539,7 +583,16 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - name: Build generated inspector inputs
         run: |
           bun run --filter '@hyperframes/{parsers,lint}' build
@@ -593,14 +646,21 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run format:check
 
   typecheck:
@@ -617,15 +677,23 @@ jobs:
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
+      - name: Restore Bun cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run build
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bun run build:typecheck
       - run: bun run --filter '*' typecheck
       - run: bun run typecheck:scripts
 
@@ -642,39 +710,58 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
-          fetch-depth: 0
       - uses: ./.github/actions/setup-test-workspace
+      - name: Test sealed parity script
+        run: node --test scripts/ci/sealed-parity.test.mjs
       # Shuffled, so a test that leans on another's leftovers fails. The seed is the run id: a rerun repeats it.
       - name: Test, shuffled with seed ${{ github.run_id }}
-        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }}
+        run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }} --reporter=default --reporter=json --outputFile.json=${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+      - name: Upload studio test report for sealed parity
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-vitest-report-${{ matrix.shard }}
+          path: ${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
+          retention-days: 1
+          if-no-files-found: warn
 
   sealed-parity:
     name: Sealed parity
-    needs: changes
-    if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
+    needs: [changes, test-studio]
+    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name != 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
-      - uses: ./.github/actions/setup-test-workspace
-      - run: node --test scripts/ci/sealed-parity.test.mjs
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       - uses: ./.github/actions/sealed-parity
+        with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
 
   # The merge queue measures edit accuracy sealed too, so its parity run reads both of the bench gate's reports.
   sealed-parity-merge-queue:
     name: Sealed parity (merge queue)
-    needs: [changes, studio-edit-accuracy-gate]
+    needs: [changes, test-studio, studio-edit-accuracy-gate]
     if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && github.event_name == 'merge_group' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          lfs: true
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: studio-vitest-report-*
+          path: ${{ runner.temp }}/studio-vitest-reports
       # Absent when the bench did not run; the row then reads as not measured.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         continue-on-error: true
@@ -686,32 +773,46 @@ jobs:
         with:
           name: edit-accuracy-gate-sealed
           path: ${{ runner.temp }}/edit-accuracy-gates/sealed
-      - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/sealed-parity
         with:
+          reports-dir: ${{ runner.temp }}/studio-vitest-reports
           edit-accuracy-gates: ${{ runner.temp }}/edit-accuracy-gates
 
-  test-runtime:
-    name: Test (runtime)
+  test-core:
+    name: Test (core)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    # core + engine take 8-10 min (2026-11-12); a 10 min limit cancelled runs as they finished.
-    timeout-minutes: 15
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-test-workspace
-      - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run --filter '@hyperframes/core' test
+      - run: bun run --cwd packages/core test --sequence.shuffle --sequence.seed=${{ github.run_id }}
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
-      - run: bun run --filter '@hyperframes/engine' test
+
+  test-engine:
+    name: Test (engine ${{ matrix.shard }}/2)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Pull Engine HDR LFS fixture
+        run: git lfs pull --include="packages/producer/tests/hdr-regression/src/hdr-photo-pq.png"
+      - uses: ./.github/actions/setup-test-workspace
+        with:
+          pinned-headless-shell: "true"
+      - run: bun run --filter '@hyperframes/engine' test --shard=${{ matrix.shard }}/2
 
   test-cli:
-    name: Test (cli ${{ matrix.shard }}/3)
+    name: Test (cli ${{ matrix.shard }}/4)
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -720,17 +821,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: ./.github/actions/setup-test-workspace
       - uses: ./.github/actions/opencv-test-cache
       - run: bun run --filter @hyperframes/inspector build
       - name: Prepare browser for process tests
         run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
-      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/3
+      - run: bun run --filter '@hyperframes/cli' test --shard=${{ matrix.shard }}/4
 
   test-support:
     name: Test (support)
@@ -741,7 +840,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
           fetch-depth: 0
       - id: workspace
         uses: ./.github/actions/setup-test-workspace
@@ -760,6 +858,17 @@ jobs:
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs
+          HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
+
+  test-server:
+    name: Test (server & cloud)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-test-workspace
       # gcp-cloud-run reads the same clock from its bunfig.toml: NODE_OPTIONS does not reach `bun test`.
       - run: bun run --filter '@hyperframes/{studio-server,aws-lambda,gcp-cloud-run}' test
 
@@ -767,27 +876,32 @@ jobs:
     name: Flake gate
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # The gate budgets by file count, not elapsed time (flake-gate.mjs runsFor), so a PR that
-    # changes heavy browser or render tests needs the time: 5 engine blur files x 10 runs take ~26 min.
+    # Reruns stop at flake-gate.mjs RERUN_BUDGET_MS, which leaves this limit room for setup.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          lfs: true
-          fetch-depth: 0
+          fetch-depth: 2
       # HEAD is the PR merge ref; its first parent is the current base tip (see `changes`).
       - name: Find changed test files
         id: plan
         run: |
           echo "base=$(git rev-parse HEAD^1)" >> "$GITHUB_OUTPUT"
           node scripts/ci/flake-gate.mjs --list --base "$(git rev-parse HEAD^1)"
+      - name: Pull LFS fixtures
+        if: steps.plan.outputs.any == 'true' && steps.plan.outputs.lfs == 'true'
+        run: git lfs pull
       - id: workspace
         if: steps.plan.outputs.any == 'true'
         uses: ./.github/actions/setup-test-workspace
         with:
-          chrome: "true"
-          engine: "true"
-          headless-shell: "true"
+          chrome: ${{ steps.plan.outputs.chrome }}
+          engine: ${{ steps.plan.outputs.engine }}
+          headless-shell: ${{ steps.plan.outputs.headless_shell }}
+          pinned-headless-shell: ${{ steps.plan.outputs.pinned_headless_shell }}
+          puppeteer-chrome: ${{ steps.plan.outputs.puppeteer_chrome }}
+      - if: steps.plan.outputs.any == 'true' && steps.plan.outputs.opencv == 'true'
+        uses: ./.github/actions/opencv-test-cache
       - if: steps.plan.outputs.any == 'true'
         env:
           HYPERFRAMES_BROWSER_PATH: ${{ steps.workspace.outputs.chrome-path }}
@@ -801,9 +915,11 @@ jobs:
         changes,
         producer-source-tests,
         test-studio,
-        test-runtime,
+        test-core,
+        test-engine,
         test-cli,
         test-support,
+        test-server,
         test-skills,
       ]
     # Keep the existing required `Test` context authoritative for producer
@@ -823,10 +939,10 @@ jobs:
           echo "::error::Producer unit/integration tests did not succeed."
           exit 1
       - name: Require package test shards
-        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-runtime.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success')
+        if: needs.changes.outputs.code == 'true' && (needs.test-studio.result != 'success' || needs.test-core.result != 'success' || needs.test-engine.result != 'success' || needs.test-cli.result != 'success' || needs.test-support.result != 'success' || needs.test-server.result != 'success')
         run: |
           echo "::error::A package test shard did not succeed."
-          echo "studio=${{ needs.test-studio.result }} runtime=${{ needs.test-runtime.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }}"
+          echo "studio=${{ needs.test-studio.result }} core=${{ needs.test-core.result }} engine=${{ needs.test-engine.result }} cli=${{ needs.test-cli.result }} support=${{ needs.test-support.result }} server=${{ needs.test-server.result }}"
           exit 1
       - name: Require skills tests
         if: needs.changes.outputs.skills == 'true' && needs.test-skills.result != 'success'
@@ -835,7 +951,7 @@ jobs:
           exit 1
 
   producer-source-tests:
-    name: "Producer: ${{ matrix.lane }} tests"
+    name: "Producer: ${{ matrix.label }} tests"
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
@@ -843,25 +959,32 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        lane: [unit, integration]
+        include:
+          - lane: unit
+            shard: ""
+            label: unit
+          - lane: integration
+            shard: "1/3"
+            label: "integration (1/3)"
+          - lane: integration
+            shard: "2/3"
+            label: "integration (2/3)"
+          - lane: integration
+            shard: "3/3"
+            label: "integration (3/3)"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        with:
-          node-version: 22
+      - name: Pull Producer test source LFS fixtures
+        run: git lfs pull --include="packages/producer/tests/**" --exclude="packages/producer/tests/**/output/**"
       # Both lanes: a unit test that needs FFmpeg skips itself without it, and a skipped test proves nothing.
-      - name: Install FFmpeg
-        uses: ./.github/actions/install-ffmpeg-linux
-      - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
-      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-      - run: bun run --cwd packages/core build
-      - run: bun run --filter @hyperframes/engine build
-      - run: bash scripts/ci/install-pinned-headless-shell.sh
-      - run: bun run producer:test:${{ matrix.lane }}
+      - uses: ./.github/actions/setup-test-workspace
+        with:
+          engine: "true"
+          pinned-headless-shell: "true"
+          puppeteer-chrome: ${{ matrix.lane == 'integration' && 'true' || 'false' }}
+      - env:
+          PRODUCER_TEST_SHARD: ${{ matrix.shard }}
+        run: bun run producer:test:${{ matrix.lane }}
 
   # Tests under skills/**/*.test.mjs are bare `node --test` files with only
   # `node:` built-in imports. They aren't part of any workspace package, and
@@ -969,6 +1092,8 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - name: Lint SKILL.md files across skills/, .claude/skills/, .agents/skills/
         run: bun scripts/lint-skills.ts
+      - name: Verify every skill list and count matches skills/
+        run: node scripts/check-skill-list.mjs
       - name: Verify .claude/skills/ and .agents/skills/ are byte-identical
         run: node scripts/check-skill-mirror.mjs
 
@@ -1029,7 +1154,16 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       # Build workspace deps so the sdk's @hyperframes/parsers + core subpath
       # imports resolve via the "node" export condition (dist) under vitest.
       - run: bun run --filter '@hyperframes/parsers' build
@@ -1050,14 +1184,21 @@ jobs:
           echo "::error::Detect changes did not succeed (it also rejects large binaries outside LFS); see its log. This required check cannot pass."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       # Runtime coverage now imports core modules that consume workspace
       # subpaths. Build their dist exports before Vitest resolves them.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
@@ -1071,20 +1212,24 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
       - run: bash scripts/ci/install-workspace-dependencies.sh
       # Build workspace deps so the studio vite.config.ts (loaded by Node) can
       # resolve @hyperframes/core and @hyperframes/studio-server via the "node"
       # export condition (dist).
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
       - name: Start studio and check for runtime errors
         run: |
           # Start the studio Vite dev server (fast — no bundle step)
@@ -1110,74 +1255,65 @@ jobs:
           kill $SERVER_PID 2>/dev/null || true
 
   studio-timeline-viewport:
-    name: "Studio: timeline viewport gate"
+    name: "Studio: timeline viewport gate (${{ matrix.arm }})"
     needs: [changes]
     if: needs.changes.outputs.studio == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 18
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arm: default
+            port: "5313"
+            virtualization: "on"
+            count: "50000"
+            enabled: "1"
+          - arm: disabled
+            port: "5314"
+            virtualization: "off"
+            count: "1000"
+            enabled: "0"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      # Read-only restore; preflight saves on main pushes so PR runs never evict the shared cache.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       # Same reason as studio-load-smoke: vite.config.ts is loaded by Node and
       # resolves the workspace packages through their "node" export condition.
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: bun run --cwd packages/core build:hyperframes-runtime
-      - name: Set up the Chrome build the work-count ceilings were measured on
-        # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
-        # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
+      - name: Set up the Chrome build the viewport gate was measured on
         id: chrome
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
         with:
           chrome-version: 156.0.8078.47
       - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
-      - name: Install the fixture as a Studio project
-        # Studio resolves projects from packages/studio/data/projects, which is
-        # gitignored. The fixture composition is tracked under tests/e2e, so
-        # copy it into place rather than committing a project directory.
+      - name: Install the timeline fixture as a Studio project
         run: |
           mkdir -p packages/studio/data/projects
           cp -R packages/studio/tests/e2e/fixtures/timeline-virtualization \
             packages/studio/data/projects/timeline-virtualization
-          cp -R packages/studio/tests/e2e/fixtures/studio-open \
-            packages/studio/data/projects/studio-open
-          cp -R packages/studio/tests/e2e/fixtures/fade-handles \
-            packages/studio/data/projects/fade-handles
-          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
-            packages/studio/data/projects/timeline-trim-snap
-          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
-            packages/studio/data/projects/inline-text-caret
-          cp -R packages/studio/tests/e2e/fixtures/undo-socket-pool \
-            packages/studio/data/projects/undo-socket-pool
-          cp -R packages/studio/tests/e2e/fixtures/aroll-backdrop \
-            packages/studio/data/projects/aroll-backdrop
-          cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
-            packages/studio/data/projects/preview-video-regression
-      - name: Build the base the viewport gate compares against
-        # The first parent of the checked-out commit, as in base-file.sh. Measured only when the head misses a budget.
-        run: |
-          set -euo pipefail
-          base="$(git cat-file -p HEAD | awk '/^parent /{print $2; exit}')"
-          git fetch --no-tags --depth=1 origin "$base"
-          GIT_LFS_SKIP_SMUDGE=1 git worktree add --detach /tmp/studio-base "$base"
-          cd /tmp/studio-base
-          bash scripts/ci/install-workspace-dependencies.sh
-          bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
-          bun run --cwd packages/core build
-          bun run --cwd packages/core build:hyperframes-runtime
-          # The same projects as the head's server, so neither side serves more than the other.
-          cp -R "$GITHUB_WORKSPACE/packages/studio/data" packages/studio/data
-      - name: Read the base branch's work-count ceilings
-        # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
-      - name: Run both arms of the timeline viewport gate
+      - name: Run timeline viewport gate arm
+        env:
+          ARM: ${{ matrix.arm }}
+          PORT: ${{ matrix.port }}
+          VIRTUALIZATION: ${{ matrix.virtualization }}
+          COUNT: ${{ matrix.count }}
+          ENABLED: ${{ matrix.enabled }}
         run: |
           set -euo pipefail
 
@@ -1200,63 +1336,154 @@ jobs:
           }
           trap stop_servers EXIT
 
-          # One arm at a time, so no other arm's Vite module graph competes with the measured browser.
-          # The base page loads only if the head misses a budget; production React matches shipped
-          # rendering, and the gate asserts that runtime before timing.
-          run_arm() {
-            local arm="$1" port="$2" virtualization="$3" count="$4" enabled="$5"
-            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
-              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$((port + 10))" --strictPort &
+          NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+            bun run --cwd packages/studio dev -- --port "$PORT" --strictPort &
+          SERVER_PIDS+=($!)
+
+          ARM_STATUS=0
+          EVIDENCE="/tmp/timeline-gate-${ARM}.json"
+          if wait_for_server "$PORT"; then
+            STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+              TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+              TIMELINE_ELEMENT_COUNT="$COUNT" \
+              TIMELINE_TIER=ci \
+              node packages/studio/tests/e2e/timeline-virtualization.mjs \
+              | tee "$EVIDENCE" \
+              || ARM_STATUS=$?
+          else
+            ARM_STATUS=1
+          fi
+
+          # Build and query the base worktree only when head missed raw timing budgets on both attempts.
+          if (( ARM_STATUS != 0 )) && [ -s "$EVIDENCE" ] && node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            import { shouldCompareWithBase } from "./packages/studio/tests/e2e/timeline-viewport-verdict.mjs";
+            const evidence = JSON.parse(readFileSync(process.argv[1], "utf8"));
+            process.exit(shouldCompareWithBase(evidence.attempts ?? []) ? 0 : 1);
+          ' "$EVIDENCE"; then
+            BASE_PORT="$((PORT + 10))"
+            bash scripts/ci/prepare-studio-viewport-base.sh /tmp/studio-base
+            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$ENABLED" \
+              bun run --cwd /tmp/studio-base/packages/studio dev -- --port "$BASE_PORT" --strictPort &
             SERVER_PIDS+=($!)
-            NODE_ENV=production VITE_STUDIO_TIMELINE_ROW_VIRTUALIZATION_ENABLED="$enabled" \
-              bun run --cwd packages/studio dev -- --port "$port" --strictPort &
-            SERVER_PIDS+=($!)
-            local status=0
-            if wait_for_server "$((port + 10))" && wait_for_server "$port"; then
-              STUDIO_URL="http://localhost:${port}/#project/timeline-virtualization" \
-                BASE_STUDIO_URL="http://localhost:$((port + 10))/#project/timeline-virtualization" \
-                TIMELINE_ROW_VIRTUALIZATION="$virtualization" \
-                TIMELINE_ELEMENT_COUNT="$count" \
+            ARM_STATUS=0
+            if wait_for_server "$BASE_PORT"; then
+              STUDIO_URL="http://localhost:${PORT}/#project/timeline-virtualization" \
+                BASE_STUDIO_URL="http://localhost:${BASE_PORT}/#project/timeline-virtualization" \
+                TIMELINE_ROW_VIRTUALIZATION="$VIRTUALIZATION" \
+                TIMELINE_ELEMENT_COUNT="$COUNT" \
                 TIMELINE_TIER=ci \
-                node packages/studio/tests/e2e/timeline-virtualization.mjs \
-                | tee "/tmp/timeline-gate-${arm}.json" \
-                || status=$?
+                node packages/studio/tests/e2e/timeline-virtualization.mjs --compare-base-from "$EVIDENCE" \
+                | tee "${EVIDENCE}.merged" \
+                || ARM_STATUS=$?
+              if [ -s "${EVIDENCE}.merged" ]; then
+                mv "${EVIDENCE}.merged" "$EVIDENCE"
+              fi
             else
-              status=1
+              ARM_STATUS=1
             fi
-            stop_servers
-            return "$status"
-          }
-          DEFAULT_STATUS=0
-          run_arm default 5313 on 50000 1 || DEFAULT_STATUS=$?
-          DISABLED_STATUS=0
-          run_arm disabled 5314 off 1000 0 || DISABLED_STATUS=$?
+          fi
+          stop_servers
 
           {
-            echo "### Timeline viewport gate"
-            echo "- Default arm exit: ${DEFAULT_STATUS}"
-            echo "- Explicitly disabled arm exit: ${DISABLED_STATUS}"
-            for arm in default disabled; do
-              node -e '
-                const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-                const b = e.environment.appliedBudgets;
-                for (const a of e.attempts)
-                  console.log(`- ${process.argv[2]} attempt ${a.attempt}: interaction p95 ${a.interactionP95Ms.toFixed(1)}/${b.interactionP95Ms} ms, frame p95 ${a.frameIntervalP95Ms.toFixed(1)}/${b.frameIntervalP95Ms} ms, ${a.passingRuns}/${a.runs.length} runs, ${a.passed ? "pass" : "fail"}`);
-                const c = e.againstBase;
-                if (c)
-                  console.log(`- ${process.argv[2]} against base on this runner: ${c.summary}`);
-              ' "/tmp/timeline-gate-${arm}.json" "$arm" || echo "- ${arm}: no evidence"
-            done
+            echo "### Timeline viewport gate (${ARM})"
+            echo "- ${ARM} arm exit: ${ARM_STATUS}"
+            node -e '
+              const e = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
+              const b = e.environment.appliedBudgets;
+              for (const a of e.attempts)
+                console.log(`- ${process.argv[2]} attempt ${a.attempt}: interaction p95 ${a.interactionP95Ms.toFixed(1)}/${b.interactionP95Ms} ms, frame p95 ${a.frameIntervalP95Ms.toFixed(1)}/${b.frameIntervalP95Ms} ms, ${a.passingRuns}/${a.runs.length} runs, ${a.passed ? "pass" : "fail"}`);
+              const c = e.againstBase;
+              if (c)
+                console.log(`- ${process.argv[2]} against base on this runner: ${c.summary}`);
+            ' "$EVIDENCE" "$ARM" || echo "- ${ARM}: no evidence"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          if (( DEFAULT_STATUS != 0 || DISABLED_STATUS != 0 )); then
-            echo "FAIL: default=${DEFAULT_STATUS}, disabled=${DISABLED_STATUS}"
+          if (( ARM_STATUS != 0 )); then
+            echo "FAIL: ${ARM}=${ARM_STATUS}"
             exit 1
           fi
+      - name: Upload gate evidence
+        # The gate's whole output is machine-readable evidence, and a red run is
+        # exactly when someone needs to read it. Keep it on failure too.
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: timeline-viewport-gate-evidence-${{ matrix.arm }}
+          path: |
+            /tmp/timeline-gate-*.json
+          if-no-files-found: error
+
+  studio-e2e-walks:
+    name: "Studio: E2E walks (${{ matrix.lane }})"
+    needs: [changes]
+    if: needs.changes.outputs.studio == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [interactions, video]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/install-ffmpeg-linux
+      - uses: ./.github/actions/prepare-ffmpeg-bin
+      # Read-only restore; preflight saves on main pushes so PR runs never evict the shared cache.
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
+      # Same reason as studio-load-smoke: vite.config.ts is loaded by Node and
+      # resolves the workspace packages through their "node" export condition.
+      - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
+      - run: bun run --cwd packages/core build
+      - name: Set up the Chrome build the work-count ceilings were measured on
+        # The ceilings are counted on one Chrome build, so a Chrome release cannot move them.
+        # Bump this with the ceilings in packages/studio/tests/e2e/perf-ceilings.json, never alone.
+        id: chrome
+        uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1
+        with:
+          chrome-version: 156.0.8078.47
+      - run: echo "CHROME_PATH=${{ steps.chrome.outputs.chrome-path }}" >> "$GITHUB_ENV"
+      - name: Install the fixtures as Studio projects
+        id: setup_fixtures
+        # Studio resolves projects from packages/studio/data/projects, which is
+        # gitignored. The fixture compositions are tracked under tests/e2e, so
+        # copy them into place rather than committing project directories.
+        run: |
+          mkdir -p packages/studio/data/projects
+          cp -R packages/studio/tests/e2e/fixtures/studio-open \
+            packages/studio/data/projects/studio-open
+          cp -R packages/studio/tests/e2e/fixtures/fade-handles \
+            packages/studio/data/projects/fade-handles
+          cp -R packages/studio/tests/e2e/fixtures/timeline-trim-snap \
+            packages/studio/data/projects/timeline-trim-snap
+          cp -R packages/studio/tests/e2e/fixtures/inline-text-caret \
+            packages/studio/data/projects/inline-text-caret
+          cp -R packages/studio/tests/e2e/fixtures/undo-socket-pool \
+            packages/studio/data/projects/undo-socket-pool
+          cp -R packages/studio/tests/e2e/fixtures/aroll-backdrop \
+            packages/studio/data/projects/aroll-backdrop
+          cp -R packages/studio/tests/e2e/fixtures/preview-video-regression \
+            packages/studio/data/projects/preview-video-regression
+      - name: Read the base branch's work-count ceilings
+        # A ceiling may not disappear, or rise without a new reason, against the branch this PR merges into.
+        if: matrix.lane == 'interactions' && github.event_name == 'pull_request'
+        run: bash scripts/ci/base-file.sh packages/studio/tests/e2e/perf-ceilings.json /tmp/base-perf-ceilings.json
       - name: Count the work of opening a film in Studio
         # Counts, not ms: thumbnail renders, page loads and requests do not move
         # with runner load, so perf-ceilings.json can hold them exactly.
-        if: success() || failure()
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5315 --strictPort &
@@ -1278,7 +1505,7 @@ jobs:
             packages/studio/tests/e2e/perf-ceilings.json studio-open /tmp/studio-open-counts.json \
             /tmp/base-perf-ceilings.json
       - name: Check fade handles, render selects, thumbnail connection release, trim snapping, a script-hidden backdrop and a failed preview's retry
-        if: success() || failure()
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5316 --strictPort &
@@ -1322,7 +1549,7 @@ jobs:
             node packages/studio/tests/e2e/graded-video-transitions.mjs || failed "graded video transitions"
           exit "$rc"
       - name: Measure the caret of a text edited in place
-        if: success() || failure()
+        if: (success() || failure()) && matrix.lane == 'interactions' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5317 --strictPort &
@@ -1339,12 +1566,9 @@ jobs:
           STUDIO_URL="http://localhost:5317/#project/inline-text-caret" \
             EVIDENCE_DIR=/tmp/inline-text-caret \
             node packages/studio/tests/e2e/inline-text-caret.mjs
-      - name: Install ffmpeg for the paused-video fixture
-        if: success() || failure()
-        uses: ./.github/actions/install-ffmpeg-linux
       - name: Verify paused-video sockets, picture quality and native recovery
         # Counts the undo's wait for a socket, not its total time: unpinned it is 0 ms.
-        if: success() || failure()
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           NODE_ENV=production bun run --cwd packages/studio dev -- --port 5318 --strictPort &
@@ -1368,7 +1592,7 @@ jobs:
             OUT_DIR=/tmp/preview-video-regression \
             node packages/studio/tests/e2e/preview-video-regression.mjs
       - name: Verify a sealed preview's proxy wait gets past its preflight, and that it never keeps the keyboard
-        if: success() || failure()
+        if: (success() || failure()) && matrix.lane == 'video' && steps.setup_fixtures.outcome == 'success'
         run: |
           set -euo pipefail
           project=packages/studio/data/projects/sealed-proxy
@@ -1390,17 +1614,21 @@ jobs:
           STUDIO_URL="http://localhost:5319/#project/sealed-keyboard" \
             STUDIO_PROJECT_DIR="$PWD/packages/studio/data/projects/sealed-keyboard" \
             node packages/studio/tests/e2e/sealed-preview-keyboard.mjs
-      - name: Upload gate evidence
-        # The gate's whole output is machine-readable evidence, and a red run is
-        # exactly when someone needs to read it. Keep it on failure too.
-        if: always()
+      - name: Upload walk evidence (interactions)
+        if: always() && matrix.lane == 'interactions'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: timeline-viewport-gate-evidence
+          name: studio-e2e-walks-evidence-interactions
           path: |
-            /tmp/timeline-gate-*.json
             /tmp/studio-open-counts.json
             /tmp/inline-text-caret/*.png
+          if-no-files-found: error
+      - name: Upload walk evidence (video)
+        if: always() && matrix.lane == 'video'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: studio-e2e-walks-evidence-video
+          path: |
             /tmp/undo-socket-pool.json
             /tmp/preview-video-regression/
           if-no-files-found: error
@@ -1429,7 +1657,16 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       # The bench imports producer and engine source, which need core's generated runtime files.
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
@@ -1518,7 +1755,16 @@ jobs:
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run --cwd packages/core build
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -1672,15 +1918,24 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
       - uses: ./.github/actions/prepare-ffmpeg-bin
-      - run: bash scripts/ci/install-workspace-dependencies.sh
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
+        run: bash scripts/ci/install-workspace-dependencies.sh
       - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
 
       # Pack the CLI as a tarball (simulates what `npm publish` produces)
       - name: Pack CLI tarball
@@ -1744,8 +1999,6 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          lfs: true
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -1753,10 +2006,21 @@ jobs:
       - name: Install FFmpeg
         uses: ./.github/actions/install-ffmpeg-linux
       - uses: ./.github/actions/prepare-ffmpeg-bin
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
       - name: Install dependencies
+        env:
+          PUPPETEER_SKIP_DOWNLOAD: "true"
         run: bash scripts/ci/install-workspace-dependencies.sh
       - name: Build monorepo
         run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
 
       - name: Create smoke input video
         run: |

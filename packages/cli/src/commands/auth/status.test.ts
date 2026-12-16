@@ -106,6 +106,16 @@ describe("buildUnconfiguredLines — a coding agent", () => {
   });
 });
 
+describe("buildUnconfiguredLines — a coding agent with no browser of the person's", () => {
+  const text = joined({ interactive: true, agent: true, remote: true });
+
+  it("runs the sign-in itself and relays the link and code instead of asking for a prompt command", () => {
+    expect(text).not.toContain("! npx");
+    expect(text).toContain("npx hyperframes auth login");
+    expect(text).toMatch(/link and a code/);
+  });
+});
+
 describe("buildUnconfiguredJson", () => {
   it("recommends auth login and reports the local fallback", () => {
     for (const ctx of [INTERACTIVE, NON_INTERACTIVE]) {

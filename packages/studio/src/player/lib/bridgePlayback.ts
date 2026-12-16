@@ -8,6 +8,7 @@ import { STUDIO_PREVIEW_ERROR_MESSAGE } from "@hyperframes/core/studio-preview-m
 
 interface PlaybackMirror {
   iframe: HTMLIFrameElement;
+  adapter: PlaybackAdapter | null;
   time: number;
   duration: number;
   playing: boolean;
@@ -44,6 +45,7 @@ function mirrorOf(iframe: HTMLIFrameElement): PlaybackMirror | null {
   if (!mirror) {
     mirror = {
       iframe,
+      adapter: null,
       time: 0,
       duration: 0,
       playing: false,
@@ -118,12 +120,47 @@ export function whenPreviewStageSized(iframe: HTMLIFrameElement, maxMs: number):
   });
 }
 
+const OPAQUE_ORIGINS = ["null"];
+const originCache = new WeakMap<
+  HTMLIFrameElement,
+  {
+    sandbox: string | null;
+    src: string | null;
+    hasSrcdoc: boolean;
+    opaque: boolean;
+    origins: string[];
+  }
+>();
+
 /** The origins a post from this frame can carry; a page its server sandboxed posts as `null` without the attribute. */
 export function frameOrigins(iframe: HTMLIFrameElement): string[] {
-  const sandbox = iframe.getAttribute("sandbox")?.toLowerCase().split(/\s+/);
-  if (sandbox && !sandbox.includes("allow-same-origin")) return ["null"];
+  const sandboxAttr = iframe.getAttribute("sandbox");
+  if (sandboxAttr !== null) {
+    if (
+      sandboxAttr === "allow-scripts" ||
+      sandboxAttr === "" ||
+      !sandboxAttr.toLowerCase().split(/\s+/).includes("allow-same-origin")
+    ) {
+      return OPAQUE_ORIGINS;
+    }
+  }
+  const src = iframe.getAttribute("src");
+  const hasSrcdoc = iframe.hasAttribute("srcdoc");
+  const opaque = previewFrameOpaque(iframe);
+  const cached = originCache.get(iframe);
+  if (
+    cached &&
+    cached.sandbox === sandboxAttr &&
+    cached.src === src &&
+    cached.hasSrcdoc === hasSrcdoc &&
+    cached.opaque === opaque
+  ) {
+    return cached.origins;
+  }
   const loaded = loadedOrigins(iframe);
-  return previewFrameOpaque(iframe) && !loaded.includes("null") ? [...loaded, "null"] : loaded;
+  const origins = opaque && !loaded.includes("null") ? [...loaded, "null"] : loaded;
+  originCache.set(iframe, { sandbox: sandboxAttr, src, hasSrcdoc, opaque, origins });
+  return origins;
 }
 
 function loadedOrigins(iframe: HTMLIFrameElement): string[] {
@@ -253,9 +290,10 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
   const frame = iframe.contentWindow;
   const mirror = mirrorOf(iframe);
   if (!frame || !mirror) return null;
+  if (mirror.adapter) return mirror.adapter;
   const send = (action: string, payload?: Record<string, unknown>) =>
     postRuntimeControlMessage(frame, action, payload);
-  return {
+  mirror.adapter = {
     play: () => {
       send("play", { playSeq: ++mirror.playSeq });
       Object.assign(mirror, { playing: true, stopping: false });
@@ -275,4 +313,5 @@ export function bridgePlaybackAdapter(iframe: HTMLIFrameElement): PlaybackAdapte
     getDuration: () => mirror.duration,
     isPlaying: () => mirror.playing,
   };
+  return mirror.adapter;
 }

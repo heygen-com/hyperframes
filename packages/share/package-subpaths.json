@@ -43,6 +43,12 @@
       "types": "./dist/index.d.mts",
       "environments": ["bun", "node"]
     },
+    "./ownOriginPageLoad.mjs": {
+      "source": "./src/ownOriginPageLoad.mjs",
+      "runtime": "./src/ownOriginPageLoad.mjs",
+      "types": "./dist/ownOriginPageLoad.d.mts",
+      "environments": ["bun", "node"]
+    },
     "./projectLock.mjs": {
       "source": "./src/projectLock.mjs",
       "runtime": "./src/projectLock.mjs",
@@ -119,6 +125,12 @@
       "source": "./src/reviewVersionSentences.mjs",
       "runtime": "./src/reviewVersionSentences.mjs",
       "types": "./dist/reviewVersionSentences.d.mts",
+      "environments": ["bun", "node"]
+    },
+    "./signInReturn.mjs": {
+      "source": "./src/signInReturn.mjs",
+      "runtime": "./src/signInReturn.mjs",
+      "types": "./dist/signInReturn.d.mts",
       "environments": ["bun", "node"]
     },
     "./signedInRequest.mjs": {

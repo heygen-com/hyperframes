@@ -162,7 +162,7 @@ function buildPrompt(
   );
   if (hasLottie) {
     tableRows.push(
-      "| `extracted/lottie-manifest.json` | Lottie animations with previews at `assets/lottie/previews/`. |",
+      "| `extracted/lottie-manifest.json` | Lottie animations with previews at `assets/lottie/previews/`. Saved as plain keyframe data: play them with the light build of lottie-web, or, when one uses layer effects, the full build with `rendererSettings: { runExpressions: false }`. |",
     );
   }
   if (hasShaders) {

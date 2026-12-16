@@ -1,3 +1,4 @@
+import { setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -8,7 +9,12 @@ import { sameInstant } from "../clipFacts";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
 import { fadeGain, NO_FADES, readElementFades } from "../audioFade.js";
-import { readElementPlaybackRate, readElementRateSpec, readMediaStart } from "./playbackRate.js";
+import {
+  parseStrictFiniteTimingNumber,
+  readElementPlaybackRate,
+  readElementRateSpec,
+  readMediaStart,
+} from "./playbackRate.js";
 import { rateAt, sourceTimeAt, timeAtSourceTime } from "../speedRamp.js";
 import type { RuntimeMediaClip } from "./types.js";
 import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
@@ -202,6 +208,8 @@ const lastOffset = new WeakMap<HTMLMediaElement, number>();
 // also covers play/pause and rate changes, a decrease here identifies an actual
 // backward transport seek within an audio clip.
 const lastRelativeTime = new WeakMap<HTMLMediaElement, number>();
+let lastPlayheadSeconds = 0;
+const lastClipWindow = new WeakMap<HTMLMediaElement, { start: number; end: number }>();
 
 const strictDriftSamples = new WeakMap<HTMLMediaElement, number>();
 
@@ -303,6 +311,16 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
+const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
+function warnScriptVolume(el: HTMLMediaElement): void {
+  if (warnedScriptVolume.has(el)) return;
+  warnedScriptVolume.add(el);
+  const name = el.id ? `#${el.id}` : `<${el.tagName.toLowerCase()}>`;
+  console.warn(
+    `[hyperframes] a script changed the volume of ${name}; preview plays it through Web Audio and ignores that`,
+  );
+}
+
 function clampVolume(volume: number): number {
   if (!Number.isFinite(volume)) return 1;
   return Math.max(0, Math.min(1, volume));
@@ -340,6 +358,32 @@ export function isActiveAtPlayhead(el: HTMLMediaElement): boolean {
 /** The source time the clip shows at the playhead, while it is inside its window. */
 export function sourceTimeAtPlayhead(el: HTMLMediaElement): number | undefined {
   return lastRelativeTime.get(el);
+}
+
+/** The playhead time of the latest media sync tick, in seconds. */
+export function playheadSeconds(): number {
+  return lastPlayheadSeconds;
+}
+
+type MediaStartWindow = Window & {
+  __hfResolveMediaStartSeconds?: (element: Element) => number;
+};
+
+/** Where `el` starts on the composition timeline, in seconds. */
+export function clipStartSeconds(el: HTMLMediaElement): number {
+  const synced = lastClipWindow.get(el);
+  if (synced !== undefined) return synced.start;
+  const resolved =
+    typeof window !== "undefined"
+      ? (window as MediaStartWindow).__hfResolveMediaStartSeconds?.(el)
+      : undefined;
+  if (resolved !== undefined && Number.isFinite(resolved)) return resolved;
+  return parseStrictFiniteTimingNumber(el.getAttribute("data-start")) ?? 0;
+}
+
+/** Where `el` ends on the composition timeline from the latest sync tick, or undefined when unknown. */
+export function clipEndSeconds(el: HTMLMediaElement): number | undefined {
+  return lastClipWindow.get(el)?.end;
 }
 
 /** Test-only seam: whether any per-source sync state is still tracked for `el`. */
@@ -545,10 +589,12 @@ export function syncRuntimeMedia(params: {
   getCompositionDuration: () => number;
 }): void {
   const forceMuteAll = !!(params.outputMuted || params.userMuted);
+  lastPlayheadSeconds = params.timeSeconds;
   const startWeight = playheadWasRunning ? 1 : 0.5;
   playheadWasRunning = params.playing && params.clockAdvancing !== false;
   for (const clip of params.clips) {
     const { el } = clip;
+    lastClipWindow.set(el, { start: clip.start, end: clip.end });
     if (!el.isConnected) continue;
     dropSilentAudioTrack(el);
     const clipRate = clip.rate ?? clip.playbackRate;
@@ -636,6 +682,7 @@ export function syncRuntimeMedia(params: {
         const elapsedInClip = params.timeSeconds - origin;
         authorVolume = clampAudioGain(interpolateVolumeGain(clip.volumeKeyframes, elapsedInClip));
       } else if (routed) {
+        if (volumeChangedOutsideRuntime(el)) warnScriptVolume(el);
         authorVolume = 1;
       } else if (previousRuntimeVolume === undefined) {
         // First tick this clip is active. The transport has already seeked GSAP
@@ -686,7 +733,7 @@ export function syncRuntimeMedia(params: {
       const silencedByHidden =
         el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
       const effectiveVolume = silencedByHidden ? 0 : clampVolume(authorVolume * userVol);
-      if (Math.abs(el.volume - effectiveVolume) > 1e-6) el.volume = effectiveVolume;
+      if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
       lastRuntimeAppliedVolume.set(el, effectiveVolume);
       if (unfadedVolume === authorVolume)
         params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain);

@@ -10,9 +10,13 @@ import {
   type MotionPathGeometry,
   type MotionPathHome,
 } from "./motionPathGeometry";
-import { subscribeOverlayFrame } from "./overlayFrameLoop";
+import { requestOverlayFrames, subscribeOverlayFrame } from "./overlayFrameLoop";
 import { usePlayerStore } from "../../player/store/playerStore";
-import { previewFrameOpaque, previewRequest } from "../../player/lib/previewChannel";
+import {
+  onPreviewGestureHeld,
+  previewFrameOpaque,
+  previewRequest,
+} from "../../player/lib/previewChannel";
 
 type Rect = { left: number; top: number; width: number; height: number };
 
@@ -66,7 +70,13 @@ export async function sealedMotionPathHome(
   iframe: HTMLIFrameElement,
   selector: string,
 ): Promise<(SealedHome & { plugin: boolean }) | null> {
-  const reply = await previewRequest(iframe, "motion-path-home", { selector });
+  const reply = await previewRequest(
+    iframe,
+    "motion-path-home",
+    { selector },
+    undefined,
+    "behind-drafts",
+  );
   if (!reply || typeof reply.plugin !== "boolean" || typeof reply.visible !== "boolean")
     return null;
   sealedPlugins.set(iframe, reply.plugin);
@@ -144,11 +154,16 @@ export function useMotionPathData(
       setHome((prev) => (prev && sameHome(prev, h) ? prev : h));
       setPScale((p) => (Math.abs(p - ps) < 0.001 ? p : ps));
     };
-    // One request at a time; a tick while it is out skips, the next one after it asks again.
+    // One request at a time; pause while a preview gesture is held so reads stay off the drag port.
     let asking = false;
     let stopped = false;
+    let gestureHeld = false;
+    const unhear = onPreviewGestureHeld((held) => {
+      gestureHeld = held;
+      if (!held) requestOverlayFrames();
+    });
     const askSealed = (frame: HTMLIFrameElement) => {
-      if (asking) return;
+      if (asking || gestureHeld) return;
       asking = true;
       void sealedMotionPathHome(frame, selector).then((reply) => {
         asking = false;
@@ -158,6 +173,7 @@ export function useMotionPathData(
     const stop = subscribeOverlayFrame(tick);
     return () => {
       stopped = true;
+      unhear();
       stop();
     };
   }, [selector, iframeRef, drawn]);

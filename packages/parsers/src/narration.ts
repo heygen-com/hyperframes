@@ -1,14 +1,11 @@
 /**
- * The narration manifest, `narration.json` at the project root: the script. One entry per voiced
+ * The narration manifest at the project root (`NARRATION_FILE`): the script. One entry per voiced
  * line, holding what the line says, in which voice, and the audio clip and caption words that show
  * it. `voiced` records what the line was last voiced from, so a later edit to the text, the voice
  * or the WAV shows up as drift.
  *
- * What a voice turned out to be (its length and word timings) is not copied here. media-use already
- * records that in `audio_meta.json`, keyed by the same line id; `narrationTimingsOf` reads it. So
- * narration.json says what each line should be, and audio_meta.json what was generated.
- *
- * Keys this module does not know are kept: parse, edit the returned object, serialize.
+ * A voice's length and word timings are not copied here: media-use records them in
+ * `audio_meta.json`, keyed by the same line id, and `narrationTimingsOf` reads them.
  */
 
 import { createHash } from "node:crypto";
@@ -254,9 +251,12 @@ export function narrationVoiceKey(
   return [voice.provider, voice.voice, voice.speed, voice.lang].join(":");
 }
 
-/** The text as it is hashed: whitespace collapsed, so a reflowed line is not a changed line. */
+/**
+ * The text as it is hashed: NFC-normalised with whitespace collapsed, so a reflowed line, or the
+ * same accent typed another way, is not a changed line.
+ */
 export function normalizeNarrationText(text: string): string {
-  return text.replace(/\s+/g, " ").trim();
+  return text.normalize("NFC").replace(/\s+/g, " ").trim();
 }
 
 /** `voiced.textHash`: sha256 of the line's text, whitespace collapsed. */
@@ -280,6 +280,15 @@ export function narrationComparableWords(text: string): string[] {
     .toLowerCase()
     .replace(/[^\p{L}\p{M}\p{N}\s'-]/gu, " ")
     .split(/\s+/)
-    .map((word) => word.replace(/^['-]+|['-]+$/g, ""))
+    .map(trimQuotesAndDashes)
     .filter(Boolean);
+}
+
+function trimQuotesAndDashes(word: string): string {
+  const edge = (char: string | undefined) => char === "'" || char === "-";
+  let start = 0;
+  let end = word.length;
+  while (start < end && edge(word[start])) start++;
+  while (end > start && edge(word[end - 1])) end--;
+  return word.slice(start, end);
 }

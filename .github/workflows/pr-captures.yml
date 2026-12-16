@@ -36,8 +36,12 @@ jobs:
         run: node scripts/ci/resolve-workflow-pr.mjs
         env:
           GH_TOKEN: ${{ github.token }}
+      # The check parses a changed .tsx to tell a type-only change from a visible one; bun.lock pins the same version.
+      - name: Install the TypeScript parser
+        run: npm install --no-save --no-package-lock --prefix "$RUNNER_TEMP/ts" typescript@5.9.3
       - name: Require Before and After captures
         env:
+          NODE_PATH: ${{ runner.temp }}/ts/node_modules
           PR_BODY: ${{ fromJSON(steps.pr.outputs.pr).body }}
           PR_NUMBER: ${{ fromJSON(steps.pr.outputs.pr).number }}
           BASE_REF: ${{ fromJSON(steps.pr.outputs.pr).base.ref }}

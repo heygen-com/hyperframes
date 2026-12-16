@@ -331,6 +331,8 @@ sudo apt install ffmpeg
 
 Verify with `ffmpeg -version`, then rerun `npx hyperframes doctor`.
 
+HyperFrames never runs an `ffmpeg` it finds by name inside the project, in a `node_modules` folder, in the working directory or in a relative PATH folder, so a copy from a package such as `ffmpeg-static` is skipped even when its folder is on PATH. When it finds no FFmpeg it can use, `doctor` names a copy it skipped. To use a copy you trust, set `HYPERFRAMES_FFMPEG_PATH` to the full path of its `ffmpeg` program (`ffmpeg.exe` on Windows) and `HYPERFRAMES_FFPROBE_PATH` to its `ffprobe`; a `.cmd` or `.bat` shim cannot be used.
+
 ### Docker render will not start
 
 Run `docker info`.

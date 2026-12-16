@@ -146,6 +146,7 @@ main:
                         ChunkIndex: ${chunkResp.body.ChunkIndex}
                         Attempt: ${chunkResp.body.Attempt}
                         CaptureMode: ${map.get(chunkResp.body, "CaptureMode")}
+                        LaunchCaptureMode: ${map.get(chunkResp.body, "LaunchCaptureMode")}
                         FramesEncoded: ${chunkResp.body.FramesEncoded}
                         DurationMs: ${chunkResp.body.DurationMs}
                         ChunkRecordVersion: ${chunkResp.body.ChunkRecordVersion}

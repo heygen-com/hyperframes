@@ -109,14 +109,16 @@ export function resolveDockerPlatform(
   return arch === "arm64" ? "linux/arm64" : "linux/amd64";
 }
 
-/** Settings the in-container engine reads to restrict the render page's network, passed through as set on the host. */
-const FORWARDED_RENDER_NETWORK_ENV = [
+/** Engine env settings passed through to the in-container engine as set on the host; an explicit CLI flag still wins. */
+const FORWARDED_ENGINE_ENV = [
   "PRODUCER_RESTRICT_PAGE_NETWORK",
   "PRODUCER_NON_PUBLIC_CIDRS",
+  "PRODUCER_VP9_DEADLINE",
+  "PRODUCER_VP9_CPU_USED",
 ];
 
-function renderNetworkEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
-  return FORWARDED_RENDER_NETWORK_ENV.flatMap((name) => {
+function forwardedEngineEnvArgs(env: Readonly<Record<string, string | undefined>>): string[] {
+  return FORWARDED_ENGINE_ENV.flatMap((name) => {
     const value = env[name];
     return value?.trim() ? ["-e", `${name}=${value}`] : [];
   });
@@ -134,7 +136,7 @@ export function buildDockerRunArgs(input: DockerRunArgsInput): string[] {
     "run",
     "--rm",
     ...(input.hostStdoutIsTty ? ["-e", "HYPERFRAMES_STDOUT_IS_TTY=1"] : []),
-    ...renderNetworkEnvArgs(input.hostEnv ?? process.env),
+    ...forwardedEngineEnvArgs(input.hostEnv ?? process.env),
     "--platform",
     platform,
     "--shm-size=2g",

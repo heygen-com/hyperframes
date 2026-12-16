@@ -135,6 +135,34 @@ describe("preview quality messages", () => {
     expect(usePlayerStore.getState().previewFacts).toBeNull();
   });
 
+  // fails without the fix: the runtime's trouble report had no route, so the counts never reached the store.
+  it("keeps the preview's trouble report, and drops one that is not counts", () => {
+    const sizes = { under_100mb: 0, to_1gb: 0, to_4gb: 1, over_4gb: 0, unknown: 0 };
+    const trouble = {
+      blankMs: 500,
+      blankClips: 1,
+      silentMs: 500,
+      silentClips: 1,
+      stuckEpisodes: 0,
+      stuckMs: 0,
+      stuckOn: { copy: 0, buffering: 0, seeking: 0, no_src: 0, other: 0 },
+      driftEpisodes: 0,
+      driftMaxMs: 0,
+      mediaErrors: { aborted: 0, network: 0, decode: 0, unsupported: 0 },
+      copiesFailed: sizes,
+      copiesAbandoned: sizes,
+      copiesLate: sizes,
+    };
+    routeMessage({ source: "hf-preview", type: "preview-trouble", trouble });
+    expect(usePlayerStore.getState().previewTrouble).toEqual(trouble);
+    routeMessage({
+      source: "hf-preview",
+      type: "preview-trouble",
+      trouble: { ...trouble, blankMs: "x" },
+    });
+    expect(usePlayerStore.getState().previewTrouble).toBeNull();
+  });
+
   it("keeps each failed media load the preview reports, and ignores other diagnostics", () => {
     const details = {
       asset: "assets/x.mp3",

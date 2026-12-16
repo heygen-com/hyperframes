@@ -481,6 +481,23 @@ describe("__hfSwapScenes", () => {
     );
   });
 
+  // fails without the fix: a rewritten asset arrives under a new address, which the guard above read as media the
+  // scene had never loaded, so the edit fell back to reloading the whole film instead of swapping the scene.
+  it("swaps a scene whose asset was rewritten, and loads it by its new address", async () => {
+    const { root } = trackingRoot();
+    quietMedia();
+    const badge = (src: string) => `<p>A one</p><img src="${src}">`;
+    boot([{ ...A1, body: badge("assets/badge.png") }, B], root);
+    await tick();
+
+    const rewritten = { ...A2, body: badge("assets/badge.png?hf-rev=1") };
+    await window.__hfSwapScenes!(preview([rewritten, B]).html);
+
+    expect(sceneHost("a").querySelector("img")?.getAttribute("src")).toBe(
+      "assets/badge.png?hf-rev=1",
+    );
+  });
+
   it("swaps a scene whose bound image shows its variable's value, and refuses a bound one that is new", async () => {
     const { root } = trackingRoot();
     scoped.__hfVariablesByComp = { a: { logo: "brand.svg", other: "other.svg" } };
