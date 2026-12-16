@@ -1511,7 +1511,6 @@
   font-family: var(--hf-dc-font-display);
 }
 
-
 /* Floating 5-scene Desktop app card (liquid glass in both light and dark themes). */
 .hf-dc-card {
   position: fixed;
