@@ -2130,6 +2130,11 @@ and lock files, tool and agent configuration, scripts that Node tooling may run,
 and hidden or private files keep their current content. Change those in your
 editor.
 
+A file that came from someone else stays received when `undo` or `restore` puts
+back an earlier version of it, even after it was renamed in Studio. When the
+received-files record cannot be updated at that moment, the project counts as
+received until the next `undo`, step or `restore` updates it.
+
 Studio never writes TypeScript, JSX or CommonJS files (`.ts`, `.tsx`, `.mts`,
 `.cts`, `.jsx`, `.cjs`). It writes `.js` and `.mjs` files, and files with no
 extension, only when no `package.json` in their folder or any folder above it
