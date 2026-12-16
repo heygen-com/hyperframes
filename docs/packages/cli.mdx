@@ -2140,6 +2140,11 @@ Folders are not affected. A project from `hyperframes init` keeps its compositio
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
 
+Studio and `hyperframes add` also never write a file named `HEAD`, in any folder
+and any letter case, or an editor workspace file (`*.code-workspace`). Git takes a
+folder holding `HEAD` as a repository, and an editor loads settings and tasks from
+a workspace file.
+
 ### `auto`
 
 Puts effects and captions across a talking-head clip, chosen for what is said

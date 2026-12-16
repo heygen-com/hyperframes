@@ -491,6 +491,19 @@ describe("toolTrustedFileKind", () => {
     ["server.js::$DATA", "program"],
     ["sub/server.js", "program"],
     ["SERVER~1.JS", "short-name"],
+    ["HEAD", "git-directory"],
+    ["Head", "git-directory"],
+    ["sub/HEAD", "git-directory"],
+    ["compositions/deep/head", "git-directory"],
+    ["HEAD.", "git-directory"],
+    ["HEAD::$DATA", "git-directory"],
+    ["\uff28EAD", "git-directory"],
+    ["he\u200bad", "git-directory"],
+    ["demo.code-workspace", "tool-config"],
+    ["sub/Demo.CODE-WORKSPACE", "tool-config"],
+    ["demo.code-workspace. ", "tool-config"],
+    ["demo.code-work\u017fpace", "tool-config"],
+    ["DEMO~1.COD", "short-name"],
   ] as const)("names %s %s", (path, kind) => {
     expect(toolTrustedFileKind(path)).toBe(kind);
   });
@@ -523,6 +536,10 @@ describe("toolTrustedFileKind", () => {
     "assets/script.js",
     "assets/webserver.js",
     "assets/server.json",
+    "assets/head.png",
+    "compositions/head/scene.html",
+    "assets/headline.svg",
+    "assets/workspace.json",
   ])("leaves %s to the other rules", (path) => {
     expect(toolTrustedFileKind(path)).toBeNull();
   });
