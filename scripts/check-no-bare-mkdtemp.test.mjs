@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { after, it } from "node:test";
+import { checkNoBareMkdtemp } from "./check-no-bare-mkdtemp.mjs";
+
+const root = mkdtempSync(join(tmpdir(), "no-bare-mkdtemp-"));
+after(() => rmSync(root, { recursive: true, force: true }));
+
+function tree(files) {
+  rmSync(join(root, "packages"), { recursive: true, force: true });
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return checkNoBareMkdtemp(root);
+}
+
+const BARE = "const dir = mkdtempSync(join(projectDir, '.stage-'));";
+
+// fails without the fix: the rule lived in core's unit suite, where walking every package timed out on a busy machine.
+it("reports mkdtemp beside a project path in any package, with its line", () => {
+  assert.deepEqual(
+    tree({
+      "packages/cli/src/a.ts": `import x from "y";\n${BARE}`,
+      "packages/engine/src/deep/b.mjs": "await mkdtemp(join(out, 'x-'));",
+    }),
+    ["cli/src/a.ts:2", "engine/src/deep/b.mjs:1"],
+  );
+});
+
+it("leaves the system temp root, comments, tests, fixtures, allowed files and other extensions alone", () => {
+  assert.deepEqual(
+    tree({
+      "packages/cli/src/a.ts":
+        "mkdtempSync(join(tmpdir(), 'x-'));\n// mkdtempSync(join(p, 'x'))\n * mkdtemp(",
+      "packages/cli/src/a.test.ts": BARE,
+      "packages/cli/src/a.fixture.ts": BARE,
+      "packages/cli/src/tests/b.ts": BARE,
+      "packages/cli/src/test/b.ts": BARE,
+      "packages/cli/src/dist/b.ts": BARE,
+      "packages/core/src/atomicFile.ts": BARE,
+      "packages/cli/src/c.js": BARE,
+      "packages/docs/readme.ts": BARE,
+    }),
+    [],
+  );
+});
+
+it("exits 1 naming the line, as CI reads it", () => {
+  tree({ "packages/cli/src/a.ts": BARE });
+  const script = join(import.meta.dirname, "check-no-bare-mkdtemp.mjs");
+  const run = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /- cli\/src\/a\.ts:1/);
+});
