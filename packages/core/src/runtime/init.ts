@@ -6547,14 +6547,14 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
-  const RESEEK_A_HELD_CLIP_WITH_DATA_AHEAD_MS = 500;
+  const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   type HoldWithoutData = {
     src: string;
     buffered: number;
     sinceMs: number;
     checkedTick: number;
     gaveUp?: boolean;
-    reseeked?: boolean;
+    wokenBySeek?: boolean;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6578,15 +6578,12 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     hold.checkedTick = transportTickCount;
-    // Chrome can suspend a clip the hold paused mid-seek, leaving it at HAVE_METADATA with the data ahead
-    // buffered until it is played or sought again; a seek to its own time wakes it. Repro: seek a
-    // many-clip film in a sandboxed iframe Chrome runs in its own process.
     if (
-      !hold.reseeked &&
-      now - hold.sinceMs > RESEEK_A_HELD_CLIP_WITH_DATA_AHEAD_MS &&
+      !hold.wokenBySeek &&
+      now - hold.sinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS &&
       buffersAhead(el)
     ) {
-      hold.reseeked = true;
+      hold.wokenBySeek = true;
       el.currentTime = mediaElementTime(el.currentTime);
     }
     hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
