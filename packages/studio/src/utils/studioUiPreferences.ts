@@ -88,7 +88,6 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     if (isPreviewQuality(parsed.previewQuality)) {
       preferences.previewQuality = parsed.previewQuality;
     }
-    // A silent level is a mute, which lasts for the open video only: it never comes back.
     if (
       typeof parsed.audioVolume === "number" &&
       Number.isFinite(parsed.audioVolume) &&

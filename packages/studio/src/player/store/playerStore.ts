@@ -425,8 +425,6 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     writeStudioUiPreferences({ playbackRate: rate });
     set({ playbackRate: rate });
   },
-  // A mute lasts for the open video: never saved, so another project or the next launch starts with sound
-  // (a saved mute left every later video silent).
   setAudioMuted: (muted) => set({ audioMuted: muted }),
   setAudioVolume: (volume) => {
     const nextVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
