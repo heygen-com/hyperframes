@@ -108,7 +108,8 @@ async function refuseAsHost(getApi: () => TimelinePlayerApi, answer: Response) {
   const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
   const html = await refusedFramePage(frameLoad, answer, "/api/runtime.js").text();
   const { win } = makeAdapterWindow();
-  new Function("window", /<script>([\s\S]*?)<\/script>/.exec(html)![1]!)(win);
+  const page = new DOMParser().parseFromString(html, "text/html");
+  new Function("window", page.querySelector("script:not([src])")!.textContent!)(win);
   act(() => getApi().setShadowIframeNode(makeFakeIframe(win)));
   act(() => getApi().onShadowIframeLoad(gen));
   return gen;
