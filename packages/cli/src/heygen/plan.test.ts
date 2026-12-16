@@ -28,6 +28,7 @@ const signIn = vi.hoisted(() => ({
   flowError: undefined as unknown,
   sameAccountAs: undefined as string | undefined,
   storeNow: undefined as unknown,
+  issuers: [] as unknown[],
   resolvedLoginId: undefined as string | undefined,
 }));
 vi.mock("../auth/resolver.js", () => ({
@@ -72,6 +73,7 @@ vi.mock("../auth/oauth.js", () => ({
   startAuthorizationCodeFlow: async (opts: { workspaceHint?: string; persist?: boolean }) => {
     signIn.hints.push(opts.workspaceHint);
     signIn.options = Object.keys(opts);
+    signIn.issuers.push((opts as { issuer?: unknown }).issuer);
     signIn.sameAccountAs = (opts as { sameAccountAs?: string }).sameAccountAs;
     signIn.whileWaiting?.();
     if (signIn.flowError) throw signIn.flowError;
@@ -103,7 +105,11 @@ vi.mock("../auth/oauth.js", () => ({
   captureIssuer: () => ({ client_id: "c", token_endpoint: "t", revoke_endpoint: "r" }),
   withDiscarded: (err: unknown, discarded: string) =>
     err instanceof Error ? Object.assign(err, { discarded }) : err,
-  discardIssuedGrant: async (tokens: { access_token: string; refresh_token?: string }) => {
+  discardIssuedGrant: async (
+    tokens: { access_token: string; refresh_token?: string },
+    issuer?: unknown,
+  ) => {
+    signIn.issuers.push(issuer);
     signIn.revoked.push(
       tokens.access_token,
       ...(tokens.refresh_token ? [tokens.refresh_token] : []),
@@ -523,8 +529,16 @@ describe("a team member's checkout", () => {
   // fails without the fix: the flow captured its own issuer, apart from the one billing revokes with.
   it("hands the browser flow the issuer it revokes with", async () => {
     signedInAs("me0123");
-    await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
-    expect(signIn.options).toContain("issuer");
+    signIn.issuers.length = 0;
+    signIn.persistError = new Error("Your HeyGen login changed while this command ran");
+    try {
+      await expect(signInToOwnSpace(OWN, 60_000, stop, vi.fn())).rejects.toThrow();
+    } finally {
+      signIn.persistError = undefined;
+    }
+    const [flow, cleanup] = signIn.issuers;
+    expect(flow).toBeDefined();
+    expect(cleanup).toBe(flow);
   });
 
   it("gives its sign-in no way to accept a different account", async () => {

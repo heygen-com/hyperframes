@@ -760,8 +760,26 @@ async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise
     const committed = await persistOAuth(tokens, target.started, { refreshed: target.grant });
     return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
   } catch (err) {
-    throw withDiscarded(err, await discardIssuedGrant(tokens, target.issuer, fetchImpl));
+    const unsaved = await tokensNotSaved(tokens, target.grant);
+    throw withDiscarded(err, await discardIssuedGrant(unsaved, target.issuer, fetchImpl));
   }
+}
+
+// Only what this exchange newly issued and nothing saved holds: an echoed refresh token or a pair
+// another process already saved stays live.
+async function tokensNotSaved(tokens: OAuthTokens, sent: OAuthTokens): Promise<OAuthTokens> {
+  const saved = await readStore().then(
+    (read) => read.credentials.oauth,
+    () => undefined,
+  );
+  const unsaved = (token?: string) =>
+    token !== undefined && token !== saved?.access_token && token !== saved?.refresh_token;
+  return {
+    access_token: unsaved(tokens.access_token) ? tokens.access_token : "",
+    ...(tokens.refresh_token !== sent.refresh_token && unsaved(tokens.refresh_token)
+      ? { refresh_token: tokens.refresh_token }
+      : {}),
+  };
 }
 
 export interface RevokeOptions extends RefreshOptions {
@@ -796,7 +814,7 @@ export async function discardIssuedGrant(
 ): Promise<Discarded> {
   const send = (token: string, hint: "access_token" | "refresh_token") =>
     postRevoke(token, hint, issuer.client_id, issuer.revoke_endpoint, { fetchImpl });
-  const access = await send(tokens.access_token, "access_token");
+  const access = tokens.access_token === "" || (await send(tokens.access_token, "access_token"));
   const refresh = !tokens.refresh_token || (await send(tokens.refresh_token, "refresh_token"));
   return access && refresh ? "revoked" : "unconfirmed";
 }
