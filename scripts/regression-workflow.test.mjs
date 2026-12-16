@@ -80,8 +80,10 @@ async function runLoadStep(handler, extraEnv = {}) {
     const result = await new Promise((resolve, reject) => {
       const child = spawn(
         "bash",
-        ["--noprofile", "--norc", "-eo", "pipefail", "-c", loadStep.run],
+        // GitHub's default run shell: pipefail comes only from the step itself.
+        ["--noprofile", "--norc", "-e", "-c", loadStep.run],
         {
+          detached: true,
           env: {
             ...process.env,
             PATH: `${dir}:${process.env.PATH ?? ""}`,
@@ -105,8 +107,13 @@ async function runLoadStep(handler, extraEnv = {}) {
       child.stderr.on("data", (chunk) => {
         stderr += chunk;
       });
+      // The whole group: a stalled curl outlives bash and holds the pipes open.
+      const deadline = setTimeout(() => process.kill(-child.pid, "SIGKILL"), 60_000);
       child.on("error", reject);
-      child.on("close", (code, signal) => resolve({ code, signal, stdout, stderr }));
+      child.on("close", (code, signal) => {
+        clearTimeout(deadline);
+        resolve({ code, signal, stdout, stderr });
+      });
     });
     let loaded = "";
     try {
