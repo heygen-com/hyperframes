@@ -47,7 +47,7 @@ export interface NLEContextValue {
   onShadowIframeLoad: (gen: number) => void;
   onShadowReadyChange: (gen: number, ready: boolean) => void;
   onShadowError: (gen: number, message: string) => void;
-  setShadowIframeNode: (node: HTMLIFrameElement | null) => void;
+  setShadowIframeNode: (node: HTMLIFrameElement | null, frameGen?: number) => void;
   resetPreviewSlots: () => void;
   containerRef: React.MutableRefObject<HTMLDivElement | null>;
   // composition stack (from useCompositionStack)

@@ -203,6 +203,34 @@ describe("a sealed shadow reload a host refused busy outside the Studio API", ()
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     expect(shadows(getApi().previewSlots)).toEqual(newer);
   });
+
+  // fails without the fix: an older slot's frame that attached after a newer reload began was read as the newer one.
+  it("keeps an old slot's own generation when its frame attaches after a newer reload began", async () => {
+    const { getApi, onPreviewReloadFailed } = beginReload();
+    const gen = shadows(getApi().previewSlots)[0]!.gen;
+    const { iframe, runPage } = await sealedHostRefusal("2");
+    act(() => getApi().refreshPlayer());
+    const newer = shadows(getApi().previewSlots);
+    act(() => getApi().setShadowIframeNode(iframe, gen));
+    runPage();
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(shadows(getApi().previewSlots)).toEqual(newer);
+  });
+
+  // fails without the fix: an older slot's detach cleared the newer frame, so its refusal was never heard.
+  it("still hears the newer frame's refusal after the old slot's frame detaches", async () => {
+    const { getApi } = beginReload();
+    const gen = shadows(getApi().previewSlots)[0]!.gen;
+    act(() => getApi().refreshPlayer());
+    const newerGen = shadows(getApi().previewSlots)[0]!.gen;
+    const { iframe, runPage } = await sealedHostRefusal("2");
+    act(() => getApi().setShadowIframeNode(iframe, newerGen));
+    act(() => getApi().setShadowIframeNode(null, gen));
+    runPage();
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(shadows(getApi().previewSlots)[0]!.gen).toBeGreaterThan(newerGen);
+  });
 });
 
 // A server answers 503 with Retry-After when a project's folder or a page build is too slow right now: the reload asks

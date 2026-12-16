@@ -118,6 +118,26 @@ request carrying `If-Range` falls back to a full `200` response. `/download`
 always serves the full attachment, and `HEAD` requests return full file
 metadata without opening a file stream.
 
+## Refused preview frames
+
+`refusedFramePage(request, answer, runtimeUrl)` turns a refused iframe document
+load (`Sec-Fetch-Dest: iframe`, status 400 or more) into a page that tells
+Studio why. Fetches and good answers pass through unchanged. The API applies it
+to its own preview routes; call it yourself when your host answers a preview
+load before the API does.
+
+- The page posts the refusal to one origin only: the origin the browser used
+  for the load. It reads the first `X-Forwarded-Proto` and `X-Forwarded-Host`
+  values, then the request's own host and scheme. Set those headers only at an
+  edge that overwrites any values the client sent. A load from another site, or
+  one with no origin to name, is told nothing.
+- The signal runs in the page's inline script. A content security policy that
+  blocks inline scripts turns it off, and Studio waits for its load timeout.
+- Studio asks again by itself only when a background reload is refused with
+  503 and a `Retry-After`: it waits that long (1 to 30 seconds), up to three
+  times. Any other refusal ends that reload with the page's message. A refused
+  first load shows its message at once.
+
 ## Where Studio loads GSAP from
 
 Studio adds GSAP scripts to previews when a composition needs them: the GSAP

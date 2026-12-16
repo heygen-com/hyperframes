@@ -112,6 +112,20 @@ export const NLEPreview = memo(function NLEPreview({
   }, [activeKey, resetPreviewSlots]);
 
   const liveGenRef = useRef<number | null>(null);
+  const setShadowNodeRef = useRef(setShadowIframeNode);
+  setShadowNodeRef.current = setShadowIframeNode;
+  const shadowRefs = useRef(new Map<number, (node: HTMLIFrameElement | null) => void>());
+  const shadowRefFor = (gen: number) => {
+    let ref = shadowRefs.current.get(gen);
+    if (!ref) {
+      ref = (node) => {
+        setShadowNodeRef.current(node, gen);
+        if (!node) shadowRefs.current.delete(gen);
+      };
+      shadowRefs.current.set(gen, ref);
+    }
+    return ref;
+  };
   const reportPreviewFirstFrame = usePreviewFirstFrameTelemetry(previewSlots);
   const [compositionSize, setCompositionSize] = useState<PreviewCompositionSize | null>(null);
   const poster = usePreviewPoster(projectId, activeKey, directUrl);
@@ -540,7 +554,7 @@ export const NLEPreview = memo(function NLEPreview({
                 // Loads hidden behind the live slot until promoted.
                 <Player
                   key={`${activeKey}-${slot.gen}`}
-                  ref={setShadowIframeNode}
+                  ref={shadowRefFor(slot.gen)}
                   directUrl={slot.url}
                   onLoad={() => onShadowIframeLoad(slot.gen)}
                   onReadyToShowChange={(ready) => onShadowReadyChange(slot.gen, ready)}

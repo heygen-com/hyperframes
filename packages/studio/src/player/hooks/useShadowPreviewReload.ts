@@ -450,11 +450,12 @@ export function useShadowPreviewReload({
   const armReadyTimerRef = useRef(armReadyTimer);
   armReadyTimerRef.current = armReadyTimer;
 
-  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
-    shadowIframeRef.current = node;
-    shadowFrameGenRef.current = shadowGenRef.current;
+  const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null, frameGen?: number) => {
     if (node) noteFrameAdded(node);
     if (node) hyperframesPlayerOf(node)?.toggleAttribute("inert", true);
+    if (frameGen != null && frameGen !== shadowGenRef.current) return;
+    shadowIframeRef.current = node;
+    shadowFrameGenRef.current = shadowGenRef.current;
     const gen = budgetGenRef.current;
     if (!node || !shadowFrameLeftPageRef.current || gen == null || gen !== shadowGenRef.current)
       return;
