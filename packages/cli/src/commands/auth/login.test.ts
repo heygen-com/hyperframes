@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { oauthIdentity } from "../../auth/config.js";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
@@ -571,12 +572,12 @@ describe("auth login", () => {
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       1,
       "device-at",
-      expect.objectContaining({ token_type_hint: "access_token" }),
+      expect.objectContaining({ token_type_hint: "access_token", oauth: oauthIdentity() }),
     );
     expect(deviceAuth.revoke).toHaveBeenNthCalledWith(
       2,
       "device-rt",
-      expect.objectContaining({ token_type_hint: "refresh_token" }),
+      expect.objectContaining({ token_type_hint: "refresh_token", oauth: oauthIdentity() }),
     );
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("device", "rejected");
   });

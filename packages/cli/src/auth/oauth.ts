@@ -763,11 +763,6 @@ export async function revokeTokens(token: string, opts: RevokeOptions = {}): Pro
       body: body.toString(),
       signal: controller.signal,
     });
-    if (!res.ok) {
-      console.error(
-        c.dim(`Note: token revoke returned HTTP ${res.status}; local credentials cleared anyway.`),
-      );
-    }
     return res.ok;
   } catch {
     /* timeout or network error — silent, this is best-effort */
