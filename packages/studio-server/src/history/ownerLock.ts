@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -233,6 +233,11 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
+/** Locks this process holds or is taking, by real path, shared by every copy of this module loaded in it. */
+const heldHere = ((globalThis as { [key: symbol]: Set<string> | undefined })[
+  Symbol.for("hyperframes.history.heldHere")
+] ??= new Set<string>());
+
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   try {
     return await claim(file);
@@ -247,9 +252,37 @@ async function attemptClaim(file: string, urlFile: string, deadline: number): Pr
   if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
+  // Nothing else in this process holds it, so a release that ran while its folder was away left it behind.
+  if (pid === process.pid) {
+    await releaseOwn(file);
+    return "retry";
+  }
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
   if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
   return "wait";
+}
+
+/** attemptClaim while no other caller in this process holds the lock: one claim of it at a time per process. */
+async function attemptInProcess(
+  held: string,
+  file: string,
+  urlFile: string,
+  deadline: number,
+): Promise<Attempt> {
+  if (heldHere.has(held)) {
+    if (Date.now() >= deadline)
+      throw new HistoryBusyError(process.pid, await servedBy(file, urlFile, process.pid));
+    return "wait";
+  }
+  heldHere.add(held);
+  try {
+    const next = await attemptClaim(file, urlFile, deadline);
+    if (next !== "claimed") heldHere.delete(held);
+    return next;
+  } catch (error) {
+    heldHere.delete(held);
+    throw error;
+  }
 }
 
 /**
@@ -265,10 +298,11 @@ export async function takeHistoryOwnership(
   const urlFile = join(home, "owner-url.json");
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
+  const held = join(await realpath(home), "owner.pid");
   for (;;) {
     let next: Attempt = "wait";
     try {
-      next = await attemptClaim(file, urlFile, deadline);
+      next = await attemptInProcess(held, file, urlFile, deadline);
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
@@ -278,12 +312,17 @@ export async function takeHistoryOwnership(
   try {
     await advertise(urlFile, url);
   } catch (error) {
-    await releaseOwn(file);
+    try {
+      await releaseOwn(file);
+    } finally {
+      heldHere.delete(held);
+    }
     throw error;
   }
   const release = async () => {
     if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
     await releaseOwn(file);
+    heldHere.delete(held);
   };
   let released: Promise<void> | undefined;
   return () =>

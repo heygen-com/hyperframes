@@ -535,6 +535,33 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     await next();
   });
 
+  // fails without the fix: a release while the lock's folder was away left owner.pid naming this live process, so
+  // every later take in this process waited out its deadline on itself once the folder was back.
+  it("takes back a lock this process left behind when its folder was away at release", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const release = await takeHistoryOwnership(home, 100);
+    await rename(parent, `${parent}-away`);
+    await release();
+    await rename(`${parent}-away`, parent);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+
+    const again = await takeHistoryOwnership(home, 100);
+
+    await again();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
+  it("still waits for a lock another caller in this process holds", async () => {
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 100);
+    await expect(takeHistoryOwnership(home, 100)).rejects.toThrow(HistoryBusyError);
+    await release();
+    await (
+      await takeHistoryOwnership(home, 100)
+    )();
+  });
+
   // fails without the fix: the failed release was kept, so every later call answered with the same failure and
   // owner.pid stayed behind naming this live process.
   it("lets a release that failed be tried again", async () => {
