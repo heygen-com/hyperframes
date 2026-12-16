@@ -1139,14 +1139,13 @@ describe("useTimelineEditing: canEdit gate", () => {
       return null;
     }
     const { unmount } = mountHarness(<Harness />);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async () => new Response("{}", { status: 500 })),
-    );
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
     await act(async () => {
       await hook!.handleTimelineAssetDrop("assets/a.png", { start: 1, track: 0 }).catch(() => {});
     });
     expect(showToast).not.toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    expect(fetchMock, "the drop went on to write").toHaveBeenCalled();
     unmount();
   });
 
@@ -1185,10 +1184,32 @@ describe("useTimelineEditing: canEdit gate", () => {
     await act(async () => {
       outcome = await hook!.setAudioGroupAttribute.setQuiet("g", "data-volume", "0.5", "Volume");
     });
-    expect(outcome).not.toEqual({
-      status: "refused",
-      reason: "Ask the agent to change this clip.",
+    expect(outcome, "it went on to write, and the stand-in server failed it").toMatchObject({
+      status: "failed",
     });
+    unmount();
+  });
+
+  // fails without the fix: the refusal came back undefined, which a caller reads as saved ("Normalized 2 clips").
+  it("reports a refused change to several clips as refused", async () => {
+    const { clip, setElementFxAttribute, writeProjectFile, unmount } = setupSingleClipHarness();
+    const nameless = {
+      ...clip,
+      id: "made",
+      domId: undefined,
+      hfId: undefined,
+      selector: undefined,
+    };
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await setElementFxAttribute.setMany(
+        [clip, nameless].map((element) => ({ element, value: "0.5" })),
+        "data-volume",
+        "Volume",
+      );
+    });
+    expect(outcome).toEqual({ status: "refused", reason: "Ask the agent to change this clip." });
+    expect(writeProjectFile).not.toHaveBeenCalled();
     unmount();
   });
 

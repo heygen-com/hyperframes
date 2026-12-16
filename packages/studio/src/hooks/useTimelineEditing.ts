@@ -266,7 +266,13 @@ export function useTimelineEditing({
   const stableAudioGroupAttribute = useStableHandlers(audioGroupAttribute, projectId);
   const elementFxAttribute = {
     ...setElementFxAttribute,
-    setMany: track(guard((edits) => edits.map((edit) => edit.element), setElementsAttribute)),
+    setMany: track(
+      guard(
+        (edits) => edits.map((edit) => edit.element),
+        setElementsAttribute,
+        (reason) => refused(reason),
+      ),
+    ),
     setQuiet: track(
       guard(
         (element) => [element],
