@@ -235,7 +235,6 @@ async function ensureConfirmed(yes: boolean, keepApiKey: boolean): Promise<boole
   return confirmInteractive(prompt);
 }
 
-// Printed only after the local clear returned, so it never claims a clear that did not happen.
 function noteUnconfirmedRevoke(revoked: boolean): void {
   if (!revoked) {
     console.error(
@@ -244,7 +243,6 @@ function noteUnconfirmedRevoke(revoked: boolean): void {
   }
 }
 
-/** True when every saved token's revoke answered 2xx, or there was nothing to revoke. */
 async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<boolean> {
   if (!oauth) return true;
   try {
