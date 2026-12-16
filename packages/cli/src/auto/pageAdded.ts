@@ -60,8 +60,7 @@ export function noteAdded(
     }
   };
   const listed = (value: string) => {
-    for (const part of value.split(/[\s,]+/))
-      if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
+    for (const part of value.split(/[\s,]+/)) if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
   };
   const readerOf = (key: string) => {
     if (key === "style") return style;
