@@ -122,6 +122,7 @@ engine directly.
 ```bash
 # install once: uv venv ~/.venvs/parakeet && VIRTUAL_ENV=~/.venvs/parakeet uv pip install parakeet-mlx
 node <SKILL_DIR>/scripts/transcribe.mjs --input talk.mp4 --out talk.transcribe.json
+node <SKILL_DIR>/scripts/transcribe.mjs --input talk-th.mp4 --language th
 
 # the hyperframes CLI runs Parakeet on macOS, Linux and Windows once it is installed:
 npx hyperframes models install parakeet                 # once, ~640 MB, ask the user first
@@ -129,9 +130,9 @@ npx hyperframes transcribe talk.mp4 --engine parakeet   # or --engine auto (defa
 ```
 
 VERIFIED on 24GB: accurate, ~3s (cached) for 8s audio. Parakeet covers 25
-European languages, English included. For other languages, or when parakeet-mlx is not
-installed, transcribe.mjs falls back to `hyperframes transcribe` (the CLI handed over as
-`HYPERFRAMES_CLI_ENTRY`, see `references/audio.md`), which uses the
+European languages, English included. With `--language <code>` (pass it for any
+non-English audio), or when parakeet-mlx is not installed, transcribe.mjs hands
+the run to `hyperframes transcribe` (the CLI handed over as `HYPERFRAMES_CLI_ENTRY`, see `references/audio.md`), which uses the
 CLI's Parakeet when `models install parakeet` has run and whisper.cpp (99
 languages) otherwise. `--engine parakeet|whisper` forces one, except that a
 `--language` other than English runs whisper whenever it is installed, since

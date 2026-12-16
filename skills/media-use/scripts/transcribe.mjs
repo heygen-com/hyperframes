@@ -19,10 +19,10 @@ import { terminalText } from "./lib/terminal-text.mjs";
 // timestamps merged from Parakeet's sub-word tokens) for transcript-cut /
 // captions / the audio engine.
 //
-// Parakeet v3 covers English + 25 European languages. For other languages, or
-// when parakeet-mlx is not installed, it falls back to whisper.cpp via
-// `hyperframes transcribe` (99 languages; the CLI resolves/builds whisper.cpp
-// on first use — it is not bundled). `--engine` forces one.
+// Parakeet v3 covers English + 25 European languages. With `--language`, or
+// when parakeet-mlx is not installed, it hands the run to `hyperframes transcribe`,
+// which picks the engine for that language (whisper.cpp covers 99; the CLI
+// resolves/builds it on first use — it is not bundled). `--engine` forces one.
 
 const { values: args } = parseArgs({
   options: {
@@ -30,6 +30,7 @@ const { values: args } = parseArgs({
     out: { type: "string", short: "o" },
     engine: { type: "string", default: "auto" }, // auto | parakeet | whisper
     model: { type: "string", default: "mlx-community/parakeet-tdt-0.6b-v3" },
+    language: { type: "string" },
     json: { type: "boolean", default: false },
     help: { type: "boolean", short: "h", default: false },
   },
@@ -41,6 +42,7 @@ if (args.help) {
 
 Usage:
   node transcribe.mjs --input audio.wav [--out audio.transcribe.json] [--engine auto|parakeet|whisper]
+         [--language <code>]   ISO 639-1 (th, ja, ...); omit to auto-detect
 
 Parakeet (default) beats whisper.cpp on accuracy + speed for English/European
 languages; whisper.cpp (99 languages) is the fallback. Install Parakeet once:
@@ -58,6 +60,7 @@ if (!existsSync(inputPath)) {
   console.error(terminalText(`error: input not found: ${inputPath}`));
   process.exit(2);
 }
+const language = args.language?.trim();
 const outPath = resolve(
   args.out || `${inputPath.slice(0, -extname(inputPath).length)}.transcribe.json`,
 );
@@ -153,7 +156,17 @@ function runCli(cliEngine) {
     // mechanism as the audio engine's TTS spawns.
     // Under auto or parakeet the CLI may run its own Parakeet; --json says which engine ran.
     const resolved = resolveNpxInvocation(
-      ["hyperframes", "transcribe", inputPath, "--dir", workDir, "--engine", cliEngine, "--json"],
+      [
+        "hyperframes",
+        "transcribe",
+        inputPath,
+        "--dir",
+        workDir,
+        "--engine",
+        cliEngine,
+        "--json",
+        ...(language ? ["--language", language] : []),
+      ],
       { stdio: ["ignore", "pipe", "pipe"], timeout: 1_800_000 },
     );
     let stdout;
@@ -197,11 +210,11 @@ function runCli(cliEngine) {
 }
 
 try {
-  const parakeetBin = resolveParakeet();
   const asked = args.engine === "parakeet" || args.engine === "whisper" ? args.engine : "auto";
+  const parakeetBin = asked !== "whisper" && !language ? resolveParakeet() : null;
   // Without parakeet-mlx, the CLI's own Parakeet (any OS, `hyperframes models install parakeet`).
   let engine = "parakeet";
-  if (asked !== "whisper" && parakeetBin) runParakeet(parakeetBin);
+  if (parakeetBin) runParakeet(parakeetBin);
   else engine = runCli(asked);
   await track("media_use_transcribe", { engine });
 } catch (err) {
