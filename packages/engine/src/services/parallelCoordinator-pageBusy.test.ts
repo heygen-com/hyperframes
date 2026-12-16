@@ -5,10 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
-/** The pool's failure when every worker, once all are capturing, throws what `failures` names for it, the last worker
- * first and each other only once the one after it is closed: worker 0 sets up before its peers, and a fatal failure
- * stops every worker that has not failed yet. */
-async function poolFailure(failures: readonly Error[]): Promise<unknown> {
+/** The pool's failure when every worker, once all are capturing, throws what `failures` names for it. `inOrder`: the
+ * last worker first, each other once the one after it is closed, as a fatal failure stops a worker that has not failed
+ * yet; only for a non-fatal failure first, as a fatal one may hold its close until every worker ends. */
+async function poolFailure(failures: readonly Error[], inOrder = false): Promise<unknown> {
   const root = mkdtempSync(join(tmpdir(), "hf-page-busy-"));
   let release = () => {};
   const allCapturing = new Promise<void>((done) => (release = done));
@@ -24,7 +24,7 @@ async function poolFailure(failures: readonly Error[]): Promise<unknown> {
     captureFrame: vi.fn(async (session: CaptureSession & { workerId: number }) => {
       if (++capturing === failures.length) release();
       await allCapturing;
-      await closed[session.workerId + 1]?.promise;
+      if (inOrder) await closed[session.workerId + 1]?.promise;
       throw failures[session.workerId];
     }),
     captureFrameToBuffer: vi.fn(),
@@ -72,7 +72,10 @@ describe("a pool whose page script kept a page busy", () => {
   });
 
   it("does not when another worker failed of something else", async () => {
-    const failure = await poolFailure([new PageScriptBusyError(5_000), new Error("Target closed")]);
+    const failure = await poolFailure(
+      [new PageScriptBusyError(5_000), new Error("Target closed")],
+      true,
+    );
     expect((failure as Error).message).toContain("Target closed");
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
   });
