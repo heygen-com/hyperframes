@@ -424,10 +424,7 @@ export async function markPollIdle(
         throw ErrLoginChanged();
       }
     }
-    await writePendingUnlocked(
-      { ...current, pollIdle: idle, interval: Math.max(current.interval, interval) },
-      current,
-    );
+    await writePendingUnlocked({ ...current, pollIdle: idle, interval }, current);
   });
 }
 
