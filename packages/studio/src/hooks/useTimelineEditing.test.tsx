@@ -1117,6 +1117,81 @@ describe("useTimelineEditing: canEdit gate", () => {
     unmount();
   });
 
+  // fails without the fix: the drop's stand-in slot has no handle, so every drop was refused.
+  it("still drops an asset onto the timeline: a drop's target is a new clip", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    const showToast = vi.fn();
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: [],
+        showToast,
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 500 })),
+    );
+    await act(async () => {
+      await hook!.handleTimelineAssetDrop("assets/a.png", { start: 1, track: 0 }).catch(() => {});
+    });
+    expect(showToast).not.toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    unmount();
+  });
+
+  // fails without the fix: the group's volume writes the group, yet a member with no handle refused it.
+  it("sets an audio group's volume when one member has no handle", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.append(iframe);
+    iframe.contentDocument!.body.innerHTML =
+      '<hf-audio-group id="g" data-volume="1"></hf-audio-group><audio data-audio-group="g" data-start="0" data-duration="2"></audio>';
+    const members: TimelineElement[] = [
+      { id: "audio-0", tag: "audio", start: 0, duration: 2, track: 0, audioGroup: "g" },
+    ];
+    usePlayerStore.setState({ elements: members });
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: members,
+        showToast: vi.fn(),
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("{}", { status: 500 })),
+    );
+    let outcome: unknown;
+    await act(async () => {
+      outcome = await hook!.setAudioGroupAttribute.setQuiet("g", "data-volume", "0.5", "Volume");
+    });
+    expect(outcome).not.toEqual({
+      status: "refused",
+      reason: "Ask the agent to change this clip.",
+    });
+    unmount();
+  });
+
   it("resolves toggle-track-hidden against the store-owned timeline rows", async () => {
     // The visibility hook reads the single store-owned row source. The editing
     // guard must receive that same source so a blocked row cannot fall through

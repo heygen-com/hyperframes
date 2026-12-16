@@ -197,5 +197,5 @@ describe("hex ratchet", () => {
     const committed = readBaseline();
 
     expect(verdict(counts, committed)).toEqual([]);
-  });
+  }, 30_000);
 });

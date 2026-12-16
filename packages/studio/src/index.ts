@@ -285,6 +285,7 @@ export type { TimelineEditCallbacks } from "./player/components/timelineCallback
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
 export {
   getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
   type TimelineEditCapabilities,
 } from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";

@@ -252,10 +252,15 @@ export function useTimelineEditing({
     // (timelineAudioGroupVolume.ts): a sub-composition's group members have
     // no flat twin, only a domClipChildren entry, so both are checked.
     setQuiet: track(
-      guard(audioGroupMembers, setAudioGroupAttribute.setQuiet, (reason, groupId, attr) => {
-        setAudioGroupAttribute.revertLive(groupId, attr);
-        return refused(reason);
-      }),
+      guard(
+        audioGroupMembers,
+        setAudioGroupAttribute.setQuiet,
+        (reason, groupId, attr) => {
+          setAudioGroupAttribute.revertLive(groupId, attr);
+          return refused(reason);
+        },
+        { writesTargets: false },
+      ),
     ),
   };
   const stableAudioGroupAttribute = useStableHandlers(audioGroupAttribute, projectId);

@@ -30,7 +30,11 @@ export function VisibilityButton({
     <button
       type="button"
       aria-label={label}
-      title={addressable ? label : `Ask the agent to ${asMute ? "mute" : "hide"} this track.`}
+      title={
+        addressable
+          ? label
+          : `Ask the agent to ${hiddenToggleVerb(asMute, hidden).toLowerCase()} this track.`
+      }
       disabled={!addressable}
       className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 transition-colors focus-visible:outline-solid focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--timeline-accent)] ${
         !addressable

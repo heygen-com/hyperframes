@@ -1,9 +1,5 @@
 import { useCallback } from "react";
 import type { TimelineElement } from "../player";
-import {
-  hasPatchableTimelineTarget,
-  UNADDRESSABLE_CLIP,
-} from "../player/components/timelineEditCapabilities";
 
 /** A host's verdict on one element: editable, or blocked with a reason to show. */
 export type TimelineEditPermission = true | { blocked: true; reason: string };
@@ -41,7 +37,6 @@ function timelineEditRefusal(
   targets: readonly TimelineElement[],
 ): string | null {
   for (const element of targets) {
-    if (!hasPatchableTimelineTarget(element)) return UNADDRESSABLE_CLIP;
     const verdict = canEdit?.(element) ?? true;
     if (verdict !== true) return verdict.reason;
   }
@@ -49,8 +44,8 @@ function timelineEditRefusal(
 }
 
 /**
- * The reason to refuse a write, toasted, or null: a target the source never names (nothing to write to), or one the
- * host blocks. Refused before any change, so nothing is removed and put back.
+ * The host's reason to refuse a write when any target element is blocked, toasted,
+ * or null. Absent `canEdit` never refuses, so Studio itself is unchanged.
  */
 export function useTimelineEditRefusal(
   canEdit: CanEditTimelineElement | undefined,

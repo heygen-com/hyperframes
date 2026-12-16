@@ -89,6 +89,9 @@ describe("VisibilityButton", () => {
     });
     expect(mute.host.querySelector("button")?.title).toBe("Ask the agent to mute this track.");
     mute.unmount();
+    const shown = renderButton({ hidden: true, addressable: false, trackDisplayNumber: 2 });
+    expect(shown.host.querySelector("button")?.title).toBe("Ask the agent to show this track.");
+    shown.unmount();
   });
 
   it("names a mute on an audio-only track", () => {
