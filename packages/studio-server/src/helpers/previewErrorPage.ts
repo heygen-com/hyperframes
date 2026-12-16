@@ -10,6 +10,7 @@ import {
   documentFromAnotherSite,
   dropUnsent,
   firstForwarded,
+  requestHost,
   urlHost,
   urlScheme,
 } from "./requestIdentity.js";
@@ -71,10 +72,18 @@ export function previewErrorPage(
   return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS, studioOrigin);
 }
 
+function browserHost(request: Request): string | undefined {
+  const header = (name: string) => request.headers.get(name) ?? undefined;
+  return (
+    requestHost({ host: header("host"), forwardedHost: header("x-forwarded-host") }) ??
+    urlHost(request.url)
+  );
+}
+
 function browserOrigin(request: Request): string | undefined {
   const header = (name: string) => request.headers.get(name) ?? undefined;
   const proto = firstForwarded(header("x-forwarded-proto")) ?? urlScheme(request.url);
-  const host = firstForwarded(header("x-forwarded-host")) ?? header("host") ?? urlHost(request.url);
+  const host = browserHost(request);
   if ((proto !== "http" && proto !== "https") || !host) return undefined;
   try {
     return new URL(`${proto}://${host}`).origin;
@@ -93,7 +102,7 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
   const forAnotherSite = documentFromAnotherSite({
     fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
-    host: request.headers.get("host") ?? urlHost(request.url),
+    host: browserHost(request),
     referer: request.headers.get("referer") ?? undefined,
   });
   const studioOrigin = forAnotherSite ? undefined : browserOrigin(request);
