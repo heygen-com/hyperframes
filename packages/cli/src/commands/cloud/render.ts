@@ -762,7 +762,7 @@ async function prepareLocalArchive(
     leftOut,
     outsideFiles,
   };
-  if (upload) assertArchiveFits(sizeBytes, largestFiles);
+  if (upload) assertArchiveFits(refusedSize({ archive, sizeBytes }, "zip"), largestFiles);
   if (!asJson && sizeBytes >= ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) {
     reportLargestFiles(prepared);
   }
@@ -867,8 +867,10 @@ function assertProjectedArchiveFits(projected: Map<string, StagedFile>): void {
   ) {
     return;
   }
-  const { sizeBytes } = zipWithinUploadLimit(projected);
-  assertArchiveFits(sizeBytes, summarizeLargestFiles(projected));
+  assertArchiveFits(
+    refusedSize(zipWithinUploadLimit(projected), "projected_zip"),
+    summarizeLargestFiles(projected),
+  );
 }
 
 async function offloadMedia(
@@ -921,7 +923,24 @@ export function resolveCloudFpsArg(
   return resolved !== undefined && /^\d+$/.test(resolved) ? resolved : fps;
 }
 
-export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSummary[]): void {
+export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media";
+export interface ArchiveSize {
+  sizeBytes: number;
+  basis: ArchiveSizeBasis;
+}
+
+/** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
+export function refusedSize(
+  zip: { archive?: unknown; sizeBytes: number },
+  built: "zip" | "projected_zip",
+): ArchiveSize {
+  return { sizeBytes: zip.sizeBytes, basis: zip.archive ? built : "staged_media" };
+}
+
+export function assertArchiveFits(
+  { sizeBytes, basis }: ArchiveSize,
+  largestFiles: ArchiveFileSummary[],
+): void {
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
   errorBox(
     "Project too large for cloud render",
@@ -932,6 +951,7 @@ export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSu
   );
   failCommand(1, undefined, "archive_too_large", {
     size_bytes: sizeBytes,
+    size_basis: basis,
     upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
   });
 }
