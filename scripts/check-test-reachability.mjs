@@ -257,13 +257,15 @@ function runnerKind(command) {
   return undefined;
 }
 
-// Shuffling orders what vitest selected and never changes it; the seed may be the run id.
-const ORDER_ONLY = /\s--sequence\.(?:shuffle|seed=(?:\d+|\$\{\{ github\.run_id \}\}))(?=\s|$)/g;
+// Shuffling orders what vitest selected and never changes it; the seed may be the run id. Whole arguments only.
+const ORDER_ONLY = /^--sequence\.(?:shuffle|seed=(?:\d+|\$\{\{ github\.run_id \}\}))$/;
+const ARGUMENT = /(?:"[^"]*"|'[^']*'|\$\{\{.*?\}\}|\S)+/g;
 
 function runnerCommand(command) {
   const kind = runnerKind(command);
   if (!kind) return undefined;
-  if (kind === "vitest") command = command.replace(ORDER_ONLY, "");
+  if (kind === "vitest")
+    command = command.replace(ARGUMENT, (arg) => (ORDER_ONLY.test(arg) ? "" : arg));
   const tokens = command.match(/"[^"]*"|'[^']*'|\S+/g).map((s) => s.replace(/^["']|["']$/g, ""));
   if (/[\n$`|;<>]/.test(command)) return undefined;
   return {

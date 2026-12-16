@@ -253,6 +253,15 @@ test("shuffle and a literal or run-id seed keep a vitest runner's selection", ()
   assert.match(computed["scripts/parity.test.mjs"][0], /no CI runner/);
 });
 
+test("shuffle-like text inside a quoted vitest filter stays part of the filter", () => {
+  const tree = fixture('vitest run "runtime --sequence.shuffle lut"', '"**"');
+  tree["src/runtime --sequence.shuffle lut.test.ts"] = "";
+  tree["src/runtime lut.test.ts"] = "";
+  const orphans = check(tree);
+  assert.equal(orphans["src/runtime --sequence.shuffle lut.test.ts"], undefined);
+  assert.match(orphans["src/runtime lut.test.ts"][0], /no CI runner/);
+});
+
 test("ordinary sequential runners remain reachable", () => {
   const tree = fixture("node --test scripts/parity.test.mjs && vitest run", '"**"');
   assert.deepEqual(check(tree), {});
