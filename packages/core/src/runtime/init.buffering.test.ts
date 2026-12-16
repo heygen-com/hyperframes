@@ -287,6 +287,56 @@ it("a held clip is sought to its own time once per hold, then given up on as bef
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 });
 
+it("a held clip is woken at the time it stopped on, not at the clip's start", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  voiceReady.value = 4;
+  playFor(1);
+  const stoppedAt = voice.currentTime;
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+  voiceReady.value = 1;
+
+  playFor(1);
+  expect(stoppedAt).toBeGreaterThan(0.9);
+  expect(seeks).toHaveLength(1);
+  expect(seeks[0]).toBeCloseTo(stoppedAt, 3);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip without the next second buffered is left to load, not sought", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.bufferedTo = 0.5;
+
+  playFor(7);
+  expect(seeks).toEqual([]);
+});
+
+it("a clip the film plays on without is never sought while it plays", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+  playFor(0.1);
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+
+  playFor(2);
+  expect(voice.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(seeks).toEqual([]);
+});
+
+it("a clip that got no data while the film played on without it stays given up once the film would wait for it", () => {
+  const { voice, states, playFor } = playPodcast(0, "video", "", 10);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+  playFor(9);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation(() => false);
+
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(9.4);
+});
+
 it("a video a little behind the film is not sought when it starves or when it resumes", () => {
   const { voice, voiceReady, playFor } = playPodcast(0, "video");
   voiceReady.value = 4;
