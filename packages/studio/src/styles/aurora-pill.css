@@ -1,3 +1,6 @@
+/* The aurora pill's rules, also imported by components.css. Reads its tokens from theme.css (a Tailwind 4 build), as
+ * components.css does: load it with theme.css. */
+
 /* Aurora canvas host (install pill and Catalog upsell card). */
 .hf-aurora {
   isolation: isolate;

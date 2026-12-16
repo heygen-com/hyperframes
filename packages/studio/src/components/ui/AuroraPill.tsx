@@ -194,9 +194,11 @@ function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolea
     let timer = 0;
     let live = true;
 
-    const still = () =>
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const motion =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+    const still = () => motion?.matches === true;
 
     const buildChrome = () => {
       if (!live) return;
@@ -266,8 +268,12 @@ function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolea
       });
     };
 
+    const onMotion = () => {
+      if (still()) onLeave();
+    };
     btn.addEventListener("mouseenter", onEnter);
     btn.addEventListener("mouseleave", onLeave);
+    motion?.addEventListener?.("change", onMotion);
     liveRef.current = { aurora, onEnter, onLeave };
     buildChrome();
     void document.fonts?.ready?.then(buildChrome);
@@ -282,6 +288,7 @@ function useAuroraTrim(innerRef: RefObject<HTMLElement | null>, disabled: boolea
       ro?.disconnect();
       btn.removeEventListener("mouseenter", onEnter);
       btn.removeEventListener("mouseleave", onLeave);
+      motion?.removeEventListener?.("change", onMotion);
       btn.querySelectorAll(".hf-trim-edge, .hf-trim-wisps").forEach((el) => el.remove());
       aurora.destroy();
       liveRef.current = null;
@@ -307,8 +314,16 @@ const disabledBy = (props: { disabled?: boolean; "aria-disabled"?: boolean | "tr
 function bothRefs<T>(innerRef: MutableRefObject<T | null>, forwardedRef: ForwardedRef<T>) {
   return (node: T | null) => {
     innerRef.current = node;
-    if (typeof forwardedRef === "function") forwardedRef(node);
-    else if (forwardedRef) forwardedRef.current = node;
+    if (typeof forwardedRef !== "function") {
+      if (forwardedRef) forwardedRef.current = node;
+      return;
+    }
+    const cleanup: unknown = forwardedRef(node);
+    if (typeof cleanup !== "function") return;
+    return () => {
+      innerRef.current = null;
+      cleanup();
+    };
   };
 }
 
@@ -353,13 +368,15 @@ export interface AuroraPillLinkProps extends AnchorHTMLAttributes<HTMLAnchorElem
 }
 
 export const AuroraPillLink = forwardRef<HTMLAnchorElement, AuroraPillLinkProps>(
-  function AuroraPillLink({ shine, className, children, ...rest }, forwardedRef) {
+  function AuroraPillLink({ shine, className, children, href, ...rest }, forwardedRef) {
     const innerRef = useRef<HTMLAnchorElement | null>(null);
-    useAuroraTrim(innerRef, disabledBy(rest));
+    const off = disabledBy(rest);
+    useAuroraTrim(innerRef, off);
     return (
       <a
         ref={bothRefs(innerRef, forwardedRef)}
         className={cn("hf-trim hf-aurora", className)}
+        href={off ? undefined : href}
         {...rest}
       >
         <PillFace shine={shine}>{children}</PillFace>

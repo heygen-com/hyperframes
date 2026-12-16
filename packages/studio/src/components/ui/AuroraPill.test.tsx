@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
 import React from "react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AuroraPill, AuroraPillLink } from "../../ui";
 import { DesktopInstallPill } from "../desktop-card/DesktopInstallPill";
 import { cleanupMounted, mountHost } from "./mountHost.testHelpers";
@@ -59,4 +59,62 @@ it("a pill that goes somewhere is a real link with the pill's face and words to 
   expect(link.getAttribute("href")).toBe("/download?src=menu");
   expect(link.className.split(" ")).toEqual(["hf-trim", "hf-aurora", "extra"]);
   expect(link.querySelector(".hf-trim-shine")?.textContent).toBe("Install");
+});
+
+it("a link marked unavailable keeps no address, so neither a click nor Enter follows it", () => {
+  const host = mountHost(
+    <AuroraPillLink href="/download" aria-disabled="true">
+      Install
+    </AuroraPillLink>,
+  );
+  expect(host.querySelector("a")!.hasAttribute("href")).toBe(false);
+});
+
+// fails without the fix: a hover's crackle kept drawing after reduced motion was turned on mid-hover.
+it("turning on reduced motion during a hover stops its crackle", () => {
+  const heard = new Set<() => void>();
+  const motion = {
+    matches: false,
+    addEventListener: (_: string, hear: () => void) => heard.add(hear),
+    removeEventListener: (_: string, hear: () => void) => heard.delete(hear),
+  };
+  const real = window.matchMedia;
+  window.matchMedia = (() => motion) as unknown as typeof window.matchMedia;
+  const started = vi.spyOn(window, "setInterval");
+  const stopped = vi.spyOn(window, "clearInterval");
+  try {
+    const link = mountHost(<AuroraPillLink href="/download">Install</AuroraPillLink>).querySelector(
+      "a",
+    )!;
+    link.dispatchEvent(new MouseEvent("mouseenter"));
+    const crackle = started.mock.results.at(-1)?.value;
+    expect(crackle).toBeDefined();
+    motion.matches = true;
+    heard.forEach((hear) => hear());
+    expect(stopped).toHaveBeenLastCalledWith(crackle);
+  } finally {
+    window.matchMedia = real;
+    started.mockRestore();
+    stopped.mockRestore();
+  }
+});
+
+// fails without the fix: the pill's ref wrapper dropped a React 19 callback ref's cleanup.
+it("a callback ref's cleanup runs when the link goes, as React 19 promises", () => {
+  const gone = vi.fn();
+  const seen: (HTMLAnchorElement | null)[] = [];
+  mountHost(
+    <AuroraPillLink
+      href="/download"
+      ref={(node) => {
+        seen.push(node);
+        return gone;
+      }}
+    >
+      Install
+    </AuroraPillLink>,
+  );
+  cleanupMounted();
+  expect(gone).toHaveBeenCalledTimes(1);
+  expect(seen).not.toContain(null);
 });
