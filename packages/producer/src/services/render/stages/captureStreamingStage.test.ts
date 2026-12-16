@@ -345,6 +345,73 @@ const failAWorkerThenStall: ScriptedPoolFailure = async (
   throw new Error("[Parallel] Capture failed: Worker 1: Target closed");
 };
 
+const untilStalled = async () => {
+  const stalled = () =>
+    reorderAbortCalls.some(
+      (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",
+    );
+  while (!stalled()) await new Promise((resolve) => setTimeout(resolve, 5));
+};
+
+// The stall stop fires first; a worker's timeout that does not carry the stop lands inside it.
+const timeOutAWorkerAfterTheStall: ScriptedPoolFailure = async (
+  hooks,
+  _onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await untilStalled();
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  hooks?.onWorkerFailure?.(
+    new CaptureFailure({
+      kind: "protocol_timeout",
+      message: "Parallel worker operation timeout exceeded after 30000ms",
+    }),
+  );
+  throw new Error("[Parallel] Capture failed: Worker 1: timeout exceeded");
+};
+
+// A worker's failure reaches the hook while a frame's write is in flight; that write then fails, then the stall stop.
+let attemptsAfterLateWriteFailure = 0;
+const failAWorkerThenAWrite: ScriptedPoolFailure = async (
+  hooks,
+  onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  attemptsAfterLateWriteFailure++;
+  if (attemptsAfterLateWriteFailure > 1) return [] as never;
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  let failWrite: (error: Error) => void = () => {};
+  writeFrame.mockImplementationOnce(
+    () => new Promise<boolean>((_resolve, reject) => (failWrite = reject)) as unknown as boolean,
+  );
+  const inFlight = onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  hooks?.onWorkerFailure?.(
+    new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
+  );
+  failWrite(new Error("FFmpeg stdin closed"));
+  await inFlight;
+  await untilStalled();
+  throw new Error("[Parallel] Capture failed: Worker 1: Target closed");
+};
+
 const rejectWithBusyPageAfterAFailedWrite: ScriptedPoolFailure = async (hooks, onFrameBuffer) => {
   await onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
   return rejectWithBusyPage(hooks);
@@ -980,6 +1047,46 @@ describe("runCaptureStreamingStage", () => {
     if (prev === undefined) delete process.env.HF_DE_STALL_MS;
     else process.env.HF_DE_STALL_MS = prev;
 
+    expect(String(caught)).toContain("FFmpeg stdin closed");
+  });
+
+  it("keeps the typed stall error over a worker timeout that landed inside the stall stop", async () => {
+    scriptedPoolFailure = timeOutAWorkerAfterTheStall;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).catch((error: unknown) => error);
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect((caught as Error).name).toBe("ParallelCaptureStallError");
+  });
+
+  it("fails on a write that failed after a worker's failure instead of resuming the stall", async () => {
+    attemptsAfterLateWriteFailure = 0;
+    scriptedPoolFailure = failAWorkerThenAWrite;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).catch((error: unknown) => error);
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(attemptsAfterLateWriteFailure).toBe(1);
     expect(String(caught)).toContain("FFmpeg stdin closed");
   });
 

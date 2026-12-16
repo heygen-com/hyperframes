@@ -1019,7 +1019,8 @@ export async function runCaptureStreamingStage(
         // The first guard or write failure aborts the drain queue so parked peers reject, not
         // deadlock.
         let parallelDrainError: Error | null = null;
-        let stageOwnFailure = false;
+        let stageOwnError: Error | null = null;
+        let poolFailureAfterStall = false;
         const captureLabel = input.parallelCaptureLabel ?? "worker";
         let watchdogArmed = false;
         const stallController = new AbortController();
@@ -1038,10 +1039,8 @@ export async function runCaptureStreamingStage(
             quiet.reset();
           },
           onError: (e) => {
-            if (!parallelDrainError) {
-              parallelDrainError = e;
-              stageOwnFailure = true;
-            }
+            parallelDrainError ??= e;
+            stageOwnError ??= e;
             stallController.abort(e);
           },
         });
@@ -1064,9 +1063,9 @@ export async function runCaptureStreamingStage(
           } catch (err) {
             const e = err instanceof Error ? err : new Error(String(err));
             const refusedByOwnStallStop = e === stallController.signal.reason;
+            if (!refusedByOwnStallStop) stageOwnError ??= e;
             if (!parallelDrainError && !refusedByOwnStallStop) {
               parallelDrainError = e;
-              stageOwnFailure = true;
               if (segmentPool) stallController.abort(e);
               else parallelQueue.abort(e);
             }
@@ -1169,6 +1168,7 @@ export async function runCaptureStreamingStage(
               onWorkerFailure: (failure) => {
                 if (parallelDrainError) return;
                 parallelDrainError = failure;
+                poolFailureAfterStall = stalled;
                 if (segmentPool) stallController.abort(failure);
                 else parallelQueue.abort(failure);
               },
@@ -1193,7 +1193,7 @@ export async function runCaptureStreamingStage(
           if (
             !segmentPool &&
             stalled &&
-            !stageOwnFailure &&
+            !stageOwnError &&
             abortSignal?.aborted !== true &&
             !parallelQueue.isWriting() &&
             writtenFrames > resumeFrom &&
@@ -1245,7 +1245,9 @@ export async function runCaptureStreamingStage(
           // Surface the TYPED drain error (DrawElementVerificationError) so the
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
-          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (stageOwnError) throw poolFailure(stageOwnError, lastBrowserConsole);
+          if (parallelDrainError && !poolFailureAfterStall)
+            throw poolFailure(parallelDrainError, lastBrowserConsole);
           // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
@@ -1257,6 +1259,7 @@ export async function runCaptureStreamingStage(
               phaseSummary: phaseSummary(),
             });
           }
+          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
           throw poolFailure(err, lastBrowserConsole);
         } finally {
           clearInterval(stallTimer);
