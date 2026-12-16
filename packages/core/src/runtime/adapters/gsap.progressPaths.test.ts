@@ -123,6 +123,18 @@ describe("progress reports on every seek path", () => {
       expect(timeline.seek).toHaveBeenCalled();
     });
 
+    it("completes the seek when reading the host's progress binding throws", () => {
+      Object.defineProperty(window, HF_PAGE_PROGRESS_BINDING, {
+        configurable: true,
+        get: () => {
+          throw new Error("host getter failed");
+        },
+      });
+      const timeline = { seek: vi.fn(), pause: vi.fn() };
+      expect(() => seek(timeline as unknown as RuntimeTimelineLike)).not.toThrow();
+      expect(timeline.seek).toHaveBeenCalled();
+    });
+
     it("does not report when the seek throws", () => {
       const { events } = recorder();
       const timeline = {

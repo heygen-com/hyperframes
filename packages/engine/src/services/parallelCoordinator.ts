@@ -441,7 +441,7 @@ export function withParallelWorkerDeadline<T>(
 ): Promise<T> {
   if (signal?.aborted) {
     promise.catch(() => {});
-    return Promise.reject(new Error("Parallel worker cancelled"));
+    return Promise.reject(new Error("Parallel worker cancelled", { cause: signal?.reason }));
   }
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -451,7 +451,7 @@ export function withParallelWorkerDeadline<T>(
     };
     const onAbort = () => {
       cleanup();
-      reject(new Error("Parallel worker cancelled"));
+      reject(new Error("Parallel worker cancelled", { cause: signal?.reason }));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     if (timeoutMs > 0) {
@@ -564,7 +564,7 @@ async function captureFrameRange(
     const dbgWin = 40 * stride;
     let prev: { idx: number; encodeResult: Promise<Buffer> } | null = null;
     for (const i of taskFrameIndices(task)) {
-      if (signal?.aborted) throw new Error("Parallel worker cancelled");
+      if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
       const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
       if (dbg && i < task.startFrame + dbgWin) {
         console.error(`[par:w${task.workerId}] +${Date.now() - dbgT0}ms produce ${i} start`);
@@ -612,7 +612,7 @@ async function captureFrameRange(
     return framesCaptured;
   }
   for (const i of taskFrameIndices(task)) {
-    if (signal?.aborted) throw new Error("Parallel worker cancelled");
+    if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
     const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
     const fileFrameIdx = i - outputOffset;
 

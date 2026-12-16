@@ -283,6 +283,32 @@ const rejectWithBusyPageAfterTheStageStalls: ScriptedPoolFailure = async (
   return rejectWithBusyPage(hooks);
 };
 
+// One attempt: a frame lands, the next frame's write fails, then the stage's stall stop fires; a resume would succeed.
+let failedWriteThenStalled = false;
+const failAWriteThenStall: ScriptedPoolFailure = async (
+  _hooks,
+  onFrameBuffer,
+  _signal,
+  onProgress,
+) => {
+  if (failedWriteThenStalled) return [] as never;
+  failedWriteThenStalled = true;
+  reorderAbortCalls.length = 0;
+  onProgress?.({
+    totalFrames: 100,
+    capturedFrames: 1,
+    activeWorkers: 2,
+    workerProgress: new Map(),
+  });
+  await onFrameBuffer?.(0, Buffer.from("0"), {});
+  writeFrame.mockImplementationOnce(() => {
+    throw new Error("FFmpeg stdin closed");
+  });
+  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+  while (reorderAbortCalls.length === 0) await new Promise((resolve) => setTimeout(resolve, 5));
+  throw new Error("[Parallel] Capture failed: stalled");
+};
+
 const rejectWithBusyPageAfterAFailedWrite: ScriptedPoolFailure = async (hooks, onFrameBuffer) => {
   await onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
   return rejectWithBusyPage(hooks);
@@ -877,6 +903,47 @@ describe("runCaptureStreamingStage", () => {
     else process.env.HF_DE_STALL_MS = prev;
 
     expect(isPageScriptBusyError(caught)).toBe(true);
+  });
+
+  it("keeps the pool's own error, with every worker's diagnostics, on the busy verdict it chose", async () => {
+    scriptedPoolFailure = rejectWithBusyPage;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(String(caught)).toContain("[Parallel] Capture failed: Worker 0: busy");
+  });
+
+  it("fails on a recorded write failure instead of resuming the stall that followed it", async () => {
+    failedWriteThenStalled = false;
+    scriptedPoolFailure = failAWriteThenStall;
+    const prev = process.env.HF_DE_STALL_MS;
+    process.env.HF_DE_STALL_MS = "50";
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+    if (prev === undefined) delete process.env.HF_DE_STALL_MS;
+    else process.env.HF_DE_STALL_MS = prev;
+
+    expect(String(caught)).toContain("FFmpeg stdin closed");
   });
 
   it("fails on its own write failure, not the busy page the pool names after it", async () => {

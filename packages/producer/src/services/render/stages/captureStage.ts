@@ -601,6 +601,7 @@ function planTransientResume(
     retriesUsed: number;
   },
 ): number | null {
+  if (ctx.abortSignal?.aborted) return null;
   const failure = classifyCaptureFailure(error, { signal: ctx.abortSignal });
   const missing = findMissingFrameRanges(ctx.rangeFrames, ctx.framesDir, ctx.frameExt);
   const [firstMissing] = missing;

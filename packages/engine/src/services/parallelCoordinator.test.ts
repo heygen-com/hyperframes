@@ -787,6 +787,19 @@ describe("the failure a pool reports when one page is busy", () => {
     expect(handler.firstFatalFailure()).toBe(first);
   });
 
+  it("keeps an unrelated timeout that lands after the caller's stop, over a busy page", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const unrelated = classifyCaptureFailure(timeout, { signal: stop.signal });
+    handler.onFailure(unrelated);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(unrelated);
+  });
+
   it("names the busy page over a peer's failure that the caller's stop caused", () => {
     const handler = createPoolFailureHandler({
       streaming: true,
@@ -794,7 +807,8 @@ describe("the failure a pool reports when one page is busy", () => {
     });
     const stop = new AbortController();
     stop.abort(new Error("stalled"));
-    handler.onFailure(classifyCaptureFailure(timeout, { signal: stop.signal }));
+    const cancelled = new Error("Parallel worker cancelled", { cause: stop.signal.reason });
+    handler.onFailure(classifyCaptureFailure(cancelled, { signal: stop.signal }));
     const busy = busyPage();
     handler.onFailure(busy);
     expect(handler.firstFatalFailure()).toBe(busy);
