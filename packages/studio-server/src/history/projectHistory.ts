@@ -654,8 +654,32 @@ class Engine {
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
-  readonly historyFilesAt = (paths: Iterable<string>) =>
-    historyFilesAt(this.dir, paths, this.options.ignores);
+  readonly historyFilesAt = async (paths: Iterable<string>) => {
+    const listed = await historyFilesAt(this.dir, paths, this.options.ignores);
+    return this.foldsCase ? this.spelledOnDisk(listed) : listed;
+  };
+
+  /** On a disk where `A` and `a` are one name, each listed path as its folder spells it, once. */
+  async spelledOnDisk(listed: readonly ListedFile[]): Promise<ListedFile[]> {
+    const folders = new Map<string, Promise<string[]>>();
+    const entriesOf = (folder: string) => {
+      let names = folders.get(folder);
+      if (!names) folders.set(folder, (names = readdir(join(this.dir, folder)).catch(() => [])));
+      return names;
+    };
+    const spelled = new Map<string, ListedFile>();
+    for (const file of listed) {
+      let path = "";
+      for (const segment of file.path.split("/")) {
+        const key = this.nameKey(segment);
+        const onDisk =
+          (await entriesOf(path)).find((name) => this.nameKey(name) === key) ?? segment;
+        path = path ? `${path}/${onDisk}` : onDisk;
+      }
+      spelled.set(this.nameKey(path), { ...file, path });
+    }
+    return [...spelled.values()];
+  }
   readonly recordsOnDisk = async (path: string) => {
     const { ignores } = this.options;
     if (!this.records(path)) return false;
@@ -840,8 +864,10 @@ class Engine {
     await this.blobs.drop(uncopiedOnlyHashes(this.log, (hash) => this.blobs.size(hash)));
   }
 
+  realDir = "";
   hearWrites(): void {
     const realDir = realFilePath(this.dir);
+    this.realDir = realDir;
     this.stopHearing = onFileOverwritten((absPath, version, bytes) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
@@ -849,7 +875,6 @@ class Engine {
       if (!replaced || replaced === after) return;
       const path = relative(realDir, absPath).split(sep).join("/");
       if (!this.records(path)) return;
-      this.namedSinceLastSweep.add(path);
       this.seen.note(path, replaced);
       this.seen.note(path, after);
       // One chain per file, a new Map per write (forgetWritesBefore checks identity); off-chain notes were overwritten.
@@ -951,6 +976,7 @@ class Engine {
     this.log.keepsLedger = true;
     this.persistLog();
     this.saveStatCache();
+    this.keepUntrusted(files, false);
     this.adoptMediaInBackground(
       [...owed, ...files.filter((file) => file.size > COPY_LATER_ABOVE_BYTES)],
       sweptAt,
@@ -1250,11 +1276,28 @@ class Engine {
   async sweep(
     asItStands: "every" | ReadonlySet<string> = new Set(),
     foundBy = Infinity,
+    reads: "named" | "all" = "all",
   ): Promise<void> {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
     if ((await this.folderAnswer()) !== "here") return;
     const sweptAt = this.now();
-    const { scope, listed } = await this.sweepListing(asItStands);
+    const { scope, listed } = await this.sweepListing(asItStands, reads);
+    try {
+      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt);
+      this.keepUntrusted(listed, waiting);
+    } catch (error) {
+      this.nextSweepReadsAll = true;
+      throw error;
+    }
+  }
+
+  async takeIn(
+    scope: Set<string> | null,
+    listed: ListedFile[],
+    asItStands: "every" | ReadonlySet<string>,
+    foundBy: number,
+    sweptAt: number,
+  ): Promise<boolean> {
     const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
@@ -1306,7 +1349,20 @@ class Engine {
       changed = true;
     }
     if (changed) this.saveStatCache();
+    return waiting;
+  }
+
+  /** A listed file whose stat history does not trust yet (mid-copy, emptied, still changing, racy) stays named. */
+  keepUntrusted(listed: readonly ListedFile[], waiting: boolean): void {
+    let racy = false;
+    if (this.options.watchesChanges)
+      for (const file of listed) {
+        if (this.tracked.get(file.path)?.stat === statOf(file)) continue;
+        this.namedSinceLastSweep.add(file.path);
+        racy ||= !this.adopting.has(file.path);
+      }
     if (waiting) this.sweepIn(SETTLE_MS);
+    else if (racy) this.sweepIn(RACY_MS);
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
@@ -1379,7 +1435,7 @@ class Engine {
     { coalesceKey, idleMs, overwrote = {}, targets = [] }: ClaimOptions,
     pending: string[] = [],
   ): Promise<{ id: string } | null> {
-    await this.sweep(new Set(paths.map((path) => this.logPath(path))));
+    await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     const taken = await this.takeClaimed(who, paths, overwrote);
     this.markWentAhead(pending);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
@@ -1706,12 +1762,23 @@ class Engine {
 
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
   noteChange(path: string): void {
-    const absolute = resolve(this.dir, path);
-    if (!affectsProjectSignatureByName(this.dir, absolute)) return;
-    const named = relative(this.dir, absolute).split(sep).join("/");
-    if (!this.records(named)) return;
-    this.namedSinceLastSweep.add(named);
+    const named = this.projectPathOf(path);
+    if (named === null) return;
+    for (const kept of KEPT_HIDDEN_PATHS)
+      if (kept.startsWith(`${named}/`)) this.namedSinceLastSweep.add(kept);
+    if (affectsProjectSignatureByName(this.dir, join(this.dir, named)) && this.records(named))
+      this.namedSinceLastSweep.add(named);
     this.sweepIn(20);
+  }
+
+  /** `path` relative to the project, as the folder's own path or its real one names it; null when outside both. */
+  projectPathOf(path: string): string | null {
+    for (const root of [this.dir, this.realDir].filter(Boolean)) {
+      const inside = relative(root, resolve(root, path));
+      if (inside && !inside.startsWith("..") && !isAbsolute(inside))
+        return inside.split(sep).join("/");
+    }
+    return null;
   }
 
   noteUnseen(): void {
@@ -1721,7 +1788,9 @@ class Engine {
 
   async sweepListing(
     asItStands: "every" | ReadonlySet<string>,
+    reads: "named" | "all",
   ): Promise<{ scope: Set<string> | null; listed: ListedFile[] }> {
+    if (reads === "all") this.nextSweepReadsAll = true;
     const scope = this.takeScope();
     if (scope && asItStands !== "every") for (const path of asItStands) scope.add(path);
     try {
@@ -1751,11 +1820,16 @@ class Engine {
     return false;
   }
 
+  notedDue = 0;
   sweepIn(ms: number): void {
-    if (this.notedTimer || this.closed) return;
+    if (this.closed) return;
+    const due = Date.now() + ms;
+    if (this.notedTimer && this.notedDue <= due) return;
+    clearTimeout(this.notedTimer ?? undefined);
+    this.notedDue = due;
     this.notedTimer = setTimeout(() => {
       this.notedTimer = null;
-      this.background(() => this.sweep());
+      this.background(() => this.sweep(new Set(), Infinity, "named"));
     }, ms);
     this.notedTimer.unref?.();
   }
@@ -1971,7 +2045,6 @@ class Engine {
   /** Writes one project file (null deletes it), first leaving the running operation's receipt for its echo. */
   async writeProjectFile(path: string, hash: string | null): Promise<void> {
     this.assertWritable();
-    this.namedSinceLastSweep.add(path);
     const absPath = join(this.dir, path);
     const { writeToken } = this;
     if (writeToken) {
