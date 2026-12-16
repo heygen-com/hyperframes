@@ -284,7 +284,7 @@ describe("shutter phase", () => {
 });
 
 /** A card that slides across a 4-read shutter while `change(card, j)` runs at read `j`. */
-function slidingCard(change: (card: HTMLElement, j: number) => void) {
+function slidingCard(change: (card: HTMLElement, j: number) => void, reads = 4) {
   const scene = document.createElement("div");
   const card = scene.appendChild(document.createElement("div"));
   const count = card.appendChild(document.createElement("span"));
@@ -297,7 +297,7 @@ function slidingCard(change: (card: HTMLElement, j: number) => void) {
     seek: () => change(card, j++),
     restore: () => undefined,
     t: 1,
-    reads: 4,
+    reads,
     ...shutterTimes(240, null, 30),
     taps: 8,
     frameW: 1000,
@@ -318,6 +318,15 @@ describe("movers whose own pixels change in the shutter", () => {
       if (count) count.textContent = String(j);
     });
     expect(frame?.repaints).toBe(true);
+  });
+
+  it("flags text that changes and changes back between the sampled reads", () => {
+    const setText = (pattern: string) => (card: HTMLElement, j: number) => {
+      const count = card.querySelector("span");
+      if (count) count.textContent = pattern[j] ?? "";
+    };
+    expect(slidingCard(setText("1121"))?.repaints).toBe(true);
+    expect(slidingCard(setText("11213141"), 8)?.repaints).toBe(true);
   });
 
   it("flags opacity tweening on the mover, and a child moving inside it", () => {

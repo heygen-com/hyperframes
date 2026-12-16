@@ -217,14 +217,17 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
   const start = t + req.phaseSeconds;
   const poses = visible.map((): Affine[] => []);
   const looks = visible.map(() => new Set<string>());
+  const texts = visible.map(() => new Set<string>());
   const looked = new Set([0, Math.floor((reads - 1) / 2), reads - 1]);
   for (let j = 0; j < reads; j++) {
     seek(Math.max(0, start + (j / (reads - 1)) * shutter));
     r.reset();
     visible.forEach((el, i) => poses[i]?.push(r.pose(el)));
+    visible.forEach((el, i) => texts[i]?.add(el.textContent ?? ""));
     if (looked.has(j)) visible.forEach((el, i) => looks[i]?.add(paintState(el)));
   }
   (req.restore ?? seek)(t);
+  const repaints = visible.map((_, i) => (looks[i]?.size ?? 0) > 1 || (texts[i]?.size ?? 0) > 1);
   r.reset();
   const frames = visible.map((el, i) => {
     const pad = req.pads?.get(el) ?? 0;
@@ -243,7 +246,7 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
       h,
       origin: [ox, oy] as [number, number],
       now: grow(pose),
-      repaints: (looks[i]?.size ?? 0) > 1,
+      repaints: repaints[i] === true,
       taps:
         req.taps === null
           ? autoTaps(path, w, h, req.frameW, req.frameH)
