@@ -1,4 +1,3 @@
-import { PREVIEW_FOR_ANOTHER_SITE_META } from "@hyperframes/core/studio-preview-mark";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
@@ -68,16 +67,15 @@ describe("the refusal page's post to Studio", () => {
     const from = html.indexOf("<script>") + "<script>".length;
     return html.slice(from, html.indexOf("</script>", from));
   };
-  const posts = async (page: Response) => {
-    const html = await page.text();
-    const posted: unknown[] = [];
-    const meta = html.includes(`<meta name="${PREVIEW_FOR_ANOTHER_SITE_META}">`);
-    const doc = { querySelector: () => (meta ? {} : null) };
-    new Function("window", "document", "parent", scriptOf(html))({}, doc, {
-      postMessage: (data: unknown) => posted.push(data),
-    });
+  const postsOf = (html: string) => {
+    const posted: unknown[][] = [];
+    new Function("window", "parent", scriptOf(html))(
+      {},
+      { postMessage: (...sent: unknown[]) => posted.push(sent) },
+    );
     return posted;
   };
+  const posts = async (page: Response) => postsOf(await page.text());
   const busy = () => new Response("busy", { status: 503, headers: { "Retry-After": "2" } });
   const load = (site: string) => ({ "sec-fetch-dest": "iframe", "sec-fetch-site": site });
   const told = {
@@ -87,20 +85,26 @@ describe("the refusal page's post to Studio", () => {
     retryAfter: 2,
   };
 
-  // fails without the fix: a refused frame load from another site was told the refusal, status and Retry-After.
-  it("tells Studio's own frame the refusal and its retry, and a frame on another site nothing", async () => {
+  // fails without the fix: the refusal went to any parent ("*"), so another site could be told its status and wait.
+  it("tells only the server's own origin, and a frame on another site nothing", async () => {
     const at = "http://127.0.0.1/api/projects/p/preview";
     const direct = (site: string) =>
       posts(refusedFramePage(new Request(at, { headers: load(site) }), busy(), "/api/runtime.js"));
-    expect(await direct("same-origin")).toEqual([told]);
+    expect(await direct("same-origin")).toEqual([[told, "http://127.0.0.1"]]);
     expect(await direct("cross-site")).toEqual([]);
     const app = new Hono();
     app.use("/preview", answerRefusedFrameWithPage("/api/runtime.js"));
     app.get("/preview", busy);
     const viaApi = async (site: string) =>
       posts(await app.request("/preview", { headers: load(site) }));
-    expect(await viaApi("same-origin")).toEqual([told]);
+    expect(await viaApi("same-origin")).toEqual([[told, "http://localhost"]]);
     expect(await viaApi("cross-site")).toEqual([]);
+  });
+
+  it("tells no one when there is no origin to send to", async () => {
+    const noUrl = { url: "", headers: new Headers(load("same-origin")) } as Request;
+    expect(await posts(refusedFramePage(noUrl, busy(), "/api/runtime.js"))).toEqual([]);
+    expect(postsOf(previewErrorPage(503, "/api/runtime.js", 2))).toEqual([]);
   });
 });
 

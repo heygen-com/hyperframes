@@ -1,7 +1,6 @@
 import type { Context, Next } from "hono";
 import { markForAnotherSite, previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
-  PREVIEW_FOR_ANOTHER_SITE_META,
   refusedPreviewMessage,
   STUDIO_PREVIEW_ERROR_MESSAGE,
   STUDIO_PREVIEW_ERRORS,
@@ -16,6 +15,7 @@ export function previewRefusalPage(
   message: string,
   runtimeUrl: string,
   retryAfterS?: number,
+  studioOrigin?: string,
 ): string {
   const script = JSON.stringify(message).replace(/</g, "\\u003c");
   const retry =
@@ -23,7 +23,10 @@ export function previewRefusalPage(
   const told = `{source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:${script}${
     retryAfterS === undefined ? "" : `,retryAfter:${retryAfterS}`
   }}`;
-  const tell = `if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage(${told},"*")}catch(_){}`;
+  const tell =
+    studioOrigin === undefined
+      ? ""
+      : `try{parent.postMessage(${told},${JSON.stringify(studioOrigin).replace(/</g, "\\u003c")})}catch(_){}`;
   return `<!doctype html><meta charset="utf-8"><script>window.${STUDIO_PREVIEW_ERRORS}=[${script}];${retry}${tell}</script>${previewRuntimeTag(runtimeUrl)}<p>${htmlText(message)}</p>`;
 }
 
@@ -53,8 +56,22 @@ const OLD_BODY_HEADERS = [
   "last-modified",
 ];
 
-export function previewErrorPage(status: number, runtimeUrl: string, retryAfterS?: number): string {
-  return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS);
+export function previewErrorPage(
+  status: number,
+  runtimeUrl: string,
+  retryAfterS?: number,
+  studioOrigin?: string,
+): string {
+  return previewRefusalPage(refusedPreviewMessage(status), runtimeUrl, retryAfterS, studioOrigin);
+}
+
+function originOf(url: string): string | undefined {
+  try {
+    const { origin } = new URL(url);
+    return origin === "null" ? undefined : origin;
+  } catch {
+    return undefined;
+  }
 }
 
 export function refusedFramePage(request: Request, answer: Response, runtimeUrl: string): Response {
@@ -65,12 +82,13 @@ export function refusedFramePage(request: Request, answer: Response, runtimeUrl:
   headers.set("cache-control", "no-store");
   dropUnsent(answer);
   const retryAfterS = retryAfterSeconds(answer.headers.get("retry-after"));
-  const page = previewErrorPage(answer.status, runtimeUrl, retryAfterS);
   const forAnotherSite = documentFromAnotherSite({
     fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
     host: request.headers.get("host") ?? urlHost(request.url),
     referer: request.headers.get("referer") ?? undefined,
   });
+  const studioOrigin = forAnotherSite ? undefined : originOf(request.url);
+  const page = previewErrorPage(answer.status, runtimeUrl, retryAfterS, studioOrigin);
   return new Response(forAnotherSite ? markForAnotherSite(page) : page, {
     status: answer.status,
     headers,

@@ -140,7 +140,9 @@ describe("a shadow reload a host refused busy outside the Studio API", () => {
 async function sealedHostRefusal(retryAfter: string) {
   const { iframe } = sealedPreviewFrame();
   watchPreviewFrame(iframe);
+  const studio = "http://localhost:3000";
   const frameLoad = {
+    url: `${studio}/api/projects/p/preview`,
     headers: new Headers({ "sec-fetch-dest": "iframe", "sec-fetch-site": "same-origin" }),
   } as Request;
   const busy = new Response("Studio is busy", {
@@ -151,8 +153,10 @@ async function sealedHostRefusal(retryAfter: string) {
   const script = new DOMParser()
     .parseFromString(html, "text/html")
     .querySelector("script:not([src])")!.textContent!;
+  // As a browser delivers it: only to a parent at the origin the page names.
   const parent = {
-    postMessage: (data: unknown) =>
+    postMessage: (data: unknown, target: string) =>
+      target === studio &&
       window.dispatchEvent(
         new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data }),
       ),
