@@ -1,6 +1,6 @@
 // The HyperFrames plan and credits the signed-in account holds, and the web pages that change them.
 import { randomUUID } from "node:crypto";
-import { AuthClient, buildAuthHeaders } from "../auth/client.js";
+import { AuthClient, bearerHeaders, buildAuthHeaders } from "../auth/client.js";
 import { oauthIdentity } from "../auth/config.js";
 import {
   persistVerifiedOAuthSession,
@@ -9,7 +9,7 @@ import {
   toStoredUserInfo,
 } from "../auth/oauth.js";
 import { envCredentialVar, resolveCredential, type ResolvedCredential } from "../auth/resolver.js";
-import { readStoreSnapshot } from "../auth/store.js";
+import { readStore, readStoreSnapshot } from "../auth/store.js";
 import { refreshIfNeeded, resolveCloudAuthHeaders, resolveCloudBaseUrl } from "../cloud/auth.js";
 import { trackBillingCheckoutReturnRefused } from "../telemetry/events.js";
 import { normalizeSkillSlug } from "../telemetry/skill.js";
@@ -33,9 +33,55 @@ export const billingBaseUrl = () => resolveCloudBaseUrl().replace("://api.", ":/
 const timeoutOrStop = (ms: number, stop?: AbortSignal) =>
   stop ? AbortSignal.any([stop, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms);
 
+export type AcceptedLogin = { loginId: string; accessToken: string };
+
+export type WorkspaceFact = { state: "confirmed" | "elsewhere" | "unknown"; login: AcceptedLogin };
+
+// A re-save or a rotation of the same login is a new login here: it has to earn its own proof.
+// What billing reads as: the saved login it bound (checked on every use), or a credential no sign-in replaces.
+export type ReadAs = AcceptedLogin | ResolvedCredential;
+
+const isCredential = (as: ReadAs): as is ResolvedCredential => "type" in as;
+
+// A login that is never the saved one: a run that could not bind reads nothing.
+const NO_LOGIN: AcceptedLogin = { loginId: "", accessToken: "" };
+
+export async function bindBillingLogin(): Promise<ReadAs> {
+  try {
+    const credential = await refreshIfNeeded(await resolveCredential());
+    if (credential.type !== "oauth" || envCredentialVar(credential.source)) return credential;
+    const saved = (await readStore()).credentials.oauth;
+    if (!saved?.login_id || saved.access_token !== credential.access_token) return credential;
+    return { loginId: saved.login_id, accessToken: saved.access_token };
+  } catch {
+    return NO_LOGIN;
+  }
+}
+
+async function assertCurrent(login: ReadAs | undefined): Promise<void> {
+  if (!login || isCredential(login)) return;
+  const saved = (await readStore()).credentials.oauth;
+  if (saved?.login_id !== login.loginId || saved.access_token !== login.accessToken) {
+    throw new Error("the saved sign-in changed since it was accepted");
+  }
+}
+
+async function headersFor(login: AcceptedLogin): Promise<Record<string, string>> {
+  await assertCurrent(login);
+  return bearerHeaders(login.accessToken);
+}
+
+const resolveHeaders = (as?: ReadAs) => {
+  if (!as) return resolveCloudAuthHeaders();
+  return isCredential(as) ? Promise.resolve(buildAuthHeaders(as)) : headersFor(as);
+};
+
 // A token refresh can't take the stop signal: overlapping callers share the one in-flight refresh.
-async function authHeadersUnlessStopped(stop?: AbortSignal): Promise<Record<string, string>> {
-  if (!stop) return resolveCloudAuthHeaders();
+async function authHeadersUnlessStopped(
+  stop?: AbortSignal,
+  login?: ReadAs,
+): Promise<Record<string, string>> {
+  if (!stop) return resolveHeaders(login);
   stop.throwIfAborted();
   let onAbort = () => {};
   const stopped = new Promise<never>((_, reject) => {
@@ -43,41 +89,45 @@ async function authHeadersUnlessStopped(stop?: AbortSignal): Promise<Record<stri
     stop.addEventListener("abort", onAbort, { once: true });
   });
   try {
-    return await Promise.race([resolveCloudAuthHeaders(), stopped]);
+    return await Promise.race([resolveHeaders(login), stopped]);
   } finally {
     stop.removeEventListener("abort", onAbort);
   }
 }
 
-async function getBilling(route: string, stop?: AbortSignal, credential?: ResolvedCredential) {
-  const headers = credential ? buildAuthHeaders(credential) : await authHeadersUnlessStopped(stop);
+async function getBilling(route: string, stop?: AbortSignal, login?: ReadAs) {
   const res = await fetch(`${billingBaseUrl()}/v1/payment/hyperframes/${route}`, {
-    headers: { ...headers, accept: "application/json" },
+    headers: { ...(await authHeadersUnlessStopped(stop, login)), accept: "application/json" },
     signal: timeoutOrStop(15_000, stop),
   });
   const body: unknown = await res.json().catch(() => null);
+  await assertCurrent(login);
   return { res, data: isRecord(body) && isRecord(body.data) ? body.data : body };
 }
 
-export async function readPlan(
-  stop?: AbortSignal,
-  credential?: ResolvedCredential,
-): Promise<Plan | null> {
+export async function readPlan(stop?: AbortSignal, login?: ReadAs): Promise<Plan | null> {
   try {
-    const { res, data } = await getBilling("subscription", stop, credential);
-    if (!res.ok || !isRecord(data)) return null;
-    const usage = isRecord(data.usage) ? data.usage : {};
+    const { res, data } = await getBilling("subscription", stop, login);
+    if (!res.ok || !isPlanAnswer(data)) return null;
+    const { usage } = data;
     // studio-contracts' BillingSubscription: `subscription` is null on Free; an unpaid placeholder still names a plan.
     const sub = isRecord(data.subscription) ? data.subscription : null;
     const paid = !!sub && !UNPAID.has(String(sub.status));
     return {
       plan: paid ? String(sub.plan_name ?? "paid") : "none",
-      credits: Number(usage.remaining_units ?? 0) || 0,
+      credits: usage.remaining_units,
       canBuyAddons: data.can_buy_addons === true,
     };
   } catch {
     return null;
   }
+}
+
+function isPlanAnswer(
+  data: unknown,
+): data is Record<string, unknown> & { usage: { remaining_units: number } } {
+  if (!isRecord(data) || !("subscription" in data) || !isRecord(data.usage)) return false;
+  return Number.isFinite(data.usage.remaining_units);
 }
 
 const webBase = () => "https://hyperframes.studio";
@@ -88,31 +138,35 @@ const PAGES = { plans: plansUrl, credits: creditsUrl, manage: manageUrl };
 
 export const MANAGE_LABEL = "Manage or cancel your plan:";
 
-async function accountRequest(credential?: ResolvedCredential, stop?: AbortSignal) {
-  const headers = credential ? buildAuthHeaders(credential) : await resolveCloudAuthHeaders();
-  const bound = AbortSignal.timeout(5_000);
-  return {
-    headers: { ...headers, accept: "application/json" },
-    signal: stop ? AbortSignal.any([stop, bound]) : bound,
-  };
-}
-
-async function signedInSpace(
-  credential?: ResolvedCredential,
-  stop?: AbortSignal,
-): Promise<string | undefined> {
+async function signedInSpace(stop?: AbortSignal, login?: ReadAs): Promise<string | undefined> {
   try {
-    const res = await fetch(
-      `${billingBaseUrl()}/v1/pacific/account.get`,
-      await accountRequest(credential, stop),
-    );
-    const body: unknown = await res.json().catch(() => null);
-    const data = isRecord(body) && isRecord(body.data) ? body.data : null;
-    const id = data && isRecord(data.space_info) ? data.space_info.space_id : undefined;
-    return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id) ? id : undefined;
+    const bound = AbortSignal.timeout(5_000);
+    const res = await fetch(`${billingBaseUrl()}/v1/pacific/account.get`, {
+      headers: { ...(await resolveHeaders(login)), accept: "application/json" },
+      signal: stop ? AbortSignal.any([stop, bound]) : bound,
+    });
+    const id = res.ok ? spaceIdOf(await res.json().catch(() => null)) : undefined;
+    await assertCurrent(login);
+    return id;
   } catch {
     return undefined;
   }
+}
+
+function spaceIdOf(body: unknown): string | undefined {
+  const data = isRecord(body) && isRecord(body.data) ? body.data : null;
+  const id = data && isRecord(data.space_info) ? data.space_info.space_id : undefined;
+  return typeof id === "string" && /^[a-zA-Z0-9-]{1,64}$/.test(id) ? id : undefined;
+}
+
+async function ownWorkspaceFact(
+  login: AcceptedLogin,
+  username: string,
+  stop?: AbortSignal,
+): Promise<WorkspaceFact> {
+  const space = await signedInSpace(stop, login);
+  const state = space === undefined ? "unknown" : space === username ? "confirmed" : "elsewhere";
+  return { state, login };
 }
 
 /** Own-space sign-in: `switching` runs once the store accepts the login, `saveFailed` as soon as saving it fails. */
@@ -121,14 +175,14 @@ export async function signInToOwnSpace(
   stop: AbortSignal,
   switching: () => void,
   saveFailed?: () => void,
-): Promise<boolean> {
+): Promise<WorkspaceFact | null> {
   const credential = await refreshIfNeeded(await resolveCredential());
-  if (credential.type !== "oauth" || envCredentialVar(credential.source)) return false;
+  if (credential.type !== "oauth" || envCredentialVar(credential.source)) return null;
   const snapshot = await readStoreSnapshot();
   const started = credential.storeGeneration ?? snapshot.generation;
   const priorOAuth = snapshot.generation === started ? snapshot.store.credentials.oauth : undefined;
   const { username } = await new AuthClient().getCurrentUser(credential);
-  if (!username) return false;
+  if (!username) return null;
   const issuer = oauthIdentity();
   const { tokens, user } = await startAuthorizationCodeFlow({
     workspaceHint: username,
@@ -137,9 +191,10 @@ export async function signInToOwnSpace(
     signal: stop,
     persist: false,
   });
+  let loginId: string;
   try {
     stop.throwIfAborted();
-    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+    loginId = await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
       signal: stop,
       onAccepted: switching,
       ...(priorOAuth ? { priorOAuth } : {}),
@@ -152,7 +207,7 @@ export async function signInToOwnSpace(
     }
     throw err;
   }
-  return (await signedInSpace(undefined, stop)) === username;
+  return ownWorkspaceFact({ loginId, accessToken: tokens.access_token }, username, stop);
 }
 
 export function checkoutSkill(named?: unknown, projectDir = process.cwd()): string | undefined {
@@ -173,7 +228,7 @@ export async function pageUrl(
     rs?: string;
     skill?: string;
     base?: string;
-    credential?: ResolvedCredential;
+    credential?: ReadAs;
   } = {},
   stop?: AbortSignal,
 ): Promise<string> {
@@ -187,7 +242,7 @@ export async function pageUrl(
   if (fields.feature) url.searchParams.set("feature", fields.feature);
   if (fields.rs) url.searchParams.set("rs", fields.rs);
   if (kind === "credits" && !fields.base) url.hash = "packs";
-  const space = await signedInSpace(fields.credential, stop);
+  const space = await signedInSpace(stop, fields.credential);
   if (space) url.searchParams.set("workspace_hint", space);
   return url.toString();
 }
@@ -208,9 +263,9 @@ export interface Offer {
 const int = (v: unknown) =>
   Number.isSafeInteger(v) && (v as number) > 0 ? (v as number) : undefined;
 
-export async function readOffer(stop?: AbortSignal): Promise<Offer> {
+export async function readOffer(stop?: AbortSignal, login?: ReadAs): Promise<Offer> {
   try {
-    const { res, data } = await getBilling("plans", stop);
+    const { res, data } = await getBilling("plans", stop, login);
     if (!res.ok || !isRecord(data)) return {};
     const plans = Array.isArray(data.plans) ? data.plans.filter(isRecord) : [];
     const pro = plans.find((p) => p.plan_name === "pro" && p.period === "month");
@@ -275,6 +330,7 @@ export class CheckoutError extends Error {
   constructor(
     readonly reason: CheckoutFailure,
     message: string,
+    readonly answered = true,
   ) {
     super(message);
     this.name = "CheckoutError";
@@ -298,7 +354,7 @@ export async function createCheckout(
   kind: "plans" | "credits",
   offer: Offer,
   missing?: number,
-  source: { skill?: string; baseline?: number; stop?: AbortSignal; onDispatch?: () => void } = {},
+  source: CheckoutSending & { skill?: string; baseline?: number } = {},
 ): Promise<string> {
   const addon = kind === "credits" ? offer.addon : undefined;
   if (kind === "credits" && !addon)
@@ -324,19 +380,27 @@ export async function createCheckout(
     // A server whose allow-list lacks the plans page still sells Pro; X-HeyGen-Source still names the CLI.
     const refused = error instanceof CheckoutError && error.reason === "checkout_rejected";
     if (!refused || !RETURN_REFUSED.test(error.message)) throw error;
+    source.onDispatch?.(false);
     trackBillingCheckoutReturnRefused();
     return postCheckout("checkout", pro(), source);
   }
 }
 
+type CheckoutSending = {
+  stop?: AbortSignal;
+  login?: ReadAs;
+  onDispatch?: (sent: boolean) => void;
+};
+
 async function postCheckout(
   route: string,
   body: Record<string, unknown>,
-  source: { stop?: AbortSignal; onDispatch?: () => void },
+  source: CheckoutSending,
 ): Promise<string> {
   const { stop } = source;
-  const auth = await authHeadersUnlessStopped(stop);
-  source.onDispatch?.();
+  const auth = await authHeadersUnlessStopped(stop, source.login);
+  stop?.throwIfAborted();
+  source.onDispatch?.(true);
   const res = await fetch(`${billingBaseUrl()}/v1/payment/hyperframes/${route}`, {
     method: "POST",
     headers: { ...auth, accept: "application/json", "content-type": "application/json" },
@@ -346,17 +410,45 @@ async function postCheckout(
     throw new CheckoutError(
       "checkout_network",
       `Could not reach HeyGen to open a checkout: ${error instanceof Error ? error.message : String(error)}`,
+      false,
     );
   });
   const reply: unknown = await res.json().catch(() => null);
   const data = isRecord(reply) && isRecord(reply.data) ? reply.data : reply;
   const url = res.ok && isRecord(data) ? stripeCheckoutUrl(data.url) : undefined;
+  if (url) await assertLinkLogin(source.login);
   if (url) return url;
   throw checkoutRefusal(res.status, reply);
 }
 
+/** Every hand-off of a checkout link checks its login here; the checkout itself may already exist. */
+export async function assertLinkLogin(login?: ReadAs): Promise<void> {
+  if (await isLoginCurrent(login)) return;
+  throw new CheckoutError(
+    "checkout_network",
+    "Your saved sign-in changed while the checkout was being created, so its link is not opened; it may still exist.",
+    false,
+  );
+}
+
+export const isLoginCurrent = (login?: ReadAs) =>
+  assertCurrent(login).then(
+    () => true,
+    () => false,
+  );
+
+// Only a client error with a readable body is HeyGen saying no; anything else leaves the checkout unknown.
 function checkoutRefusal(status: number, reply: unknown): CheckoutError {
-  const body = isRecord(reply) ? reply : {};
+  const reasoned =
+    isRecord(reply) && (typeof reply.message === "string" || typeof reply.code === "number");
+  if (status < 400 || status >= 500 || !reasoned) {
+    return new CheckoutError(
+      "checkout_network",
+      `HeyGen's answer to the checkout was unclear (HTTP ${status}); it may still have been created.`,
+      false,
+    );
+  }
+  const body = reply as Record<string, unknown>;
   if (status === 403 && body.code === ROLE_BELOW_ADMIN)
     return new CheckoutError("checkout_team_role", TEAM_ROLE);
   const why = typeof body.message === "string" ? body.message.slice(0, 200) : `HTTP ${status}`;
