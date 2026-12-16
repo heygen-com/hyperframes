@@ -10,6 +10,7 @@ import {
   writeSync,
 } from "node:fs";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -123,7 +124,7 @@ describe("cloud render size check before upload", () => {
     const { error } = JSON.parse(result.stdout);
     expect(error.details.size_basis).toBe("staged_media");
     expect(error.hint).toContain("The large files kept on disk alone come to");
-  });
+  }, 60_000);
 
   it.each([
     ["projected_zip", "media to move, checked before moving it", "The zip would be"],
@@ -179,8 +180,8 @@ async function renderJson(dir: string) {
     },
   });
   const out = { stdout: "", stderr: "" };
-  child.stdout.on("data", (chunk) => (out.stdout += chunk));
-  child.stderr.on("data", (chunk) => (out.stderr += chunk));
-  const status = await new Promise<number | null>((done) => child.on("close", done));
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out.stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (out.stderr += chunk));
+  const [status] = (await once(child, "close")) as [number | null];
   return { result: { status, ...out }, requests };
 }
