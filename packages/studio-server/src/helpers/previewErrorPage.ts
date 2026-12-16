@@ -1,6 +1,7 @@
 import type { Context, Next } from "hono";
 import { previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
+  PREVIEW_FOR_ANOTHER_SITE_META,
   refusedPreviewMessage,
   STUDIO_PREVIEW_ERROR_MESSAGE,
   STUDIO_PREVIEW_ERRORS,
@@ -22,7 +23,7 @@ export function previewRefusalPage(
   const told = `{source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:${script}${
     retryAfterS === undefined ? "" : `,retryAfter:${retryAfterS}`
   }}`;
-  const tell = `try{parent.postMessage(${told},"*")}catch(_){}`;
+  const tell = `if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage(${told},"*")}catch(_){}`;
   return `<!doctype html><meta charset="utf-8"><script>window.${STUDIO_PREVIEW_ERRORS}=[${script}];${retry}${tell}</script>${previewRuntimeTag(runtimeUrl)}<p>${htmlText(message)}</p>`;
 }
 

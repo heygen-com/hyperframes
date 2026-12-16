@@ -397,11 +397,12 @@ export function useShadowPreviewReload({
     [onShadowIframeLoad, failShadow],
   );
   const failShadowRef = useRef(failShadow);
+  const shadowFrameGenRef = useRef(0);
   failShadowRef.current = failShadow;
   useMountEffect(() =>
     onFrameRefused((iframe, refusal) => {
       if (iframe === shadowIframeRef.current)
-        failShadowRef.current(shadowGenRef.current, refusal.message);
+        failShadowRef.current(shadowFrameGenRef.current, refusal.message);
     }),
   );
 
@@ -451,6 +452,7 @@ export function useShadowPreviewReload({
 
   const setShadowIframeNode = useCallback((node: HTMLIFrameElement | null) => {
     shadowIframeRef.current = node;
+    shadowFrameGenRef.current = shadowGenRef.current;
     if (node) noteFrameAdded(node);
     if (node) hyperframesPlayerOf(node)?.toggleAttribute("inert", true);
     const gen = budgetGenRef.current;

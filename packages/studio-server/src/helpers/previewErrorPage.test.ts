@@ -62,6 +62,35 @@ async function overHttp(answer: Response): Promise<{ status: number; text: strin
   }
 }
 
+describe("the refusal page's post to Studio", () => {
+  const scriptOf = (html: string) => {
+    const from = html.indexOf("<script>") + "<script>".length;
+    return html.slice(from, html.indexOf("</script>", from));
+  };
+  const run = (servedToAnotherSite: boolean) => {
+    const posted: unknown[] = [];
+    const doc = { querySelector: () => (servedToAnotherSite ? {} : null) };
+    const page = previewErrorPage(503, "/api/runtime.js", 2);
+    new Function("window", "document", "parent", scriptOf(page))({}, doc, {
+      postMessage: (data: unknown) => posted.push(data),
+    });
+    return posted;
+  };
+
+  // fails without the fix: a page served to another site posted its refusal (a file name, for a too-large page) to it.
+  it("tells Studio the refusal and its retry, and tells a page served to another site nothing", () => {
+    expect(run(false)).toEqual([
+      {
+        source: "hf-preview",
+        type: "preview-error",
+        message: "The preview page could not be loaded (HTTP 503).",
+        retryAfter: 2,
+      },
+    ]);
+    expect(run(true)).toEqual([]);
+  });
+});
+
 describe("refusedFramePage", () => {
   const frame = new Request("http://127.0.0.1/api/projects/p/preview", {
     headers: { "sec-fetch-dest": "iframe" },

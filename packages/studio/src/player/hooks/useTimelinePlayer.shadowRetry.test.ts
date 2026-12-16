@@ -134,36 +134,66 @@ describe("a shadow reload a host refused busy outside the Studio API", () => {
   });
 });
 
+/** A sealed frame whose page is the one `refusedFramePage` made of a host's busy 503: its script posts to Studio. */
+async function sealedHostRefusal(retryAfter: string) {
+  const { iframe } = sealedPreviewFrame();
+  watchPreviewFrame(iframe);
+  const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
+  const busy = new Response("Studio is busy", {
+    status: 503,
+    headers: { "Retry-After": retryAfter },
+  });
+  const html = await refusedFramePage(frameLoad, busy, "/api/runtime.js").text();
+  const script = new DOMParser()
+    .parseFromString(html, "text/html")
+    .querySelector("script:not([src])")!.textContent!;
+  const parent = {
+    postMessage: (data: unknown) =>
+      window.dispatchEvent(
+        new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data }),
+      ),
+  };
+  const runPage = () =>
+    act(() => new Function("window", "document", "parent", script)({}, document, parent));
+  return { iframe, runPage };
+}
+
 // fails without the fix: Studio's default sealed frame cannot be read, so a refused reload was never asked again.
 describe("a sealed shadow reload a host refused busy outside the Studio API", () => {
   it("hears the refusal over the preview channel and asks again after the host's Retry-After", async () => {
     const { getApi, onPreviewReloadFailed } = beginReload();
     const gen = shadows(getApi().previewSlots)[0]!.gen;
-    const { iframe } = sealedPreviewFrame();
-    watchPreviewFrame(iframe);
+    const { iframe, runPage } = await sealedHostRefusal("2");
     act(() => getApi().setShadowIframeNode(iframe));
-    const frameLoad = { headers: new Headers({ "sec-fetch-dest": "iframe" }) } as Request;
-    const busy = new Response("Studio is busy", { status: 503, headers: { "Retry-After": "2" } });
-    const html = await refusedFramePage(frameLoad, busy, "/api/runtime.js").text();
-    const page = new DOMParser().parseFromString(html, "text/html");
-    const parent = {
-      postMessage: (data: unknown) =>
-        window.dispatchEvent(
-          new MessageEvent("message", { source: iframe.contentWindow, origin: "null", data }),
-        ),
-    };
-    act(() =>
-      new Function("window", "parent", page.querySelector("script:not([src])")!.textContent!)(
-        {},
-        parent,
-      ),
-    );
+    runPage();
     act(() => getApi().onShadowIframeLoad(gen));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1_999));
     expect(shadows(getApi().previewSlots)).toHaveLength(0);
     act(() => void vi.advanceTimersByTime(1));
     expect(shadows(getApi().previewSlots)[0]!.gen).toBeGreaterThan(gen);
+  });
+
+  it("asks again when the refusal is heard before, or without, the frame's load", async () => {
+    const { getApi } = beginReload();
+    const gen = shadows(getApi().previewSlots)[0]!.gen;
+    const { iframe, runPage } = await sealedHostRefusal("2");
+    act(() => getApi().setShadowIframeNode(iframe));
+    runPage();
+    act(() => void vi.advanceTimersByTime(2_000));
+    expect(shadows(getApi().previewSlots)[0]!.gen).toBeGreaterThan(gen);
+  });
+
+  // fails without the fix: an older frame's late refusal failed the newer reload that replaced it.
+  it("leaves a newer reload alone when the frame it replaced is refused late", async () => {
+    const { getApi, onPreviewReloadFailed } = beginReload();
+    const { iframe, runPage } = await sealedHostRefusal("2");
+    act(() => getApi().setShadowIframeNode(iframe));
+    act(() => getApi().refreshPlayer());
+    const newer = shadows(getApi().previewSlots);
+    runPage();
+    expect(onPreviewReloadFailed).not.toHaveBeenCalled();
+    expect(shadows(getApi().previewSlots)).toEqual(newer);
   });
 });
 
