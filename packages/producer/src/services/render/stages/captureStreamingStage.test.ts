@@ -58,7 +58,7 @@ const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelSt
 // Which phase the wedged worker reports. frame_capture = past init, wedged in
 // a capture call (the watchdog's job); session_init = still booting (not).
 let hangParallelPhase: "session_init" | "frame_capture" = "frame_capture";
-let failWorkerTransient = false;
+let scriptedPoolFailure: ((hooks?: WorkerFailureHooks) => Promise<never>) | undefined;
 let workerFailurePageErrors: string[] = [];
 // Parallel capture that reports this many frames, advancing the clock by parallelFrameMs each.
 let parallelFrames = 0;
@@ -223,6 +223,36 @@ function replayParallelFrameTicks(onProgress: ((progress: unknown) => void) | un
 }
 
 // Replays parallelStops: the failure reaches the worker-failure hook, then the pool rejects.
+// A peer's protocol timeout reaches the hook first; the pool then names the busy page.
+type WorkerFailureHooks = { onWorkerFailure?: (failure: Error) => void };
+
+async function rejectAfterWorkerTransient(hooks?: WorkerFailureHooks): Promise<never> {
+  // One worker's Chrome died: the hook gets the original failure, then the pool rejects with its flattened summary.
+  // That order is the engine's, pinned by parallelCoordinator.test.ts "createPoolFailureHandler"; this only replays it.
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  injectedWorkerFailure = new CaptureFailure({
+    kind: "transient_browser",
+    message: "Protocol error (Page.captureScreenshot): Target closed",
+    pageErrorLines: workerFailurePageErrors,
+  });
+  hooks?.onWorkerFailure?.(injectedWorkerFailure);
+  throw new Error(
+    "[Parallel] Capture failed: Worker 1: Protocol error (Page.captureScreenshot): Target closed",
+  );
+}
+
+async function rejectWithBusyPageAfterPeerTimeout(hooks?: WorkerFailureHooks): Promise<never> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  hooks?.onWorkerFailure?.(
+    new CaptureFailure({ kind: "protocol_timeout", message: "Runtime.callFunctionOn timed out" }),
+  );
+  throw new CaptureFailure({
+    kind: "authoring",
+    message: "[Parallel] Capture failed: Worker 0: busy",
+    cause: new PageScriptBusyError(45_000, { step: "seeking the timeline" }),
+  });
+}
+
 async function replayStoppedCapture(
   signal: AbortSignal | undefined,
   onProgress: ((progress: unknown) => void) | undefined,
@@ -435,23 +465,7 @@ mock.module("@hyperframes/engine", () => ({
     if (parallelIsScripted()) {
       return replayStoppedCapture(signal, onProgress, onFrameBuffer, hooks);
     }
-    if (failWorkerTransient) {
-      // One worker's Chrome died. The engine reports the ORIGINAL failure
-      // through the hook, then the pool rejects with its flattened summary.
-      // That ordering is the engine's contract, pinned without a browser by
-      // parallelCoordinator.test.ts "createPoolFailureHandler"; this mock
-      // only replays it.
-      const { CaptureFailure } = await import("@hyperframes/engine");
-      injectedWorkerFailure = new CaptureFailure({
-        kind: "transient_browser",
-        message: "Protocol error (Page.captureScreenshot): Target closed",
-        pageErrorLines: workerFailurePageErrors,
-      });
-      hooks?.onWorkerFailure?.(injectedWorkerFailure);
-      throw new Error(
-        "[Parallel] Capture failed: Worker 1: Protocol error (Page.captureScreenshot): Target closed",
-      );
-    }
+    if (scriptedPoolFailure) return scriptedPoolFailure(hooks);
     if (hangParallelUntilAbort) {
       onProgress?.({
         totalFrames: 100,
@@ -787,6 +801,25 @@ describe("runCaptureStreamingStage", () => {
 
     expect((caught as Error).name).not.toBe("ParallelCaptureStallError");
     expect((caught as Error).message).toContain("kept the page busy");
+  });
+
+  it("fails on the busy page the pool names, over a peer's timeout its hook reported first", async () => {
+    scriptedPoolFailure = rejectWithBusyPageAfterPeerTimeout;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(isPageScriptBusyError(caught)).toBe(true);
+    expect((caught as Error).message).not.toContain("timed out");
   });
 
   describe("a system sleep during capture", () => {
@@ -1350,7 +1383,7 @@ describe("runCaptureStreamingStage", () => {
     // in the ordered writer until the watchdog relabelled it a stall a minute
     // later; the original transient error — the one the orchestrator knows how
     // to retry — was lost.
-    failWorkerTransient = true;
+    scriptedPoolFailure = rejectAfterWorkerTransient;
     reorderAbortCalls.length = 0;
     const prev = process.env.HF_DE_STALL_MS;
     process.env.HF_DE_STALL_MS = "600000";
@@ -1369,7 +1402,7 @@ describe("runCaptureStreamingStage", () => {
     } catch (error) {
       caught = error;
     } finally {
-      failWorkerTransient = false;
+      scriptedPoolFailure = undefined;
       if (prev === undefined) delete process.env.HF_DE_STALL_MS;
       else process.env.HF_DE_STALL_MS = prev;
     }
@@ -1385,7 +1418,7 @@ describe("runCaptureStreamingStage", () => {
   });
 
   it("reports the script's page errors when a worker dies in a streaming render", async () => {
-    failWorkerTransient = true;
+    scriptedPoolFailure = rejectAfterWorkerTransient;
     workerFailurePageErrors = ["[Browser:PAGEERROR] ReferenceError: gsap is not defined"];
     const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
     const cfg = { forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 };
@@ -1402,7 +1435,7 @@ describe("runCaptureStreamingStage", () => {
     } catch (error) {
       caught = error;
     } finally {
-      failWorkerTransient = false;
+      scriptedPoolFailure = undefined;
       workerFailurePageErrors = [];
     }
 

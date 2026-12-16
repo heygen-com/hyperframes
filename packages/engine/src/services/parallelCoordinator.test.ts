@@ -30,6 +30,7 @@ import {
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
 import { CaptureFailure } from "./captureFailure.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("mergeWorkerFrames", () => {
   it("moves only the listed frames, leaving any other file in a worker's folder behind", async () => {
@@ -773,20 +774,37 @@ describe("isPoolFatalWorkerFailure", () => {
 
 describe("poolRepresentativeFailure", () => {
   const failure = (kind: CaptureFailure["kind"]) => new CaptureFailure({ kind, message: kind });
+  const busyPage = () =>
+    new CaptureFailure({
+      kind: "authoring",
+      message: "busy",
+      cause: new PageScriptBusyError(45_000),
+    });
 
-  it("names the worker whose page stalled, though a peer's timeout reached the pool first", () => {
-    const timeout = failure("timeout");
-    const busyPage = failure("authoring");
-    expect(poolRepresentativeFailure([{ failure: timeout }, { failure: busyPage }], timeout)).toBe(
-      busyPage,
-    );
-  });
+  it.each(["cancelled", "protocol_timeout", "transient_browser"] as const)(
+    "names the busy page over a first %s failure the shared abort caused",
+    (kind) => {
+      const first = failure(kind);
+      const busy = busyPage();
+      expect(poolRepresentativeFailure([{ failure: first }, { failure: busy }], first)).toBe(busy);
+    },
+  );
 
-  it("keeps the first fatal failure when no page is at fault", () => {
-    const first = failure("timeout");
-    expect(poolRepresentativeFailure([{ failure: failure("io") }, { failure: first }], first)).toBe(
-      first,
-    );
+  it.each(["memory_exhaustion", "verification", "io", "unknown", "authoring"] as const)(
+    "keeps a first %s failure, a cause of its own, over the busy page",
+    (kind) => {
+      const first = failure(kind);
+      expect(poolRepresentativeFailure([{ failure: first }, { failure: busyPage() }], first)).toBe(
+        first,
+      );
+    },
+  );
+
+  it("never lets an authoring failure that is not the busy page replace a timeout", () => {
+    const first = failure("protocol_timeout");
+    expect(
+      poolRepresentativeFailure([{ failure: first }, { failure: failure("authoring") }], first),
+    ).toBe(first);
   });
 });
 

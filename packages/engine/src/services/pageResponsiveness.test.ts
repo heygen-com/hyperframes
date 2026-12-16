@@ -92,10 +92,20 @@ describe("watchPageResponsive", () => {
       Page,
       "createCDPSession"
     >;
-    const redraw = () =>
-      listeners.get("Runtime.bindingCalled")?.({ name: HF_PAGE_PROGRESS_BINDING });
-    return { page, redraw };
+    const call = (name: string) => listeners.get("Runtime.bindingCalled")?.({ name });
+    return { page, redraw: () => call(HF_PAGE_PROGRESS_BINDING), call };
   }
+
+  it("counts silence through calls of a binding that is not the progress report", async () => {
+    const { page, call } = redrawingPage(() => new Promise(() => {}));
+    const onUnresponsive = vi.fn();
+    watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive });
+    for (let at = 0; at < 40_000; at += 10_000) {
+      call("anotherBinding");
+      await vi.advanceTimersByTimeAsync(10_000);
+    }
+    expect(onUnresponsive).toHaveBeenCalledTimes(1);
+  });
 
   it("ends a failed step's settle within its limit while redraws keep coming", async () => {
     const { page, redraw } = redrawingPage(
@@ -213,6 +223,18 @@ describe("watchPageResponsive", () => {
     expect(silentMs).toBeUndefined();
     await vi.advanceTimersByTimeAsync(3_000);
     expect(silentMs).toBeGreaterThanOrEqual(5_000);
+    watch.stop();
+  });
+
+  it("ends a stall check's probe started while the busy stack is read after a ping timed out", async () => {
+    const { page, redraw } = redrawingPage(timesOutAfter(31_500));
+    const watch = watchPageResponsive(page, { timeoutMs: 30_000, onUnresponsive: vi.fn() });
+    await vi.advanceTimersByTimeAsync(35_500);
+    redraw();
+    let silentMs: number | undefined;
+    void watch.silence().then((ms) => (silentMs = ms));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(silentMs).toBeDefined();
     watch.stop();
   });
 

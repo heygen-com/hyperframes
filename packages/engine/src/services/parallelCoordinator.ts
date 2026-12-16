@@ -43,7 +43,11 @@ import {
   isFatalCaptureFailure,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
-import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
+import {
+  isPageScriptBusyError,
+  sessionFailure,
+  stalledSessionFailure,
+} from "./pageResponsiveness.js";
 
 export interface WorkerTask {
   workerId: number;
@@ -1109,16 +1113,21 @@ function pageErrorLinesOf(session: CaptureSession): string[] {
   return session.browserConsoleBuffer.filter((line) => line.includes("PAGEERROR"));
 }
 
-/** A worker whose own page stalled the pool explains it; a peer's timeout is only the shared abort, even if first. */
+// What the shared abort does to the other workers; any other first failure is a cause of its own and stays first.
+const ABORT_CONSEQUENCES: ReadonlySet<CaptureFailure["kind"]> = new Set([
+  "cancelled",
+  "protocol_timeout",
+  "transient_browser",
+]);
+
+/** A page the watchdog found busy explains the pool's stop over a peer's failure that only the abort caused. */
 export function poolRepresentativeFailure(
   errors: readonly Pick<WorkerResult, "failure">[],
   firstFatal: CaptureFailure | undefined,
 ): CaptureFailure | undefined {
-  return (
-    errors.find((result) => result.failure?.kind === "authoring")?.failure ??
-    firstFatal ??
-    errors.find((result) => result.failure)?.failure
-  );
+  const busyPage = errors.find((result) => isPageScriptBusyError(result.failure))?.failure;
+  if (busyPage && (!firstFatal || ABORT_CONSEQUENCES.has(firstFatal.kind))) return busyPage;
+  return firstFatal ?? errors.find((result) => result.failure)?.failure;
 }
 
 /**
@@ -1356,32 +1365,24 @@ export async function executeParallelCapture(
 
   for (const task of tasks) workerProgress.set(task.workerId, 0);
 
+  const reportProgress = (
+    extra: { landedFrame?: LandedFrame; latestWorkerPhase?: ParallelWorkerPhaseDiagnostic } = {},
+  ) =>
+    onProgress?.({
+      totalFrames,
+      capturedFrames: Array.from(workerProgress.values()).reduce((a, b) => a + b, 0),
+      activeWorkers: tasks.length,
+      workerProgress: new Map(workerProgress),
+      ...extra,
+    });
   const onFrameCaptured = (workerId: number, _frameIndex: number, landedFrame?: LandedFrame) => {
     const current = workerProgress.get(workerId) || 0;
     workerProgress.set(workerId, current + 1);
-
-    if (onProgress) {
-      const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-      onProgress({
-        totalFrames,
-        capturedFrames,
-        activeWorkers: tasks.length,
-        workerProgress: new Map(workerProgress),
-        ...(landedFrame && { landedFrame }),
-      });
-    }
+    reportProgress(landedFrame && { landedFrame });
   };
   const onWorkerPhase = (diagnostic: ParallelWorkerPhaseDiagnostic) => {
     workerPhases.set(diagnostic.workerId, diagnostic);
-    if (!onProgress) return;
-    const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-    onProgress({
-      totalFrames,
-      capturedFrames,
-      activeWorkers: tasks.length,
-      workerProgress: new Map(workerProgress),
-      latestWorkerPhase: diagnostic,
-    });
+    reportProgress({ latestWorkerPhase: diagnostic });
   };
 
   const parallel = tasks.length > 1;

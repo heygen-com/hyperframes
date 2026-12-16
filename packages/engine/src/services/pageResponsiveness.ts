@@ -200,13 +200,13 @@ export function watchPageResponsive(
         },
       )
       .finally(() => {
-        if (pinging !== current || readingStack) return;
-        if (timedOut && !stopped) {
+        if (pinging !== current) return;
+        if (timedOut && !stopped && !readingStack) {
           ping(session, false);
           return;
         }
         pinging = null;
-        notify();
+        if (!readingStack) notify();
       });
     pinging = current;
   };
@@ -254,9 +254,12 @@ export function watchPageResponsive(
         const out = clock.idle(pingEveryMs);
         if (out >= pingEveryMs) return finish(out);
         // A timed-out ping is re-sent, so follow it: only an answer, the interval or a cancel ends the probe.
-        const follow = (answered: boolean) =>
-          answered ? finish(0) : probes.has(cancel) && void pinging?.then(follow);
-        void pinging!.then(follow);
+        const follow = (from: Promise<boolean>): void =>
+          void from.then((answered) => {
+            if (answered) return finish(0);
+            if (probes.has(cancel) && pinging && pinging !== from) follow(pinging);
+          });
+        follow(pinging!);
         wait = setTimeout(
           () => finish(idleAfter(false)),
           Math.ceil(pingEveryMs - out) + TIMER_EARLY_MS,
