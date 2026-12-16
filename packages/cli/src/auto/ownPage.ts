@@ -25,8 +25,7 @@ async function servedWith(html: string, held: string[]): Promise<Served> {
   return { scripts: [...served.scripts, ...held, AFTER_MODULES_SCRIPT], metas: served.metas };
 }
 
-/** A pass that ended early is judged on the record so far; a record that cannot be read keeps nothing. */
-async function judgedSoFar(judge: () => Promise<void>): Promise<void> {
+async function judgedSoFarOrRefused(judge: () => Promise<void>): Promise<void> {
   try {
     await judge();
   } catch (err) {
@@ -91,7 +90,7 @@ export async function onOwnPage<T>(
     const refused = guard.failed(err);
     const page = opened;
     if (refused !== err || err instanceof Refused || !page) throw refused;
-    await judgedSoFar(() => judge(page, held));
+    await judgedSoFarOrRefused(() => judge(page, held));
     throw err;
   } finally {
     await browser?.close().catch(() => undefined);

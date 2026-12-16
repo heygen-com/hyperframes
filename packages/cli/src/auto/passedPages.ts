@@ -19,7 +19,6 @@ interface Passed {
 
 const given = (p: Placed) => (p.params && Object.keys(p.params).length ? p.params : null);
 
-/** What a look passed: the page, and the values the effect was given, which the page is made with. */
 const hashOf = (page: string, p: Placed) => {
   const values = given(p);
   const text = values ? `${page}\n${JSON.stringify(values)}` : page;
@@ -87,8 +86,7 @@ async function offOriginOut(work: Work, why: string, every: boolean): Promise<vo
   if (!every) await filledGaps(work).catch(() => []);
 }
 
-/** The gate ended without a verdict: only what a look passed stays, and nothing new fills the seconds. */
-async function uncheckedOut(work: Work, why: string): Promise<void> {
+async function onlyPassedKept(work: Work, why: string): Promise<void> {
   const out: Live[] = [];
   for (const one of (await liveNow(work)).filter(unseen))
     if (!(await putBack(work, one).catch(() => false))) out.push(one);
@@ -98,7 +96,6 @@ async function uncheckedOut(work: Work, why: string): Promise<void> {
 /**
  * `gate` run until Chrome asks for nothing off the page's origin: an effect on a page no look passed goes back to the
  * last page one did, or comes out. When no such page is left, or the gate is refused again, every effect comes out.
- * A gate that fails any other way leaves only what a look passed, then hands its failure on.
  */
 export async function originKept<T>(work: Work, gate: () => Promise<T>): Promise<T> {
   for (let tries = 1; ; tries += 1) {
@@ -109,7 +106,7 @@ export async function originKept<T>(work: Work, gate: () => Promise<T>): Promise
         await offOriginOut(work, err.message, tries > 1);
         continue;
       }
-      await uncheckedOut(work, `the final check did not finish: ${reasonOf(err)}`);
+      await onlyPassedKept(work, `the final check did not finish: ${reasonOf(err)}`);
       throw err;
     }
   }

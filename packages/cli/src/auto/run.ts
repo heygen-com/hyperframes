@@ -351,11 +351,11 @@ async function runSteps(
       await layers();
     }
 
-    const finished = await finishStep(
+    const account = await finishStep(
       work,
       [...left].map(([id, reason]) => ({ id, reason })),
     );
-    const done: Done = gate.notChecked ? { ...finished, not_checked: gate.notChecked } : finished;
+    const done: Done = gate.notChecked ? { ...account, not_checked: gate.notChecked } : account;
     await layers();
     emit(done);
     return done;
