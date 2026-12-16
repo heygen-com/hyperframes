@@ -233,10 +233,11 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-/** Locks this process holds or is taking, by real path, shared by every copy of this module loaded in it. */
-const heldHere = ((globalThis as { [key: symbol]: Set<string> | undefined })[
-  Symbol.for("hyperframes.history.heldHere")
-] ??= new Set<string>());
+const realPathsOfLocksThisProcessHoldsOrTakes = ((
+  globalThis as {
+    [key: symbol]: Set<string> | undefined;
+  }
+)[Symbol.for("hyperframes.history.heldHere")] ??= new Set<string>());
 
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   try {
@@ -252,8 +253,8 @@ async function attemptClaim(file: string, urlFile: string, deadline: number): Pr
   if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  // Nothing else in this process holds it, so a release that ran while its folder was away left it behind.
-  if (pid === process.pid) {
+  const leftByAReleaseWhileItsFolderWasAway = pid === process.pid;
+  if (leftByAReleaseWhileItsFolderWasAway) {
     await releaseOwn(file);
     return "retry";
   }
@@ -262,25 +263,24 @@ async function attemptClaim(file: string, urlFile: string, deadline: number): Pr
   return "wait";
 }
 
-/** attemptClaim while no other caller in this process holds the lock: one claim of it at a time per process. */
-async function attemptInProcess(
+async function attemptClaimUnlessHeldInThisProcess(
   held: string,
   file: string,
   urlFile: string,
   deadline: number,
 ): Promise<Attempt> {
-  if (heldHere.has(held)) {
+  if (realPathsOfLocksThisProcessHoldsOrTakes.has(held)) {
     if (Date.now() >= deadline)
       throw new HistoryBusyError(process.pid, await servedBy(file, urlFile, process.pid));
     return "wait";
   }
-  heldHere.add(held);
+  realPathsOfLocksThisProcessHoldsOrTakes.add(held);
   try {
     const next = await attemptClaim(file, urlFile, deadline);
-    if (next !== "claimed") heldHere.delete(held);
+    if (next !== "claimed") realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
     return next;
   } catch (error) {
-    heldHere.delete(held);
+    realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
     throw error;
   }
 }
@@ -302,7 +302,7 @@ export async function takeHistoryOwnership(
   for (;;) {
     let next: Attempt = "wait";
     try {
-      next = await attemptInProcess(held, file, urlFile, deadline);
+      next = await attemptClaimUnlessHeldInThisProcess(held, file, urlFile, deadline);
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
@@ -315,14 +315,14 @@ export async function takeHistoryOwnership(
     try {
       await releaseOwn(file);
     } finally {
-      heldHere.delete(held);
+      realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
     }
     throw error;
   }
   const release = async () => {
     if (await servedBy(file, urlFile, process.pid)) await rm(urlFile, { force: true });
     await releaseOwn(file);
-    heldHere.delete(held);
+    realPathsOfLocksThisProcessHoldsOrTakes.delete(held);
   };
   let released: Promise<void> | undefined;
   return () =>
