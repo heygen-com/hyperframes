@@ -86,6 +86,8 @@ export interface Done {
   run_id: string;
   library_version: string | null;
   library_serial: number | null;
+  /** Why the final browser pass did not finish, when it did not: only pages a look passed were kept. */
+  not_checked?: string;
 }
 
 /** Step finish: the run's account, and what was made kept beside the plan. */
