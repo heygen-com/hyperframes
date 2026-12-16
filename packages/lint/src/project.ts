@@ -988,14 +988,11 @@ const localStart = (file: TimingFile, el: Element) =>
 const localDuration = (file: TimingFile, el: Element) =>
   resolveReferencedDuration(file.doc, el, file.starts, new Set());
 
-/**
- * Audible media on the main timeline, walked from the root through the scenes it mounts. `origins`,
- * when given, gets each mounted file's local t=0 in global seconds.
- */
+/** Audible media on the main timeline, walked from the root through the scenes it mounts. */
 function collectMainTimelineAudio(
   projectDir: string,
   rootHtml: string,
-  origins?: Map<string, number>,
+  sceneStartsOut?: Map<string, number>,
 ): AudioSpan[] {
   const spans: AudioSpan[] = [];
   type Placement = { file: TimingFile; origin: number; slots: HostSlot[]; mounting: string[] };
@@ -1023,7 +1020,7 @@ function collectMainTimelineAudio(
       const file = src && !isUnresolvedAssetPlaceholder(src) && !isRemoteOrInlineUrl(src);
       const filePath = file ? resolveCompositionSrc(projectDir, src) : null;
       if (filePath && !at.mounting.includes(filePath)) {
-        if (!origins?.has(filePath)) origins?.set(filePath, inner.origin);
+        if (!sceneStartsOut?.has(filePath)) sceneStartsOut?.set(filePath, inner.origin);
         const read = readLinkedProjectFile(projectDir, filePath);
         if (read.kind === "file")
           mount(read.text, { ...inner, mounting: [...at.mounting, filePath] });
@@ -1083,7 +1080,6 @@ function audioSpanOf(
   };
 }
 
-/** narration.json against the clips and captions the project actually has; nothing without one. */
 function lintNarration(
   projectDir: string,
   indexPath: string,
