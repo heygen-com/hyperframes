@@ -6536,7 +6536,9 @@ export function initSandboxRuntimeModular(): void {
     const least = isWebKit()
       ? HTMLMediaElement.HAVE_CURRENT_DATA
       : HTMLMediaElement.HAVE_FUTURE_DATA;
-    if (el.readyState < least) return false;
+    return el.readyState >= least && buffersAhead(el);
+  };
+  const buffersAhead = (el: HTMLMediaElement): boolean => {
     const until = Math.min(el.currentTime + READY_AHEAD_SECONDS, el.duration) - 0.01;
     for (let i = 0; i < el.buffered.length; i++) {
       if (el.buffered.start(i) <= el.currentTime && el.buffered.end(i) >= until) return true;
@@ -6545,12 +6547,14 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
+  const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   type HoldWithoutData = {
     src: string;
     buffered: number;
     sinceMs: number;
     checkedTick: number;
     gaveUp?: boolean;
+    wokenBySeek?: boolean;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6574,6 +6578,14 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     hold.checkedTick = transportTickCount;
+    if (
+      !hold.wokenBySeek &&
+      now - hold.sinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS &&
+      buffersAhead(el)
+    ) {
+      hold.wokenBySeek = true;
+      el.currentTime = mediaElementTime(el.currentTime);
+    }
     hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
     return hold.gaveUp;
   };
