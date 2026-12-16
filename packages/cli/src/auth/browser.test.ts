@@ -6,8 +6,10 @@ const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
 const openState = vi.hoisted(() => ({ fail: "" }));
+const lateStop = vi.hoisted(() => ({ controller: undefined as AbortController | undefined }));
 vi.mock("open", () => ({
   default: async () => {
+    lateStop.controller?.abort();
     if (openState.fail) throw new Error(openState.fail);
   },
 }));
@@ -30,6 +32,18 @@ describe("openBrowser when the page has to be opened by hand", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: a stopped command still told the person to open the page by hand.
+  it("prints no manual instructions when the opener fails after the stop", async () => {
+    openState.fail = "spawn failed";
+    lateStop.controller = new AbortController();
+    try {
+      await openBrowser("https://example.com/page", lateStop.controller.signal);
+    } finally {
+      lateStop.controller = undefined;
+    }
+    expect(printed()).toBe("");
   });
 
   // fails without the fix: the address is printed as it arrived.

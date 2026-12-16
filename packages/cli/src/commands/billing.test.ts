@@ -43,6 +43,8 @@ const held = vi.hoisted(() => ({
   cleanup: undefined as Promise<void> | undefined,
   firstRead: undefined as Promise<null> | undefined,
   commit: undefined as Promise<boolean> | undefined,
+  dispatch: undefined as Promise<void> | undefined,
+  lastStop: undefined as AbortSignal | undefined,
 }));
 
 vi.mock("../telemetry/events.js", () => ({
@@ -102,6 +104,7 @@ function heldPollRead(stop?: AbortSignal) {
 }
 
 function planRead(stop?: AbortSignal) {
+  held.lastStop = stop;
   if (++plan.calls > 1 && held.stallPoll)
     return new Promise((resolve) => stop?.addEventListener("abort", () => resolve(null)));
   const scripted = scriptedRead(plan.calls);
@@ -171,6 +174,8 @@ vi.mock("../heygen/plan.js", async (importOriginal) => {
       return terminal.lands;
     },
     createCheckout: async (...args: unknown[]) => {
+      if (held.dispatch) await held.dispatch;
+      (args[3] as { onDispatch?: () => void } | undefined)?.onDispatch?.();
       const error = terminal.checkoutError;
       if (terminal.errorOnce) terminal.checkoutError = null;
       if (error) throw error;
@@ -236,6 +241,7 @@ afterEach(() => {
     cleanup: undefined,
     firstRead: undefined,
     commit: undefined,
+    dispatch: undefined,
   });
   vi.restoreAllMocks();
   consumeCommandResult();
@@ -274,7 +280,12 @@ describe("billing subscribe", () => {
         "plans",
         {},
         undefined,
-        { skill: "style-sampling", baseline: 0, stop: expect.any(AbortSignal) },
+        {
+          skill: "style-sampling",
+          baseline: 0,
+          stop: expect.any(AbortSignal),
+          onDispatch: expect.any(Function),
+        },
       ],
     ]);
   });
@@ -667,8 +678,27 @@ describe("billing from a team space", () => {
     held.own = { plan: "pro", credits: 500 };
     const printed = await addCredits("--needed", "400");
     expect(terminal.checkouts).toBe(0);
-    expect(printed).toContain("Your own workspace already covers this");
-    expect(printed).toContain("✓ Done: pro plan, 500 credits.");
+    expect(printed).toContain("✓ Already covered: pro plan, 500 credits.");
+  });
+
+  // fails without the fix: the command said the own workspace covered the run, then waited and timed out.
+  it("settles as covered when the own workspace's first read covers the run and later reads fail", async () => {
+    held.team = { plan: "pro", credits: 100 };
+    held.own = { plan: "pro", credits: 500 };
+    const own = held.own;
+    let ownReads = 0;
+    Object.defineProperty(held, "own", {
+      configurable: true,
+      get: () => (ownReads++ === 0 ? own : null),
+    });
+    try {
+      const printed = await addCredits("--needed", "400");
+      expect(printed).toContain("✓ Already covered: pro plan, 500 credits.");
+      expect(events.timeout).toEqual([]);
+      expect(consumeCommandResult().exitCode ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(held, "own", { configurable: true, writable: true, value: undefined });
+    }
   });
 
   it("waits for the person's own balance to grow, not past the team's", async () => {
@@ -862,7 +892,48 @@ describe("billing from a team space", () => {
     const run = await deadlineRun(["subscribe", "--timeout", "4"], answer);
     expect(run.settledByDeadline).toBe(true);
     expect(opened).toEqual([]);
+    expect(run.said).toContain("Time ran out before the plans page was ready");
+    expect(run.said).not.toContain("Still waiting on the plans page");
+  });
+
+  // fails without the fix: a checkout still waiting on its sign-in headers was reported as started.
+  it("does not report a checkout as started before it is dispatched", async () => {
+    never.paid = false;
+    held.dispatch = new Promise(() => undefined);
+    const run = await deadlineRun(["subscribe", "--timeout", "4"]);
+    expect(run.said).not.toContain("a checkout was started");
     expect(run.said).toContain("Still waiting on the plans page");
+  });
+
+  // fails without the fix: a request lost after dispatch cleared the record, as if no checkout could complete.
+  it("keeps a checkout lost in transit after dispatch reported as possibly completing", async () => {
+    never.paid = false;
+    const { CheckoutError } = await import("../heygen/plan.js");
+    terminal.checkoutError = new CheckoutError("checkout_network", "Could not reach HeyGen.");
+    const run = await deadlineRun(["subscribe", "--timeout", "4"]);
+    expect(run.said).toContain("it may still complete");
+  });
+
+  // fails without the fix: every two-second sleep left a listener on the run's stop signal.
+  it("leaves no abort listener behind for each poll", async () => {
+    never.paid = false;
+    const { getEventListeners } = await import("node:events");
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    held.reads = [{ plan: "none", credits: 0 }];
+    const done = runCommand(billing, { rawArgs: ["subscribe", "--timeout", "60"] }).catch(
+      () => undefined,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    const stop = held.lastStop as AbortSignal;
+    const early = getEventListeners(stop, "abort").length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    const later = getEventListeners(stop, "abort").length;
+    await vi.advanceTimersByTimeAsync(40_000);
+    await done;
+    vi.useRealTimers();
+    expect(later).toBe(early);
   });
 
   // fails without the fix: the command waited on the first plan read past its deadline.
@@ -929,6 +1000,19 @@ describe("billing from a team space", () => {
       expect(run.said).not.toContain("now uses your own workspace");
       expect(terminal.cleanedUp).toBe(false);
       expect(consumeCommandResult().exitCode).toBe(124);
+    });
+
+    // fails without the fix: a save whose workspace check failed was reported as using the own workspace.
+    it("says the workspace is unconfirmed when the saved sign-in's workspace check fails", async () => {
+      terminal.lands = false;
+      let commit!: (ok: boolean) => void;
+      const run = await ownSpaceDeadline(new Promise((resolve) => (commit = resolve)), () =>
+        commit(true),
+      );
+      expect(run.said).toContain(
+        "Your sign-in was saved, but which workspace it uses was not confirmed",
+      );
+      expect(run.said).not.toContain("now uses your own workspace");
     });
 
     it("says the sign-in now uses the own workspace when the save had already committed", async () => {
