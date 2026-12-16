@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 const home = mkdtempSync(join(tmpdir(), "hf-Bold-Light-Italic-home-"));
@@ -18,7 +18,7 @@ function facesOf(family: string, files: string[]) {
   mkdirSync(join(home, ".fonts"), { recursive: true });
   for (const file of files) writeFileSync(join(home, ".fonts", file), "");
   return locateSystemFontVariants(family)
-    .map((v) => `${v.path.split("/").pop()} ${v.weight} ${v.style}`)
+    .map((v) => `${basename(v.path)} ${v.weight} ${v.style}`)
     .sort();
 }
 
