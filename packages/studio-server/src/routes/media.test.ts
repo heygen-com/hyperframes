@@ -92,6 +92,38 @@ describe("registerMediaRoutes", () => {
     expect(probe).toHaveBeenCalledWith(join(projectDir, "assets", "clip.mp4"));
   });
 
+  it("finds a project file the disk names in another Unicode form", async () => {
+    const probe = vi.fn(async () => ({ kind: "video" as const }));
+    const { app, projectDir } = createAdapter(undefined, probe);
+    writeFileSync(join(projectDir, "assets", "Vídeo.mp4".normalize("NFD")), "");
+
+    const response = await app.request(
+      `http://localhost/projects/demo/media/metadata?path=${encodeURIComponent(`assets/${"Vídeo.mp4".normalize("NFC")}`)}`,
+    );
+
+    expect(response.status).toBe(200);
+    expect(probe).toHaveBeenCalledWith(join(projectDir, "assets", "Vídeo.mp4".normalize("NFD")));
+  });
+
+  it("refuses a name in another Unicode form that links out of the project", async () => {
+    const probe = vi.fn(async () => ({ kind: "video" as const }));
+    const { app, projectDir } = createAdapter(undefined, probe);
+    const outside = mkdtempSync(join(tmpdir(), "hf-media-outside-"));
+    tempProjectDirs.push(outside);
+    writeFileSync(join(outside, "secret.mp4"), "");
+    symlinkSync(
+      join(outside, "secret.mp4"),
+      join(projectDir, "assets", "Vídeo.mp4".normalize("NFD")),
+    );
+
+    const response = await app.request(
+      `http://localhost/projects/demo/media/metadata?path=${encodeURIComponent(`assets/${"Vídeo.mp4".normalize("NFC")}`)}`,
+    );
+
+    expect(response.status).not.toBe(200);
+    expect(probe).not.toHaveBeenCalled();
+  });
+
   it("finds a project file whose name holds %, # or ?", async () => {
     const probe = vi.fn(async () => ({ kind: "video" as const }));
     const { app, projectDir } = createAdapter(undefined, probe);

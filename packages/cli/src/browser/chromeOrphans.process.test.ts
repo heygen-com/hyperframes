@@ -51,11 +51,11 @@ function check(
     chrome: new Map<number, OwnedTestProcess>(),
     watchdog: new Map<number, OwnedTestProcess>(),
   };
-  const record = () => {
+  const record = async () => {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    for (const entry of testOwnedDescendants(child.pid!, /chrom/i))
+    for (const entry of await testOwnedDescendants(child.pid!, /chrom/i))
       seen.chrome.set(entry.pid, entry);
-    for (const entry of testOwnedDescendants(child.pid!, /^node/i))
+    for (const entry of await testOwnedDescendants(child.pid!, /^node/i))
       seen.watchdog.set(entry.pid, entry);
   };
   const done = new Promise<void>((resolve) => child.once("close", () => resolve()));
@@ -76,12 +76,12 @@ const parseOwned = (entries: { pid: number; started?: string }[]): OwnedTestProc
 
 it("leaves no Chrome process behind when the CLI is killed mid busy-loop", async () => {
   const run = check(project(true));
-  await waitForTestCondition(() => {
-    run.record();
+  await waitForTestCondition(async () => {
+    await run.record();
     return run.seen.chrome.size >= 3;
   }, 30_000);
   await new Promise((resolve) => setTimeout(resolve, 3_000));
-  run.record();
+  await run.record();
   run.child.kill("SIGKILL");
   await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.chrome.values()]), 30_000);
   await waitForTestCondition(() => testOwnedProcessesGone([...run.seen.watchdog.values()]), 30_000);
@@ -119,8 +119,8 @@ it("leaves no Chrome process behind when the CLI is killed mid-render", async ()
     "--quality",
     "draft",
   ]);
-  await waitForTestCondition(() => {
-    run.record();
+  await waitForTestCondition(async () => {
+    await run.record();
     return alive(run.seen.chrome.values()).length >= 3;
   }, 60_000);
   run.child.kill("SIGKILL");

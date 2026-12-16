@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { isCredentialOrToolStatePath } from "@hyperframes/core/safe-path";
+import { CREDENTIAL_FOLDERS, isStudioPrivatePath } from "@hyperframes/parsers/private-path";
 import {
   RECEIVED_STATE_ENV,
   isEnvOrGitPath,
@@ -101,6 +102,15 @@ describe("isCredentialOrToolStatePath", () => {
       "sub/.mcp.json",
     ]) {
       expect(isCredentialOrToolStatePath(path), path).toBe(true);
+    }
+  });
+
+  // fails without the fix: the project rule named only some of the key folders the outside rule leaves out.
+  it("keeps even media private in every key and credentials folder, at the root and deeper", () => {
+    for (const folder of CREDENTIAL_FOLDERS) {
+      for (const path of [`${folder}/logo.png`, `sub/${folder}/logo.png`]) {
+        expect(isStudioPrivatePath(path), path).toBe(true);
+      }
     }
   });
 
