@@ -1,8 +1,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
+import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoordinator.js";
+
+beforeAll(preloadParallelCoordinator, 60_000);
 
 const CODE = "COMPOSITION_SETUP_REJECTED";
 
