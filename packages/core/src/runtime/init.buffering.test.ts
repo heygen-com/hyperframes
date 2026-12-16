@@ -325,6 +325,18 @@ it("a clip the film plays on without is never sought while it plays", () => {
   expect(seeks).toEqual([]);
 });
 
+it("a clip that got no data while the film played on without it stays given up once the film would wait for it", () => {
+  const { voice, states, playFor } = playPodcast(0, "video", "", 10);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+  playFor(9);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation(() => false);
+
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(9.4);
+});
+
 it("a video a little behind the film is not sought when it starves or when it resumes", () => {
   const { voice, voiceReady, playFor } = playPodcast(0, "video");
   voiceReady.value = 4;

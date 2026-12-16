@@ -6578,16 +6578,21 @@ export function initSandboxRuntimeModular(): void {
       return false;
     }
     hold.checkedTick = transportTickCount;
-    if (
-      !hold.wokenBySeek &&
-      now - hold.sinceMs > WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS &&
-      buffersAhead(el)
-    ) {
-      hold.wokenBySeek = true;
-      el.currentTime = mediaElementTime(el.currentTime);
-    }
     hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
     return hold.gaveUp;
+  };
+
+  const wakeIfSuspended = (el: HTMLMediaElement): void => {
+    const hold = holdsWithoutData.get(el);
+    if (
+      !hold ||
+      hold.wokenBySeek ||
+      performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS ||
+      !buffersAhead(el)
+    )
+      return;
+    hold.wokenBySeek = true;
+    el.currentTime = mediaElementTime(el.currentTime);
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
@@ -6598,12 +6603,12 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
+              !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
               !pausedFrames.retained(el) &&
-              !webAudio.ownsElement(el) &&
-              !stoppedReceivingData(el),
+              !webAudio.ownsElement(el),
           )
           .map(({ el }) => el);
 
@@ -6816,6 +6821,7 @@ export function initSandboxRuntimeModular(): void {
       }
       // After media sync, so a clip that just fell due was asked to play, and fetch, before it holds.
       const notReady = mediaNotReadyAt(state.currentTime);
+      for (const el of notReady) wakeIfSuspended(el);
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);
