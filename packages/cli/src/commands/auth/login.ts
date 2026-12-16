@@ -151,7 +151,7 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   const issuer = pending ? issuerOf(pending) : captureIssuer();
   let tokens: OAuthTokens | null;
   try {
-    tokens = await deviceTokens(pending, started, priorOAuth?.login_id);
+    tokens = await deviceTokens(pending, started, priorOAuth);
   } catch (err) {
     trackAuthLoginFailed("device", await reportDeviceFailure(err, pending));
     return failCommand();
@@ -283,7 +283,7 @@ async function reportDeviceFailure(
 async function deviceTokens(
   pending: PendingDeviceLogin | null,
   started: string,
-  priorLoginId?: string,
+  priorOAuth?: OAuthTokens,
 ): Promise<OAuthTokens | null> {
   if (pending) {
     if (!showable(pending, Date.now())) {
@@ -301,7 +301,7 @@ async function deviceTokens(
   }
   if (isManagedCloudSandbox()) {
     const issued = await issueDeviceAuthorization();
-    const res = await savePendingDeviceLogin(issued, started, priorLoginId);
+    const res = await savePendingDeviceLogin(issued, started, priorOAuth);
     if (!res.saved) throw new Error(DEVICE_SAVE_REFUSED[res.reason]);
     if (issued.expiresAt <= Date.now()) throw new Error(DEVICE_SAVE_REFUSED.expired);
     printDeviceChallenge(issued);

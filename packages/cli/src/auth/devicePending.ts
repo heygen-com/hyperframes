@@ -263,20 +263,10 @@ async function isExistingLivePending(
   return existing.expiresAt > clock();
 }
 
-// Unchanged since the attempt began, the store shows whether it began with an OAuth login.
-function recordPriorOAuth(
-  candidate: PendingDeviceLogin,
-  currentGen: string,
-  credentials: Credentials | undefined,
-): void {
-  if (candidate.priorLoginId || currentGen !== candidate.started) return;
-  candidate.priorHadOAuth = credentials?.oauth !== undefined;
-}
-
 export async function savePendingDeviceLogin(
   issued: IssuedDeviceAuthorization,
   started: string,
-  priorLoginId?: string,
+  priorOAuth?: OAuthTokens,
   now?: number | (() => number),
 ): Promise<SavePendingResult> {
   const clock = readClock(now);
@@ -284,7 +274,8 @@ export async function savePendingDeviceLogin(
   const candidate: PendingDeviceLogin = {
     ...issued,
     started,
-    ...(priorLoginId ? { priorLoginId } : {}),
+    ...(priorOAuth?.login_id ? { priorLoginId: priorOAuth.login_id } : {}),
+    priorHadOAuth: priorOAuth !== undefined,
     loginId: randomUUID(),
     clientId: issuer.client_id,
     tokenEndpoint: issuer.token_endpoint,
@@ -294,7 +285,6 @@ export async function savePendingDeviceLogin(
   return withCredentialStoreLock(async () => {
     if (candidate.expiresAt <= clock()) return { saved: false, reason: "expired" };
     const { generation: currentGen, store } = await readStoreSnapshotOrCorrupt();
-    recordPriorOAuth(candidate, currentGen, store?.credentials);
     if (!isPendingCurrent(candidate, currentGen, store?.credentials)) {
       return { saved: false, reason: "store_changed" };
     }

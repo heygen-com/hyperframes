@@ -2415,6 +2415,23 @@ describe("auth/oauth", () => {
       expect(events).toEqual(["in flight", "send", "idle", "in flight", "send"]);
     });
 
+    // fails without the fix: the handoff saved the code's first interval, not the slower one asked for.
+    it("hands the slower interval a slow_down asked for to the idle mark", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const marked: number[] = [];
+      const replies = [
+        Response.json({ error: "slow_down" }, { status: 429, headers: { "retry-after": "25" } }),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-slow"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => replies.shift()!,
+        afterUnredeemedPoll: async (interval: number) => void marked.push(interval),
+      });
+      expect(marked).toEqual([25]);
+    });
+
     // fails without the fix: the 429 status alone read as slow down, and the next poll redeemed the code.
     it("keeps a request timeout as unknown when a 429 reply's body never arrives", async () => {
       const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {

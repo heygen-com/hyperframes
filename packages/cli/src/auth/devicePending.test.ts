@@ -485,6 +485,14 @@ describe("single-lock devicePending handoff", () => {
     });
   });
 
+  // fails without the fix: an API-key-only write before the save was refused, though poll and commit accept it.
+  it("saves the handoff when only an API key was written after the attempt began", async () => {
+    const started = await storeGeneration();
+    await updateStore(started, async () => ({ api_key: "key-1" }));
+    const res = await savePendingDeviceLogin(sampleIssued(), started);
+    expect(res).toMatchObject({ saved: true, pending: { priorHadOAuth: false } });
+  });
+
   // fails without the fix: the poll refused an API-key-only write that the commit accepts.
   it("lets the poll and the commit both accept a write that saves only an API key", async () => {
     const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
