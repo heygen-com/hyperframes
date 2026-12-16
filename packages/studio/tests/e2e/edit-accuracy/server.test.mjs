@@ -29,7 +29,7 @@ describe("starting the bench's Studio server", () => {
   it("asks with the key the printed link carries", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-bench-server-"));
     const cli = join(root, "cli.cjs");
-    const key = "a".repeat(64);
+    const key = `9999999999.${"a".repeat(32)}`;
     writeFileSync(
       cli,
       `const server = require("node:http").createServer((req, res) => {

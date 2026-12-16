@@ -129,3 +129,31 @@ export function withStudioKey(url: string, key: string | null): string {
   const [base, hash] = at < 0 ? [url, ""] : [url.slice(0, at), url.slice(at)];
   return `${base}${base.includes("?") ? "&" : "?"}${STUDIO_KEY_PARAM}=${key}${hash}`;
 }
+
+export const STUDIO_LINK_LIFETIME_MS = 60 * 60 * 1000;
+const LINK_CODE_SHAPE = /^(\d{10,13})\.([0-9a-f]{32})$/;
+
+const linkMac = (key: string, expires: string) =>
+  createHmac("sha256", key)
+    .update(`hyperframes studio link\n${expires}`)
+    .digest("hex")
+    .slice(0, 32);
+
+/** A code for the printed Studio link that any of this user's CLI processes can mint, valid for an hour. */
+export function studioLinkCode(key: string, now = Date.now()): string {
+  const expires = String(Math.floor((now + STUDIO_LINK_LIFETIME_MS) / 1000));
+  return `${expires}.${linkMac(key, expires)}`;
+}
+
+export function studioLinkCodeState(
+  code: string | null | undefined,
+  key: string,
+  now = Date.now(),
+): "valid" | "expired" | "invalid" {
+  const parts = LINK_CODE_SHAPE.exec(code ?? "");
+  if (!parts) return "invalid";
+  const [, expires = "", mac = ""] = parts;
+  const expected = Buffer.from(linkMac(key, expires));
+  if (!timingSafeEqual(Buffer.from(mac), expected)) return "invalid";
+  return Number(expires) * 1000 > now ? "valid" : "expired";
+}

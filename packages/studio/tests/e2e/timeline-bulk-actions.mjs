@@ -18,7 +18,12 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
 import { resolveChromeExecutable } from "./chrome-executable.mjs";
-import { studioClientKey, studioKeyHeaders, withStudioKey } from "@hyperframes/core/preview-proof";
+import {
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  withStudioKey,
+} from "@hyperframes/core/preview-proof";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../../../cli/dist/cli.js");
 const SOURCE = process.env.BULK_PROJECT_DIR;
@@ -108,9 +113,12 @@ async function openStudio() {
   page.on("pageerror", (e) => page.pageErrors.push(String(e).slice(0, 300)));
   page.on("console", (m) => m.type() === "error" && page.pageErrors.push(m.text().slice(0, 300)));
   await page.evaluateOnNewDocument(installProbe, BACKGROUND.source);
-  await page.goto(withStudioKey(`${ORIGIN}/#project/${projectId}`, STUDIO_KEY), {
-    waitUntil: "domcontentloaded",
-  });
+  await page.goto(
+    withStudioKey(`${ORIGIN}/#project/${projectId}`, STUDIO_KEY && studioLinkCode(STUDIO_KEY)),
+    {
+      waitUntil: "domcontentloaded",
+    },
+  );
   await page.waitForSelector("button[data-clip]");
   await settle(page);
   return page;

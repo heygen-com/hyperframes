@@ -5,7 +5,12 @@ import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { studioClientKey, studioKeyHeaders, withStudioKey } from "@hyperframes/core/preview-proof";
+import {
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  withStudioKey,
+} from "@hyperframes/core/preview-proof";
 import type { Readable } from "node:stream";
 
 export const examples: Example[] = [
@@ -923,7 +928,7 @@ function previewBaseUrl(port: number, host = "127.0.0.1"): string {
 function absolutePreviewUrl(port: number, path: string, host = "127.0.0.1"): string {
   if (/^https?:\/\//.test(path)) return path;
   const url = `${previewBaseUrl(port, host)}${path.startsWith("/") ? path : `/${path}`}`;
-  return withStudioKey(url, currentStudioKey());
+  return withStudioKey(url, currentStudioLinkCode());
 }
 
 function hasExplicitPreviewPort(argv: string[]): boolean {
@@ -1281,9 +1286,9 @@ function compactSelectionPayload(selection: StudioSelectionSnapshot): CompactSel
 export function studioDeepLink(
   url: string,
   projectName: string,
-  key: string | null = currentStudioKey(),
+  code: string | null = currentStudioLinkCode(),
 ): string {
-  return withStudioKey(`${url}/#project/${encodeURIComponent(projectName)}`, key);
+  return withStudioKey(`${url}/#project/${encodeURIComponent(projectName)}`, code);
 }
 
 let fallbackStudioKey: string | undefined;
@@ -1292,14 +1297,16 @@ export function currentStudioKey(): string {
   return studioClientKey() ?? (fallbackStudioKey ??= randomBytes(32).toString("hex"));
 }
 
+export const currentStudioLinkCode = () => studioLinkCode(currentStudioKey());
+
 export function studioSummaryUrls(
   projectName: string,
   serverUrl: string,
-  key: string | null = currentStudioKey(),
+  code: string | null = currentStudioLinkCode(),
 ): { serverUrl: string; studioUrl: string } {
   return {
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, projectName, key),
+    studioUrl: studioDeepLink(serverUrl, projectName, code),
   };
 }
 

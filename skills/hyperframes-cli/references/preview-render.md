@@ -18,12 +18,12 @@ Hot-reloads on file changes. A background preview opens Studio in the default br
 When handing a project back to the user, use the Studio project URL that `preview` printed (`studioUrl` in its `--json` result), not the source `index.html` path. It has this shape:
 
 ```text
-http://localhost:<port>/?hf_key=<key>#project/<project-name>
+http://localhost:<port>/?hf_key=<code>#project/<project-name>
 ```
 
-Copy it as printed; treat `index.html` as source-code context, not the preview surface. The `hf_key` part is the key the preview asks for: without it the page only says to open the printed link. Run `npx hyperframes preview --status --json` to print the link again.
+Copy it as printed; treat `index.html` as source-code context, not the preview surface. The `hf_key` code is what lets the browser in, and it expires after an hour: hand over a link printed in the last hour, and run `npx hyperframes preview --status --json` for a fresh one.
 
-Three ways a handed URL turns out dead — check all before handing it back: the URL is missing its `#project/<project-name>` hash (Studio loads but has no project to open), it is missing its `hf_key`, or the server is not actually running. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell; `--background` remains the clearest explicit form. Verify the printed URL returns HTTP 200, keep it alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Use the printed URL as-is: HyperFrames URL-encodes project names that contain route metacharacters.
+Three ways a handed URL turns out dead — check all before handing it back: the URL is missing its `#project/<project-name>` hash (Studio loads but has no project to open), its `hf_key` is missing or more than an hour old, or the server is not actually running. Bare `preview` automatically creates a managed persistent session in a non-TTY agent shell; `--background` remains the clearest explicit form. Verify the printed URL returns HTTP 200, keep it alive for the whole review, and stop it explicitly with `npx hyperframes preview --stop` afterward. The desktop app can't edit a project while its preview runs; `npx hyperframes open` stops the background preview before handing the project over. Use the printed URL as-is: HyperFrames URL-encodes project names that contain route metacharacters.
 
 ### Agent context from Studio selection
 

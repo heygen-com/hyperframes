@@ -400,7 +400,7 @@ async function connect(
   const server = await historyDeps.findServer(projectDir);
   if (server) {
     const route = (path: string) => studioApiUrl(server, `history${path}`);
-    // 404, silent or gone since the scan: no preview keeps this history; the engine's lock guards the rest.
+    // 404, 401 (no key this CLI can send), silent or gone: no preview serves this history; the engine's lock guards the rest.
     const answer = {
       headers: studioKeyHeaders(),
       signal: AbortSignal.timeout(historyDeps.previewAnswerMs),
@@ -409,7 +409,8 @@ async function connect(
       (response) => response.status,
       () => 404,
     );
-    if (status !== 404) return { owner: previewOwner(route), turn: await readTurn(projectDir) };
+    if (status !== 404 && status !== 401)
+      return { owner: previewOwner(route), turn: await readTurn(projectDir) };
   }
   return directOwner(projectDir, ownerWaitMs);
 }

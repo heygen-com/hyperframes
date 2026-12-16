@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { studioLinkCode } from "@hyperframes/core/preview-proof";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
 import {
   cleanupStudioServerRoot,
@@ -79,49 +80,85 @@ describe("a preview started with a Studio key", () => {
 
   it("refuses a wrong key in the header, the cookie or the link", async () => {
     const wrong = "b".repeat(64);
-    const headers = { host: "localhost:3002" };
+    const headers = { host: "localhost:3002", "sec-fetch-site": "same-origin" };
     const viaHeader = { ...headers, "x-hyperframes-studio-key": wrong };
     expect((await send(project(), { headers: viaHeader })).status).toBe(401);
-    const viaCookie = { ...headers, cookie: `hf_studio_key=${wrong}` };
+    const viaCookie = { ...headers, cookie: `hf_studio_3002=${wrong}` };
     expect((await send(project(), { headers: viaCookie })).status).toBe(401);
-    const page = await send(`/?hf_key=${wrong}`, {
-      headers: { ...headers, "sec-fetch-dest": "document" },
-    });
-    expect(page.status).toBe(401);
-    expect(page.headers.get("set-cookie")).toBeNull();
+    const forged = `${studioLinkCode(KEY).split(".")[0]}.${"0".repeat(32)}`;
+    for (const code of [wrong, KEY, forged]) {
+      const page = await send(`/?hf_key=${code}`, { headers });
+      expect(page.status).toBe(401);
+      expect(page.headers.get("set-cookie")).toBeNull();
+    }
   });
 
-  it("answers the CLI that sends the key in its header", async () => {
+  it("answers the CLI that sends the user's key in its header", async () => {
     const headers = { host: "127.0.0.1:3002", "x-hyperframes-studio-key": KEY };
     expect((await send(project(), { headers })).status).toBe(200);
   });
 
-  it("keeps the key from the printed link in a cookie and drops it from the address", async () => {
-    const opened = await send(`/?hf_key=${KEY}`, {
+  it("trades the printed link for a key made at this start, kept in a cookie for this port", async () => {
+    const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, {
       headers: { host: "localhost:3002", "sec-fetch-dest": "document", "sec-fetch-site": "none" },
     });
     expect(opened.status).toBe(200);
     const cookie = opened.headers.get("set-cookie") ?? "";
-    expect(cookie).toContain(`hf_studio_key=${KEY}`);
+    const session = /hf_studio_3002=([0-9a-f]{64})/.exec(cookie)?.[1] ?? "";
+    expect(session).not.toBe("");
+    expect(session).not.toBe(KEY);
     expect(cookie).toMatch(/HttpOnly/i);
     expect(cookie).toMatch(/SameSite=Strict/i);
+    expect(cookie).not.toMatch(/Max-Age|Expires/i);
     const body = await opened.text();
     expect(body).toContain('location.replace("/" + location.hash)');
-    expect(body).not.toContain(KEY);
+    expect(body).not.toContain(session);
 
-    const shell = await send("/", {
-      headers: { host: "localhost:3002", cookie: `hf_studio_key=${KEY}` },
-    });
+    const page = { host: "localhost:3002", cookie: `hf_studio_3002=${session}` };
+    const shell = await send("/", { headers: { ...page, "sec-fetch-site": "same-origin" } });
     expect(shell.status).toBe(200);
-    expect(await shell.text()).toContain(`<meta name="x-hyperframes-studio-key" content="${KEY}">`);
-    const api = await send(project(), {
-      headers: { ...PAGE_HEADERS, cookie: `hf_studio_key=${KEY}` },
-    });
-    expect(api.status).toBe(200);
+    const html = await shell.text();
+    expect(html).toContain(`<meta name="x-hyperframes-studio-key" content="${session}">`);
+    expect(html).not.toContain(KEY);
+    const api = (site?: string) =>
+      send(project(), { headers: { ...page, ...(site && { "sec-fetch-site": site }) } });
+    expect((await api("same-origin")).status).toBe(200);
+    expect((await api("none")).status).toBe(200);
+    expect((await api("same-site")).status).toBe(401);
+    expect((await api("cross-site")).status).toBe(401);
+    expect((await api()).status).toBe(401);
+    const headerOnly = { host: "localhost:3002", "x-hyperframes-studio-key": session };
+    expect((await send(project(), { headers: headerOnly })).status).toBe(200);
   });
 
-  it("serves a request that carries the key in its address without a page in between", async () => {
-    const response = await send(`${project()}?hf_key=${KEY}`, {
+  it("ignores a cookie another port set", async () => {
+    const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, {
+      headers: { host: "localhost:3002" },
+    });
+    const session = /hf_studio_3002=([0-9a-f]{64})/.exec(opened.headers.get("set-cookie") ?? "");
+    const headers = {
+      host: "localhost:3002",
+      "sec-fetch-site": "same-origin",
+      cookie: `hf_studio_3005=${session?.[1]}`,
+    };
+    expect((await send(project(), { headers })).status).toBe(401);
+  });
+
+  it("refuses an expired link and says so", async () => {
+    const expired = studioLinkCode(KEY, Date.now() - 2 * 60 * 60 * 1000);
+    const page = await send(`/?hf_key=${expired}`, {
+      headers: { host: "localhost:3002", "sec-fetch-dest": "document" },
+    });
+    expect(page.status).toBe(401);
+    expect(await page.text()).toContain("This Studio link has expired");
+    const api = await send(project(), {
+      headers: { host: "localhost:3002", "x-hyperframes-studio-key": expired },
+    });
+    expect(await api.json()).toMatchObject({ why: "studio_link_expired" });
+  });
+
+  it("serves a request that carries a link code without a page in between", async () => {
+    const response = await send(`${project()}?hf_key=${studioLinkCode(KEY)}`, {
       headers: { host: "127.0.0.1:3002" },
     });
     expect(response.status).toBe(200);

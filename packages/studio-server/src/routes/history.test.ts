@@ -1,5 +1,10 @@
 // @vitest-environment node
-import { STUDIO_KEY_HEADER, studioClientKey } from "@hyperframes/core/preview-proof";
+import {
+  PREVIEW_NONCE_HEADER,
+  previewProof,
+  STUDIO_KEY_HEADER,
+  studioClientKey,
+} from "@hyperframes/core/preview-proof";
 import {
   existsSync,
   mkdirSync,
@@ -608,6 +613,15 @@ describe("history routes", () => {
     expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("A");
   });
 
+  it("send the Studio key only to an owner that proves it runs for this user", async () => {
+    const { projectDir, desktop, keys } = await ownedElsewhere(undefined, false);
+    writeFileSync(join(projectDir, "index.html"), "B");
+
+    await desktop("/claim", { label: "Color", paths: ["index.html"] });
+
+    expect(keys).toEqual([undefined]);
+  });
+
   it("trust the owner's address only when it is loopback and names the live owner", async () => {
     for (const said of [{ url: "http://example.com/history" }, { pid: process.pid + 1 }]) {
       const { historyRoot, ownerUrl, desktop } = await ownedElsewhere();
@@ -640,7 +654,7 @@ describe("history routes", () => {
 });
 
 /** A project whose history a served Studio API owns, and a second host (as Desktop) that finds it busy. */
-async function ownedElsewhere(advertised?: string) {
+async function ownedElsewhere(advertised?: string, proves = true) {
   const projectDir = tempDir("hf-history-owned-");
   writeFileSync(join(projectDir, "index.html"), "A");
   const historyRoot = tempDir("hf-history-owned-root-");
@@ -657,6 +671,12 @@ async function ownedElsewhere(advertised?: string) {
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const body = chunks.length ? Buffer.concat(chunks) : undefined;
     const headers = req.headers as Record<string, string>;
+    if (req.url === "/__hyperframes_config") {
+      const config = { isHyperframes: true };
+      const at = { address: req.socket.localAddress ?? "", port: req.socket.localPort ?? 0 };
+      const proof = proves ? previewProof(headers[PREVIEW_NONCE_HEADER], at, config) : null;
+      return void res.end(JSON.stringify({ ...config, ...(proof && { proof }) }));
+    }
     keys.push(headers[STUDIO_KEY_HEADER]);
     const reply = await served.request(req.url ?? "/", { method: req.method, headers, body });
     res.writeHead(reply.status, Object.fromEntries(reply.headers));

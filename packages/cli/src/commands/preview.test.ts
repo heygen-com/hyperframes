@@ -235,9 +235,10 @@ describe("Studio handoff URLs", () => {
     );
   });
 
-  it("hands every launch the same key, so a reloaded tab keeps working after a restart", () => {
-    expect(currentStudioKey()).toMatch(/^[0-9a-f]{64}$/);
-    expect(currentStudioKey()).toBe(currentStudioKey());
+  it("puts a code that expires in the link, never the user's key", () => {
+    const link = studioDeepLink("http://127.0.0.1:3002", "demo");
+    expect(link).toMatch(/^http:\/\/127\.0\.0\.1:3002\/\?hf_key=\d+\.[0-9a-f]{32}#project\/demo$/);
+    expect(link).not.toContain(currentStudioKey());
   });
 });
 
@@ -740,7 +741,9 @@ describe("foreground preview JSON", () => {
         port: 4567,
         pid: 4321,
         serverUrl: "http://127.0.0.1:4567",
-        studioUrl: `http://127.0.0.1:4567/?hf_key=${currentStudioKey()}#project/Launch%20%231`,
+        studioUrl: expect.stringMatching(
+          /^http:\/\/127\.0\.0\.1:4567\/\?hf_key=\d+\.[0-9a-f]{32}#project\/Launch%20%231$/,
+        ),
         ready: true,
       },
     });

@@ -20,6 +20,9 @@ import {
   STUDIO_KEY_HEADER,
   studioClientKey,
   studioKeyHeaders,
+  STUDIO_LINK_LIFETIME_MS,
+  studioLinkCode,
+  studioLinkCodeState,
   withStudioKey,
 } from "./previewProof";
 
@@ -124,5 +127,27 @@ describe("studio key", () => {
       "http://localhost:3002/thumb?t=2&hf_key=k",
     );
     expect(withStudioKey("http://localhost:3002/", null)).toBe("http://localhost:3002/");
+  });
+});
+
+describe("studio link code", () => {
+  const key = "e".repeat(64);
+  const now = Date.UTC(2026, 11, 16, 12);
+
+  it("holds for an hour, for the key that made it", () => {
+    const code = studioLinkCode(key, now);
+    expect(code).toMatch(/^\d+\.[0-9a-f]{32}$/);
+    expect(code).not.toContain(key);
+    expect(studioLinkCodeState(code, key, now)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS - 1000)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS + 1000)).toBe("expired");
+    expect(studioLinkCodeState(code, "f".repeat(64), now)).toBe("invalid");
+  });
+
+  it("refuses a code whose time was moved or that is not one", () => {
+    const [expires, mac] = studioLinkCode(key, now).split(".");
+    expect(studioLinkCodeState(`${Number(expires) + 3600}.${mac}`, key, now)).toBe("invalid");
+    for (const code of [null, "", key, "123.abc", `${expires}.${mac}x`])
+      expect(studioLinkCodeState(code, key, now)).toBe("invalid");
   });
 });
