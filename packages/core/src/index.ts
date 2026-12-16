@@ -7,6 +7,7 @@ export type {
   PreviewShape,
   PreviewSizeBuckets,
   PreviewStuckCause,
+  PreviewUnheardCause,
   PreviewTiming,
   PreviewTrouble,
   RuntimeSeekOptions,
