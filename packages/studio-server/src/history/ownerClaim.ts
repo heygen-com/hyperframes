@@ -13,7 +13,11 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { cannotHardLink, createStagingDir } from "@hyperframes/core/atomic-file";
+import {
+  cannotHardLink,
+  createStagingDir,
+  replaceFileAtomicallyAsync,
+} from "@hyperframes/core/atomic-file";
 
 const retired = new Map<string, boolean>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -21,7 +25,12 @@ const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === 
 
 async function matches(path: string, token: string) {
   try {
-    return (await readFile(join(path, "token"), "utf8")) === token;
+    if (!(await lstat(path)).isDirectory()) return false;
+    const marker = join(path, "token");
+    const info = await lstat(marker);
+    return (
+      info.isFile() && info.size === token.length && (await readFile(marker, "utf8")) === token
+    );
   } catch (error) {
     if (missing(error)) return false;
     throw error;
@@ -49,7 +58,7 @@ async function publish(source: string, file: string) {
   }
 }
 
-// The destination exists only in the folder that won this token, even if the parent was replaced.
+// The destination exists only in the folder that won this token.
 async function withdraw(path: string, file: string) {
   try {
     await rename(file, join(path, basename(file)));
@@ -63,6 +72,12 @@ function holder(dir: string, token: string, acquired = false) {
   const owns = () => matches(path, token);
   return {
     owns,
+    async record(file: string, value?: string) {
+      if (value === undefined) return withdraw(path, file);
+      const draft = join(path, basename(file));
+      await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
+      await rename(draft, file);
+    },
     async publish(file: string) {
       acquired = await publish(join(path, "pid"), file);
       return acquired;
@@ -146,20 +161,25 @@ export async function reserve(
   dead: (pid: number) => Promise<boolean>,
 ): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
-  const busy = await existingOwner(dir, file, urlFile, dead);
-  if (busy !== undefined) return busy;
+  const draft = createStagingDir(home, `owner.pid-${process.pid}-`);
   const token = process.pid + "-" + randomUUID();
-  const draft = createStagingDir(home, "owner.claim-");
   const path = join(draft, token);
+  let published = false;
   try {
     await mkdir(path);
     await writeFile(join(path, "token"), token, { flag: "wx" });
     await writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
-    await rename(draft, dir);
+    const busy = await existingOwner(dir, file, urlFile, dead);
+    if (busy !== undefined) return busy;
+    try {
+      await rename(draft, dir);
+    } catch (error) {
+      if (await current(dir)) return NaN;
+      throw error;
+    }
+    published = true;
     return holder(dir, token);
-  } catch (error) {
-    await rm(draft, { force: true, recursive: true });
-    if (await current(dir)) return NaN;
-    throw error;
+  } finally {
+    if (!published) await rm(draft, { force: true, recursive: true });
   }
 }

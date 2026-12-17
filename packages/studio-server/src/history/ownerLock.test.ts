@@ -736,3 +736,23 @@ it("cannot unlink a successor swapped in at the final PID operation", async () =
   expect(swapped).toBe(true);
   expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
 });
+
+it("cannot publish a stale URL if the folder is replaced during the final rename", async () => {
+  const parent = newHome();
+  const home = join(parent, "history");
+  const url = join(home, "owner-url.json");
+  let second: (() => Promise<void>) | undefined;
+  let moved = false;
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (to === url && !moved) {
+      moved = true;
+      renameSync(home, join(parent, "away"));
+      second = await takeHistoryOwnership(home, 0, "second");
+    }
+    return realRename(from, to);
+  });
+  await expect(takeHistoryOwnership(home, 0, "first")).rejects.toThrow();
+  expect(second).toBeDefined();
+  expect(JSON.parse(readFileSync(url, "utf8")).url).toBe("second");
+  await second!();
+});

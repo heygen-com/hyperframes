@@ -206,18 +206,6 @@ async function evictDeadOwner(file: string): Promise<boolean> {
   }
 }
 
-/** The owner's url sits beside owner.pid, so readers of owner.pid from older versions see no change. */
-async function advertise(urlFile: string, url: string | undefined): Promise<void> {
-  if (!url) return rm(urlFile, { force: true });
-  await replaceFileAtomicallyAsync(
-    urlFile,
-    JSON.stringify({ pid: process.pid, url }),
-    undefined,
-    undefined,
-    { durable: false },
-  );
-}
-
 /** The url `pid` advertised, only while `pid` is alive and still holds `file`. */
 async function servedBy(file: string, urlFile: string, pid: number): Promise<string | undefined> {
   try {
@@ -307,10 +295,11 @@ async function takeReserved(
   try {
     const next = await attemptClaim(claim, file, urlFile, deadline);
     if (next !== "claimed") return next;
-    await recordStart(file);
+    const start = await processStart(process.pid);
+    if (start) await claim.record(file + ".start", `${process.pid}\n${start}`);
     if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))
       throw new HistoryBusyError(process.pid);
-    await advertise(urlFile, url);
+    await claim.record(urlFile, url ? JSON.stringify({ pid: process.pid, url }) : undefined);
     if (!(await claim.owns())) throw new HistoryBusyError(process.pid);
     held = true;
   } finally {
