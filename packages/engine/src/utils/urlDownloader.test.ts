@@ -793,20 +793,21 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
   });
 
   it("a success from a request sent after the host's last refusal frees it", async () => {
-    vi.useRealTimers();
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "1" } }))
-      .mockResolvedValueOnce(new Response("complete"))
-      .mockResolvedValueOnce(new Response("also complete"));
-    stubFetch(fetchMock);
-
-    await downloadToTemp("https://cdn.example/clips/a.mp4", makeTempDir(), 5_000);
-    const started = performance.now();
-    await downloadToTemp("https://cdn.example/clips/b.mp4", makeTempDir(), 5_000);
-
-    expect(performance.now() - started).toBeLessThan(500);
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const url = "https://cdn.example/clips/a.mp4";
+    let now = 0;
+    _setHostClockForTests(() => now);
+    vi.mocked(sleep).mockImplementation(async (ms) => {
+      now += Number(ms);
+    });
+    stubFetch(
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "1" } }))
+        .mockResolvedValueOnce(new Response("complete")),
+    );
+    await downloadToTemp(url, makeTempDir(), 5_000);
+    expect(now).toBeGreaterThanOrEqual(1_000);
+    expect(hostGate(pauseKey(url), 0)).toEqual({ waitMs: 0 });
   });
 
   // fails without the fix: every download a pause held asked the host at the same instant when it ended.
