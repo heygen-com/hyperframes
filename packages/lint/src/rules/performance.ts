@@ -195,22 +195,44 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
   const changedIn = perNode(namesChangedIn);
   const text = (n: N) => code.slice(n.start, n.end);
   const resolve = (to: N | string) => (typeof to === "string" ? names.get(to) : to);
+  function entryKey(receiver: N, key: N) {
+    return JSON.stringify([text(receiver), text(key)]);
+  }
+  function mapEntry(n: N, method: string) {
+    if (
+      n.type !== "CallExpression" ||
+      n.callee.type !== "MemberExpression" ||
+      name(n.callee) !== method
+    )
+      return;
+    const key = n.arguments[0];
+    if (key) return { receiver: n.callee.object, key: entryKey(n.callee.object, key) };
+  }
   /** What running `root` assigns, pushes to, switches off, and calls by name. */
   const effects = perNode((root: N) => {
-    const filled = new Set<string>(),
+    const indexed = new Set<string>(),
+      stored = new Set<string>(),
+      filled = new Set<string>(),
       cleared = new Set<string>(),
       called = new Set<string>();
-    full(root, (n) => {
+    function assignmentEffect(n: N) {
       if (n.type === "AssignmentExpression") {
+        if (n.left.type === "MemberExpression" && n.left.computed)
+          indexed.add(entryKey(n.left.object, n.left.property));
         filled.add(text(n.left));
         if (isEmpty(n.right)) cleared.add(text(n.left));
       }
+    }
+    full(root, (n) => {
+      assignmentEffect(n);
       if (n.type !== "CallExpression") return;
+      const entry = mapEntry(n, "set");
+      if (entry) stored.add(entry.key);
       if (n.callee.type === "Identifier") called.add(n.callee.name);
       else if (n.callee.type === "MemberExpression" && name(n.callee) === "push")
         filled.add(text(n.callee.object));
     });
-    return { filled, cleared, called };
+    return { filled, cleared, called, stored, indexed };
   });
   /** Whether running `root` fills `value`, directly or through a function it calls by name. */
   function fills(root: N, value: string): boolean {
@@ -249,12 +271,24 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     );
     return guard?.end ?? Infinity;
   });
+  function cacheReceiver(value: N, child: N) {
+    const entry = mapEntry(value, "has");
+    if (entry && effects(child).stored.has(entry.key)) return entry.receiver;
+    if (
+      value.type === "BinaryExpression" &&
+      value.operator === "in" &&
+      effects(child).indexed.has(entryKey(value.right, value.left))
+    )
+      return value.right;
+    return undefined;
+  }
   /** `if (!x) x = work`, `if (stale) { work; stale = false }` */
   function guarded(up: N, child: N) {
     if (up.type !== "IfStatement" || child !== up.consequent) return undefined;
     if (effects(child).cleared.has(text(up.test))) return up.test;
     const value = emptyValue(up.test);
-    return value && fills(child, text(value)) ? value : undefined;
+    if (!value) return undefined;
+    return fills(child, text(value)) ? value : cacheReceiver(value, child);
   }
   /** `x ||= work`, `x ??= work`, `x = x || work` */
   function fallback(up: N, at: N) {

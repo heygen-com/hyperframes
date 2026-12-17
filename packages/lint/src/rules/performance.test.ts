@@ -170,6 +170,11 @@ describe("animation performance", () => {
     ],
     ["a builder", `let pts;function build(){pts=[];${fill}}${update("if(!pts)build()")}`],
     ["a property", update("paths.forEach(p=>{if(!p.pts)p.pts=trace(p)})")],
+    [
+      "a Map entry",
+      `const cache=new Map();${update("if(!cache.has(path))cache.set(path,trace(path))")}`,
+    ],
+    ["an object entry", `const cache={};${update("if(!(k in cache))cache[k]=trace(path)")}`],
     ["a stale flag", `let pts,stale=true;${update(`if(stale){pts=[];${fill};stale=false}`)}`],
     [
       "a layout read",
@@ -180,11 +185,20 @@ describe("animation performance", () => {
     expect(await scan(sample + loop + trace + code)).toEqual([]);
   });
   it.each([
+    [
+      "stores under another key",
+      `const cache=new Map();${update("if(!cache.has(path))cache.set(other,rest())")}`,
+    ],
+    ["fills another object", `const cache={};${update("if(!(k in cache))other[k]=rest()")}`],
+    [
+      "recreates its Map",
+      update("const cache=new Map();if(!cache.has(path))cache.set(path,rest())"),
+    ],
     ["checks an unrelated flag", update(`if(!paused){const pts=[];${fill}}`)],
     ["leaves its flag set", `let pts,on=true;${update(`if(on){pts=[];${fill}}`)}`],
     ["forgets its points every frame", update(`let pts;if(!pts){pts=[];${fill}}`)],
   ])("still flags a guard that %s", async (_, code) => {
-    expect(await scan(code)).toMatchObject(SAMPLING);
+    expect(await scan(sample + loop + code)).toMatchObject(SAMPLING);
   });
 
   const work = "for(let i=0;i<80;i++)use(path.getPointAtLength(i));";
