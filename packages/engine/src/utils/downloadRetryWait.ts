@@ -96,8 +96,12 @@ export function pauseHost(
   now = clock(),
 ): void {
   if (host === undefined) return;
-  const kept = pauses.get(host);
-  const before = kept && now - kept.lastAt <= REFUSING_BUDGET_MS ? kept : undefined;
+  for (const [key, old] of pauses) {
+    if (now - old.lastAt <= REFUSING_BUDGET_MS) break;
+    pauses.delete(key);
+  }
+  const before = pauses.get(host);
+  pauses.delete(host);
   const longer = !before || now + waitMs >= before.until;
   pauses.set(host, {
     firstAt: before?.firstAt ?? now,

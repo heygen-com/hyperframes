@@ -75,6 +75,15 @@ describe("retryWaitMs", () => {
 describe("hostGate", () => {
   const refusal = { status: 429, retryAfterMs: 3_000 };
 
+  it("drops expired folders even when only other folders are requested", () => {
+    pauseHost("cdn/a", 100, refusal, 0);
+    pauseHost("cdn/b", 100, refusal, 1);
+    pauseHost("cdn/a", 100, refusal, 20_000);
+    pauseHost("cdn/c", 100, refusal, 30_002);
+    expect(hostGate("cdn/b", 1)).toEqual({ waitMs: 0 });
+    expect(hostGate("cdn/a", 20_000)).toEqual({ waitMs: 100 });
+  });
+
   it("holds every download to a paused host for what is left of the pause, and frees it on success", () => {
     pauseHost("cdn.example", 3_000, refusal, 0);
     expect(hostGate("cdn.example", 1_000)).toEqual({ waitMs: 2_000 });
