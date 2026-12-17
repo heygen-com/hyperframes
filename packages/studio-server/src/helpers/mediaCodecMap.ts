@@ -12,7 +12,7 @@ import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
-  isUnresolvedAssetPlaceholder,
+  isUnresolvedAssetPath,
   projectAssetExists,
   resolveExistingLocalAsset as resolveAsset,
 } from "@hyperframes/parsers/asset-resolution";
@@ -445,7 +445,7 @@ function collectLocalVideoAssets(
       if (attribute?.kind !== "value") continue;
       const rawSrc = decodeAuthoredAttribute(attribute.value);
       // Placeholder check runs on the RAW value: cleanAssetUrl() splits on ?/# and would chop inside a ${...} token.
-      if (isUnresolvedAssetPlaceholder(rawSrc)) continue;
+      if (isUnresolvedAssetPath(rawSrc)) continue;
       const src = cleanAssetUrl(rawSrc);
       if (!src || isRemoteOrInlineUrl(src)) continue;
       const rootRelativeSrc = compSrcPath

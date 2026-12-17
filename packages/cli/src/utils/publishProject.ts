@@ -51,7 +51,7 @@ import {
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
 import {
-  isUnresolvedAssetPlaceholder,
+  isUnresolvedAssetPath,
   namesAnotherNetworkRoot,
 } from "@hyperframes/parsers/asset-resolution";
 
@@ -947,7 +947,7 @@ function localizeHtmlEntry(ctx: ExternalAssetContext, entryPath: string, content
         ref !== undefined &&
         // Inert markup can name draft files or placeholders supplied when the scene is mounted.
         !ref.inTemplate &&
-        !isUnresolvedAssetPlaceholder(val) &&
+        !isUnresolvedAssetPath(val) &&
         HARD_REFERENCES.has(`${ref.tag}[${ref.attr}]`),
     );
   const attrsChanged = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {

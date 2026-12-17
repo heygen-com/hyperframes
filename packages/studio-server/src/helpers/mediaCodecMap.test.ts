@@ -758,7 +758,7 @@ describe("scanProjectMediaCodecMap", () => {
       project,
       [
         {
-          html: `<template>${videoHtml("clip.mp4")}</template>`,
+          html: `<template>${videoHtml("clip.mp4?v={{version}}")}</template>`,
           compSrcPath: "compositions/a.html",
         },
       ],

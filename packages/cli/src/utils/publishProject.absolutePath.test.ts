@@ -117,6 +117,12 @@ describe("a media file referenced by its filesystem path", () => {
     expect(index).toContain('src="unused-draft.png"');
   });
 
+  it("requires a concrete video file even with a templated query", () => {
+    expect(() =>
+      stage(() => `<html><video src="missing.mp4?v={{version}}"></video></html>`),
+    ).toThrow("missing.mp4");
+  });
+
   it("does not require a mixed-case placeholder to exist before substitution", () => {
     const { index } = stage(() => `<html><video SRC="{{avatar}}"></video></html>`);
     expect(index).toContain("{{avatar}}");
