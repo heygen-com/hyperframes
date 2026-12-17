@@ -181,7 +181,7 @@ describe("hyperframes init flag rename", () => {
       });
       expect(res.status).toBe(0);
       const listed = JSON.parse(readFileSync(join(config, "own-projects.json"), "utf-8"));
-      expect(Object.keys(listed.projects)).toEqual([realpathSync(target)]);
+      expect(Object.keys(listed.projects)).toEqual([realpathSync.native(target)]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

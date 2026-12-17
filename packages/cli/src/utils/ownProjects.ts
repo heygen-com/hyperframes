@@ -21,7 +21,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 
 const folderKey = (projectDir: string): string => {
   try {
-    return realpathSync(projectDir);
+    return realpathSync.native(projectDir);
   } catch {
     return resolve(projectDir);
   }

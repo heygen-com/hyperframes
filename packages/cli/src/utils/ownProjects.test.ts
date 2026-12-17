@@ -10,7 +10,7 @@ let config: string;
 const folder = (name: string) => {
   const dir = join(root, name);
   mkdirSync(dir, { recursive: true });
-  return realpathSync(dir);
+  return realpathSync.native(dir);
 };
 
 beforeEach(() => {
