@@ -571,6 +571,10 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Define the variable in CSS, declare it in `data-composition-variables`, or add a `var(--x, #fff)` fallback.
 
+### `slow_scene_start`
+
+**Error.** During browser playback checks, a scene's own scripts blocked the page for more than 300 ms in the first two seconds after entering it. Move expensive setup to load time, register readiness with `window.__hf.buildReady`, and reuse the result. The check skips WebGL compositions on software graphics and excludes framework work.
+
 ### `perf_svg_sampling`
 
 **Error.** An animation callback reaches a loop that asks SVG paths for points on every frame. Store the points in local coordinates once and recompute when the path changes. For a moving pen, sample the active tip and reuse the resting point while its geometry and transform stay the same.

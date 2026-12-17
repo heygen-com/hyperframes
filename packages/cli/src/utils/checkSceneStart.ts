@@ -277,9 +277,12 @@ export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
   return [...worst.values()].sort((a, b) => a.scene.start - b.scene.start);
 }
 
-export function slowSceneStartMessage(slow: SlowSceneStart): { message: string; fixHint: string } {
+export function slowSceneStartMessage(slow: SlowSceneStart) {
   const seconds = (slow.ownMs / 1000).toFixed(1);
   return {
+    code: "slow_scene_start",
+    severity: "error" as const,
+    time: slow.scene.start,
     message: `Scene "${slow.scene.label}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
     fixHint:
       "Do heavy setup (3D scenes, shader compiles, textures, simulations) once at load, register it with window.__hf.buildReady, and reuse it when the scene starts.",

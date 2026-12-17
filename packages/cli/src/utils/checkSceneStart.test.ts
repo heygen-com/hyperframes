@@ -44,6 +44,22 @@ const page = (over: Partial<PageSceneStarts>): PageSceneStarts => ({
 });
 
 describe("slowSceneStarts", () => {
+  it("fails only the scenes that stall on a hardware WebGL run", () => {
+    const run = page({
+      seeks: [
+        { time: 0, at: 0 },
+        { time: 3, at: 3100 },
+        { time: 6, at: 6100 },
+      ],
+      scripts: [own(10, 2000), own(3110, 1100), own(6110, 300)],
+    });
+    expect(slowSceneStarts([run]).map(slowSceneStartMessage)).toMatchObject([
+      { severity: "error", time: 0 },
+      { severity: "error", time: 3 },
+    ]);
+    expect(slowSceneStarts([{ ...run, renderer: "SwiftShader" }])).toEqual([]);
+  });
+
   it("charges a scene its own scripts from its first seek to the next, and names the heaviest", () => {
     const [slow, ...rest] = slowSceneStarts([
       page({
@@ -194,6 +210,11 @@ describe("slowSceneStarts", () => {
     const [slow] = slowSceneStarts([
       page({ seeks: [{ time: 4, at: 0 }], scripts: [own(10, 2200)] }),
     ]);
+    expect(slowSceneStartMessage(slow!)).toMatchObject({
+      severity: "error",
+      code: "slow_scene_start",
+      time: 3,
+    });
     expect(slowSceneStartMessage(slow!).message).toBe(
       'Scene "middle" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview freezes there.',
     );
