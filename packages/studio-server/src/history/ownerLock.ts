@@ -253,6 +253,37 @@ async function folderIdentity(home: string): Promise<string> {
   return `${dev}:${ino}`;
 }
 
+async function folderIdentityUnlessGone(home: string): Promise<string | null> {
+  try {
+    return await folderIdentity(home);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return null;
+    throw error;
+  }
+}
+
+async function attemptAsTaker(
+  home: string,
+  file: string,
+  urlFile: string,
+  deadline: number,
+): Promise<{ next: Attempt; lock: string }> {
+  const lock = await folderIdentity(home);
+  countTaker(lock, 1);
+  try {
+    const next = await attemptClaim(file, urlFile, deadline, async () => {
+      if (takersInThisProcess.get(lock) !== 1) return false;
+      return (await folderIdentity(home).catch(() => null)) === lock;
+    });
+    if (next !== "claimed") countTaker(lock, -1);
+    return { next, lock };
+  } catch (error) {
+    countTaker(lock, -1);
+    throw error;
+  }
+}
+
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   try {
     return await claim(file);
@@ -298,25 +329,15 @@ export async function takeHistoryOwnership(
   await mkdir(home, { recursive: true });
   let held = "";
   for (;;) {
-    const lock = await folderIdentity(home);
     let next: Attempt = "wait";
-    countTaker(lock, 1);
     try {
-      next = await attemptClaim(file, urlFile, deadline, async () => {
-        if (takersInThisProcess.get(lock) !== 1) return false;
-        return (await folderIdentity(home).catch(() => null)) === lock;
-      });
+      const tried = await attemptAsTaker(home, file, urlFile, deadline);
+      next = tried.next;
+      held = tried.lock;
     } catch (error) {
-      if (!busyOnWindows(error) || Date.now() >= deadline) {
-        countTaker(lock, -1);
-        throw error;
-      }
+      if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
-    if (next === "claimed") {
-      held = lock;
-      break;
-    }
-    countTaker(lock, -1);
+    if (next === "claimed") break;
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
   try {
@@ -330,7 +351,7 @@ export async function takeHistoryOwnership(
     throw error;
   }
   const release = async () => {
-    const stillThisFolder = (await folderIdentity(home).catch(() => null)) === held;
+    const stillThisFolder = (await folderIdentityUnlessGone(home)) === held;
     if (stillThisFolder && (await servedBy(file, urlFile, process.pid)))
       await rm(urlFile, { force: true });
     if (stillThisFolder) await releaseOwn(file);

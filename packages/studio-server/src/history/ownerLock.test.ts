@@ -734,6 +734,54 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     await second();
   });
 
+  const failNextFolderRead = (code: string) => {
+    let failed = false;
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
+      if (options?.bigint && !failed) {
+        failed = true;
+        throw Object.assign(new Error(`${code}: folder read refused`), { code });
+      }
+      return realStat(path, options as never);
+    }) as typeof stat);
+  };
+
+  // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
+  it("a release whose folder read is refused fails and can be tried again", async () => {
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 100);
+    failNextFolderRead("EPERM");
+    await expect(release()).rejects.toThrow(/EPERM/);
+    expect(existsSync(join(home, "owner.pid"))).toBe(true);
+    await release();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
+  it("rides out a busy folder read on Windows", async () => {
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const home = newHome();
+    failNextFolderRead("EBUSY");
+    const release = await takeHistoryOwnership(home, 1_000);
+    await release();
+  });
+
+  it("a waiter whose folder is replaced counts under the new one", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const holder = await takeHistoryOwnership(home, 100);
+    const linked = vi.mocked(link).mock.calls.length;
+    const waiter = takeHistoryOwnership(home, 1_000);
+    await vi.waitFor(() => expect(vi.mocked(link).mock.calls.length).toBeGreaterThan(linked));
+    renameSync(parent, `${parent}-away`);
+    homes.push(`${parent}-away`);
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "owner.pid"), String(process.pid));
+
+    const release = await waiter;
+
+    await release();
+    await holder();
+  });
+
   it("still waits for a lock another caller in this process holds", async () => {
     const home = newHome();
     const release = await takeHistoryOwnership(home, 100);
