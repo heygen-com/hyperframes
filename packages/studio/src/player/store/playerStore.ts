@@ -559,6 +559,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return {
         ...createTimelineResetState(),
         audioMuted: false,
+        audioVolume:
+          state.audioVolume > 0 ? state.audioVolume : (readStudioUiPreferences().audioVolume ?? 1),
         timelineSessionEpoch: state.timelineSessionEpoch + 1,
         timelineProjectId: projectId,
       };

@@ -234,6 +234,16 @@ describe("usePlayerStore", () => {
       });
     });
 
+    it("starts another project at the last audible volume when the slider was left at zero", () => {
+      localStorage.clear();
+      const store = usePlayerStore.getState();
+      store.beginTimelineSession("project-a");
+      store.setAudioVolume(0.6);
+      usePlayerStore.getState().setAudioVolume(0);
+      usePlayerStore.getState().beginTimelineSession("project-b");
+      expect(usePlayerStore.getState().audioVolume).toBe(0.6);
+    });
+
     it("keeps the mute while the same project reloads, and unmutes for another project", () => {
       const store = usePlayerStore.getState();
       store.beginTimelineSession("project-a");
