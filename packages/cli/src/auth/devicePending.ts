@@ -88,7 +88,8 @@ function isPositiveFinite(value: unknown): value is number {
 }
 
 function deadlineOf(pending: Pick<PendingDeviceLogin, "expiresAt" | "commitDeadline">): number {
-  return pending.commitDeadline ?? pending.expiresAt + CLAIM_VERIFY_GRACE_MS;
+  const limit = pending.expiresAt + CLAIM_VERIFY_GRACE_MS;
+  return Math.min(pending.commitDeadline ?? limit, limit);
 }
 
 function hasPendingShape(obj: Record<string, unknown>): boolean {

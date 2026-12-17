@@ -376,6 +376,21 @@ describe("single-lock devicePending handoff", () => {
     }
   });
 
+  it("retires a claim whose saved deadline exceeds the verification grace period", async () => {
+    const now = Date.now();
+    const expiresAt = now + 60_000;
+    const saved = await savePendingDeviceLogin(sampleIssued(expiresAt), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    const claimed = await claimPendingDeviceLogin(now);
+    if (claimed.status !== "claimed") throw new Error("expected claimed");
+    await fs.writeFile(
+      pendingFile(dir),
+      JSON.stringify({ ...claimed.pending, commitDeadline: expiresAt + 600_000 }),
+    );
+    expect((await claimPendingDeviceLogin(expiresAt + 60_000)).status).toBe("none");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("enforces one commitDeadline across claim, save, poll cleanup, and commit, retiring unverifiable claims at deadline", async () => {
     const started = await storeGeneration();
     const base = 1_700_000_000_000;
