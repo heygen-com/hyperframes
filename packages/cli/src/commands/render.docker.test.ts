@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const dockerRuns = vi.hoisted(() => [] as string[][]);
+const container = vi.hoisted(() => ({ exitCode: 0, stdout: [] as string[] }));
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -13,8 +14,14 @@ vi.mock("node:child_process", async (importOriginal) => {
     execFileSync: vi.fn(() => Buffer.from("")),
     spawn: vi.fn((command: string, args: string[]) => {
       if (command === "docker") dockerRuns.push(args);
-      const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
-      queueMicrotask(() => child.emit("close", 0));
+      const child = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        stderr: new EventEmitter(),
+      });
+      queueMicrotask(() => {
+        for (const chunk of container.stdout) child.stdout.emit("data", Buffer.from(chunk));
+        child.emit("close", container.exitCode);
+      });
       return child;
     }),
   };
@@ -27,6 +34,7 @@ describe("renderDocker", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     dockerRuns.length = 0;
+    Object.assign(container, { exitCode: 0, stdout: [] });
     for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
   });
 
@@ -67,5 +75,39 @@ describe("renderDocker", () => {
 
   it("starts the container without the refusal for a project with no record", async () => {
     expect(await dockerRunFor(undefined)).not.toContain("--refuse-outside-files");
+  });
+
+  it("keeps the container's own failure code as the render's one verdict on piped output", async () => {
+    const busy = '@hf-diagnostic {"version":1,"operation":"render","code":"CAPTURE_PAGE_BUSY"}\n';
+    Object.assign(container, {
+      exitCode: 1,
+      stdout: ["frames 10/90\n", busy.slice(0, 30), busy.slice(30)],
+    });
+    const root = mkdtempSync(join(tmpdir(), "hf-render-docker-"));
+    roots.push(root);
+    writeFileSync(join(root, "index.html"), "<html></html>");
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    const printed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
+
+    await expect(
+      renderDocker(root, join(root, "film.mp4"), {
+        fps: { num: 30, den: 1 },
+        quality: "standard",
+        format: "mp4",
+        gpu: false,
+        hdrMode: "auto",
+        quiet: false,
+        throwOnError: true,
+      }),
+    ).rejects.toThrow();
+    const verdicts = printed.mock.calls
+      .map(([chunk]) => String(chunk))
+      .join("")
+      .split("\n")
+      .filter((line) => line.startsWith("@hf-diagnostic "));
+    expect(verdicts).toEqual([busy.trim()]);
   });
 });

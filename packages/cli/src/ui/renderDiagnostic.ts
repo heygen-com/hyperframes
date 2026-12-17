@@ -9,6 +9,7 @@ import {
   isCompositionScriptStartupError,
   isPageBusyOnly,
 } from "@hyperframes/engine";
+import { DockerRenderExitError } from "../utils/dockerStderrTail.js";
 
 const FILE_ERRORS = [
   "ENOENT",
@@ -121,6 +122,9 @@ export function renderMachineDiagnostic(values: readonly unknown[], code?: strin
   if (code) codeWritten = true;
 }
 
+/** A diagnostic line naming a failure's code, as another CLI process printed it. */
+export const isDiagnosticCodeLine = (line: string) => /^@hf-diagnostic \{.*"code":"/.test(line);
+
 export function renderExitDiagnostic(error: unknown, fallback: string): void {
   if (!codeWritten) renderMachineDiagnostic([], renderFailureCode(error, fallback));
 }
@@ -130,7 +134,7 @@ export function renderFailureDiagnostic(
   error: unknown,
   quiet: boolean,
 ): void {
-  if (quiet) return;
+  if (quiet || (error instanceof DockerRenderExitError && error.containerDiagnosed)) return;
   const interruptedFailures =
     error !== null &&
     typeof error === "object" &&

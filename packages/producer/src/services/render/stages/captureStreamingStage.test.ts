@@ -6,7 +6,7 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-stage-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
-import { CaptureFailure } from "@hyperframes/engine";
+import { CaptureFailure, isPageBusyOnly } from "@hyperframes/engine";
 import {
   isPageScriptBusyError,
   PageScriptBusyError,
@@ -315,37 +315,63 @@ const failAWriteThenStall: ScriptedPoolFailure = async (
   throw new Error("[Parallel] Capture failed: stalled");
 };
 
+// A busy page reached the hook first, but the pool found another worker failed of something else.
+async function busyAmongOthers(): Promise<[hooked: Error, pool: Error]> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  const busy = new CaptureFailure({
+    kind: "authoring",
+    message: "busy",
+    cause: new PageScriptBusyError(45_000),
+  });
+  const pool = new CaptureFailure({
+    kind: "authoring",
+    message: "[Parallel] Capture failed: Worker 0: busy; Worker 1: Target closed",
+    cause: busy,
+    pageBusy: false,
+  });
+  return [busy, pool];
+}
+
+const rejectWithBusyAmongOthers: ScriptedPoolFailure = async (hooks) => {
+  const [busy, pool] = await busyAmongOthers();
+  hooks?.onWorkerFailure?.(busy);
+  throw pool;
+};
+
+async function workerTransient(): Promise<[hooked: Error, pool: Error]> {
+  const { CaptureFailure } = await import("@hyperframes/engine");
+  return [
+    new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
+    new Error("[Parallel] Capture failed: Worker 1: Target closed"),
+  ];
+}
+
 // A worker's own failure reaches the hook, then the stage's stall stop fires: the written prefix can still resume.
 let attemptsAfterWorkerFailure = 0;
-const failAWorkerThenStall: ScriptedPoolFailure = async (
-  hooks,
-  onFrameBuffer,
-  _signal,
-  onProgress,
-) => {
-  attemptsAfterWorkerFailure++;
-  if (attemptsAfterWorkerFailure > 1) return [] as never;
-  reorderAbortCalls.length = 0;
-  onProgress?.({
-    totalFrames: 100,
-    capturedFrames: 1,
-    activeWorkers: 2,
-    workerProgress: new Map(),
-  });
-  await onFrameBuffer?.(0, Buffer.from("0"), {});
-  const { CaptureFailure } = await import("@hyperframes/engine");
-  hooks?.onWorkerFailure?.(
-    new CaptureFailure({ kind: "transient_browser", message: "Target closed" }),
-  );
-  // A surviving worker's next frame meets the queue the failure closed.
-  await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
-  const stalled = () =>
-    reorderAbortCalls.some(
-      (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",
-    );
-  while (!stalled()) await new Promise((resolve) => setTimeout(resolve, 5));
-  throw new Error("[Parallel] Capture failed: Worker 1: Target closed");
-};
+const failAWorkerThenStall =
+  (failures = workerTransient): ScriptedPoolFailure =>
+  async (hooks, onFrameBuffer, _signal, onProgress) => {
+    attemptsAfterWorkerFailure++;
+    if (attemptsAfterWorkerFailure > 1) return [] as never;
+    reorderAbortCalls.length = 0;
+    onProgress?.({
+      totalFrames: 100,
+      capturedFrames: 1,
+      activeWorkers: 2,
+      workerProgress: new Map(),
+    });
+    await onFrameBuffer?.(0, Buffer.from("0"), {});
+    const [hooked, pool] = await failures();
+    hooks?.onWorkerFailure?.(hooked);
+    // A surviving worker's next frame meets the queue the failure closed.
+    await onFrameBuffer?.(1, Buffer.from("1"), {}).catch(() => {});
+    const stalled = () =>
+      reorderAbortCalls.some(
+        (reason) => (reason as Error)?.constructor?.name === "ParallelCaptureStallError",
+      );
+    while (!stalled()) await new Promise((resolve) => setTimeout(resolve, 5));
+    throw pool;
+  };
 
 const untilStalled = async () => {
   const stalled = () =>
@@ -1092,9 +1118,12 @@ describe("runCaptureStreamingStage", () => {
     expect(String(caught)).toContain("FFmpeg stdin closed");
   });
 
-  it("still resumes a stall after a worker failure its pool hook reported", async () => {
+  it.each([
+    ["a worker failure its pool hook reported", workerTransient],
+    ["a busy page that was not the pool's whole failure", busyAmongOthers],
+  ])("still resumes a stall after %s", async (_, failures) => {
     attemptsAfterWorkerFailure = 0;
-    scriptedPoolFailure = failAWorkerThenStall;
+    scriptedPoolFailure = failAWorkerThenStall(failures);
     const prev = process.env.HF_DE_STALL_MS;
     process.env.HF_DE_STALL_MS = "50";
     const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
@@ -1110,6 +1139,25 @@ describe("runCaptureStreamingStage", () => {
     else process.env.HF_DE_STALL_MS = prev;
 
     expect(attemptsAfterWorkerFailure).toBe(2);
+  });
+
+  it("fails on the pool's verdict, not its first busy worker, when another worker failed of something else", async () => {
+    scriptedPoolFailure = rejectWithBusyAmongOthers;
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    const caught = await runCaptureStreamingStage({
+      ...baseInput,
+      totalFrames: 100,
+      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+      parallelCaptureLabel: "screenshot",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    scriptedPoolFailure = undefined;
+
+    expect(isPageBusyOnly(caught)).toBe(false);
+    expect(String(caught)).toContain("Worker 1: Target closed");
   });
 
   it("fails on its own write failure, not the busy page the pool names after it", async () => {

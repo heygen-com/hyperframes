@@ -84,7 +84,7 @@ import {
   errorBox,
 } from "../ui/format.js";
 import { warnIfWebmAlphaDropped } from "../utils/webmAlphaCheck.js";
-import { renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
+import { isDiagnosticCodeLine, renderFailureDiagnostic } from "../ui/renderDiagnostic.js";
 import { sourceFailureHint } from "./render/sourceFailureHint.js";
 import { missingPathKind } from "../telemetry/missingPathKind.js";
 import { renderProgress, renderMachineProgress } from "../ui/progress.js";
@@ -986,9 +986,21 @@ export async function renderDocker(
   try {
     await new Promise<void>((resolvePromise, reject) => {
       const stderrTail = createStderrTail();
-      // stderr is piped so the failure can name its cause; it is still echoed live.
+      // stderr is piped so the failure can name its cause; it is still echoed live. Piped stdout is read for the
+      // container's own diagnostic line, so the host adds no second verdict after it.
+      const pipedStdout = !options.quiet && process.stdout.isTTY !== true;
       const child = spawn("docker", dockerArgs, {
-        stdio: options.quiet ? ["pipe", "ignore", "pipe"] : ["inherit", "inherit", "pipe"],
+        stdio: options.quiet
+          ? ["pipe", "ignore", "pipe"]
+          : ["inherit", pipedStdout ? "pipe" : "inherit", "pipe"],
+      });
+      let partialLine = "";
+      let containerDiagnosed = false;
+      child.stdout?.on("data", (chunk: Buffer) => {
+        process.stdout.write(chunk);
+        const lines = (partialLine + chunk.toString()).split("\n");
+        partialLine = lines.pop() ?? "";
+        containerDiagnosed ||= lines.some(isDiagnosticCodeLine);
       });
       child.stderr?.on("data", (chunk: Buffer) => {
         process.stderr.write(chunk);
@@ -996,7 +1008,7 @@ export async function renderDocker(
       });
       child.on("close", (code) => {
         if (code === 0) resolvePromise();
-        else reject(new DockerRenderExitError(code, stderrTail.tail()));
+        else reject(new DockerRenderExitError(code, stderrTail.tail(), containerDiagnosed));
       });
       child.on("error", (err) => reject(err));
     });

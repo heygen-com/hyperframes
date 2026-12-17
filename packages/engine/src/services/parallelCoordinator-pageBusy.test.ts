@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
+import { CaptureFailure } from "./captureFailure.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 type Stage = "setup" | "capture" | "together" | "peer abort";
@@ -93,16 +94,40 @@ describe("a pool whose page script kept a page busy", () => {
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
   });
 
+  it.each(["together", "peer abort"] as const)(
+    "says so when every worker's page went busy at once (%s)",
+    async (stage) => {
+      const failure = await poolFailure(
+        [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],
+        stage,
+      );
+      expect((failure as Error).message).toMatch(/Worker 0: .*; Worker 1: /);
+      expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
+    },
+  );
+
   it.each([
-    ["together", /\(1 other worker was stopped after this failure\)$/],
-    ["peer abort", /Worker 0: .*; Worker 1: /],
-  ] as const)("says so when every worker's page went busy at once (%s)", async (stage, named) => {
-    const failure = await poolFailure(
-      [new PageScriptBusyError(5_000), new PageScriptBusyError(5_000)],
-      stage,
-    );
-    expect((failure as Error).message).toMatch(named);
-    expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: true });
+    ["first", [new PageScriptBusyError(5_000), new Error("Target closed")]],
+    ["second", [new Error("Target closed"), new PageScriptBusyError(5_000)]],
+  ] as const)(
+    "does not when another page closed at the same moment (busy %s)",
+    async (_, failures) => {
+      const failure = await poolFailure(failures, "together");
+      expect((failure as Error).message).toContain("Target closed");
+      expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
+    },
+  );
+
+  it("does not when the failing worker's own verdict says other failures stood beside the busy page", async () => {
+    const busy = new PageScriptBusyError(5_000);
+    const mixed = new CaptureFailure({
+      kind: "authoring",
+      message: busy.message,
+      cause: busy,
+      pageBusy: false,
+    });
+    const failure = await poolFailure([mixed, busy], "setup");
+    expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
   });
 
   it("does not when another worker failed of something else", async () => {

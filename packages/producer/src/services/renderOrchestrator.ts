@@ -4,6 +4,7 @@ import {
   audioFailureDiagnostics,
   cpuBudget,
   type VideoEncoderSettings,
+  isPageBusyOnly,
   isPageScriptBusyError,
 } from "@hyperframes/engine";
 // fallow-ignore-file unused-type circular-dependency code-duplication complexity
@@ -5934,7 +5935,7 @@ async function executeRenderPipeline(input: {
               deParallelRouter,
               isDeRendererStall: isDeStall,
               isSequentialCaptureStall: isSequentialStall,
-              isPageScriptBusy: isPageScriptBusyError(err),
+              isPageScriptBusy: isPageBusyOnly(err),
               isParallelCaptureStall: isParallelStall,
               isEncoderDeath,
               isTransientCaptureError: isTransientBrowserError(err),

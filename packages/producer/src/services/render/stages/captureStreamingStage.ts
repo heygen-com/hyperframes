@@ -78,7 +78,7 @@ import {
   PageScriptBusyError,
   sessionFailure,
   createStallClock,
-  isPageScriptBusyError,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -1185,8 +1185,10 @@ export async function runCaptureStreamingStage(
           const poolChoseDrainError =
             parallelDrainError === null ||
             (err instanceof Error && err.cause === parallelDrainError);
-          if (abortSignal?.aborted !== true && poolChoseDrainError && isPageScriptBusyError(err))
+          if (abortSignal?.aborted !== true && poolChoseDrainError && isPageBusyOnly(err))
             throw poolFailure(err, lastBrowserConsole);
+          // The pool's failure over the worker failure it chose carries its verdict and every worker's diagnostics.
+          const drainFailure = parallelDrainError && poolChoseDrainError ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
           // writing falls through.
@@ -1246,8 +1248,8 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (stageOwnError) throw poolFailure(stageOwnError, lastBrowserConsole);
-          if (parallelDrainError && !poolFailureAfterStall)
-            throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure && !poolFailureAfterStall)
+            throw poolFailure(drainFailure, lastBrowserConsole);
           // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
@@ -1259,7 +1261,7 @@ export async function runCaptureStreamingStage(
               phaseSummary: phaseSummary(),
             });
           }
-          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure) throw poolFailure(drainFailure, lastBrowserConsole);
           throw poolFailure(err, lastBrowserConsole);
         } finally {
           clearInterval(stallTimer);

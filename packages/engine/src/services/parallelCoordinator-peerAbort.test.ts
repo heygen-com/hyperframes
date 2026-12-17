@@ -8,14 +8,6 @@ import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoor
 beforeAll(preloadParallelCoordinator, 60_000);
 
 describe("executeParallelCapture peer abort", () => {
-  // The first load of the coordinator's own graph took over 5 s on a busy box; it is paid here, not in a test.
-  beforeAll(async () => {
-    vi.doMock("./frameCapture.js", () => ({}));
-    await import("./parallelCoordinator.js");
-    vi.resetModules();
-    vi.doUnmock("./frameCapture.js");
-  }, 60_000);
-
   afterEach(() => {
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");

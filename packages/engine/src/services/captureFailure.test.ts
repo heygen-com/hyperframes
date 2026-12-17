@@ -175,6 +175,19 @@ describe("a page whose script never returns", () => {
     expect(isPageBusyOnly(classifyCaptureFailure(mixed, { workerDiagnostics: [] }))).toBe(false);
     expect(isPageBusyOnly(new Error("render failed", { cause: mixed }))).toBe(false);
   });
+
+  it("is not a copy of its sentence, nor a worker stopped after it", () => {
+    const busy = classifyCaptureFailure(new PageScriptBusyError(45_000));
+    expect(isPageBusyOnly(new Error(busy.message))).toBe(false);
+    const stop = new AbortController();
+    stop.abort(busy);
+    const stopped = classifyCaptureFailure(
+      new Error("Parallel worker cancelled", { cause: stop.signal.reason }),
+      { signal: stop.signal },
+    );
+    expect(stopped.kind).toBe("cancelled");
+    expect(isPageBusyOnly(stopped)).toBe(false);
+  });
 });
 
 describe("a composition script throw recorded at runtime startup", () => {

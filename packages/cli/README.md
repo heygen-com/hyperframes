@@ -86,11 +86,16 @@ A render stops when the process that started it exits. To keep one running after
 its launcher exits, set `HYPERFRAMES_RENDER_DETACHED=1` and start it in its own
 process group, e.g. `bash -c 'set -m; HYPERFRAMES_RENDER_DETACHED=1 npx hyperframes render -o out.mp4 < /dev/null > render.log 2>&1 &'`.
 
-Piped, non-quiet renders emit a single `@hf-diagnostic ` JSON line when an audio
-failure reaches the CLI error handler. Version 1 has `operation: "render"` and
-at most 16 `audioFailures`: allowlisted stage, reason, owner, retryable, and
-optional subprocess exit code, signal, termination reason and OS code. It omits
-messages, stderr, source paths/URLs, element IDs and command arguments. Consumers
+Piped, non-quiet renders that fail emit a single `@hf-diagnostic ` JSON line.
+Version 1 has `operation: "render"`, a `code` naming the failure (for example
+`CAPTURE_PAGE_BUSY` or `RENDER_FAILED`), and, when audio failed, at most 16
+`audioFailures`: allowlisted stage, reason, owner, retryable, and optional
+subprocess exit code, signal, termination reason and OS code. `CAPTURE_PAGE_BUSY`
+means the composition's own script kept a page busy and nothing else failed, so
+rendering it again fails the same way; when another failure stood beside the busy
+page, the code is that failure's. A `--docker` render prints the container's line
+as its own. The line omits messages, stderr, source paths/URLs, element IDs and
+command arguments. Consumers
 must ignore unknown versions and fields. This is local CLI output; uploading it
 requires the caller's existing consent and privacy checks. Quiet mode (including
 batch JSON mode) emits no diagnostic line.
