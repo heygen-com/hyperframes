@@ -235,8 +235,9 @@ function cssMatchRankFor400(weight: number): number {
   return weight < 400 ? 1000 + (400 - weight) : 2000 + weight;
 }
 
-function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0): FontCandidate[] {
-  return collectFontFileEntries(dir, depth).flatMap(({ path, fileName }) => {
+function candidatesFor(targetFamily: string): FontCandidate[] {
+  const entries = fontDirectories().flatMap((dir) => collectFontFileEntries(dir));
+  const matches = entries.flatMap(({ path, fileName }) => {
     const { family, longer } = familyAndLongerNamesOf(fileName);
     const namedByFamily = family === targetFamily;
     const suffix = targetFamily.slice(family.length + 1).replace(/\s+/g, "");
@@ -252,6 +253,10 @@ function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0):
       },
     ];
   });
+  const familyHasWeights = matches.some((c) => !c.namedByFamily && c.explicitWeight);
+  return matches.map(({ explicitWeight, ...face }) =>
+    familyHasWeights && !face.namedByFamily && !explicitWeight ? { ...face, weight: "400" } : face,
+  );
 }
 
 function pickBestCandidate(candidates: FontCandidate[]): LocatedFont | null {
@@ -294,11 +299,7 @@ export function locateSystemFont(family: string): LocatedFont | null {
   let result = locateViaFcMatch(normalized);
 
   if (!result) {
-    const allCandidates: FontCandidate[] = [];
-    for (const dir of fontDirectories()) {
-      allCandidates.push(...collectCandidatesFromDir(dir, normalized));
-    }
-    result = pickBestCandidate(allCandidates);
+    result = pickBestCandidate(candidatesFor(normalized));
   }
 
   cache.set(normalized, result);
@@ -314,16 +315,17 @@ export interface LocatedFontVariant extends LocatedFont {
 function inferWeightAndStyle(
   fileName: string,
   matchedSuffix: string,
-): { weight: string; style: "normal" | "italic" } {
+): { weight: string; style: "normal" | "italic"; explicitWeight: boolean } {
   const styleWords = familyAndStyleWords(fileName.replace(FONT_EXT_RE, "")).style.join("");
   const style =
     styleWords.includes("italic") || styleWords.includes("oblique") ? "italic" : "normal";
-  for (const words of [styleWords.slice(matchedSuffix.length), matchedSuffix]) {
+  const trailing = styleWords.slice(matchedSuffix.length);
+  for (const words of [trailing, matchedSuffix]) {
     for (const [token, weight] of WEIGHT_TOKENS_REGULAR_LAST_THEN_LONGEST) {
-      if (words.includes(token)) return { weight, style };
+      if (words.includes(token)) return { weight, style, explicitWeight: words === trailing };
     }
   }
-  return { weight: "400", style };
+  return { weight: "400", style, explicitWeight: false };
 }
 
 export function locateSystemFontVariants(
@@ -333,7 +335,7 @@ export function locateSystemFontVariants(
   const normalized = normalizeName(family);
   if (!normalized) return [];
 
-  const candidates = fontDirectories().flatMap((dir) => collectCandidatesFromDir(dir, normalized));
+  const candidates = candidatesFor(normalized);
   const files = candidates.map(({ path, format, weight, style }) => ({
     path,
     format,
@@ -347,9 +349,14 @@ export function locateSystemFontVariants(
   const hasUpright = (weight: string) =>
     singles.some((v) => v.style === "normal" && v.weight === weight);
   if (namedByFamily && hasUpright("400") && hasUpright("700")) return dedupeVariants(singles);
-  const inner = regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
+  const indexed = variantsByInnerName(normalized);
+  const inner = regularAndBold(dedupeVariants(indexed));
   if (!inner.length) return dedupeVariants(files);
-  return namedByFamily ? dedupeVariants([...singles, ...inner]) : inner;
+  const paths = new Set(singles.map((v) => v.path));
+  const matching = indexed.filter((v) => paths.has(v.path));
+  const known = new Set(matching.map((v) => v.path));
+  const fallback = namedByFamily ? singles.filter((v) => !known.has(v.path)) : [];
+  return dedupeVariants([...matching, ...fallback, ...inner]);
 }
 
 const INNER_NAME_MAX_DEPTH = 4;

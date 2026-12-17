@@ -152,8 +152,9 @@ describe("system font weights and styles", () => {
   it("use a weight after the requested name before a weight inside it", () => {
     expect(facesOf("Hf Orbit Black", ["Hf Orbit Black.ttf", "Hf Orbit Black Bold.ttf"])).toEqual([
       "Hf Orbit Black Bold.ttf 700 normal",
-      "Hf Orbit Black.ttf 900 normal",
+      "Hf Orbit Black.ttf 400 normal",
     ]);
+    expect(basename(locateSystemFont("Hf Orbit Black")!.path)).toBe("Hf Orbit Black.ttf");
   });
 
   it("find a file by its whole name too", () => {

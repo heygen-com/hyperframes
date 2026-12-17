@@ -97,6 +97,21 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ).toEqual(["400", "600", "700"]);
   });
 
+  it("keeps both matching single faces when their inner weight is the same", () => {
+    const families = ["Hf Luna Semilight"];
+    for (const italic of [false, true]) {
+      writeFileSync(
+        join(fonts, `Hf Luna Semilight${italic ? " Italic" : ""}.ttf`),
+        makeSfnt({ families, weight: 350, italic }),
+      );
+    }
+    expect(
+      locateSystemFontVariants("Hf Luna Semilight", INNER)
+        .map((v) => v.weight + v.style)
+        .sort(),
+    ).toEqual(["350italic", "350normal"]);
+  });
+
   it("extracts each face even when the collection file name matches the family", () => {
     const families = ["Hf Iris"];
     const collection = makeTtc([
