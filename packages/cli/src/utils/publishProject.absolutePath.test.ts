@@ -82,6 +82,22 @@ describe("a media file referenced by its filesystem path", () => {
     expect(outside.index).toMatch(/src="_ext\/[^"]*song\.mp3\?v=2"/);
   });
 
+  it("keeps existing project files when a template imports a file with the same archive name", () => {
+    const { files, index, external } = stage((ext, project) => {
+      const folder = join(project, "_ext", basename(ext));
+      mkdirSync(folder, { recursive: true });
+      writeFileSync(join(folder, "song.mp3"), "project");
+      writeFileSync(join(folder, "song_2.mp3"), "second");
+      return `<html><audio src="_ext/${basename(ext)}/song.mp3"></audio><template><audio src="${join(ext, "song.mp3")}"></audio></template></html>`;
+    });
+    const prefix = `_ext/${basename(external)}/song`;
+    expect(files.get(`${prefix}.mp3`)?.toString()).toBe("project");
+    expect(files.get(`${prefix}_2.mp3`)?.toString()).toBe("second");
+    expect(files.get(`${prefix}_3.mp3`)?.toString()).toBe("audio");
+    expect(index).toContain(`src="${prefix}.mp3"`);
+    expect(index).toContain(`src="${prefix}_3.mp3"`);
+  });
+
   it("outside the project is archived and rewritten inside a sub-composition's <template> too", () => {
     const { files, index, external } = stage((ext) => {
       writeFileSync(join(ext, "bg.png"), "image");

@@ -503,7 +503,6 @@ interface ExternalAssetContext {
   fileContents: Map<string, StagedFile>;
   onDiskMinBytes: number;
   externalMap: Map<string, string>;
-  usedArchivePaths: Set<string>;
   leftOut: Set<string>;
   notApproved: Set<string>;
   onLeftOut?: OnLeftOut;
@@ -533,11 +532,11 @@ function addExternalAsset(
   const stripped = rel.replace(/^(?:\.\.\/)+/, "");
   let archivePath = archiveKey(`${EXT_ASSETS_PREFIX}/${stripped}`);
 
-  if (ctx.usedArchivePaths.has(archivePath)) {
+  if (ctx.fileContents.has(archivePath)) {
     const ext = posix.extname(archivePath);
     const base = archivePath.slice(0, archivePath.length - ext.length);
     let i = 2;
-    while (ctx.usedArchivePaths.has(`${base}_${i}${ext}`)) i++;
+    while (ctx.fileContents.has(`${base}_${i}${ext}`)) i++;
     archivePath = `${base}_${i}${ext}`;
   }
 
@@ -548,7 +547,6 @@ function addExternalAsset(
   }
   ctx.fileContents.set(archivePath, staged.value);
   ctx.externalMap.set(absPath, archivePath);
-  ctx.usedArchivePaths.add(archivePath);
   return archivePath;
 }
 
@@ -1013,7 +1011,6 @@ export function localizeExternalAssets(
     fileContents,
     onDiskMinBytes,
     externalMap: new Map(),
-    usedArchivePaths: new Set(),
     leftOut: new Set(),
     notApproved: new Set(),
     onLeftOut,
