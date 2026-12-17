@@ -255,6 +255,22 @@ describe("usePlayerStore", () => {
       expect(usePlayerStore.getState().audioVolume).toBe(0.6);
     });
 
+    it("starts another project at the saved level when the fader was left near-silent", () => {
+      vi.useFakeTimers();
+      localStorage.clear();
+      usePlayerStore.getState().beginTimelineSession("project-a");
+      usePlayerStore.getState().setAudioVolume(0.6);
+      vi.runAllTimers();
+      usePlayerStore.getState().setAudioVolume(0.002);
+      vi.runAllTimers();
+      vi.useRealTimers();
+      expect(JSON.parse(localStorage.getItem("hf-studio-ui-preferences") ?? "{}")).toEqual({
+        audioVolume: 0.6,
+      });
+      usePlayerStore.getState().beginTimelineSession("project-b");
+      expect(usePlayerStore.getState().audioVolume).toBe(0.6);
+    });
+
     it("keeps the mute while the same project reloads, and unmutes for another project", () => {
       const store = usePlayerStore.getState();
       store.beginTimelineSession("project-a");

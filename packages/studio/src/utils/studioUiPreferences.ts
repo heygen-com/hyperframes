@@ -91,7 +91,7 @@ function readStorage(storage: Storage | null, key: string): StudioUiPreferences 
     if (
       typeof parsed.audioVolume === "number" &&
       Number.isFinite(parsed.audioVolume) &&
-      parsed.audioVolume > 0 &&
+      isAudibleVolume(parsed.audioVolume) &&
       parsed.audioVolume <= 1
     ) {
       preferences.audioVolume = parsed.audioVolume;
@@ -194,13 +194,15 @@ export function writeStudioUiPreferences(
   }
 }
 
+export const isAudibleVolume = (volume: number) => Math.round(volume * 100) >= 1;
+
 const VOLUME_REST_MS = 400;
 let pendingVolumeSave: ReturnType<typeof setTimeout> | undefined;
 
 export function keepVolume(volume: number): number {
   const level = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
   clearTimeout(pendingVolumeSave);
-  if (level > 0) {
+  if (isAudibleVolume(level)) {
     pendingVolumeSave = setTimeout(
       () => writeStudioUiPreferences({ audioVolume: level }),
       VOLUME_REST_MS,

@@ -51,6 +51,12 @@ describe("studio UI preferences", () => {
     expect(readStudioUiPreferences(storage)).toEqual({});
   });
 
+  it("never reads back a level the volume control shows as 0%", () => {
+    const storage = createStorage();
+    storage.setItem("hf-studio-ui-preferences", JSON.stringify({ audioVolume: 0.002 }));
+    expect(readStudioUiPreferences(storage)).toEqual({});
+  });
+
   it("remembers the preview quality, and drops a level that is not one of the four", () => {
     const storage = createStorage();
     writeStudioUiPreferences({ previewQuality: 0.25 }, storage);

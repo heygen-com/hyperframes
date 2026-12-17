@@ -6,6 +6,7 @@ import type { BeatEditState } from "../../utils/beatEditing";
 import type { ClipManifestClip } from "../lib/playbackTypes";
 import {
   readStudioUiPreferences,
+  isAudibleVolume,
   keepVolume,
   writeStudioUiPreferences,
   type TimelineTimeDisplayMode,
@@ -547,7 +548,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (queueElementPatch(elementId, updates)) return;
     set((state) => ({ elements: patchElements(state.elements, new Map([[elementId, updates]])) }));
   },
-  // UI preferences intentionally survive reset. So do timelineSessionEpoch and
+  // Saved UI preferences survive reset. So do timelineSessionEpoch and
   // focusedEaseRequestNonce: the epoch advances only when project identity
   // changes, while a monotonic nonce prevents collisions with stale consumers.
   beginTimelineSession: (projectId) =>
@@ -556,8 +557,9 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       return {
         ...createTimelineResetState(),
         audioMuted: false,
-        audioVolume:
-          state.audioVolume > 0 ? state.audioVolume : (readStudioUiPreferences().audioVolume ?? 1),
+        audioVolume: isAudibleVolume(state.audioVolume)
+          ? state.audioVolume
+          : (readStudioUiPreferences().audioVolume ?? 1),
         timelineSessionEpoch: state.timelineSessionEpoch + 1,
         timelineProjectId: projectId,
       };

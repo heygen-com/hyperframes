@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { Tooltip } from "../../components/ui";
 import { trackStudioEvent } from "../../utils/studioTelemetry";
+import { isAudibleVolume } from "../../utils/studioUiPreferences";
 
 interface VolumeControlProps {
   audioMuted: boolean;
@@ -48,7 +49,7 @@ export const VolumeControl = memo(function VolumeControl({
   setAudioVolume,
 }: VolumeControlProps) {
   const percentage = Math.round(audioVolume * 100);
-  const silent = audioMuted || audioVolume === 0;
+  const silent = audioMuted || !isAudibleVolume(audioVolume);
   const muteLabel = silent ? "Unmute audio" : "Mute audio";
 
   return (
@@ -86,7 +87,7 @@ export const VolumeControl = memo(function VolumeControl({
           type="button"
           onClick={() => {
             trackStudioEvent("playback", { action: "mute_toggle", muted: !silent });
-            if (silent && audioVolume === 0) setAudioVolume(1);
+            if (silent && !isAudibleVolume(audioVolume)) setAudioVolume(1);
             setAudioMuted(!silent);
           }}
           disabled={disabled}
