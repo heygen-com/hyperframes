@@ -269,6 +269,19 @@ async function folderIdentityUnlessGone(home: string): Promise<string | null> {
   }
 }
 
+async function rollbackClaim(file: string, home: string, lock: string): Promise<void> {
+  for (let retry = 0; ; retry++) {
+    try {
+      await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
+      return;
+    } catch (cleanupError) {
+      const code = (cleanupError as NodeJS.ErrnoException).code;
+      if (retry >= 3 || (code !== "EBUSY" && !busyOnWindows(cleanupError))) throw cleanupError;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  }
+}
+
 async function attemptAsTaker(
   home: string,
   file: string,
@@ -299,7 +312,7 @@ async function attemptAsTaker(
       }
       if (landedIn === lock && (await ownerOf(file)) === process.pid) return { next, lock };
     } catch (error) {
-      await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
+      await rollbackClaim(file, home, lock);
       throw error;
     }
     countTaker(lock, -1);
@@ -350,7 +363,7 @@ export async function takeHistoryOwnership(
   home: string,
   waitMs: number,
   url?: string,
-): Promise<() => Promise<void>> {
+): Promise<(mode?: "movedToTrash") => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
   const deadline = Date.now() + waitMs;
@@ -371,7 +384,7 @@ export async function takeHistoryOwnership(
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
   let counted = true;
-  const release = async () => {
+  const release = async (mode?: "movedToTrash") => {
     const retry = !counted;
     if (retry) {
       if (takersInThisProcess.has(held)) return;
@@ -382,7 +395,7 @@ export async function takeHistoryOwnership(
       (await folderIdentityUnlessGone(home)) === held &&
       (!retry || takersInThisProcess.get(held) === atStart);
     try {
-      if (await stillThisFolder()) {
+      if (mode !== "movedToTrash" && (await stillThisFolder())) {
         if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))
           await rm(urlFile, { force: true });
         await releaseOwn(file, stillThisFolder);
@@ -400,8 +413,8 @@ export async function takeHistoryOwnership(
     throw error;
   }
   let released: Promise<void> | undefined;
-  return () =>
-    (released ??= release().catch((error: unknown) => {
+  return (mode) =>
+    (released ??= release(mode).catch((error: unknown) => {
       released = undefined;
       throw error;
     }));

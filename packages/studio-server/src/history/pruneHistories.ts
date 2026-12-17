@@ -154,11 +154,11 @@ async function pruneOne(
   if ((await abandonedProject(home, id, run)) === null) return null;
   const release = await takeUnlessBusy(home);
   if (!release) return null;
-  let taken: { projectDir: string; trash: string | null } | null;
+  let taken: { projectDir: string; trash: string | null } | null = null;
   try {
     taken = await recheckAndMoveAway(historyRoot, id, run);
   } finally {
-    await release();
+    await release(taken?.trash ? "movedToTrash" : undefined);
   }
   if (!taken) return null;
   const bytes = await clearAway(taken.trash, home, run.measure);
@@ -172,7 +172,9 @@ async function clearAway(trash: string | null, home: string, measure: boolean): 
   return bytes;
 }
 
-async function takeUnlessBusy(home: string): Promise<(() => Promise<void>) | null> {
+async function takeUnlessBusy(
+  home: string,
+): Promise<Awaited<ReturnType<typeof takeHistoryOwnership>> | null> {
   try {
     return await takeHistoryOwnership(home, 0);
   } catch (error) {

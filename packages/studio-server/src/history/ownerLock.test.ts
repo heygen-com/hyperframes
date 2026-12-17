@@ -970,13 +970,26 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the take failed after linking owner.pid and left it naming this process.
-  it("removes a new lock if the first owner read fails after linking", async () => {
+  it("leaves the reopened history alone after pruning on a disk without file ids", async () => {
+    const parent = newHome();
+    const home = join(parent, "history");
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
+      options?.bigint ? { dev: 1n, ino: 0n } : realStat(path)) as typeof stat);
+    const prune = await takeHistoryOwnership(home, 0);
+    renameSync(home, join(parent, "trash"));
+    const release = await takeHistoryOwnership(home, 0);
+    await prune("movedToTrash");
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    await release();
+  });
+
+  it.each([1, 2, 4])("removes a new lock after %i busy owner reads", async (busyReads) => {
     const home = newHome();
     const file = join(home, "owner.pid");
-    let failed = false;
+    let failures = 0;
     vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-      if (!failed && path === file) {
-        failed = true;
+      if (path === file && failures < busyReads) {
+        failures++;
         throw Object.assign(new Error("busy"), { code: "EBUSY" });
       }
       return realOpen(path, flags, mode);
