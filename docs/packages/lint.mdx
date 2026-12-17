@@ -128,6 +128,10 @@ Detected issues include:
 - GSAP tween settings passed as an array instead of an object, such as
   `gsap.set(el, [{ opacity: 0 }])`, which throws once the target has an inline style
   and stops the timeline from registering (`gsap_vars_array`)
+- Performance errors in animation loops, including repeated SVG sampling, style writes
+  followed by layout reads, repeated HTML parsing and full-canvas pixel reads. Large
+  drawings also get a check for expensive per-path stroke setup. These are static
+  checks. Verify the fix by playing the busiest section and jumping ahead after reload.
 - SVG draw-on pitfalls: GSAP `strokeDasharray` writes on elements whose CSS declares a
   multi-component `stroke-dasharray` (`svg_drawon_css_dasharray_conflict`),
   `getTotalLength()` on paths with no `d` yet (`svg_measure_before_path_d`), and
