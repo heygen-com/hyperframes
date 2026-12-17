@@ -2605,6 +2605,25 @@ describe("auth/oauth", () => {
       await expect(pollOnce(async () => reply())).rejects.toMatchObject({ pollOutcome: "unknown" });
     });
 
+    it("limits resumed polling to thirty minutes even with an overlong saved deadline", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      let now = 0;
+      const issued = { ...issuedFor("dc-overlong"), expiresAt: 7_200_000, interval: 7200 };
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        pollIssuedDeviceAuthorization(issued, {
+          sleepImpl: async (ms) => {
+            now += ms;
+          },
+          now: () => now,
+          fetchImpl,
+        }),
+      ).rejects.toMatchObject({ pollOutcome: "expired" });
+      expect(now).toBe(1_800_000);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
     // fails without the fix: the poll still went out after the code expired while its marker was written.
     it("sends no poll when the code expires while the poll is being marked in flight", async () => {
       process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";

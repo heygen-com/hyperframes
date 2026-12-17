@@ -166,10 +166,7 @@ function isPendingCurrent(
 }
 
 function matchesStoredOAuthIdentity(oauth: OAuthTokens, pending: PendingDeviceLogin): boolean {
-  const clientOk = oauth.client_id === undefined || oauth.client_id === pending.clientId;
-  const endpointOk =
-    oauth.token_endpoint === undefined || oauth.token_endpoint === pending.tokenEndpoint;
-  return clientOk && endpointOk;
+  return oauth.client_id === pending.clientId && oauth.token_endpoint === pending.tokenEndpoint;
 }
 
 function matchesConsumedEpoch(currentGen: string, started: string): boolean {

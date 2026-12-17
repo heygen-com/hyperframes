@@ -734,6 +734,28 @@ describe("single-lock devicePending handoff", () => {
     },
   );
 
+  it.each(["client_id", "token_endpoint"] as const)(
+    "does not report a recovered sign-in without its %s",
+    async (field) => {
+      const started = await storeGeneration();
+      const saved = await savePendingDeviceLogin(sampleIssued(), started);
+      if (!saved.saved) throw new Error("expected saved");
+      const claim = await claimPendingDeviceLogin();
+      if (claim.status !== "claimed") throw new Error("expected claimed");
+      await persistVerifiedOAuthSession(
+        { access_token: "device-at" },
+        { email: "alice@example.com" },
+        started,
+        { loginId: claim.pending.loginId },
+      );
+      const path = credentialPath();
+      const record = JSON.parse(await fs.readFile(path, "utf8"));
+      delete record.oauth[field];
+      await fs.writeFile(path, JSON.stringify(record));
+      expect((await claimPendingDeviceLogin()).status).toBe("stale");
+    },
+  );
+
   it("returns consumed only when stored login still matches OAuth client, endpoint, and logout epoch", async () => {
     const started = await storeGeneration();
     const saved = await savePendingDeviceLogin(sampleIssued(), started);

@@ -454,9 +454,10 @@ async function pollDeviceToken(
   issuance: ParsedDeviceAuthorization,
   explicitDeadline?: number,
 ): Promise<OAuthTokens> {
-  const deadline =
-    explicitDeadline ??
-    runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000;
+  const deadline = Math.min(
+    explicitDeadline ?? Infinity,
+    runtime.now() + Math.min(issuance.expiresIn, MAX_DEVICE_FLOW_SECONDS) * 1000,
+  );
   let intervalSeconds = issuance.interval;
   while (runtime.now() < deadline) {
     const remainingMs = deadline - runtime.now();
