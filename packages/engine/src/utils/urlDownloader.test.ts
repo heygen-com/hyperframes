@@ -1,3 +1,8 @@
+import { setTimeout as sleep } from "node:timers/promises";
+vi.mock("node:timers/promises", async (load) => {
+  const real = await load<typeof import("node:timers/promises")>();
+  return { ...real, setTimeout: vi.fn(real.setTimeout) };
+});
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
@@ -14,7 +19,7 @@ import { tmpdir } from "node:os";
 import {
   _setHostClockForTests,
   forgetHostPauses,
-  hostServed,
+  hostGate,
   pauseHost,
   pauseKey,
 } from "./downloadRetryWait.js";
@@ -162,6 +167,7 @@ beforeEach(() => {
 
 afterEach(() => {
   forgetHostPauses();
+  vi.mocked(sleep).mockReset();
   _setHostClockForTests();
   vi.mocked(globalThis.setTimeout).mockRestore();
   heldDeadlines.clear();
@@ -620,42 +626,52 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  // fails without the fix: others refused and served in turn kept a held download waiting with no end.
-  it("a held download gives up after 30 s of its own waiting, though the host keeps serving others", async () => {
-    vi.useRealTimers();
-    vi.spyOn(Math, "random").mockReturnValue(0);
+  it("counts time held before the first request against the retry budget", async () => {
     let now = 0;
     _setHostClockForTests(() => now);
-    const fetchMock = vi.fn().mockResolvedValue(new Response("complete"));
+    const url = "https://cdn.example/clips/held.mp4";
+    const key = pauseKey(url);
+    pauseHost(key, 7_000, { status: 429 });
+    vi.mocked(sleep).mockImplementation(async () => {
+      now += 7_000;
+      if (now < 28_000) pauseHost(key, 7_000, { status: 429 });
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 429, headers: { "retry-after": "3" } }))
+      .mockResolvedValue(new Response("unexpected"));
     stubFetch(fetchMock);
-    const key = pauseKey("https://cdn.example/clips/held.mp4");
-    pauseHost(key, 10, { status: 429 });
-    let ticks = 0;
-    const others = setInterval(() => {
-      now += 1_000;
-      if ((ticks += 1) > 60) return;
-      pauseHost(key, 10, { status: 429 });
-      hostServed(key, now - 1);
-    }, 5);
     const onTelemetry = vi.fn();
-
-    try {
-      await expect(
-        downloadToTemp(
-          "https://cdn.example/clips/held.mp4",
-          makeTempDir(),
-          1_000,
-          undefined,
-          undefined,
-          { onTelemetry },
-        ),
-      ).rejects.toMatchObject({ status: 429 });
-    } finally {
-      clearInterval(others);
-    }
-    expect(fetchMock).not.toHaveBeenCalled();
+    await expect(
+      downloadToTemp(url, makeTempDir(), 5_000, undefined, undefined, { onTelemetry }),
+    ).rejects.toMatchObject({ status: 429 });
     expect(onTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: "held_back" }));
-    expect(now).toBeLessThan(32_000);
+    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("a host streaming a 200 response has broken its refusing streak", async () => {
+    _setHostClockForTests(() => 1_000);
+    const url = "https://cdn.example/clips/live.mp4";
+    const key = pauseKey(url);
+    pauseHost(key, 1, { status: 429 }, 0);
+    let finish!: () => void;
+    const body = new ReadableStream({
+      start(c) {
+        c.enqueue(new Uint8Array([1]));
+        finish = () => c.close();
+      },
+    });
+    stubFetch(vi.fn().mockResolvedValue(new Response(body)));
+    const pending = downloadToTemp(url, makeTempDir(), 5_000);
+    try {
+      await vi.waitFor(() => expect(body.locked).toBe(true));
+      pauseHost(key, 10, { status: 429 }, 30_000);
+      expect(hostGate(key, 30_000)).toEqual({ waitMs: 10 });
+    } finally {
+      finish();
+      await pending;
+    }
   });
 
   // fails without the fix: the download that used up the host's 30 s announced a retry the gate then refused.

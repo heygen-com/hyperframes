@@ -1204,7 +1204,9 @@ async function fetchToPartial(
   onBodyBytes: (byteCount: number, sized: boolean) => void,
   headroom: DiskHeadroomGuard,
 ): Promise<PartialIntegrity> {
+  const startedAt = pauseClock();
   const { response, finalUrl } = await fetchWithValidatedRedirects(url, controller);
+  if (response.ok) hostServed(pauseKey(url), startedAt);
   const finalIdentity = safeDownloadUrlIdentity(finalUrl);
   const rangeDisposition = classifyRangeDisposition(response);
   if (rangeDisposition !== "none" && rangeDisposition !== "full_object_200") {
@@ -1711,22 +1713,13 @@ async function downloadWithRetry(
 ): Promise<string> {
   const identity = safeDownloadUrlIdentity(url);
   const key = pauseKey(url);
+  const held = { waited: 0, spread: spreadSoHeldDownloadsDoNotAskAtOnce() };
   let announce: (() => void) | undefined;
   for (let attempt = 0; ; attempt += 1) {
-    await waitForHost(url, key, attempt, signal, options);
+    await waitForHost(url, key, attempt, signal, options, held);
     if (!signal?.aborted) announce?.();
-    const startedAt = pauseClock();
     try {
-      const path = await runDownloadAttempt(
-        url,
-        localPath,
-        timeoutMs,
-        attempt + 1,
-        options,
-        signal,
-      );
-      hostServed(key, startedAt);
-      return path;
+      return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
       const classified = classifyDownloadFailure(error);
       const waitMs = noteRefusal(key, classified, attempt);
@@ -1758,16 +1751,17 @@ async function waitForHost(
   attempt: number,
   signal: AbortSignal | undefined,
   options: UrlDownloadOptions,
+  held: { waited: number; spread: number },
 ): Promise<void> {
-  const spread = spreadSoHeldDownloadsDoNotAskAtOnce();
-  const heldSince = pauseClock();
   // Another download may pause the host for longer while this one sleeps: ask again after every wait.
   for (;;) {
     if (signal?.aborted) return;
-    const gate = hostGate(host, pauseClock(), heldSince);
+    const before = pauseClock();
+    const gate = hostGate(host, before, held.waited + held.spread);
     if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
     if (gate.waitMs === 0) return;
-    await pause(gate.waitMs + spread, signal);
+    await pause(gate.waitMs + held.spread, signal);
+    held.waited += pauseClock() - before;
   }
 }
 
