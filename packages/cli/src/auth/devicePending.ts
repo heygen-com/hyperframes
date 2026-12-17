@@ -12,6 +12,8 @@ import { join } from "node:path";
 import { ErrDeviceLoginFile, ErrLoginChanged } from "./errors.js";
 import {
   captureIssuer,
+  MAX_DEVICE_FLOW_SECONDS,
+  MIN_DEVICE_POLL_SECONDS,
   normalizeSafeVerificationUri,
   stillTheLoginSince,
   type OAuthIssuer,
@@ -118,7 +120,7 @@ function withSafeVerificationUris(record: PendingDeviceLogin): PendingDeviceLogi
   return { ...record, verificationUri: safeUri, verificationUriComplete: safeComplete };
 }
 
-function parsePending(raw: string): PendingDeviceLogin | null {
+function parsePending(raw: string, clock: () => number): PendingDeviceLogin | null {
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -128,7 +130,10 @@ function parsePending(raw: string): PendingDeviceLogin | null {
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const obj = parsed as Record<string, unknown>;
   if (!hasPendingShape(obj)) return null;
-  return withSafeVerificationUris(obj as unknown as PendingDeviceLogin);
+  const pending = obj as unknown as PendingDeviceLogin;
+  if (pending.expiresAt > clock() + MAX_DEVICE_FLOW_SECONDS * 1000) return null;
+  if (pending.interval < MIN_DEVICE_POLL_SECONDS) return null;
+  return withSafeVerificationUris(pending);
 }
 
 function matchesCurrentIssuer(pending: PendingDeviceLogin): boolean {
@@ -166,7 +171,11 @@ function isPendingCurrent(
 }
 
 function matchesStoredOAuthIdentity(oauth: OAuthTokens, pending: PendingDeviceLogin): boolean {
-  return oauth.client_id === pending.clientId && oauth.token_endpoint === pending.tokenEndpoint;
+  return (
+    oauth.client_id === pending.clientId &&
+    oauth.token_endpoint === pending.tokenEndpoint &&
+    oauth.revoke_endpoint === pending.revokeEndpoint
+  );
 }
 
 function matchesConsumedEpoch(currentGen: string, started: string): boolean {
@@ -207,9 +216,11 @@ async function readPendingRawUnlocked(): Promise<string | null> {
   }
 }
 
-async function readPendingUnlocked(): Promise<PendingDeviceLogin | null> {
+async function readPendingUnlocked(
+  clock: () => number = Date.now,
+): Promise<PendingDeviceLogin | null> {
   const raw = await readPendingRawUnlocked();
-  return raw === null ? null : parsePending(raw);
+  return raw === null ? null : parsePending(raw, clock);
 }
 
 class PendingExpired extends Error {}
@@ -298,7 +309,7 @@ export async function savePendingDeviceLogin(
     if (!isPendingCurrent(candidate, currentGen, store?.credentials)) {
       return { saved: false, reason: "store_changed" };
     }
-    const existing = await readPendingUnlocked();
+    const existing = await readPendingUnlocked(clock);
     if (
       existing &&
       (await pendingState(existing, currentGen, store?.credentials, clock)) !== "retired"
@@ -381,7 +392,7 @@ export async function claimPendingDeviceLogin(
     const priorOAuth = store?.credentials.oauth;
     const raw = await readPendingRawUnlocked();
     if (raw === null) return { status: "none", started: currentGen, priorOAuth };
-    const parsed = parsePending(raw);
+    const parsed = parsePending(raw, clock);
     if (!parsed) {
       await unlinkPendingBestEffort();
       return { status: "none", started: currentGen, priorOAuth };

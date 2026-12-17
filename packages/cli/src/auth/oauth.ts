@@ -85,8 +85,8 @@ const MIN_EXPIRES_IN_SECONDS = 30;
 const DEFAULT_SCOPES = "openid profile email";
 
 const DEVICE_CODE_GRANT_TYPE = "urn:ietf:params:oauth:grant-type:device_code";
-const MAX_DEVICE_FLOW_SECONDS = 30 * 60;
-const MIN_DEVICE_POLL_SECONDS = 5;
+export const MAX_DEVICE_FLOW_SECONDS = 30 * 60;
+export const MIN_DEVICE_POLL_SECONDS = 5;
 const MAX_DEVICE_RESPONSE_BYTES = 64 * 1024;
 const DEVICE_REQUEST_TIMEOUT_MS = 15_000;
 

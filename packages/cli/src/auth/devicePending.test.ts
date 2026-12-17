@@ -416,6 +416,17 @@ describe("single-lock devicePending handoff", () => {
     }
   });
 
+  it.each([
+    ["an impossible lifetime", { expiresAt: 1e25, commitDeadline: 1e25 }],
+    ["a subsecond interval", { interval: 0.001 }],
+  ] as const)("retires a saved handoff with %s", async (_, invalid) => {
+    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+    if (!saved.saved) throw new Error("expected saved");
+    await fs.writeFile(pendingFile(dir), JSON.stringify({ ...saved.pending, ...invalid }));
+    expect((await claimPendingDeviceLogin()).status).toBe("none");
+    await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("retires a claim whose saved deadline exceeds the verification grace period", async () => {
     const now = Date.now();
     const expiresAt = now + 60_000;
@@ -734,7 +745,7 @@ describe("single-lock devicePending handoff", () => {
     },
   );
 
-  it.each(["client_id", "token_endpoint"] as const)(
+  it.each(["client_id", "token_endpoint", "revoke_endpoint"] as const)(
     "does not report a recovered sign-in without its %s",
     async (field) => {
       const started = await storeGeneration();
