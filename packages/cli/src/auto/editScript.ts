@@ -265,6 +265,7 @@ const LOOKUP_DEFINED = "a lookup the check follows, defined by a derived class";
 const TWEEN_KEY = "a tween key that is not a style, a number or one of gsap's own";
 const SETTINGS_HELD = "a tween's settings read back";
 const TWEEN_MEMBER_SET = "a member written onto a tween function";
+const REGISTERED = "a function given to gsap to run on later tweens' targets";
 const TWO_WAYS = "a pattern where a browser reads division";
 const PATTERN_CODE = "a pattern that also reads as script";
 
@@ -478,6 +479,7 @@ function callable(value: unknown): boolean {
 }
 
 const FORWARD_READS = words("call apply bind");
+const REGISTERS = words("registerPlugin registerEffect");
 
 const tweenFunction = (node: unknown) =>
   isAst(node) &&
@@ -583,6 +585,7 @@ function readMember(name: string, node: Ast, into: Reach, from: unknown): void {
   if (heldCall(name, node, from)) pin(into, HELD_CALL, node);
   if (KEY_SOURCES.has(name) && !READ_INTO.has(node)) pin(into, KEYS_HELD, node);
   if (name === "vars") pin(into, SETTINGS_HELD, node);
+  if (REGISTERS.has(name)) pinUse(into, REGISTERED, node);
 }
 
 function memberForms(node: Ast, name: string, into: Reach, scopes: Set<string>[]): void {
