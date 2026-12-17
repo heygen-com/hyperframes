@@ -135,7 +135,7 @@ async function deadHolder(file: string, pid: number): Promise<boolean> {
 }
 
 /** Takes `file` if nobody holds it: linked in whole, or created in place where links fail. */
-async function claim(file: string): Promise<boolean> {
+async function claim(file: string, self?: Taker): Promise<boolean> {
   const draft = `${file}-${process.pid}-${randomUUID()}.tmp`;
   const pid = String(process.pid);
   await writeFile(draft, pid);
@@ -149,6 +149,7 @@ async function claim(file: string): Promise<boolean> {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     }
+    if (self) self.phase = "linked";
     try {
       await recordStart(file);
       return true;
@@ -226,7 +227,7 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-type Taker = { home: string; id: string; pending: boolean; overlap: boolean };
+type Taker = { home: string; id: string; phase: "taking" | "linked" | "held"; overlap: boolean };
 
 function takers() {
   const shared = globalThis as { [key: symbol]: Set<Taker> | undefined };
@@ -234,7 +235,7 @@ function takers() {
 }
 
 function enter(home: string, id: string): Taker {
-  const self = { home, id, pending: true, overlap: false };
+  const self: Taker = { home, id, phase: "taking", overlap: false };
   for (const other of takers()) {
     if (other.id === id || other.home === home) self.overlap = other.overlap = true;
   }
@@ -262,7 +263,7 @@ async function alone(self: Taker) {
   for (const other of takers()) {
     if (other === self) continue;
     if (
-      other.pending ||
+      other.phase !== "held" ||
       (await folderIdentityUnlessGone(other.home).catch(() => self.id)) === self.id
     )
       return false;
@@ -292,13 +293,13 @@ async function attemptAsTaker(
   const self = enter(home, await folderIdentity(home));
   let held = false;
   try {
-    const next = await attemptClaim(file, urlFile, deadline, () => alone(self));
+    const next = await attemptClaim(file, urlFile, deadline, self);
     if (next !== "claimed") return next;
     try {
       const current = await folderIdentityUnlessGone(home);
       if (current !== null && (current !== self.id || (await ownerOf(file)) !== process.pid))
         return "retry";
-      self.pending = current === null;
+      if (current !== null) self.phase = "held";
       held = true;
       return self;
     } catch (error) {
@@ -310,9 +311,9 @@ async function attemptAsTaker(
   }
 }
 
-async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
+async function claimOrBusy(file: string, urlFile: string, self: Taker): Promise<boolean> {
   try {
-    return await claim(file);
+    return await claim(file, self);
   } catch (error) {
     const pid = mayOnlyRead(error) ? await ownerOf(file) : null;
     if (pid === null || (await deadHolder(file, pid))) throw error;
@@ -324,9 +325,10 @@ async function attemptClaim(
   file: string,
   urlFile: string,
   deadline: number,
-  onlyTakerHere: () => Promise<boolean>,
+  self: Taker,
 ): Promise<Attempt> {
-  if (await claimOrBusy(file, urlFile)) return "claimed";
+  const onlyTakerHere = () => alone(self);
+  if (await claimOrBusy(file, urlFile, self)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
   const leftByThisProcess =
@@ -381,7 +383,10 @@ export async function takeHistoryOwnership(
       return (
         current === held.id ||
         ![...takers()].some(
-          (other) => other !== held && (other.id === current || other.home === held.home),
+          (other) =>
+            other !== held &&
+            other.phase !== "taking" &&
+            (other.id === current || other.home === held.home),
         )
       );
     };

@@ -1113,42 +1113,45 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     await next();
   });
 
-  it("does not reclaim a copy restored to the path of an active writer", async () => {
-    const parent = newHome();
-    const home = join(parent, "history");
-    const backup = join(parent, "backup");
-    const release = await takeHistoryOwnership(home, 0, "http://localhost:1234");
-    renameSync(home, backup);
-    cpSync(backup, home, { recursive: true });
-    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-    const alias = join(parent, "alias");
-    symlinkSync(home, alias, "junction");
-    await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
-    const { started, resume } = pauseNextDraft();
-    const other = takeHistoryOwnership(join(parent, "unrelated"), 0);
-    await started;
-    try {
-      await release();
-    } finally {
-      resume();
-      await (
-        await other
-      )();
-    }
-    expect(existsSync(join(home, "owner-url.json"))).toBe(false);
-    expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
-    execFileSync(
-      process.execPath,
-      [
-        "-e",
-        'const fs = require("node:fs"); fs.writeFileSync("owner.pid", String(process.pid), {flag:"wx"}); fs.unlinkSync("owner.pid")',
-      ],
-      { cwd: home },
-    );
-    const next = await takeHistoryOwnership(home, 100);
-    await next();
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
+  it.each(["history", "unrelated"])(
+    "releases a restored copy while a claim for %s is starting",
+    async (folder) => {
+      const parent = newHome();
+      const home = join(parent, "history");
+      const backup = join(parent, "backup");
+      const release = await takeHistoryOwnership(home, 0, "http://localhost:1234");
+      renameSync(home, backup);
+      cpSync(backup, home, { recursive: true });
+      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+      const alias = join(parent, "alias");
+      symlinkSync(home, alias, "junction");
+      await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
+      const { started, resume } = pauseNextDraft();
+      const other = takeHistoryOwnership(join(parent, folder), 0);
+      await started;
+      try {
+        await release();
+      } finally {
+        resume();
+        await (
+          await other
+        )();
+      }
+      expect(existsSync(join(home, "owner-url.json"))).toBe(false);
+      expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
+      execFileSync(
+        process.execPath,
+        [
+          "-e",
+          'const fs = require("node:fs"); fs.writeFileSync("owner.pid", String(process.pid), {flag:"wx"}); fs.unlinkSync("owner.pid")',
+        ],
+        { cwd: home },
+      );
+      const next = await takeHistoryOwnership(home, 100);
+      await next();
+      expect(existsSync(join(home, "owner.pid"))).toBe(false);
+    },
+  );
 
   it("a waiter whose folder is replaced counts under the new one", async () => {
     const parent = newHome();
