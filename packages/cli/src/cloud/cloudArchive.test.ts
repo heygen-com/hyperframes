@@ -1,9 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import AdmZip from "adm-zip";
 import { expect, it, onTestFinished } from "vitest";
-import { stagePublishFiles } from "../utils/publishProject.js";
+import { stagePublishFiles, type StagedFile } from "../utils/publishProject.js";
 import { ZIP_BUDGET_BYTES, zipWithinUploadLimit } from "./cloudArchive.js";
 
 function project(size = ZIP_BUDGET_BYTES) {
@@ -39,3 +40,17 @@ it.each([ZIP_BUDGET_BYTES, 2 ** 31 + 1])(
     await expect(zipWithinUploadLimit(files)).rejects.toThrow("changed on disk");
   },
 );
+
+it("stops deflating once the zip exceeds the limit, before opening the next entry", async () => {
+  const { files, path } = project();
+  truncateSync(path, 1);
+  const limit = 64 * 1024;
+  const inputs = new Map<string, StagedFile>();
+  inputs.set("noise.wav", randomBytes(1024 * 1024));
+  inputs.set("unread.bin", files.get("data.bin")!);
+  const result = await zipWithinUploadLimit(inputs, limit);
+  expect(result.archive).toBeUndefined();
+  expect(result.partial).toBe(true);
+  expect(result.sizeBytes).toBeGreaterThan(limit);
+  expect(result.sizeBytes).toBeLessThan(1024 * 1024);
+});

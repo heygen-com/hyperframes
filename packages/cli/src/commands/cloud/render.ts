@@ -747,8 +747,9 @@ async function prepareLocalArchive(
   if (swappedFonts.length > 0 && !asJson) console.log(c.dim(describeSwappedFonts(swappedFonts)));
   const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
 
-  const { archive, sizeBytes } = await zipWithinUploadLimit(fileMap);
-  const size = measuredSize({ archive, sizeBytes }, upload, offloaded);
+  const zip = await zipWithinUploadLimit(fileMap);
+  const { archive, sizeBytes } = zip;
+  const size = measuredSize(zip, upload, offloaded);
   if (!asJson) {
     console.log(
       c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
@@ -925,15 +926,17 @@ export function resolveCloudFpsArg(
   return resolved !== undefined && /^\d+$/.test(resolved) ? resolved : fps;
 }
 
-export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media";
+export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media" | "partial_zip";
 const SIZE_WORDS: Record<ArchiveSizeBasis, (size: string) => string> = {
   zip: (size) => size,
   projected_zip: (size) => `about ${size} once media moves`,
+  partial_zip: (size) => `at least ${size} before zipping stopped`,
   staged_media: (size) => `${size} of large files on disk, not zipped`,
 };
 const MEASURED: Record<ArchiveSizeBasis, string> = {
   zip: "The zip is",
   projected_zip: "The zip would be, after moving media to HeyGen assets,",
+  partial_zip: "The zip reached at least",
   staged_media: "The large files kept on disk alone come to",
 };
 export interface ArchiveSize {
@@ -942,18 +945,19 @@ export interface ArchiveSize {
 }
 
 export function measuredSize(
-  zip: { archive?: unknown; sizeBytes: number },
+  zip: { archive?: unknown; sizeBytes: number; partial?: true },
   upload: OffloadOptions["upload"],
   offloaded: OffloadedMedia[],
 ): ArchiveSize {
   return refusedSize(zip, upload || offloaded.length === 0 ? "zip" : "projected_zip");
 }
 
-/** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
+/** A partial zip gives only a lower bound. With no zip output, the size counts stored files on disk. */
 export function refusedSize(
-  zip: { archive?: unknown; sizeBytes: number },
+  zip: { archive?: unknown; sizeBytes: number; partial?: true },
   built: "zip" | "projected_zip",
 ): ArchiveSize {
+  if (zip.partial) return { sizeBytes: zip.sizeBytes, basis: "partial_zip" };
   return { sizeBytes: zip.sizeBytes, basis: zip.archive ? built : "staged_media" };
 }
 

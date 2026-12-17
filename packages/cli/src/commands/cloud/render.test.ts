@@ -308,6 +308,9 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
 });
 
 describe("assertArchiveFits", () => {
+  it("reports a stopped zip as a lower bound, not a count of staged files", () => {
+    expect(refusedSize({ sizeBytes: 2 ** 31 + 1, partial: true }, "zip").basis).toBe("partial_zip");
+  });
   it("passes an archive at the limit and fails one over it, naming its largest files", () => {
     expect(() => assertArchiveFits({ sizeBytes: 2 ** 31, basis: "zip" }, [])).not.toThrow();
     const errors = vi.mocked(console.error);

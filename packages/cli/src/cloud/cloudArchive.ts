@@ -2,7 +2,7 @@ import { createWriteStream, mkdtempSync, rmSync, statSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Readable } from "node:stream";
+import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { ZipFile } from "yazl";
 import {
@@ -34,12 +34,36 @@ async function* chunks(file: StagedFile) {
   }
 }
 
-async function writeArchive(files: Map<string, StagedFile>, path: string) {
+class ZipLimitExceeded extends Error {
+  readonly sizeBytes: number;
+  constructor(sizeBytes: number) {
+    super("Project zip exceeded the upload limit");
+    this.sizeBytes = sizeBytes;
+  }
+}
+
+// Count compressed output, including zip records. Never write the chunk that crosses the limit.
+function limitOutput(limit: number) {
+  let bytes = 0;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      bytes += chunk.byteLength;
+      if (bytes > limit) done(new ZipLimitExceeded(bytes));
+      else done(null, chunk);
+    },
+  });
+}
+
+async function writeArchive(files: Map<string, StagedFile>, path: string, limit: number) {
   const zip = new ZipFile();
   const output = zip.outputStream as Readable;
   let active: Readable | undefined;
   zip.on("error", (error) => output.destroy(error));
-  const writing = pipeline(output, createWriteStream(path, { flags: "wx", mode: 0o600 }));
+  const writing = pipeline(
+    output,
+    limitOutput(limit),
+    createWriteStream(path, { flags: "wx", mode: 0o600 }),
+  );
   try {
     for (const [name, file] of files) {
       // Store already compressed media. Open one source at a time, only when the writer asks.
@@ -52,6 +76,7 @@ async function writeArchive(files: Map<string, StagedFile>, path: string) {
           compress: !STORE_AS_IS.test(name),
         },
         (ready) => {
+          if (output.destroyed) return;
           active = Readable.from(chunks(file), { objectMode: false });
           active.on("error", (error) => output.destroy(error));
           ready(null, active);
@@ -69,7 +94,11 @@ async function writeArchive(files: Map<string, StagedFile>, path: string) {
   }
 }
 
-export async function zipWithinUploadLimit(files: Map<string, StagedFile>): Promise<{
+export async function zipWithinUploadLimit(
+  files: Map<string, StagedFile>,
+  limit = DIRECT_UPLOAD_LIMIT_BYTES,
+): Promise<{
+  partial?: true;
   archive?: CloudArchive;
   sizeBytes: number;
 }> {
@@ -80,8 +109,8 @@ export async function zipWithinUploadLimit(files: Map<string, StagedFile>): Prom
     total += stagedSize(file);
     if (!Buffer.isBuffer(file) && STORE_AS_IS.test(name)) stored += file.size;
   }
-  if (stored > DIRECT_UPLOAD_LIMIT_BYTES) return { sizeBytes: stored };
-  if (total <= ZIP_BUDGET_BYTES) {
+  if (stored > limit) return { sizeBytes: stored };
+  if (total <= Math.min(ZIP_BUDGET_BYTES, limit)) {
     const { buffer } = zipPublishFileMap(
       new Map([...files].map(([name, file]) => [name, readStaged(file)])),
     );
@@ -91,11 +120,12 @@ export async function zipWithinUploadLimit(files: Map<string, StagedFile>): Prom
   const cleanup = () => rmSync(dir, { recursive: true, force: true });
   const path = join(dir, "project.zip");
   try {
-    await writeArchive(files, path);
+    await writeArchive(files, path, limit);
     const size = statSync(path).size;
     return { archive: { path, size, cleanup }, sizeBytes: size };
   } catch (error) {
     cleanup();
+    if (error instanceof ZipLimitExceeded) return { sizeBytes: error.sizeBytes, partial: true };
     throw error;
   }
 }
