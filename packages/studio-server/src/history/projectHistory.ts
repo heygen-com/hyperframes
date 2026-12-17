@@ -2417,11 +2417,6 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   if (!(await statOffThread(options.projectDir)))
     throw new HistoryClosedError(`${options.projectDir} is gone or now another project.`);
   const projectId = await projectHistoryId(options.projectDir, options.historyRoot);
-  const release = await takeHistoryOwnership(
-    join(options.historyRoot, projectId),
-    options.ownerWaitMs ?? 5000,
-    options.ownerUrl,
-  );
   let report = options.onHashProgress;
   let bytesHashed = 0;
   const onBytes = (count: number) => {
@@ -2429,12 +2424,17 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     bytesHashed += count;
     try {
       const result: unknown = report(bytesHashed);
-      if (result instanceof Promise) void result.catch(() => {});
+      if (result !== undefined) void Promise.resolve(result).catch(() => {});
     } catch {}
   };
   const stopReporting = () => {
     report = undefined;
   };
+  const release = await takeHistoryOwnership(
+    join(options.historyRoot, projectId),
+    options.ownerWaitMs ?? 5000,
+    options.ownerUrl,
+  );
   try {
     const blobs = await openBlobStore(
       join(options.historyRoot, projectId, "blobs"),
