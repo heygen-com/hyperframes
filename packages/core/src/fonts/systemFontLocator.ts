@@ -352,11 +352,17 @@ export function locateSystemFontVariants(
   const indexed = variantsByInnerName(normalized);
   const inner = regularAndBold(dedupeVariants(indexed));
   if (!inner.length) return dedupeVariants(files);
-  const paths = new Set(singles.map((v) => v.path));
-  const matching = indexed.filter((v) => paths.has(v.path));
-  const known = new Set(matching.map((v) => v.path));
-  const fallback = namedByFamily ? singles.filter((v) => !known.has(v.path)) : [];
-  return dedupeVariants([...matching, ...fallback, ...inner]);
+  if (namedByFamily) {
+    const paths = new Set(singles.map((v) => v.path));
+    return dedupeVariants([...singles, ...inner.filter((v) => !paths.has(v.path))]);
+  }
+  const byPath = new Map(indexed.map((v) => [v.path, v]));
+  const matching = singles.flatMap((v) => {
+    if (v.format === "woff" || v.format === "woff2") return [v];
+    const face = byPath.get(v.path);
+    return face ? [face] : [];
+  });
+  return dedupeVariants([...matching, ...inner]);
 }
 
 const INNER_NAME_MAX_DEPTH = 4;

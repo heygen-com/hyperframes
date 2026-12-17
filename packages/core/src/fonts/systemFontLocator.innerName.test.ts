@@ -97,6 +97,31 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ).toEqual(["400", "600", "700"]);
   });
 
+  it("retains the file weight when an inner lookup cannot represent UltraBlack", () => {
+    const families = ["Hf Bliss"];
+    writeFileSync(join(fonts, "Hf Bliss-Light.ttf"), makeSfnt({ families, weight: 300 }));
+    writeFileSync(join(fonts, "Hf Bliss-UltraBlack.ttf"), makeSfnt({ families, weight: 950 }));
+    expect(
+      locateSystemFontVariants("Hf Bliss", INNER)
+        .map((v) => v.weight)
+        .sort(),
+    ).toEqual(["300", "950"]);
+  });
+
+  it("preserves web fonts alongside indexed faces of a matching family", () => {
+    const families = ["Hf Vega Semilight"];
+    writeFileSync(join(fonts, "Hf Vega Semilight-Regular.woff2"), "");
+    writeFileSync(
+      join(fonts, "Hf Vega Semilight-Italic.ttf"),
+      makeSfnt({ families, italic: true }),
+    );
+    expect(
+      locateSystemFontVariants("Hf Vega Semilight", INNER)
+        .map((v) => v.format)
+        .sort(),
+    ).toEqual(["ttf", "woff2"]);
+  });
+
   it("keeps both matching single faces when their inner weight is the same", () => {
     const families = ["Hf Luna Semilight"];
     for (const italic of [false, true]) {
