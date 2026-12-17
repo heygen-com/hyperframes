@@ -2,6 +2,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -1075,6 +1076,23 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     await release();
   });
 
+  it("does not reclaim a copy restored to the path of an active writer", async () => {
+    const parent = newHome();
+    const home = join(parent, "history");
+    const backup = join(parent, "backup");
+    const release = await takeHistoryOwnership(home, 0);
+    renameSync(home, backup);
+    cpSync(backup, home, { recursive: true });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    const alias = join(parent, "alias");
+    symlinkSync(home, alias, "junction");
+    await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
+    await release();
+    const next = await takeHistoryOwnership(home, 100);
+    await next();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
   it("a waiter whose folder is replaced counts under the new one", async () => {
     const parent = newHome();
     const home = join(parent, "lock");
@@ -1087,10 +1105,12 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     mkdirSync(home, { recursive: true });
     writeFileSync(join(home, "owner.pid"), String(process.pid));
 
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    await holder();
     const release = await waiter;
 
     await release();
-    await holder();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
   });
 
   it("still waits for a lock another caller in this process holds", async () => {

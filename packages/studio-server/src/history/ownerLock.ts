@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -284,6 +284,7 @@ async function rollbackClaim(file: string, home: string, lock: string): Promise<
 
 async function attemptAsTaker(
   home: string,
+  location: string,
   file: string,
   urlFile: string,
   deadline: number,
@@ -296,9 +297,14 @@ async function attemptAsTaker(
   let unlocated = false;
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
-      if (atStart?.count !== 1) return false;
+      if (atStart?.count !== 1 || takersInThisProcess.has(location)) return false;
       const here = await folderIdentity(home).catch(() => null);
-      return here === lock && pendingClaims.size === 1 && takersInThisProcess.get(lock) === atStart;
+      return (
+        here === lock &&
+        pendingClaims.size === 1 &&
+        !takersInThisProcess.has(location) &&
+        takersInThisProcess.get(lock) === atStart
+      );
     });
     if (next !== "claimed") {
       countTaker(lock, -1);
@@ -369,11 +375,13 @@ export async function takeHistoryOwnership(
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
   let held = "";
+  let location = "";
   let unlocated: symbol | undefined;
   for (;;) {
     let next: Attempt = "wait";
     try {
-      const tried = await attemptAsTaker(home, file, urlFile, deadline);
+      location = await realpath(home);
+      const tried = await attemptAsTaker(home, location, file, urlFile, deadline);
       next = tried.next;
       held = tried.lock;
       unlocated = tried.unlocated;
@@ -383,11 +391,14 @@ export async function takeHistoryOwnership(
     if (next === "claimed") break;
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
+  countTaker(location, 1);
   let counted = true;
   const release = async (mode?: "movedToTrash") => {
     const retry = !counted;
     if (retry) {
-      if (takersInThisProcess.has(held)) throw new HistoryBusyError(process.pid);
+      if (takersInThisProcess.has(held) || takersInThisProcess.has(location))
+        throw new HistoryBusyError(process.pid);
+      countTaker(location, 1);
       countTaker(held, 1);
     }
     const atStart = takersInThisProcess.get(held);
@@ -405,6 +416,7 @@ export async function takeHistoryOwnership(
       }
     } finally {
       if (unlocated) pendingClaims.delete(unlocated);
+      countTaker(location, -1);
       countTaker(held, -1);
       counted = false;
     }
