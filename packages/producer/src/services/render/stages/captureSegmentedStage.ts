@@ -36,6 +36,7 @@ import {
   type StreamingEncoderResult,
   type VideoEncoderSettings,
   sessionFailure,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
@@ -542,6 +543,12 @@ async function createSegmentWorker(run: SegmentRun, id: number): Promise<Segment
   };
 }
 
+function throwSegmentFailure(results: PromiseSettledResult<unknown>[]): void {
+  const failures = results.filter((result) => result.status === "rejected");
+  const failure = failures.find(({ reason }) => !isPageBusyOnly(reason)) ?? failures[0];
+  if (failure) throw failure.reason;
+}
+
 async function openSegmentWorkersTogether(
   run: SegmentRun,
   workersToCloseLater: SegmentWorker[],
@@ -550,8 +557,7 @@ async function openSegmentWorkersTogether(
     Array.from({ length: run.workerCount }, (_, id) => createSegmentWorker(run, id)),
   );
   for (const o of opened) if (o.status === "fulfilled") workersToCloseLater.push(o.value);
-  const failure = opened.find((o) => o.status === "rejected");
-  if (failure && failure.status === "rejected") throw failure.reason;
+  throwSegmentFailure(opened);
 }
 
 /** Close this worker's browser and open a fresh one at a segment boundary. */
@@ -797,13 +803,11 @@ export async function runCaptureSegmentedStage(
     queue = queueAfterResume(run, workers, pending, queue);
     // allSettled, not all: closing a session out from under a worker that is
     // still capturing orphans its ffmpeg and races the CDP connection, so
-    // every worker has to stop before the finally runs. The first error is
-    // rethrown below.
+    // every worker has to stop before the finally runs.
     const outcomes = await Promise.allSettled(workers.map((w) => runWorkerLoop(w)));
     for (const worker of workers)
       retainCapturePerf(dedupPerfs, getCapturePerfSummary(worker.ctx.session));
-    const failure = outcomes.find((o) => o.status === "rejected");
-    if (failure && failure.status === "rejected") throw failure.reason;
+    throwSegmentFailure(outcomes);
   } catch (error) {
     lastBrowserConsole = consoleOf();
     throw wrapCaptureStageError(error, lastBrowserConsole);

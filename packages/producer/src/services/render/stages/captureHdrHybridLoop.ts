@@ -32,6 +32,8 @@ import {
   crossfade,
   initTransparentBackground,
   initializeSession,
+  isPageBusyOnly,
+  sessionFailure,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
@@ -131,9 +133,13 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
         createRenderVideoFrameInjector(),
         cfg,
       );
-      await initializeSession(s);
-      await initTransparentBackground(s.page, { clearCompositionRoot: true });
       workerSessions.push(s);
+      try {
+        await initializeSession(s);
+        await initTransparentBackground(s.page, { clearCompositionRoot: true });
+      } catch (error) {
+        throw sessionFailure(s, error);
+      }
     }
     const sessions: CaptureSession[] = [domSession, ...workerSessions];
     const activeWorkerCount = sessions.length;
@@ -185,9 +191,13 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
     // parked on the reorder buffer for a frame that will never be written.
     let failure: Error | null = null;
     const fail = (err: unknown): void => {
-      if (failure) return;
-      failure = err instanceof Error ? err : new Error(String(err));
-      reorderBuffer.abort(failure);
+      const error = err instanceof Error ? err : new Error(String(err));
+      if (failure) {
+        if (isPageBusyOnly(failure) && !isPageBusyOnly(error)) failure = error;
+        return;
+      }
+      failure = error;
+      reorderBuffer.abort(error);
     };
     const throwIfFailed = (): void => {
       if (failure) throw failure;
@@ -321,7 +331,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
           }
         }
       } catch (err) {
-        fail(err);
+        fail(sessionFailure(session, err));
       } finally {
         await Promise.all(ringInFlight);
       }

@@ -237,6 +237,7 @@ export async function runCaptureHdrStage(
   let hdrEncoder: StreamingEncoder | null = null;
   let hdrEncoderClosed = false;
   let domSessionClosed = false;
+  let inHybridLoop = false;
   let releaseHdrExtractionReservation: (() => void) | null = null;
   let releaseHdrImageReservation: (() => void) | null = null;
   const hdrVideoFrameSources = new Map<string, HdrVideoFrameSource>();
@@ -405,6 +406,7 @@ export async function runCaptureHdrStage(
 
       const alphaRgba = plan.needsAlpha ? Buffer.alloc(width * height * 8) : undefined;
       if (useHybrid) {
+        inHybridLoop = true;
         await runHybridLayeredFrameLoop({
           job,
           cfg: hdrCfg,
@@ -431,6 +433,7 @@ export async function runCaptureHdrStage(
           assertNotAborted,
           onProgress,
         });
+        inHybridLoop = false;
       } else {
         await runSequentialLayeredFrameLoop({
           job,
@@ -478,7 +481,8 @@ export async function runCaptureHdrStage(
     videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    throw wrapCaptureStageError(sessionFailure(domSession, error), lastBrowserConsole);
+    const cause = inHybridLoop ? error : sessionFailure(domSession, error);
+    throw wrapCaptureStageError(cause, lastBrowserConsole);
   } finally {
     if (hdrEncoder && !hdrEncoderClosed) {
       try {
