@@ -29,7 +29,6 @@ function lastErrorLine(tail: string): string {
 }
 
 export class DockerRenderExitError extends Error {
-  /** The container's CLI printed the render's diagnostic code itself. */
   readonly containerDiagnosed: boolean;
 
   constructor(exitCode: number | null, stderrTail: string, containerDiagnosed = false) {

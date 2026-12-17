@@ -122,7 +122,6 @@ export function renderMachineDiagnostic(values: readonly unknown[], code?: strin
   if (code) codeWritten = true;
 }
 
-/** A diagnostic line naming a failure's code, as another CLI process printed it. */
 export const isDiagnosticCodeLine = (line: string) => /^@hf-diagnostic \{.*"code":"/.test(line);
 
 export function renderExitDiagnostic(error: unknown, fallback: string): void {

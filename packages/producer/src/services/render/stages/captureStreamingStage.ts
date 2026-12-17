@@ -1187,7 +1187,6 @@ export async function runCaptureStreamingStage(
             (err instanceof Error && err.cause === parallelDrainError);
           if (abortSignal?.aborted !== true && poolChoseDrainError && isPageBusyOnly(err))
             throw poolFailure(err, lastBrowserConsole);
-          // The pool's failure over the worker failure it chose carries its verdict and every worker's diagnostics.
           const drainFailure = parallelDrainError && poolChoseDrainError ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
