@@ -179,7 +179,6 @@ async function releaseOwn(file: string, stillOurs?: () => Promise<boolean>): Pro
   if ((await ownerOf(file)) !== process.pid) return;
   if (stillOurs && !(await stillOurs())) return;
   await rm(`${file}.start`, { force: true });
-  // A different folder can arrive while the start record is being removed.
   if (stillOurs && !(await stillOurs())) return;
   await rm(file, { force: true });
 }
@@ -274,8 +273,6 @@ async function attemptAsTaker(
 ): Promise<{ next: Attempt; lock: string }> {
   const lock = await folderIdentity(home);
   countTaker(lock, 1);
-  // Every arrival and departure replaces the entry. A count of one again after a handoff
-  // cannot prove the pid we read still belongs to an abandoned lock.
   const atStart = takersInThisProcess.get(lock);
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
