@@ -47,7 +47,7 @@ const linkKinds = [
   ...(noSymlinks ? [] : ([["symlink", symlinkSync]] as const)),
   ["hard link", linkSync],
 ] as const;
-const scaffoldFiles = ["index.html", "meta.json", "AGENTS.md", "CLAUDE.md"];
+const scaffoldFiles = ["index.html", "meta.json", "AGENTS.md", "CLAUDE.md", "GEMINI.md"];
 
 describe("init into a folder that already holds links", () => {
   let dir: string;

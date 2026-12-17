@@ -301,7 +301,10 @@ export interface SkillRoot {
  */
 function agentLabel(hostDir: string): string {
   const name = hostDir.replace(/^\.+/, "");
-  return name === "claude" ? "claude-code" : name || "unknown";
+  if (name === "claude") return "claude-code";
+  if (name === "gemini") return "gemini-cli";
+  if (name === "agent") return "antigravity";
+  return name || "unknown";
 }
 
 /** Infer the agent from a `.../skills` path by its host segment (the dir above "skills"). */
