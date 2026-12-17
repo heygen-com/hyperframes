@@ -408,8 +408,14 @@ describe("writeWaveformCache async, bounded, and safe slow-folder behavior", () 
     vi.advanceTimersByTime(30);
     await expect(write).rejects.toThrow(/timed out/i);
 
-    releaseLstat?.();
-    await settled();
+    // A timer can fire just before the monotonic deadline. Only the abort can stop rename then.
+    const now = vi.spyOn(performance, "now").mockReturnValue(29);
+    try {
+      releaseLstat?.();
+      await settled();
+    } finally {
+      now.mockRestore();
+    }
     expect(readdirSync(cacheDir).filter((n) => n.startsWith(".waveform-"))).toEqual([]);
     expect(renameSpy).not.toHaveBeenCalled();
   });
