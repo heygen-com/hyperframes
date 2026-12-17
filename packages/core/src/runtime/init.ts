@@ -186,7 +186,7 @@ import {
   type CompositionLengthFrom,
   resolveContentDerivedDuration as resolveContentDerivedDurationFor,
 } from "./compositionLength";
-import { createRuntimeStartTimeResolver } from "./startResolver";
+import { createRuntimeStartTimeResolver, silentVideoSection } from "./startResolver";
 import { createClipTree } from "./clipTree";
 import { inlineMountTemplate, loadCompositions } from "./compositionLoader";
 import { runScriptsAfterFonts, waitForFonts } from "./afterFonts";
@@ -2716,6 +2716,9 @@ export function initSandboxRuntimeModular(): void {
   let metadataRebindDebounceTimerId: ReturnType<typeof wallSetTimeout> | null = null;
   let metadataRebindApplied = false;
   const metadataBoundMedia = new Set<HTMLMediaElement>();
+  // Muted videos without their own start, by the timed section they show in: the window loads them with it.
+  const sectionVideos = new Map<Element, Set<HTMLMediaElement>>();
+  const sectionOfVideo = new WeakMap<HTMLMediaElement, Element>();
   const volumeKeyframeCache = new WeakMap<HTMLMediaElement, VolumeKeyframe[]>();
   const passMovers = (): (() => VolumeMovers) => {
     let movers: VolumeMovers | undefined;
@@ -2888,6 +2891,10 @@ export function initSandboxRuntimeModular(): void {
     mediaEl.removeEventListener("loadedmetadata", onMediaLoadedMetadataForRoute);
     mediaEl.removeEventListener("error", onMediaErrorForProxy);
     metadataBoundMedia.delete(mediaEl);
+    const section = sectionOfVideo.get(mediaEl);
+    const shown = section && sectionVideos.get(section);
+    if (shown?.delete(mediaEl) && shown.size === 0) sectionVideos.delete(section!);
+    sectionOfVideo.delete(mediaEl);
   };
   const unbindMediaMetadataListeners = () => {
     for (const mediaEl of metadataBoundMedia) unbindMedia(mediaEl);
@@ -2918,6 +2925,11 @@ export function initSandboxRuntimeModular(): void {
     for (const mediaEl of mediaEls) {
       if (metadataBoundMedia.has(mediaEl)) continue;
       metadataBoundMedia.add(mediaEl);
+      const section = silentVideoSection(mediaEl);
+      if (section) {
+        sectionOfVideo.set(mediaEl, section);
+        sectionVideos.set(section, (sectionVideos.get(section) ?? new Set()).add(mediaEl));
+      }
       const volume = authoredMediaVolume(mediaEl);
       if (volume !== null) setRuntimeVolume(mediaEl, volume);
       mediaEl.addEventListener("loadedmetadata", scheduleMetadataDurationHydration);
@@ -3211,6 +3223,15 @@ export function initSandboxRuntimeModular(): void {
     nextTakes = { t, bound: metadataBoundMedia.size, clips };
     return clips;
   };
+  // A section video's window is its section's.
+  const shownBy = (node: Element) => (isMediaElement(node) && sectionOfVideo.get(node)) || node;
+  const shownWindow = (node: Element) => {
+    const shown = shownBy(node);
+    const start = isMediaElement(shown)
+      ? resolveAbsoluteMediaStartSeconds(shown)
+      : resolveStartForElement(shown, Number.NaN);
+    return { start, end: start + (resolveDurationForElement(shown) ?? Number.NaN) };
+  };
   // Unskipped while within the window on either side of the playhead, so a step or shuttle back
   // across a cut finds the clip it left still loaded; the edge checks catch a clip shorter than it.
   const dueSoon = (
@@ -3219,14 +3240,11 @@ export function initSandboxRuntimeModular(): void {
     t: number,
     ahead = LOOKAHEAD_SECONDS,
   ) => {
-    const start = isMediaElement(node)
-      ? resolveAbsoluteMediaStartSeconds(node)
-      : resolveStartForElement(node, Number.NaN);
-    const end = start + (resolveDurationForElement(node) ?? Number.NaN);
+    const { start, end } = shownWindow(node);
     return (
       (start > t && start <= t + ahead) ||
       (end <= t && end >= t - ahead) ||
-      visibleAt(node, t + ahead)
+      visibleAt(shownBy(node), t + ahead)
     );
   };
   // Where Studio's loop wraps to (window.__hf.setLoopStart); null when it does not loop.
@@ -3254,7 +3272,7 @@ export function initSandboxRuntimeModular(): void {
       () =>
         !state.tornDown &&
         mediaNearPlayhead.get(el) === true &&
-        resolveAbsoluteMediaStartSeconds(el) > clock.now(),
+        shownWindow(el).start > clock.now(),
     );
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
@@ -3440,17 +3458,13 @@ export function initSandboxRuntimeModular(): void {
     else removeWaitingForSlot(el);
     // While playing, a clip that has passed is not fetched again, and one still downloading is released:
     // either only takes bandwidth from the next ones. A loaded clip stays for a scrub back.
-    const passed =
-      !visible &&
-      !forLoop &&
-      playing &&
-      resolveAbsoluteMediaStartSeconds(el) + (resolveDurationForElement(el) ?? Number.NaN) <= time;
+    const passed = !visible && !forLoop && playing && shownWindow(el).end <= time;
     const spent = passed && (decided !== true || (el.networkState === 2 && el.readyState < 4));
     const near = visible || armed || (upcoming && !unslotted && !spent);
     decideFileTurn(el, visible);
     if (near) giveBackWhenDue(el);
     if ((visible || !near) && endPrefetch(el)) queueMicrotask(fillPrefetchSlots);
-    const approaching = near && !visible && resolveAbsoluteMediaStartSeconds(el) > clock.now();
+    const approaching = near && !visible && shownWindow(el).start > clock.now();
     const wasApproaching = approachingMedia.has(el);
     if (approaching) approachingMedia.add(el);
     else approachingMedia.delete(el);
@@ -3480,7 +3494,7 @@ export function initSandboxRuntimeModular(): void {
       for (const el of metadataBoundMedia) {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
         if (
-          visibleAt(el, time) ||
+          visibleAt(shownBy(el), time) ||
           (loadsAhead && dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
         )
           continue;
@@ -3494,7 +3508,7 @@ export function initSandboxRuntimeModular(): void {
   const dueAtLoopStart = (el: HTMLMediaElement, visibleAt: ReturnType<typeof timedVisibilityAt>) =>
     loopStartSeconds !== null &&
     clock.isPlaying() &&
-    (visibleAt(el, loopStartSeconds) ||
+    (visibleAt(shownBy(el), loopStartSeconds) ||
       dueSoon(el, visibleAt, loopStartSeconds, RELEASE_LOOKAHEAD_SECONDS));
   const mediaStaysDue = (
     el: HTMLMediaElement,
@@ -3697,6 +3711,15 @@ export function initSandboxRuntimeModular(): void {
           currentTime,
           loadsAhead && dueAtLoopStart(rawNode, visibleAt),
         );
+      if (!seekOwnsMedia && mediaDeferred)
+        for (const video of sectionVideos.get(rawNode) ?? [])
+          preloadNearPlayhead(
+            video,
+            isVisibleNow,
+            loadsAhead && (upcoming || mediaStaysDue(video, visibleAt, currentTime)),
+            currentTime,
+            loadsAhead && dueAtLoopStart(video, visibleAt),
+          );
       if (isMediaElement(rawNode)) {
         standInCaptureStill(rawNode, isVisibleNow);
         showStillWhenDue(rawNode, isVisibleNow);

@@ -206,3 +206,50 @@ it("keeps a far clip released after a composition script raises its preload", ()
   for (let i = 0; i < 5; i++) clip!.finishLoad();
   expect([clip!.video.preload, clip!.video.readyState, clip!.releases()]).toEqual(["none", 0, 1]);
 });
+
+function sections(starts: number[], audible: number[] = []) {
+  resetRuntimeFixtureDom();
+  const meta = document.createElement("meta");
+  meta.name = STUDIO_PREVIEW_MARK_META;
+  document.head.append(meta);
+  vi.spyOn(window, "requestAnimationFrame").mockReturnValue(0);
+  document.body.innerHTML =
+    '<div data-composition-id="main" data-root="true" data-duration="70">' +
+    starts
+      .map(
+        (start) =>
+          `<div class="clip" data-start="${start}" data-duration="5"><video id="v-${start}" style="width:64px;height:36px" src="/v-${start}.mp4"${audible.includes(start) ? "" : " muted"}></video></div>`,
+      )
+      .join("") +
+    "</div>";
+  const clips = new Map(
+    [...document.querySelectorAll("video")].map((video) => [video.id, media(video, false)]),
+  );
+  window.__timelines = { main: createMockTimeline(70) };
+  initSandboxRuntimeModular();
+  return (start: number) => clips.get(`v-${start}`)!;
+}
+
+it("leaves a muted video without its own start unloaded while its section is far", async () => {
+  const at = sections([0, 30, 60]);
+  expect([30, 60].map((start) => [at(start).video.preload, at(start).video.networkState])).toEqual([
+    ["none", 1],
+    ["none", 1],
+  ]);
+  expect(at(0).video.networkState).toBe(2);
+  window.__player!.seek(61);
+  await Promise.resolve();
+  expect(at(60).video.networkState).toBe(2);
+  expect([0, 30].map((start) => at(start).video.preload)).toEqual(["none", "none"]);
+});
+
+it("keeps loading an audible video without its own start, as the render plays its sound", () => {
+  const at = sections([0, 60], [60]);
+  expect(at(60).video.preload).not.toBe("none");
+});
+
+it("fetches a section's muted video ahead of the section", () => {
+  const at = sections([0, 1.5, 30]);
+  expect(at(1.5).video.networkState).toBe(2);
+  expect(at(30).video.preload).toBe("none");
+});

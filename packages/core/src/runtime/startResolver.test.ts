@@ -17,6 +17,23 @@ describe("createRuntimeStartTimeResolver", () => {
     document.body.innerHTML = "";
   });
 
+  describe("resolveHostSlotsForElement", () => {
+    const slotsOf = (video: string) => {
+      document.body.innerHTML = `<div data-composition-id="main" data-start="0" data-duration="70"><div class="clip" data-start="30" data-duration="5">${video}</div></div>`;
+      const resolver = createRuntimeStartTimeResolver({ includeAuthoredTimingAttrs: true });
+      return resolver.resolveHostSlotsForElement(document.querySelector("video")!);
+    };
+
+    it("keeps a muted video with no start of its own to its section", () => {
+      expect(slotsOf('<video src="a.mp4" muted></video>')).toEqual([{ start: 30, end: 35 }]);
+    });
+
+    it("leaves a video that sounds, or has its own start, to its own window", () => {
+      expect(slotsOf('<video src="a.mp4"></video>')).toEqual([]);
+      expect(slotsOf('<video src="a.mp4" data-start="0" muted></video>')).toEqual([]);
+    });
+  });
+
   describe("resolveStartForElement", () => {
     it("resolves absolute numeric data-start", () => {
       const el = document.createElement("div");
