@@ -6,6 +6,7 @@ import type { BeatEditState } from "../../utils/beatEditing";
 import type { ClipManifestClip } from "../lib/playbackTypes";
 import {
   readStudioUiPreferences,
+  keepVolume,
   writeStudioUiPreferences,
   type TimelineTimeDisplayMode,
 } from "../../utils/studioUiPreferences";
@@ -426,11 +427,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     set({ playbackRate: rate });
   },
   setAudioMuted: (muted) => set({ audioMuted: muted }),
-  setAudioVolume: (volume) => {
-    const nextVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
-    if (nextVolume > 0) writeStudioUiPreferences({ audioVolume: nextVolume });
-    set({ audioVolume: nextVolume });
-  },
+  setAudioVolume: (volume) => set({ audioVolume: keepVolume(volume) }),
   setLoopEnabled: (enabled) => set({ loopEnabled: enabled }),
   setZoomMode: (mode) => set({ zoomMode: mode }),
   clearSelectedElementIds: () => set({ selectedElementIds: new Set() }),

@@ -193,3 +193,18 @@ export function writeStudioUiPreferences(
     /* localStorage may be unavailable or full */
   }
 }
+
+const VOLUME_REST_MS = 400;
+let pendingVolumeSave: ReturnType<typeof setTimeout> | undefined;
+
+export function keepVolume(volume: number): number {
+  const level = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
+  clearTimeout(pendingVolumeSave);
+  if (level > 0) {
+    pendingVolumeSave = setTimeout(
+      () => writeStudioUiPreferences({ audioVolume: level }),
+      VOLUME_REST_MS,
+    );
+  }
+  return level;
+}
