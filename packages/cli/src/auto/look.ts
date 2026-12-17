@@ -86,6 +86,7 @@ export interface Done {
   run_id: string;
   library_version: string | null;
   library_serial: number | null;
+  not_checked?: string;
 }
 
 /** Step finish: the run's account, and what was made kept beside the plan. */
