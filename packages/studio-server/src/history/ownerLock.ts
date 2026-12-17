@@ -179,7 +179,7 @@ async function releaseOwn(file: string, stillOurs?: () => Promise<boolean>): Pro
   if ((await ownerOf(file)) !== process.pid) return;
   if (stillOurs && !(await stillOurs())) return;
   await rm(`${file}.start`, { force: true });
-  if (stillOurs && !(await stillOurs())) return;
+  if (stillOurs && (!(await stillOurs()) || (await ownerOf(file)) !== process.pid)) return;
   await rm(file, { force: true });
 }
 
@@ -418,11 +418,16 @@ export async function takeHistoryOwnership(
       countTaker(held, 1);
     }
     const atStart = takersInThisProcess.get(held);
+    let selected: string | undefined;
     const mayReleaseHere = async () => {
       const current = await folderIdentityUnlessGone(home);
       if (retry && takersInThisProcess.get(held) !== atStart)
         throw new HistoryBusyError(process.pid);
-      return current === held || onlyWriterAtRestoredPath(location, current);
+      if (!current) return false;
+      selected ??= current;
+      return (
+        current === selected && (current === held || onlyWriterAtRestoredPath(location, current))
+      );
     };
     try {
       if (mode !== "movedToTrash" && (await mayReleaseHere())) {

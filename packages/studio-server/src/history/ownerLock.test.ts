@@ -674,6 +674,22 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
 });
 
 describe("takeHistoryOwnership when a lock moves or changes hands", () => {
+  it("keeps another process’s lock when the folder changes during start removal", async () => {
+    const parent = newHome();
+    const home = join(parent, "original");
+    const release = await takeHistoryOwnership(home, 0);
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      await realRm(path, options);
+      if (path === join(home, "owner.pid.start")) {
+        renameSync(home, join(parent, "away"));
+        mkdirSync(home);
+        writeFileSync(join(home, "owner.pid"), String(process.ppid));
+      }
+    });
+    await release();
+    expect(readFileSync(join(home, "owner.pid"), "utf8")).toBe(String(process.ppid));
+  });
+
   it.each(["release", "reclaim"])(
     "keeps a replacement lock during %s of the start record",
     async (change) => {
