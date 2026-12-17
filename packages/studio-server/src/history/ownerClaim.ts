@@ -1,17 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-  copyFile,
-  link,
-  lstat,
-  mkdir,
-  readFile,
-  readdir,
-  rename,
-  rm,
-  rmdir,
-  writeFile,
-} from "node:fs/promises";
+import * as fs from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
   cannotHardLink,
@@ -25,12 +14,19 @@ const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === 
 
 async function matches(path: string, token: string) {
   try {
-    if (!(await lstat(path)).isDirectory()) return false;
-    const marker = join(path, "token");
-    const info = await lstat(marker);
-    return (
-      info.isFile() && info.size === token.length && (await readFile(marker, "utf8")) === token
+    if (!(await fs.lstat(path)).isDirectory()) return false;
+    const handle = await fs.open(
+      join(path, "token"),
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
     );
+    try {
+      const info = await handle.stat();
+      return (
+        info.isFile() && info.size === token.length && (await handle.readFile("utf8")) === token
+      );
+    } finally {
+      await handle.close();
+    }
   } catch (error) {
     if (missing(error)) return false;
     throw error;
@@ -39,7 +35,7 @@ async function matches(path: string, token: string) {
 
 async function removeEmpty(dir: string) {
   try {
-    await rmdir(dir);
+    await fs.rmdir(dir);
   } catch (error) {
     if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
   }
@@ -47,9 +43,9 @@ async function removeEmpty(dir: string) {
 
 async function publish(source: string, file: string) {
   try {
-    await link(source, file).catch((error: unknown) => {
+    await fs.link(source, file).catch((error: unknown) => {
       if (!cannotHardLink(error)) throw error;
-      return copyFile(source, file, constants.COPYFILE_EXCL);
+      return fs.copyFile(source, file, constants.COPYFILE_EXCL);
     });
     return true;
   } catch (error) {
@@ -61,13 +57,24 @@ async function publish(source: string, file: string) {
 // The destination exists only in the folder that won this token.
 async function withdraw(path: string, file: string) {
   try {
-    await rename(file, join(path, basename(file)));
+    if ((await fs.lstat(file)).isDirectory())
+      throw Object.assign(new Error("EISDIR: " + file), { code: "EISDIR" });
+    await fs.rename(file, join(path, basename(file)));
+    return true;
   } catch (error) {
     if (!missing(error)) throw error;
+    return false;
   }
 }
 
 type Owner = { file: string; urlFile: string; pid: () => Promise<number | null> };
+
+async function discard(released: string, token: string) {
+  if (!(await matches(released, token))) return;
+  for (const entry of await fs.readdir(released))
+    await fs.rm(join(released, entry), { force: true });
+  await fs.rmdir(released);
+}
 
 function holder(dir: string, token: string, owner: Owner, acquired = false) {
   const { file, urlFile } = owner;
@@ -79,7 +86,7 @@ function holder(dir: string, token: string, owner: Owner, acquired = false) {
       if (value === undefined) return withdraw(path, file);
       const draft = join(path, basename(file));
       await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
-      await rename(draft, file);
+      await fs.rename(draft, file);
     },
     async publish() {
       acquired = await publish(join(path, "pid"), file);
@@ -93,14 +100,14 @@ function holder(dir: string, token: string, owner: Owner, acquired = false) {
         if (acquired && (await owner.pid()) === process.pid) {
           await withdraw(path, urlFile);
           await withdraw(path, file + ".start");
-          await withdraw(path, file);
+          if (!(await withdraw(path, file))) return;
           if (!(await owns())) return;
           acquired = false;
         }
         const released = dir + "-" + token + ".released";
-        await rename(path, released);
+        await fs.rename(path, released);
         finished = true;
-        if (await matches(released, token)) await rm(released, { force: true, recursive: true });
+        await discard(released, token);
         await removeEmpty(dir);
         return;
       } catch (error) {
@@ -116,8 +123,8 @@ export type OwnerClaim = ReturnType<typeof holder>;
 
 async function current(dir: string) {
   try {
-    if (!(await lstat(dir)).isDirectory()) throw new Error("Expected a history claim directory");
-    return await readdir(dir);
+    if (!(await fs.lstat(dir)).isDirectory()) throw new Error("Expected a history claim directory");
+    return await fs.readdir(dir);
   } catch (error) {
     if (code(error) === "ENOENT") return;
     throw error;
@@ -160,13 +167,13 @@ export async function reserve(
   const path = join(draft, token);
   let published = false;
   try {
-    await mkdir(path);
-    await writeFile(join(path, "token"), token, { flag: "wx" });
-    await writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
+    await fs.mkdir(path);
+    await fs.writeFile(join(path, "token"), token, { flag: "wx" });
+    await fs.writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
     const busy = await existingOwner(dir, owner, dead);
     if (busy !== undefined) return busy;
     try {
-      await rename(draft, dir);
+      await fs.rename(draft, dir);
     } catch (error) {
       if (await current(dir)) return NaN;
       throw error;
@@ -174,6 +181,6 @@ export async function reserve(
     published = true;
     return holder(dir, token, owner);
   } finally {
-    if (!published) await rm(draft, { force: true, recursive: true });
+    if (!published) await fs.rm(draft, { force: true, recursive: true });
   }
 }

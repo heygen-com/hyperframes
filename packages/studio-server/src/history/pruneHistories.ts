@@ -157,9 +157,11 @@ async function pruneOne(
   let taken: { projectDir: string; trash: string | null } | null;
   try {
     taken = await recheckAndMoveAway(historyRoot, id, run);
-  } finally {
+  } catch (error) {
     await release();
+    throw error;
   }
+  if (!taken?.trash) await release();
   if (!taken) return null;
   const bytes = await clearAway(taken.trash, home, run.measure);
   return { id, projectDir: taken.projectDir, bytes };

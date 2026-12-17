@@ -761,8 +761,8 @@ it("can reopen after released files are only partly removed", async () => {
   const home = newHome();
   const close = await takeHistoryOwnership(home, 0);
   vi.mocked(rm).mockImplementation(async (path, opts) => {
-    if (String(path).endsWith(".released")) {
-      rmSync(join(String(path), "token"));
+    if (String(path).endsWith(join(".released", "token"))) {
+      rmSync(String(path));
       throw new Error("partial cleanup");
     }
     return realRm(path, opts);
@@ -797,4 +797,35 @@ it("keeps a live replacement PID when an eviction moves the dead holder away", a
   await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
   expect(moved).toBe(true);
   expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
+});
+
+it("leaves a directory at the URL path and its contents untouched", async () => {
+  const home = newHome();
+  const url = join(home, "owner-url.json");
+  mkdirSync(url);
+  writeFileSync(join(url, "keep.txt"), "keep");
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/EISDIR/);
+  expect(readFileSync(join(url, "keep.txt"), "utf8")).toBe("keep");
+});
+
+it("recovers if the folder returns just as PID withdrawal reports it missing", async () => {
+  const parent = newHome();
+  const home = join(parent, "project");
+  const away = join(parent, "away");
+  const release = await takeHistoryOwnership(home, 0);
+  let moved = false;
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (moved || from !== join(home, "owner.pid")) return realRename(from, to);
+    moved = true;
+    renameSync(home, away);
+    try {
+      await realRename(from, to);
+    } finally {
+      renameSync(away, home);
+    }
+  });
+  await release();
+  expect(moved).toBe(true);
+  const next = await takeHistoryOwnership(home, 0);
+  await next();
 });
