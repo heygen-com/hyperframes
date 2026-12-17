@@ -262,11 +262,8 @@ async function alone(self: Taker) {
   if (self.overlap) return false;
   for (const other of takers()) {
     if (other === self) continue;
-    if (
-      other.phase !== "held" ||
-      (await folderIdentityUnlessGone(other.home).catch(() => self.id)) === self.id
-    )
-      return false;
+    const current = await folderIdentityUnlessGone(other.home).catch(() => self.id);
+    if (current === self.id || (current === null && other.phase !== "held")) return false;
   }
   return (await folderIdentity(self.home).catch(() => null)) === self.id && !self.overlap;
 }

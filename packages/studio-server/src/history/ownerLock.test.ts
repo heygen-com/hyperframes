@@ -1044,6 +1044,29 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     return { started, resume };
   }
 
+  it("recovers its own link after a folder swap while another project is opening", async () => {
+    const parent = newHome();
+    const home = join(parent, "history");
+    const { started, resume } = pauseNextDraft();
+    const other = takeHistoryOwnership(join(parent, "other"), 0);
+    await started;
+    vi.mocked(writeFile).mockImplementationOnce(async (path, data, options) => {
+      renameSync(home, join(parent, "old"));
+      mkdirSync(home);
+      return realWriteFile(path, data, options);
+    });
+    try {
+      const release = await takeHistoryOwnership(home, 0);
+      await release();
+      expect(existsSync(join(home, "owner.pid"))).toBe(false);
+    } finally {
+      resume();
+      await (
+        await other
+      )();
+    }
+  });
+
   it("keeps a failed release retryable while a waiting claim is in flight", async () => {
     const home = newHome();
     const release = await takeHistoryOwnership(home, 0);
