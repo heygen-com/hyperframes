@@ -610,6 +610,54 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     expect(readFileSync(record, "utf-8").split("\n")[0]).toBe(String(process.pid));
     await next();
   });
+});
+
+describe("takeHistoryOwnership when a lock moves or changes hands", () => {
+  it.each(["handoff", "replacement"])(
+    "preserves a live lock after a %s during the start read",
+    async (change) => {
+      const parent = newHome();
+      const home = join(parent, "original");
+      const other = join(parent, "other");
+      const first = await takeHistoryOwnership(home, 100);
+      let release: (() => Promise<void>) | undefined;
+      if (change === "replacement") {
+        renameSync(home, other);
+        await first();
+        renameSync(other, home);
+        release = await takeHistoryOwnership(other, 100);
+      }
+
+      let read = false;
+      let changed = false;
+      vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+        if (!changed && path === join(home, "owner.pid.start")) {
+          changed = true;
+          if (change === "replacement") {
+            renameSync(home, join(parent, "stale"));
+            renameSync(other, home);
+          } else {
+            release = await takeHistoryOwnership(home, 0);
+          }
+        }
+        const handle = await realOpen(path, flags, mode);
+        if (!read && change === "handoff" && path === join(home, "owner.pid")) {
+          read = true;
+          const close = handle.close.bind(handle);
+          handle.close = async () => {
+            await close();
+            await first();
+          };
+        }
+        return handle;
+      });
+      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+      expect(changed).toBe(true);
+      expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+      if (change === "replacement") renameSync(home, other);
+      await release?.();
+    },
+  );
 
   // fails without the fix: a release while the lock's folder was away left owner.pid naming this live process, so
   // every later take in this process waited out its deadline on itself once the folder was back.

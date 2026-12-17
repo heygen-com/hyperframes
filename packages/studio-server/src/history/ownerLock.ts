@@ -175,8 +175,9 @@ async function recordOwnership(file: string): Promise<true> {
 }
 
 /** Removes `file` only while it names this process, so a release never takes a later owner's lock. */
-async function releaseOwn(file: string): Promise<void> {
+async function releaseOwn(file: string, stillOurs?: () => Promise<boolean>): Promise<void> {
   if ((await ownerOf(file)) !== process.pid) return;
+  if (stillOurs && !(await stillOurs())) return;
   await rm(`${file}.start`, { force: true });
   await rm(file, { force: true });
 }
@@ -238,13 +239,13 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-const takersInThisProcess = ((globalThis as { [key: symbol]: Map<string, number> | undefined })[
-  Symbol.for("hyperframes.history.takers")
-] ??= new Map<string, number>());
+const takersInThisProcess = ((
+  globalThis as { [key: symbol]: Map<string, { count: number }> | undefined }
+)[Symbol.for("hyperframes.history.takers")] ??= new Map<string, { count: number }>());
 
 function countTaker(lock: string, by: 1 | -1): void {
-  const takers = (takersInThisProcess.get(lock) ?? 0) + by;
-  if (takers > 0) takersInThisProcess.set(lock, takers);
+  const takers = (takersInThisProcess.get(lock)?.count ?? 0) + by;
+  if (takers > 0) takersInThisProcess.set(lock, { count: takers });
   else takersInThisProcess.delete(lock);
 }
 
@@ -271,10 +272,14 @@ async function attemptAsTaker(
 ): Promise<{ next: Attempt; lock: string }> {
   const lock = await folderIdentity(home);
   countTaker(lock, 1);
+  // Every arrival and departure replaces the entry. A count of one again after a handoff
+  // cannot prove the pid we read still belongs to an abandoned lock.
+  const atStart = takersInThisProcess.get(lock);
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
-      if (takersInThisProcess.get(lock) !== 1) return false;
-      return (await folderIdentity(home).catch(() => null)) === lock;
+      if (atStart?.count !== 1) return false;
+      const here = await folderIdentity(home).catch(() => null);
+      return here === lock && takersInThisProcess.get(lock) === atStart;
     });
     if (next !== "claimed") {
       countTaker(lock, -1);
@@ -314,9 +319,9 @@ async function attemptClaim(
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
   const leftByThisProcess =
-    pid === process.pid && (await onlyTakerHere()) && (await holdsLock(file, pid));
+    pid === process.pid && (await holdsLock(file, pid)) && (await onlyTakerHere());
   if (leftByThisProcess) {
-    await releaseOwn(file);
+    await releaseOwn(file, onlyTakerHere);
     return "retry";
   }
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file, onlyTakerHere))) return "retry";
