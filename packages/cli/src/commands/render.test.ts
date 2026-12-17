@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { VERSION } from "../version.js";
 import { hyperframesConfigDir } from "../utils/configDir.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 
 const producerState = vi.hoisted(() => ({
   createdJobs: [] as Array<Record<string, unknown>>,
@@ -760,9 +761,18 @@ describe("renderLocal browser GPU config", () => {
     { name: "a record listing only an image", files: ["assets/in.png"], allowed: true },
     { name: "a record listing a received stylesheet", files: ["style.css"], allowed: false },
     { name: "a record listing no files", files: [], allowed: true },
-    { name: "no received-files record", files: undefined, allowed: true },
-  ])("brings in outside files for $name: $allowed", async ({ files, allowed }) => {
+    { name: "no received-files record, not the person's own", files: undefined, allowed: false },
+    { name: "no received-files record, own", files: undefined, own: true, allowed: true },
+    {
+      name: "no received-files record, with --include-outside-files",
+      files: undefined,
+      include: true,
+      allowed: true,
+    },
+  ])("brings in outside files for $name: $allowed", async ({ files, own, include, allowed }) => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-render-received-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(projectDir, ".config-home"));
+    if (own) addOwnProject(projectDir);
     writeFileSync(join(projectDir, "index.html"), "<div></div>");
     mkdirSync(join(projectDir, "assets"));
     writeFileSync(
@@ -786,9 +796,11 @@ describe("renderLocal browser GPU config", () => {
         hdrMode: "auto",
         quiet: true,
         throwOnError: true,
+        includeOutsideScripts: include,
       });
       expect(producerState.createdJobs.at(-1)?.allowOutsideProjectAssets).toBe(allowed);
     } finally {
+      vi.unstubAllEnvs();
       rmSync(projectDir, { recursive: true, force: true });
     }
   });
@@ -2731,48 +2743,11 @@ describe("dockerRenderOptions", () => {
     quiet: true,
   } as const;
 
-  function receivedProject(files: string[] | undefined): { root: string; projectDir: string } {
-    const root = mkdtempSync(join(tmpdir(), "hf-docker-received-"));
-    const projectDir = join(root, "scene");
-    mkdirSync(projectDir);
-    writeFileSync(join(projectDir, "index.html"), '<img src="../output/photo.png">');
-    writeFileSync(
-      join(projectDir, "photo.png"),
-      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  it("always tells the container to leave out outside files, which it could reach only in the output folder", () => {
+    expect(dockerRenderOptions(options).refuseOutsideFiles).toBe(true);
+    expect(dockerRenderOptions({ ...options, refuseOutsideFiles: false }).refuseOutsideFiles).toBe(
+      true,
     );
-    if (files) {
-      mkdirSync(join(root, ".hyperframes"));
-      writeFileSync(join(root, ".hyperframes", "received-files.json"), JSON.stringify({ files }));
-    }
-    return { root, projectDir };
-  }
-
-  it("refuses outside files when a record in a folder above the project lists its entry", () => {
-    const { root, projectDir } = receivedProject(["scene/index.html"]);
-    mkdirSync(join(root, "output"));
-    writeFileSync(join(root, "output", "photo.png"), "secret");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    try {
-      expect(dockerRenderOptions(projectDir, options).refuseOutsideFiles).toBe(true);
-      expect(warn).toHaveBeenCalledWith(
-        expect.stringMatching(/came from someone else.*photo\.png/),
-      );
-    } finally {
-      warn.mockRestore();
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it.each([
-    { name: "no received-files record", files: undefined },
-    { name: "a record listing only an image", files: ["scene/photo.png"] },
-  ])("leaves outside files in for $name", ({ files }) => {
-    const { root, projectDir } = receivedProject(files);
-    try {
-      expect(dockerRenderOptions(projectDir, options).refuseOutsideFiles).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
   });
 });
 

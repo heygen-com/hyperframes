@@ -2301,7 +2301,7 @@ How it uses the machine, and when it gives up:
 | `--wait` / `--no-wait`                                   | on                                         | One local render at a time per user account: wait while another runs, or fail at once. Env: `HYPERFRAMES_RENDER_LOCK=off` renders side by side. |
 | `--strict` / `--strict-all`                              | off                                        | Fail on lint errors, or on errors and warnings                                                                     |
 | `--strict-variables`                                     | off                                        | Fail rather than warn on an undeclared or mistyped variable key                                                    |
-| `--include-outside-files`                                | off                                        | Also run `.js` and `.mjs` scripts the project references from outside its folder. See the note below.            |
+| `--include-outside-files`                                | off                                        | Also run `.js` and `.mjs` scripts the project references from outside its folder, and list the project as your own. See the note below. |
 | `--refuse-outside-files`                                 | off                                        | Leave out every file the project references from outside its folder. See the note below.                          |
 | `--batch-concurrency` / `--batch-fail-fast`              | `1` / off                                  | Batch rows at once, and whether the first failure stops the rest                                                   |
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
@@ -2315,11 +2315,23 @@ cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again 
 the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
-references from outside its folder. It leaves out scripts from outside the
+references from outside its folder, when the project is your own or came with a
+received-files record (below). It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
 browser and can read and send anything the render can reach. Move a script you
 trust into the project, or pass `--include-outside-files` to run it where it is.
 A composition that needs the left-out script stops with a script-load error.
+
+Your own projects are the ones on a list in the CLI's config folder
+(`~/.hyperframes/own-projects.json`, or `HYPERFRAMES_CONFIG_DIR`), which a
+project folder cannot change. `hyperframes init` and the desktop app add each
+project they make. The first time this version runs, it adds the folders you
+already opened in Studio or approved outside files for. A project with no
+received-files record that is not on the list, such as a cloned or unzipped
+folder, renders without its outside files, and a warning names each one. If you
+trust it, render it once with `--include-outside-files`: that brings them in and
+adds the project to the list, so later renders, `--batch` and `benchmark`
+included, take them without the flag.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
@@ -2331,9 +2343,9 @@ later written in its place still counts as received, and the warning says the
 file is gone. To clear it, take the line out of the received-files record that
 lists it, which is the project's `.hyperframes/received-files.json` or one in a
 folder above or inside the project.
-A `--docker` render makes this check on your machine, where the folders above the project are visible, and passes
-`--refuse-outside-files` into the container, so it leaves out the same files a
-local render would.
+A `--docker` render leaves out every file from outside the project folder. The
+container mounts only the project and the output folder, so any outside file it
+could read is in the output folder; it always gets `--refuse-outside-files`.
 
 Renders started side by side starve each other of CPU and GPU until frames stop
 landing, so a second local or `--docker` render from the same user account waits
