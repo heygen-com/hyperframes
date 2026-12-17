@@ -651,6 +651,7 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
+    expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "held_back" }));
   });
 
   // fails without the fix: a short Retry-After after a long one shortened the pause, and the host was asked again.

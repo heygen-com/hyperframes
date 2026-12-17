@@ -1749,9 +1749,9 @@ async function downloadWithRetry(
   }
 }
 
-/** Waits out the host's pause, or fails at once with its refusal when it is paused past what we wait for. */
 const spreadSoHeldDownloadsDoNotAskAtOnce = () => Math.round(Math.random() * 1_000);
 
+/** Waits out the host's pause, or fails at once with its refusal when it is paused past what we wait for. */
 async function waitForHost(
   url: string,
   host: string | undefined,

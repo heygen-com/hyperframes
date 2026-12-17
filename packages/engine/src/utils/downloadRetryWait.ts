@@ -107,7 +107,7 @@ export function pauseHost(
 
 export const pauseClock = (): number => clock();
 
-/** The pause key: the host, plus the path.s first folder, so one bucket of a shared storage host pauses alone. */
+/** The pause key: the host, plus the path's first folder, so one bucket of a shared storage host pauses alone. */
 export function pauseKey(url: string): string | undefined {
   try {
     const { hostname, pathname } = new URL(url);
@@ -118,10 +118,12 @@ export function pauseKey(url: string): string | undefined {
   }
 }
 
-/** A download from `key` succeeded: its pause ends, unless a refusal came after this request went out. */
+/** A download from `key` succeeded: its pause ends, or its streak restarts if a refusal came after it was sent. */
 export function hostServed(key: string | undefined, startedAt = clock()): void {
   const pause = key === undefined ? undefined : pauses.get(key);
-  if (pause && pause.lastAt <= startedAt) pauses.delete(key!);
+  if (!pause) return;
+  if (pause.lastAt <= startedAt) pauses.delete(key!);
+  else pause.firstAt = Math.max(pause.firstAt, startedAt);
 }
 
 export function forgetHostPauses(): void {

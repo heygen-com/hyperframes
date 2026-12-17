@@ -85,7 +85,6 @@ describe("hostGate", () => {
     expect(hostGate("cdn.example", 6_500), "a success frees the host").toEqual({ waitMs: 0 });
   });
 
-  // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
   // fails without the fix: a refusal after a long quiet kept the old streak and refused at once.
   it("starts a fresh streak for a refusal after 30 s of quiet", () => {
     pauseHost("cdn.example", 1_000, { status: 429 }, 0);
@@ -93,6 +92,17 @@ describe("hostGate", () => {
     expect(hostGate("cdn.example", 100_001)).toEqual({ waitMs: 999 });
   });
 
+  // fails without the fix: a host that served between its refusals was cut off as if it had refused for 30 s.
+  it("restarts the streak on a success, even one whose request went out before the last refusal", () => {
+    const refusal = { status: 429, retryAfterMs: 1_000 };
+    for (let at = 0; at <= 33_000; at += 3_000) {
+      pauseHost("cdn.example", 1_000, refusal, at);
+      hostServed("cdn.example", at - 1_000);
+    }
+    expect(hostGate("cdn.example", 33_500)).toEqual({ waitMs: 500 });
+  });
+
+  // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
   it("keeps the longer of two pauses: a later short one does not shorten it", () => {
     pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);
     pauseHost("cdn.example", 1_000, { status: 429 }, 100);
