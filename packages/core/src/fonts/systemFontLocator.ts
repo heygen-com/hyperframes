@@ -53,29 +53,14 @@ const WEIGHT_TOKENS_REGULAR_LAST_THEN_LONGEST = Object.entries(WEIGHT_TOKENS).so
 
 const STYLE_SUFFIXES = new Set([
   ...Object.keys(WEIGHT_TOKENS),
-  "black",
-  "bold",
-  "book",
   "condensed",
   "demi",
-  "demibold",
   "display",
   "extra",
-  "extrabold",
-  "hairline",
-  "heavy",
   "italic",
-  "light",
-  "medium",
-  "normal",
   "oblique",
-  "regular",
-  "roman",
   "semi",
-  "semibold",
-  "thin",
   "ultra",
-  "ultralight",
 ]);
 
 const cache = new Map<string, LocatedFont | null>();
@@ -157,7 +142,8 @@ export function toFamilyName(fileName: string): string | null {
 
 function familyOrWholeNameOf(fileName: string): string[] {
   const { family, style } = familyAndStyleWords(fileName.replace(FONT_EXT_RE, ""));
-  return [family.join(" "), [...family, ...style].join(" ")].map(normalizeName);
+  const named = family.join(" ");
+  return [named, [named, ...style].join(" "), [named, style.join("")].join(" ")].map(normalizeName);
 }
 
 export function fontDirectories(): string[] {
@@ -251,7 +237,12 @@ function pickBestCandidate(candidates: FontCandidate[]): LocatedFont | null {
   candidates.sort((a, b) => {
     if (a.italic !== b.italic) return a.italic ? 1 : -1;
     const fromRegular = Math.abs(a.weight - 400) - Math.abs(b.weight - 400);
-    return fromRegular || (FORMAT_PRIORITY[a.format] ?? 9) - (FORMAT_PRIORITY[b.format] ?? 9);
+    const heavierOnATie = b.weight - a.weight;
+    return (
+      fromRegular ||
+      heavierOnATie ||
+      (FORMAT_PRIORITY[a.format] ?? 9) - (FORMAT_PRIORITY[b.format] ?? 9)
+    );
   });
   const best = candidates[0]!;
   return { path: best.path, format: best.format };

@@ -93,11 +93,25 @@ describe("system font weights and styles", () => {
     expect(basename(locateSystemFont("Hf Part")!.path)).toBe("HfPart-Medium.ttf");
   });
 
+  it("pick an upright face over an italic one, and the face nearest regular, heavier on a tie", () => {
+    facesOf("Hf Slant", ["HfSlant-Italic.ttf", "HfSlant-Bold.ttf"]);
+    facesOf("Hf Near", ["HfNear-Light.ttf", "HfNear-Regular.ttf", "HfNear-Bold.ttf"]);
+    facesOf("Hf Tie", ["HfTie-Light.ttf", "HfTie-Medium.ttf"]);
+
+    expect(basename(locateSystemFont("Hf Slant")!.path)).toBe("HfSlant-Bold.ttf");
+    expect(basename(locateSystemFont("Hf Near")!.path)).toBe("HfNear-Regular.ttf");
+    expect(basename(locateSystemFont("Hf Tie")!.path)).toBe("HfTie-Medium.ttf");
+  });
+
   it("find a file by its whole name too", () => {
     facesOf("Hf Sans", ["HfSans.ttf", "HfSans-Semilight.ttf"]);
 
     expect(locateSystemFontVariants("Hf Sans Semilight").map((v) => basename(v.path))).toEqual([
       "HfSans-Semilight.ttf",
+    ]);
+    facesOf("Hf Camel", ["HfCamel-SemiBold.ttf"]);
+    expect(locateSystemFontVariants("Hf Camel SemiBold").map((v) => basename(v.path))).toEqual([
+      "HfCamel-SemiBold.ttf",
     ]);
   });
 });
