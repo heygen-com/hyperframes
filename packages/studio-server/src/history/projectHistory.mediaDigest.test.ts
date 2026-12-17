@@ -1,8 +1,22 @@
 import { createHash } from "node:crypto";
 import { readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { createHistoryHarness, agent, you } from "./__fixtures__/projectHistoryHarness";
+
+vi.mock("node:fs/promises", async (original) => {
+  const fs = await original<typeof import("node:fs/promises")>();
+  return {
+    ...fs,
+    lstat: async (path: string) => {
+      const stat = await fs.lstat(path);
+      if (String(path).endsWith("tick.mp4")) {
+        stat.mtimeMs = stat.ctimeMs = 1_700_000_000_000.25;
+      }
+      return stat;
+    },
+  };
+});
 
 const { project, reset } = createHistoryHarness();
 afterEach(reset);
@@ -18,6 +32,7 @@ it("reuses a new video's full digest from a watcher sweep through close and the 
       now: () => now,
       onHashProgress: (bytes: number) => {
         hashed = bytes;
+        now += 5000;
       },
     },
   );
@@ -27,7 +42,6 @@ it("reuses a new video's full digest from a watcher sweep through close and the 
   history.noteChange("take.mp4");
   await history.claim(you, "Sweep", []);
   expect(hashed).toBe(video.length);
-  now += 5000;
   const entry = await window.close();
   expect(entry?.files).toEqual([{ path: "take.mp4", before: null, after: digest(video) }]);
   const next = await history.beginWindow(agent, "Next");
@@ -66,4 +80,57 @@ it("rehashes a replacement made while the first video is being read", async () =
   if (!undo.ok || !undo.entry) throw new Error("expected undo");
   expect(await history.undo(undo.entry.id, { who: you })).toMatchObject({ ok: true });
   expect(readFileSync(path).equals(second)).toBe(true);
+});
+
+it("does not trust a same-size rewrite in a single fractional file clock tick", async () => {
+  const { history, write } = await project({}, { now: () => 1000 });
+  const step = await history.beginWindow(agent, "Import");
+  write("tick.mp4", "aa");
+  await history.claim(you, "Sweep", []);
+  write("tick.mp4", "bb");
+  const entry = await step.close();
+  expect(entry?.files[0]?.after).toBe(digest(Buffer.from("bb")));
+});
+
+it("defers a moving video without dropping the rest of the step", async () => {
+  let change: (() => void) | undefined;
+  const { history, write } = await project({}, { onHashProgress: () => change?.() });
+  const step = await history.beginWindow(agent, "Import");
+  write("title.txt", "title");
+  write("growing.mp4", "clip");
+  let size = 10;
+  change = () => {
+    if (size < 30) write("growing.mp4", Buffer.alloc(++size));
+  };
+  const entry = await step.close().finally(() => {
+    change = undefined;
+  });
+  expect(entry?.files.map(({ path }) => path)).toEqual(["title.txt"]);
+  await history.checkpoint();
+  expect(history.list().some((e) => e.files.some((f) => f.path === "growing.mp4"))).toBe(true);
+});
+
+it("does not remove a video that is still changing when undo reads it", async () => {
+  let change: (() => void) | undefined;
+  const { history, projectDir, write, has } = await project(
+    {},
+    { onHashProgress: () => change?.() },
+  );
+  const step = await history.beginWindow(agent, "Import");
+  write("live.mp4", "first");
+  const entry = await step.close();
+  write("live.mp4", "replacement");
+  let generation = 0;
+  change = () => {
+    const next = join(projectDir, ".swap");
+    writeFileSync(next, "updated" + ++generation);
+    renameSync(next, join(projectDir, "live.mp4"));
+  };
+  try {
+    await expect(history.undo(entry!.id, { who: you })).rejects.toThrow(/still changing/);
+  } finally {
+    change = undefined;
+  }
+  expect(has("live.mp4")).toBe(true);
+  expect(await history.undo(entry!.id, { who: you })).toMatchObject({ ok: false });
 });

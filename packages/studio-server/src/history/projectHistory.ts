@@ -1315,6 +1315,7 @@ class Engine {
     foundBy: number,
     sweptAt: number,
   ): Promise<boolean> {
+    if (!scope) this.changingMedia.clear();
     const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
@@ -1362,6 +1363,7 @@ class Engine {
       }
       const known = this.tracked.get(path)!;
       this.tracked.delete(path);
+      this.changingMedia.delete(path);
       this.forgetWritesBefore(path, null, heard.get(path));
       await this.record(path, known.hash, null, when);
       changed = true;
@@ -1418,6 +1420,8 @@ class Engine {
     }
   }
 
+  changingMedia = new Set<string>();
+
   async readMedia(file: ListedFile, trusted: string) {
     const { path } = file;
     let before: Omit<ListedFile, "path"> = file;
@@ -1428,12 +1432,14 @@ class Engine {
       if (!after?.isFile()) return;
       const key = mediaStat(after);
       if (key === mediaStat(before)) {
-        const precise = after.ino !== 0 && !Number.isInteger(after.ctimeMs);
-        return { hash: copied.hash, stat: precise || key === trusted ? key : "" };
+        return {
+          hash: copied.hash,
+          stat: key === trusted ? key : this.statKey({ ...after, path }, this.now()),
+        };
       }
       before = after;
     }
-    throw new Error(`The file ${path} kept changing while history read it.`);
+    this.changingMedia.add(path);
   }
 
   async readForSweep(file: ListedFile, stat: string): Promise<Tracked | undefined> {
@@ -1445,12 +1451,12 @@ class Engine {
   async observe(file: ListedFile, stat: string, when: WrittenAt): Promise<boolean> {
     const { path } = file;
     const known = this.tracked.get(path) ?? { hash: null, stat: null };
+    this.changingMedia.delete(path);
     if (stat && known.stat === stat) return false;
     const heard = this.overwritten.get(path);
     const current = await this.readForSweep(file, stat);
     if (!current || (await this.folderAnswer()) !== "here") return false;
     const { hash } = current;
-    if (current.stat) this.statSince.delete(path);
     this.tracked.set(path, current);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
@@ -1993,6 +1999,12 @@ class Engine {
     return fileLeftIn(real, at, deleted);
   }
 
+  refuseChangingMedia(changes: readonly (readonly [string, string | null])[]): void {
+    for (const [path] of changes)
+      if (this.changingMedia.has(path))
+        throw notKept(`${path} is still changing. Try again once it finishes saving.`);
+  }
+
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
   async writeAs(
     who: HistoryWho,
@@ -2011,6 +2023,7 @@ class Engine {
     const changes = wanted
       .filter(([path, hash]) => hash !== null || !named.has(path))
       .sort(([, a], [, b]) => Number(a !== null) - Number(b !== null));
+    this.refuseChangingMedia(changes);
     const setAsideByDeletesFirst = new Set(
       changes.filter(([, hash]) => hash === null).map(([path]) => this.tracked.get(path)?.hash),
     );
