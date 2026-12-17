@@ -92,6 +92,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./bounded-text": {
+      "source": "./src/boundedText.ts",
+      "runtime": "./dist/boundedText.js",
+      "types": "./dist/boundedText.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./load-limit": {
       "source": "./src/loadLimit.ts",
       "runtime": "./dist/loadLimit.js",
