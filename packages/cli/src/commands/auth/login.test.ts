@@ -577,6 +577,41 @@ describe("auth login", () => {
     expect(saved.interval).toBe(25);
   });
 
+  it("names the configured credentials file without advising deletion on a read error", async () => {
+    const path = join(dir, "credentials");
+    await fs.mkdir(path);
+    await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+    const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(printed).toContain(path);
+    expect(printed).toContain("permissions");
+    expect(printed).not.toContain("Delete");
+  });
+
+  it("keeps the API key if a second credentials read would fail during OAuth commit", async () => {
+    await writeStore({ api_key: "hg_retained" });
+    const started = await storeGeneration();
+    const original = fs.readFile.bind(fs) as (...args: unknown[]) => Promise<Buffer>;
+    let reads = 0;
+    const spy = vi.spyOn(fs, "readFile").mockImplementation((async (...args: unknown[]) => {
+      if (String(args[0]) === join(dir, "credentials") && ++reads === 2)
+        throw Object.assign(new Error("read failed"), { code: "EIO" });
+      return original(...args);
+    }) as typeof fs.readFile);
+    try {
+      await realPersistVerifiedOAuthSession(
+        { access_token: "new-at" },
+        { email: "a@example.com" },
+        started,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await readStore()).credentials).toMatchObject({
+      api_key: "hg_retained",
+      oauth: { access_token: "new-at" },
+    });
+  });
+
   // fails without the fix: an unreadable pending file on the first claim printed no recovery hint.
   it("names the pending file and how to fix it when the first claim cannot read it", async () => {
     await fs.mkdir(join(dir, "device-login.json"));
@@ -749,6 +784,7 @@ describe("auth login", () => {
     await fs.writeFile(
       join(dir, "device-login.json"),
       JSON.stringify({
+        ...firstSave.pending,
         deviceCode: "new-device-code",
         userCode: "NEW-2222",
         verificationUri: "https://app.heygen.com/oauth/device",
@@ -756,8 +792,6 @@ describe("auth login", () => {
         expiresAt: Date.now() + 60_000,
         started,
         loginId: "new-login-id",
-        clientId: firstSave.pending.clientId,
-        tokenEndpoint: firstSave.pending.tokenEndpoint,
       }),
       { mode: 0o600 },
     );
@@ -806,12 +840,17 @@ describe("auth login", () => {
 
   it("does not overwrite a winning pending handoff when two sandbox issuances overlap", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    let firstEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      firstEntered = resolve;
+    });
     let releaseFirst!: () => void;
     const gate = new Promise<void>((resolve) => {
       releaseFirst = resolve;
     });
     deviceAuth.issue
       .mockImplementationOnce(async () => {
+        firstEntered();
         await gate;
         return {
           deviceCode: "slow-code",
@@ -832,8 +871,12 @@ describe("auth login", () => {
       }));
 
     const first = runCommand({});
-    await runCommand({});
-    releaseFirst();
+    await entered;
+    try {
+      await runCommand({});
+    } finally {
+      releaseFirst();
+    }
     await expect(first).rejects.toThrow(CliRuntimeError);
 
     const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
@@ -1187,6 +1230,7 @@ describe("auth login", () => {
       await fs.writeFile(
         join(dir, "device-login.json"),
         JSON.stringify({
+          ...first.pending,
           deviceCode: "code-2",
           userCode: "BBBB-2222",
           verificationUri: "https://app.heygen.com/oauth/device",
@@ -1194,8 +1238,6 @@ describe("auth login", () => {
           expiresAt: Date.now() + 600_000,
           started,
           loginId: "other-login-id",
-          clientId: first.pending.clientId,
-          tokenEndpoint: first.pending.tokenEndpoint,
         }),
         { mode: 0o600 },
       );

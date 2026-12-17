@@ -119,7 +119,11 @@ async function readRawStoreBytes(path: string): Promise<Buffer | null> {
     return await fs.readFile(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw ErrInvalidStore(`unable to read ${path}: ${(err as Error).message}`);
+    throw new AuthError(
+      "INVALID_STORE",
+      `Credential file is unreadable: unable to read ${path}: ${(err as Error).message}`,
+      "Check the file permissions and try again.",
+    );
   }
 }
 
@@ -299,13 +303,15 @@ type StoreChange = (
   currentGen: string,
 ) => Promise<Credentials | null | undefined>;
 
-async function verifyFence(fence: StoreFence, currentGen: string, path: string): Promise<void> {
+async function verifyFence(
+  fence: StoreFence,
+  currentGen: string,
+  read: () => Promise<ReadResult>,
+): Promise<void> {
   const expected = typeof fence === "string" ? fence : fence.expected;
   if (currentGen === expected) return;
   const allowed =
-    typeof fence !== "string" && fence.allowIf
-      ? await fence.allowIf(() => readStore(path), currentGen)
-      : false;
+    typeof fence !== "string" && fence.allowIf ? await fence.allowIf(read, currentGen) : false;
   if (!allowed) throw ErrLoginChanged();
 }
 
@@ -324,9 +330,11 @@ export async function updateStore(
     path,
     async () => {
       opts.signal?.throwIfAborted();
-      const currentGen = await storeGeneration(path);
-      await verifyFence(fence, currentGen, path);
-      const next = await change(() => readStore(path), currentGen);
+      const raw = await readRawStoreBytes(path);
+      const currentGen = generationFromRaw(raw);
+      const read = async () => parseRawStore(raw);
+      await verifyFence(fence, currentGen, read);
+      const next = await change(read, currentGen);
       if (next === undefined) return currentGen;
       const freshEpoch =
         opts.bumpLogoutEpoch === true ||
