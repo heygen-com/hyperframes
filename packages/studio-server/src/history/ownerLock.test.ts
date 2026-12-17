@@ -937,3 +937,25 @@ it("uses the live evictor's claim age when another open sees a pre-boot PID", as
   expect(checked).toBe(true);
   await release();
 });
+
+it("lets a different process reopen when the PID vanished before close", async () => {
+  const home = newHome();
+  const release = await takeHistoryOwnership(home, 0);
+  rmSync(join(home, "owner.pid"));
+  await release();
+  const moduleUrl = new URL("./ownerLock.ts", import.meta.url).href;
+  execFileSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `import { takeHistoryOwnership } from ${JSON.stringify(moduleUrl)};
+     const release = await takeHistoryOwnership(process.argv[1], 0);
+     await release();`,
+      home,
+    ],
+    { stdio: "pipe" },
+  );
+});

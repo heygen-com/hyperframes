@@ -12,7 +12,6 @@ type Published = {
   pid?: "owner" | "evictor";
   start?: boolean;
   url?: boolean;
-  recovering?: boolean;
 };
 const retired = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -89,23 +88,21 @@ async function discard(released: string, token: string) {
 }
 
 // Inspect the record through this token so a transient replacement cannot supply the PID.
-async function confirmedReplacement(path: string, file: string, owner: Owner) {
+async function releasePid(path: string, file: string, owner: Owner) {
+  const pid = await owner.pid(file);
+  if (pid === process.pid) return pid;
+  if (Number.isNaN(pid)) return null;
+  if (pid === null && (await publish(join(path, "pid"), file))) return process.pid;
   const check = join(path, randomUUID());
-  if (!(await publish(file, check))) return false;
-  const other = await owner.pid(check);
-  return other !== null && other !== process.pid;
+  if (!(await publish(file, check))) return null;
+  return owner.pid(check);
 }
 
 async function releaseRecords(path: string, owner: Owner, published: Published) {
   if (!published.pid) return true;
   const file = published.pid === "owner" ? owner.file : owner.file + ".evict";
-  const pid = await owner.pid(file);
-  if (pid !== process.pid) {
-    if (!published.recovering) return false;
-    if (pid !== null) return confirmedReplacement(path, file, owner);
-    await publish(join(path, "pid"), file);
-    return false;
-  }
+  const pid = await releasePid(path, file, owner);
+  if (pid !== process.pid) return pid !== null;
   if (published.url) await withdraw(path, owner.urlFile);
   if (published.start) await withdraw(path, file + ".start");
   const removed = await withdraw(path, file);
@@ -134,7 +131,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       return true;
     },
     async close() {
-      published.recovering = retired.delete(token);
+      retired.delete(token);
       let finished = false;
       try {
         if (!(await owns())) return;
