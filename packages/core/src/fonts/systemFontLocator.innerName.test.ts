@@ -97,6 +97,18 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ).toEqual(["400", "600", "700"]);
   });
 
+  it("extracts each face even when the collection file name matches the family", () => {
+    const families = ["Hf Iris"];
+    const collection = makeTtc([
+      { families, weight: 400, italic: true },
+      { families, weight: 700, italic: true },
+    ]);
+    writeFileSync(join(fonts, "Hf Iris-Oblique.ttc"), collection.file);
+    expect(locateSystemFontVariants("Hf Iris", INNER).map((v) => v.face)).toEqual(
+      collection.offsets,
+    );
+  });
+
   it("keeps the only bold face even when that face is italic", () => {
     const families = ["Hf Halo Display"];
     writeFileSync(join(fonts, "Hf Halo Display.otf"), makeSfnt({ families, weight: 400 }));

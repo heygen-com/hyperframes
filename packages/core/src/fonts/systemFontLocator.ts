@@ -342,13 +342,14 @@ export function locateSystemFontVariants(
   }));
   if (!options.byInnerName) return dedupeVariants(files);
 
-  const namedByFamily = candidates.some((c) => c.namedByFamily);
+  const singles = files.filter((v) => v.format !== "ttc");
+  const namedByFamily = candidates.some((c) => c.namedByFamily && c.format !== "ttc");
   const hasUpright = (weight: string) =>
-    files.some((v) => v.style === "normal" && v.weight === weight);
-  if (namedByFamily && hasUpright("400") && hasUpright("700")) return dedupeVariants(files);
+    singles.some((v) => v.style === "normal" && v.weight === weight);
+  if (namedByFamily && hasUpright("400") && hasUpright("700")) return dedupeVariants(singles);
   const inner = regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
-  if (inner.length && !namedByFamily) return inner;
-  return dedupeVariants([...files, ...inner]);
+  if (!inner.length) return dedupeVariants(files);
+  return namedByFamily ? dedupeVariants([...singles, ...inner]) : inner;
 }
 
 const INNER_NAME_MAX_DEPTH = 4;
