@@ -146,6 +146,7 @@ export async function bakeMediaProxies(
       entryPath,
       (rawValue) => {
         const cleaned = cleanAssetUrl(rawValue);
+        const suffix = rawValue.slice(cleaned.length);
         if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
         // Resolve the raw attribute value the same way the scan did (rewriteAssetPath to root-relative, then its
         // candidates, else the file on disk) so percent-encoded, root-absolute and NFD/NFC srcs match its keys.
@@ -156,10 +157,11 @@ export async function bakeMediaProxies(
         );
         for (const candidate of resolveLocalAssetCandidates(absProjectDir, rootRelativeSrc)) {
           const archivePath = proxyByAbsolutePath.get(candidate);
-          if (archivePath) return archivePath;
+          if (archivePath) return archivePath + suffix;
         }
         const resolved = resolveExistingLocalAsset(absProjectDir, rootRelativeSrc)?.resolved;
-        return (resolved && proxyByAbsolutePath.get(resolved)) || null;
+        const proxy = resolved && proxyByAbsolutePath.get(resolved);
+        return proxy ? proxy + suffix : null;
       },
       { selector: "video", attrs: ["src"] },
     );

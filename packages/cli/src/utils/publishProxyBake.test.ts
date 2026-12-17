@@ -131,7 +131,7 @@ describe("bakeMediaProxies", () => {
       [
         "scene.html",
         indexHtml(
-          `<template>${video}<template>${video.replace("src=", "SrC=")}</template></template>`,
+          `<template>${video}<template><video SrC="clip.mp4#t=1,3"></video><video src="clip.mp4?v={{version}}"></video></template></template>`,
         ),
       ],
       ["clip.mp4", Buffer.from("ORIGINAL_HEVC_BYTES", "utf-8")],
@@ -141,7 +141,9 @@ describe("bakeMediaProxies", () => {
 
     const html = fileContents.get("scene.html")!.toString("utf-8");
     expect(html).not.toContain('src="clip.mp4"');
-    expect(html.toLowerCase().split(`src="${PROXY_ARCHIVE_PREFIX}/`)).toHaveLength(3);
+    expect(html.toLowerCase().split(`src="${PROXY_ARCHIVE_PREFIX}/`)).toHaveLength(4);
+    expect(html).toContain('#t=1,3"');
+    expect(html).toContain('?v={{version}}"');
   });
 
   it("never rewrites an <audio> sharing the hostile video's src; the original file stays for it", async () => {
