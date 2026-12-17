@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { consumeCommandResult } from "../utils/commandResult.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 import benchmark from "./benchmark.js";
 
 const producer = vi.hoisted(() => ({
@@ -46,6 +47,7 @@ beforeEach(() => {
 afterEach(() => {
   consumeCommandResult();
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   rmSync(projectDir, { recursive: true, force: true });
 });
 
@@ -114,7 +116,10 @@ describe.each([true, false])("benchmark (json=%s)", (json) => {
     expect(await runBenchmark(json)).toMatchObject({ exitCode: 0, kind: "success" });
   });
 
-  it("reads files outside the project only when no received file rules it out", async () => {
+  it("reads files outside the project only for the person's own project with no received file", async () => {
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(projectDir, ".config-home"));
+    await runBenchmark(json);
+    addOwnProject(projectDir);
     await runBenchmark(json);
     mkdirSync(join(projectDir, ".hyperframes"));
     writeFileSync(
@@ -128,7 +133,11 @@ describe.each([true, false])("benchmark (json=%s)", (json) => {
         (job as { config: { allowOutsideProjectAssets?: boolean } }).config
           .allowOutsideProjectAssets,
     );
-    expect(allowed).toEqual([...Array(5).fill(true), ...Array(5).fill(false)]);
+    expect(allowed).toEqual([
+      ...Array(5).fill(false),
+      ...Array(5).fill(true),
+      ...Array(5).fill(false),
+    ]);
   });
 
   it("isolates output between invocations and removes temporary renders", async () => {
