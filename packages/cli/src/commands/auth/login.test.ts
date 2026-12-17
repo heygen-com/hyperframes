@@ -742,7 +742,7 @@ describe("auth login", () => {
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
       started,
-      { issuer: captureIssuer() },
+      { issuer: captureIssuer(), checkedGeneration: started },
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
