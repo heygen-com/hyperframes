@@ -106,7 +106,12 @@ describe("pruneGoneProjectHistories", () => {
 
     expect(await prunedIds(historyRoot)).toEqual([]);
     await gone.history.close();
+    const registry = (globalThis as { [key: symbol]: Map<string, unknown> })[
+      Symbol.for("hyperframes.history.takers")
+    ]!;
+    const before = registry.size;
     expect(await prunedIds(historyRoot)).toEqual([gone.id]);
+    expect(registry.size).toBe(before);
 
     expect(existsSync(join(historyRoot, gone.id))).toBe(false);
     expect(existsSync(join(historyRoot, kept.id))).toBe(true);

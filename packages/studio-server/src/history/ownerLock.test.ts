@@ -299,31 +299,38 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     expect(second).toBeInstanceOf(HistoryBusyError);
   });
 
-  it("retries if the original folder came back without the new lock", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const original = join(parent, "original");
-    mkdirSync(home);
-    let swapped = false;
-    vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
-      if (!swapped && String(path).includes("owner.pid-")) {
-        swapped = true;
-        renameSync(home, original);
-        mkdirSync(home);
-      }
-      return realWriteFile(path, data, options);
-    });
-    vi.mocked(rm).mockImplementation(async (path, options) => {
-      await realRm(path, options);
-      if (String(path).includes("owner.pid-") && existsSync(original)) {
-        renameSync(home, join(parent, "away"));
-        renameSync(original, home);
-      }
-    });
-    const release = await takeHistoryOwnership(home, 1000);
-    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-    await release();
-  });
+  it.each([true, false])(
+    "protects the claim after two moves, original restored: %s",
+    async (restore) => {
+      const parent = newHome();
+      const home = join(parent, "lock");
+      const original = join(parent, "original");
+      mkdirSync(home);
+      let swapped = false;
+      vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
+        if (!swapped && String(path).includes("owner.pid-")) {
+          swapped = true;
+          renameSync(home, original);
+          mkdirSync(home);
+        }
+        return realWriteFile(path, data, options);
+      });
+      vi.mocked(rm).mockImplementation(async (path, options) => {
+        await realRm(path, options);
+        if (String(path).startsWith(join(home, "owner.pid-")) && existsSync(original)) {
+          renameSync(home, join(parent, "away"));
+          if (restore) renameSync(original, home);
+        }
+      });
+      const release = await takeHistoryOwnership(home, 1000);
+      if (restore) expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+      else
+        await expect(takeHistoryOwnership(join(parent, "away"), 0)).rejects.toThrow(
+          HistoryBusyError,
+        );
+      await release();
+    },
+  );
 
   it("leaves an evict lock another caller here is using", async () => {
     const home = newHome();
@@ -990,6 +997,17 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
+  it("lets a new save recover after release failed without letting a late retry take its lock", async () => {
+    const home = newHome();
+    const first = await takeHistoryOwnership(home, 100);
+    failNextFolderRead("EBUSY");
+    await expect(first()).rejects.toThrow(/EBUSY/);
+    const second = await takeHistoryOwnership(home, 100);
+    await first();
+    expect(existsSync(join(home, "owner.pid"))).toBe(true);
+    await second();
+  });
+
   it("a release whose folder read is refused fails and can be tried again", async () => {
     const home = newHome();
     const release = await takeHistoryOwnership(home, 100);

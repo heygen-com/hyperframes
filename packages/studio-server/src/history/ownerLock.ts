@@ -274,12 +274,13 @@ async function attemptAsTaker(
   file: string,
   urlFile: string,
   deadline: number,
-): Promise<{ next: Attempt; lock: string }> {
+): Promise<{ next: Attempt; lock: string; unlocated?: symbol }> {
   const lock = await folderIdentity(home);
   countTaker(lock, 1);
   const atStart = takersInThisProcess.get(lock);
   const pending = Symbol();
   pendingClaims.add(pending);
+  let unlocated = false;
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
       if (atStart?.count !== 1) return false;
@@ -292,8 +293,11 @@ async function attemptAsTaker(
     }
     try {
       const landedIn = await folderIdentityUnlessGone(home);
-      if (landedIn === null || (landedIn === lock && (await ownerOf(file)) === process.pid))
-        return { next, lock };
+      if (landedIn === null) {
+        unlocated = true;
+        return { next, lock, unlocated: pending };
+      }
+      if (landedIn === lock && (await ownerOf(file)) === process.pid) return { next, lock };
     } catch (error) {
       await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
       throw error;
@@ -304,7 +308,7 @@ async function attemptAsTaker(
     countTaker(lock, -1);
     throw error;
   } finally {
-    pendingClaims.delete(pending);
+    if (!unlocated) pendingClaims.delete(pending);
   }
 }
 
@@ -352,37 +356,49 @@ export async function takeHistoryOwnership(
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
   let held = "";
+  let unlocated: symbol | undefined;
   for (;;) {
     let next: Attempt = "wait";
     try {
       const tried = await attemptAsTaker(home, file, urlFile, deadline);
       next = tried.next;
       held = tried.lock;
+      unlocated = tried.unlocated;
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
     if (next === "claimed") break;
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
+  let counted = true;
+  const release = async () => {
+    const retry = !counted;
+    if (retry) {
+      if (takersInThisProcess.has(held)) return;
+      countTaker(held, 1);
+    }
+    const atStart = takersInThisProcess.get(held);
+    const stillThisFolder = async () =>
+      (await folderIdentityUnlessGone(home)) === held &&
+      (!retry || takersInThisProcess.get(held) === atStart);
+    try {
+      if (await stillThisFolder()) {
+        if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))
+          await rm(urlFile, { force: true });
+        await releaseOwn(file, stillThisFolder);
+      }
+    } finally {
+      if (unlocated) pendingClaims.delete(unlocated);
+      countTaker(held, -1);
+      counted = false;
+    }
+  };
   try {
     await advertise(urlFile, url);
   } catch (error) {
-    try {
-      await releaseOwn(file);
-    } finally {
-      countTaker(held, -1);
-    }
+    await release();
     throw error;
   }
-  const release = async () => {
-    const stillThisFolder = async () => (await folderIdentityUnlessGone(home)) === held;
-    if (await stillThisFolder()) {
-      if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))
-        await rm(urlFile, { force: true });
-      await releaseOwn(file, stillThisFolder);
-    }
-    countTaker(held, -1);
-  };
   let released: Promise<void> | undefined;
   return () =>
     (released ??= release().catch((error: unknown) => {
