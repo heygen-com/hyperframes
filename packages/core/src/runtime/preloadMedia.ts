@@ -146,6 +146,21 @@ export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): voi
   media.setAttribute("src", src);
 }
 
+const COMPOSITION_HOST = "[data-composition-src], [data-composition-id], [data-composition-file]";
+
+export function silentVideoSection(element: Element): Element | null {
+  if (isWebKit()) return null;
+  if (element.localName !== "video" || !element.hasAttribute("muted")) return null;
+  if (!element.hasAttribute("data-hf-auto-start") || element.getAttribute("data-start") !== "0")
+    return null;
+  const section = element.parentElement?.closest(`[data-start], ${COMPOSITION_HOST}`);
+  return section &&
+    !section.matches(COMPOSITION_HOST) &&
+    (parseStrictFiniteTimingNumber(section.getAttribute("data-duration")) ?? 0) > 0
+    ? section
+    : null;
+}
+
 export function lengthIsAuthored(media: Element): boolean {
   return parseStrictFiniteTimingNumber(media.getAttribute("data-duration")) != null;
 }
@@ -248,6 +263,14 @@ function openLongSourceAtInPoint(
   });
 }
 
+function waitsForSection(el: Element): boolean {
+  return servedToStudio(document) && silentVideoSection(el) !== null;
+}
+
+function canDeferMedia(el: Element, section: boolean): boolean {
+  return section || lengthIsAuthored(el) || capturePageIn(document);
+}
+
 type DeferralWindow = Window & { __hfMediaDeferral?: MutationObserver };
 
 /** Preview only: later clips parse at preload none, as Chromium ignores a none set mid-fetch.
@@ -259,10 +282,11 @@ export function deferMediaUntilDue(): void {
   if (!defersMedia()) return;
   const defer = (el: Element, startInFilm: (el: Element) => number, parsedEarly = false) => {
     const start = parseStrictFiniteTimingNumber(el.getAttribute("data-start"));
-    if (start == null || (!lengthIsAuthored(el) && !capturePageIn(document))) return;
+    const section = waitsForSection(el);
+    if (start == null || !canDeferMedia(el, section)) return;
     const media = el as HTMLMediaElement;
     const authoredPreload = media.preload;
-    const later = startInFilm(el) > 0;
+    const later = section || startInFilm(el) > 0;
     if (later) setRuntimePreload(media, "none");
     const restore = () => setRuntimePreload(media, authoredPreload);
     openLongSourceAtInPoint(media, later, restore, later && parsedEarly ? restore : undefined);
