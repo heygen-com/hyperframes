@@ -103,6 +103,12 @@ describe("system font weights and styles", () => {
     expect(basename(locateSystemFont("Hf Near")!.path)).toBe("HfNear-Regular.ttf");
     expect(basename(locateSystemFont("Hf Tie")!.path)).toBe("HfTie-Medium.ttf");
     expect(basename(locateSystemFont("Hf Ends")!.path)).toBe("HfEnds-Thin.ttf");
+    facesOf("Hf Mid", ["HfMid-Medium.ttf", "HfMid-Regular.ttf"]);
+    facesOf("Hf Low", ["HfLow-Light.ttf", "HfLow-Thin.ttf"]);
+    facesOf("Hf High", ["HfHigh-Black.ttf", "HfHigh-Bold.ttf"]);
+    expect(basename(locateSystemFont("Hf Mid")!.path)).toBe("HfMid-Regular.ttf");
+    expect(basename(locateSystemFont("Hf Low")!.path)).toBe("HfLow-Light.ttf");
+    expect(basename(locateSystemFont("Hf High")!.path)).toBe("HfHigh-Bold.ttf");
   });
 
   it("find a single-face file by its whole name, never a collection", () => {
