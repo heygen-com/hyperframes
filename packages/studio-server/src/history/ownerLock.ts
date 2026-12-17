@@ -179,6 +179,8 @@ async function releaseOwn(file: string, stillOurs?: () => Promise<boolean>): Pro
   if ((await ownerOf(file)) !== process.pid) return;
   if (stillOurs && !(await stillOurs())) return;
   await rm(`${file}.start`, { force: true });
+  // A different folder can arrive while the start record is being removed.
+  if (stillOurs && !(await stillOurs())) return;
   await rm(file, { force: true });
 }
 
@@ -366,10 +368,12 @@ export async function takeHistoryOwnership(
     throw error;
   }
   const release = async () => {
-    const stillThisFolder = (await folderIdentityUnlessGone(home)) === held;
-    if (stillThisFolder && (await servedBy(file, urlFile, process.pid)))
-      await rm(urlFile, { force: true });
-    if (stillThisFolder) await releaseOwn(file);
+    const stillThisFolder = async () => (await folderIdentityUnlessGone(home)) === held;
+    if (await stillThisFolder()) {
+      if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))
+        await rm(urlFile, { force: true });
+      await releaseOwn(file, stillThisFolder);
+    }
     countTaker(held, -1);
   };
   let released: Promise<void> | undefined;

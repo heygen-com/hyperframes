@@ -613,6 +613,37 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
 });
 
 describe("takeHistoryOwnership when a lock moves or changes hands", () => {
+  it.each(["release", "reclaim"])(
+    "keeps a replacement lock during %s of the start record",
+    async (change) => {
+      const parent = newHome();
+      const home = join(parent, "original");
+      const other = join(parent, "other");
+      const first = await takeHistoryOwnership(home, 100);
+      if (change === "reclaim") {
+        renameSync(home, other);
+        await first();
+        renameSync(other, home);
+      }
+      const release = await takeHistoryOwnership(other, 100);
+      let swapped = false;
+      vi.mocked(rm).mockImplementation(async (path, options) => {
+        await realRm(path, options);
+        if (!swapped && path === join(home, "owner.pid.start")) {
+          swapped = true;
+          renameSync(home, join(parent, "stale"));
+          renameSync(other, home);
+        }
+      });
+      if (change === "release") await first();
+      else await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+      expect(swapped).toBe(true);
+      expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+      renameSync(home, other);
+      await release();
+    },
+  );
+
   it.each(["handoff", "replacement"])(
     "preserves a live lock after a %s during the start read",
     async (change) => {
