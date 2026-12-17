@@ -97,7 +97,7 @@ function holder(dir: string, token: string, owner: Owner, acquired = false) {
           if (!(await owns())) return;
           acquired = false;
         }
-        const released = path + ".released";
+        const released = dir + "-" + token + ".released";
         await rename(path, released);
         finished = true;
         if (await matches(released, token)) await rm(released, { force: true, recursive: true });
@@ -132,7 +132,7 @@ async function readClaim(dir: string) {
     await removeEmpty(dir);
     return;
   }
-  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}(\.released)?$/.test(name)) return null;
+  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}$/.test(name)) return null;
   return name;
 }
 
@@ -145,11 +145,8 @@ async function existingOwner(dir: string, owner: Owner, dead: (pid: number) => P
     await holder(dir, name, owner, retired.get(name)).close();
     return;
   }
-  if (!name.endsWith(".released") && !(await dead(pid))) return pid;
-  const path = join(dir, name);
-  if (!(await matches(path, name.replace(/\.released$/, "")))) return NaN;
-  await rm(path, { force: true, recursive: true });
-  await removeEmpty(dir);
+  if (!(await dead(pid))) return pid;
+  await holder(dir, name, owner).close();
 }
 
 export async function reserve(

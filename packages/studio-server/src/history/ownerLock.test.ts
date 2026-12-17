@@ -756,3 +756,45 @@ it("cannot publish a stale URL if the folder is replaced during the final rename
   expect(JSON.parse(readFileSync(url, "utf8")).url).toBe("second");
   await second!();
 });
+
+it("can reopen after released files are only partly removed", async () => {
+  const home = newHome();
+  const close = await takeHistoryOwnership(home, 0);
+  vi.mocked(rm).mockImplementation(async (path, opts) => {
+    if (String(path).endsWith(".released")) {
+      rmSync(join(String(path), "token"));
+      throw new Error("partial cleanup");
+    }
+    return realRm(path, opts);
+  });
+  await expect(close()).rejects.toThrow("partial cleanup");
+  vi.mocked(rm).mockImplementation(realRm);
+  const next = await takeHistoryOwnership(home, 0);
+  await next();
+});
+
+it("keeps a live replacement PID when an eviction moves the dead holder away", async () => {
+  const parent = newHome();
+  const home = join(parent, "history");
+  mkdirSync(home);
+  const file = join(home, "owner.pid");
+  writeFileSync(file, "2147483646");
+  let moved = false;
+  const swap = () => {
+    moved = true;
+    renameSync(home, join(parent, "away"));
+    mkdirSync(home);
+    writeFileSync(file, String(process.ppid));
+  };
+  vi.mocked(rm).mockImplementation(async (target, opts) => {
+    if (!moved && target === file) swap();
+    return realRm(target, opts);
+  });
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (!moved && from === file) swap();
+    return realRename(from, to);
+  });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+  expect(moved).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
+});

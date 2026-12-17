@@ -186,7 +186,7 @@ async function releaseOwn(file: string): Promise<void> {
  * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
  * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
-async function evictDeadOwner(file: string): Promise<boolean> {
+async function evictDeadOwner(file: string, reservation: OwnerClaim): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
@@ -197,8 +197,8 @@ async function evictDeadOwner(file: string): Promise<boolean> {
   try {
     const pid = await ownerOf(file);
     if (pid !== null && (await deadHolder(file, pid))) {
-      await rm(`${file}.start`, { force: true });
-      await rm(file, { force: true });
+      await reservation.record(file + ".start");
+      await reservation.record(file);
     }
     return true;
   } finally {
@@ -231,7 +231,7 @@ async function attemptClaim(
   if (await claim.publish()) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
+  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file, claim))) return "retry";
   if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
   return "wait";
 }
