@@ -143,6 +143,19 @@ describe("runHybridLayeredFrameLoop failures with 2 workers", () => {
     await expect(runHybridLayeredFrameLoop(input)).rejects.toBe(other);
   });
 
+  it("preserves an encoder exit when the second worker's page goes busy during a write", async () => {
+    const session = { page: {} } as Awaited<ReturnType<typeof createCaptureSession>>;
+    vi.mocked(createCaptureSession).mockResolvedValueOnce(session);
+    const input = loopInput({
+      writeFrame: (frame) => {
+        if (frame !== 14) return true;
+        session.pageUnresponsive = new PageScriptBusyError(5_000);
+        return false;
+      },
+    });
+    await expect(runHybridLayeredFrameLoop(input)).rejects.toThrow(/Streaming encoder exited/);
+  });
+
   it("writes every frame and settles every blend when nothing fails", async () => {
     const input = loopInput({});
     await runHybridLayeredFrameLoop(input);

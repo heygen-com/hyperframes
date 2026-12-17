@@ -234,6 +234,9 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
 
     const workerTaskOf = async (w: number): Promise<void> => {
       const session = sessions[w];
+      const pageFailure = (error: unknown): never => {
+        throw sessionFailure(session, error);
+      };
       const canvas = workerCanvases[w];
       const range = workerRanges[w];
       const ring = workerTransitionRings[w];
@@ -281,7 +284,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
               compositeTransfer,
               hdrPerf,
               log,
-            });
+            }).catch(pageFailure);
             const progress =
               activeTransition.endFrame === activeTransition.startFrame
                 ? 1
@@ -320,7 +323,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
                 "frameInjectMs",
                 "stackingQueryMs",
               ),
-            );
+            ).catch(pageFailure);
             if (debugDumpEnabled && debugDumpDir && i % 30 === 0) {
               writeFileExclusiveSync(
                 join(debugDumpDir, `frame_${String(i).padStart(4, "0")}_final_rgb48le.bin`),
@@ -331,7 +334,7 @@ export async function runHybridLayeredFrameLoop(input: HybridLoopInput): Promise
           }
         }
       } catch (err) {
-        fail(sessionFailure(session, err));
+        fail(err);
       } finally {
         await Promise.all(ringInFlight);
       }
