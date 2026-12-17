@@ -176,7 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
-| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `staged_media`, an early refusal from the uncompressed sizes of the files kept on disk (non-text files of 5 MiB or more), which does not show that the zip itself would be over. A refusal by the cloud service is not this code |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -3308,7 +3308,7 @@ script and JSON file points at the asset URL instead; your project files are not
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
 Media the asset API does not take as is is converted on your machine first,
-which needs ffmpeg: video (for example MKV, or over 200 MB) and audio (for
+which needs ffmpeg: video (for example MKV, or over 2 GiB) and audio (for
 example FLAC or M4A) at visually lossless quality, still images such as AVIF to
 PNG, and animated GIFs of 5 MB or more in the entry composition to the same
 seekable video the renderer makes from them. A video or audio file that has to
@@ -3325,13 +3325,15 @@ once per whole percent, so a wrapper can tell a long encode from a stalled one. 
 file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
 about once a second.
 
-The zip has to come in under 200 MB — the direct-upload cap — or the command
+The CLI aims for 190 MiB by moving media to assets. It streams larger projects
+through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
 authenticating, uploading, or starting anything. Under `--json` that size comes
 with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
-would move, `projected_zip` (an estimate) when some would, `staged_media` when
-the large files on disk alone pass the limit and no zip was built. If you are over, add only
+would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
+lower bound when the zip crossed the limit during writing, or `staged_media` when
+files stored without compression already exceed the limit and no zip was built. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into
