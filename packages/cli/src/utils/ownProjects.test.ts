@@ -32,7 +32,8 @@ describe("the own-projects list", () => {
     expect(isOwnProject(made)).toBe(true);
     expect(isOwnProject(join(made, "."))).toBe(true);
     expect(ownProjectsFile()).toBe(join(config, "own-projects.json"));
-    expect(Object.keys(JSON.parse(readFileSync(ownProjectsFile(), "utf-8")))).toEqual([made]);
+    const saved = JSON.parse(readFileSync(ownProjectsFile(), "utf-8"));
+    expect(Object.keys(saved.projects)).toEqual([made]);
   });
 
   it("starts with the folders this CLI opened in Studio or approved outside files for, once", () => {
@@ -49,6 +50,27 @@ describe("the own-projects list", () => {
 
     writeFileSync(join(config, "studio-opened.json"), JSON.stringify({ [later]: at }));
     expect(isOwnProject(later)).toBe(false);
+  });
+
+  it("seeds once a list the desktop app started, and keeps what the app listed", () => {
+    const opened = folder("opened");
+    const byApp = folder("by-app");
+    const at = new Date().toISOString();
+    writeFileSync(join(config, "studio-opened.json"), JSON.stringify({ [opened]: at }));
+    writeFileSync(ownProjectsFile(), JSON.stringify({ projects: { [byApp]: at }, other: 1 }));
+    expect(isOwnProject(opened)).toBe(true);
+    expect(isOwnProject(byApp)).toBe(true);
+    const saved = JSON.parse(readFileSync(ownProjectsFile(), "utf-8"));
+    expect(saved.other).toBe(1);
+    expect(typeof saved.seededAt).toBe("string");
+  });
+
+  it("lists nothing from a damaged list and never writes over it", () => {
+    const made = folder("made");
+    writeFileSync(ownProjectsFile(), "{oops");
+    expect(isOwnProject(made)).toBe(false);
+    expect(addOwnProject(made)).toBe(false);
+    expect(readFileSync(ownProjectsFile(), "utf-8")).toBe("{oops");
   });
 
   it("does not list a folder by a record inside a project", () => {
