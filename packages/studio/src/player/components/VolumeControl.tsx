@@ -11,8 +11,7 @@ interface VolumeControlProps {
   setAudioVolume: (volume: number) => void;
 }
 
-function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
-  const silent = muted || volume === 0;
+function VolumeIcon({ silent, volume }: { silent: boolean; volume: number }) {
   return (
     <svg
       width="13"
@@ -97,7 +96,7 @@ export const VolumeControl = memo(function VolumeControl({
             silent ? "text-accent-ink" : "text-neutral-500 hover:text-neutral-200"
           }`}
         >
-          <VolumeIcon muted={audioMuted} volume={audioVolume} />
+          <VolumeIcon silent={silent} volume={audioVolume} />
         </button>
       </Tooltip>
     </div>

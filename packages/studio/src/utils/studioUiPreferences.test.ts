@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readStudioUiPreferences, writeStudioUiPreferences } from "./studioUiPreferences";
+import {
+  isAudibleVolume,
+  readStudioUiPreferences,
+  writeStudioUiPreferences,
+} from "./studioUiPreferences";
 
 function createStorage(): Storage {
   const entries = new Map<string, string>();
@@ -49,6 +53,11 @@ describe("studio UI preferences", () => {
     const storage = createStorage();
     storage.setItem("hf-studio-ui-preferences", JSON.stringify({ audioVolume: 0 }));
     expect(readStudioUiPreferences(storage)).toEqual({});
+  });
+
+  it("counts a level as audible from where the volume control shows 1%", () => {
+    expect(isAudibleVolume(0.0049)).toBe(false);
+    expect(isAudibleVolume(0.005)).toBe(true);
   });
 
   it("never reads back a level the volume control shows as 0%", () => {
