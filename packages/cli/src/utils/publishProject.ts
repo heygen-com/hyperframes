@@ -441,7 +441,7 @@ function reportUnreadable(
   }
 }
 
-const EXT_ASSETS_PREFIX = "_ext";
+export const EXT_ASSETS_PREFIX = "_ext";
 
 /** Files whose text a reference rewrite or scan reads; they are always staged in memory. */
 export const TEXT_FILE_EXTS = /\.(html?|css|m?js|cjs|json|svg|xml|txt)$/i;
@@ -842,7 +842,7 @@ interface RewriteHtmlAttributesOptions {
 }
 
 // Linkedom preserves the spelling of HTML attributes, so CSS attribute selectors miss mixed-case names.
-function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
+export function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
   for (const el of queryIncludingTemplates(document, selector)) {
     for (const name of el.getAttributeNames()) {
       const attr = name.toLowerCase();

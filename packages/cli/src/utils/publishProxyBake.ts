@@ -25,8 +25,9 @@
  * structured manifest rather than silently shipping an unplayable asset.
  */
 
-import { readFile } from "node:fs/promises";
-import { basename, dirname, resolve } from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
@@ -38,11 +39,17 @@ import {
 } from "@hyperframes/parsers/asset-resolution";
 import {
   proxyVariantFor,
+  probeAssetCodec,
   scanProjectMediaCodecMap,
   type HtmlSourceLike,
 } from "@hyperframes/studio-server/media-codec-map";
 import { ProxyTranscodeError, resolveProxies } from "@hyperframes/studio-server/proxy-transcoder";
-import { archiveKey, rewriteHtmlAttributes } from "./publishProject.js";
+import {
+  archiveKey,
+  EXT_ASSETS_PREFIX,
+  matchingHtmlAttributes,
+  rewriteHtmlAttributes,
+} from "./publishProject.js";
 
 /** Archive-path prefix for baked proxy files, mirroring `localizeExternalAssets`'s `_ext/`. */
 export const PROXY_ARCHIVE_PREFIX = "_proxy";
@@ -73,6 +80,66 @@ function isHtmlEntry(path: string): boolean {
   return path.endsWith(".html") || path.endsWith(".htm");
 }
 
+function videoCandidates(root: string, entry: string, src: string) {
+  const path = rewriteAssetPath(entry, cleanAssetUrl(src), projectAssetExists(root));
+  return { path, candidates: resolveLocalAssetCandidates(root, path) };
+}
+
+type Source = {
+  pathname: string;
+  sourcePath: string;
+  variant: ReturnType<typeof proxyVariantFor>;
+};
+async function bakeStagedVideos(
+  external: Map<string, Buffer>,
+  bake: (root: string, sources: Source[]) => Promise<void>,
+) {
+  if (!external.size) return;
+  const root = await mkdtemp(join(tmpdir(), "hf-publish-video-"));
+  try {
+    const sources: Source[] = [];
+    let id = 0;
+    for (const [key, bytes] of external) {
+      const ext = extname(key);
+      const sourcePath = join(
+        root,
+        String(id++) + (/^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : ".mp4"),
+      );
+      await writeFile(sourcePath, bytes, { flag: "wx", mode: 0o600 });
+      const facts = await probeAssetCodec(sourcePath, undefined, new Map());
+      if (facts?.browserHostile)
+        sources.push({ pathname: "/" + key, sourcePath, variant: proxyVariantFor(facts) });
+    }
+    await bake(root, sources);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+function stagedVideoKey(root: string, entry: string, value: string, files: Map<string, Buffer>) {
+  const src = value.trim();
+  if (!src || isRemoteOrInlineUrl(src)) return;
+  for (const candidate of videoCandidates(root, entry, src).candidates) {
+    const key = archiveKey(relative(root, candidate).split(sep).join("/"));
+    if (files.has(key)) return key;
+  }
+}
+
+// Only staged bytes may be read here. The original outside path may have changed since approval.
+function stagedVideos(root: string, pages: [string, Buffer][], files: Map<string, Buffer>) {
+  const videos = new Map<string, Buffer>();
+  const prefix = EXT_ASSETS_PREFIX + "/";
+  if (![...files.keys()].some((key) => key.startsWith(prefix))) return videos;
+  for (const [entry, content] of pages) {
+    const { document } = parseHTML(content.toString("utf-8"));
+    for (const { value } of matchingHtmlAttributes(document, ["src"], "video")) {
+      const key = stagedVideoKey(root, entry, value, files);
+      if (key?.startsWith(prefix)) videos.set(key, files.get(key)!);
+    }
+  }
+  return videos;
+}
+
 /**
  * Mutates `fileContents` in place: adds a variant-specific `_proxy/<hash>` entry for every
  * browser-hostile local video asset referenced from the archive's HTML, and
@@ -94,43 +161,41 @@ export async function bakeMediaProxies(
     compSrcPath: entryPath,
   }));
 
-  const codecMap = await scanProjectMediaCodecMap(absProjectDir, htmlSources);
-  const keptByStaging = (pathname: string) =>
-    fileContents.has(archiveKey(pathname.replace(/^\/+/, "")));
-  const hostileEntries = Object.entries(codecMap).filter(
-    ([pathname, facts]) => facts.browserHostile && keptByStaging(pathname),
-  );
-  if (hostileEntries.length === 0) return manifest;
-
-  // Absolute source path -> archive path of its baked proxy. Built by
-  // resolving each map key back to an absolute path the same way
-  // `compositionServer.ts`'s `injectMediaCodecMap` does, since the map is
-  // keyed by project-root-relative URL pathname (per the plan's KTD), not a
-  // filesystem path.
+  const external = stagedVideos(absProjectDir, htmlEntries, fileContents);
   const proxyByAbsolutePath = new Map<string, string>();
+  async function bake(root: string, sources: Source[]) {
+    if (!sources.length) return;
+    const results = await resolveProxies(root, sources);
+    await Promise.all(
+      sources.map(async ({ pathname }, index) => {
+        const result = results[index]!;
+        try {
+          if (result.status === "rejected") throw result.reason;
+          const archivePath = `${PROXY_ARCHIVE_PREFIX}/${basename(result.value)}`;
+          fileContents.set(archivePath, await readFile(result.value));
+          proxyByAbsolutePath.set(resolve(absProjectDir, pathname.slice(1)), archivePath);
+          manifest.proxied.push(pathname);
+        } catch (err) {
+          const reason = err instanceof ProxyTranscodeError ? err.message : String(err);
+          manifest.failed.push({ path: pathname, error: reason });
+        }
+      }),
+    );
+  }
 
-  const sources = hostileEntries.map(([pathname, facts]) => ({
-    pathname,
-    sourcePath: resolve(absProjectDir, pathname.replace(/^\/+/, "")),
-    variant: proxyVariantFor(facts),
-  }));
-  const results = await resolveProxies(absProjectDir, sources);
-  await Promise.all(
-    sources.map(async ({ pathname, sourcePath }, index) => {
-      const result = results[index]!;
-      try {
-        if (result.status === "rejected") throw result.reason;
-        const archivePath = `${PROXY_ARCHIVE_PREFIX}/${basename(result.value)}`;
-        fileContents.set(archivePath, await readFile(result.value));
-        proxyByAbsolutePath.set(sourcePath, archivePath);
-        manifest.proxied.push(pathname);
-      } catch (err) {
-        const reason = err instanceof ProxyTranscodeError ? err.message : String(err);
-        manifest.failed.push({ path: pathname, error: reason });
-      }
-    }),
-  );
-
+  const codecMap = await scanProjectMediaCodecMap(absProjectDir, htmlSources);
+  const local: Source[] = [];
+  for (const [pathname, facts] of Object.entries(codecMap)) {
+    const key = archiveKey(pathname.slice(1));
+    if (!facts.browserHostile || !fileContents.has(key) || external.has(key)) continue;
+    local.push({
+      pathname,
+      sourcePath: resolve(absProjectDir, pathname.slice(1)),
+      variant: proxyVariantFor(facts),
+    });
+  }
+  await bake(absProjectDir, local);
+  await bakeStagedVideos(external, bake);
   manifest.proxied.sort();
   manifest.skippedAlpha.sort();
   manifest.failed.sort((a, b) => a.path.localeCompare(b.path));
@@ -148,18 +213,13 @@ export async function bakeMediaProxies(
         const cleaned = cleanAssetUrl(rawValue);
         const suffix = rawValue.slice(cleaned.length);
         if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
-        // Resolve the raw attribute value the same way the scan did (rewriteAssetPath to root-relative, then its
-        // candidates, else the file on disk) so percent-encoded, root-absolute and NFD/NFC srcs match its keys.
-        const rootRelativeSrc = rewriteAssetPath(
-          entryPath,
-          cleaned,
-          projectAssetExists(absProjectDir),
-        );
-        for (const candidate of resolveLocalAssetCandidates(absProjectDir, rootRelativeSrc)) {
-          const archivePath = proxyByAbsolutePath.get(candidate);
+        const { path, candidates } = videoCandidates(absProjectDir, entryPath, cleaned);
+        for (const candidate of candidates) {
+          const archivePath =
+            proxyByAbsolutePath.get(candidate) ?? proxyByAbsolutePath.get(archiveKey(candidate));
           if (archivePath) return archivePath + suffix;
         }
-        const resolved = resolveExistingLocalAsset(absProjectDir, rootRelativeSrc)?.resolved;
+        const resolved = resolveExistingLocalAsset(absProjectDir, path)?.resolved;
         const proxy = resolved && proxyByAbsolutePath.get(resolved);
         return proxy ? proxy + suffix : null;
       },
