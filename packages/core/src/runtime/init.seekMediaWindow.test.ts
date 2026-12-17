@@ -3,7 +3,7 @@ import { initSandboxRuntimeModular } from "./init";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
-function media(video: HTMLVideoElement, loaded: boolean) {
+function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
   let ready = loaded ? 4 : 0;
   let network = 1;
   let fetching = false;
@@ -42,7 +42,7 @@ function media(video: HTMLVideoElement, loaded: boolean) {
     networkState: { get: () => network, configurable: true },
     videoWidth: { get: () => (ready > 0 ? 64 : 0), configurable: true },
     videoHeight: { get: () => (ready > 0 ? 36 : 0), configurable: true },
-    duration: { get: () => (ready > 0 ? 5 : Number.NaN), configurable: true },
+    duration: { get: () => (ready > 0 ? length : Number.NaN), configurable: true },
     paused: { value: true, configurable: true },
     seeking: { get: () => seeking, configurable: true },
     currentTime: {
@@ -207,7 +207,7 @@ it("keeps a far clip released after a composition script raises its preload", ()
   expect([clip!.video.preload, clip!.video.readyState, clip!.releases()]).toEqual(["none", 0, 1]);
 });
 
-function sections(starts: number[], audible: number[] = []) {
+function sections(starts: number[], audible: number[] = [], edit?: (root: Element) => void) {
   resetRuntimeFixtureDom();
   const meta = document.createElement("meta");
   meta.name = STUDIO_PREVIEW_MARK_META;
@@ -218,12 +218,13 @@ function sections(starts: number[], audible: number[] = []) {
     starts
       .map(
         (start) =>
-          `<div class="clip" data-start="${start}" data-duration="5"><video id="v-${start}" style="width:64px;height:36px" src="/v-${start}.mp4"${audible.includes(start) ? "" : " muted"}></video></div>`,
+          `<div class="clip" data-start="${start}" data-duration="5"><video data-start="0" data-hf-auto-start id="v-${start}" style="width:64px;height:36px" src="/v-${start}.mp4"${audible.includes(start) ? "" : " muted"}></video></div>`,
       )
       .join("") +
     "</div>";
+  edit?.(document.body.firstElementChild!);
   const clips = new Map(
-    [...document.querySelectorAll("video")].map((video) => [video.id, media(video, false)]),
+    [...document.querySelectorAll("video")].map((video) => [video.id, media(video, false, 90)]),
   );
   window.__timelines = { main: createMockTimeline(70) };
   initSandboxRuntimeModular();
@@ -252,4 +253,47 @@ it("fetches a section's muted video ahead of the section", () => {
   const at = sections([0, 1.5, 30]);
   expect(at(1.5).video.networkState).toBe(2);
   expect(at(30).video.preload).toBe("none");
+});
+
+it("prefetches a fourth auto-start video when an earlier request settles", async () => {
+  const at = sections([0, 1, 1.1, 1.2, 1.3]);
+  expect(at(1.3).video.networkState).toBe(1);
+  at(1).finishLoad();
+  at(1).land();
+  at(1).video.dispatchEvent(new Event("canplay"));
+  await Promise.resolve();
+  expect(at(1.3).video.networkState).toBe(2);
+});
+
+it("keeps the original source clock when a late section comes on screen", async () => {
+  const at = sections([0, 60]);
+  const clip = at(60);
+  const landed = window.__player!.seek(61);
+  clip.finishLoad();
+  clip.land();
+  await landed;
+  expect(clip.video.currentTime).toBeCloseTo(61);
+});
+
+it("keeps an authored zero and waits for the outer section of a nested video", () => {
+  const at = sections([0, 30], [], (root) => {
+    root.querySelector("#v-30")!.removeAttribute("data-hf-auto-start");
+    const inner = root.querySelector("#v-0")!.parentElement!;
+    inner.setAttribute("data-duration", "40");
+    const outer = document.createElement("div");
+    outer.setAttribute("data-start", "30");
+    outer.setAttribute("data-duration", "5");
+    root.append(outer);
+    outer.append(inner);
+  });
+  expect(at(0).video.preload).toBe("none");
+  expect(at(30).video.preload).not.toBe("none");
+});
+
+it("does not add the section start to the media duration floor", () => {
+  sections([60], [], (root) => {
+    root.removeAttribute("data-duration");
+    root.querySelector("video")!.setAttribute("data-duration", "30");
+  });
+  expect(window.__player!.getDuration()).toBe(70);
 });

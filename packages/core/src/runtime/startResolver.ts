@@ -23,16 +23,6 @@ import {
   type MediaStartInput,
 } from "../mediaTiming";
 
-const COMPOSITION_HOST = "[data-composition-src], [data-composition-id], [data-composition-file]";
-
-/** The timed section a muted video with no start of its own shows in; silent, it plays nowhere else. */
-export function silentVideoSection(element: Element): Element | null {
-  if (element.localName !== "video" || !element.hasAttribute("muted")) return null;
-  if (element.hasAttribute("data-start")) return null;
-  const section = element.parentElement?.closest("[data-start]");
-  return section && !section.matches(COMPOSITION_HOST) ? section : null;
-}
-
 export function createRuntimeStartTimeResolver(params: {
   timelineRegistry?: Record<string, Pick<RuntimeTimelineLike, "duration"> | undefined>;
   includeAuthoredTimingAttrs?: boolean;
@@ -146,14 +136,17 @@ export function createRuntimeStartTimeResolver(params: {
     return resolved;
   };
 
-  const isCompositionHost = (element: Element): boolean => element.matches(COMPOSITION_HOST);
+  const COMPOSITION_HOST_SELECTOR =
+    "[data-composition-src], [data-composition-id], [data-composition-file]";
+  const isCompositionHost = (element: Element): boolean =>
+    element.matches(COMPOSITION_HOST_SELECTOR);
 
   // A mounted composition root without its own `data-start` takes its timing from the nearest host
   // or timed wrapper above it, the clip that shows it; the host may use another id than the file.
   const inheritedTimingHost = (element: Element): Element | null => {
     if (!element.hasAttribute("data-composition-id")) return null;
     if (parseStartExpression(element.getAttribute("data-start"))) return null;
-    return element.parentElement?.closest(`[data-start], ${COMPOSITION_HOST}`) ?? null;
+    return element.parentElement?.closest(`[data-start], ${COMPOSITION_HOST_SELECTOR}`) ?? null;
   };
 
   const resolveCompositionOrigin = (compositionRoot: Element): number =>
@@ -243,12 +236,6 @@ export function createRuntimeStartTimeResolver(params: {
       if (hostInPointSeconds(node) <= 0) continue;
       const start = resolveStartForElementInternal(node, 0);
       const duration = resolveAuthoredDuration(node);
-      slots.push({ start, end: duration ? start + duration : Infinity });
-    }
-    const section = silentVideoSection(element);
-    if (section) {
-      const start = resolveEffectiveTargetStart(section);
-      const duration = resolveDurationForElement(section);
       slots.push({ start, end: duration ? start + duration : Infinity });
     }
     return slots;
