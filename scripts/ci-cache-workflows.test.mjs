@@ -188,13 +188,15 @@ test("windows-render skips Actions Bun cache tarballs and installs into a same-d
 });
 
 test("Windows browser tests keep the managed shell and per-file temp folders on the runner scratch drive", () => {
-  const lane = load(join(workflowsDir, "windows-render.yml")).jobs["test-windows-lane"];
+  const workflow = load(join(workflowsDir, "windows-render.yml"));
+  const lane = workflow.jobs["test-windows-lane"];
   const prepare = lane.steps.find((step) => step.run?.includes("prepare-process-test-browser.mjs"));
   const run = lane.steps.find((step) => step.run?.includes("bun run ${{ matrix.packages }} test"));
+  const testEnv = { ...workflow.env, ...lane.env, ...run.env };
   assert.equal(prepare.env?.HYPERFRAMES_CACHE_DIR, "${{ runner.temp }}/hf-browser");
-  assert.equal(run.env?.HF_TEST_TMP_BASE, "${{ runner.temp }}");
+  assert.equal(testEnv.HF_TEST_TMP_BASE, "${{ runner.temp }}");
   assert.equal(
-    run.env?.HYPERFRAMES_CACHE_DIR,
+    testEnv.HYPERFRAMES_CACHE_DIR,
     undefined,
     "test homes must not share the warm-up cache",
   );

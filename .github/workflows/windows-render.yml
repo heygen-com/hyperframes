@@ -634,7 +634,7 @@ jobs:
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh
-        # Keep Chrome off the system drive during Windows storage maintenance.
+        # Install the managed browser on the scratch drive, away from Windows storage maintenance.
         env:
           HYPERFRAMES_CACHE_DIR: ${{ runner.temp }}/hf-browser
         run: |
