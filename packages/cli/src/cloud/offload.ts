@@ -23,7 +23,7 @@ import { promisify } from "node:util";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAnimatedGifMetadata } from "@hyperframes/core";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import { queryIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
@@ -46,6 +46,7 @@ import {
   archiveKey,
   assertUnchanged,
   type HtmlAttributeResolver,
+  rewriteHtmlSrcsets,
   readChecked,
   rewriteCssUrls,
   rewriteHtmlAttributes,
@@ -653,11 +654,7 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
     if (text === undefined) continue;
     if (/\.html?$/i.test(path)) {
       const { document } = parseHTML(text);
-      const pages = [
-        document,
-        ...[...document.querySelectorAll("template")].flatMap((t) => templateContent(t) ?? []),
-      ];
-      for (const script of pages.flatMap((p) => [...p.querySelectorAll("script:not([src])")])) {
+      for (const script of queryIncludingTemplates(document, "script:not([src])")) {
         parts.push(script.textContent ?? "");
       }
     } else if (/\.(m?js|cjs|json)$/i.test(path)) parts.push(text);
@@ -1192,29 +1189,7 @@ function rewriteCssEntry(absDir: string, entryPath: string, css: string, urlFor:
   return result.modified ? result.css : null;
 }
 
-const TEMPLATE_SCENE_RE = /(<template\b[^>]*>)([\s\S]*?)(<\/template>)/gi;
-
-/** An entry's HTML with each <template> scene rewritten too: the runtime stamps those scenes into the page. */
 function rewriteHtmlEntry(
-  absDir: string,
-  entryPath: string,
-  source: string,
-  urlFor: UrlFor,
-  fileMap: Map<string, StagedFile>,
-): string | null {
-  const html = source.replace(
-    TEMPLATE_SCENE_RE,
-    (full, open: string, inner: string, close: string) => {
-      const next = rewriteHtmlEntry(absDir, entryPath, inner, urlFor, fileMap);
-      return next === null ? full : open + next + close;
-    },
-  );
-  return (
-    rewriteHtmlDocument(absDir, entryPath, html, urlFor, fileMap) ?? (html === source ? null : html)
-  );
-}
-
-function rewriteHtmlDocument(
   absDir: string,
   entryPath: string,
   html: string,
@@ -1233,10 +1208,10 @@ function rewriteHtmlDocument(
   const attrs = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
     attrs: ["src", "poster", "href"],
   });
-  const srcsets = rewriteSrcsets(document, resolveTarget);
+  const srcsets = rewriteHtmlSrcsets(document, referrerAbsDir, entryPath, resolveTarget);
   const styles = rewriteStyleBlocks(document, referrerAbsDir, entryPath, resolveTarget);
   let scripts = false;
-  for (const script of document.querySelectorAll("script")) {
+  for (const script of queryIncludingTemplates(document, "script")) {
     if (script.hasAttribute("src")) continue;
     const next = rewriteStringLiterals(script.textContent ?? "", urlFor);
     if (next === null) continue;
@@ -1259,29 +1234,4 @@ function rewriteStringLiterals(code: string, urlFor: UrlFor): string | null {
     return `${quote}${url}${quote}`;
   });
   return modified ? next : null;
-}
-
-function rewriteSrcsets(document: Document, resolveTarget: HtmlAttributeResolver): boolean {
-  let modified = false;
-  for (const el of document.querySelectorAll("[srcset]")) {
-    const srcset = el.getAttribute("srcset") ?? "";
-    // A data: candidate carries its own commas; leave such a srcset as authored.
-    if (srcset.includes("data:")) continue;
-    let changed = false;
-    const next = srcset
-      .split(",")
-      .map((part) => {
-        const [url, ...descriptors] = part.trim().split(/\s+/);
-        const target = url ? resolveTarget(url, "") : null;
-        if (!target) return part.trim();
-        changed = true;
-        return [target, ...descriptors].join(" ");
-      })
-      .join(", ");
-    if (changed) {
-      el.setAttribute("srcset", next);
-      modified = true;
-    }
-  }
-  return modified;
 }
