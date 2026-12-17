@@ -14,6 +14,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 const SETUP = join(import.meta.dirname, "vitest-file-tmp.mjs");
+const RUN_SETUP = join(import.meta.dirname, "vitest-run-tmp.mjs");
 const VITEST = join(import.meta.dirname, "..", "node_modules", "vitest", "vitest.mjs");
 
 // fails without the fix: a test that never removed its temp folder left it under the machine's tmp for good.
@@ -85,7 +86,7 @@ test("holds", () => {
       );
       writeFileSync(
         join(fixture, "vitest.config.mjs"),
-        `export default { test: { include: ["*.test.mjs"], setupFiles: [${JSON.stringify(SETUP)}] } };\n`,
+        `export default { test: { include: ["*.test.mjs"], globalSetup: [${JSON.stringify(RUN_SETUP)}], setupFiles: [${JSON.stringify(SETUP)}] } };\n`,
       );
       const env = { ...process.env, TMPDIR: outer, TEMP: outer, TMP: outer };
       delete env.HF_TEST_TMP_BASE;
@@ -96,7 +97,8 @@ test("holds", () => {
       });
       assert.equal(run.status, 0, run.stdout + run.stderr);
     } finally {
-      if (existsSync(held)) chmodSync(readFileSync(held, "utf8"), 0o700);
+      if (existsSync(held) && existsSync(readFileSync(held, "utf8")))
+        chmodSync(readFileSync(held, "utf8"), 0o700);
       rmSync(outer, { recursive: true, force: true });
       rmSync(fixture, { recursive: true, force: true });
     }
@@ -130,5 +132,42 @@ test("stalls", () => new Promise((done) => {
     assert.match(out, /stalls timed out still waiting on: .*ProcessWrap.*Timeout/, out);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
+test("a producer test that fails during collection leaves no render or compiler folders", () => {
+  const outer = mkdtempSync(join(tmpdir(), "producer-cleanup-"));
+  const producer = join(import.meta.dirname, "..", "packages", "producer");
+  const fixture = mkdtempSync(join(tmpdir(), "cleanup-fixture-"));
+  try {
+    const file = join(fixture, "collection.test.mjs");
+    writeFileSync(
+      file,
+      `
+      import { mkdtempSync } from "node:fs";
+      import { tmpdir } from "node:os";
+      import { join } from "node:path";
+      mkdtempSync(join(tmpdir(), "hyperframes-renders-"));
+      mkdtempSync(join(tmpdir(), "hf-compiler-size-"));
+      throw new Error("intentional collection failure");
+    `,
+    );
+    const env = { ...process.env, TMPDIR: outer, TEMP: outer, TMP: outer };
+    delete env.HF_TEST_TMP_BASE;
+    const run = spawnSync(
+      process.execPath,
+      [VITEST, "run", "--config", join(producer, "vitest.config.ts"), "--root", fixture, file],
+      {
+        cwd: fixture,
+        env,
+        encoding: "utf8",
+      },
+    );
+    assert.notEqual(run.status, 0);
+    assert.match(run.stdout + run.stderr, /intentional collection failure/);
+    assert.deepEqual(readdirSync(outer), []);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+    rmSync(outer, { recursive: true, force: true });
   }
 });

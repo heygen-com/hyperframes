@@ -3,12 +3,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach } from "vitest";
+import { afterAll, beforeEach, inject } from "vitest";
 
 const NAMES = ["TMPDIR", "TEMP", "TMP"];
 const previous = NAMES.map((name) => process.env[name]);
 process.env.HF_TEST_TMP_BASE ??= tmpdir();
-const dir = mkdtempSync(join(process.env.HF_TEST_TMP_BASE, "hf-test-file-tmp-"));
+const dir = mkdtempSync(
+  join(inject("testTmpRoot") ?? process.env.HF_TEST_TMP_BASE, "hf-test-file-tmp-"),
+);
 for (const name of NAMES) process.env[name] = dir;
 
 afterAll(() => {
