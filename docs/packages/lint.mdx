@@ -125,6 +125,9 @@ Detected issues include:
   (`non_deterministic_code`)
 - CSS `transition` declarations, which run on the browser clock and restart on a cold
   render worker (`css_transition_used`, a warning); `none` and all-zero durations are allowed
+- GSAP tween settings passed as an array instead of an object, such as
+  `gsap.set(el, [{ opacity: 0 }])`, which throws once the target has an inline style
+  and stops the timeline from registering (`gsap_vars_array`)
 - SVG draw-on pitfalls: GSAP `strokeDasharray` writes on elements whose CSS declares a
   multi-component `stroke-dasharray` (`svg_drawon_css_dasharray_conflict`),
   `getTotalLength()` on paths with no `d` yet (`svg_measure_before_path_d`), and

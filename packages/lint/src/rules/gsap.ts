@@ -68,6 +68,7 @@ import {
   TIMELINE_REGISTRY_OBJECT_LITERAL_PATTERN,
 } from "../utils";
 import { collectAllDeclaredVariableIds } from "./composition";
+import { findArrayTweenVars } from "./gsapVarsArray";
 
 // ── GSAP-specific types ────────────────────────────────────────────────────
 
@@ -2933,6 +2934,44 @@ export const gsapRules: LintRule<LintContext>[] = [
             "Assign the path's `d` synchronously at build time (top level, before measuring), or author a static " +
             "d attribute in the HTML.",
           snippet: truncateSnippet(match[0] + ")"),
+        });
+      }
+    }
+    return findings;
+  },
+
+  // gsap_vars_array — tween settings passed as an array, e.g. `gsap.set(el, [{ opacity: 0 }])`.
+  // GSAP walks the array's keys, so it sees a property named "0". With no inline style on the
+  // target it only warns ("Invalid property 0"), but once the element carries any inline style
+  // `"0" in el.style` is true and GSAP's strict-mode `style[0] = ...` throws. The script stops
+  // before the timeline is registered, so the composition cannot render. Array targets and
+  // arrays inside the settings object (`keyframes: [...]`) are fine and never reported.
+  ({ scripts, locate }) => {
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      for (const hit of findArrayTweenVars(script.content)) {
+        const single = hit.singleObjectSource?.replace(/\s+/g, " ");
+        const example = single && single.length <= 60 ? single : "{ opacity: 0 }";
+        const which =
+          hit.methodName === "fromTo"
+            ? hit.argIndex === 1
+              ? "from settings"
+              : "to settings"
+            : "settings";
+        findings.push({
+          ...locate(script, hit.callStart),
+          code: "gsap_vars_array",
+          severity: "error",
+          message:
+            `\`${hit.method}()\` gets its ${which} as an array. GSAP settings must be an object: ` +
+            `write \`${example}\`, not \`[${example}]\`. GSAP reads the array index as a CSS property ` +
+            'named "0", which throws once the element has an inline style and stops the ' +
+            "composition's timeline from registering.",
+          fixHint: single
+            ? "Remove the square brackets around the settings object."
+            : "Merge the objects into one settings object. For steps in sequence, put them in " +
+              "`keyframes: [...]` inside one settings object, or write one tween per step.",
+          snippet: truncateSnippet(hit.callSource),
         });
       }
     }
