@@ -108,7 +108,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const rename = (async (...args: Parameters<typeof actual.rename>) => {
     const from = String(args[0]);
     if (from === slow.unremovable)
-      throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+      throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+    if (from === slow.held)
+      throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
     if (from === slow.goneAtUnlink) await actual.rm(from, { force: true });
     const result = await actual.rename(...args);
     if (slow.afterRename && from === slow.afterRename.path) {
