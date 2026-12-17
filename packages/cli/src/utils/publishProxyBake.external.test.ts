@@ -53,3 +53,31 @@ it("does not convert an external video excluded from staging", async () => {
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("keeps a playable video distinct from a converted video with a literal percent escape", async () => {
+  const root = mkdtempSync(join(tmpdir(), "hf-publish-escapes-"));
+  try {
+    const files = new Map([
+      [
+        "index.html",
+        Buffer.from(
+          '<video src="_ext/my%20clip.mp4"></video><video src="_ext/my%2520clip.mp4"></video>',
+        ),
+      ],
+      [
+        "_ext/my clip.mp4",
+        readFileSync(new URL("../commands/__fixtures__/anamorphic.mp4", import.meta.url)),
+      ],
+      [
+        "_ext/my%20clip.mp4",
+        readFileSync(new URL("../commands/__fixtures__/mpeg4.mp4", import.meta.url)),
+      ],
+    ]);
+    const manifest = await bakeMediaProxies(root, files);
+    expect(manifest.proxied).toEqual(["/_ext/my%20clip.mp4"]);
+    expect(files.get("index.html")?.toString()).toContain('src="_ext/my%20clip.mp4"');
+    expect(files.get("index.html")?.toString()).toContain('src="_proxy/');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

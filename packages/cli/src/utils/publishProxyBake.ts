@@ -33,7 +33,6 @@ import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
-  resolveExistingLocalAsset,
   resolveLocalAssetCandidates,
   projectAssetExists,
 } from "@hyperframes/parsers/asset-resolution";
@@ -80,11 +79,6 @@ function isHtmlEntry(path: string): boolean {
   return path.endsWith(".html") || path.endsWith(".htm");
 }
 
-function videoCandidates(root: string, entry: string, src: string) {
-  const path = rewriteAssetPath(entry, cleanAssetUrl(src), projectAssetExists(root));
-  return { path, candidates: resolveLocalAssetCandidates(root, path) };
-}
-
 type Source = {
   pathname: string;
   sourcePath: string;
@@ -119,7 +113,8 @@ async function bakeStagedVideos(
 function stagedVideoKey(root: string, entry: string, value: string, files: Map<string, Buffer>) {
   const src = value.trim();
   if (!src || isRemoteOrInlineUrl(src)) return;
-  for (const candidate of videoCandidates(root, entry, src).candidates) {
+  const path = rewriteAssetPath(entry, cleanAssetUrl(src), projectAssetExists(root));
+  for (const candidate of resolveLocalAssetCandidates(root, path)) {
     const key = archiveKey(relative(root, candidate).split(sep).join("/"));
     if (files.has(key)) return key;
   }
@@ -162,7 +157,7 @@ export async function bakeMediaProxies(
   }));
 
   const external = stagedVideos(absProjectDir, htmlEntries, fileContents);
-  const proxyByAbsolutePath = new Map<string, string>();
+  const proxyByArchiveKey = new Map<string, string>();
   async function bake(root: string, sources: Source[]) {
     if (!sources.length) return;
     const results = await resolveProxies(root, sources);
@@ -173,7 +168,7 @@ export async function bakeMediaProxies(
           if (result.status === "rejected") throw result.reason;
           const archivePath = `${PROXY_ARCHIVE_PREFIX}/${basename(result.value)}`;
           fileContents.set(archivePath, await readFile(result.value));
-          proxyByAbsolutePath.set(resolve(absProjectDir, pathname.slice(1)), archivePath);
+          proxyByArchiveKey.set(archiveKey(pathname.slice(1)), archivePath);
           manifest.proxied.push(pathname);
         } catch (err) {
           const reason = err instanceof ProxyTranscodeError ? err.message : String(err);
@@ -200,7 +195,7 @@ export async function bakeMediaProxies(
   manifest.skippedAlpha.sort();
   manifest.failed.sort((a, b) => a.path.localeCompare(b.path));
   if (manifest.failed.length > 0) throw new ProxyBakeError(manifest);
-  if (proxyByAbsolutePath.size === 0) return manifest;
+  if (proxyByArchiveKey.size === 0) return manifest;
 
   for (const [entryPath, content] of htmlEntries) {
     const { document } = parseHTML(content.toString("utf-8"));
@@ -210,18 +205,9 @@ export async function bakeMediaProxies(
       referrerAbsDir,
       entryPath,
       (rawValue) => {
-        const cleaned = cleanAssetUrl(rawValue);
-        const suffix = rawValue.slice(cleaned.length);
-        if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
-        const { path, candidates } = videoCandidates(absProjectDir, entryPath, cleaned);
-        for (const candidate of candidates) {
-          const archivePath =
-            proxyByAbsolutePath.get(candidate) ?? proxyByAbsolutePath.get(archiveKey(candidate));
-          if (archivePath) return archivePath + suffix;
-        }
-        const resolved = resolveExistingLocalAsset(absProjectDir, path)?.resolved;
-        const proxy = resolved && proxyByAbsolutePath.get(resolved);
-        return proxy ? proxy + suffix : null;
+        const key = stagedVideoKey(absProjectDir, entryPath, rawValue, fileContents);
+        const proxy = key && proxyByArchiveKey.get(key);
+        return proxy ? proxy + rawValue.slice(cleanAssetUrl(rawValue).length) : null;
       },
       { selector: "video", attrs: ["src"] },
     );
