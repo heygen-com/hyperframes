@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,12 +16,13 @@ vi.mock("node:child_process", async (importOriginal) => {
     spawn: vi.fn((command: string, args: string[]) => {
       if (command === "docker") dockerRuns.push(args);
       const child = Object.assign(new EventEmitter(), {
-        stdout: new EventEmitter(),
+        stdout: new PassThrough(),
         stderr: new EventEmitter(),
       });
+      child.stdout.on("end", () => child.emit("close", container.exitCode));
       queueMicrotask(() => {
-        for (const chunk of container.stdout) child.stdout.emit("data", Buffer.from(chunk));
-        child.emit("close", container.exitCode);
+        for (const chunk of container.stdout) child.stdout.write(chunk);
+        child.stdout.end();
       });
       return child;
     }),

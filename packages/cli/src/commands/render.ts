@@ -996,8 +996,8 @@ export async function renderDocker(
       });
       let partialLine = "";
       let containerDiagnosed = false;
+      child.stdout?.pipe(process.stdout, { end: false });
       child.stdout?.on("data", (chunk: Buffer) => {
-        process.stdout.write(chunk);
         const lines = (partialLine + chunk.toString()).split("\n");
         partialLine = lines.pop() ?? "";
         containerDiagnosed ||= lines.some(isDiagnosticCodeLine);
