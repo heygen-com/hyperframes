@@ -67,6 +67,7 @@ The detail behind the contract in `SKILL.md`. Full references: `npx hyperframes 
 - Size the scene root with `inset: 0`, never hard-coded pixels; the canvas is `data-width` × `data-height`.
 - Keep ids unique across the assembled page (prefix them: `#intro-title`). A scene's timeline can't reach elements outside its file.
 - Use `fromTo`, not `from`, inside a scene: the host re-seeks the scene each time it shows, and `from` records its start state once, so it drifts on seek-back.
+- One exception, a line that draws on: hide it in CSS (`stroke-dashoffset: 1` with `pathLength="1"`) and draw it with `tl.to(path, { strokeDashoffset: 0, autoRound: false })`. GSAP sets up each `fromTo` the first time a seek passes it, so thousands of drawn lines freeze the first jump.
 - Never `add()` a scene's timeline to the root's; the runtime drives each scene itself, and nesting seeks it twice.
 
 ## Attributes you'll use most
