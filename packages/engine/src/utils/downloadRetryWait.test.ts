@@ -84,6 +84,15 @@ describe("hostGate", () => {
     expect(hostGate("cdn.example", 6_500), "a success frees the host").toEqual({ waitMs: 0 });
   });
 
+  // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
+  it("keeps the longer of two pauses: a later short one does not shorten it", () => {
+    pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);
+    pauseHost("cdn.example", 1_000, { status: 429 }, 100);
+    expect(hostGate("cdn.example", 200)).toEqual({
+      refusal: { status: 429, retryAfterMs: 60_000 },
+    });
+  });
+
   it("refuses at once, sending nothing, when the host's pause runs past what we wait for", () => {
     pauseHost("cdn.example", 120_000, refusal, 0);
     expect(hostGate("cdn.example", 1_000)).toEqual({ refusal });

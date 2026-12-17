@@ -86,7 +86,7 @@ export function hostGate(
   return { waitMs: Math.max(0, left) };
 }
 
-/** A pacing refusal from `host`: no request goes to it for `waitMs`, from any download. */
+/** A pacing refusal from `host`: no request goes to it for `waitMs`, from any download; a pause only lengthens. */
 export function pauseHost(
   host: string | undefined,
   waitMs: number,
@@ -94,8 +94,14 @@ export function pauseHost(
   now = clock(),
 ): void {
   if (host === undefined) return;
-  const firstAt = pauses.get(host)?.firstAt ?? now;
-  pauses.set(host, { firstAt, lastAt: now, until: now + waitMs, refusal });
+  const before = pauses.get(host);
+  const longer = !before || now + waitMs >= before.until;
+  pauses.set(host, {
+    firstAt: before?.firstAt ?? now,
+    lastAt: now,
+    until: longer ? now + waitMs : before.until,
+    refusal: longer ? refusal : before.refusal,
+  });
 }
 
 export function hostServed(host: string | undefined): void {

@@ -632,6 +632,55 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     expect(onTelemetry).not.toHaveBeenCalledWith(expect.objectContaining({ outcome: "retrying" }));
   });
 
+  // fails without the fix: a short Retry-After after a long one shortened the pause, and the host was asked again.
+  it("a short Retry-After after a long one does not let the host be asked again sooner", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => new Promise<Response>((resolve) => answers.push(resolve)));
+    stubFetch(fetchMock);
+    const long = downloadToTemp("https://cdn.example/long-first.mp4", makeTempDir(), 5_000);
+    const short = downloadToTemp("https://cdn.example/short-after.mp4", makeTempDir(), 5_000);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    await expect(long).rejects.toMatchObject({ status: 429 });
+    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "1" } }));
+    await expect(short).rejects.toMatchObject({ status: 429 });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // fails without the fix: a download cancelled while asleep reported the host's refusal, not its cancellation.
+  it("a cancel while asleep on a pause that becomes a refusal still reports cancelled", async () => {
+    vi.useRealTimers();
+    const answers: ((response: Response) => void)[] = [];
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(() => new Promise<Response>((resolve) => answers.push(resolve)));
+    stubFetch(fetchMock);
+    const cancel = new AbortController();
+    const asleep = downloadToTemp(
+      "https://cdn.example/asleep.mp4",
+      makeTempDir(),
+      5_000,
+      cancel.signal,
+    ).catch((error: unknown) => error);
+    const other = downloadToTemp("https://cdn.example/other.mp4", makeTempDir(), 5_000).catch(
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+
+    answers[0]!(new Response(null, { status: 429, headers: { "retry-after": "2" } }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answers[1]!(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    await other;
+    cancel.abort();
+
+    expect(await asleep).toMatchObject({ kind: "cancelled" });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("a download that succeeds frees its host, even while another just paused it", async () => {
     const answers: ((response: Response) => void)[] = [];
     const fetchMock = vi

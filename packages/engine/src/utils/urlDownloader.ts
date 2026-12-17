@@ -1749,9 +1749,10 @@ async function waitForHost(
 ): Promise<void> {
   // Another download may pause the host for longer while this one sleeps: ask again after every wait.
   for (;;) {
+    if (signal?.aborted) return;
     const gate = hostGate(host);
     if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
-    if (gate.waitMs === 0 || signal?.aborted) return;
+    if (gate.waitMs === 0) return;
     await pause(gate.waitMs, signal);
   }
 }
