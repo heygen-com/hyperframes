@@ -165,7 +165,6 @@ export interface OffloadOptions {
   onFile?: (item: OffloadedMedia) => void;
   /** Hears a re-encode's output seconds made so far; `totalSeconds` is null when the length is unknown. */
   onReencodeProgress?: (event: ReencodeProgress) => void;
-  variablesText?: string;
   /** Media leaves the zip, largest first, only while the zip is over this; absent, all used media leaves. */
   zipBudgetBytes?: number;
   /** Runs once candidates are planned, on the projected post-offload archive, before any upload or encode. */
@@ -920,10 +919,7 @@ function entryGifSources(
   return heavy ? sourceAssets : null;
 }
 
-/**
- * Moves used media out of the zip as assets (cached ones reused), largest first, until the zip fits the budget.
- * Without `upload`, nothing uploads and only animated GIFs are encoded.
- */
+/** Moves rewritable media to assets, largest first. A dry run only encodes animated GIFs. */
 export async function offloadHeavyMedia(
   projectDir: string,
   fileMap: Map<string, StagedFile>,
@@ -949,47 +945,22 @@ export async function offloadHeavyMedia(
   };
   const urls = new Map<string, string>();
   const report: OffloadedMedia[] = [];
-  let referenced = new Set<string>();
   try {
     await prepareEntryGifs(ctx, fileMap);
-    // Only files a reference points at: one used through render-time --variables must stay in the zip.
-    referenced = referencedFiles(ctx.absDir, fileMap);
+    // Scripts and variables can select files by a name absent from the page. Keep every unmatched file.
+    const referenced = referencedFiles(ctx.absDir, fileMap);
+    dropConvertedGifSources(ctx, referenced);
     const budget = opts.zipBudgetBytes ?? 0;
     const zipped = [...fileMap.values()].reduce((sum, file) => sum + stagedSize(file), 0);
-    const left = dropUnusedMediaWhileOver(ctx, referenced, zipped, budget);
-    await uploadLargestWhileOver(ctx, referenced, left, budget, urls, report);
+    await uploadLargestWhileOver(ctx, referenced, zipped, budget, urls, report);
     report.sort((a, b) => a.path.localeCompare(b.path));
   } finally {
     for (const dir of ctx.tempFiles) rmSync(dir, { recursive: true, force: true });
   }
 
   if (urls.size > 0) rewriteReferences(ctx.absDir, fileMap, (key) => urls.get(key) ?? null);
-  dropReplacedFiles(fileMap, report, ctx.preparedGifSources, [...urls.values()]);
+  dropReplacedFiles(fileMap, report, [...urls.values()]);
   return report;
-}
-
-/** Drops media no page, script or variable names, largest first, while the zip is over budget; returns its size. */
-function dropUnusedMediaWhileOver(
-  ctx: OffloadContext,
-  referenced: Set<string>,
-  zipped: number,
-  budget: number,
-): number {
-  const { fileMap } = ctx;
-  const code = scriptCode(fileMap);
-  const variables = ctx.opts.variablesText ?? "";
-  const unused = [...fileMap]
-    .filter(([path]) => !referenced.has(path) && mediaKind(path) !== null)
-    .filter(([path]) => !variables.includes(basename(path)))
-    .filter(([path]) => !isStillMentioned(fileMap, path, code, (text) => text))
-    .sort(byLargest);
-  let left = zipped;
-  for (const [path, file] of unused) {
-    if (left <= budget) break;
-    fileMap.delete(path);
-    left -= stagedSize(file);
-  }
-  return left;
 }
 
 const byLargest = ([a, x]: [string, StagedFile], [b, y]: [string, StagedFile]) =>
@@ -1034,7 +1005,7 @@ function projectAfterOffload(
     return { ...item };
   });
   if (urls.size > 0) rewriteReferences(ctx.absDir, projected, (key) => urls.get(key) ?? null);
-  dropReplacedFiles(projected, dryReport, ctx.preparedGifSources, [...urls.values()]);
+  dropReplacedFiles(projected, dryReport, [...urls.values()]);
   return projected;
 }
 
@@ -1065,7 +1036,6 @@ async function uploadLargestWhileOver(
 function dropReplacedFiles(
   fileMap: Map<string, StagedFile>,
   report: OffloadedMedia[],
-  preparedGifSources: string[],
   assetUrls: string[],
 ): void {
   // Asset URLs end in names like original.mp4 that can collide with a project file's name.
@@ -1076,8 +1046,14 @@ function dropReplacedFiles(
     if (isStillMentioned(fileMap, item.path, code, withoutUrls)) item.kept_in_archive = true;
     else fileMap.delete(item.path);
   }
-  for (const gif of preparedGifSources) {
-    if (!isStillMentioned(fileMap, gif, code, withoutUrls)) fileMap.delete(gif);
+}
+
+function dropConvertedGifSources(ctx: OffloadContext, referenced: Set<string>): void {
+  if (!ctx.preparedGifSources.length) return;
+  const code = scriptCode(ctx.fileMap);
+  for (const gif of ctx.preparedGifSources) {
+    if (!referenced.has(gif) && !isStillMentioned(ctx.fileMap, gif, code, (text) => text))
+      ctx.fileMap.delete(gif);
   }
 }
 

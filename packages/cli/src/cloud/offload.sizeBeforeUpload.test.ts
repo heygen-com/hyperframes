@@ -114,7 +114,12 @@ describe("cloud render size check before upload", () => {
   });
 
   it("refuses an over-limit project before making any upload HTTP call", async () => {
-    const { result, requests } = await renderJson(makeOverLimitProject());
+    const dir = makeOverLimitProject();
+    writeFileSync(
+      join(dir, "index.html"),
+      '<!doctype html><html><body><div data-composition-id="main" data-width="640" data-height="360" data-duration="1" data-no-timeline><img src="hero.png"></div></body></html>',
+    );
+    const { result, requests } = await renderJson(dir);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Project too large for cloud render");
