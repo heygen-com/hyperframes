@@ -238,9 +238,9 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
   function evictLockReappearsOnce(home: string): string[] {
     const evictor = join(home, "owner.pid.evict");
     const removed: string[] = [];
-    vi.mocked(rm).mockImplementation(async (path, options) => {
+    vi.mocked(rename).mockImplementation(async (path, to) => {
       if (path === evictor && existsSync(evictor)) removed.push(readFileSync(evictor, "utf-8"));
-      await realRm(path, options);
+      await realRename(path, to);
       if (path === evictor && removed.length === 1) writeFileSync(evictor, dead[1]!);
     });
     return removed;
@@ -797,6 +797,10 @@ it("keeps a live replacement PID when an eviction moves the dead holder away", a
   await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
   expect(moved).toBe(true);
   expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
+  renameSync(home, join(parent, "replacement"));
+  renameSync(join(parent, "away"), home);
+  const release = await takeHistoryOwnership(home, 0);
+  await release();
 });
 
 it("leaves a directory at the URL path and its contents untouched", async () => {
@@ -831,27 +835,36 @@ it("recovers if the folder returns just as PID withdrawal reports it missing", a
   await next();
 });
 
-it("keeps the claim recoverable if the folder returns during the PID read", async () => {
-  const parent = newHome();
-  const home = join(parent, "project");
-  const away = join(parent, "away");
-  const release = await takeHistoryOwnership(home, 0);
-  let moved = false;
-  vi.mocked(open).mockImplementation(async (...args) => {
-    if (moved || args[0] !== join(home, "owner.pid")) return defaultOpen(...args);
-    moved = true;
-    renameSync(home, away);
-    try {
-      return await defaultOpen(...args);
-    } finally {
-      renameSync(away, home);
-    }
-  });
-  await release();
-  expect(moved).toBe(true);
-  const next = await takeHistoryOwnership(home, 0);
-  await next();
-});
+it.each(["missing", "replacement"])(
+  "recovers after reading a %s PID during a temporary move",
+  async (kind) => {
+    const parent = newHome();
+    const home = join(parent, "project");
+    const away = join(parent, "away");
+    const release = await takeHistoryOwnership(home, 0);
+    let moved = false;
+    vi.mocked(open).mockImplementation(async (...args) => {
+      if (moved || args[0] !== join(home, "owner.pid")) return defaultOpen(...args);
+      moved = true;
+      if (kind === "replacement") {
+        const other = join(parent, "other.pid");
+        writeFileSync(other, String(process.ppid));
+        const [, ...flags] = args;
+        return defaultOpen(other, ...flags);
+      }
+      renameSync(home, away);
+      try {
+        return await defaultOpen(...args);
+      } finally {
+        renameSync(away, home);
+      }
+    });
+    await release();
+    expect(moved).toBe(true);
+    const next = await takeHistoryOwnership(home, 0);
+    await next();
+  },
+);
 
 it.each(["ENOTEMPTY", "EEXIST"])(
   "waits after a %s collision even if the winner has already closed",

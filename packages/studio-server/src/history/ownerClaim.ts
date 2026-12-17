@@ -8,7 +8,7 @@ import {
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
 
-type Published = { pid: boolean; start: boolean; url: boolean };
+type Published = { pid?: "owner" | "evictor"; start: boolean; url: boolean };
 const retired = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
@@ -68,7 +68,7 @@ async function withdraw(path: string, file: string) {
   }
 }
 
-type Owner = { file: string; urlFile: string; pid: () => Promise<number | null> };
+type Owner = { file: string; urlFile: string; pid: (file: string) => Promise<number | null> };
 
 async function discard(released: string, token: string) {
   if (!(await matches(released, token))) return;
@@ -77,15 +77,22 @@ async function discard(released: string, token: string) {
   await fs.rmdir(released);
 }
 
-async function releaseRecords(path: string, owner: Owner, published: Published) {
-  if (!published.pid) return true;
-  const pid = await owner.pid();
-  if (pid === null) return false;
-  if (pid !== process.pid) return true;
+async function releaseRecords(
+  path: string,
+  owner: Owner,
+  published: Published,
+  recovering: boolean,
+) {
+  if (published.pid === undefined) return true;
+  const file = published.pid === "owner" ? owner.file : owner.file + ".evict";
+  if ((await owner.pid(file)) !== process.pid) {
+    // A transient replacement can supply a different PID through an already-open handle.
+    return recovering && (await owner.pid(file)) !== process.pid;
+  }
   if (published.url) await withdraw(path, owner.urlFile);
-  if (published.start) await withdraw(path, owner.file + ".start");
-  if (!(await withdraw(path, owner.file))) return false;
-  published.pid = false;
+  if (published.start) await withdraw(path, file + ".start");
+  if (!(await withdraw(path, file))) return false;
+  published.pid = undefined;
   return true;
 }
 
@@ -93,7 +100,7 @@ function holder(
   dir: string,
   token: string,
   owner: Owner,
-  published: Published = { pid: false, start: false, url: false },
+  published: Published = { start: false, url: false },
 ) {
   const path = join(dir, token);
   const owns = () => matches(path, token);
@@ -107,16 +114,18 @@ function holder(
       if (file === owner.urlFile) published.url = true;
       else published.start = true;
     },
-    async publish() {
-      published.pid = await publish(join(path, "pid"), owner.file);
-      return published.pid;
+    async publish(evicting = false) {
+      const suffix = evicting ? ".evict" : "";
+      if (!(await publish(join(path, "pid"), owner.file + suffix))) return false;
+      published.pid = evicting ? "evictor" : "owner";
+      return true;
     },
     async close() {
-      retired.delete(token);
+      const recovering = retired.delete(token);
       let finished = false;
       try {
         if (!(await owns())) return;
-        if (!(await releaseRecords(path, owner, published))) return;
+        if (!(await releaseRecords(path, owner, published, recovering))) return;
         const released = dir + "-" + token + ".released";
         await fs.rename(path, released);
         finished = true;
