@@ -566,13 +566,13 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
 });
 
 describe("history ownership across a folder move", () => {
-  it("keeps another process’s lock when the folder changes during start removal", async () => {
+  it("keeps another process’s lock when the folder changes during URL removal", async () => {
     const parent = newHome();
     const home = join(parent, "original");
-    const release = await takeHistoryOwnership(home, 0);
+    const release = await takeHistoryOwnership(home, 0, "first");
     vi.mocked(rename).mockImplementation(async (path, options) => {
       await realRename(path, options);
-      if (path === join(home, "owner.pid.start")) {
+      if (path === join(home, "owner-url.json")) {
         renameSync(home, join(parent, "away"));
         mkdirSync(home);
         writeFileSync(join(home, "owner.pid"), String(process.ppid));
@@ -583,12 +583,12 @@ describe("history ownership across a folder move", () => {
   });
 
   it.each(["release", "reclaim"])(
-    "keeps a replacement lock during %s of the start record",
+    "keeps a replacement lock during %s of the URL record",
     async (change) => {
       const parent = newHome();
       const home = join(parent, "original");
       const other = join(parent, "other");
-      const first = await takeHistoryOwnership(home, 100);
+      const first = await takeHistoryOwnership(home, 100, "first");
       if (change === "reclaim") {
         renameSync(home, other);
         await first();
@@ -598,7 +598,7 @@ describe("history ownership across a folder move", () => {
       let swapped = false;
       vi.mocked(rename).mockImplementation(async (path, options) => {
         await realRename(path, options);
-        if (!swapped && path === join(home, "owner.pid.start")) {
+        if (!swapped && path === join(home, "owner-url.json")) {
           swapped = true;
           renameSync(home, join(parent, "stale"));
           renameSync(other, home);
