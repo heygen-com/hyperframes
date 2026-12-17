@@ -86,6 +86,13 @@ describe("hostGate", () => {
   });
 
   // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
+  // fails without the fix: a refusal after a long quiet kept the old streak and refused at once.
+  it("starts a fresh streak for a refusal after 30 s of quiet", () => {
+    pauseHost("cdn.example", 1_000, { status: 429 }, 0);
+    pauseHost("cdn.example", 1_000, { status: 429 }, 100_000);
+    expect(hostGate("cdn.example", 100_001)).toEqual({ waitMs: 999 });
+  });
+
   it("keeps the longer of two pauses: a later short one does not shorten it", () => {
     pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);
     pauseHost("cdn.example", 1_000, { status: 429 }, 100);
@@ -134,5 +141,12 @@ describe("pauseKey", () => {
     );
     expect(pauseKey("https://CDN.Example/clips/a.mp4")).toBe("cdn.example/clips");
     expect(pauseKey("not a url")).toBeUndefined();
+  });
+
+  // fails without the fix: each file at a host's root got its own key, so its clips shared no pause.
+  it("is the host alone for files at the root of the path, so they share one pause", () => {
+    expect(pauseKey("https://cdn.example/a.mp4")).toBe("cdn.example");
+    expect(pauseKey("https://cdn.example/b.mp4")).toBe(pauseKey("https://cdn.example/c.mp4"));
+    expect(pauseKey("https://cdn.example/")).toBe("cdn.example");
   });
 });

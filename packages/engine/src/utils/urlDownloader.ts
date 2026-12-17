@@ -1750,6 +1750,8 @@ async function downloadWithRetry(
 }
 
 /** Waits out the host's pause, or fails at once with its refusal when it is paused past what we wait for. */
+const spreadSoHeldDownloadsDoNotAskAtOnce = () => Math.round(Math.random() * 1_000);
+
 async function waitForHost(
   url: string,
   host: string | undefined,
@@ -1757,13 +1759,14 @@ async function waitForHost(
   signal: AbortSignal | undefined,
   options: UrlDownloadOptions,
 ): Promise<void> {
+  const spread = spreadSoHeldDownloadsDoNotAskAtOnce();
   // Another download may pause the host for longer while this one sleeps: ask again after every wait.
   for (;;) {
     if (signal?.aborted) return;
     const gate = hostGate(host);
     if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
     if (gate.waitMs === 0) return;
-    await pause(gate.waitMs, signal);
+    await pause(gate.waitMs + spread, signal);
   }
 }
 

@@ -94,7 +94,8 @@ export function pauseHost(
   now = clock(),
 ): void {
   if (host === undefined) return;
-  const before = pauses.get(host);
+  const kept = pauses.get(host);
+  const before = kept && now - kept.lastAt <= REFUSING_BUDGET_MS ? kept : undefined;
   const longer = !before || now + waitMs >= before.until;
   pauses.set(host, {
     firstAt: before?.firstAt ?? now,
@@ -106,11 +107,12 @@ export function pauseHost(
 
 export const pauseClock = (): number => clock();
 
-/** The pause's key: the host and the first path segment, so one bucket of a shared storage host pauses alone. */
+/** The pause key: the host, plus the path.s first folder, so one bucket of a shared storage host pauses alone. */
 export function pauseKey(url: string): string | undefined {
   try {
     const { hostname, pathname } = new URL(url);
-    return `${hostname.toLowerCase()}/${pathname.split("/")[1] ?? ""}`;
+    const [, first, ...rest] = pathname.split("/");
+    return rest.length > 0 ? `${hostname.toLowerCase()}/${first}` : hostname.toLowerCase();
   } catch {
     return undefined;
   }
