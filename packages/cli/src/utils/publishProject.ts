@@ -52,6 +52,7 @@ import {
 } from "@hyperframes/parsers/asset-resolution";
 import {
   isUnresolvedAssetPath,
+  projectAssetExists,
   namesAnotherNetworkRoot,
 } from "@hyperframes/parsers/asset-resolution";
 
@@ -532,11 +533,13 @@ function addExternalAsset(
   const stripped = rel.replace(/^(?:\.\.\/)+/, "");
   let archivePath = archiveKey(`${EXT_ASSETS_PREFIX}/${stripped}`);
 
-  if (ctx.fileContents.has(archivePath)) {
+  const onDisk = projectAssetExists(ctx.absProjectDir);
+  const occupied = (key: string) => ctx.fileContents.has(key) || onDisk(key);
+  if (occupied(archivePath)) {
     const ext = posix.extname(archivePath);
     const base = archivePath.slice(0, archivePath.length - ext.length);
     let i = 2;
-    while (ctx.fileContents.has(`${base}_${i}${ext}`)) i++;
+    while (occupied(`${base}_${i}${ext}`)) i++;
     archivePath = `${base}_${i}${ext}`;
   }
 
@@ -839,7 +842,7 @@ interface RewriteHtmlAttributesOptions {
 }
 
 // Linkedom preserves the spelling of HTML attributes, so CSS attribute selectors miss mixed-case names.
-export function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
+function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
   for (const el of queryIncludingTemplates(document, selector)) {
     for (const name of el.getAttributeNames()) {
       const attr = name.toLowerCase();
@@ -912,7 +915,7 @@ export function rewriteStyleBlocks(
   return modified;
 }
 
-function rewriteHtmlSrcsets(
+export function rewriteHtmlSrcsets(
   document: Document,
   referrerAbsDir: string,
   entryPath: string,

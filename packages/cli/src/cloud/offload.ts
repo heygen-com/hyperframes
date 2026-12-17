@@ -46,7 +46,7 @@ import {
   archiveKey,
   assertUnchanged,
   type HtmlAttributeResolver,
-  matchingHtmlAttributes,
+  rewriteHtmlSrcsets,
   readChecked,
   rewriteCssUrls,
   rewriteHtmlAttributes,
@@ -1208,7 +1208,7 @@ function rewriteHtmlEntry(
   const attrs = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
     attrs: ["src", "poster", "href"],
   });
-  const srcsets = rewriteSrcsets(document, resolveTarget);
+  const srcsets = rewriteHtmlSrcsets(document, referrerAbsDir, entryPath, resolveTarget);
   const styles = rewriteStyleBlocks(document, referrerAbsDir, entryPath, resolveTarget);
   let scripts = false;
   for (const script of queryIncludingTemplates(document, "script")) {
@@ -1234,28 +1234,4 @@ function rewriteStringLiterals(code: string, urlFor: UrlFor): string | null {
     return `${quote}${url}${quote}`;
   });
   return modified ? next : null;
-}
-
-function rewriteSrcsets(document: Document, resolveTarget: HtmlAttributeResolver): boolean {
-  let modified = false;
-  for (const { el, name, value: srcset } of matchingHtmlAttributes(document, ["srcset"])) {
-    // A data: candidate carries its own commas; leave such a srcset as authored.
-    if (srcset.includes("data:")) continue;
-    let changed = false;
-    const next = srcset
-      .split(",")
-      .map((part) => {
-        const [url, ...descriptors] = part.trim().split(/\s+/);
-        const target = url ? resolveTarget(url, "") : null;
-        if (!target) return part.trim();
-        changed = true;
-        return [target, ...descriptors].join(" ");
-      })
-      .join(", ");
-    if (changed) {
-      el.setAttribute(name, next);
-      modified = true;
-    }
-  }
-  return modified;
 }

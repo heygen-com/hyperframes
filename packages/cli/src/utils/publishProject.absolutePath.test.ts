@@ -12,7 +12,12 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import AdmZip from "adm-zip";
-import { buildPublishFileMap, createPublishArchive, stagePublishFiles } from "./publishProject.js";
+import {
+  buildPublishFileMap,
+  createPublishArchive,
+  localizeExternalAssets,
+  stagePublishFiles,
+} from "./publishProject.js";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
 
@@ -96,6 +101,21 @@ describe("a media file referenced by its filesystem path", () => {
     expect(files.get(`${prefix}_3.mp3`)?.toString()).toBe("audio");
     expect(index).toContain(`src="${prefix}.mp3"`);
     expect(index).toContain(`src="${prefix}_3.mp3"`);
+  });
+
+  it("reserves a project file that a later page brings back into the archive", () => {
+    const root = temp();
+    const project = join(root, "project");
+    mkdirSync(join(project, "_ext"), { recursive: true });
+    writeFileSync(join(project, "_ext", "song.mp3"), "project");
+    writeFileSync(join(root, "song.mp3"), "external");
+    const files = new Map([
+      ["index.html", Buffer.from('<template><audio src="../song.mp3"></audio></template>')],
+      ["scene.html", Buffer.from('<audio src="_ext/song.mp3"></audio>')],
+    ]);
+    localizeExternalAssets(project, files);
+    expect(files.get("_ext/song.mp3")?.toString()).toBe("project");
+    expect(files.get("_ext/song_2.mp3")?.toString()).toBe("external");
   });
 
   it("outside the project is archived and rewritten inside a sub-composition's <template> too", () => {
