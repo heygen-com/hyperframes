@@ -128,7 +128,12 @@ describe("bakeMediaProxies", () => {
     mocks.resolveProxy.mockResolvedValue(tmpProxyFile("PROXY_H264_BYTES"));
     const video = `<video src="clip.mp4" muted></video>`;
     const fileContents = new Map<string, Buffer>([
-      ["scene.html", indexHtml(`<template>${video}<template>${video}</template></template>`)],
+      [
+        "scene.html",
+        indexHtml(
+          `<template>${video}<template>${video.replace("src=", "SrC=")}</template></template>`,
+        ),
+      ],
       ["clip.mp4", Buffer.from("ORIGINAL_HEVC_BYTES", "utf-8")],
     ]);
 
@@ -136,7 +141,7 @@ describe("bakeMediaProxies", () => {
 
     const html = fileContents.get("scene.html")!.toString("utf-8");
     expect(html).not.toContain('src="clip.mp4"');
-    expect(html.split(`src="${PROXY_ARCHIVE_PREFIX}/`)).toHaveLength(3);
+    expect(html.toLowerCase().split(`src="${PROXY_ARCHIVE_PREFIX}/`)).toHaveLength(3);
   });
 
   it("never rewrites an <audio> sharing the hostile video's src; the original file stays for it", async () => {

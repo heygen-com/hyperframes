@@ -831,9 +831,7 @@ interface RewriteHtmlAttributesOptions {
   /** Attributes to inspect (default: src + href, matching the external-asset
    * localization use case below). */
   attrs?: string[];
-  /** CSS selector narrowing which elements are inspected (default: derived
-   * from `attrs`, e.g. `"[src], [href]"`). Callers that only care about one
-   * tag (e.g. `<video>`) pass something like `"video[src]"`. */
+  /** Narrow by tag only. Linkedom preserves authored attribute casing. */
   selector?: string;
 }
 
@@ -854,15 +852,17 @@ export function rewriteHtmlAttributes(
   options: RewriteHtmlAttributesOptions = {},
 ): boolean {
   const attrs = options.attrs ?? ["src", "href"];
-  const selector = options.selector ?? attrs.map((attr) => `[${attr}]`).join(", ");
+  const selector = options.selector ?? "*";
   let modified = false;
   for (const el of queryIncludingTemplates(document, selector)) {
-    for (const attr of attrs) {
-      const val = (el.getAttribute(attr) || "").trim();
+    for (const name of el.getAttributeNames()) {
+      const attr = name.toLowerCase();
+      if (!attrs.includes(attr)) continue;
+      const val = (el.getAttribute(name) || "").trim();
       if (!val) continue;
       const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
       if (!target) continue;
-      el.setAttribute(attr, referenceFrom(entryPath, target));
+      el.setAttribute(name, referenceFrom(entryPath, target));
       modified = true;
     }
   }

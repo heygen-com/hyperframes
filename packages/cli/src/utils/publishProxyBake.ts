@@ -161,7 +161,7 @@ export async function bakeMediaProxies(
         const resolved = resolveExistingLocalAsset(absProjectDir, rootRelativeSrc)?.resolved;
         return (resolved && proxyByAbsolutePath.get(resolved)) || null;
       },
-      { selector: "video[src]", attrs: ["src"] },
+      { selector: "video", attrs: ["src"] },
     );
     if (modified) fileContents.set(entryPath, Buffer.from(document.toString(), "utf-8"));
   }
