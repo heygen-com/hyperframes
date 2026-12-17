@@ -1044,6 +1044,26 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     return { started, resume };
   }
 
+  it("takes back a lock even when its own folder takes over 100 ms to answer", async () => {
+    const home = newHome();
+    const away = home + "-away";
+    const release = await takeHistoryOwnership(home, 0);
+    renameSync(home, away);
+    try {
+      await release();
+    } finally {
+      renameSync(away, home);
+    }
+
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
+      if (path === home && options?.bigint) await new Promise((done) => setTimeout(done, 150));
+      return realStat(path, options as never);
+    }) as typeof stat);
+    const close = await takeHistoryOwnership(home, 0);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    await close();
+  });
+
   it("treats an unanswered folder probe as busy without queuing more reads", async () => {
     const home = newHome();
     const other = newHome();

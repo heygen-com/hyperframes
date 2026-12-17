@@ -281,7 +281,9 @@ async function alone(self: Taker) {
   if (self.overlap) return false;
   for (const other of takers()) {
     if (!takers().has(self)) return false;
-    if (other !== self && (await couldHold(other, self.id))) return false;
+    if (other === self) continue;
+    if (await Promise.race([couldHold(other, self.id), delay(100, true, { ref: false })]))
+      return false;
   }
   return (await folderIdentity(self.home).catch(() => null)) === self.id && !self.overlap;
 }
@@ -342,7 +344,7 @@ async function attemptClaim(
   deadline: number,
   self: Taker,
 ): Promise<Attempt> {
-  const onlyTakerHere = () => Promise.race([alone(self), delay(100, false, { ref: false })]);
+  const onlyTakerHere = () => alone(self);
   if (await claimOrBusy(file, urlFile, self)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
