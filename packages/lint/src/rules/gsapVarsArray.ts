@@ -3,6 +3,7 @@ import {
   type AnyNode,
   type ArrayExpression,
   type CallExpression,
+  type Identifier,
   type MemberExpression,
   type Program,
   type Super,
@@ -102,21 +103,51 @@ function parseScript(source: string): Program | null {
   return null;
 }
 
-// Scope-blind on purpose: reusing one name for a timeline and a Map is rare.
-function resolveTimelineNames(bindings: ReadonlyArray<[string, AnyNode]>): Set<string> {
+type Bindings = {
+  /** Every identifier in a binding position: declarations, params, names, assignment targets. */
+  targets: Identifier[];
+  /** Targets of a declarator or a plain `=`, with the value; null for a declarator without one. */
+  values: Map<Identifier, AnyNode | null>;
+  /** Names rebound by `++`/`--`, a for-in/of head or an import. */
+  rebound: Set<string>;
+};
+
+// A name is a timeline only if every binding of it in the script is one, so a shadowing Map,
+// param or loop variable of the same name rules it out instead of being mistaken for it.
+function valuesOfPlainBindings({ targets, values, rebound }: Bindings): Map<string, AnyNode[]> {
+  const excluded = new Set(rebound);
+  const valuesByName = new Map<string, AnyNode[]>();
+  for (const target of targets) {
+    const value = values.get(target);
+    if (value === undefined) excluded.add(target.name);
+    else if (value)
+      valuesByName.set(target.name, [...(valuesByName.get(target.name) ?? []), value]);
+  }
+  for (const name of excluded) valuesByName.delete(name);
+  return valuesByName;
+}
+
+function resolveTimelineNames(bindings: Bindings): Set<string> {
+  const valuesByName = valuesOfPlainBindings(bindings);
   const names = new Set<string>();
   // Repeat until stable so `const a = gsap.timeline(); const b = a.to(...)` resolves both.
   let grew = true;
   while (grew) {
     grew = false;
-    for (const [name, init] of bindings) {
-      if (!names.has(name) && isTimelineExpression(init, names)) {
+    for (const [name, inits] of valuesByName) {
+      if (!names.has(name) && inits.every((init) => isTimelineExpression(init, names))) {
         names.add(name);
         grew = true;
       }
     }
   }
   return names;
+}
+
+function addLoopTargets(left: AnyNode, rebound: Set<string>): void {
+  if (left.type === "Identifier") rebound.add(left.name);
+  if (left.type !== "VariableDeclaration") return;
+  for (const { id } of left.declarations) if (id.type === "Identifier") rebound.add(id.name);
 }
 
 function isNonEmptyArray(node: AnyNode | undefined): boolean {
@@ -131,13 +162,11 @@ function singleObjectSource(array: ArrayExpression, source: string): string | nu
 
 /** Never reports array targets or arrays inside settings; an unparseable script yields []. */
 export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
-  if (!/\.\s*(?:set|to|from|fromTo)\s*\(/.test(scriptContent) || !/,\s*\[/.test(scriptContent)) {
-    return [];
-  }
+  if (!scriptContent.includes("[") || !scriptContent.includes("gsap")) return [];
   const source = blankInlinedLibraries(scriptContent);
   const program = parseScript(source);
   if (!program) return [];
-  const bindings: Array<[string, AnyNode]> = [];
+  const bindings: Bindings = { targets: [], values: new Map(), rebound: new Set() };
   const candidates: Array<{
     call: CallExpression;
     callee: MemberExpression;
@@ -145,14 +174,25 @@ export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
     varsArgs: readonly number[];
   }> = [];
   simple(program, {
+    Pattern(node) {
+      if (node.type === "Identifier") bindings.targets.push(node);
+    },
     VariableDeclarator(node) {
-      if (node.id.type === "Identifier" && node.init) bindings.push([node.id.name, node.init]);
+      if (node.id.type === "Identifier") bindings.values.set(node.id, node.init ?? null);
     },
     AssignmentExpression(node) {
       if (node.operator === "=" && node.left.type === "Identifier") {
-        bindings.push([node.left.name, node.right]);
+        bindings.values.set(node.left, node.right);
       }
     },
+    UpdateExpression(node) {
+      if (node.argument.type === "Identifier") bindings.rebound.add(node.argument.name);
+    },
+    ForInStatement: (node) => addLoopTargets(node.left, bindings.rebound),
+    ForOfStatement: (node) => addLoopTargets(node.left, bindings.rebound),
+    ImportSpecifier: (node) => bindings.rebound.add(node.local.name),
+    ImportDefaultSpecifier: (node) => bindings.rebound.add(node.local.name),
+    ImportNamespaceSpecifier: (node) => bindings.rebound.add(node.local.name),
     CallExpression(call) {
       const { callee } = call;
       if (callee.type !== "MemberExpression") return;

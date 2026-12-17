@@ -2966,8 +2966,8 @@ export const gsapRules: LintRule<LintContext>[] = [
             "composition's timeline from registering.",
           fixHint: single
             ? "Remove the square brackets around the settings object."
-            : "Merge the objects into one settings object. For steps in sequence, put them in " +
-              "`keyframes: [...]` inside one settings object, or write one tween per step.",
+            : "Pass one settings object. For steps in sequence, put them in `keyframes: [...]` " +
+              "inside it, or write one tween per step.",
           snippet: truncateSnippet(hit.callSource),
         });
       }
