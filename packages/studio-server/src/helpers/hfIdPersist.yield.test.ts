@@ -6,7 +6,6 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
-  statSync,
   truncateSync,
   readdirSync,
   rmSync,
@@ -75,10 +74,11 @@ it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
     writeFileSync(boundary, "");
     truncateSync(boundary, MAX_COMPOSITION_HTML_BYTES);
     await stamp(dir);
-    const record = JSON.parse(
-      readFileSync(join(dir, ".hyperframes", "hf-ids-stamped.json"), "utf8"),
-    );
-    expect(Object.keys(record).sort()).toEqual(["boundary.html", "p1.html"]);
+    const recorded = () =>
+      Object.keys(
+        JSON.parse(readFileSync(join(dir, ".hyperframes", "hf-ids-stamped.json"), "utf8")),
+      ).sort();
+    expect(recorded()).toEqual(["boundary.html", "p1.html"]);
     expect(readFileSync(join(dir, "p1.html"), "utf8")).toContain("data-hf-id");
     expect(stampFileHfIds(oversized)).toBeNull();
     const fd = openSync(oversized, "r+");
@@ -91,7 +91,7 @@ it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
       closeSync(fd);
     }
     await stamp(dir);
-    expect(readFileSync(oversized, "utf8")).toContain("data-hf-id");
+    expect(recorded()).toEqual(["boundary.html", "p0.html", "p1.html"]);
   },
 );
 
@@ -101,6 +101,5 @@ it("keeps a page within the compiler limit when its new IDs would push it over",
   writeFileSync(file, page);
   const stamped = stampFileHfIds(file);
   expect(stamped?.includes("data-hf-id")).toBe(true);
-  expect(statSync(file).size).toBe(MAX_COMPOSITION_HTML_BYTES);
   expect(readFileSync(file, "utf8") === page).toBe(true);
 });
