@@ -1522,20 +1522,27 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
-    it("does not identify a retained API key by the removed OAuth login's profile", async () => {
-      await writeStore({
-        api_key: "hg_alice",
-        api_key_id: "alice-key",
-        user: ownedProfile(BOB, { type: "oauth", login_id: "removed" }),
-      });
-      const confirmAccountSwitch = vi.fn(async () => false);
-      await expect(
-        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
-      ).rejects.toThrow(/auth logout/);
-      expect(confirmAccountSwitch).toHaveBeenCalledWith("(unknown user)", "bob@example.com");
-      expect((await readStore()).credentials.oauth).toBeUndefined();
-      expect(revoked).toEqual(["new_at", "new_rt"]);
-    });
+    it.each([
+      ["owned", ownedProfile(BOB, { type: "oauth", login_id: "removed" })],
+      ["legacy", BOB],
+      ["missing", undefined],
+    ] as const)(
+      "does not identify a retained API key by a removed login's %s profile",
+      async (_, user) => {
+        await writeStore({
+          api_key: "hg_alice",
+          api_key_id: "alice-key",
+          user,
+        });
+        const confirmAccountSwitch = vi.fn(async () => false);
+        await expect(
+          startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+        ).rejects.toThrow(/auth logout/);
+        expect(confirmAccountSwitch).toHaveBeenCalledWith("(unknown user)", "bob@example.com");
+        expect((await readStore()).credentials.oauth).toBeUndefined();
+        expect(revoked).toEqual(["new_at", "new_rt"]);
+      },
+    );
 
     it("keeps the saved login if the account check cannot read it once", async () => {
       await signedInAsAlice();

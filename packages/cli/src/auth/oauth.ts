@@ -295,7 +295,7 @@ async function storedAccount(): Promise<StoredUserInfo | undefined> {
 }
 
 function legacyAccount({ user, oauth, api_key }: Credentials): StoredUserInfo | undefined {
-  if (oauth && api_key) return {};
+  if (api_key) return {};
   if (user?.username || user?.email) return user;
   return oauth ? {} : undefined;
 }
