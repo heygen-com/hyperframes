@@ -248,7 +248,7 @@ function* stampFile(filePath: string): Pass<string | null> {
     // quote style/whitespace even when no ids were minted.
     const idsBefore = (html.match(/\bdata-hf-id=/g) ?? []).length;
     const idsAfter = (normalized.match(/\bdata-hf-id=/g) ?? []).length;
-    if (writable && idsAfter > idsBefore)
+    if (writable && idsAfter > idsBefore && Buffer.byteLength(normalized) <= MAX_STAMP_BYTES)
       yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
     return normalized;
   } catch (err) {

@@ -84,3 +84,13 @@ it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
     expect(readFileSync(oversized, "utf8")).toContain("data-hf-id");
   },
 );
+
+it("keeps a page within the compiler limit when its new IDs would push it over", () => {
+  const file = join(project(1), "p0.html");
+  const page = PAGE + "<!--" + "x".repeat(MAX_COMPOSITION_HTML_BYTES - PAGE.length - 7) + "-->";
+  writeFileSync(file, page);
+  const stamped = stampFileHfIds(file);
+  expect(stamped?.includes("data-hf-id")).toBe(true);
+  expect(statSync(file).size).toBe(MAX_COMPOSITION_HTML_BYTES);
+  expect(readFileSync(file, "utf8") === page).toBe(true);
+});
