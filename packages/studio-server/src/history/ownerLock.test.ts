@@ -1044,6 +1044,36 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     return { started, resume };
   }
 
+  it("treats an unanswered folder probe as busy without queuing more reads", async () => {
+    const home = newHome();
+    const other = newHome();
+    const release = await takeHistoryOwnership(other, 0);
+    writeFileSync(join(home, "owner.pid"), String(process.pid));
+    let resume!: () => void;
+    let probes = 0;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
+      if (path === other && options?.bigint) {
+        probes++;
+        await paused;
+      }
+      return realStat(path, options as never);
+    }) as typeof stat);
+    try {
+      for (let i = 0; i < 2; i++)
+        await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+      expect(probes).toBe(1);
+    } finally {
+      resume();
+      await release();
+    }
+    await (
+      await takeHistoryOwnership(home, 100)
+    )();
+  });
+
   it("recovers its own link after a folder swap while another project is opening", async () => {
     const parent = newHome();
     const home = join(parent, "history");

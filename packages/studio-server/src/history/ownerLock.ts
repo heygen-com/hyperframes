@@ -227,7 +227,13 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-type Taker = { home: string; id: string; phase: "taking" | "linked" | "held"; overlap: boolean };
+type Taker = {
+  home: string;
+  id: string;
+  phase: "taking" | "linked" | "held";
+  overlap: boolean;
+  probing?: boolean;
+};
 
 function takers() {
   const shared = globalThis as { [key: symbol]: Set<Taker> | undefined };
@@ -258,12 +264,24 @@ async function folderIdentityUnlessGone(home: string): Promise<string | null> {
   }
 }
 
+async function couldHold(other: Taker, id: string): Promise<boolean> {
+  if (other.probing) return true;
+  other.probing = true;
+  try {
+    const current = await folderIdentityUnlessGone(other.home);
+    return current === id || (current === null && other.phase !== "held");
+  } catch {
+    return true;
+  } finally {
+    other.probing = false;
+  }
+}
+
 async function alone(self: Taker) {
   if (self.overlap) return false;
   for (const other of takers()) {
-    if (other === self) continue;
-    const current = await folderIdentityUnlessGone(other.home).catch(() => self.id);
-    if (current === self.id || (current === null && other.phase !== "held")) return false;
+    if (!takers().has(self)) return false;
+    if (other !== self && (await couldHold(other, self.id))) return false;
   }
   return (await folderIdentity(self.home).catch(() => null)) === self.id && !self.overlap;
 }
@@ -324,7 +342,7 @@ async function attemptClaim(
   deadline: number,
   self: Taker,
 ): Promise<Attempt> {
-  const onlyTakerHere = () => alone(self);
+  const onlyTakerHere = () => Promise.race([alone(self), delay(100, false, { ref: false })]);
   if (await claimOrBusy(file, urlFile, self)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
