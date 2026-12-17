@@ -71,6 +71,7 @@ export interface ParallelSegmentPool {
   ) => Promise<StreamingEncoderResult>;
   abortAll: () => Promise<void>;
   writtenFrames: () => number;
+  failedEncoder: () => StreamingEncoder | null;
 }
 
 /** Lazily spawns one closed-GOP encoder per active worker so worker shrinkage leaves no empty files. */
@@ -213,6 +214,9 @@ export function createParallelSegmentEncoderPool(args: {
     finalize,
     abortAll,
     writtenFrames: () => totalWritten,
+    failedEncoder: () =>
+      Array.from(slots.values()).find(({ encoder }) => encoder.getExitStatus() === "error")
+        ?.encoder ?? null,
   };
 }
 

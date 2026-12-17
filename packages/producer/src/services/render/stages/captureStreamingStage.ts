@@ -1197,7 +1197,10 @@ export async function runCaptureStreamingStage(
             if (!segmentPool && parallelQueue.isWriting())
               await parallelQueue.waitForInFlightWrite();
             throw poolFailure(
-              captureFailureBeforeClose(stageOwnError ?? err, streamingEncoder),
+              captureFailureBeforeClose(
+                stageOwnError ?? err,
+                segmentPool?.failedEncoder() ?? streamingEncoder,
+              ),
               lastBrowserConsole,
             );
           }

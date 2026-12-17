@@ -45,7 +45,7 @@ export function captureFailureBeforeClose(
   if (error instanceof EncoderInterruptedError || error instanceof EncoderFailure) return error;
   const cause = session ? sessionFailure(session, error) : error;
   if (!isPageBusyOnly(cause) || encoder?.getExitStatus() !== "error") return cause;
-  return encoderFailureError("Streaming encoder exited", {
+  return encoderFailureError("Streaming encode failed", {
     error: encoder.getExitError() ?? "unknown encoder failure",
     failureReason: encoder.getExitFailureReason?.(),
   });
