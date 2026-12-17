@@ -59,7 +59,6 @@ const STYLE_SUFFIXES = new Set([
   "extra",
   "italic",
   "oblique",
-  "semi",
   "ultra",
 ]);
 
@@ -119,6 +118,11 @@ function extensionToFormat(ext: string): FontFileFormat {
   return "ttf";
 }
 
+function isStyleWord(word: string, next: string | undefined): boolean {
+  if (word === "semi") return next !== undefined && next in WEIGHT_TOKENS;
+  return STYLE_SUFFIXES.has(word);
+}
+
 function familyAndStyleWords(withoutExt: string): { family: string[]; style: string[] } {
   const family = withoutExt
     .replace(/[_-]+/g, " ")
@@ -127,7 +131,7 @@ function familyAndStyleWords(withoutExt: string): { family: string[]; style: str
     .split(/\s+/)
     .filter(Boolean);
   const style: string[] = [];
-  while (family.length > 1 && STYLE_SUFFIXES.has((family.at(-1) ?? "").toLowerCase())) {
+  while (family.length > 1 && isStyleWord((family.at(-1) ?? "").toLowerCase(), style[0])) {
     style.unshift(family.pop()!.toLowerCase());
   }
   return { family, style };
@@ -142,11 +146,16 @@ export function toFamilyName(fileName: string): string | null {
 
 const isCollectionOfFaces = (fileName: string) => /\.ttc$/i.test(fileName);
 
-function familyOrWholeNameOf(fileName: string): string[] {
+function familyAndLongerNamesOf(fileName: string): { family: string; longer: string[] } {
   const { family, style } = familyAndStyleWords(fileName.replace(FONT_EXT_RE, ""));
-  const named = family.join(" ");
-  if (isCollectionOfFaces(fileName)) return [normalizeName(named)];
-  return [named, [named, ...style].join(" "), [named, style.join("")].join(" ")].map(normalizeName);
+  const named = normalizeName(family.join(" "));
+  if (isCollectionOfFaces(fileName)) return { family: named, longer: [] };
+  const lastWidthWord = Math.max(style.lastIndexOf("condensed"), style.lastIndexOf("display"), 0);
+  const longer = style
+    .map((_, at) => style.slice(0, at + 1))
+    .slice(lastWidthWord)
+    .flatMap((words) => [`${named} ${words.join(" ")}`, `${named} ${words.join("")}`]);
+  return { family: named, longer };
 }
 
 export function fontDirectories(): string[] {
@@ -218,6 +227,7 @@ interface FontCandidate {
   format: FontFileFormat;
   weight: string;
   style: "normal" | "italic";
+  namedByFamily: boolean;
 }
 
 function cssMatchRankFor400(weight: number): number {
@@ -226,12 +236,13 @@ function cssMatchRankFor400(weight: number): number {
 }
 
 function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0): FontCandidate[] {
-  return collectFontFileEntries(dir, depth)
-    .filter((e) => familyOrWholeNameOf(e.fileName).includes(targetFamily))
-    .map((e) => {
-      const ext = e.fileName.match(FONT_EXT_RE)?.[1] ?? "ttf";
-      return { path: e.path, format: extensionToFormat(ext), ...inferWeightAndStyle(e.fileName) };
-    });
+  return collectFontFileEntries(dir, depth).flatMap(({ path, fileName }) => {
+    const { family, longer } = familyAndLongerNamesOf(fileName);
+    const namedByFamily = family === targetFamily;
+    if (!namedByFamily && !longer.includes(targetFamily)) return [];
+    const format = extensionToFormat(fileName.match(FONT_EXT_RE)?.[1] ?? "ttf");
+    return [{ path, format, ...inferWeightAndStyle(fileName), namedByFamily }];
+  });
 }
 
 function pickBestCandidate(candidates: FontCandidate[]): LocatedFont | null {
@@ -308,17 +319,14 @@ export function locateSystemFontVariants(
   const normalized = normalizeName(family);
   if (!normalized) return [];
 
-  const variants: LocatedFontVariant[] = [];
-  const allCandidates: FontCandidate[] = [];
-  for (const dir of fontDirectories()) {
-    allCandidates.push(...collectCandidatesFromDir(dir, normalized));
+  const candidates = fontDirectories().flatMap((dir) => collectCandidatesFromDir(dir, normalized));
+  if (options.byInnerName && !candidates.some((c) => c.namedByFamily)) {
+    const inner = regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
+    if (inner.length > 0) return inner;
   }
-  for (const { path, format, weight, style } of allCandidates)
-    variants.push({ path, format, weight, style });
-  if (variants.length === 0 && options.byInnerName) {
-    return regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
-  }
-  return dedupeVariants(variants);
+  return dedupeVariants(
+    candidates.map(({ path, format, weight, style }) => ({ path, format, weight, style })),
+  );
 }
 
 const INNER_NAME_MAX_DEPTH = 4;

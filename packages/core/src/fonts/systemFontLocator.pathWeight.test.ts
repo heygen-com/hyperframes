@@ -120,6 +120,27 @@ describe("system font weights and styles", () => {
     expect(locateSystemFontVariants("Hf Wide Condensed")).toEqual([]);
   });
 
+  // fails without the fix: only the file named exactly "Hf Acme Display" was found, so bold text lost its face.
+  it("find every weight of a family whose own name ends in a style word", () => {
+    const files = ["Hf Acme Display.otf", "Hf Acme Display Bold.otf", "Hf Acme Display Italic.otf"];
+
+    expect(facesOf("Hf Acme Display", [...files, "Hf Acme Display Condensed Black.otf"])).toEqual([
+      "Hf Acme Display Bold.otf 700 normal",
+      "Hf Acme Display Italic.otf 400 italic",
+      "Hf Acme Display.otf 400 normal",
+    ]);
+  });
+
+  // fails without the fix: "semi" was dropped as a style word, so the narrow file joined the plain family.
+  it("keep a semi condensed family apart from the plain one", () => {
+    const files = ["HfBarlow-Regular.ttf", "HfBarlowSemiCondensed-Medium.ttf"];
+
+    expect(facesOf("Hf Barlow", files)).toEqual(["HfBarlow-Regular.ttf 400 normal"]);
+    expect(facesOf("Hf Barlow Semi Condensed", files)).toEqual([
+      "HfBarlowSemiCondensed-Medium.ttf 500 normal",
+    ]);
+  });
+
   it("find a file by its whole name too", () => {
     facesOf("Hf Sans", ["HfSans.ttf", "HfSans-Semilight.ttf"]);
 

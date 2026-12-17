@@ -67,6 +67,44 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ]);
   });
 
+  // fails without the fix: the file named after the family hid the bold face only the inner names give.
+  it("prefers the inner names to a file that only carries the name with its style words", () => {
+    const named = { families: ["Acme Display"] };
+    writeFileSync(join(fonts, "Acme Display.otf"), makeSfnt({ ...named, weight: 400 }));
+    writeFileSync(join(fonts, "ACMEDB.otf"), makeSfnt({ ...named, weight: 700 }));
+
+    expect(locateSystemFontVariants("Acme Display", INNER).map((v) => v.weight)).toEqual([
+      "400",
+      "700",
+    ]);
+  });
+
+  it("keeps every weight found by family instead of the inner names' regular and bold", () => {
+    for (const [word, weight] of [
+      ["Light", 300],
+      ["Regular", 400],
+      ["Bold", 700],
+    ] as const)
+      writeFileSync(
+        join(fonts, `AcmeSerif-${word}.ttf`),
+        makeSfnt({ families: ["Acme Serif"], weight }),
+      );
+
+    expect(
+      locateSystemFontVariants("Acme Serif", INNER)
+        .map((v) => v.weight)
+        .sort(),
+    ).toEqual(["300", "400", "700"]);
+  });
+
+  it("keeps the file named for the request when no inner name matches", () => {
+    writeFileSync(join(fonts, "Acme Text Black.ttf"), makeSfnt({ families: ["Acme Text"] }));
+
+    expect(locateSystemFontVariants("Acme Text Black", INNER).map((v) => v.weight)).toEqual([
+      "900",
+    ]);
+  });
+
   it("finds nothing for a family no file names", () => {
     expect(locateSystemFontVariants("Zapfino")).toEqual([]);
   });
