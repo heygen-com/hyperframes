@@ -1401,9 +1401,9 @@ test("a delayed stable publish cannot move latest back, even by one patch", () =
   }
 });
 
-test("a retry stops when latest moves ahead during a failed upload", () => {
+test("a newer latest stops the retry and the next dependency wave", () => {
   const run = runPublishWaves(
-    { "@hyperframes/core": {} },
+    { "@hyperframes/core": {}, "@hyperframes/first": { dependencies: deps("@hyperframes/core") } },
     {
       VERSION: "0.10.9",
       DIST_TAG: "latest",
