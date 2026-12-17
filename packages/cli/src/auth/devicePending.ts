@@ -357,6 +357,22 @@ async function handleOtherIssuer(
   return { status: "config_mismatch", pending };
 }
 
+async function recoverCommittedLogin(
+  pending: PendingDeviceLogin,
+  started: string,
+  credentials: Credentials,
+  now: number,
+): Promise<ClaimPendingResult> {
+  const priorOAuth = credentials.oauth;
+  const expired = priorOAuth?.expires_at && Date.parse(priorOAuth.expires_at) <= now;
+  if (now >= deadlineOf(pending) || (expired && !priorOAuth?.refresh_token)) {
+    await retireRefusedPending();
+    return { status: "none", started, priorOAuth };
+  }
+  await unlinkPendingBestEffort();
+  return { status: "consumed", pending, credentials };
+}
+
 /** Claim the pending handoff under the store lock; enforces one `commitDeadline` and 3-state owner liveness. */
 export async function claimPendingDeviceLogin(
   now?: number | (() => number),
@@ -374,8 +390,7 @@ export async function claimPendingDeviceLogin(
       return { status: "none", started: currentGen, priorOAuth };
     }
     if (store && isConsumedForCurrentSession(parsed, currentGen, priorOAuth)) {
-      await unlinkPendingBestEffort();
-      return { status: "consumed", pending: parsed, credentials: store.credentials };
+      return recoverCommittedLogin(parsed, currentGen, store.credentials, clock());
     }
     if (!matchesCurrentIssuer(parsed)) {
       return handleOtherIssuer(parsed, currentGen, store?.credentials, clock);

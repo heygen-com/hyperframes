@@ -700,6 +700,40 @@ describe("single-lock devicePending handoff", () => {
     expect((await claimPendingDeviceLogin()).status).toBe("consumed");
   });
 
+  it.each(["deadline", "token"] as const)(
+    "stops recovering a completed handoff after its %s expires",
+    async (reason) => {
+      const now = Date.now();
+      const expiresAt = now + 60_000;
+      const started = await storeGeneration();
+      const saved = await savePendingDeviceLogin(sampleIssued(expiresAt), started);
+      if (!saved.saved) throw new Error("expected saved");
+      const claim = await claimPendingDeviceLogin(now);
+      if (claim.status !== "claimed") throw new Error("expected claimed");
+      await persistVerifiedOAuthSession(
+        {
+          access_token: "device-at",
+          expires_at: new Date(now + 500).toISOString(),
+          refresh_token: reason === "deadline" ? "rt" : undefined,
+        },
+        { email: "alice@example.com" },
+        started,
+        { loginId: claim.pending.loginId },
+      );
+      const later = reason === "deadline" ? expiresAt + 60_000 : now + 1_000;
+      const denied = vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("permission denied"));
+      try {
+        await expect(claimPendingDeviceLogin(later)).rejects.toMatchObject({
+          message: expect.stringContaining(pendingFile(dir)),
+        });
+      } finally {
+        denied.mockRestore();
+      }
+      expect((await claimPendingDeviceLogin(later)).status).toBe("none");
+      await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
+    },
+  );
+
   it("returns consumed only when stored login still matches OAuth client, endpoint, and logout epoch", async () => {
     const started = await storeGeneration();
     const saved = await savePendingDeviceLogin(sampleIssued(), started);
