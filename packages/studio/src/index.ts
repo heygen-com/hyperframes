@@ -283,6 +283,11 @@ export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
 export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
+export {
+  getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
+  type TimelineEditCapabilities,
+} from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";
 export type { TimelineToolbarProps } from "./components/TimelineToolbar";
 export { TimelineHistoryButtons } from "./components/TimelineHistoryButtons";
