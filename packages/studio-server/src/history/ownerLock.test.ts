@@ -987,18 +987,21 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the take failed after linking owner.pid and left it naming this process.
-  it("leaves the reopened history alone after pruning on a disk without file ids", async () => {
-    const parent = newHome();
-    const home = join(parent, "history");
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
-      options?.bigint ? { dev: 1n, ino: 0n } : realStat(path)) as typeof stat);
-    const prune = await takeHistoryOwnership(home, 0);
-    renameSync(home, join(parent, "trash"));
-    const release = await takeHistoryOwnership(home, 0);
-    await prune("movedToTrash");
-    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-    await release();
-  });
+  it.each([undefined, "movedToTrash"] as const)(
+    "keeps a reopened lock on a disk without file ids when releasing with %s",
+    async (mode) => {
+      const parent = newHome();
+      const home = join(parent, "history");
+      vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
+        options?.bigint ? { dev: 1n, ino: 0n } : realStat(path)) as typeof stat);
+      const prune = await takeHistoryOwnership(home, 0);
+      renameSync(home, join(parent, "trash"));
+      const release = await takeHistoryOwnership(home, 0);
+      await prune(mode);
+      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+      await release();
+    },
+  );
 
   it.each([1, 2, 4])("removes a new lock after %i busy owner reads", async (busyReads) => {
     const home = newHome();

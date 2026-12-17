@@ -277,6 +277,17 @@ async function couldHold(other: Taker, id: string): Promise<boolean> {
   }
 }
 
+function canReleaseFolder(held: Taker, current: string): boolean {
+  for (const other of takers()) {
+    if (other === held || other.phase === "taking") continue;
+    const samePath = other.home === held.home;
+    const sameFolder = other.id === current;
+    if (samePath && sameFolder) return false;
+    if (current !== held.id && (samePath || sameFolder)) return false;
+  }
+  return true;
+}
+
 async function alone(self: Taker) {
   if (self.overlap) return false;
   for (const other of takers()) {
@@ -397,15 +408,7 @@ export async function takeHistoryOwnership(
       if (!current) return false;
       selected ??= current;
       if (current !== selected) return false;
-      return (
-        current === held.id ||
-        ![...takers()].some(
-          (other) =>
-            other !== held &&
-            other.phase !== "taking" &&
-            (other.id === current || other.home === held.home),
-        )
-      );
+      return canReleaseFolder(held, current);
     };
     try {
       if (mode !== "movedToTrash" && (await mayReleaseHere())) {
