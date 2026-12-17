@@ -26,16 +26,17 @@ createRoot(document.getElementById("root")!).render(<StudioApp />);
 
 ## API
 
-| Export                                                                                                 | What it is                                                         |
-| ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| `StudioApp`                                                                                            | The complete editor                                                |
-| `EditorShell`, `NLEPreview`, `Timeline`, `PlayerControls`, `PropertyPanel`, `FileTree`, `SourceEditor` | Editor parts; they need Studio state, callbacks or contexts        |
-| `useTimelinePlayer`, `usePlayerStore`                                                                  | Read and control the shared player state                           |
-| `PreviewOverlayProvider`, `PreviewGuides`, `GridOverlay`, `SnapToolbar`                                | Rulers, guides, grid and snapping over your own preview            |
-| `@hyperframes/studio/ui`                                                                               | UI primitives (buttons, tabs, popovers, fields) without the editor |
-| `@hyperframes/studio/player`                                                                           | The `Player` component alone                                       |
-| `@hyperframes/studio/styles.css`                                                                       | The editor's compiled styles                                       |
-| `@hyperframes/studio/theme.css`, `@hyperframes/studio/components.css`                                  | Design tokens and component rules, for a Tailwind 4 build          |
+| Export                                                                                                 | What it is                                                             |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------- |
+| `StudioApp`                                                                                            | The complete editor                                                    |
+| `EditorShell`, `NLEPreview`, `Timeline`, `PlayerControls`, `PropertyPanel`, `FileTree`, `SourceEditor` | Editor parts; they need Studio state, callbacks or contexts            |
+| `useTimelinePlayer`, `usePlayerStore`                                                                  | Read and control the shared player state                               |
+| `PreviewOverlayProvider`, `PreviewGuides`, `GridOverlay`, `SnapToolbar`                                | Rulers, guides, grid and snapping over your own preview                |
+| `@hyperframes/studio/ui`                                                                               | UI primitives (buttons, tabs, popovers, fields) without the editor     |
+| `@hyperframes/studio/player`                                                                           | The `Player` component alone                                           |
+| `@hyperframes/studio/styles.css`                                                                       | The editor's compiled styles                                           |
+| `@hyperframes/studio/theme.css`, `@hyperframes/studio/components.css`                                  | Design tokens and component rules, for a Tailwind 4 build              |
+| `@hyperframes/studio/aurora-pill.css`                                                                  | The aurora pill's rules alone; with `theme.css`, in a Tailwind 4 build |
 
 ## Documentation
 

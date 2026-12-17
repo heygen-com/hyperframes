@@ -704,6 +704,7 @@ interface PreparedLocalArchive {
   /** Absent when the files left on disk alone are over the upload limit: they are never read. */
   archive?: PublishArchiveResult;
   sizeBytes: number;
+  sizeBasis: ArchiveSizeBasis;
   fileCount: number;
   largestFiles: ArchiveFileSummary[];
   offloaded: OffloadedMedia[];
@@ -747,14 +748,18 @@ async function prepareLocalArchive(
   const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
 
   const { archive, sizeBytes } = zipWithinUploadLimit(fileMap);
+  const size = measuredSize({ archive, sizeBytes }, upload, offloaded);
   if (!asJson) {
-    console.log(c.dim(`   ${fileMap.size} files · ${formatBytes(sizeBytes)}`));
+    console.log(
+      c.dim(`   ${fileMap.size} files · ${SIZE_WORDS[size.basis](formatBytes(sizeBytes))}`),
+    );
   }
   const largestFiles = summarizeLargestFiles(fileMap);
   const prepared = {
     project,
     archive,
     sizeBytes,
+    sizeBasis: size.basis,
     fileCount: fileMap.size,
     largestFiles,
     offloaded,
@@ -762,7 +767,7 @@ async function prepareLocalArchive(
     leftOut,
     outsideFiles,
   };
-  if (upload) assertArchiveFits(sizeBytes, largestFiles);
+  if (upload) assertArchiveFits(size, largestFiles);
   if (!asJson && sizeBytes >= ARCHIVE_DIAGNOSTIC_THRESHOLD_BYTES) {
     reportLargestFiles(prepared);
   }
@@ -867,8 +872,10 @@ function assertProjectedArchiveFits(projected: Map<string, StagedFile>): void {
   ) {
     return;
   }
-  const { sizeBytes } = zipWithinUploadLimit(projected);
-  assertArchiveFits(sizeBytes, summarizeLargestFiles(projected));
+  assertArchiveFits(
+    refusedSize(zipWithinUploadLimit(projected), "projected_zip"),
+    summarizeLargestFiles(projected),
+  );
 }
 
 async function offloadMedia(
@@ -921,16 +928,55 @@ export function resolveCloudFpsArg(
   return resolved !== undefined && /^\d+$/.test(resolved) ? resolved : fps;
 }
 
-export function assertArchiveFits(sizeBytes: number, largestFiles: ArchiveFileSummary[]): void {
+export type ArchiveSizeBasis = "zip" | "projected_zip" | "staged_media";
+const SIZE_WORDS: Record<ArchiveSizeBasis, (size: string) => string> = {
+  zip: (size) => size,
+  projected_zip: (size) => `about ${size} once media moves`,
+  staged_media: (size) => `${size} of large files on disk, not zipped`,
+};
+const MEASURED: Record<ArchiveSizeBasis, string> = {
+  zip: "The zip is",
+  projected_zip: "The zip would be, after moving media to HeyGen assets,",
+  staged_media: "The large files kept on disk alone come to",
+};
+export interface ArchiveSize {
+  sizeBytes: number;
+  basis: ArchiveSizeBasis;
+}
+
+export function measuredSize(
+  zip: { archive?: unknown; sizeBytes: number },
+  upload: OffloadOptions["upload"],
+  offloaded: OffloadedMedia[],
+): ArchiveSize {
+  return refusedSize(zip, upload || offloaded.length === 0 ? "zip" : "projected_zip");
+}
+
+/** A zip's size and what it was measured on: a zip built of the files, or only the media left on disk when none was. */
+export function refusedSize(
+  zip: { archive?: unknown; sizeBytes: number },
+  built: "zip" | "projected_zip",
+): ArchiveSize {
+  return { sizeBytes: zip.sizeBytes, basis: zip.archive ? built : "staged_media" };
+}
+
+export function assertArchiveFits(
+  { sizeBytes, basis }: ArchiveSize,
+  largestFiles: ArchiveFileSummary[],
+): void {
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
   errorBox(
     "Project too large for cloud render",
-    `The zip is ${formatBytes(sizeBytes)} after moving media to HeyGen assets, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left in it:\n${largestFiles
+    `${MEASURED[basis]} ${formatBytes(sizeBytes)}, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left to upload:\n${largestFiles
       .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`)
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",
   );
-  failCommand();
+  failCommand(1, undefined, "archive_too_large", {
+    size_bytes: sizeBytes,
+    size_basis: basis,
+    upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
+  });
 }
 
 /** Under --json, a line on stderr per whole percent a re-encode makes (per second when its length is unknown),
@@ -1044,6 +1090,7 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             project: prepared.project.name,
             file_count: prepared.fileCount,
             size_bytes: sizeBytes,
+            size_basis: prepared.sizeBasis,
             upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
             exceeds_upload_limit: sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES,
             largest_files: prepared.largestFiles,

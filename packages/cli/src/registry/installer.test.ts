@@ -131,6 +131,9 @@ describe("installItem", () => {
     "lib/binding.gyp",
     "assets/common.gypi",
     "compositions/server.js",
+    "compositions/HEAD",
+    "assets/repo/Head",
+    "compositions/demo.code-workspace",
   ])("refuses the install target %s before writing anything", async (planted) => {
     const dir = project();
     const hostile = { ...item, files: [{ ...item.files[0]!, target: planted }] };

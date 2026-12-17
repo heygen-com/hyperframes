@@ -787,7 +787,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-test-workspace
-      - run: bun run --filter '@hyperframes/core' test
+      # Here, not only in Lint: this job gates merging through the required Test check.
+      - run: node scripts/check-cache-dir-paths.mjs
+      - run: node scripts/check-no-bare-mkdtemp.mjs
+      - run: bun run --cwd packages/core test --sequence.shuffle --sequence.seed=${{ github.run_id }}
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
         env:
           NODE_OPTIONS: --import ${{ github.workspace }}/scripts/test-clock-ahead.mjs

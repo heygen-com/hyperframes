@@ -40,7 +40,7 @@ import {
   readPreviewFrameShape,
   watchMediaFetches,
 } from "./playbackHealth";
-import { noteTroubleTick, watchMediaErrors } from "./previewTrouble";
+import { audibleHere, noteTroubleTick, watchMediaErrors } from "./previewTrouble";
 import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
@@ -6536,7 +6536,9 @@ export function initSandboxRuntimeModular(): void {
     const least = isWebKit()
       ? HTMLMediaElement.HAVE_CURRENT_DATA
       : HTMLMediaElement.HAVE_FUTURE_DATA;
-    if (el.readyState < least) return false;
+    return el.readyState >= least && buffersAhead(el);
+  };
+  const buffersAhead = (el: HTMLMediaElement): boolean => {
     const until = Math.min(el.currentTime + READY_AHEAD_SECONDS, el.duration) - 0.01;
     for (let i = 0; i < el.buffered.length; i++) {
       if (el.buffered.start(i) <= el.currentTime && el.buffered.end(i) >= until) return true;
@@ -6545,12 +6547,14 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
+  const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
   type HoldWithoutData = {
     src: string;
     buffered: number;
     sinceMs: number;
     checkedTick: number;
     gaveUp?: boolean;
+    wokenBySeek?: boolean;
   };
   const holdsWithoutData = new WeakMap<HTMLMediaElement, HoldWithoutData>();
   const stoppedReceivingData = (el: HTMLMediaElement): boolean => {
@@ -6576,6 +6580,19 @@ export function initSandboxRuntimeModular(): void {
     hold.checkedTick = transportTickCount;
     hold.gaveUp ||= now - hold.sinceMs > STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS;
     return hold.gaveUp;
+  };
+
+  const wakeIfSuspended = (el: HTMLMediaElement): void => {
+    const hold = holdsWithoutData.get(el);
+    if (
+      !hold ||
+      hold.wokenBySeek ||
+      performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS ||
+      !buffersAhead(el)
+    )
+      return;
+    hold.wokenBySeek = true;
+    el.currentTime = mediaElementTime(el.currentTime);
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
@@ -6724,6 +6741,8 @@ export function initSandboxRuntimeModular(): void {
           waitingOn: bufferingFor[0],
           heldReason,
           soundElsewhere: (el) => webAudio.ownsElement(el) || claimedByParent(el),
+          audioGraph: (el) => webAudio.graphFor(el),
+          localSound: (el) => audibleHere(state, claimedByParent(el)),
         });
         noteTimingTick({
           nowMs,
@@ -6804,6 +6823,7 @@ export function initSandboxRuntimeModular(): void {
       }
       // After media sync, so a clip that just fell due was asked to play, and fetch, before it holds.
       const notReady = mediaNotReadyAt(state.currentTime);
+      for (const el of notReady) wakeIfSuspended(el);
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);

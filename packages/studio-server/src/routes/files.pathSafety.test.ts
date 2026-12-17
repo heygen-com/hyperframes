@@ -885,6 +885,47 @@ describe("files other programs run or trust", () => {
     expect(readdirSync(project).sort()).toEqual(["addon.gyp", "inside.txt", "package.json"]);
   });
 
+  it("refuses every write that would leave a Git repository layout or a workspace file", async () => {
+    const { app, project } = fixture();
+    const refused = async (response: Response, what: string) => {
+      expect(response.status, what).toBe(403);
+      expect(await response.json(), what).toMatchObject({ why: "protected_path" });
+    };
+    for (const path of ["HEAD", "Head", "sub/HEAD", "compositions/HEAD.", "demo.code-workspace"]) {
+      for (const method of ["POST", "PUT"]) {
+        await refused(
+          await app.request(fileUrl(path), { method, body: "ref: refs/heads/main" }),
+          path,
+        );
+      }
+    }
+    for (const [dir, name] of [
+      ["sub", "HEAD"],
+      ["", "x.code-workspace"],
+    ] as const) {
+      const response = await upload(app, dir, name);
+      expect(await response.json()).toMatchObject({ files: [], skipped: [name] });
+      expect(existsSync(join(project, dir, name)), name).toBe(false);
+    }
+    const patch = (from: string, newPath: string) =>
+      app.request(fileUrl(from), {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ newPath }),
+      });
+    await refused(await patch("inside.txt", "HEAD"), "rename onto HEAD");
+    await refused(await patch("inside.txt", "a.code-workspace"), "rename onto a workspace file");
+    expect(readdirSync(project).sort()).toEqual(["inside.txt", "sub"]);
+
+    mkdirSync(join(project, "planted", "objects"), { recursive: true });
+    writeFileSync(join(project, "planted", "HEAD"), "ref: refs/heads/main\n");
+    await refused(await patch("planted", "moved"), "move a folder holding HEAD");
+    await refused(
+      await app.request(fileUrl("planted"), { method: "DELETE" }),
+      "delete a folder holding HEAD",
+    );
+  });
+
   it("still writes compositions, stylesheets, script assets and uploads", async () => {
     const { app, project } = fixture();
     for (const path of [

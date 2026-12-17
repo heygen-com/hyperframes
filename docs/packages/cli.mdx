@@ -176,6 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `staged_media`, an early refusal from the uncompressed sizes of the files kept on disk (non-text files of 5 MiB or more), which does not show that the zip itself would be over. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -1523,6 +1524,11 @@ may still be downloading: run `hyperframes browser ensure` once, then run check 
 no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is longer, also ends with
 `check_deadline`, naming the phase it was in and the script that had not finished.
 
+Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
+headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+process already running still ends after its 5 idle minutes.
+
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
 configured seek samples falls inside `--range`; a requested gate never silently
 passes without running.
@@ -2124,6 +2130,11 @@ and lock files, tool and agent configuration, scripts that Node tooling may run,
 and hidden or private files keep their current content. Change those in your
 editor.
 
+A file that came from someone else stays received when `undo` or `restore` puts
+back an earlier version of it, even after it was renamed in Studio. When the
+received-files record cannot be updated at that moment, the project counts as
+received until the next `undo`, step or `restore` updates it.
+
 Studio never writes TypeScript, JSX or CommonJS files (`.ts`, `.tsx`, `.mts`,
 `.cts`, `.jsx`, `.cjs`). It writes `.js` and `.mjs` files, and files with no
 extension, only when no `package.json` in their folder or any folder above it
@@ -2133,6 +2144,11 @@ refuses a file whose name plus a module extension names a file beside it, such a
 Folders are not affected. A project from `hyperframes init` keeps its composition
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
+
+Studio and `hyperframes add` also never write a file named `HEAD`, in any folder
+and any letter case, or an editor workspace file (`*.code-workspace`). Git takes a
+folder holding `HEAD` as a repository, and an editor loads settings and tasks from
+a workspace file.
 
 ### `auto`
 
@@ -2781,7 +2797,7 @@ and `--project [dir]` rewrites
 `hyperframes@<version>` script pins in a project's `package.json`.
 Foreground and background CLI updates run the global package manager from your home directory.
 Run global CLI updates directly from your shell. An npm, pnpm, or Bun package script can pass project settings to its children, so the CLI skips self-installation in that context.
-On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr.
+On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr. On Windows, no folder above the home directory may hold a `node_modules` folder, a `package.json` or an `.npmrc`, because npm would load it. The manual Windows command the CLI prints checks the same folders before it runs `npx`.
 
 `--check --json` returns:
 
@@ -2984,8 +3000,10 @@ installs the core set if it is missing. It never refreshes or removes a skill yo
 
 The install runs `npx` from your home directory, never from the project or the temp
 folder. On POSIX systems the home directory must belong to the effective user and allow
-writes only by its owner, as for CLI updates. When it is missing or another account can
-write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+writes only by its owner, as for CLI updates. On Windows no folder above it may hold a
+`node_modules` folder, a `package.json` or an `.npmrc`. When it is missing, another account can
+write it or a folder above it holds one of those, `skills` and `skills update` stop with that
+reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 
@@ -3297,8 +3315,11 @@ about once a second.
 
 The zip has to come in under 200 MB — the direct-upload cap — or the command
 stops before uploading it and names the largest files left. Use `--dry-run`
-first to see which media would upload and the compressed size, without
-authenticating, uploading, or starting anything. If you are over, add only
+first to see which media would upload and the zip's size, without
+authenticating, uploading, or starting anything. Under `--json` that size comes
+with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
+would move, `projected_zip` (an estimate) when some would, `staged_media` when
+the large files on disk alone pass the limit and no zip was built. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into
