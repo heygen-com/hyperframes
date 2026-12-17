@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const authHook = vi.hoisted(() => ({ after: undefined as (() => void) | undefined }));
+const ISSUER = vi.hoisted(() => ({ client_id: "c", token_endpoint: "t", revoke_endpoint: "r" }));
 vi.mock("../cloud/auth.js", () => ({
   resolveCloudAuthHeaders: async () => {
     authHook.after?.();
@@ -102,7 +103,7 @@ vi.mock("../auth/oauth.js", () => ({
     signIn.revoked.push(token);
     return true;
   },
-  captureIssuer: () => ({ client_id: "c", token_endpoint: "t", revoke_endpoint: "r" }),
+  captureIssuer: () => ISSUER,
   withDiscarded: (err: unknown, discarded: string) =>
     err instanceof Error ? Object.assign(err, { discarded }) : err,
   discardIssuedGrant: async (
@@ -480,7 +481,7 @@ describe("a team member's checkout", () => {
     expect(signIn.expectedGenerations).toEqual(["gen-from-resolver"]);
     // fails without the fix: the new login was saved without the profile its sign-in verified.
     expect(signIn.profiles).toEqual([{ username: "me0123" }]);
-    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: switching }]);
+    expect(signIn.persistOpts).toEqual([{ issuer: ISSUER, signal: stop, onAccepted: switching }]);
     expect(switching).toHaveBeenCalledOnce();
     signedInAs("team-space");
     expect(await signInToOwnSpace(OWN, 60_000, stop, switching)).toMatchObject({
@@ -620,6 +621,7 @@ describe("a team member's checkout", () => {
     await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
     expect(signIn.persistOpts).toEqual([
       {
+        issuer: ISSUER,
         signal: stop,
         onAccepted: expect.any(Function),
         priorOAuth: { access_token: "prior-at", login_id: "login-1" },
@@ -630,7 +632,9 @@ describe("a team member's checkout", () => {
     signIn.snapshotGeneration = "gen-newer-login";
     signIn.snapshotOAuth = { access_token: "other-at", login_id: "login-2" };
     await signInToOwnSpace(OWN, 60_000, stop, vi.fn());
-    expect(signIn.persistOpts).toEqual([{ signal: stop, onAccepted: expect.any(Function) }]);
+    expect(signIn.persistOpts).toEqual([
+      { issuer: ISSUER, signal: stop, onAccepted: expect.any(Function) },
+    ]);
   });
 });
 

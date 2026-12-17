@@ -20,7 +20,7 @@
       ]
     },
     "device-handoff": {
-      "sealed": false,
+      "sealed": true,
       "checks": [
         { "file": "packages/cli/src/auth/store.ts", "contains": "classifyLockOwner" },
         { "file": "packages/cli/src/auth/store.ts", "contains": "beforeRename" },

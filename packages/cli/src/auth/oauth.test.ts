@@ -401,6 +401,29 @@ describe("auth/oauth", () => {
         expect(revoked).toEqual(["new_at", "new_rt"]);
       });
 
+      // fails without the fix: refresh cleanup sent new tokens to a revoke URL configured after sign-in.
+      it("sends a refused refresh's tokens to no revoke URL the login was not saved with", async () => {
+        await writeLegacyFile();
+        const sent: string[] = [];
+        const exchange = tokenFetchAfter(() => deleteStore());
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (!String(url).includes("revoke")) return exchange(url, init);
+          sent.push(String(url));
+          return new Response(null, { status: 200 });
+        }) as typeof fetch;
+        const expectedGeneration = await storeGeneration();
+        const expectedGrant = await grantNow();
+        vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+        try {
+          await expect(
+            refreshTokens("legacy_rt", { expectedGeneration, expectedGrant, fetchImpl }),
+          ).rejects.toMatchObject({ code: "LOGIN_CHANGED", discarded: "unconfirmed" });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        expect(sent).toEqual([]);
+      });
+
       const refreshUnder = (answer: OAuthTokens, during: () => Promise<unknown>) => {
         const revoked: string[] = [];
         const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -1070,6 +1093,22 @@ describe("auth/oauth", () => {
       await expect(discardIssuedGrant(tokens, issuer, only("rt"))).resolves.toBe("unconfirmed");
       await expect(discardIssuedGrant(tokens, issuer, only("at"))).resolves.toBe("unconfirmed");
     });
+
+    // fails without the fix: the revoke followed a redirect away from the verified revoke URL.
+    it("counts a redirected revoke as unconfirmed without following it", async () => {
+      const modes: Array<RequestRedirect | undefined> = [];
+      const fetchImpl = (async (_url: string, init?: RequestInit) => {
+        modes.push(init?.redirect);
+        return new Response(null, {
+          status: 307,
+          headers: { location: "https://elsewhere.example/" },
+        });
+      }) as unknown as typeof fetch;
+      await expect(
+        discardIssuedGrant({ access_token: "at" }, captureIssuer(), fetchImpl),
+      ).resolves.toBe("unconfirmed");
+      expect(modes).toEqual(["manual"]);
+    });
   });
 
   // fails without the fix: cleanup re-resolved the revoke URL and client from the current configuration.
@@ -1093,6 +1132,70 @@ describe("auth/oauth", () => {
   });
 
   describe("revokeTokens", () => {
+    // fails without the fix: the saved session dropped the revoke URL its sign-in was verified with.
+    it("keeps the revoke URL a login was verified with, through a refresh", async () => {
+      const issuer = { ...captureIssuer(), revoke_endpoint: "https://issuer.example/revoke" };
+      await persistVerifiedOAuthSession(
+        { access_token: "at", refresh_token: "rt" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+        { issuer },
+      );
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", issuer.revoke_endpoint);
+      try {
+        const fetchImpl = (async () =>
+          Response.json({
+            access_token: "at2",
+            refresh_token: "rt2",
+            expires_in: 3600,
+          })) as typeof fetch;
+        await refreshTokens("rt", { fetchImpl });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect((await readStore()).credentials.oauth).toMatchObject({
+        access_token: "at2",
+        revoke_endpoint: issuer.revoke_endpoint,
+      });
+    });
+
+    // fails without the fix: logout sent the saved grant to a revoke URL configured after its sign-in.
+    it("does not send a saved grant to a revoke URL configured after its sign-in", async () => {
+      await persistVerifiedOAuthSession(
+        { access_token: "at" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+      );
+      const saved = (await readStore()).credentials.oauth!;
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+      try {
+        await expect(revokeTokens("at", { fetchImpl, oauth: saved })).resolves.toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    // fails without the fix: a login saved before revoke URLs were kept went to any configured one.
+    it("revokes a login saved before revoke URLs were kept only at the built-in revoke URL", async () => {
+      const { client_id, token_endpoint, revoke_endpoint } = captureIssuer();
+      const legacy = { client_id, token_endpoint };
+      const sent: string[] = [];
+      const fetchImpl = (async (url: string) => {
+        sent.push(url);
+        return new Response(null, { status: 200 });
+      }) as unknown as typeof fetch;
+      await expect(revokeTokens("at", { fetchImpl, oauth: legacy })).resolves.toBe(true);
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+      try {
+        await expect(revokeTokens("at", { fetchImpl, oauth: legacy })).resolves.toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(sent).toEqual([revoke_endpoint]);
+    });
+
     it("does not revoke another client's stored grant", async () => {
       await writeUnboundStore({
         oauth: {
@@ -1103,7 +1206,8 @@ describe("auth/oauth", () => {
         },
       });
       const fetchImpl = vi.fn<typeof fetch>();
-      await revokeTokens("foreign-rt", { fetchImpl });
+      const oauth = { ...captureIssuer(), client_id: "another-client" };
+      await expect(revokeTokens("foreign-rt", { fetchImpl, oauth })).resolves.toBe(false);
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
@@ -1111,7 +1215,9 @@ describe("auth/oauth", () => {
       const fetchImpl = (async () => {
         throw new Error("connection refused");
       }) as unknown as typeof fetch;
-      await expect(revokeTokens("any_token", { fetchImpl })).resolves.toBe(false);
+      await expect(revokeTokens("any_token", { fetchImpl, oauth: captureIssuer() })).resolves.toBe(
+        false,
+      );
     });
 
     it("respects the timeout", async () => {
@@ -1125,7 +1231,7 @@ describe("auth/oauth", () => {
           });
         });
       }) as unknown as typeof fetch;
-      await revokeTokens("token", { fetchImpl, timeoutMs: 50 });
+      await revokeTokens("token", { fetchImpl, timeoutMs: 50, oauth: captureIssuer() });
       expect(aborted).toBe(true);
     });
 
@@ -1138,6 +1244,7 @@ describe("auth/oauth", () => {
       await revokeTokens("tok", {
         fetchImpl,
         token_type_hint: "refresh_token",
+        oauth: captureIssuer(),
       });
       expect(capturedBody).toContain("token_type_hint=refresh_token");
     });
@@ -1149,7 +1256,7 @@ describe("auth/oauth", () => {
       // a value AND nulling the default isn't possible from a test — instead
       // verify that the function never throws via the standard path.
       const fetchImpl = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
-      await expect(revokeTokens("tok", { fetchImpl })).resolves.toBe(true);
+      await expect(revokeTokens("tok", { fetchImpl, oauth: captureIssuer() })).resolves.toBe(true);
     });
   });
 
@@ -1408,9 +1515,48 @@ describe("auth/oauth", () => {
       await signedInAsAlice();
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /bob@example\.com.*alice@example\.com.*auth logout/s,
+        /bob@example\.com.*alice@example\.com.*auth login.*own terminal.*confirm the switch/s,
       );
 
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it.each([
+      ["owned", ownedProfile(BOB, { type: "oauth", login_id: "removed" })],
+      ["legacy", BOB],
+      ["missing", undefined],
+    ] as const)(
+      "does not identify a retained API key by a removed login's %s profile",
+      async (_, user) => {
+        await writeStore({
+          api_key: "hg_alice",
+          api_key_id: "alice-key",
+          user,
+        });
+        const confirmAccountSwitch = vi.fn(async () => false);
+        await expect(
+          startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+        ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
+        expect(confirmAccountSwitch).toHaveBeenCalledWith("(unknown user)", "bob@example.com");
+        expect((await readStore()).credentials.oauth).toBeUndefined();
+        expect(revoked).toEqual(["new_at", "new_rt"]);
+      },
+    );
+
+    it("keeps the saved login if the account check cannot read it once", async () => {
+      await signedInAsAlice();
+      const inner = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        const response = await inner(url, init);
+        if (String(url).endsWith("/v3/users/me")) {
+          vi.spyOn(fs, "readFile").mockRejectedValueOnce(
+            Object.assign(new Error("read failed"), { code: "EIO" }),
+          );
+        }
+        return response;
+      }) as typeof fetch;
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toThrow();
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
@@ -1421,7 +1567,7 @@ describe("auth/oauth", () => {
 
       await expect(
         startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), persist: false }),
-      ).rejects.toThrow(/auth logout/);
+      ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
 
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
@@ -1432,11 +1578,60 @@ describe("auth/oauth", () => {
 
       await expect(
         startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
-      ).rejects.toThrow(/auth logout/);
+      ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
 
       expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
       expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps the key saved while a person confirms switching from another account", async () => {
+      await writeStore({
+        api_key: "hg_alice",
+        api_key_id: "a",
+        user: ownedProfile({ email: "alice@example.com" }, { type: "api_key", api_key_id: "a" }),
+      });
+      const confirmAccountSwitch = vi.fn(async () => {
+        await writeStore({
+          api_key: "hg_carol",
+          api_key_id: "c",
+          user: ownedProfile({ email: "carol@example.com" }, { type: "api_key", api_key_id: "c" }),
+        });
+        return true;
+      });
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_carol");
+      expect(credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps the old login when confirmation outlasts the new access-only grant", async () => {
+      await signedInAsAlice();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const inner = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).endsWith("/oauth/token")
+          ? Response.json({ access_token: "new_at", expires_in: 90 })
+          : inner(url, init)) as typeof fetch;
+      const confirmAccountSwitch = vi.fn(async () => {
+        clock.mockReturnValue(now + 91_000);
+        return true;
+      });
+      try {
+        await expect(
+          startAuthorizationCodeFlow({ fetchImpl, confirmAccountSwitch }),
+        ).rejects.toThrow(/expired/);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(confirmAccountSwitch).toHaveBeenCalledOnce();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at"]);
     });
 
     it("stores the other account and its name once the person agrees", async () => {
@@ -1649,7 +1844,7 @@ describe("auth/oauth", () => {
       });
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /bob@example\.com.*alice@example\.com.*auth logout/s,
+        /bob@example\.com.*alice@example\.com.*auth login.*own terminal.*confirm the switch/s,
       );
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
       expect(revoked).toEqual(["new_at", "new_rt"]);
@@ -1928,10 +2123,32 @@ describe("auth/oauth", () => {
       ]);
     });
 
-    it("treats HTTP 429 without an OAuth body as slow_down and honors Retry-After", async () => {
+    // fails without the fix: the CLI polled every 60 s although the provider asked it to wait longer.
+    it.each([
+      ["a Retry-After", { interval: 5 }, { "retry-after": "120" }, [5_000, 120_000]],
+      ["an issued interval", { interval: 90 }, {}, [90_000, 95_000]],
+    ])("waits as long as %s asks, beyond 60 s", async (_label, issued, headers, expected) => {
+      const responses = [
+        deviceAuthorizationResponse(issued),
+        new Response(JSON.stringify({ error: "slow_down" }), { status: 429, headers }),
+        new Response(JSON.stringify({ access_token: "device-at" }), { status: 200 }),
+      ];
+      const sleeps: number[] = [];
+      await startDeviceAuthorizationFlow({
+        fetchImpl: queuedFetch(responses),
+        sleepImpl: async (ms) => void sleeps.push(ms),
+        now: () => 1_000,
+      });
+      expect(sleeps).toEqual(expected);
+    });
+
+    it("treats HTTP 429 with a slow_down body as slow_down and honors Retry-After", async () => {
       const responses = [
         deviceAuthorizationResponse(),
-        new Response("rate limited", { status: 429, headers: { "retry-after": "20" } }),
+        new Response(JSON.stringify({ error: "slow_down" }), {
+          status: 429,
+          headers: { "retry-after": "20" },
+        }),
         new Response(JSON.stringify({ access_token: "device-at" }), { status: 200 }),
       ];
       const fetchImpl = queuedFetch(responses);
@@ -2122,6 +2339,38 @@ describe("auth/oauth", () => {
       expect((await readStore()).source).toBe("absent");
     });
 
+    it("refuses an OAuth commit after a logout even when a later API-key-only write landed", async () => {
+      // Absent -> logout -> API-key write must still reject an OAuth flow that started before logout.
+      const absentStart = await storeGeneration();
+      await deleteStore();
+      await writeStore({ api_key: "hg_after_logout" });
+      await expect(
+        persistVerifiedOAuthSession(
+          { access_token: "stale_crossed_logout" },
+          { email: "a@example.com" },
+          absentStart,
+        ),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      const afterAbsent = await readStore();
+      expect(afterAbsent.credentials.oauth).toBeUndefined();
+      expect(afterAbsent.credentials.api_key).toBe("hg_after_logout");
+
+      // API-key-only -> logout -> API-key write must also reject an OAuth flow started before logout.
+      const keyStart = await storeGeneration();
+      await deleteStore();
+      await writeStore({ api_key: "hg_after_second_logout" });
+      await expect(
+        persistVerifiedOAuthSession(
+          { access_token: "stale_crossed_logout_2" },
+          { email: "b@example.com" },
+          keyStart,
+        ),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      const afterKey = await readStore();
+      expect(afterKey.credentials.oauth).toBeUndefined();
+      expect(afterKey.credentials.api_key).toBe("hg_after_second_logout");
+    });
+
     it("enforces same logout epoch at refresh entry and commit, and returns assigned login_id on legacy refresh", async () => {
       // 1. Entry epoch check: logout + re-install of identical tokens fails closed before fetch.
       await persistVerifiedOAuthSession(
@@ -2219,6 +2468,292 @@ describe("auth/oauth", () => {
       const diskLoginId = (await readStore()).credentials.oauth?.login_id;
       expect(diskLoginId).toBeTruthy();
       expect(refreshed.login_id).toBe(diskLoginId);
+    });
+
+    it("does not dispatch a device poll once sleep reaches expiresAt and tags timeout_unknown vs expired", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      let clock = 1_700_000_000_000;
+      const fetchSpy = vi.fn<typeof fetch>();
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+
+      // Remaining time (2s) < interval (5s): sleep reaches expiresAt -> must NOT dispatch fetch.
+      await expect(
+        pollIssuedDeviceAuthorization(
+          {
+            deviceCode: "dc-expiring",
+            userCode: "EXPI-0001",
+            verificationUri: "https://app.heygen.com/oauth/device",
+            interval: 5,
+            expiresAt: clock + 2_000,
+          },
+          {
+            now: () => clock,
+            sleepImpl: async (ms) => {
+              clock += ms;
+            },
+            fetchImpl: fetchSpy,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "expired" });
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // A fetch timeout where server outcome is unknown must tag pollOutcome="timeout_unknown".
+      const hangFetch: typeof fetch = (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+          );
+        });
+      await expect(
+        pollIssuedDeviceAuthorization(
+          {
+            deviceCode: "dc-timeout",
+            userCode: "TIME-0002",
+            verificationUri: "https://app.heygen.com/oauth/device",
+            interval: 1,
+            expiresAt: clock + 60_000,
+          },
+          {
+            now: () => clock,
+            sleepImpl: async () => {},
+            requestTimeoutMs: 10,
+            fetchImpl: hangFetch,
+          },
+        ),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "timeout_unknown" });
+    });
+
+    const issuedFor = (deviceCode: string) => ({
+      deviceCode,
+      userCode: "POLL-0001",
+      verificationUri: "https://app.heygen.com/oauth/device",
+      interval: 1,
+      expiresAt: Date.now() + 60_000,
+    });
+    const errno = (code: string) => Object.assign(new Error(`connect ${code}`), { code });
+    const pollOnce = async (fetchImpl: typeof fetch) => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      let clock = Date.now();
+      return pollIssuedDeviceAuthorization(issuedFor("dc-poll"), {
+        sleepImpl: async (ms) => {
+          clock += ms;
+        },
+        now: () => clock,
+        requestTimeoutMs: 50,
+        fetchImpl,
+      });
+    };
+
+    // fails without the fix: an unreadable 200 carried no outcome, so login released a possibly redeemed code.
+    it.each([
+      ["a body that is not JSON", "{not json"],
+      ["JSON without an access token", JSON.stringify({ token_type: "Bearer" })],
+    ])("tags a successful poll reply with %s as an unknown outcome", async (_label, body) => {
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(body, { status: 200 }));
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({
+        code: "DEVICE_AUTH_FAILED",
+        pollOutcome: "unknown",
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    });
+
+    // fails without the fix: every connection failure was transient, even one after the request went out.
+    it.each([
+      ["the connection dropped after sending", "ECONNRESET", "unknown"],
+      ["the host name did not resolve", "ENOTFOUND", "transient"],
+      ["the connection was refused", "ECONNREFUSED", "transient"],
+    ])("tags a poll where %s by its outcome", async (_label, code, outcome) => {
+      const cause = Object.assign(new Error(`connect ${code}`), { code });
+      await expect(
+        pollOnce(async () => {
+          throw new TypeError("fetch failed", { cause });
+        }),
+      ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: outcome });
+    });
+
+    // fails without the fix: a gateway error after the request went out released a code the server may have redeemed.
+    it.each([429, 502, 503, 504])(
+      "tags a bare HTTP %i poll reply as an unknown outcome",
+      async (status) => {
+        await expect(
+          pollOnce(async () => new Response("bad gateway", { status })),
+        ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: "unknown" });
+      },
+    );
+
+    // fails without the fix: the first text match in the chain chose DNS though the connection had dropped.
+    it.each([
+      [
+        "a reset over a lookup failure",
+        Object.assign(errno("ECONNRESET"), { cause: errno("ENOTFOUND") }),
+        "unknown",
+      ],
+      [
+        "refusals on every address",
+        new AggregateError([errno("ECONNREFUSED"), errno("ECONNREFUSED")]),
+        "transient",
+      ],
+      [
+        "a refusal and a reset",
+        new AggregateError([errno("ECONNREFUSED"), errno("ECONNRESET")]),
+        "unknown",
+      ],
+      ["a lookup failure named only in text", new Error("getaddrinfo ENOTFOUND api"), "unknown"],
+      [
+        "a refusal beside an uncoded error",
+        new AggregateError([errno("ECONNREFUSED"), new Error("?")]),
+        "unknown",
+      ],
+    ])(
+      "tags a poll that failed with %s by structured codes only",
+      async (_label, cause, outcome) => {
+        await expect(
+          pollOnce(async () => {
+            throw new TypeError("fetch failed", { cause });
+          }),
+        ).rejects.toMatchObject({ code: "DEVICE_AUTH_FAILED", pollOutcome: outcome });
+      },
+    );
+
+    // fails without the fix: a redirect was followed, so a later failure said nothing about the first send.
+    it("does not follow a redirect from the token endpoint, and treats it as unknown whatever it says", async () => {
+      const fetchImpl = vi.fn<typeof fetch>(
+        async () =>
+          new Response(JSON.stringify({ error: "authorization_pending" }), {
+            status: 307,
+            headers: { location: "https://elsewhere" },
+          }),
+      );
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({ pollOutcome: "unknown" });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+      expect(fetchImpl.mock.calls[0]?.[1]?.redirect).toBe("manual");
+    });
+
+    // fails without the fix: a pending answer outside RFC 8628's HTTP 400 marked the code idle.
+    it("counts authorization_pending as unredeemed only from an HTTP 400", async () => {
+      const reply = () => Response.json({ error: "authorization_pending" }, { status: 401 });
+      await expect(pollOnce(async () => reply())).rejects.toMatchObject({ pollOutcome: "unknown" });
+    });
+
+    it("limits resumed polling to thirty minutes even with an overlong saved deadline", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      let now = 0;
+      const issued = { ...issuedFor("dc-overlong"), expiresAt: 7_200_000, interval: 7200 };
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        pollIssuedDeviceAuthorization(issued, {
+          sleepImpl: async (ms) => {
+            now += ms;
+          },
+          now: () => now,
+          fetchImpl,
+        }),
+      ).rejects.toMatchObject({ pollOutcome: "expired" });
+      expect(now).toBe(1_800_000);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    // fails without the fix: the poll still went out after the code expired while its marker was written.
+    it("sends no poll when the code expires while the poll is being marked in flight", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const issued = issuedFor("dc-expiring");
+      let now = issued.expiresAt - 10_000;
+      const fetchImpl = vi.fn<typeof fetch>();
+      await expect(
+        pollIssuedDeviceAuthorization(issued, {
+          sleepImpl: async () => {},
+          now: () => now,
+          fetchImpl,
+          beforePoll: async () => {
+            now = issued.expiresAt;
+          },
+        }),
+      ).rejects.toMatchObject({ pollOutcome: "expired" });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it("marks a poll in flight before sending it and idle only after an unredeemed reply", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const events: string[] = [];
+      const replies = [
+        Response.json({ error: "authorization_pending" }, { status: 400 }),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-marks"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => {
+          events.push("send");
+          return replies.shift()!;
+        },
+        beforePoll: async () => void events.push("in flight"),
+        afterUnredeemedPoll: async () => void events.push("idle"),
+      });
+      expect(events).toEqual(["in flight", "send", "idle", "in flight", "send"]);
+    });
+
+    // fails without the fix: the handoff saved the code's first interval, not the slower one asked for.
+    it("hands the slower interval a slow_down asked for to the idle mark", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const marked: number[] = [];
+      const replies = [
+        Response.json({ error: "slow_down" }, { status: 429, headers: { "retry-after": "25" } }),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-slow"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => replies.shift()!,
+        afterUnredeemedPoll: async (interval: number) => void marked.push(interval),
+      });
+      expect(marked).toEqual([25]);
+    });
+
+    // fails without the fix: a Retry-After too large for a number saved an interval of Infinity.
+    it("keeps a slow_down interval finite and within the code's lifetime", async () => {
+      process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "client-a";
+      const { pollIssuedDeviceAuthorization } = await import("./oauth.js");
+      const marked: number[] = [];
+      const replies = [
+        Response.json(
+          { error: "slow_down" },
+          { status: 429, headers: { "retry-after": "9".repeat(400) } },
+        ),
+        Response.json({ access_token: "at", token_type: "Bearer" }),
+      ];
+      await pollIssuedDeviceAuthorization(issuedFor("dc-huge"), {
+        sleepImpl: async () => {},
+        fetchImpl: async () => replies.shift()!,
+        afterUnredeemedPoll: async (interval: number) => void marked.push(interval),
+      });
+      expect(marked).toHaveLength(1);
+      expect(marked[0]).toBeGreaterThan(0);
+      expect(marked[0]).toBeLessThanOrEqual(60);
+    });
+
+    // fails without the fix: the 429 status alone read as slow down, and the next poll redeemed the code.
+    it("keeps a request timeout as unknown when a 429 reply's body never arrives", async () => {
+      const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+        if (fetchImpl.mock.calls.length > 1) {
+          return new Response(JSON.stringify({ access_token: "late-at", token_type: "Bearer" }));
+        }
+        const body = new ReadableStream<Uint8Array>({
+          start(controller) {
+            init?.signal?.addEventListener("abort", () =>
+              controller.error(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+          },
+        });
+        return new Response(body, { status: 429 });
+      });
+      await expect(pollOnce(fetchImpl)).rejects.toMatchObject({
+        code: "DEVICE_AUTH_FAILED",
+        pollOutcome: "timeout_unknown",
+      });
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
     });
   });
 });

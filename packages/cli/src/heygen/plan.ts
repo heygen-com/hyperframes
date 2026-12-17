@@ -208,6 +208,7 @@ export async function signInToOwnSpace(
   try {
     stop.throwIfAborted();
     loginId = await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+      issuer,
       signal: stop,
       onAccepted: switching,
       ...(priorOAuth ? { priorOAuth } : {}),

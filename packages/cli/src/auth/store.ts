@@ -38,6 +38,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "token_type",
   "client_id",
   "token_endpoint",
+  "revoke_endpoint",
   "login_id",
   "revision",
 ]);
@@ -53,6 +54,8 @@ export interface OAuthTokens {
   token_type?: string;
   client_id?: string;
   token_endpoint?: string;
+  /** The revoke URL of the issuer this login was verified with. */
+  revoke_endpoint?: string;
   /** Set by each new sign-in and kept by refreshes: tells "refreshed" from "signed in again". */
   login_id?: string;
   /** New on every sign-in and refresh this CLI saves, kept by unrelated writes. */
@@ -116,7 +119,11 @@ async function readRawStoreBytes(path: string): Promise<Buffer | null> {
     return await fs.readFile(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw ErrInvalidStore(`unable to read ${path}: ${(err as Error).message}`);
+    throw new AuthError(
+      "INVALID_STORE",
+      `Credential file is unreadable: unable to read ${path}: ${(err as Error).message}`,
+      "Check the file permissions and try again.",
+    );
   }
 }
 
@@ -147,10 +154,11 @@ function serializeStoreRecord(credentials: Credentials | null, generationId: str
   return `${JSON.stringify(payload, null, 2)}\n`;
 }
 
-async function writeRecordAtomic(
+export async function writeRecordAtomic(
   target: string,
   body: string,
   signal?: AbortSignal,
+  beforeRename?: () => void,
 ): Promise<void> {
   await ensureDir(dirname(target));
   const tmp = `${target}.${process.pid}.${randomUUID()}.tmp`;
@@ -162,6 +170,7 @@ async function writeRecordAtomic(
     await fh.sync();
     await fh.close();
     if (signal?.aborted) signal.throwIfAborted();
+    beforeRename?.();
     await fs.rename(tmp, target);
     renamed = true;
   } finally {
@@ -217,6 +226,10 @@ function taggedEpochOf(generation: string): string | null {
   const id = generation.split(":")[0] ?? "";
   const slash = id.indexOf("/");
   return slash > 0 ? id.slice(0, slash) : null;
+}
+
+export function hasLogoutEpochTag(generation: string): boolean {
+  return taggedEpochOf(generation) !== null;
 }
 
 /** An untagged file's epoch comes from its exact bytes, so restoring identical old-format bytes restores it. */
@@ -290,13 +303,15 @@ type StoreChange = (
   currentGen: string,
 ) => Promise<Credentials | null | undefined>;
 
-async function verifyFence(fence: StoreFence, currentGen: string, path: string): Promise<void> {
+async function verifyFence(
+  fence: StoreFence,
+  currentGen: string,
+  read: () => Promise<ReadResult>,
+): Promise<void> {
   const expected = typeof fence === "string" ? fence : fence.expected;
   if (currentGen === expected) return;
   const allowed =
-    typeof fence !== "string" && fence.allowIf
-      ? await fence.allowIf(() => readStore(path), currentGen)
-      : false;
+    typeof fence !== "string" && fence.allowIf ? await fence.allowIf(read, currentGen) : false;
   if (!allowed) throw ErrLoginChanged();
 }
 
@@ -304,15 +319,22 @@ export async function updateStore(
   fence: StoreFence,
   change: StoreChange,
   path = credentialPath(),
-  opts: { signal?: AbortSignal; bumpLogoutEpoch?: boolean } = {},
+  opts: {
+    signal?: AbortSignal;
+    bumpLogoutEpoch?: boolean;
+    beforeRename?: () => void;
+    afterCommit?: () => Promise<void>;
+  } = {},
 ): Promise<string> {
   return withStoreLock(
     path,
     async () => {
       opts.signal?.throwIfAborted();
-      const currentGen = await storeGeneration(path);
-      await verifyFence(fence, currentGen, path);
-      const next = await change(() => readStore(path), currentGen);
+      const raw = await readRawStoreBytes(path);
+      const currentGen = generationFromRaw(raw);
+      const read = async () => parseRawStore(raw);
+      await verifyFence(fence, currentGen, read);
+      const next = await change(read, currentGen);
       if (next === undefined) return currentGen;
       const freshEpoch =
         opts.bumpLogoutEpoch === true ||
@@ -321,7 +343,14 @@ export async function updateStore(
       const newId = nextGenerationId(currentGen, freshEpoch);
       const body = serializeStoreRecord(next, newId);
       const committedGen = generationOf(newId, body);
-      await writeRecordAtomic(path, body, opts.signal);
+      await writeRecordAtomic(path, body, opts.signal, opts.beforeRename);
+      if (opts.afterCommit) {
+        try {
+          await opts.afterCommit();
+        } catch {
+          // Commit point already landed at fs.rename; never fail on best-effort post-commit cleanup.
+        }
+      }
       return committedGen;
     },
     opts.signal,
@@ -397,7 +426,25 @@ async function releaseOwnedLock(lockPath: string, mine: string): Promise<void> {
   }
 }
 
-async function withStoreLock<T>(
+export type LockOwnerState = "live" | "dead" | "unverifiable";
+
+export async function createLockOwner(): Promise<string> {
+  const scope = await computeLockScope();
+  return `${process.pid}:${await processStartId(process.pid)}:${scope}:${randomUUID()}`;
+}
+
+export async function classifyLockOwner(owner: string): Promise<LockOwnerState> {
+  return await classifyOwnerWithScope(owner, await computeLockScope());
+}
+
+export async function withCredentialStoreLock<T>(
+  task: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  return await withStoreLock(credentialPath(), task, signal);
+}
+
+export async function withStoreLock<T>(
   path: string,
   task: () => Promise<T>,
   signal?: AbortSignal,
@@ -422,13 +469,6 @@ async function withStoreLock<T>(
   } finally {
     await releaseOwnedLock(lock, mine);
   }
-}
-
-export async function withCredentialStoreLock<T>(
-  task: () => Promise<T>,
-  signal?: AbortSignal,
-): Promise<T> {
-  return await withStoreLock(credentialPath(), task, signal);
 }
 
 async function ensureReadableLockMode(fh: fs.FileHandle, target: string): Promise<void> {
@@ -497,19 +537,31 @@ async function isDeadLinuxProcess(pid: number, recordedStart: string): Promise<b
   return proc.startId !== "0" && proc.startId !== recordedStart;
 }
 
-async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
-  if (scope === "unverified") return false;
+function parseScopedOwner(owner: string, scope: string): { pid: number; startId: string } | null {
+  if (scope === "unverified") return null;
   const match = LOCK_OWNER_RE.exec(owner.trim());
-  if (!match || match[3] !== scope) return false;
+  if (!match || match[3] !== scope) return null;
   const pid = Number(match[1]);
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  return { pid, startId: match[2]! };
+}
+
+async function classifyOwnerWithScope(owner: string, scope: string): Promise<LockOwnerState> {
+  const parsed = parseScopedOwner(owner, scope);
+  if (!parsed) return "unverifiable";
   try {
-    process.kill(pid, 0);
+    process.kill(parsed.pid, 0);
   } catch (err) {
-    return (err as NodeJS.ErrnoException).code === "ESRCH";
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return "dead";
+    return code === "EPERM" ? "live" : "unverifiable";
   }
-  if (process.platform !== "linux") return false;
-  return await isDeadLinuxProcess(pid, match[2]!);
+  if (process.platform !== "linux") return "live";
+  return (await isDeadLinuxProcess(parsed.pid, parsed.startId)) ? "dead" : "live";
+}
+
+async function isDeadOwner(owner: string, scope: string): Promise<boolean> {
+  return (await classifyOwnerWithScope(owner, scope)) === "dead";
 }
 
 const storeBusy = (lock: string) => {
@@ -846,6 +898,7 @@ function assignOptionalStrings(
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
+  ["revoke_endpoint", "non_empty"],
   ["login_id", "non_empty"],
   ["revision", "non_empty"],
   ["refresh_token", "header_safe"],
@@ -1014,6 +1067,7 @@ const SERIALIZED_OAUTH_KEYS = [
   "token_type",
   "client_id",
   "token_endpoint",
+  "revoke_endpoint",
   "login_id",
   "revision",
 ] as const;

@@ -206,10 +206,9 @@ async function bestEffortRevokeRotated(
   const extraAccess = changedToken(removed.access_token, alreadyRevoked?.access_token);
   if (!extraRefresh && !extraAccess) return revoked;
   const rotated = await bestEffortRevoke({
+    ...removed,
     access_token: extraAccess ?? "",
     refresh_token: extraRefresh,
-    client_id: removed.client_id,
-    token_endpoint: removed.token_endpoint,
   });
   return revoked && rotated;
 }
@@ -246,8 +245,8 @@ function noteUnconfirmedRevoke(revoked: boolean): void {
 async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<boolean> {
   if (!oauth) return true;
   try {
-    const { access_token, refresh_token, client_id, token_endpoint } = oauth;
-    const identity = { client_id, token_endpoint };
+    const { access_token, refresh_token, client_id, token_endpoint, revoke_endpoint } = oauth;
+    const identity = { client_id, token_endpoint, revoke_endpoint };
     const refreshed =
       !refresh_token ||
       (await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity }));
