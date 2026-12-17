@@ -12,6 +12,7 @@ import {
   statSync,
 } from "node:fs";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import { queryIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import AdmZip from "adm-zip";
 import ignore, { type Ignore } from "ignore";
 import { projectIgnore } from "@hyperframes/lint";
@@ -855,7 +856,7 @@ export function rewriteHtmlAttributes(
   const attrs = options.attrs ?? ["src", "href"];
   const selector = options.selector ?? attrs.map((attr) => `[${attr}]`).join(", ");
   let modified = false;
-  for (const el of document.querySelectorAll(selector)) {
+  for (const el of queryIncludingTemplates(document, selector)) {
     for (const attr of attrs) {
       const val = (el.getAttribute(attr) || "").trim();
       if (!val) continue;
@@ -875,7 +876,7 @@ export function rewriteStyleBlocks(
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const styleEl of document.querySelectorAll("style")) {
+  for (const styleEl of queryIncludingTemplates(document, "style")) {
     const css = styleEl.textContent || "";
     if (!css.includes("url(")) continue;
     const result = rewriteCssUrls(css, referrerAbsDir, entryPath, resolveTarget);
@@ -884,7 +885,7 @@ export function rewriteStyleBlocks(
       modified = true;
     }
   }
-  for (const el of document.querySelectorAll("[style]")) {
+  for (const el of queryIncludingTemplates(document, "[style]")) {
     const style = el.getAttribute("style") || "";
     if (!style.includes("url(")) continue;
     const result = rewriteCssUrls(style, referrerAbsDir, entryPath, resolveTarget);
@@ -903,7 +904,7 @@ function rewriteHtmlSrcsets(
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const el of document.querySelectorAll("[srcset]")) {
+  for (const el of queryIncludingTemplates(document, "[srcset]")) {
     const srcset = el.getAttribute("srcset");
     if (!srcset) continue;
     const rewritten = rewriteSrcsetUrls(srcset, (url) => {

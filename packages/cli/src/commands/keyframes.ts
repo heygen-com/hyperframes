@@ -3,7 +3,7 @@ import { defineCommand } from "../utils/defineCommand.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
-import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import { rootsIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
 import {
   parseGsapTimelines,
@@ -115,30 +115,14 @@ interface SurfacedComposition {
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
 
-// <template> content lives in an inert DocumentFragment that document-level
-// querySelectorAll does not traverse — and sub-compositions are REQUIRED to wrap
-// markup + script in <template>. Query the document and every template fragment
-// (including templates nested inside another template's fragment, walked
-// iteratively), or template-wrapped compositions surface zero tweens/keyframes.
-// Ordering contract: document-level matches come first, then template contents
-// in discovery order — NOT strict source order when a file mixes top-level and
-// template scripts. Spec-conformant sub-compositions keep everything in one
-// template, so mixed files only need to parse, not preserve interleaving.
-function compositionRoots(html: string): Array<{ querySelectorAll(s: string): Iterable<Element> }> {
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const roots: Array<{ querySelectorAll(s: string): Iterable<Element> }> = [doc];
-  const queue = Array.from(doc.querySelectorAll("template"));
-  while (queue.length > 0) {
-    const content = templateContent(queue.shift()!);
-    if (!content) continue;
-    roots.push(content);
-    queue.push(...Array.from(content.querySelectorAll("template")));
-  }
-  return roots;
+// Sub-compositions are REQUIRED to wrap markup + script in <template>, which document-level querySelectorAll
+// never enters. Document-level matches come first, then template contents in discovery order.
+function compositionRoots(html: string): ParentNode[] {
+  return rootsIncludingTemplates(new DOMParser().parseFromString(html, "text/html"));
 }
 
 function queryIncludingTemplates(html: string, selector: string): Element[] {
-  return compositionRoots(html).flatMap((root) => Array.from(root.querySelectorAll(selector)));
+  return compositionRoots(html).flatMap((root) => [...root.querySelectorAll(selector)]);
 }
 
 function inlineScriptText(html: string): string {

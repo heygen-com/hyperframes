@@ -39,6 +39,8 @@
 import {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
+  rootsIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
@@ -49,6 +51,8 @@ import {
 export {
   collectExternalCompositionReferences,
   isHtmlTemplate,
+  queryIncludingTemplates,
+  rootsIncludingTemplates,
   resolveBundleSourceDir,
   resolveBundleSubCompositionPath,
   templateContent,
