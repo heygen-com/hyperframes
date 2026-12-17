@@ -1,8 +1,17 @@
+import { MAX_COMPOSITION_HTML_BYTES } from "@hyperframes/core/compiler/composition-size-limit";
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  truncateSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stampProjectHfIds, stampProjectHfIdsAsync } from "./hfIdPersist.js";
+import { stampFileHfIds, stampProjectHfIds, stampProjectHfIdsAsync } from "./hfIdPersist.js";
 
 const PAGE = '<main data-composition-id="c"><div class="clip"><span>Hi</span></div></main>';
 const dirs: string[] = [];
@@ -52,3 +61,26 @@ describe("stampProjectHfIdsAsync", () => {
     );
   });
 });
+
+it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
+  "skips an oversized page without recording it or missing a neighboring page with %s",
+  async (stamp) => {
+    const dir = project(2);
+    const oversized = join(dir, "p0.html");
+    truncateSync(oversized, MAX_COMPOSITION_HTML_BYTES + 1);
+    const boundary = join(dir, "boundary.html");
+    writeFileSync(boundary, "");
+    truncateSync(boundary, MAX_COMPOSITION_HTML_BYTES);
+    await stamp(dir);
+    const record = JSON.parse(
+      readFileSync(join(dir, ".hyperframes", "hf-ids-stamped.json"), "utf8"),
+    );
+    expect(Object.keys(record).sort()).toEqual(["boundary.html", "p1.html"]);
+    expect(readFileSync(join(dir, "p1.html"), "utf8")).toContain("data-hf-id");
+    expect(stampFileHfIds(oversized)).toBeNull();
+    expect(statSync(oversized).size).toBe(MAX_COMPOSITION_HTML_BYTES + 1);
+    writeFileSync(oversized, PAGE);
+    await stamp(dir);
+    expect(readFileSync(oversized, "utf8")).toContain("data-hf-id");
+  },
+);
