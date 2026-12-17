@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SCENE_START_WINDOW_MS,
   CHECK_RUNTIME_SOURCE,
+  FROZEN_SCENE_START_MS,
   SLOW_SCENE_START_MS,
   DELAYED_START_MS,
   judgeSceneStarts,
@@ -44,18 +45,19 @@ const page = (over: Partial<PageSceneStarts>): PageSceneStarts => ({
 });
 
 describe("slowSceneStarts", () => {
-  it("fails only the scenes that stall on a hardware WebGL run", () => {
+  it("fails scenes that freeze for a second on a hardware WebGL run, and warns below that", () => {
     const run = page({
       seeks: [
         { time: 0, at: 0 },
         { time: 3, at: 3100 },
         { time: 6, at: 6100 },
       ],
-      scripts: [own(10, 2000), own(3110, 1100), own(6110, 300)],
+      scripts: [own(10, 2000), own(3110, 1100), own(6110, FROZEN_SCENE_START_MS - 1)],
     });
     expect(slowSceneStarts([run]).map(slowSceneStartMessage)).toMatchObject([
       { severity: "error", time: 0 },
       { severity: "error", time: 3 },
+      { severity: "warning", time: 6 },
     ]);
     expect(slowSceneStarts([{ ...run, renderer: "SwiftShader" }])).toEqual([]);
   });

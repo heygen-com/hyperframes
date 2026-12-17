@@ -2,6 +2,8 @@ import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document
 
 /** A scene's own start work past this freezes its preview visibly: about the longest a viewer waits on a still. */
 export const SLOW_SCENE_START_MS = 300;
+/** A stall this long fails the check: the margin over the warning keeps the exit code off the machine's speed. */
+export const FROZEN_SCENE_START_MS = 1000;
 /** Scripts starting this soon after a scene's first seek are its start, counted whole; later work is drawing. */
 export const SCENE_START_WINDOW_MS = 2000;
 /** How long past the last scene entry the check reads: start work after a fetch mostly runs by then. */
@@ -278,10 +280,11 @@ export function slowSceneStarts(pages: PageSceneStarts[]): SlowSceneStart[] {
 }
 
 export function slowSceneStartMessage(slow: SlowSceneStart) {
+  const severity: "error" | "warning" = slow.ownMs >= FROZEN_SCENE_START_MS ? "error" : "warning";
   const seconds = (slow.ownMs / 1000).toFixed(1);
   return {
     code: "slow_scene_start",
-    severity: "error" as const,
+    severity,
     time: slow.scene.start,
     message: `Scene "${slow.scene.label}" blocks the page for ${seconds} s when it starts, mostly in ${slow.heaviest}, so the preview freezes there.`,
     fixHint:
