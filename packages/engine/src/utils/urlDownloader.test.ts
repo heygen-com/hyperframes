@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import {
   _setHostClockForTests,
   forgetHostPauses,
+  hostServed,
   pauseHost,
   pauseKey,
 } from "./downloadRetryWait.js";
@@ -617,6 +618,44 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     await expect(second).rejects.toMatchObject({ status: 429 });
     await expect(first).rejects.toMatchObject({ kind: "http_transient", status: 429 });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  // fails without the fix: others refused and served in turn kept a held download waiting with no end.
+  it("a held download gives up after 30 s of its own waiting, though the host keeps serving others", async () => {
+    vi.useRealTimers();
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    let now = 0;
+    _setHostClockForTests(() => now);
+    const fetchMock = vi.fn().mockResolvedValue(new Response("complete"));
+    stubFetch(fetchMock);
+    const key = pauseKey("https://cdn.example/clips/held.mp4");
+    pauseHost(key, 10, { status: 429 });
+    let ticks = 0;
+    const others = setInterval(() => {
+      now += 1_000;
+      if ((ticks += 1) > 60) return;
+      pauseHost(key, 10, { status: 429 });
+      hostServed(key, now - 1);
+    }, 5);
+    const onTelemetry = vi.fn();
+
+    try {
+      await expect(
+        downloadToTemp(
+          "https://cdn.example/clips/held.mp4",
+          makeTempDir(),
+          1_000,
+          undefined,
+          undefined,
+          { onTelemetry },
+        ),
+      ).rejects.toMatchObject({ status: 429 });
+    } finally {
+      clearInterval(others);
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onTelemetry).toHaveBeenCalledWith(expect.objectContaining({ outcome: "held_back" }));
+    expect(now).toBeLessThan(32_000);
   });
 
   // fails without the fix: the download that used up the host's 30 s announced a retry the gate then refused.

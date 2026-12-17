@@ -102,6 +102,13 @@ describe("hostGate", () => {
     expect(hostGate("cdn.example", 33_500)).toEqual({ waitMs: 500 });
   });
 
+  it("a success whose request went out before the streak began leaves its start alone", () => {
+    pauseHost("cdn.example", 1_000, { status: 429 }, 10_000);
+    hostServed("cdn.example", 5_000);
+    pauseHost("cdn.example", 1_000, { status: 429 }, 36_000);
+    expect(hostGate("cdn.example", 36_500), "26 s of refusing, not 31").toEqual({ waitMs: 500 });
+  });
+
   // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
   it("keeps the longer of two pauses: a later short one does not shorten it", () => {
     pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);

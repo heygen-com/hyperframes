@@ -1760,10 +1760,11 @@ async function waitForHost(
   options: UrlDownloadOptions,
 ): Promise<void> {
   const spread = spreadSoHeldDownloadsDoNotAskAtOnce();
+  const heldSince = pauseClock();
   // Another download may pause the host for longer while this one sleeps: ask again after every wait.
   for (;;) {
     if (signal?.aborted) return;
-    const gate = hostGate(host);
+    const gate = hostGate(host, pauseClock(), heldSince);
     if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
     if (gate.waitMs === 0) return;
     await pause(gate.waitMs + spread, signal);

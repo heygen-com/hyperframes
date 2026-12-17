@@ -72,6 +72,7 @@ export function _setHostClockForTests(replacement?: () => number): void {
 export function hostGate(
   host: string | undefined,
   now = clock(),
+  heldSince = now,
 ): { waitMs: number } | { refusal: HostRefusal } {
   const pause = host === undefined ? undefined : pauses.get(host);
   if (!pause) return { waitMs: 0 };
@@ -80,7 +81,8 @@ export function hostGate(
     return { waitMs: 0 };
   }
   const left = pause.until - now;
-  if (pause.lastAt - pause.firstAt >= REFUSING_BUDGET_MS || left > MAX_WAIT_MS) {
+  const waitedTooLong = now + left - heldSince > REFUSING_BUDGET_MS;
+  if (pause.lastAt - pause.firstAt >= REFUSING_BUDGET_MS || left > MAX_WAIT_MS || waitedTooLong) {
     return { refusal: pause.refusal };
   }
   return { waitMs: Math.max(0, left) };
