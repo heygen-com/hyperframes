@@ -267,13 +267,12 @@ async function isExistingLivePending(
   clock: () => number,
 ): Promise<boolean> {
   if (isConsumedForCurrentSession(existing, currentGen, credentials?.oauth)) return false;
-  if (!matchesCurrentIssuer(existing)) return false;
   if (!isPendingCurrent(existing, currentGen, credentials)) return false;
   if (existing.claimedBy) {
     const state = await classifyLockOwner(existing.claimedBy);
     if (state !== "dead") return clock() < deadlineOf(existing);
   }
-  return existing.expiresAt > clock();
+  return matchesCurrentIssuer(existing) && existing.expiresAt > clock();
 }
 
 export async function savePendingDeviceLogin(
@@ -345,6 +344,19 @@ async function evaluateClaimedOrUnclaimed(
   return { status: "claimed", pending: claimed };
 }
 
+async function handleOtherIssuer(
+  pending: PendingDeviceLogin,
+  currentGen: string,
+  credentials: Credentials | undefined,
+  clock: () => number,
+): Promise<ClaimPendingResult> {
+  if (await isExistingLivePending(pending, currentGen, credentials, clock)) {
+    return { status: "in_progress", pending };
+  }
+  await retireRefusedPending();
+  return { status: "config_mismatch", pending };
+}
+
 /** Claim the pending handoff under the store lock; enforces one `commitDeadline` and 3-state owner liveness. */
 export async function claimPendingDeviceLogin(
   now?: number | (() => number),
@@ -366,8 +378,7 @@ export async function claimPendingDeviceLogin(
       return { status: "consumed", pending: parsed, credentials: store.credentials };
     }
     if (!matchesCurrentIssuer(parsed)) {
-      await retireRefusedPending();
-      return { status: "config_mismatch", pending: parsed };
+      return handleOtherIssuer(parsed, currentGen, store?.credentials, clock);
     }
     if (!isPendingCurrent(parsed, currentGen, store?.credentials)) {
       await retireRefusedPending();
