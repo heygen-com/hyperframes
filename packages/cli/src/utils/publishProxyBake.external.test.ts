@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
 import { probeAssetCodec } from "@hyperframes/studio-server/media-codec-map";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildPublishFileMap } from "./publishProject.js";
@@ -80,4 +81,43 @@ it("keeps a playable video distinct from a converted video with a literal percen
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it("an interrupted publish removes its staged copy before exit", () => {
+  const child = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "-e",
+      `
+    import fs from "node:fs/promises";
+    import {syncBuiltinESMExports} from "node:module";
+    import {dirname} from "node:path";
+    import {registerRootExitRequester} from "./src/utils/commandResult.ts";
+    registerRootExitRequester(code => {process.exitCode = code});
+    const write = fs.writeFile;
+    fs.writeFile = async (path, bytes, options) => {
+      await write(path, bytes, options);
+      console.log(dirname(path));
+      process.emit("SIGTERM");
+    };
+    syncBuiltinESMExports();
+    const {bakeMediaProxies} = await import("./src/utils/publishProxyBake.ts");
+    const files = new Map([["index.html", Buffer.from('<video src="_ext/clip.mp4"></video>')], ["_ext/clip.mp4", Buffer.from("input")]]);
+    try {
+      await bakeMediaProxies(process.cwd(), files);
+      console.log("would upload");
+    } catch (error) {
+      if (error.name !== "AbortError") throw error;
+    }
+  `,
+    ],
+    { encoding: "utf8", cwd: new URL("../../", import.meta.url), timeout: 30000 },
+  );
+  expect(child.status, child.stderr).toBe(143);
+  expect(child.stdout).not.toContain("would upload");
+  expect(child.stdout.trim()).toContain("hf-publish-video-");
+  expect(existsSync(child.stdout.trim())).toBe(false);
 });

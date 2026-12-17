@@ -84,11 +84,27 @@ type Source = {
   sourcePath: string;
   variant: ReturnType<typeof proxyVariantFor>;
 };
-async function bakeStagedVideos(
-  external: Map<string, Buffer>,
-  bake: (root: string, sources: Source[]) => Promise<void>,
-) {
+type Bake = (root: string, sources: Source[], signal?: AbortSignal) => Promise<void>;
+
+async function bakeStagedVideos(external: Map<string, Buffer>, bake: Bake) {
   if (!external.size) return;
+  const { onStopSignal, registerBrowserSessionCleanup } = await import("../browser/launch.js");
+  const stop = new AbortController();
+  const unregister = registerBrowserSessionCleanup(async () => {
+    await Promise.allSettled([work]);
+  });
+  const forgetStop = onStopSignal(() => stop.abort());
+  const work = convertStagedVideos(external, bake, stop.signal);
+  try {
+    await work;
+    stop.signal.throwIfAborted();
+  } finally {
+    forgetStop();
+    unregister();
+  }
+}
+
+async function convertStagedVideos(external: Map<string, Buffer>, bake: Bake, signal: AbortSignal) {
   const root = await mkdtemp(join(tmpdir(), "hf-publish-video-"));
   try {
     const sources: Source[] = [];
@@ -99,12 +115,14 @@ async function bakeStagedVideos(
         root,
         String(id++) + (/^\.[a-z0-9]{1,12}$/i.test(ext) ? ext : ".mp4"),
       );
-      await writeFile(sourcePath, bytes, { flag: "wx", mode: 0o600 });
+      await writeFile(sourcePath, bytes, { flag: "wx", mode: 0o600, signal });
+      signal.throwIfAborted();
       const facts = await probeAssetCodec(sourcePath, undefined, new Map());
+      signal.throwIfAborted();
       if (facts?.browserHostile)
         sources.push({ pathname: "/" + key, sourcePath, variant: proxyVariantFor(facts) });
     }
-    await bake(root, sources);
+    await bake(root, sources, signal);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -158,9 +176,10 @@ export async function bakeMediaProxies(
 
   const external = stagedVideos(absProjectDir, htmlEntries, fileContents);
   const proxyByArchiveKey = new Map<string, string>();
-  async function bake(root: string, sources: Source[]) {
+  async function bake(root: string, sources: Source[], signal?: AbortSignal) {
     if (!sources.length) return;
-    const results = await resolveProxies(root, sources);
+    const results = await resolveProxies(root, sources, undefined, undefined, signal);
+    signal?.throwIfAborted();
     await Promise.all(
       sources.map(async ({ pathname }, index) => {
         const result = results[index]!;
