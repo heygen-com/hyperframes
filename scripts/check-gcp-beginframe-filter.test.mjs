@@ -12,7 +12,7 @@ const read = (path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf
 
 // Any copy line this can't list fails the test instead of dropping out of the check.
 const READABLE_COPY = /^COPY (?:--(?:chown|chmod|link)\S*\s+)*([^[$\\]+) [^\s\\]+$/;
-const NOT_FROM_CONTEXT = /^COPY (?:--\S+\s+)*(?:--from=|(?:<<\S+\s+)+\S+$)/;
+const NOT_FROM_CONTEXT = /^COPY (?:--\S+\s+)*(?:--from=|(?:<<\S+\s+)+[^\s\\]+$)/;
 const MAY_COPY = (line) => /^\s*(?:COPY|ADD)\b/i.test(line) || line.includes("--mount=");
 
 function stageSources() {
