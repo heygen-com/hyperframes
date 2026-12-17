@@ -12,6 +12,7 @@ import {
   PageScriptBusyError,
 } from "../../../../../engine/src/services/pageResponsiveness.js";
 import { CaptureStageError, getCaptureStageBrowserConsole } from "../captureStageError.js";
+import { encoderFailureError } from "../encoderInterruption.js";
 import { createCapturePlan } from "../capturePlan.js";
 import { ObservedCaptureModes } from "../perfSummary.js";
 import type { CaptureHdrStageInput } from "./captureHdrStage.js";
@@ -23,6 +24,7 @@ type MinimalEngineConfig = {
   lowMemoryMode?: boolean;
 };
 
+let encoderExited = false;
 const writeFrame = mock((_buffer: Buffer) => true);
 const closeEncoder = mock(async () => ({
   success: true,
@@ -33,7 +35,7 @@ const closeEncoder = mock(async () => ({
 const spawnStreamingEncoder = mock(async () => ({
   writeFrame,
   close: closeEncoder,
-  getExitStatus: () => "success",
+  getExitStatus: () => (encoderExited ? "error" : "success"),
   getExitError: () => undefined,
 }));
 let failCaptureFrameToBuffer = false;
@@ -811,6 +813,22 @@ function createInput(cfg: MinimalEngineConfig) {
 }
 
 describe("runCaptureStreamingStage", () => {
+  it("keeps a sequential encoder exit when the page goes busy during the write", async () => {
+    const session = fakeSession(false);
+    writeFrame.mockImplementationOnce(() => {
+      Object.assign(session, { pageUnresponsive: new PageScriptBusyError(5_000) });
+      throw encoderFailureError("Streaming encoder exited", { error: "disk full" });
+    });
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    await expect(
+      runCaptureStreamingStage({
+        ...createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 }),
+        probeSession: session as never,
+        totalFrames: 1,
+      }),
+    ).rejects.toThrow(/Streaming encoder exited/);
+  });
+
   it("passes the resolved engine config to spawnStreamingEncoder", async () => {
     failCaptureFrameToBuffer = false;
     failInitializeSession = false;
@@ -992,6 +1010,27 @@ describe("runCaptureStreamingStage", () => {
 
     expect((caught as Error).name).not.toBe("ParallelCaptureStallError");
     expect((caught as Error).message).toContain("kept the page busy");
+  });
+
+  it("keeps an encoder exit between writes when the worker reports a busy page", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const base = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+    scriptedPoolFailure = (hooks) => {
+      encoderExited = true;
+      return rejectWithBusyPage(hooks);
+    };
+    try {
+      await expect(
+        runCaptureStreamingStage({
+          ...base,
+          totalFrames: 100,
+          plan: { ...base.plan, workerCount: 2, forceParallelStream: true },
+        }),
+      ).rejects.toThrow(/Streaming encoder exited/);
+    } finally {
+      encoderExited = false;
+      scriptedPoolFailure = undefined;
+    }
   });
 
   it("fails on the busy page the pool names, though its own stall timer never fired", async () => {

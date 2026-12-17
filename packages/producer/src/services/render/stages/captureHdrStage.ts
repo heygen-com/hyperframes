@@ -50,7 +50,6 @@ import {
   getEncoderPreset,
   initTransparentBackground,
   initializeSession,
-  sessionFailure,
 } from "@hyperframes/engine";
 import { spawnCaptureEncoder } from "./captureEncoder.js";
 import { fpsToNumber } from "@hyperframes/core";
@@ -77,7 +76,7 @@ import {
 import { partitionTransitionFrames, shouldUseHybridLayeredPath } from "./captureHdrFrameShared.js";
 import { runSequentialLayeredFrameLoop } from "./captureHdrSequentialLoop.js";
 import { runHybridLayeredFrameLoop } from "./captureHdrHybridLoop.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { captureFailureBeforeClose, wrapCaptureStageError } from "../captureStageError.js";
 import { encoderFailureError } from "../encoderInterruption.js";
 import {
   createSessionInitBudget,
@@ -481,7 +480,11 @@ export async function runCaptureHdrStage(
     videoEncoder = hdrEncodeResult.encoder;
   } catch (error) {
     lastBrowserConsole = domSession.browserConsoleBuffer;
-    const cause = inHybridLoop ? error : sessionFailure(domSession, error);
+    const cause = captureFailureBeforeClose(
+      error,
+      hdrEncoder,
+      inHybridLoop ? undefined : domSession,
+    );
     throw wrapCaptureStageError(cause, lastBrowserConsole);
   } finally {
     if (hdrEncoder && !hdrEncoderClosed) {

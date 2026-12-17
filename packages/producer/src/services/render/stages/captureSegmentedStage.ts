@@ -35,14 +35,13 @@ import {
   type StreamingEncoder,
   type StreamingEncoderResult,
   type VideoEncoderSettings,
-  sessionFailure,
   isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { ObservedCaptureModes } from "../perfSummary.js";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { wrapCaptureStageError } from "../captureStageError.js";
+import { captureFailureBeforeClose, wrapCaptureStageError } from "../captureStageError.js";
 import { ensureFrameWritten } from "./captureHdrFrameShared.js";
 import { reportFrameProgress, streamingCaptureProgress } from "../shared.js";
 import { encoderFailureError } from "../encoderInterruption.js";
@@ -240,14 +239,14 @@ async function captureSegmentFrames(
         },
         ctx.abortSignal,
       ));
+      await verifyDrawElementSample(ctx.session, i, buffer, {
+        log: ctx.log,
+        verifyMinDb: ctx.verifyMinDb,
+      });
     } catch (error) {
       if (ctx.abortSignal?.aborted) ctx.assertNotAborted();
-      throw error;
+      throw captureFailureBeforeClose(error, encoder, ctx.session);
     }
-    await verifyDrawElementSample(ctx.session, i, buffer, {
-      log: ctx.log,
-      verifyMinDb: ctx.verifyMinDb,
-    });
     ensureFrameWritten(await encoder.writeFrame(buffer), i, encoder);
     ctx.job.framesRendered = i + 1;
     lastProgressAt = Date.now();
@@ -656,13 +655,7 @@ async function runOneSegment(
     addSegmentEncode(run.totals, await captureSegment(worker.ctx, segment));
   } catch (err) {
     if (err instanceof SegmentEncoderSpawnError) return onSegmentSpawnFailure(run, err, segment);
-    await retryAfterTargetLoss(
-      run,
-      worker,
-      sessionFailure(worker.ctx.session, err),
-      segment,
-      segmentPath,
-    );
+    await retryAfterTargetLoss(run, worker, err, segment, segmentPath);
   }
   worker.sessionSegments += 1;
   return "done";

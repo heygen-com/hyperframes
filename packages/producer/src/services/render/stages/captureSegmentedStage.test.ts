@@ -709,6 +709,30 @@ describe("runCaptureSegmentedStage", () => {
     expect(closeCaptureSession.mock.calls.map((c) => c[0])).toContain(input.probeSession);
   });
 
+  it("keeps a segment encoder failure when the page goes busy during close", async () => {
+    const input = fakeStageInput({ totalFrames: 2 });
+    await expect(
+      runCaptureSegmentedStage({
+        ...input,
+        segmentFrames: 2,
+        deps: {
+          captureFrame: async () => ({ buffer: Buffer.alloc(4) }),
+          spawnEncoder: async () => ({
+            writeFrame: async () => true,
+            close: async () => {
+              Object.assign(input.probeSession, {
+                pageUnresponsive: new PageScriptBusyError(5_000),
+              });
+              return { success: false, durationMs: 1, fileSize: 0, error: "disk full" };
+            },
+            getExitStatus: () => "error" as const,
+            getExitError: () => "disk full",
+          }),
+        },
+      }),
+    ).rejects.toThrow(/disk full/);
+  });
+
   it("throws when a later encoder fails to close cleanly", async () => {
     // A later segment cannot fall back: earlier segments are already encoded,
     // so the failure has to surface rather than silently drop frames.

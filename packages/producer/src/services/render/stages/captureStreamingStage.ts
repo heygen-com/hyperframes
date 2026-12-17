@@ -76,14 +76,17 @@ import {
   initializeSession,
   prepareCaptureSessionForReuse,
   PageScriptBusyError,
-  sessionFailure,
   createStallClock,
   isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
+import {
+  CaptureStageError,
+  captureFailureBeforeClose,
+  wrapCaptureStageError,
+} from "../captureStageError.js";
 import {
   type ObservedCaptureModes,
   pushWorkerDedupPerfs,
@@ -1193,7 +1196,10 @@ export async function runCaptureStreamingStage(
           ) {
             if (!segmentPool && parallelQueue.isWriting())
               await parallelQueue.waitForInFlightWrite();
-            throw poolFailure(stageOwnError ?? err, lastBrowserConsole);
+            throw poolFailure(
+              captureFailureBeforeClose(stageOwnError ?? err, streamingEncoder),
+              lastBrowserConsole,
+            );
           }
           const drainFailure =
             poolChoseDrainError && isPageBusyOnly(parallelDrainError) ? err : parallelDrainError;
@@ -1447,7 +1453,7 @@ export async function runCaptureStreamingStage(
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
         } catch (caught) {
-          const error = sessionFailure(session, caught);
+          const error = captureFailureBeforeClose(caught, streamingEncoder, session);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);
