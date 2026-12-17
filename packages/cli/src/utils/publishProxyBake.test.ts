@@ -121,6 +121,31 @@ describe("bakeMediaProxies", () => {
     expect(manifest).toEqual({ proxied: ["/clip.mp4"], skippedAlpha: [], failed: [] });
   });
 
+  it("rewrites a hostile video inside a sub-composition's <template>, nested templates included", async () => {
+    mocks.scanProjectMediaCodecMap.mockResolvedValue({
+      "/clip.mp4": { codecName: "hevc", browserHostile: true, representativeMime: "video/mp4" },
+    });
+    mocks.resolveProxy.mockResolvedValue(tmpProxyFile("PROXY_H264_BYTES"));
+    const video = `<video src="clip.mp4" muted></video>`;
+    const fileContents = new Map<string, Buffer>([
+      [
+        "scene.html",
+        indexHtml(
+          `<template>${video}<template><video SrC="clip.mp4#t=1,3"></video><video src="clip.mp4?v={{version}}/foo/../bar"></video></template></template>`,
+        ),
+      ],
+      ["clip.mp4", Buffer.from("ORIGINAL_HEVC_BYTES", "utf-8")],
+    ]);
+
+    await bakeMediaProxies(PROJECT_DIR, fileContents);
+
+    const html = fileContents.get("scene.html")!.toString("utf-8");
+    expect(html).not.toContain('src="clip.mp4"');
+    expect(html.toLowerCase().split(`src="${PROXY_ARCHIVE_PREFIX}/`)).toHaveLength(4);
+    expect(html).toContain('#t=1,3"');
+    expect(html).toContain('?v={{version}}/foo/../bar"');
+  });
+
   it("never rewrites an <audio> sharing the hostile video's src; the original file stays for it", async () => {
     mocks.scanProjectMediaCodecMap.mockResolvedValue({
       "/clip.mp4": { codecName: "hevc", browserHostile: true, representativeMime: "video/mp4" },

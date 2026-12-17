@@ -104,6 +104,7 @@ describe("offloadHeavyMedia", () => {
       `<style>.bg { background: url("media/bg.png"); }</style>` +
         `<video src="media/clip.mp4" poster="media/bg.png"><source src="./media/clip.mp4" /></video>` +
         `<img srcset="media/bg.png 1x, media/small.png 2x" />` +
+        `<template><img SRCSET="media/a,b.png 1x, media/bg.png 2x"></template>` +
         `<div style="background-image: url(media/bg.png)"></div>` +
         `<audio src="/media/voice.mp3#t=2"></audio>` +
         `<div data-composition-src="compositions/scene.html"></div>`,
@@ -119,6 +120,7 @@ describe("offloadHeavyMedia", () => {
       "media/bg.png": HEAVY,
       "media/voice.mp3": HEAVY,
       "media/small.png": "tiny",
+      "media/a,b.png": "small",
     });
     const fileMap = buildPublishFileMap(dir);
     const upload = fakeUpload();
@@ -142,6 +144,7 @@ describe("offloadHeavyMedia", () => {
     expect(index).toContain(`url("${url("media/bg.png")}")`);
     expect(index).toContain(`src="${url("media/clip.mp4")}" poster="${url("media/bg.png")}"`);
     expect(index).toContain(`<source src="${url("media/clip.mp4")}"`);
+    expect(index).toContain(`SRCSET="media/a,b.png 1x, ${url("media/bg.png")} 2x"`);
     expect(index).toContain(`srcset="${url("media/bg.png")} 1x, media/small.png 2x"`);
     expect(index).toContain(`url(${url("media/bg.png")})`);
     expect(index).toContain(`<audio src="${url("media/voice.mp3")}#t=2"`);
@@ -152,6 +155,7 @@ describe("offloadHeavyMedia", () => {
     expect([...fileMap.keys()].sort()).toEqual([
       "compositions/scene.html",
       "index.html",
+      "media/a,b.png",
       "media/small.png",
       "styles/main.css",
     ]);
@@ -1322,8 +1326,8 @@ describe("offloadHeavyMedia", () => {
       "index.html": html(`<div data-composition-src="compositions/a.html"></div>`),
       "compositions/a.html":
         `<template id="a"><div data-composition-id="a">` +
-        `<video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video>` +
-        `</div></template>`,
+        `<template><video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video></template>` +
+        `<p>tail</p></div></template>`,
       "media/clip.mp4": HEAVY,
     });
     const fileMap = buildPublishFileMap(dir);
@@ -1336,6 +1340,7 @@ describe("offloadHeavyMedia", () => {
 
     const composition = String(fileMap.get("compositions/a.html"));
     expect(composition.startsWith(`<template id="a">`)).toBe(true);
+    expect(composition).toContain(`</video></template><p>tail</p></div></template>`);
     expect(composition).toContain(`src="${item?.url}"`);
     expect(fileMap.has("media/clip.mp4")).toBe(false);
   });
