@@ -13,6 +13,7 @@ import {
   type StagedFile,
 } from "../utils/publishProject.js";
 
+const STORE_AS_IS = /\.(mp4|m4v|mov|webm|mp3|png|jpe?g|webp|zip)$/i;
 export const DIRECT_UPLOAD_LIMIT_BYTES = 2 ** 31;
 export const ZIP_BUDGET_BYTES = 190 * 1024 * 1024;
 export type CloudArchive = { bytes: Buffer } | { path: string; size: number; cleanup: () => void };
@@ -48,7 +49,7 @@ async function writeArchive(files: Map<string, StagedFile>, path: string) {
           size: stagedSize(file),
           mtime: new Date(1980, 0, 1),
           forceDosTimestamp: true,
-          compress: !/\.(mp4|m4v|mov|webm|mp3|png|jpe?g|webp|zip)$/i.test(name),
+          compress: !STORE_AS_IS.test(name),
         },
         (ready) => {
           active = Readable.from(chunks(file), { objectMode: false });
@@ -73,12 +74,13 @@ export async function zipWithinUploadLimit(files: Map<string, StagedFile>): Prom
   sizeBytes: number;
 }> {
   let total = 0;
-  let disk = 0;
-  for (const file of files.values()) {
+  // Only entries stored without compression give a lower bound on the final ZIP size.
+  let stored = 0;
+  for (const [name, file] of files) {
     total += stagedSize(file);
-    if (!Buffer.isBuffer(file)) disk += file.size;
+    if (!Buffer.isBuffer(file) && STORE_AS_IS.test(name)) stored += file.size;
   }
-  if (disk > DIRECT_UPLOAD_LIMIT_BYTES) return { sizeBytes: disk };
+  if (stored > DIRECT_UPLOAD_LIMIT_BYTES) return { sizeBytes: stored };
   if (total <= ZIP_BUDGET_BYTES) {
     const { buffer } = zipPublishFileMap(
       new Map([...files].map(([name, file]) => [name, readStaged(file)])),

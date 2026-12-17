@@ -20,6 +20,12 @@ describe("sizeLimitArgs", () => {
     ).toEqual(["-maxrate", "13940k", "-bufsize", "13940k"]);
   });
 
+  it("omits a short clip's rate above ffmpeg's signed 32-bit buffer limit", () => {
+    expect(sizeLimitArgs({ maxBytes: 2 ** 31, seconds: 2, audioBitsPerSecond: 320_000 })).toEqual(
+      [],
+    );
+  });
+
   it("sets no limit when the audio alone fills the budget", () => {
     expect(sizeLimitArgs({ maxBytes: MiB, seconds: 3600, audioBitsPerSecond: 320_000 })).toEqual(
       [],

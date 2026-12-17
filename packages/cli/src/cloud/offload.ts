@@ -401,7 +401,7 @@ export function sizeLimitArgs(opts: {
 }): string[] {
   if (!(opts.seconds > 0)) return [];
   const bits = (opts.maxBytes * 8 * LIMITED_SHARE) / opts.seconds - opts.audioBitsPerSecond;
-  if (!(bits >= 1000)) return [];
+  if (!(bits >= 1000 && bits < 2 ** 31)) return [];
   const rate = `${Math.floor(bits / 1000)}k`;
   return ["-maxrate", rate, "-bufsize", rate];
 }
@@ -1083,13 +1083,13 @@ function dropReplacedFiles(
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// A comment can mention a removed clip. Keep comment-like strings in scripts and attributes.
+const SHOW_COMMENT = 0x80;
 function withoutHtmlComments(html: string): string {
   const { document } = parseHTML(html);
   for (const root of [...document.childNodes]) {
     if (root.nodeType === 8) root.remove();
     if (root.nodeType !== 1) continue;
-    const walker = document.createTreeWalker(root, 128 /* SHOW_COMMENT */);
+    const walker = document.createTreeWalker(root, SHOW_COMMENT);
     const comments = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) comments.push(node);
     for (const comment of comments) comment.parentNode?.removeChild(comment);
