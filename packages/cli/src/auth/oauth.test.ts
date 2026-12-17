@@ -1585,6 +1585,30 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    it("keeps the key saved while a person confirms switching from another account", async () => {
+      await writeStore({
+        api_key: "hg_alice",
+        api_key_id: "a",
+        user: ownedProfile({ email: "alice@example.com" }, { type: "api_key", api_key_id: "a" }),
+      });
+      const confirmAccountSwitch = vi.fn(async () => {
+        await writeStore({
+          api_key: "hg_carol",
+          api_key_id: "c",
+          user: ownedProfile({ email: "carol@example.com" }, { type: "api_key", api_key_id: "c" }),
+        });
+        return true;
+      });
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+      ).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
+      const { credentials } = await readStore();
+      expect(credentials.api_key).toBe("hg_carol");
+      expect(credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
     it("keeps the old login when confirmation outlasts the new access-only grant", async () => {
       await signedInAsAlice();
       const now = Date.now();

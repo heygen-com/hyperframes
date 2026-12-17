@@ -237,8 +237,9 @@ async function verifyAndSaveDeviceSession(
     return failUnsavedDeviceLogin(tokens, issuer, err, false);
   }
 
+  let checkedGeneration: string | undefined;
   try {
-    await keepOrSwitchAccount(user);
+    checkedGeneration = await keepOrSwitchAccount(user);
   } catch (err) {
     if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "flow_error");
@@ -248,6 +249,7 @@ async function verifyAndSaveDeviceSession(
   try {
     const persistOpts = {
       issuer,
+      checkedGeneration,
       ...(priorOAuth ? { priorOAuth } : {}),
       ...handoffCommit(pending),
     };
@@ -261,9 +263,9 @@ async function verifyAndSaveDeviceSession(
 }
 
 // A cloud sandbox has nobody to ask; the person approved this account in their own browser.
-async function keepOrSwitchAccount(user: UserInfo): Promise<void> {
+async function keepOrSwitchAccount(user: UserInfo): Promise<string | undefined> {
   if (isManagedCloudSandbox()) return;
-  await assertAccountSwitchAllowed(user, isUnattended() ? undefined : confirmAccountSwitch);
+  return assertAccountSwitchAllowed(user, isUnattended() ? undefined : confirmAccountSwitch);
 }
 
 function handoffCommit(pending: PendingDeviceLogin | null) {

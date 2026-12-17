@@ -223,12 +223,13 @@ export async function startAuthorizationCodeFlow(
 
   try {
     opts.signal?.throwIfAborted();
-    const user = await accountToStore(tokens, opts);
+    const { user, checkedGeneration } = await accountToStore(tokens, opts);
     opts.signal?.throwIfAborted();
     // Fresh login → clean OAuth block (no inherited refresh_token).
     if (opts.persist !== false)
       await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
         issuer,
+        checkedGeneration,
         signal: opts.signal,
         priorOAuth,
       });
@@ -244,7 +245,10 @@ export async function startAuthorizationCodeFlow(
  * different account than the stored one needs the person's yes. Without it,
  * or when the account cannot be read, this throws and the caller revokes the new login.
  */
-async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): Promise<UserInfo> {
+async function accountToStore(
+  tokens: OAuthTokens,
+  opts: AuthorizeFlowOptions,
+): Promise<{ user: UserInfo; checkedGeneration?: string }> {
   let user: UserInfo;
   try {
     user = await new AuthClient({ fetchImpl: opts.fetchImpl }).getCurrentUser({
@@ -258,21 +262,23 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
       `HeyGen could not confirm the account for this sign-in, so nothing was saved. ${(err as Error).message}`,
     );
   }
-  if (opts.sameAccountAs !== undefined) return renewalOf(opts.sameAccountAs, user);
-  await assertAccountSwitchAllowed(user, opts.confirmAccountSwitch);
-  return user;
+  if (opts.sameAccountAs !== undefined) return { user: renewalOf(opts.sameAccountAs, user) };
+  const checkedGeneration = await assertAccountSwitchAllowed(user, opts.confirmAccountSwitch);
+  return { user, checkedGeneration };
 }
 
 /** A login for another account than the stored one is kept only with the person's yes; else this throws. */
 export async function assertAccountSwitchAllowed(
   user: UserInfo,
   confirm?: (from: string, to: string) => Promise<boolean>,
-): Promise<void> {
-  const stored = await storedAccount();
-  if (!stored || sameAccount(stored, user)) return;
+): Promise<string | undefined> {
+  const { store, generation } = await readStoreSnapshotOrCorrupt();
+  const stored = store && storedAccount(store.credentials);
+  const checkedGeneration = store?.credentials.oauth ? undefined : generation;
+  if (!stored || sameAccount(stored, user)) return checkedGeneration;
   const from = userDisplayName(stored) ?? "(unknown user)";
   const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-  if (await confirm?.(from, to)) return;
+  if (await confirm?.(from, to)) return checkedGeneration;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
   );
@@ -286,12 +292,8 @@ function renewalOf(username: string, user: UserInfo): UserInfo {
   );
 }
 
-/** An unreadable file cannot prove that there is no login to replace. */
-async function storedAccount(): Promise<StoredUserInfo | undefined> {
-  const { store } = await readStoreSnapshotOrCorrupt();
-  if (!store) return undefined;
-  if (store.credentials.user?.owner) return accountForSwitch(store.credentials);
-  return legacyAccount(store.credentials);
+function storedAccount(credentials: Credentials): StoredUserInfo | undefined {
+  return credentials.user?.owner ? accountForSwitch(credentials) : legacyAccount(credentials);
 }
 
 function legacyAccount({ user, oauth, api_key }: Credentials): StoredUserInfo | undefined {
@@ -1160,6 +1162,8 @@ export async function persistVerifiedOAuthSession(
     issuer?: OAuthIssuer;
     signal?: AbortSignal;
     priorOAuth?: OAuthTokens;
+    /** Without OAuth, a key saved during confirmation can change the account being replaced. */
+    checkedGeneration?: string;
     loginId?: string;
     verifyOwnership?: () => Promise<boolean>;
     beforeRename?: () => void;
@@ -1171,7 +1175,10 @@ export async function persistVerifiedOAuthSession(
   const fence = oauthSignInFence(expected ?? (await storeGeneration()), opts.priorOAuth);
   await updateStore(
     fence,
-    async (read) => {
+    async (read, currentGen) => {
+      if (opts.checkedGeneration !== undefined && opts.checkedGeneration !== currentGen) {
+        throw ErrLoginChanged();
+      }
       if (opts.verifyOwnership && !(await opts.verifyOwnership())) {
         throw ErrLoginChanged();
       }
