@@ -104,6 +104,12 @@
       "import": "./src/atomicFile.ts",
       "types": "./src/atomicFile.ts"
     },
+    "./bounded-text": {
+      "bun": "./src/boundedText.ts",
+      "node": "./dist/boundedText.js",
+      "import": "./src/boundedText.ts",
+      "types": "./src/boundedText.ts"
+    },
     "./load-limit": {
       "bun": "./src/loadLimit.ts",
       "node": "./dist/loadLimit.js",
@@ -878,6 +884,11 @@
         "import": "./dist/atomicFile.js",
         "types": "./dist/atomicFile.d.ts",
         "default": "./dist/atomicFile.js"
+      },
+      "./bounded-text": {
+        "import": "./dist/boundedText.js",
+        "types": "./dist/boundedText.d.ts",
+        "default": "./dist/boundedText.js"
       },
       "./load-limit": {
         "import": "./dist/loadLimit.js",
