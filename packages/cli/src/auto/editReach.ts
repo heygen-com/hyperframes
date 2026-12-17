@@ -160,7 +160,7 @@ const FOREIGN_HOSTS = ["svg", "math"].map(
 
 const elementsOf = (html: string): Built[] => {
   const { standard, linkedom } = parsedElementsOf(html);
-  const foreign = FOREIGN_HOSTS.flatMap((host) => elementsIn(parseFragment(host, html)));
+  const foreign = FOREIGN_HOSTS.flatMap((host) => elementsIn(parseFragment(host, html, {})));
   return [...standard, ...linkedom, ...foreign];
 };
 

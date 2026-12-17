@@ -105,7 +105,6 @@ export function noteAdded(
         )
           at(one, false);
   };
-  // A style sheet is built from the element's own text nodes; an SVG <style> can also hold elements.
   const sheet = (node: Node | null | undefined) => {
     style(node?.textContent);
     const own = Array.from(node?.childNodes ?? []).filter((one) => [3, 4].includes(one.nodeType));
