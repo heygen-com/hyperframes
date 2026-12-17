@@ -237,27 +237,18 @@ async function verifyAndSaveDeviceSession(
     return failUnsavedDeviceLogin(tokens, issuer, err, false);
   }
 
-  if (!isManagedCloudSandbox()) {
-    try {
-      await assertAccountSwitchAllowed(user, isUnattended() ? undefined : confirmAccountSwitch);
-    } catch (err) {
-      trackFailure("device", "rejected");
-      return failUnsavedDeviceLogin(tokens, issuer, err, true);
-    }
+  try {
+    await keepOrSwitchAccount(user);
+  } catch (err) {
+    trackFailure("device", "rejected");
+    return failUnsavedDeviceLogin(tokens, issuer, err, true);
   }
 
   try {
     const persistOpts = {
       issuer,
       ...(priorOAuth ? { priorOAuth } : {}),
-      ...(pending
-        ? {
-            loginId: pending.loginId,
-            verifyOwnership: () => ownsPendingClaimUnlocked(pending),
-            beforeRename: () => assertPendingCommitWindow(pending),
-            afterCommit: () => unlinkPendingIfClaimedUnlocked(pending),
-          }
-        : {}),
+      ...handoffCommit(pending),
     };
     await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, persistOpts);
   } catch (err) {
@@ -266,6 +257,22 @@ async function verifyAndSaveDeviceSession(
     return failUnsavedDeviceLogin(tokens, issuer, err, true);
   }
   return user;
+}
+
+// A cloud sandbox has nobody to ask; the person approved this account in their own browser.
+async function keepOrSwitchAccount(user: UserInfo): Promise<void> {
+  if (isManagedCloudSandbox()) return;
+  await assertAccountSwitchAllowed(user, isUnattended() ? undefined : confirmAccountSwitch);
+}
+
+function handoffCommit(pending: PendingDeviceLogin | null) {
+  if (!pending) return {};
+  return {
+    loginId: pending.loginId,
+    verifyOwnership: () => ownsPendingClaimUnlocked(pending),
+    beforeRename: () => assertPendingCommitWindow(pending),
+    afterCommit: () => unlinkPendingIfClaimedUnlocked(pending),
+  };
 }
 
 function providerAllowsRetry(err: unknown): boolean {

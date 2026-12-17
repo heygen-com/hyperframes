@@ -767,13 +767,18 @@ async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise
     const committed = await persistOAuth(tokens, target.started, { refreshed: target.grant });
     return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
   } catch (err) {
-    const unsaved = await tokensNotSaved(tokens, target.grant);
-    const outcome =
-      unsaved && target.issuer
-        ? await discardIssuedGrant(unsaved, target.issuer, fetchImpl)
-        : "unconfirmed";
-    throw withDiscarded(err, outcome);
+    throw withDiscarded(err, await discardUnsavedRefresh(tokens, target, fetchImpl));
   }
+}
+
+async function discardUnsavedRefresh(
+  tokens: OAuthTokens,
+  target: RefreshTarget,
+  fetchImpl: typeof fetch,
+): Promise<Discarded> {
+  const unsaved = await tokensNotSaved(tokens, target.grant);
+  if (!unsaved || !target.issuer) return "unconfirmed";
+  return discardIssuedGrant(unsaved, target.issuer, fetchImpl);
 }
 
 // Only what this exchange newly issued and nothing saved holds: an echoed refresh token or a pair
@@ -815,7 +820,7 @@ export function captureIssuer(): OAuthIssuer {
  * The issuer a saved login was verified with, while the configuration still names all of it; else null.
  * A login saved before revoke URLs were kept was made for the built-in one.
  */
-export function savedIssuer(
+function savedIssuer(
   oauth: Pick<OAuthTokens, "client_id" | "token_endpoint" | "revoke_endpoint">,
 ): OAuthIssuer | null {
   let current: OAuthIssuer;
