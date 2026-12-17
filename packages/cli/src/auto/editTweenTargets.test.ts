@@ -147,6 +147,30 @@ describe("a tween's keys are judged on every object its target can be", () => {
       ...after(`const A = [P];\n  gsap.set([A][0], { color: ${FAR_CSS} });`),
     ],
     [
+      "an optional element read",
+      ...after(`const A = [P];\n  gsap.set([A]?.[0], { color: ${FAR_CSS} });`),
+    ],
+    [
+      "an optional map",
+      ...after(`const A = [P];\n  gsap.set([A]?.map((x) => x), { color: ${FAR_CSS} });`),
+    ],
+    [
+      "an assignment",
+      ...after(
+        `const A = [P];\n  let x;\n  gsap.set((x = [A].map((y) => y)), { color: ${FAR_CSS} });`,
+      ),
+    ],
+    [
+      "an await",
+      ...after(
+        `const A = [[P]];\n  (async () => {\n    gsap.set(await A, { color: ${FAR_CSS} });\n  })();`,
+      ),
+    ],
+    [
+      "a timer's extra argument",
+      ...after(`setTimeout((t) => gsap.set(t, { color: ${FAR_CSS} }), 0, [P]);`),
+    ],
+    [
       "a copy of a named list",
       ...after(
         `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,

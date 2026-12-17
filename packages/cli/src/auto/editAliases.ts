@@ -55,13 +55,12 @@ function across<M extends object>(edge: Edge<M>, base: Path, rest: Path): Step<M
 }
 
 const itemStep = (one: string) => one === ITEM || one === ANY;
+export const allItems = (path: Path): boolean => path.every(itemStep);
 
 function underMeets(from: Path, key: string, full: Path): boolean {
   if (!meets(from, full)) return false;
   const rest = full.slice(from.length);
-  return (
-    rest.every(itemStep) || (rest.slice(0, -1).every(itemStep) && meets(rest.slice(-1), [key]))
-  );
+  return allItems(rest) || (allItems(rest.slice(0, -1)) && meets(rest.slice(-1), [key]));
 }
 
 export function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
@@ -104,7 +103,7 @@ export class Aliases<M extends object, S> {
   }
 
   writeUnderItems(object: Place<M>, key: string, source: S): void {
-    if (object.at.every(itemStep))
+    if (allItems(object.at))
       addTo(this.of(this.underItems, object), object.name, [object.from, key, source]);
   }
 

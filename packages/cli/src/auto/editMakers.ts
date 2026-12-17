@@ -21,6 +21,7 @@ import {
 import {
   addTo,
   Aliases,
+  allItems,
   ANY,
   below,
   inside,
@@ -1013,19 +1014,21 @@ const handing = (call: Call, fns: Ast[], frames: Frame[], receivers: unknown[]):
 });
 
 const REDUCERS = new Set(["reduce", "reduceRight"]);
+const TIMERS = new Set(["setTimeout", "setInterval"]);
 
 const handedFns = (fn: unknown, frames: Frame[], scan: Scan): Ast[] => {
   if (isFnNode(fn)) return [fn];
   return isAst(fn) && fn.type === "Identifier" ? fnsCalled(String(fn.name), frames, scan) : [];
 };
 
-/** A callback is handed each element of the call's object, the arguments ahead of it, and `reduce`'s start. */
+/** A callback is handed each element of the call's object, the arguments ahead of it, and what `reduce` or a timer adds. */
 function callbacksHanded(call: Call, frames: Frame[], scan: Scan): void {
   const own = call.callee.type === "MemberExpression" ? [call.callee.object] : [];
   call.args.forEach((fn, at) => {
     const fns = handedFns(fn, frames, scan);
     if (!fns.length) return;
-    const after = call.unknown || REDUCERS.has(call.name) ? call.args.slice(at + 1) : [];
+    const handsOn = call.unknown || REDUCERS.has(call.name) || TIMERS.has(call.name);
+    const after = handsOn ? call.args.slice(at + 1) : [];
     const args = [...call.args.slice(0, at), ...after];
     scan.handing.push({ fns, args, unknown: true, receivers: [], frames, elements: own });
   });
@@ -1322,6 +1325,7 @@ const copiedArgs = (call: Ast) =>
 const listShaped = (value: unknown): boolean =>
   isAst(value) &&
   (value.type in CHOSEN ||
+    value.type in MORE_CARRIED ||
     [
       "ArrayExpression",
       "Identifier",
@@ -1379,8 +1383,8 @@ const innerTargets = (one: unknown, frames: Frame[], scan: Scan, seen: Seen) =>
 
 function listsIn(value: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] {
   const inner = (one: unknown) => innerTargets(one, frames, scan, seen);
-  const chosen = CHOSEN[value.type];
-  if (chosen) return chosen(value).flatMap(inner);
+  const parts = CHOSEN[value.type] ?? MORE_CARRIED[value.type];
+  if (parts) return parts(value).flatMap(inner);
   if (value.type === "ArrayExpression") return (value.elements as unknown[]).flatMap(inner);
   if (listCopy(value)) return [(value.callee as Ast).object, ...copiedArgs(value)].flatMap(inner);
   const name = isNamed(value) ? String(value.name) : null;
@@ -1409,14 +1413,12 @@ const tweenTargets = (tween: Tweened, scan: Scan): Target[] => [
   ...flattenedTargets(tween.target, tween.frames, scan, new Set()),
 ];
 
-const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one === ANY);
-
 function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
   const given = placesGiven(source, scan);
   const held = each ? project(given, [ANY]) : given;
   for (const [target, frames, opaque] of tweenTargets(tween, scan))
     for (const object of placesOf(target, frames, scan)) {
-      scan.aliases.write(object, inList(object.at) ? [...object.at, key] : [key], source, held);
+      scan.aliases.write(object, allItems(object.at) ? [...object.at, key] : [key], source, held);
       if (opaque) scan.aliases.writeUnderItems(object, key, source);
     }
 }
