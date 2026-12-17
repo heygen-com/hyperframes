@@ -5,6 +5,7 @@ import {
   type CallExpression,
   type Identifier,
   type MemberExpression,
+  type ObjectExpression,
   type Program,
   type Super,
 } from "acorn";
@@ -77,15 +78,28 @@ function isGsapGlobal(node: ScriptNode): boolean {
   return object.type === "Identifier" && (object.name === "window" || object.name === "globalThis");
 }
 
-function isTimelineExpression(node: ScriptNode, timelineNames: ReadonlySet<string>): boolean {
-  if (node.type === "Identifier") return timelineNames.has(node.name);
+type Timelines = {
+  names: Set<string>;
+  /** `name` → keys where every object literal bound to `name` holds a timeline. */
+  props: Map<string, Set<string>>;
+};
+
+function isTimelineProperty(node: MemberExpression, timelines: Timelines): boolean {
+  const key = propertyName(node);
+  const { object } = node;
+  return (
+    key !== null && object.type === "Identifier" && !!timelines.props.get(object.name)?.has(key)
+  );
+}
+
+function isTimelineExpression(node: ScriptNode, timelines: Timelines): boolean {
+  if (node.type === "Identifier") return timelines.names.has(node.name);
+  if (node.type === "MemberExpression") return isTimelineProperty(node, timelines);
   if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return false;
   const method = propertyName(node.callee);
   if (!method) return false;
   if (method === "timeline") return isGsapGlobal(node.callee.object);
-  return (
-    TIMELINE_CHAIN_METHODS.has(method) && isTimelineExpression(node.callee.object, timelineNames)
-  );
+  return TIMELINE_CHAIN_METHODS.has(method) && isTimelineExpression(node.callee.object, timelines);
 }
 
 function parseScript(source: string): Program | null {
@@ -110,6 +124,8 @@ type Bindings = {
   values: Map<Identifier, AnyNode | null>;
   /** Names rebound by `++`/`--`, a for-in/of head or an import. */
   rebound: Set<string>;
+  /** Names written through (`name.x = …`, `delete name.x`), aliased, or passed to a call. */
+  escaped: Set<string>;
 };
 
 // A name is a timeline only if every binding of it in the script is one, so a shadowing Map,
@@ -127,24 +143,70 @@ function valuesOfPlainBindings({ targets, values, rebound }: Bindings): Map<stri
   return valuesByName;
 }
 
-function resolveTimelineNames(bindings: Bindings): Set<string> {
+function staticKey(prop: ObjectExpression["properties"][number]): string | null {
+  if (prop.type !== "Property" || prop.kind !== "init" || prop.method) return null;
+  if (prop.value.type === "FunctionExpression") return null;
+  const { key } = prop;
+  if (!prop.computed && key.type === "Identifier") return key.name;
+  return key.type === "Literal" && typeof key.value === "string" ? key.value : null;
+}
+
+// Spreads, accessors, methods (which could write `this.key`) and dynamic keys make the whole
+// literal untrusted.
+function timelineKeys(init: AnyNode, timelines: Timelines): Set<string> {
+  const verdicts = new Map<string, boolean>();
+  if (init.type !== "ObjectExpression") return new Set();
+  for (const prop of init.properties) {
+    const key = staticKey(prop);
+    if (key === null || prop.type !== "Property") return new Set();
+    verdicts.set(key, (verdicts.get(key) ?? true) && isTimelineExpression(prop.value, timelines));
+  }
+  return new Set([...verdicts].filter(([, ok]) => ok).map(([key]) => key));
+}
+
+function growTimelineProps(name: string, inits: AnyNode[], timelines: Timelines): boolean {
+  const [first, ...rest] = inits.map((init) => timelineKeys(init, timelines));
+  const keys = [...(first ?? [])].filter((key) => rest.every((other) => other.has(key)));
+  if (keys.length <= (timelines.props.get(name)?.size ?? 0)) return false;
+  timelines.props.set(name, new Set(keys));
+  return true;
+}
+
+function resolveTimelines(bindings: Bindings): Timelines {
   const valuesByName = valuesOfPlainBindings(bindings);
-  const names = new Set<string>();
+  const timelines: Timelines = { names: new Set(), props: new Map() };
   // Repeat until stable so `const a = gsap.timeline(); const b = a.to(...)` resolves both.
   let grew = true;
   while (grew) {
     grew = false;
     for (const [name, inits] of valuesByName) {
-      if (!names.has(name) && inits.every((init) => isTimelineExpression(init, names))) {
-        names.add(name);
+      if (timelines.names.has(name)) continue;
+      if (inits.every((init) => isTimelineExpression(init, timelines))) {
+        timelines.names.add(name);
+        grew = true;
+      } else if (!bindings.escaped.has(name) && growTimelineProps(name, inits, timelines)) {
         grew = true;
       }
     }
   }
-  return names;
+  return timelines;
 }
 
-function addLoopTargets(left: AnyNode, rebound: Set<string>): void {
+function addMemberWrite(target: ScriptNode, escaped: Set<string>): void {
+  if (target.type === "MemberExpression" && target.object.type === "Identifier") {
+    escaped.add(target.object.name);
+  }
+}
+
+function addPassedNames(args: CallExpression["arguments"], escaped: Set<string>): void {
+  for (const arg of args) {
+    const value = arg.type === "SpreadElement" ? arg.argument : arg;
+    if (value.type === "Identifier") escaped.add(value.name);
+  }
+}
+
+function addLoopTargets(left: AnyNode, { rebound, escaped }: Bindings): void {
+  addMemberWrite(left, escaped);
   if (left.type === "Identifier") rebound.add(left.name);
   if (left.type !== "VariableDeclaration") return;
   for (const { id } of left.declarations) if (id.type === "Identifier") rebound.add(id.name);
@@ -166,7 +228,12 @@ export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
   const source = blankInlinedLibraries(scriptContent);
   const program = parseScript(source);
   if (!program) return [];
-  const bindings: Bindings = { targets: [], values: new Map(), rebound: new Set() };
+  const bindings: Bindings = {
+    targets: [],
+    values: new Map(),
+    rebound: new Set(),
+    escaped: new Set(),
+  };
   const candidates: Array<{
     call: CallExpression;
     callee: MemberExpression;
@@ -176,24 +243,33 @@ export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
   simple(program, {
     Pattern(node) {
       if (node.type === "Identifier") bindings.targets.push(node);
+      addMemberWrite(node, bindings.escaped);
     },
     VariableDeclarator(node) {
       if (node.id.type === "Identifier") bindings.values.set(node.id, node.init ?? null);
+      if (node.init?.type === "Identifier") bindings.escaped.add(node.init.name);
     },
     AssignmentExpression(node) {
       if (node.operator === "=" && node.left.type === "Identifier") {
         bindings.values.set(node.left, node.right);
       }
+      if (node.right.type === "Identifier") bindings.escaped.add(node.right.name);
     },
     UpdateExpression(node) {
       if (node.argument.type === "Identifier") bindings.rebound.add(node.argument.name);
+      addMemberWrite(node.argument, bindings.escaped);
     },
-    ForInStatement: (node) => addLoopTargets(node.left, bindings.rebound),
-    ForOfStatement: (node) => addLoopTargets(node.left, bindings.rebound),
+    UnaryExpression(node) {
+      if (node.operator === "delete") addMemberWrite(node.argument, bindings.escaped);
+    },
+    NewExpression: (node) => addPassedNames(node.arguments, bindings.escaped),
+    ForInStatement: (node) => addLoopTargets(node.left, bindings),
+    ForOfStatement: (node) => addLoopTargets(node.left, bindings),
     ImportSpecifier: (node) => bindings.rebound.add(node.local.name),
     ImportDefaultSpecifier: (node) => bindings.rebound.add(node.local.name),
     ImportNamespaceSpecifier: (node) => bindings.rebound.add(node.local.name),
     CallExpression(call) {
+      addPassedNames(call.arguments, bindings.escaped);
       const { callee } = call;
       if (callee.type !== "MemberExpression") return;
       const methodName = propertyName(callee) ?? "";
@@ -204,11 +280,11 @@ export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
     },
   });
   if (candidates.length === 0) return [];
-  const timelineNames = resolveTimelineNames(bindings);
+  const timelines = resolveTimelines(bindings);
   const found: ArrayTweenVars[] = [];
   for (const { call, callee, methodName, varsArgs } of candidates) {
     const receiver = callee.object;
-    if (!isGsapGlobal(receiver) && !isTimelineExpression(receiver, timelineNames)) continue;
+    if (!isGsapGlobal(receiver) && !isTimelineExpression(receiver, timelines)) continue;
     for (const index of varsArgs) {
       const arg = call.arguments[index];
       if (arg?.type !== "ArrayExpression" || arg.elements.length === 0) continue;
