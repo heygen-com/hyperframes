@@ -237,9 +237,12 @@ const rejectAfterWorkerTransient: ScriptedPoolFailure = async (hooks) => {
     pageErrorLines: workerFailurePageErrors,
   });
   hooks?.onWorkerFailure?.(injectedWorkerFailure);
-  throw new Error(
-    "[Parallel] Capture failed: Worker 1: Protocol error (Page.captureScreenshot): Target closed",
-  );
+  throw new CaptureFailure({
+    kind: "transient_browser",
+    message:
+      "[Parallel] Capture failed: Worker 1: Target closed; diagnostics: [Browser:ERROR] ENOENT",
+    cause: injectedWorkerFailure,
+  });
 };
 
 type ScriptedPoolFailure = (
