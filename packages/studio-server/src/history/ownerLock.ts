@@ -87,7 +87,6 @@ function recordHead(pid: number): string {
 async function recordedStart(file: string, pid: number): Promise<string | null> {
   try {
     const record = `${file}.start`;
-    // A version that records no start leaves an earlier owner's record behind.
     if ((await stat(record)).mtimeMs < (await stat(file)).mtimeMs) return null;
     const [owner, ...start] = ((await readPlainFile(record)) ?? "").split("\n");
     return owner === recordHead(pid) && start.length > 0 ? start.join("\n") : null;
@@ -295,7 +294,6 @@ async function attemptClaim(
   if (Date.now() < judgeFrom && alive(pid)) return "wait";
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
   if (Date.now() < deadline) return "wait";
-  // Judging the holder can outlast the deadline, and the lock may be free by now.
   if (await claimOrBusy(file, urlFile)) return "claimed";
   throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
 }
