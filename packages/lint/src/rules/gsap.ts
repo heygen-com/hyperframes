@@ -2940,12 +2940,9 @@ export const gsapRules: LintRule<LintContext>[] = [
     return findings;
   },
 
-  // gsap_vars_array — tween settings passed as an array, e.g. `gsap.set(el, [{ opacity: 0 }])`.
-  // GSAP walks the array's keys, so it sees a property named "0". With no inline style on the
-  // target it only warns ("Invalid property 0"), but once the element carries any inline style
-  // `"0" in el.style` is true and GSAP's strict-mode `style[0] = ...` throws. The script stops
-  // before the timeline is registered, so the composition cannot render. Array targets and
-  // arrays inside the settings object (`keyframes: [...]`) are fine and never reported.
+  // gsap_vars_array — GSAP reads an array's index as a CSS property "0". That only warns until
+  // the element has an inline style; then strict-mode `style[0] = ...` throws before the
+  // timeline registers.
   ({ scripts, locate }) => {
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {

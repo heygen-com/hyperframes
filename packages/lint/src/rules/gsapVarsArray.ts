@@ -10,23 +10,19 @@ import {
 import { simple } from "acorn-walk";
 import { blankInlinedLibraries } from "../utils";
 
-/** A tween call whose settings argument is an array literal instead of an object. */
 export type ArrayTweenVars = {
-  /** Offset of the call in the script, for the finding's location. */
   callStart: number;
   callSource: string;
-  /** `gsap.set`, `tl.fromTo`, ... as written up to the method name. */
+  /** The callee as written, e.g. `tl.fromTo`. */
   method: string;
-  /** The tween method itself: `set`, `to`, `from` or `fromTo`. */
   methodName: string;
-  /** Zero-based argument position of the array (2 or 3 counted from one). */
+  /** Zero-based. */
   argIndex: number;
   array: ArrayExpression;
-  /** Source of the lone `{...}` element when the array holds exactly one object, else null. */
+  /** Source of the array's only element when it is an object literal. */
   singleObjectSource: string | null;
 };
 
-// Argument positions that hold tween settings, per method.
 const TWEEN_VARS_ARGS = new Map<string, readonly number[]>([
   ["set", [1]],
   ["to", [1]],
@@ -34,7 +30,7 @@ const TWEEN_VARS_ARGS = new Map<string, readonly number[]>([
   ["fromTo", [1, 2]],
 ]);
 
-// Timeline methods that return the timeline, so a chained call still runs on it.
+// Timeline methods that return the timeline, so a chain stays on it.
 const TIMELINE_CHAIN_METHODS = new Set([
   "to",
   "from",
@@ -73,7 +69,6 @@ function propertyName(node: ScriptNode): string | null {
   return null;
 }
 
-/** `gsap` or `window.gsap` / `globalThis.gsap`. */
 function isGsapGlobal(node: ScriptNode): boolean {
   if (node.type === "Identifier") return node.name === "gsap";
   if (node.type !== "MemberExpression" || propertyName(node) !== "gsap") return false;
@@ -81,7 +76,6 @@ function isGsapGlobal(node: ScriptNode): boolean {
   return object.type === "Identifier" && (object.name === "window" || object.name === "globalThis");
 }
 
-/** An expression that evaluates to a GSAP timeline: `gsap.timeline()`, a known timeline name, or a chain on either. */
 function isTimelineExpression(node: ScriptNode, timelineNames: ReadonlySet<string>): boolean {
   if (node.type === "Identifier") return timelineNames.has(node.name);
   if (node.type !== "CallExpression" || node.callee.type !== "MemberExpression") return false;
@@ -102,15 +96,13 @@ function parseScript(source: string): Program | null {
         allowReturnOutsideFunction: sourceType === "script",
       });
     } catch {
-      // Try the module grammar (top-level import/await) before giving up.
+      // Module scripts may use top-level import/await.
     }
   }
   return null;
 }
 
-// Names bound to a timeline anywhere in the script. Scope-blind on purpose: a script that
-// reuses one name for a timeline and a Map is rare, and a finding still needs a tween method
-// with an array literal in the settings position.
+// Scope-blind on purpose: reusing one name for a timeline and a Map is rare.
 function resolveTimelineNames(bindings: ReadonlyArray<[string, AnyNode]>): Set<string> {
   const names = new Set<string>();
   // Repeat until stable so `const a = gsap.timeline(); const b = a.to(...)` resolves both.
@@ -137,12 +129,7 @@ function singleObjectSource(array: ArrayExpression, source: string): string | nu
   return only?.type === "ObjectExpression" ? source.slice(only.start, only.end) : null;
 }
 
-/**
- * Tween calls on `gsap`, `window.gsap` or a GSAP timeline whose settings argument is a
- * non-empty array literal. Array targets (`gsap.set([a, b], {...})`) and arrays inside the
- * settings object (`keyframes: [...]`) are never reported. A script that does not parse
- * returns nothing.
- */
+/** Never reports array targets or arrays inside settings; an unparseable script yields []. */
 export function findArrayTweenVars(scriptContent: string): ArrayTweenVars[] {
   if (!/\.\s*(?:set|to|from|fromTo)\s*\(/.test(scriptContent) || !/,\s*\[/.test(scriptContent)) {
     return [];
