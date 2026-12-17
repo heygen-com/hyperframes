@@ -106,6 +106,7 @@ const HELD_CALLS = new Set([
   ...TWEEN_CALLS,
   "createElement",
   "createElementNS",
+  "interpolate",
 ]);
 const QUICK_PROPS = words(
   "x y z xPercent yPercent rotation rotate rotationX rotationY rotationZ rotateX rotateY rotateZ scale scaleX " +

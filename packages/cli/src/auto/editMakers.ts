@@ -30,7 +30,7 @@ import {
   spread,
   step,
 } from "./editAliases.js";
-import { FANOUT, paramsOf } from "./editFlows.js";
+import { FANOUT, ITERATES, paramsOf } from "./editFlows.js";
 import {
   callSinks,
   framesWithin,
@@ -168,7 +168,10 @@ interface Scan {
   returns: Map<Ast, Source[]>;
   /** What a classic script's top-level names and undeclared names are given, shared by every script. */
   globals: Map<string, Source[]>;
-  callbacks: WeakMap<Ast, Source>;
+  callbacks: WeakMap<Ast, Source[]>;
+  heldNames: Map<object, Set<string>>;
+  boundTo: WeakMap<Ast, [string, object]>;
+  unresolved: Source[];
   consts: WeakMap<Ast, Ast>;
   tags: Kind;
   markup: Kind;
@@ -845,8 +848,8 @@ function followed(sources: Source[] | undefined, trace: Trace, past = trace.past
 /** A callback's parameter is given what the call it is handed to reads. */
 function markupParam([fn, at]: [Ast, number], trace: Trace): void {
   const how = { shows: trace.shows, runs: trace.runs };
-  const call = mark(trace.kind, fn, at, trace.scan, how) ? trace.scan.callbacks.get(fn) : undefined;
-  if (call) followed([call], trace);
+  const marked = mark(trace.kind, fn, at, trace.scan, how);
+  if (marked) followed(trace.scan.callbacks.get(fn), trace);
 }
 
 const returnsOf = (fn: Ast, trace: Trace) =>
@@ -1081,20 +1084,30 @@ function unnamedCallee(call: Call, frames: Frame[], scan: Scan): boolean {
 
 const ANYWHERE = [ANY, ANY, ANY, ANY];
 
-// A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
-function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
-  const given = call.unknown ? (node.arguments as unknown[]) : call.args;
+function writesAnywhere(
+  node: Ast,
+  given: unknown[],
+  frames: Frame[],
+  scan: Scan,
+  when: () => boolean,
+): void {
   const args = given.map(argValue).filter(isData);
   if (!args.length) return;
   const source = { values: [node], frames, plain: false };
   scan.writes.push([
     scan.tree,
     () => {
-      if (!unnamedCallee(call, frames, scan)) return;
+      if (!when()) return;
       for (const object of placesIn(args, frames, scan, new Set()))
         scan.aliases.write(object, ANYWHERE, source, []);
     },
   ]);
+}
+
+// A function no scan follows may write anything into what it is handed: each argument may hold what the call makes.
+function unnamedWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  const given = call.unknown ? (node.arguments as unknown[]) : call.args;
+  writesAnywhere(node, given, frames, scan, () => unnamedCallee(call, frames, scan));
 }
 
 function paramsHanded(node: Ast, frames: Frame[], scan: Scan): void {
@@ -1105,6 +1118,7 @@ function paramsHanded(node: Ast, frames: Frame[], scan: Scan): void {
 function paramHanded(at: Ast, fn: Ast, list: Ast, frames: Frame[], scan: Scan, quiet: boolean) {
   const fns = handedFns(fn, frames, scan);
   scan.handing.push({ fns, args: [], unknown: true, receivers: [], frames, elements: [list] });
+  handedOn(fn, { values: [list], frames, plain: false }, true, frames, scan);
   const call = { callee: fn, name: calledName(fn) ?? "", args: [list], unknown: false };
   if (!quiet && !isFnNode(fn)) unnamedWrites(at, call, frames, scan);
 }
@@ -1323,9 +1337,114 @@ function callWrites(call: Call, frames: Frame[], scan: Scan): void {
   wroteInto(target, [into], values, frames, scan, assign);
 }
 
+function callbackGiven(fn: Ast, source: Source, scan: Scan): void {
+  const sources = scan.callbacks.get(fn) ?? [];
+  scan.callbacks.set(fn, sources);
+  sources.push(source);
+}
+
+const choices = (value: unknown): unknown[] =>
+  (isAst(value) ? CHOSEN[value.type]?.(value).flatMap(choices) : undefined) ?? [value];
+
+const HANDS_OWN = new Set([...ITERATES, "then", "replace", "replaceAll", "sort", "toSorted"]);
+
+// One handed by name is given the call's other arguments and, for a list's loop, the list.
 function callbacksOf(call: Call, frames: Frame[], scan: Scan): void {
-  const source = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
-  for (const one of call.args) if (isFnNode(one)) scan.callbacks.set(one, source);
+  const all = { values: [call.callee, ...call.args].filter(isData), frames, plain: false };
+  const member = call.callee.type === "MemberExpression";
+  const own = member && HANDS_OWN.has(call.name) ? [call.callee.object] : [];
+  const runs = RUNS_ARGS.has(call.name) || call.name === "delayedCall";
+  call.args.forEach((arg, at) => {
+    const rest = [...own, ...call.args.filter((_, k) => k !== at)].filter(isData);
+    const others = { values: rest, frames, plain: false };
+    for (const one of choices(arg))
+      if (isFnNode(one)) callbackGiven(one, all, scan);
+      else handedOn(one, others, runs, frames, scan);
+  });
+}
+
+function handedOn(one: unknown, source: Source, runs: boolean, frames: Frame[], scan: Scan): void {
+  const fns = handedFns(one, frames, scan);
+  for (const fn of fns) callbackGiven(fn, source, scan);
+  if (runs && !fns.length && carries(one)) scan.unresolved.push(source);
+}
+
+function unresolvedInto(scan: Scan): void {
+  const unbound = scan.seen.flatMap(([fn]) => (scan.bound.has(fn) ? [] : [fn]));
+  const loose = new Set([...scan.held.flatMap((one) => one.fns), ...unbound]);
+  for (const source of scan.unresolved) for (const fn of loose) callbackGiven(fn, source, scan);
+}
+
+const QUICK = new Set(["quickSetter", "quickTo"]);
+
+// interpolate with its mutate flag writes each key of its end onto its start; the flag is not read.
+function interpolated(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  if (call.unknown)
+    return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
+  const [start, end] = call.args;
+  wrote(start, [end], frames, scan, { named: true });
+  wroteInto(start, [ANY], [end], frames, scan, true);
+}
+
+const GLOBAL = {};
+
+function bindingOf(name: string, frames: Frame[]): object {
+  const frame = frameOf(name, frames);
+  return frame && !shared(frame.node) ? frame : GLOBAL;
+}
+
+function nameHeld(node: Ast, frames: Frame[], scan: Scan): void {
+  if (scan.called.has(node)) return;
+  const name = String(node.name);
+  const binding = bindingOf(name, frames);
+  scan.heldNames.set(binding, (scan.heldNames.get(binding) ?? new Set()).add(name));
+}
+
+function setterBound(node: Ast, frames: Frame[], scan: Scan): void {
+  const id = node.id;
+  if (isNamed(id) && isAst(node.init))
+    scan.boundTo.set(node.init, [String(id.name), bindingOf(String(id.name), frames)]);
+}
+
+const callsName = (site: Site, [name, binding]: [string, object]) =>
+  isNamed(site.call.callee) && site.call.name === name && bindingOf(name, site.frames) === binding;
+
+// A setter held other than by one name or a call at once may be given anything: the call that made it stands for that.
+function setterGiven(node: Ast, frames: Frame[], scan: Scan): Source[] {
+  const bound = scan.boundTo.get(node);
+  const sites = scan.sites.filter(
+    (site) => site.call.callee === node || (bound !== undefined && callsName(site, bound)),
+  );
+  const held = bound ? scan.heldNames.get(bound[1])?.has(bound[0]) : !sites.length;
+  const unknown = { values: [node], frames, plain: false };
+  return [
+    ...(held ? [unknown] : []),
+    ...sites.map((site) =>
+      site.call.unknown
+        ? unknown
+        : { values: site.call.args.map(argValue).filter(isAst), frames: site.frames, plain: false },
+    ),
+  ];
+}
+
+function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
+  if (call.unknown)
+    return writesAnywhere(node, node.arguments as unknown[], frames, scan, () => true);
+  const key = step(literalKey(call.args[1]));
+  scan.writes.push([
+    scan.tree,
+    () => {
+      for (const source of setterGiven(node, frames, scan))
+        for (const path of [[key], [ITEM, key]])
+          intoObject(call.args[0], frames, path, source, scan);
+    },
+  ]);
+}
+
+function helperWrites(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
+  if (fns.length || call.callee.type !== "MemberExpression") return;
+  if (call.name === "interpolate") interpolated(node, call, frames, scan);
+  if (QUICK.has(call.name)) quickWrites(node, call, frames, scan);
 }
 
 const listInto = (value: unknown, frames: Frame[], scan: Scan) =>
@@ -1407,6 +1526,7 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   if (call.callee.type === "MemberExpression")
     keyedInto(call.callee, "property", frames, scan, (texts) => markupArgs(call, texts));
   callWrites(call, frames, scan);
+  helperWrites(node, call, site.fns, frames, scan);
   callbacksOf(call, frames, scan);
   constArgs(call, frames, scan);
   const library = libraryCall(call, site.fns, frames);
@@ -1566,12 +1686,15 @@ function fieldGiven(node: Ast, frames: Frame[], scan: Scan): void {
 const VISITS: Record<string, Visit> = {
   CallExpression: onCall,
   NewExpression: onNew,
-  Identifier: (node, frames, scan) =>
-    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan),
+  Identifier: (node, frames, scan) => {
+    heldInto(node, fnsNamed(node, String(node.name), frames, scan), scan);
+    nameHeld(node, frames, scan);
+  },
   MemberExpression: (node, _, scan) => onProperty(node, scan),
   ObjectPattern: (node, _, scan) => onPattern(node, scan),
   AssignmentExpression: onAssign,
   VariableDeclarator: (node, frames, scan) => {
+    setterBound(node, frames, scan);
     namedFrom(node.id, node.init, frames, scan);
     wrote(node.id, [node.init], frames, scan, { plain: true });
   },
@@ -1894,6 +2017,9 @@ export function makersOf(trees: Ast[]): Makers {
     returns: new Map(),
     globals: new Map(),
     callbacks: new WeakMap(),
+    heldNames: new Map(),
+    boundTo: new WeakMap(),
+    unresolved: [],
     consts: new WeakMap(),
     tags: kindOf(tagFrom, true),
     markup: kindOf(markupFrom, false, true),
@@ -1929,6 +2055,7 @@ export function makersOf(trees: Ast[]): Makers {
   keysNamed(scan);
   for (const [tree, write] of scan.writes) bounded([tree], scan, write);
   handingInto(scan);
+  unresolvedInto(scan);
   const named = [...trees.reduce((into, tree) => markupNames(tree, into), new Set<string>())];
   for (const one of scan.keyed)
     for (const value of one.sink(keyTexts(one.key, one.frames, scan) ?? named))
