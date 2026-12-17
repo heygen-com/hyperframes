@@ -1,4 +1,4 @@
-import { describe, expect, it, spyOn } from "bun:test";
+import { beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import path, { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -1900,33 +1900,49 @@ describe("createFileServer names the file system refuses", () => {
   });
 });
 
-it("loads the authored dot-font from the project even with a compiled overlay", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "hf-render-font-"));
-  const compiledDir = mkdtempSync(join(tmpdir(), "hf-compiled-font-"));
-  try {
-    writeFileSync(
-      join(projectDir, "index.html"),
-      '<link rel="preload" as="font" href=".My%20Font.woff2">',
-    );
-    writeFileSync(join(projectDir, ".My Font.woff2"), "authored font");
-    writeFileSync(join(compiledDir, ".My Font.woff2"), "different file");
-    const server = await createFileServer({
-      projectDir,
-      compiledDir,
-      headScripts: [],
-      bodyScripts: [],
-    });
+describe("file server referenced dot-fonts", () => {
+  // The first hidden-font lookup loads the reference scanner (seconds cold on a busy runner): pay it here.
+  beforeAll(async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-font-warm-"));
     try {
-      const response = await fetch(server.url + "/.My%20Font.woff2");
-      expect(response.headers.get("content-type")).toBe("font/woff2");
-      expect(await response.text()).toBe("authored font");
-      writeFileSync(join(projectDir, "index.html"), "<html></html>");
-      expect((await fetch(server.url + "/.My%20Font.woff2")).status).toBe(404);
+      writeFileSync(join(dir, "index.html"), '<link rel="preload" as="font" href=".w.woff2">');
+      writeFileSync(join(dir, ".w.woff2"), "w");
+      const { referencedFontResponse } = await import("@hyperframes/share/referencedFont.mjs");
+      const warm = await referencedFontResponse(dir, new URL("http://127.0.0.1/.w.woff2"), "GET");
+      expect(await warm?.text()).toBe("w");
     } finally {
-      server.close();
+      rmSync(dir, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(projectDir, { recursive: true, force: true });
-    rmSync(compiledDir, { recursive: true, force: true });
-  }
+  }, 60_000);
+
+  it("loads the authored dot-font from the project even with a compiled overlay", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-render-font-"));
+    const compiledDir = mkdtempSync(join(tmpdir(), "hf-compiled-font-"));
+    try {
+      writeFileSync(
+        join(projectDir, "index.html"),
+        '<link rel="preload" as="font" href=".My%20Font.woff2">',
+      );
+      writeFileSync(join(projectDir, ".My Font.woff2"), "authored font");
+      writeFileSync(join(compiledDir, ".My Font.woff2"), "different file");
+      const server = await createFileServer({
+        projectDir,
+        compiledDir,
+        headScripts: [],
+        bodyScripts: [],
+      });
+      try {
+        const response = await fetch(server.url + "/.My%20Font.woff2");
+        expect(response.headers.get("content-type")).toBe("font/woff2");
+        expect(await response.text()).toBe("authored font");
+        writeFileSync(join(projectDir, "index.html"), "<html></html>");
+        expect((await fetch(server.url + "/.My%20Font.woff2")).status).toBe(404);
+      } finally {
+        server.close();
+      }
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+      rmSync(compiledDir, { recursive: true, force: true });
+    }
+  });
 });
