@@ -105,6 +105,12 @@ export function noteAdded(
         )
           at(one, false);
   };
+  // A style sheet is built from the element's own text nodes; an SVG <style> can also hold elements.
+  const sheet = (node: Node | null | undefined) => {
+    style(node?.textContent);
+    const own = Array.from(node?.childNodes ?? []).filter((one) => [3, 4].includes(one.nodeType));
+    style(own.map((one) => one.nodeValue ?? "").join(""));
+  };
   const meta = (el: Element) => {
     const equiv = el.getAttribute("http-equiv");
     if (equiv !== null)
@@ -127,7 +133,7 @@ export function noteAdded(
     shadow(el);
     if (loader.has(el.localName)) noted.add(`tag ${el.localName}`);
     if (el.localName === "script") script(el);
-    if (el.localName === "style") style(el.textContent);
+    if (el.localName === "style") sheet(el);
     if (el.localName === "meta") meta(el);
     for (const pair of Array.from(el.attributes)) {
       const key = pair.name.toLowerCase();
@@ -150,7 +156,7 @@ export function noteAdded(
     const parent = record.target.parentNode;
     if (isStyle(parent)) {
       style(record.oldValue);
-      style(parent?.textContent);
+      sheet(parent);
     }
     const el = isScript(parent) ? (parent as Element) : inScript.get(record.target);
     if (!el) return;
@@ -169,7 +175,7 @@ export function noteAdded(
     }
     if (isStyle(target)) {
       for (const gone of Array.from(record.removedNodes)) style(gone.textContent);
-      style(target.textContent);
+      sheet(target);
     }
     record.removedNodes.forEach(hosts);
     record.addedNodes.forEach(added);
