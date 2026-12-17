@@ -30,6 +30,7 @@ import {
   prepareUpcomingMedia,
   releaseMedia,
   lengthIsAuthored,
+  silentVideoSection,
   stopMediaDownload,
 } from "./preloadMedia";
 import {
@@ -186,6 +187,7 @@ import {
   type CompositionLengthFrom,
   resolveContentDerivedDuration as resolveContentDerivedDurationFor,
 } from "./compositionLength";
+import { parseStartExpression } from "./startExpression";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { createClipTree } from "./clipTree";
 import { inlineMountTemplate, loadCompositions } from "./compositionLoader";
@@ -1517,6 +1519,7 @@ export function initSandboxRuntimeModular(): void {
     "data-hf-authored-duration",
     "data-hf-authored-end",
     "data-hf-auto-start",
+    "muted",
     MEDIA_START_BASIS_ATTR,
     "data-playback-rate",
     "data-automation",
@@ -2829,16 +2832,17 @@ export function initSandboxRuntimeModular(): void {
   const hasMeasuredLength = (el: HTMLMediaElement) =>
     Number.isFinite(el.duration) && el.duration > 0;
   const armLength = (el: HTMLMediaElement) => {
-    if (
-      learnsLength(el) &&
-      resolveAbsoluteMediaStartSeconds(el) > state.currentTime + LOOKAHEAD_SECONDS
-    ) {
+    if (learnsLength(el) && preloadStart(el) > state.currentTime + LOOKAHEAD_SECONDS) {
       setRuntimePreload(el, "metadata");
       el.load();
     } else preloadMedia(el);
   };
   const swappedAfterLearning = (el: HTMLMediaElement) =>
-    learnsLength(el) && learned.has(el) && !knowsLength(el) && el.preload === "none";
+    learnsLength(el) &&
+    !canWaitForSection(el) &&
+    (learned.has(el) || mediaNearPlayhead.has(el)) &&
+    !knowsLength(el) &&
+    el.preload === "none";
   // A far clip can finish a load the parser started before its window was decided.
   const onMediaLoadedWhileFar = (event: Event) => {
     const el = event.currentTarget;
@@ -3145,6 +3149,53 @@ export function initSandboxRuntimeModular(): void {
   const mediaDeferred = defersMedia();
   const studioPreview = document.querySelector(`meta[name="${STUDIO_PREVIEW_MARK_META}"]`) !== null;
   const loadsAhead = !capturePageIn(document);
+  // Nested clips can only show in their intersection. Keep the original source clock when seeking into it.
+  const sectionWindow = (el: Element) => {
+    if (!studioPreview || !mediaDeferred) return null;
+    const section = silentVideoSection(el);
+    if (!section || isDiscoveryStamped(section)) return null;
+    const options = {
+      timelineRegistry: window.__timelines ?? {},
+      resolver: timingResolverFor(true),
+    };
+    let span = runtimeElementWindow(section, options);
+    for (let parent = section.parentElement; span && parent; parent = parent.parentElement) {
+      if (parent.hasAttribute("data-composition-id")) break;
+      if (!parent.hasAttribute("data-start") || isDiscoveryStamped(parent)) continue;
+      const outer = runtimeElementWindow(parent, options);
+      if (outer) span = cutToHostSlots(span, [outer]);
+    }
+    return span;
+  };
+  // A film without a fixed end or a clip timed from this source needs its length before playback.
+  let referenceRevision = -1;
+  const timingTargets = new Set<string>();
+  const canWaitForSection = (el: HTMLMediaElement) => {
+    if (!sectionWindow(el)) return false;
+    const root = resolveRootCompositionElement();
+    if ((parseStrictFiniteTimingNumber(root?.getAttribute("data-duration")) ?? 0) <= 0)
+      return false;
+    if (!el.id) return true;
+    if (referenceRevision !== compositionTimingRevision) {
+      timingTargets.clear();
+      for (const node of document.querySelectorAll("[data-start]")) {
+        const value = parseStartExpression(node.getAttribute("data-start"));
+        if (value && value.kind !== "absolute") timingTargets.add(value.refId);
+      }
+      referenceRevision = compositionTimingRevision;
+    }
+    return !timingTargets.has(el.id);
+  };
+  const preloadStart = (el: HTMLMediaElement) =>
+    sectionWindow(el)?.start ?? resolveAbsoluteMediaStartSeconds(el);
+  const visibleForLoad = (
+    el: HTMLMediaElement,
+    time: number,
+    visibleAt: ReturnType<typeof timedVisibilityAt>,
+  ) => {
+    const span = sectionWindow(el);
+    return (!span || (time >= span.start && time < span.end)) && visibleAt(el, time);
+  };
   const skipFarScenes = createFarSceneSkip((host) =>
     runtimeElementWindow(host, {
       timelineRegistry: window.__timelines ?? {},
@@ -3199,7 +3250,7 @@ export function initSandboxRuntimeModular(): void {
     const byFile = new Map<string, { el: HTMLMediaElement; start: number }[]>();
     for (const el of metadataBoundMedia) {
       const file = fileOf(el);
-      const start = resolveAbsoluteMediaStartSeconds(el);
+      const start = preloadStart(el);
       if (!el.isConnected || !file || !(start > t)) continue;
       byFile.set(file, [...(byFile.get(file) ?? []), { el, start }]);
     }
@@ -3219,6 +3270,8 @@ export function initSandboxRuntimeModular(): void {
     t: number,
     ahead = LOOKAHEAD_SECONDS,
   ) => {
+    const span = sectionWindow(node);
+    if (span) return span.start < span.end && span.start <= t + ahead && span.end >= t - ahead;
     const start = isMediaElement(node)
       ? resolveAbsoluteMediaStartSeconds(node)
       : resolveStartForElement(node, Number.NaN);
@@ -3237,6 +3290,7 @@ export function initSandboxRuntimeModular(): void {
     mediaDeferred &&
     el.hasAttribute("data-start") &&
     (lengthIsAuthored(el) ||
+      canWaitForSection(el) ||
       (remembersLength(el) && knowsLength(el) && Number.isFinite(sourceLengthOf(el))) ||
       (!loadsAhead && el.readyState === HTMLMediaElement.HAVE_NOTHING));
 
@@ -3251,10 +3305,7 @@ export function initSandboxRuntimeModular(): void {
   const prepareInWindow = (el: HTMLMediaElement) =>
     prepareUpcomingMedia(
       el,
-      () =>
-        !state.tornDown &&
-        mediaNearPlayhead.get(el) === true &&
-        resolveAbsoluteMediaStartSeconds(el) > clock.now(),
+      () => !state.tornDown && mediaNearPlayhead.get(el) === true && preloadStart(el) > clock.now(),
     );
   // An untracked clip (NaN) shares a track with nothing, as in the timeline payload.
   const hostOf = (el: Element) => el.parentElement?.closest("[data-composition-id]");
@@ -3275,7 +3326,7 @@ export function initSandboxRuntimeModular(): void {
     if (waitingForSlotRevision === revision) return;
     waitingForSlotOrder = Array.from(waitingForSlot.values(), ({ element }) => ({
       element,
-      start: resolveAbsoluteMediaStartSeconds(element),
+      start: preloadStart(element),
     })).sort(comparePrefetchStart);
     waitingForSlotHead = 0;
     for (const entry of waitingForSlotOrder) waitingForSlot.set(entry.element, entry);
@@ -3297,7 +3348,7 @@ export function initSandboxRuntimeModular(): void {
   const addWaitingForSlot = (element: HTMLMediaElement) => {
     if (waitingForSlot.has(element)) return;
     compactWaitingForSlot();
-    const entry = { element, start: resolveAbsoluteMediaStartSeconds(element) };
+    const entry = { element, start: preloadStart(element) };
     let low = waitingForSlotHead;
     let high = waitingForSlotOrder.length;
     while (low < high) {
@@ -3444,13 +3495,15 @@ export function initSandboxRuntimeModular(): void {
       !visible &&
       !forLoop &&
       playing &&
-      resolveAbsoluteMediaStartSeconds(el) + (resolveDurationForElement(el) ?? Number.NaN) <= time;
+      (sectionWindow(el)?.end ??
+        resolveAbsoluteMediaStartSeconds(el) + (resolveDurationForElement(el) ?? Number.NaN)) <=
+        time;
     const spent = passed && (decided !== true || (el.networkState === 2 && el.readyState < 4));
     const near = visible || armed || (upcoming && !unslotted && !spent);
     decideFileTurn(el, visible);
     if (near) giveBackWhenDue(el);
     if ((visible || !near) && endPrefetch(el)) queueMicrotask(fillPrefetchSlots);
-    const approaching = near && !visible && resolveAbsoluteMediaStartSeconds(el) > clock.now();
+    const approaching = near && !visible && preloadStart(el) > clock.now();
     const wasApproaching = approachingMedia.has(el);
     if (approaching) approachingMedia.add(el);
     else approachingMedia.delete(el);
@@ -3480,7 +3533,7 @@ export function initSandboxRuntimeModular(): void {
       for (const el of metadataBoundMedia) {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
         if (
-          visibleAt(el, time) ||
+          visibleForLoad(el, time, visibleAt) ||
           (loadsAhead && dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
         )
           continue;
@@ -3494,7 +3547,7 @@ export function initSandboxRuntimeModular(): void {
   const dueAtLoopStart = (el: HTMLMediaElement, visibleAt: ReturnType<typeof timedVisibilityAt>) =>
     loopStartSeconds !== null &&
     clock.isPlaying() &&
-    (visibleAt(el, loopStartSeconds) ||
+    (visibleForLoad(el, loopStartSeconds, visibleAt) ||
       dueSoon(el, visibleAt, loopStartSeconds, RELEASE_LOOKAHEAD_SECONDS));
   const mediaStaysDue = (
     el: HTMLMediaElement,
@@ -3532,7 +3585,7 @@ export function initSandboxRuntimeModular(): void {
     rootComp: HTMLElement,
     windowOf: (el: Element) => { start: number; end: number } | null,
   ): number[] | null => {
-    const own = windowOf(node);
+    const own = sectionWindow(node) ?? windowOf(node);
     if (!own || !Number.isFinite(own.start)) return null;
     // Which clip is next on its file flips at every other clip's start.
     if (playerFrame && isMediaElement(node)) return null;
@@ -3835,7 +3888,11 @@ export function initSandboxRuntimeModular(): void {
           explicitDuration,
         });
       },
-      resolveHostSlots: resolveMediaHostSlots,
+      resolveHostSlots: (el) => {
+        const slots = resolveMediaHostSlots(el);
+        const section = sectionWindow(el);
+        return section ? [...slots, section] : slots;
+      },
     });
 
   const resolveMediaClipIndex = (revision = readCompositionTimingRevision()): MediaClipIndex => {
