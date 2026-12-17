@@ -130,6 +130,13 @@ describe("a pool whose page script kept a page busy", () => {
     expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
   });
 
+  it("keeps an independent file error even if the path contains cancelled", async () => {
+    const file = new Error("EACCES: permission denied, open '/tmp/cancelled/frame.png'");
+    const failure = await poolFailure([new PageScriptBusyError(5_000), file], "capture");
+    expect(failure).toMatchObject({ name: "CaptureFailure", pageBusy: false });
+    expect((failure as Error).message).toContain("EACCES");
+  });
+
   it("does not when another worker failed of something else", async () => {
     const failure = await poolFailure(
       [new PageScriptBusyError(5_000), new Error("Target closed")],

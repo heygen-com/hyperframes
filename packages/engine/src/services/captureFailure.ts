@@ -219,7 +219,7 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ],
   ];
 
-function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
+export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
   if (!signal?.aborted) return false;
   for (let at = error, depth = 0; at !== undefined && depth < 8; depth++) {
     if (at === signal.reason) return true;

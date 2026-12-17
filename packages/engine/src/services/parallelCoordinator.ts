@@ -39,6 +39,7 @@ import { resolveHeadlessShellPath } from "./browserManager.js";
 import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
   isPageBusyOnly,
@@ -269,12 +270,15 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-/** The workers that failed of their own cause, not stopped after another's failure. */
-const ownFailures = (errors: WorkerResult[]) =>
-  errors.filter((result) => result.failure?.kind !== "cancelled");
+// The legacy cancellation matcher also matches paths containing "cancelled". In a live pool the
+// stop reason identifies the peers that actually stopped because of another worker.
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = ownFailures(errors);
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -1472,7 +1476,8 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
+    const causes = ownFailures(errors, workerSignal);
+    const errorMessages = formatPoolFailure(errors, causes);
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
@@ -1481,7 +1486,6 @@ export async function executeParallelCapture(
       representative && !errors.some((result) => result.failure === representative)
         ? `${representative.message}; `
         : "";
-    const causes = ownFailures(errors);
     throw new CaptureFailure({
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
