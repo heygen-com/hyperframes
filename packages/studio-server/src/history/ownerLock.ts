@@ -278,6 +278,15 @@ async function writerUsesFolder(lock: string, location: string): Promise<boolean
   return false;
 }
 
+function onlyWriterAtRestoredPath(location: string, current: string | null): boolean {
+  return (
+    current !== null &&
+    takersInThisProcess.get(location)?.count === 1 &&
+    !takersInThisProcess.has(current) &&
+    pendingClaims.size === 0
+  );
+}
+
 async function rollbackClaim(file: string, home: string, lock: string): Promise<void> {
   for (let retry = 0; ; retry++) {
     try {
@@ -410,17 +419,17 @@ export async function takeHistoryOwnership(
       countTaker(held, 1);
     }
     const atStart = takersInThisProcess.get(held);
-    const stillThisFolder = async () => {
+    const mayReleaseHere = async () => {
       const current = await folderIdentityUnlessGone(home);
       if (retry && takersInThisProcess.get(held) !== atStart)
         throw new HistoryBusyError(process.pid);
-      return current === held;
+      return current === held || onlyWriterAtRestoredPath(location, current);
     };
     try {
-      if (mode !== "movedToTrash" && (await stillThisFolder())) {
-        if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))
+      if (mode !== "movedToTrash" && (await mayReleaseHere())) {
+        if ((await servedBy(file, urlFile, process.pid)) && (await mayReleaseHere()))
           await rm(urlFile, { force: true });
-        await releaseOwn(file, stillThisFolder);
+        await releaseOwn(file, mayReleaseHere);
       }
     } finally {
       if (unlocated) pendingClaims.delete(unlocated);

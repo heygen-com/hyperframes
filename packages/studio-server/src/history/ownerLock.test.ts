@@ -1096,7 +1096,7 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     const parent = newHome();
     const home = join(parent, "history");
     const backup = join(parent, "backup");
-    const release = await takeHistoryOwnership(home, 0);
+    const release = await takeHistoryOwnership(home, 0, "http://localhost:1234");
     renameSync(home, backup);
     cpSync(backup, home, { recursive: true });
     await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
@@ -1104,6 +1104,16 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     symlinkSync(home, alias, "junction");
     await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
     await release();
+    expect(existsSync(join(home, "owner-url.json"))).toBe(false);
+    expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
+    execFileSync(
+      process.execPath,
+      [
+        "-e",
+        'const fs = require("node:fs"); fs.writeFileSync("owner.pid", String(process.pid), {flag:"wx"}); fs.unlinkSync("owner.pid")',
+      ],
+      { cwd: home },
+    );
     const next = await takeHistoryOwnership(home, 100);
     await next();
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
