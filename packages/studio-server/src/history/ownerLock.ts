@@ -234,18 +234,13 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
-  try {
-    return await claim(file);
-  } catch (error) {
-    const pid = mayOnlyRead(error) ? await ownerOf(file) : null;
-    if (pid === null || (await deadHolder(file, pid))) throw error;
-    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
-  }
-}
-
-async function attemptClaim(file: string, urlFile: string, deadline: number): Promise<Attempt> {
-  if (await claimOrBusy(file, urlFile)) return "claimed";
+async function attemptClaim(
+  claim: OwnerClaim,
+  file: string,
+  urlFile: string,
+  deadline: number,
+): Promise<Attempt> {
+  if (await claim.publish(file)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
@@ -285,16 +280,9 @@ async function reserveOrBusy(
   deadline: number,
   url?: string,
 ): Promise<Attempt | (() => Promise<void>)> {
-  const cleanup = async (owns: () => Promise<boolean>) => {
-    if ((await ownerOf(file)) !== process.pid) return;
-    if (await owns()) await rm(urlFile, { force: true });
-    if (await owns()) await rm(file + ".start", { force: true });
-    if (await owns()) await rm(file, { force: true });
-  };
   try {
-    const claim = await reserve(home, (pid) => deadHolder(file, pid), cleanup);
-    if (typeof claim !== "number")
-      return takeReserved(claim, file, urlFile, deadline, url, cleanup);
+    const claim = await reserve(home, file, urlFile, (pid) => deadHolder(file, pid));
+    if (typeof claim !== "number") return await takeReserved(claim, file, urlFile, deadline, url);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
     return "wait";
@@ -314,25 +302,23 @@ async function takeReserved(
   urlFile: string,
   deadline: number,
   url: string | undefined,
-  cleanup: (owns: () => Promise<boolean>) => Promise<void>,
 ): Promise<Attempt | (() => Promise<void>)> {
-  let claimed = false;
   let held = false;
   try {
-    const next = await attemptClaim(file, urlFile, deadline);
+    const next = await attemptClaim(claim, file, urlFile, deadline);
     if (next !== "claimed") return next;
-    claimed = true;
+    await recordStart(file);
     if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))
       throw new HistoryBusyError(process.pid);
     await advertise(urlFile, url);
     if (!(await claim.owns())) throw new HistoryBusyError(process.pid);
     held = true;
   } finally {
-    if (!held) await claim.close(claimed ? cleanup : undefined);
+    if (!held) await claim.close(file, urlFile);
   }
   let released: Promise<void> | undefined;
   return () =>
-    (released ??= claim.close(cleanup).catch((error: unknown) => {
+    (released ??= claim.close(file, urlFile).catch((error: unknown) => {
       released = undefined;
       throw error;
     }));

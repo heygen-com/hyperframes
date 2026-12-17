@@ -1,17 +1,29 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdtemp, readFile, readdir, rename, rm, rmdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { constants } from "node:fs";
+import {
+  copyFile,
+  link,
+  lstat,
+  mkdir,
+  readFile,
+  readdir,
+  rename,
+  rm,
+  rmdir,
+  writeFile,
+} from "node:fs/promises";
+import { basename, join } from "node:path";
+import { cannotHardLink, createStagingDir } from "@hyperframes/core/atomic-file";
 
-const session = `${process.pid}-${randomUUID()}-`;
-const active = new Set<string>();
+const retired = new Map<string, boolean>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
 
 async function matches(path: string, token: string) {
   try {
-    const stat = await lstat(path);
-    return stat.isFile() && stat.size === token.length && (await readFile(path, "utf8")) === token;
+    return (await readFile(join(path, "token"), "utf8")) === token;
   } catch (error) {
-    if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return false;
+    if (missing(error)) return false;
     throw error;
   }
 }
@@ -24,27 +36,59 @@ async function removeEmpty(dir: string) {
   }
 }
 
-function holder(dir: string, token: string) {
+async function publish(source: string, file: string) {
+  try {
+    await link(source, file).catch((error: unknown) => {
+      if (!cannotHardLink(error)) throw error;
+      return copyFile(source, file, constants.COPYFILE_EXCL);
+    });
+    return true;
+  } catch (error) {
+    if (code(error) === "EEXIST") return false;
+    throw error;
+  }
+}
+
+// The destination exists only in the folder that won this token, even if the parent was replaced.
+async function withdraw(path: string, file: string) {
+  try {
+    await rename(file, join(path, basename(file)));
+  } catch (error) {
+    if (!missing(error)) throw error;
+  }
+}
+
+function holder(dir: string, token: string, acquired = false) {
   const path = join(dir, token);
   const owns = () => matches(path, token);
   return {
     owns,
-    async close(cleanup?: (owns: () => Promise<boolean>) => Promise<void>) {
-      active.add(token);
+    async publish(file: string) {
+      acquired = await publish(join(path, "pid"), file);
+      return acquired;
+    },
+    async close(file: string, urlFile: string) {
+      retired.delete(token);
+      let finished = false;
       try {
         if (!(await owns())) return;
-        await cleanup?.(owns);
-        const released = path + ".released";
-        try {
-          await rename(path, released);
-        } catch (error) {
-          if (code(error) === "ENOENT" || code(error) === "ENOTDIR") return;
-          throw error;
+        if (acquired) {
+          await withdraw(path, urlFile);
+          await withdraw(path, file + ".start");
+          await withdraw(path, file);
+          if (!(await owns())) return;
+          acquired = false;
         }
-        if (await matches(released, token)) await rm(released, { force: true });
+        const released = path + ".released";
+        await rename(path, released);
+        finished = true;
+        if (await matches(released, token)) await rm(released, { force: true, recursive: true });
         await removeEmpty(dir);
+        return;
+      } catch (error) {
+        if (!missing(error)) throw error;
       } finally {
-        active.delete(token);
+        if (!finished) retired.set(token, acquired);
       }
     },
   };
@@ -70,47 +114,50 @@ async function readClaim(dir: string) {
     await removeEmpty(dir);
     return;
   }
-  if (entries.length !== 1 || !/^\d+-[\da-f-]{73}(\.released)?$/.test(name)) return null;
+  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}(\.released)?$/.test(name)) return null;
   return name;
 }
 
 async function existingOwner(
   dir: string,
+  file: string,
+  urlFile: string,
   dead: (pid: number) => Promise<boolean>,
-  cleanup: (owns: () => Promise<boolean>) => Promise<void>,
-): Promise<number | undefined> {
+) {
   const name = await readClaim(dir);
   if (name === undefined) return;
   if (name === null) return NaN;
   const pid = Number(name.split("-")[0]);
-  if (active.has(name)) return pid;
-  if (name.startsWith(session) && !name.endsWith(".released")) {
-    await holder(dir, name).close(cleanup);
+  if (retired.has(name)) {
+    await holder(dir, name, retired.get(name)).close(file, urlFile);
     return;
   }
   if (!name.endsWith(".released") && !(await dead(pid))) return pid;
-  await rm(join(dir, name), { force: true });
+  const path = join(dir, name);
+  if (!(await matches(path, name.replace(/\.released$/, "")))) return NaN;
+  await rm(path, { force: true, recursive: true });
   await removeEmpty(dir);
 }
 
-// Publish a nonempty directory in one rename. Another claim cannot replace it, even without hard links.
 export async function reserve(
   home: string,
+  file: string,
+  urlFile: string,
   dead: (pid: number) => Promise<boolean>,
-  cleanup: (owns: () => Promise<boolean>) => Promise<void>,
 ): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
-  const busy = await existingOwner(dir, dead, cleanup);
+  const busy = await existingOwner(dir, file, urlFile, dead);
   if (busy !== undefined) return busy;
-  const token = session + randomUUID();
-  const draft = await mkdtemp(dir + "-");
+  const token = process.pid + "-" + randomUUID();
+  const draft = createStagingDir(home, "owner.claim-");
+  const path = join(draft, token);
   try {
-    await writeFile(join(draft, token), token, { flag: "wx" });
-    active.add(token);
+    await mkdir(path);
+    await writeFile(join(path, "token"), token, { flag: "wx" });
+    await writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
     await rename(draft, dir);
     return holder(dir, token);
   } catch (error) {
-    active.delete(token);
     await rm(draft, { force: true, recursive: true });
     if (await current(dir)) return NaN;
     throw error;

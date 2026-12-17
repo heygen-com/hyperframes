@@ -361,11 +361,17 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
 
   it("rides out a rename the indexer holds once", async () => {
     Object.defineProperty(process, "platform", { value: "win32" });
-    vi.mocked(rename).mockImplementationOnce(async () => {
-      throw busy();
-    });
     const home = newHome();
+    let blocked = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (to === join(home, "owner-url.json") && !blocked) {
+        blocked = true;
+        throw busy();
+      }
+      return realRename(from, to);
+    });
     const release = await takeHistoryOwnership(home, 1_000, "http://127.0.0.1:1234");
+    expect(blocked).toBe(true);
     expect(JSON.parse(readFileSync(join(home, "owner-url.json"), "utf-8"))).toEqual({
       pid: process.pid,
       url: "http://127.0.0.1:1234",
@@ -376,13 +382,19 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
 
   it("releases owner.pid when the url can never be published", async () => {
     Object.defineProperty(process, "platform", { value: "win32" });
-    vi.mocked(rename).mockImplementation(async () => {
-      throw busy();
-    });
     const home = newHome();
+    let blocked = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (to === join(home, "owner-url.json")) {
+        blocked = true;
+        throw busy();
+      }
+      return realRename(from, to);
+    });
     await expect(takeHistoryOwnership(home, 1_000, "http://127.0.0.1:1234")).rejects.toThrow(
       /EBUSY/,
     );
+    expect(blocked).toBe(true);
     expect(readdirSync(home)).toEqual([]);
     vi.mocked(rename).mockImplementation(realRename);
     const release = await takeHistoryOwnership(home, 100);
@@ -522,12 +534,12 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     const record = join(home, "owner.pid.start");
     const first = await takeHistoryOwnership(home, 1_000);
     let slowed = false;
-    vi.mocked(rm).mockImplementation(async (path, options) => {
+    vi.mocked(rename).mockImplementation(async (path, options) => {
       if (!slowed && String(path) === record) {
         slowed = true;
         await new Promise((settle) => setTimeout(settle, 150));
       }
-      return realRm(path, options);
+      return realRename(path, options);
     });
     const releasing = first();
     const next = await takeHistoryOwnership(home, 2_000);
@@ -543,7 +555,7 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     const home = newHome();
     const lock = join(home, "owner.pid");
     const release = await takeHistoryOwnership(home, 1_000);
-    vi.mocked(rm).mockImplementationOnce(async () => {
+    vi.mocked(rename).mockImplementationOnce(async () => {
       throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
     });
     await expect(release()).rejects.toThrow(/EBUSY/);
@@ -558,8 +570,8 @@ describe("history ownership across a folder move", () => {
     const parent = newHome();
     const home = join(parent, "original");
     const release = await takeHistoryOwnership(home, 0);
-    vi.mocked(rm).mockImplementation(async (path, options) => {
-      await realRm(path, options);
+    vi.mocked(rename).mockImplementation(async (path, options) => {
+      await realRename(path, options);
       if (path === join(home, "owner.pid.start")) {
         renameSync(home, join(parent, "away"));
         mkdirSync(home);
@@ -584,8 +596,8 @@ describe("history ownership across a folder move", () => {
       }
       const release = await takeHistoryOwnership(other, 100);
       let swapped = false;
-      vi.mocked(rm).mockImplementation(async (path, options) => {
-        await realRm(path, options);
+      vi.mocked(rename).mockImplementation(async (path, options) => {
+        await realRename(path, options);
         if (!swapped && path === join(home, "owner.pid.start")) {
           swapped = true;
           renameSync(home, join(parent, "stale"));
@@ -603,7 +615,7 @@ describe("history ownership across a folder move", () => {
   it("does not let a late release retry remove a new claim", async () => {
     const home = newHome();
     const first = await takeHistoryOwnership(home, 0);
-    vi.mocked(rm).mockRejectedValueOnce(new Error("busy"));
+    vi.mocked(rename).mockRejectedValueOnce(new Error("busy"));
     await expect(first()).rejects.toThrow("busy");
     const second = await takeHistoryOwnership(home, 0, "second");
     await first();
@@ -669,4 +681,58 @@ describe("history ownership across a folder move", () => {
     const next = await takeHistoryOwnership(home, 0);
     await next();
   });
+});
+
+it("preserves a same-PID legacy lock after an unsuccessful reservation fails to close", async () => {
+  const home = newHome();
+  const file = join(home, "owner.pid");
+  writeFileSync(file, String(process.pid));
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (String(to).endsWith(".released")) throw new Error("release failed");
+    await realRename(from, to);
+  });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow("release failed");
+  vi.mocked(rename).mockImplementation(realRename);
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+  expect(readFileSync(file, "utf8")).toBe(String(process.pid));
+});
+
+it("never leaves the PID in a replacement when the folder moves before publication", async () => {
+  const parent = newHome();
+  const home = join(parent, "history");
+  const file = join(home, "owner.pid");
+  vi.mocked(link).mockImplementationOnce(async (from, to) => {
+    renameSync(home, join(parent, "away"));
+    mkdirSync(home);
+    return realLink(from, to);
+  });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow();
+  expect(existsSync(file)).toBe(false);
+  const close = await takeHistoryOwnership(home, 0);
+  await close();
+});
+
+it("cannot unlink a successor swapped in at the final PID operation", async () => {
+  const parent = newHome();
+  const home = join(parent, "history");
+  const file = join(home, "owner.pid");
+  const release = await takeHistoryOwnership(home, 0);
+  let swapped = false;
+  const swap = () => {
+    swapped = true;
+    renameSync(home, join(parent, "away"));
+    mkdirSync(home);
+    writeFileSync(file, String(process.ppid));
+  };
+  vi.mocked(rm).mockImplementation(async (path, opts) => {
+    if (path === file) swap();
+    return realRm(path, opts);
+  });
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (from === file) swap();
+    return realRename(from, to);
+  });
+  await release();
+  expect(swapped).toBe(true);
+  expect(readFileSync(file, "utf8")).toBe(String(process.ppid));
 });
