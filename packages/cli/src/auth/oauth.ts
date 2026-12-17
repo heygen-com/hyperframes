@@ -285,23 +285,24 @@ function renewalOf(username: string, user: UserInfo): UserInfo {
   );
 }
 
-/** Keep the legacy name check, but never identify an OAuth login by another credential's profile. */
+/** An unreadable file cannot prove that there is no login to replace. */
 async function storedAccount(): Promise<StoredUserInfo | undefined> {
-  return readStore().then(
-    ({ credentials }) => accountForSwitch(credentials),
-    () => undefined,
-  );
+  const { store } = await readStoreSnapshotOrCorrupt();
+  if (!store) return undefined;
+  const { user } = store.credentials;
+  if (!user) return undefined;
+  if (!user.owner) return user.username || user.email ? user : undefined;
+  return accountForSwitch(store.credentials);
 }
 
 function accountForSwitch(credentials: Credentials): StoredUserInfo | undefined {
-  const { oauth, user } = credentials;
-  if (!user) return undefined;
-  if (!oauth || !user.owner) return user.username || user.email ? user : undefined;
-  return savedOAuthProfile(credentials, oauth.login_id);
-}
-
-function savedOAuthProfile(credentials: Credentials, login_id?: string): StoredUserInfo {
-  return profileFor(credentials, login_id ? { type: "oauth", login_id } : null) ?? {};
+  const { oauth, api_key, api_key_id } = credentials;
+  if (oauth) {
+    const login_id = oauth.login_id;
+    return profileFor(credentials, login_id ? { type: "oauth", login_id } : null) ?? {};
+  }
+  if (!api_key) return undefined;
+  return profileFor(credentials, api_key_id ? { type: "api_key", api_key_id } : null) ?? {};
 }
 
 function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {

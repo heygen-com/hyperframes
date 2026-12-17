@@ -1522,6 +1522,38 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    it("does not identify a retained API key by the removed OAuth login's profile", async () => {
+      await writeStore({
+        api_key: "hg_alice",
+        api_key_id: "alice-key",
+        user: ownedProfile(BOB, { type: "oauth", login_id: "removed" }),
+      });
+      const confirmAccountSwitch = vi.fn(async () => false);
+      await expect(
+        startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
+      ).rejects.toThrow(/auth logout/);
+      expect(confirmAccountSwitch).toHaveBeenCalledWith("(unknown user)", "bob@example.com");
+      expect((await readStore()).credentials.oauth).toBeUndefined();
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
+    it("keeps the saved login if the account check cannot read it once", async () => {
+      await signedInAsAlice();
+      const inner = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+        const response = await inner(url, init);
+        if (String(url).endsWith("/v3/users/me")) {
+          vi.spyOn(fs, "readFile").mockRejectedValueOnce(
+            Object.assign(new Error("read failed"), { code: "EIO" }),
+          );
+        }
+        return response;
+      }) as typeof fetch;
+      await expect(startAuthorizationCodeFlow({ fetchImpl })).rejects.toThrow();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at", "new_rt"]);
+    });
+
     // fails without the fix: `persist: false` handed the other account's login to the caller to store.
     it("returns no login for another account to a caller that stores it itself", async () => {
       await signedInAsAlice();
