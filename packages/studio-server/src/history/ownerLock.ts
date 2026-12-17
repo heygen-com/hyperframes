@@ -228,7 +228,7 @@ async function attemptClaim(
   urlFile: string,
   deadline: number,
 ): Promise<Attempt> {
-  if (await claim.publish(file)) return "claimed";
+  if (await claim.publish()) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
   if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
@@ -269,7 +269,9 @@ async function reserveOrBusy(
   url?: string,
 ): Promise<Attempt | (() => Promise<void>)> {
   try {
-    const claim = await reserve(home, file, urlFile, (pid) => deadHolder(file, pid));
+    const claim = await reserve(home, { file, urlFile, pid: () => ownerOf(file) }, (pid) =>
+      deadHolder(file, pid),
+    );
     if (typeof claim !== "number") return await takeReserved(claim, file, urlFile, deadline, url);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
@@ -303,11 +305,11 @@ async function takeReserved(
     if (!(await claim.owns())) throw new HistoryBusyError(process.pid);
     held = true;
   } finally {
-    if (!held) await claim.close(file, urlFile);
+    if (!held) await claim.close();
   }
   let released: Promise<void> | undefined;
   return () =>
-    (released ??= claim.close(file, urlFile).catch((error: unknown) => {
+    (released ??= claim.close().catch((error: unknown) => {
       released = undefined;
       throw error;
     }));

@@ -67,7 +67,10 @@ async function withdraw(path: string, file: string) {
   }
 }
 
-function holder(dir: string, token: string, acquired = false) {
+type Owner = { file: string; urlFile: string; pid: () => Promise<number | null> };
+
+function holder(dir: string, token: string, owner: Owner, acquired = false) {
+  const { file, urlFile } = owner;
   const path = join(dir, token);
   const owns = () => matches(path, token);
   return {
@@ -78,16 +81,16 @@ function holder(dir: string, token: string, acquired = false) {
       await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
       await rename(draft, file);
     },
-    async publish(file: string) {
+    async publish() {
       acquired = await publish(join(path, "pid"), file);
       return acquired;
     },
-    async close(file: string, urlFile: string) {
+    async close() {
       retired.delete(token);
       let finished = false;
       try {
         if (!(await owns())) return;
-        if (acquired) {
+        if (acquired && (await owner.pid()) === process.pid) {
           await withdraw(path, urlFile);
           await withdraw(path, file + ".start");
           await withdraw(path, file);
@@ -133,18 +136,13 @@ async function readClaim(dir: string) {
   return name;
 }
 
-async function existingOwner(
-  dir: string,
-  file: string,
-  urlFile: string,
-  dead: (pid: number) => Promise<boolean>,
-) {
+async function existingOwner(dir: string, owner: Owner, dead: (pid: number) => Promise<boolean>) {
   const name = await readClaim(dir);
   if (name === undefined) return;
   if (name === null) return NaN;
   const pid = Number(name.split("-")[0]);
   if (retired.has(name)) {
-    await holder(dir, name, retired.get(name)).close(file, urlFile);
+    await holder(dir, name, owner, retired.get(name)).close();
     return;
   }
   if (!name.endsWith(".released") && !(await dead(pid))) return pid;
@@ -156,8 +154,7 @@ async function existingOwner(
 
 export async function reserve(
   home: string,
-  file: string,
-  urlFile: string,
+  owner: Owner,
   dead: (pid: number) => Promise<boolean>,
 ): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
@@ -169,7 +166,7 @@ export async function reserve(
     await mkdir(path);
     await writeFile(join(path, "token"), token, { flag: "wx" });
     await writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
-    const busy = await existingOwner(dir, file, urlFile, dead);
+    const busy = await existingOwner(dir, owner, dead);
     if (busy !== undefined) return busy;
     try {
       await rename(draft, dir);
@@ -178,7 +175,7 @@ export async function reserve(
       throw error;
     }
     published = true;
-    return holder(dir, token);
+    return holder(dir, token, owner);
   } finally {
     if (!published) await rm(draft, { force: true, recursive: true });
   }
