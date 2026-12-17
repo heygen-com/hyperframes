@@ -7,7 +7,7 @@ import { blankInlinedLibraries, truncateSnippet } from "../utils";
 const rules = {
   svg_sampling: [
     "An animation loop samples many points along the same SVG path while a frame is being drawn.",
-    "Sample each path once and cache the points. Refresh them when the path or its transform changes. Keep only the moving tip live.",
+    "Sample each path once and keep the points: if (!points) points = sample(path). Empty points when the path or its transform changes. Keep only the moving tip live.",
   ],
   svg_stroke_setup: [
     "A large SVG sets up individual stroke offsets through GSAP’s CSS plugin. Seeking can force thousands of style reads.",
@@ -60,6 +60,19 @@ const loops = new Set([
 ]);
 const functions = new Set(["ArrowFunctionExpression", "FunctionDeclaration", "FunctionExpression"]);
 
+/** Walking a subtree again for every node inside it is quadratic, so each answer is kept per node. */
+function perNode<T>(compute: (n: N) => T) {
+  const known = new Map<N, T>();
+  return (n: N): T => {
+    if (!known.has(n)) known.set(n, compute(n));
+    return known.get(n)!;
+  };
+}
+function append<K, V>(lists: Map<K, V[]>, key: K, value: V) {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+}
 function identifiers(n: N): Set<string> {
   const found = new Set<string>();
   full(n, (x) => {
@@ -68,7 +81,7 @@ function identifiers(n: N): Set<string> {
   return found;
 }
 /** Names a loop, or a forEach callback, declares or changes: what differs from one pass to the next. */
-function changedIn(loop: N): Set<string> {
+function namesChangedIn(loop: N): Set<string> {
   const found = new Set<string>();
   const add = (n: N) => identifiers(n).forEach((id) => found.add(id));
   if ("params" in loop) loop.params.forEach(add);
@@ -105,7 +118,7 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     nested = new Map<N, N[]>();
   const edges = new Map<N, { to: N | string; loop: boolean }[]>();
   const samples: { node: N; path: N; up: N[] }[] = [];
-  const calls: { node: CallExpression; up: N[] }[] = [];
+  const calls = new Map<string, { node: CallExpression; up: N[] }[]>();
   const candidates: { owner: N; loop: boolean; kind: Kind; node: N }[] = [];
   // A helper with a lookup and matching store can be a cache miss
   // path. Avoid claiming its sampling runs on every frame.
@@ -114,9 +127,7 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
   const writes = new Set<N>();
   const pathLists = new Set<string>();
   function link(from: N, to: N | string, loop: boolean) {
-    const list = edges.get(from) ?? [];
-    list.push({ to, loop });
-    edges.set(from, list);
+    append(edges, from, { to, loop });
   }
   function paths(n: N) {
     return (
@@ -181,50 +192,67 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
 
     return { owner, loop };
   }
+  const changedIn = perNode(namesChangedIn);
   const text = (n: N) => code.slice(n.start, n.end);
   const resolve = (to: N | string) => (typeof to === "string" ? names.get(to) : to);
-  /** Whether running `root` fills `value`, directly or through a function it calls by name. */
-  function fills(root: N, value: string, deep = true): boolean {
-    let found = false;
+  /** What running `root` assigns, pushes to, switches off, and calls by name. */
+  const effects = perNode((root: N) => {
+    const filled = new Set<string>(),
+      cleared = new Set<string>(),
+      called = new Set<string>();
     full(root, (n) => {
-      if (n.type === "AssignmentExpression") found ||= text(n.left) === value;
-      if (n.type === "CallExpression") found ||= callFills(n.callee, value, deep);
+      if (n.type === "AssignmentExpression") {
+        filled.add(text(n.left));
+        if (isEmpty(n.right)) cleared.add(text(n.left));
+      }
+      if (n.type !== "CallExpression") return;
+      if (n.callee.type === "Identifier") called.add(n.callee.name);
+      else if (n.callee.type === "MemberExpression" && name(n.callee) === "push")
+        filled.add(text(n.callee.object));
     });
-    return found;
-  }
-  function callFills(callee: N, value: string, deep: boolean): boolean {
-    if (callee.type === "MemberExpression")
-      return name(callee) === "push" && text(callee.object) === value;
-    const helper = deep && names.get(name(callee));
-    return !!helper && fills(helper, value, false);
+    return { filled, cleared, called };
+  });
+  /** Whether running `root` fills `value`, directly or through a function it calls by name. */
+  function fills(root: N, value: string): boolean {
+    const { filled, called } = effects(root);
+    return (
+      filled.has(value) ||
+      [...called].some((id) => {
+        const helper = names.get(id);
+        return !!helper && effects(helper).filled.has(value);
+      })
+    );
   }
   /** A variable the function declares itself is empty again on every call. */
   function outlives(value: N, fn: N) {
     if (value.type === "MemberExpression") return true;
     return value.type === "Identifier" && !declaredIn(fn).has(value.name);
   }
-  function declaredIn(fn: N) {
+  const declaredIn = perNode((fn: N) => {
     const found = new Set<string>();
     if ("params" in fn) fn.params.forEach((p) => identifiers(p).forEach((id) => found.add(id)));
     full(fn, (n) => {
       if (n.type === "VariableDeclarator") identifiers(n.id).forEach((id) => found.add(id));
     });
     return found;
-  }
-  function returnsEarly(fn: N, at: N) {
-    if (!("body" in fn) || (fn.body as N).type !== "BlockStatement") return false;
-    return (fn.body as N & { body: N[] }).body.some(
+  });
+  /** Where `if (x) return x` ends in a function that fills x: what follows runs once. */
+  const earlyReturn = perNode((fn: N) => {
+    const body = "body" in fn ? (fn.body as N) : fn;
+    if (body.type !== "BlockStatement") return Infinity;
+    const guard = body.body.find(
       (n) =>
         n.type === "IfStatement" &&
-        n.end <= at.start &&
         exits(n.consequent) &&
         outlives(n.test, fn) &&
         fills(fn, text(n.test)),
     );
-  }
-  /** `if (!x) x = work` */
+    return guard?.end ?? Infinity;
+  });
+  /** `if (!x) x = work`, `if (stale) { work; stale = false }` */
   function guarded(up: N, child: N) {
     if (up.type !== "IfStatement" || child !== up.consequent) return undefined;
+    if (effects(child).cleared.has(text(up.test))) return up.test;
     const value = emptyValue(up.test);
     return value && fills(child, text(value)) ? value : undefined;
   }
@@ -243,24 +271,27 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     for (let i = a.length - 2; i >= 0; i--) {
       const up = a[i]!;
       if (functions.has(up.type) && !isIteration(a[i - 1]))
-        return memo.some((value) => outlives(value, up)) || returnsEarly(up, at);
+        return memo.some((value) => outlives(value, up)) || at.start >= earlyReturn(up);
       const value = guarded(up, a[i + 1]!) ?? fallback(up, at);
       if (value) memo.push(value);
     }
     return false;
   }
 
+  const declarations = perNode((fn: N) => {
+    const found: { ids: Set<string>; from: Set<string> }[] = [];
+    full(fn, (n) => {
+      if (n.type === "VariableDeclarator" && n.init && !functions.has(n.init.type))
+        found.push({ ids: identifiers(n.id), from: identifiers(n.init) });
+    });
+    return found;
+  });
   /** Follows local declarations: in `const p = paths[i]`, p also depends on paths and i. */
   function dependencies(start: Set<string>, fn: N) {
     const found = new Set(start);
-    const declared: { ids: Set<string>; from: Set<string> }[] = [];
-    full(fn, (n) => {
-      if (n.type === "VariableDeclarator" && n.init && !functions.has(n.init.type))
-        declared.push({ ids: identifiers(n.id), from: identifiers(n.init) });
-    });
     for (let size = -1; size !== found.size; ) {
       size = found.size;
-      for (const { ids, from } of declared)
+      for (const { ids, from } of declarations(fn))
         if ([...ids].some((id) => found.has(id))) from.forEach((id) => found.add(id));
     }
     return found;
@@ -293,6 +324,9 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     }
     return found;
   }
+  const callsTo = perNode((fn: N) =>
+    [...names].flatMap(([id, known]) => (known === fn ? (calls.get(id) ?? []) : [])),
+  );
   /** Many samples along one path in a frame. One tip sample for each of many paths is the cheap pattern. */
   function sampling(perFrame: Set<N>) {
     const queue = samples.map(({ node, path, up }) => ({ node, up, ids: identifiers(path) }));
@@ -305,12 +339,11 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
         if (perFrame.has(fn)) emit("svg_sampling", node);
         continue;
       }
-      for (const call of calls) {
-        const key = `${node.start}:${call.node.start}`;
-        if (names.get(name(call.node.callee)) !== fn || seen.has(key)) continue;
-        seen.add(key);
+      const key = `${fn.start}:${[...ids].sort()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      for (const call of callsTo(fn))
         queue.push({ node, up: call.up, ids: passed(fn, call.node, ids) });
-      }
     }
   }
 
@@ -424,7 +457,7 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     return parent?.type === "CallExpression" && ["forEach", "map"].includes(name(parent.callee));
   }
   function schedule(n: N, owner: N) {
-    if (functions.has(n.type)) nested.set(owner, [...(nested.get(owner) ?? []), n]);
+    if (functions.has(n.type)) append(nested, owner, n);
     if (n.type !== "CallExpression" || name(n.callee) !== "requestAnimationFrame") return;
     const [callback] = n.arguments;
     if (!callback) return;
@@ -436,7 +469,7 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
     if (functions.has(n.type) && isIteration(a.at(-2))) link(owner, n, true);
     if (n.type !== "CallExpression" || n.callee.type !== "Identifier") return;
     link(owner, n.callee.name, !!loop);
-    calls.push({ node: n, up: a.slice() });
+    append(calls, n.callee.name, { node: n, up: a.slice() });
   }
   // Names first: whether a guarded call fills its cache depends on functions declared later.
   fullAncestor(tree, (n, _, a) => {
@@ -468,13 +501,21 @@ function inspect(code: string, large: boolean, emit: (k: Kind, n: N) => void) {
   });
   report();
 }
+/** Valid code can nest deeper than the walk's call stack. That script gets no findings, the rest still do. */
+function inspectScript(...args: Parameters<typeof inspect>) {
+  try {
+    inspect(...args);
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+}
 export const performanceRules: LintRule<LintContext>[] = [
   ({ scripts, tags, locate }) => {
     const findings: HyperframeLintFinding[] = [];
     const large = tags.filter((t) => t.name === "path").length >= 1000;
     for (const script of scripts) {
       const seen = new Set<Kind>();
-      inspect(script.content, large, (key, node) => {
+      inspectScript(script.content, large, (key, node) => {
         if (seen.has(key)) return;
         seen.add(key);
         const [message, fixHint] = rules[key];

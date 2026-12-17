@@ -633,7 +633,7 @@ Source: `packages/lint/src/rules/performance.ts`. `slow_scene_start` is the exce
 
 ### `perf_svg_sampling`
 
-**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them. One sample per path per frame, such as the moving tip of each pen, is fine.
+**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them, and so does `if (stale) { points = sample(path); stale = false; }`. One sample per path per frame, such as the moving tip of each pen, is fine.
 
 ### `perf_svg_stroke_setup`
 

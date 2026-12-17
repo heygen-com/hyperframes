@@ -170,6 +170,7 @@ describe("animation performance", () => {
     ],
     ["a builder", `let pts;function build(){pts=[];${fill}}${update("if(!pts)build()")}`],
     ["a property", update("paths.forEach(p=>{if(!p.pts)p.pts=trace(p)})")],
+    ["a stale flag", `let pts,stale=true;${update(`if(stale){pts=[];${fill};stale=false}`)}`],
     [
       "a layout read",
       `let W;${update("for(const el of items){el.style.width=w;if(!W)W=stage.clientWidth}")}`,
@@ -180,6 +181,7 @@ describe("animation performance", () => {
   });
   it.each([
     ["checks an unrelated flag", update(`if(!paused){const pts=[];${fill}}`)],
+    ["leaves its flag set", `let pts,on=true;${update(`if(on){pts=[];${fill}}`)}`],
     ["forgets its points every frame", update(`let pts;if(!pts){pts=[];${fill}}`)],
   ])("still flags a guard that %s", async (_, code) => {
     expect(await scan(code)).toMatchObject(SAMPLING);
@@ -203,6 +205,29 @@ describe("animation performance", () => {
     ],
   ])("flags a requestAnimationFrame loop that restarts %s", async (_, code) => {
     expect(await scan(code)).toMatchObject(SAMPLING);
+  });
+  it.each(["if(built)return;built=1;", "if(!built){built=1;"])(
+    "reads a generated timeline behind %s without slowing down",
+    async (guard) => {
+      const tweens = Array.from({ length: 3000 }, (_, i) => `tl.to(el${i},{x:0,opacity:1},${i});`);
+      const end = guard.endsWith("{built=1;") ? "}}" : "}";
+      const build = `let built;function build(){${guard}${tweens.join("")}${end}build();`;
+      expect(await scan(build + update("path.getPointAtLength(s.p)"))).toEqual([]);
+    },
+    3000,
+  );
+  it("skips code nested too deeply to walk and still reports its siblings", async () => {
+    const slow = update("for(const el of items)host.innerHTML+=el");
+    // The parser gives up first on far deeper code, so only this band reaches the walk.
+    for (const terms of [2000, 3000, 5000]) {
+      const chain = Array.from({ length: terms }, (_, i) => `a${i}`).join("+");
+      const { findings } = await lintHyperframeHtml(
+        `<script>const z=host.innerHTML+${chain};</script><script>${slow}</script>`,
+      );
+      expect(findings.filter((f) => f.code.startsWith("perf_"))).toMatchObject([
+        { code: "perf_reparse_loop" },
+      ]);
+    }
   });
   it("accepts transform writes beside layout reads, as the fix recommends", async () => {
     const body = (style: string) =>
