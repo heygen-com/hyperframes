@@ -580,10 +580,13 @@ describe("auth login", () => {
   // fails without the fix: an unreadable pending file on the first claim printed no recovery hint.
   it("names the pending file and how to fix it when the first claim cannot read it", async () => {
     await fs.mkdir(join(dir, "device-login.json"));
+    telemetry.trackAuthLoginStarted.mockClear();
     await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
     const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
     expect(printed).toContain("device-login.json");
     expect(printed).toContain("Fix or remove that file");
+    expect(telemetry.trackAuthLoginStarted).toHaveBeenCalledExactlyOnceWith("device");
+    expect(telemetry.trackAuthLoginFailed).toHaveBeenLastCalledWith("device", "flow_error");
   });
 
   // fails without the fix: a resumed command printed a code that expired after it was claimed.
@@ -1372,6 +1375,12 @@ describe("auth login", () => {
       expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
     });
 
+    it("switches to the approved account when the person says yes", async () => {
+      await signInAnswering("y\n");
+      expect((await readStore()).credentials.user?.email).toBe("alice@example.com");
+      expect(deviceAuth.revoke).not.toHaveBeenCalled();
+    });
+
     // fails without the fix: with nobody to ask, the device sign-in replaced the saved account.
     it("keeps the saved login when nobody at the terminal can be asked", async () => {
       terminal.unattended = true;
@@ -1381,6 +1390,7 @@ describe("auth login", () => {
       await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
       expect((await readStore()).credentials.user?.email).toBe("bob@example.com");
       expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+      expect(telemetry.trackAuthLoginFailed).toHaveBeenLastCalledWith("device", "flow_error");
     });
 
     it("replaces the saved login without asking in a cloud sandbox", async () => {

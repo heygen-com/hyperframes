@@ -3186,7 +3186,10 @@ it again.
 On SSH or headless machines, where the browser can't reach this machine,
 `auth login` uses a device code instead: open the printed link in any browser
 and enter the code. Pass `--device` to choose the device code anywhere. CI
-refuses it, because a person has to approve the sign-in.
+refuses it, because a person has to approve the sign-in. When a browser or
+device sign-in returns an account other than the saved one, the CLI asks before
+switching, and keeps the saved login when nobody can answer. A cloud sandbox
+switches without asking, because you approved that account in your browser.
 
 In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
 agent's turn ends, so sign-in takes two runs. The first `auth login` prints the

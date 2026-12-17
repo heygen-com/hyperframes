@@ -1135,14 +1135,14 @@ describe("auth/oauth", () => {
     // fails without the fix: the saved session dropped the revoke URL its sign-in was verified with.
     it("keeps the revoke URL a login was verified with, through a refresh", async () => {
       const issuer = { ...captureIssuer(), revoke_endpoint: "https://issuer.example/revoke" };
+      await persistVerifiedOAuthSession(
+        { access_token: "at", refresh_token: "rt" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+        { issuer },
+      );
       vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", issuer.revoke_endpoint);
       try {
-        await persistVerifiedOAuthSession(
-          { access_token: "at", refresh_token: "rt" },
-          { email: "a@example.com" },
-          await storeGeneration(),
-          { issuer },
-        );
         const fetchImpl = (async () =>
           Response.json({
             access_token: "at2",

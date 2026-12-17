@@ -503,22 +503,38 @@ describe("single-lock devicePending handoff", () => {
   });
 
   // fails without the fix: a refused handoff that could not be removed refused every retry the same way.
-  it("reports the pending file when a refused handoff cannot be removed", async () => {
-    const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
-    if (!saved.saved) throw new Error("expected saved");
-    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
-    const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
-    const rm = vi.spyOn(fs, "rm").mockRejectedValueOnce(denied);
-    try {
-      await expect(claimPendingDeviceLogin()).rejects.toMatchObject({
-        code: "DEVICE_AUTH_FAILED",
-        message: expect.stringContaining("Could not remove"),
-      });
-    } finally {
-      rm.mockRestore();
-      vi.unstubAllEnvs();
-    }
-  });
+  it.each([
+    [
+      "another revoke URL",
+      async () =>
+        void vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke"),
+    ],
+    [
+      "a replaced login",
+      async () =>
+        void (await updateStore(await storeGeneration(), async () => ({
+          oauth: { access_token: "other-at" },
+        }))),
+    ],
+  ])(
+    "reports the pending file when a handoff refused for %s cannot be removed",
+    async (_, refuse) => {
+      const saved = await savePendingDeviceLogin(sampleIssued(), await storeGeneration());
+      if (!saved.saved) throw new Error("expected saved");
+      await refuse();
+      const denied = Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      const rm = vi.spyOn(fs, "rm").mockRejectedValueOnce(denied);
+      try {
+        await expect(claimPendingDeviceLogin()).rejects.toMatchObject({
+          code: "DEVICE_AUTH_FAILED",
+          message: expect.stringContaining("Could not remove"),
+        });
+      } finally {
+        rm.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   // fails without the fix: the poll refused an API-key-only write that the commit accepts.
   it("lets the poll and the commit both accept a write that saves only an API key", async () => {

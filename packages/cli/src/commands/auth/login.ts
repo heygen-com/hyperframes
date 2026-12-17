@@ -240,7 +240,8 @@ async function verifyAndSaveDeviceSession(
   try {
     await keepOrSwitchAccount(user);
   } catch (err) {
-    trackFailure("device", "rejected");
+    if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
+    trackFailure("device", "flow_error");
     return failUnsavedDeviceLogin(tokens, issuer, err, true);
   }
 

@@ -912,6 +912,35 @@ it("refuses to clear a newer API key written after a partial logout while pinOAu
   expect(after.credentials.api_key).toBe("hg_new_after_partial_logout");
 });
 
+// fails without the fix: logout dropped the saved revoke URL, so it never revoked a login made for another one.
+it("revokes a saved login at the revoke URL it was saved with", async () => {
+  revokeHook.passThrough = true;
+  vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://issuer.example/revoke");
+  const posted: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string | URL | Request) => {
+      posted.push(String(input instanceof Request ? input.url : input));
+      return new Response(null, { status: 200 });
+    }),
+  );
+  try {
+    await persistVerifiedOAuthSession(
+      { access_token: "at_1", refresh_token: "rt_1" },
+      { email: "u@example.com" },
+      await storeGeneration(),
+    );
+    const cmd = (await import("./logout.js")).default;
+    await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+      args: { yes: true },
+    });
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+  expect(posted).toEqual(["https://issuer.example/revoke", "https://issuer.example/revoke"]);
+});
+
 it("validates captured OAuth client_id and token_endpoint before sending post-clear rotated token revocations", async () => {
   process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
   revokeHook.passThrough = true;
