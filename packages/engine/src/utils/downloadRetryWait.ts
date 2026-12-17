@@ -104,8 +104,22 @@ export function pauseHost(
   });
 }
 
-export function hostServed(host: string | undefined): void {
-  if (host !== undefined) pauses.delete(host);
+export const pauseClock = (): number => clock();
+
+/** The pause's key: the host and the first path segment, so one bucket of a shared storage host pauses alone. */
+export function pauseKey(url: string): string | undefined {
+  try {
+    const { hostname, pathname } = new URL(url);
+    return `${hostname.toLowerCase()}/${pathname.split("/")[1] ?? ""}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A download from `key` succeeded: its pause ends, unless a refusal came after this request went out. */
+export function hostServed(key: string | undefined, startedAt = clock()): void {
+  const pause = key === undefined ? undefined : pauses.get(key);
+  if (pause && pause.lastAt <= startedAt) pauses.delete(key!);
 }
 
 export function forgetHostPauses(): void {

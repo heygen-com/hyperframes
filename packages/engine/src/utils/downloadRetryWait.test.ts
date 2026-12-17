@@ -4,6 +4,7 @@ import {
   hostGate,
   hostServed,
   pauseHost,
+  pauseKey,
   rateLimitWaitMs,
   retryAfterMs,
   retryWaitMs,
@@ -80,7 +81,7 @@ describe("hostGate", () => {
     expect(hostGate("other.example", 1_000)).toEqual({ waitMs: 0 });
     expect(hostGate("cdn.example", 5_000)).toEqual({ waitMs: 0 });
     pauseHost("cdn.example", 3_000, refusal, 6_000);
-    hostServed("cdn.example");
+    hostServed("cdn.example", 6_200);
     expect(hostGate("cdn.example", 6_500), "a success frees the host").toEqual({ waitMs: 0 });
   });
 
@@ -120,5 +121,18 @@ describe("hostGate", () => {
     }
     expect(now).toBe(32_000);
     expect(requests).toBe(5);
+  });
+});
+
+describe("pauseKey", () => {
+  it("is the host and the first path segment: a stock host's clips share one, a storage host's buckets do not", () => {
+    expect(pauseKey("https://videos.stock.example/video-files/1-hd.mp4")).toBe(
+      pauseKey("https://videos.stock.example/video-files/2-uhd.mp4"),
+    );
+    expect(pauseKey("https://storage.example/bucket-a/clip.mp4")).not.toBe(
+      pauseKey("https://storage.example/bucket-b/clip.mp4"),
+    );
+    expect(pauseKey("https://CDN.Example/clips/a.mp4")).toBe("cdn.example/clips");
+    expect(pauseKey("not a url")).toBeUndefined();
   });
 });

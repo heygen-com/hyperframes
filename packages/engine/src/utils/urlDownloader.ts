@@ -24,7 +24,9 @@ import {
   type HostRefusal,
   hostIsPacing,
   hostServed,
+  pauseClock,
   pauseHost,
+  pauseKey,
   rateLimitWaitMs,
   readsRetryAfter,
   retryAfterMs,
@@ -1708,8 +1710,12 @@ async function downloadWithRetry(
   options: UrlDownloadOptions = {},
 ): Promise<string> {
   const identity = safeDownloadUrlIdentity(url);
+  const key = pauseKey(url);
+  let announce: (() => void) | undefined;
   for (let attempt = 0; ; attempt += 1) {
-    await waitForHost(url, identity.host, attempt, signal, options);
+    await waitForHost(url, key, attempt, signal, options);
+    if (!signal?.aborted) announce?.();
+    const startedAt = pauseClock();
     try {
       const path = await runDownloadAttempt(
         url,
@@ -1719,22 +1725,26 @@ async function downloadWithRetry(
         options,
         signal,
       );
-      hostServed(identity.host);
+      hostServed(key, startedAt);
       return path;
     } catch (error) {
       const classified = classifyDownloadFailure(error);
-      const waitMs = noteRefusal(identity.host, classified, attempt);
+      const waitMs = noteRefusal(key, classified, attempt);
       if (waitMs === undefined) throw finalDownloadError(url, classified, attempt + 1);
-      if (classified.retryable) onTransientRetry?.(classified);
-      emitDownloadTelemetry(options, {
-        urlFingerprint: identity.urlFingerprint,
-        initialHost: identity.host,
-        attempt: attempt + 1,
-        outcome: "retrying",
-        failureKind: classified.kind,
-        ...classified.telemetry,
-        ...(waitMs > 0 && { waitMs }),
-      });
+      const failedAttempt = attempt + 1;
+      // Said once the retry goes out: the gate may still hold it back.
+      announce = () => {
+        if (classified.retryable) onTransientRetry?.(classified);
+        emitDownloadTelemetry(options, {
+          urlFingerprint: identity.urlFingerprint,
+          initialHost: identity.host,
+          attempt: failedAttempt,
+          outcome: "retrying",
+          failureKind: classified.kind,
+          ...classified.telemetry,
+          ...(waitMs > 0 && { waitMs }),
+        });
+      };
     }
   }
 }
