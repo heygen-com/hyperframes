@@ -806,6 +806,7 @@ it("leaves a directory at the URL path and its contents untouched", async () => 
   writeFileSync(join(url, "keep.txt"), "keep");
   await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/EISDIR/);
   expect(readFileSync(join(url, "keep.txt"), "utf8")).toBe("keep");
+  expect(readdirSync(home)).toEqual(["owner-url.json"]);
 });
 
 it("recovers if the folder returns just as PID withdrawal reports it missing", async () => {
@@ -828,4 +829,55 @@ it("recovers if the folder returns just as PID withdrawal reports it missing", a
   expect(moved).toBe(true);
   const next = await takeHistoryOwnership(home, 0);
   await next();
+});
+
+it("keeps the claim recoverable if the folder returns during the PID read", async () => {
+  const parent = newHome();
+  const home = join(parent, "project");
+  const away = join(parent, "away");
+  const release = await takeHistoryOwnership(home, 0);
+  let moved = false;
+  vi.mocked(open).mockImplementation(async (...args) => {
+    if (moved || args[0] !== join(home, "owner.pid")) return defaultOpen(...args);
+    moved = true;
+    renameSync(home, away);
+    try {
+      return await defaultOpen(...args);
+    } finally {
+      renameSync(away, home);
+    }
+  });
+  await release();
+  expect(moved).toBe(true);
+  const next = await takeHistoryOwnership(home, 0);
+  await next();
+});
+
+it.each(["ENOTEMPTY", "EEXIST"])(
+  "waits after a %s collision even if the winner has already closed",
+  async (code) => {
+    const home = newHome();
+    let collided = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (!collided && to === join(home, "owner.claim")) {
+        collided = true;
+        throw Object.assign(new Error(code), { code });
+      }
+      return realRename(from, to);
+    });
+    const release = await takeHistoryOwnership(home, 1000);
+    expect(collided).toBe(true);
+    await release();
+  },
+);
+
+it("reports an unrelated reservation error even if another holder appears", async () => {
+  const home = newHome();
+  let release: (() => Promise<void>) | undefined;
+  vi.mocked(rename).mockImplementationOnce(async () => {
+    release = await takeHistoryOwnership(home, 0);
+    throw Object.assign(new Error("volume error"), { code: "EIO" });
+  });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow("volume error");
+  await release!();
 });

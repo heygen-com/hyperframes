@@ -4,11 +4,12 @@ import * as fs from "node:fs/promises";
 import { basename, join } from "node:path";
 import {
   cannotHardLink,
-  createStagingDir,
+  createStagingDirAsync,
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
 
-const retired = new Map<string, boolean>();
+type Published = { pid: boolean; start: boolean; url: boolean };
+const retired = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
 
@@ -76,8 +77,24 @@ async function discard(released: string, token: string) {
   await fs.rmdir(released);
 }
 
-function holder(dir: string, token: string, owner: Owner, acquired = false) {
-  const { file, urlFile } = owner;
+async function releaseRecords(path: string, owner: Owner, published: Published) {
+  if (!published.pid) return true;
+  const pid = await owner.pid();
+  if (pid === null) return false;
+  if (pid !== process.pid) return true;
+  if (published.url) await withdraw(path, owner.urlFile);
+  if (published.start) await withdraw(path, owner.file + ".start");
+  if (!(await withdraw(path, owner.file))) return false;
+  published.pid = false;
+  return true;
+}
+
+function holder(
+  dir: string,
+  token: string,
+  owner: Owner,
+  published: Published = { pid: false, start: false, url: false },
+) {
   const path = join(dir, token);
   const owns = () => matches(path, token);
   return {
@@ -87,23 +104,19 @@ function holder(dir: string, token: string, owner: Owner, acquired = false) {
       const draft = join(path, basename(file));
       await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
       await fs.rename(draft, file);
+      if (file === owner.urlFile) published.url = true;
+      else published.start = true;
     },
     async publish() {
-      acquired = await publish(join(path, "pid"), file);
-      return acquired;
+      published.pid = await publish(join(path, "pid"), owner.file);
+      return published.pid;
     },
     async close() {
       retired.delete(token);
       let finished = false;
       try {
         if (!(await owns())) return;
-        if (acquired && (await owner.pid()) === process.pid) {
-          await withdraw(path, urlFile);
-          await withdraw(path, file + ".start");
-          if (!(await withdraw(path, file))) return;
-          if (!(await owns())) return;
-          acquired = false;
-        }
+        if (!(await releaseRecords(path, owner, published))) return;
         const released = dir + "-" + token + ".released";
         await fs.rename(path, released);
         finished = true;
@@ -113,7 +126,7 @@ function holder(dir: string, token: string, owner: Owner, acquired = false) {
       } catch (error) {
         if (!missing(error)) throw error;
       } finally {
-        if (!finished) retired.set(token, acquired);
+        if (!finished) retired.set(token, published);
       }
     },
   };
@@ -150,7 +163,8 @@ async function existingOwner(dir: string, owner: Owner, dead: (pid: number) => P
   const pid = Number(name.split("-")[0]);
   if (retired.has(name)) {
     await holder(dir, name, owner, retired.get(name)).close();
-    return;
+    const remaining = await readClaim(dir);
+    return remaining === undefined ? undefined : Number(remaining?.split("-")[0]);
   }
   if (!(await dead(pid))) return pid;
   await holder(dir, name, owner).close();
@@ -162,7 +176,7 @@ export async function reserve(
   dead: (pid: number) => Promise<boolean>,
 ): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
-  const draft = createStagingDir(home, `owner.pid-${process.pid}-`);
+  const draft = await createStagingDirAsync(home, `owner.pid-${process.pid}-`);
   const token = process.pid + "-" + randomUUID();
   const path = join(draft, token);
   let published = false;
@@ -175,7 +189,7 @@ export async function reserve(
     try {
       await fs.rename(draft, dir);
     } catch (error) {
-      if (await current(dir)) return NaN;
+      if (code(error) === "ENOTEMPTY" || code(error) === "EEXIST") return NaN;
       throw error;
     }
     published = true;
