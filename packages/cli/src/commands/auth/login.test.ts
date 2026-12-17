@@ -201,6 +201,10 @@ describe("auth login", () => {
     envFixture = await setupTempAuthEnv("hf-login-");
     dir = envFixture.dir;
     terminal.unattended = false;
+    // A queued once-implementation a test never reached would otherwise run in the next test.
+    for (const mock of Object.values(deviceAuth)) mock.mockReset();
+    accountSwitch.calls = 0;
+    accountSwitch.io = undefined;
     verifyState.reject = false;
     verifyState.whileChecking = undefined;
     verifyState.detail = "invalid token";
@@ -1345,8 +1349,6 @@ describe("auth login", () => {
   describe("a device sign-in for another account than the saved one", () => {
     beforeEach(async () => {
       await writeStore({ oauth: { access_token: "bob-at" }, user: { email: "bob@example.com" } });
-      accountSwitch.calls = 0;
-      accountSwitch.io = undefined;
     });
 
     async function signInAnswering(typed: string): Promise<void> {
