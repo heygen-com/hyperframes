@@ -3,7 +3,7 @@ import { defineCommand } from "../utils/defineCommand.js";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
-import { rootsIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
+import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { resolve, dirname, basename, join, relative, sep } from "node:path";
 import {
   parseGsapTimelines,
@@ -115,14 +115,23 @@ interface SurfacedComposition {
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
 
-// Sub-compositions are REQUIRED to wrap markup + script in <template>, which document-level querySelectorAll
-// never enters. Document-level matches come first, then template contents in discovery order.
-function compositionRoots(html: string): ParentNode[] {
-  return rootsIncludingTemplates(new DOMParser().parseFromString(html, "text/html"));
+// Keep template contents detached so selectors and animated ancestors stop at the scene boundary.
+// Search the document first, then fragments in discovery order.
+function compositionRoots(html: string): Array<{ querySelectorAll(s: string): Iterable<Element> }> {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const roots: Array<{ querySelectorAll(s: string): Iterable<Element> }> = [doc];
+  const queue = Array.from(doc.querySelectorAll("template"));
+  while (queue.length > 0) {
+    const content = templateContent(queue.shift()!);
+    if (!content) continue;
+    roots.push(content);
+    queue.push(...Array.from(content.querySelectorAll("template")));
+  }
+  return roots;
 }
 
 function queryIncludingTemplates(html: string, selector: string): Element[] {
-  return compositionRoots(html).flatMap((root) => [...root.querySelectorAll(selector)]);
+  return compositionRoots(html).flatMap((root) => Array.from(root.querySelectorAll(selector)));
 }
 
 function inlineScriptText(html: string): string {

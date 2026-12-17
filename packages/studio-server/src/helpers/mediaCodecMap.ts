@@ -13,6 +13,7 @@ import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
   isUnresolvedAssetPlaceholder,
+  projectAssetExists,
   resolveExistingLocalAsset as resolveAsset,
 } from "@hyperframes/parsers/asset-resolution";
 import {
@@ -447,7 +448,9 @@ function collectLocalVideoAssets(
       if (isUnresolvedAssetPlaceholder(rawSrc)) continue;
       const src = cleanAssetUrl(rawSrc);
       if (!src || isRemoteOrInlineUrl(src)) continue;
-      const rootRelativeSrc = compSrcPath ? rewriteAssetPath(compSrcPath, src) : src;
+      const rootRelativeSrc = compSrcPath
+        ? rewriteAssetPath(compSrcPath, src, projectAssetExists(projectDir))
+        : src;
       const shown = tag.name === "video";
       if (!shown && !VIDEO_EXTS.has(extname(src).toLowerCase())) continue;
       const resolved = resolveExistingLocalAsset(projectDir, rootRelativeSrc);

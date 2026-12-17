@@ -23,7 +23,7 @@ function writableTemplateRoot(template: Element): ParentNode | null {
   return linkedomKeepsMarkupAsChildren ? template : templateContent(template);
 }
 
-export function rootsIncludingTemplates(root: ParentNode): ParentNode[] {
+function rootsIncludingTemplates(root: ParentNode): ParentNode[] {
   const roots: ParentNode[] = [root];
   for (const current of roots) {
     for (const template of current.querySelectorAll("template")) {

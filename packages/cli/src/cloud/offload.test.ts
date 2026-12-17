@@ -1279,8 +1279,8 @@ describe("offloadHeavyMedia", () => {
       "index.html": html(`<div data-composition-src="compositions/a.html"></div>`),
       "compositions/a.html":
         `<template id="a"><div data-composition-id="a">` +
-        `<video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video>` +
-        `</div></template>`,
+        `<template><video class="clip" src="media/clip.mp4" data-start="0" data-duration="2"></video></template>` +
+        `<p>tail</p></div></template>`,
       "media/clip.mp4": HEAVY,
     });
     const fileMap = buildPublishFileMap(dir);
@@ -1293,6 +1293,7 @@ describe("offloadHeavyMedia", () => {
 
     const composition = String(fileMap.get("compositions/a.html"));
     expect(composition.startsWith(`<template id="a">`)).toBe(true);
+    expect(composition).toContain(`</video></template><p>tail</p></div></template>`);
     expect(composition).toContain(`src="${item?.url}"`);
     expect(fileMap.has("media/clip.mp4")).toBe(false);
   });
