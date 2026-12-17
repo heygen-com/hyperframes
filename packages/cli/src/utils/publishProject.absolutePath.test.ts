@@ -117,6 +117,11 @@ describe("a media file referenced by its filesystem path", () => {
     expect(index).toContain('src="unused-draft.png"');
   });
 
+  it("does not require a mixed-case placeholder to exist before substitution", () => {
+    const { index } = stage(() => `<html><video SRC="{{avatar}}"></video></html>`);
+    expect(index).toContain("{{avatar}}");
+  });
+
   it("leaves a template placeholder for the script that fills it", () => {
     const { index } = stage(() => `<html><template><img src="{{avatar}}"></template></html>`);
     expect(index).toContain('src="{{avatar}}"');

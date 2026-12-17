@@ -50,7 +50,10 @@ import {
   decodeTextHonoringBom,
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  isUnresolvedAssetPlaceholder,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
@@ -808,7 +811,9 @@ export type HtmlAttributeResolver = (
 ) => string | null;
 
 function referenceFrom(entryPath: string, target: string): string {
-  return isNonRelativeUrl(target) ? target : posix.relative(posix.dirname(entryPath), target);
+  if (isNonRelativeUrl(target)) return target;
+  const [path, suffix] = splitPathSuffix(target);
+  return posix.relative(posix.dirname(entryPath), path) + suffix;
 }
 
 export function rewriteCssUrls(
@@ -942,6 +947,7 @@ function localizeHtmlEntry(ctx: ExternalAssetContext, entryPath: string, content
         ref !== undefined &&
         // Inert markup can name draft files or placeholders supplied when the scene is mounted.
         !ref.inTemplate &&
+        !isUnresolvedAssetPlaceholder(val) &&
         HARD_REFERENCES.has(`${ref.tag}[${ref.attr}]`),
     );
   const attrsChanged = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
