@@ -494,7 +494,7 @@ describe("auth login", () => {
       const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
       expect(printed).toContain("WXYZ-6789");
       expect(printed).toContain("run `npx hyperframes auth login` again");
-      await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+      await expect(fs.stat(join(dir, "device-login-v2.json"))).resolves.toBeTruthy();
 
       await runCommand({});
       expect(deviceAuth.issue).toHaveBeenCalledOnce();
@@ -503,7 +503,7 @@ describe("auth login", () => {
         expect.objectContaining({ beforePoll: expect.any(Function) }),
       );
       expect(deviceAuth.persist).toHaveBeenCalledOnce();
-      await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+      await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toThrow();
     },
   );
 
@@ -522,7 +522,8 @@ describe("auth login", () => {
     await runCommand({});
     expect(deviceAuth.poll).not.toHaveBeenCalled();
     expect(deviceAuth.issue).toHaveBeenCalledOnce();
-    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8"));
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login-v2.json"), "utf8"));
     expect(typeof saved.started).toBe("string");
     expect(saved.started.length).toBeGreaterThan(0);
   });
@@ -530,7 +531,7 @@ describe("auth login", () => {
   it("drops a handed-off code that expired and asks for a new one", async () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     await fs.writeFile(
-      join(dir, "device-login.json"),
+      join(dir, "device-login-v2.json"),
       JSON.stringify({
         deviceCode: "old",
         userCode: "OLD-0000",
@@ -558,7 +559,7 @@ describe("auth login", () => {
     const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
     expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
     expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
-    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).resolves.toBeTruthy();
   });
 
   // fails without the fix: a resumed command saved the issued interval, not the slow_down's longer one.
@@ -573,7 +574,7 @@ describe("auth login", () => {
       });
     });
     await expect(runCommand({})).rejects.toThrow();
-    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8"));
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login-v2.json"), "utf8"));
     expect(saved.interval).toBe(25);
   });
 
@@ -614,11 +615,11 @@ describe("auth login", () => {
 
   // fails without the fix: an unreadable pending file on the first claim printed no recovery hint.
   it("names the pending file and how to fix it when the first claim cannot read it", async () => {
-    await fs.mkdir(join(dir, "device-login.json"));
+    await fs.mkdir(join(dir, "device-login-v2.json"));
     telemetry.trackAuthLoginStarted.mockClear();
     await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
     const printed = vi.mocked(console.error).mock.calls.flat().join("\n");
-    expect(printed).toContain("device-login.json");
+    expect(printed).toContain("device-login-v2.json");
     expect(printed).toContain("Fix or remove that file");
     expect(telemetry.trackAuthLoginStarted).toHaveBeenCalledExactlyOnceWith("device");
     expect(telemetry.trackAuthLoginFailed).toHaveBeenLastCalledWith("device", "flow_error");
@@ -650,7 +651,7 @@ describe("auth login", () => {
       new Error("Device authorization failed: access was denied"),
     );
     await expect(runCommand({})).rejects.toThrow();
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toThrow();
   });
 
   it("lets a coding agent on this machine open the browser sign-in without a terminal", async () => {
@@ -756,7 +757,7 @@ describe("auth login", () => {
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.poll).not.toHaveBeenCalled();
     expect(deviceAuth.persist).not.toHaveBeenCalled();
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toThrow();
     expect((await readStore()).credentials.oauth?.access_token).toBe("newer_at");
   });
 
@@ -782,7 +783,7 @@ describe("auth login", () => {
 
     // Replace disk with a newer pending file (different loginId / claimedBy).
     await fs.writeFile(
-      join(dir, "device-login.json"),
+      join(dir, "device-login-v2.json"),
       JSON.stringify({
         ...firstSave.pending,
         deviceCode: "new-device-code",
@@ -796,7 +797,7 @@ describe("auth login", () => {
       { mode: 0o600 },
     );
     await clearPendingDeviceLogin(firstClaim.pending);
-    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login-v2.json"), "utf8")) as {
       deviceCode: string;
     };
     expect(remaining.deviceCode).toBe("new-device-code");
@@ -806,14 +807,14 @@ describe("auth login", () => {
     const { claimPendingDeviceLogin, savePendingDeviceLogin } = await vi.importActual<
       typeof import("../../auth/devicePending.js")
     >("../../auth/devicePending.js");
-    await fs.writeFile(join(dir, "device-login.json"), "null", { mode: 0o600 });
+    await fs.writeFile(join(dir, "device-login-v2.json"), "null", { mode: 0o600 });
     expect((await claimPendingDeviceLogin()).status).toBe("none");
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toThrow();
 
     const started = await storeGeneration();
     const realRename = fs.rename.bind(fs);
     const spy = vi.spyOn(fs, "rename").mockImplementation(async (oldPath, newPath) => {
-      if (String(newPath).endsWith("device-login.json")) {
+      if (String(newPath).endsWith("device-login-v2.json")) {
         throw new Error("simulated pending rename failure");
       }
       return realRename(oldPath, newPath);
@@ -879,7 +880,7 @@ describe("auth login", () => {
     }
     await expect(first).rejects.toThrow(CliRuntimeError);
 
-    const saved = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+    const saved = JSON.parse(await fs.readFile(join(dir, "device-login-v2.json"), "utf8")) as {
       deviceCode: string;
     };
     expect(saved.deviceCode).toBe("fast-code");
@@ -976,10 +977,12 @@ describe("auth login", () => {
 
   it("saves a device re-sign-in over a saved OAuth login after a mid-flow refresh and rejects a competing login", async () => {
     await writeStore({
+      user: { email: "device@example.com" },
       oauth: { access_token: "old-at", refresh_token: "old-rt", login_id: "same-login" },
     });
     deviceAuth.start.mockImplementationOnce(async () => {
       await writeStore({
+        user: { email: "device@example.com" },
         oauth: {
           access_token: "refreshed-at",
           refresh_token: "rotated-rt",
@@ -1001,6 +1004,7 @@ describe("auth login", () => {
     // Competing OAuth login during the device wait must still refuse and revoke the device tokens.
     deviceAuth.start.mockImplementationOnce(async () => {
       await writeStore({
+        user: { email: "device@example.com" },
         oauth: {
           access_token: "competing-at",
           refresh_token: "competing-rt",
@@ -1026,7 +1030,10 @@ describe("auth login", () => {
   it("says revoking was not confirmed when the device save fails and the revoke is not confirmed", async () => {
     await writeStore({ oauth: { access_token: "old-at", login_id: "same-login" } });
     deviceAuth.start.mockImplementationOnce(async () => {
-      await writeStore({ oauth: { access_token: "competing-at", login_id: "other-login" } });
+      await writeStore({
+        user: { email: "device@example.com" },
+        oauth: { access_token: "competing-at", login_id: "other-login" },
+      });
       return { access_token: "device-at", refresh_token: "device-rt", token_type: "Bearer" };
     });
     deviceAuth.persist.mockImplementationOnce((...args) =>
@@ -1228,7 +1235,7 @@ describe("auth login", () => {
     deviceAuth.poll.mockImplementationOnce(async () => {
       // Another process overwrites the pending file while code-1 is polling (store generation unchanged).
       await fs.writeFile(
-        join(dir, "device-login.json"),
+        join(dir, "device-login-v2.json"),
         JSON.stringify({
           ...first.pending,
           deviceCode: "code-2",
@@ -1254,7 +1261,7 @@ describe("auth login", () => {
     await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.revoke).toHaveBeenCalledTimes(2);
     expect((await readStore()).source).toBe("absent");
-    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login.json"), "utf8")) as {
+    const remaining = JSON.parse(await fs.readFile(join(dir, "device-login-v2.json"), "utf8")) as {
       deviceCode: string;
     };
     expect(remaining.deviceCode).toBe("code-2");
@@ -1275,7 +1282,9 @@ describe("auth login", () => {
     });
 
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
     const printed = vi
       .mocked(console.log)
       .mock.calls.map((call) => call.join(" "))
@@ -1308,12 +1317,14 @@ describe("auth login", () => {
     await polling;
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.poll).toHaveBeenCalledTimes(1);
-    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).resolves.toBeTruthy();
 
     finishPoll();
     await first;
     expect((await readStore()).credentials.oauth?.access_token).toBe("winner-at");
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("keeps login successful when post-rename pending unlink fails and silently discards consumed handoff on next run", async () => {
@@ -1323,7 +1334,7 @@ describe("auth login", () => {
       realPersistVerifiedOAuthSession(...args),
     );
 
-    const pendingPath = join(dir, "device-login.json");
+    const pendingPath = join(dir, "device-login-v2.json");
     const realRm = fs.rm.bind(fs);
     const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
       if (String(target) === pendingPath) {
@@ -1372,7 +1383,7 @@ describe("auth login", () => {
     deviceAuth.persist.mockImplementationOnce((...args) =>
       realPersistVerifiedOAuthSession(...args),
     );
-    const pendingPath = join(dir, "device-login.json");
+    const pendingPath = join(dir, "device-login-v2.json");
     const realRm = fs.rm.bind(fs);
     const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
       if (String(target) === pendingPath)
@@ -1435,6 +1446,23 @@ describe("auth login", () => {
       expect(telemetry.trackAuthLoginFailed).toHaveBeenLastCalledWith("device", "flow_error");
     });
 
+    it.each([
+      [
+        "an unowned profile beside an API key",
+        { api_key: "hg_alice", user: { email: "alice@example.com" } },
+      ],
+      ["no profile", {}],
+    ] as const)("keeps a saved OAuth login unattended with %s", async (_, other) => {
+      terminal.unattended = true;
+      await writeStore({ oauth: { access_token: "bob-at" }, ...other });
+      deviceAuth.persist.mockImplementationOnce((...args) =>
+        realPersistVerifiedOAuthSession(...args),
+      );
+      await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+      expect((await readStore()).credentials.oauth?.access_token).toBe("bob-at");
+      expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+    });
+
     it("does not use an API key's profile to replace another OAuth login unattended", async () => {
       terminal.unattended = true;
       const { withUserInfo } = await import("../../auth/user.js");
@@ -1476,7 +1504,7 @@ describe("auth login", () => {
     deviceAuth.persist.mockImplementationOnce((...args) =>
       realPersistVerifiedOAuthSession(...args),
     );
-    const pendingPath = join(dir, "device-login.json");
+    const pendingPath = join(dir, "device-login-v2.json");
     const realRm = fs.rm.bind(fs);
     const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
       if (String(target) === pendingPath)
@@ -1537,11 +1565,11 @@ describe("auth login", () => {
     const winner = runCommand({});
     await verifying;
 
-    // Past expiresAt: second run must see live claimer and leave device-login.json intact.
+    // Past expiresAt: second run must see live claimer and leave device-login-v2.json intact.
     const nowSpy = vi.spyOn(Date, "now").mockReturnValue(codeExpiry + 5_000);
     try {
       await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-      await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+      await expect(fs.stat(join(dir, "device-login-v2.json"))).resolves.toBeTruthy();
 
       finishVerify();
       await winner;
@@ -1550,7 +1578,9 @@ describe("auth login", () => {
     }
     expect((await readStore()).credentials.oauth?.access_token).toBe("device-at");
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   // fails without the fix: a handoff saved with another revoke URL was resumed and cleaned up there.
@@ -1561,7 +1591,9 @@ describe("auth login", () => {
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.poll).not.toHaveBeenCalled();
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("revokes late tokens arriving at/after commitDeadline and retires timed-out poll claims", async () => {
@@ -1617,7 +1649,7 @@ describe("auth login", () => {
     );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     const afterTransient = JSON.parse(
-      await fs.readFile(join(dir, "device-login.json"), "utf8"),
+      await fs.readFile(join(dir, "device-login-v2.json"), "utf8"),
     ) as { deviceCode: string; claimedBy?: string; commitDeadline?: number };
     expect(afterTransient.deviceCode).toBe("reuse-then-retire");
     expect(afterTransient.claimedBy).toBeUndefined();
@@ -1627,7 +1659,9 @@ describe("auth login", () => {
     const abortErr = Object.assign(new Error("aborted"), { name: "AbortError" });
     deviceAuth.poll.mockRejectedValueOnce(abortErr);
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
 
     // Unknown-outcome fetch timeout (pollOutcome: "timeout_unknown") must also retire, not release.
     deviceAuth.issue.mockResolvedValueOnce({
@@ -1645,7 +1679,9 @@ describe("auth login", () => {
       }),
     );
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
 
     // fails without the fix: an error with no provider outcome released a code that may have been redeemed.
     for (const [deviceCode, failure] of [
@@ -1666,7 +1702,7 @@ describe("auth login", () => {
       await runCommand({});
       deviceAuth.poll.mockRejectedValueOnce(failure);
       await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
-      await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({
+      await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
         code: "ENOENT",
       });
     }
@@ -1680,7 +1716,9 @@ describe("auth login", () => {
 
     await expect(runCommand({})).rejects.toThrow(CliRuntimeError);
     expect(deviceAuth.poll).not.toHaveBeenCalled();
-    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(join(dir, "device-login-v2.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 
   it("leaves the previous credential and user block untouched when API-key verification fails with a server error", async () => {

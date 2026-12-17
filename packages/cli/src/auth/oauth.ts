@@ -289,10 +289,14 @@ function renewalOf(username: string, user: UserInfo): UserInfo {
 async function storedAccount(): Promise<StoredUserInfo | undefined> {
   const { store } = await readStoreSnapshotOrCorrupt();
   if (!store) return undefined;
-  const { user } = store.credentials;
-  if (!user) return undefined;
-  if (!user.owner) return user.username || user.email ? user : undefined;
-  return accountForSwitch(store.credentials);
+  if (store.credentials.user?.owner) return accountForSwitch(store.credentials);
+  return legacyAccount(store.credentials);
+}
+
+function legacyAccount({ user, oauth, api_key }: Credentials): StoredUserInfo | undefined {
+  if (oauth && api_key) return {};
+  if (user?.username || user?.email) return user;
+  return oauth ? {} : undefined;
 }
 
 function accountForSwitch(credentials: Credentials): StoredUserInfo | undefined {

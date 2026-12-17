@@ -25,7 +25,7 @@ import {
   withStoreLock,
 } from "./store.js";
 
-const pendingFile = (dir: string) => join(dir, "device-login.json");
+const pendingFile = (dir: string) => join(dir, "device-login-v2.json");
 
 function sampleIssued(expiresAt = Date.now() + 600_000) {
   return {
@@ -53,7 +53,7 @@ describe("single-lock devicePending handoff", () => {
     await fixture.restore();
   });
 
-  it("serializes pending writes under credentials.lock and never creates device-login.json.lock", async () => {
+  it("serializes pending writes under credentials.lock and never creates device-login-v2.json.lock", async () => {
     const started = await storeGeneration();
     let lockHeld!: () => void;
     const held = new Promise<void>((r) => {
@@ -135,7 +135,7 @@ describe("single-lock devicePending handoff", () => {
       rmSpy.mockRestore();
     }
 
-    // Credentials committed with pending.loginId even though device-login.json unlink failed.
+    // Credentials committed with pending.loginId even though device-login-v2.json unlink failed.
     const stored = await readStore();
     expect(stored.credentials.oauth?.access_token).toBe("device-at");
     expect(stored.credentials.oauth?.login_id).toBe(claimed.pending.loginId);
@@ -199,7 +199,7 @@ describe("single-lock devicePending handoff", () => {
     if (winner.status !== "claimed") throw new Error("expected claimed");
 
     // Clock advances past expiresAt while winner is verifying /v3/users/me.
-    // A second process checking after expiry MUST see the live claimer and leave device-login.json intact.
+    // A second process checking after expiry MUST see the live claimer and leave device-login-v2.json intact.
     const second = await claimPendingDeviceLogin(expiresAt + 5_000);
     expect(second.status).toBe("in_progress");
     await expect(fs.stat(pendingFile(dir))).resolves.toBeTruthy();

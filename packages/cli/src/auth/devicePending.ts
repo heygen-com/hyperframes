@@ -34,7 +34,7 @@ import {
 const CLAIM_VERIFY_GRACE_MS = 60_000;
 
 function pendingPath(): string {
-  return join(configDir(), "device-login.json");
+  return join(configDir(), "device-login-v2.json");
 }
 
 export type PendingDeviceLogin = IssuedDeviceAuthorization & {
@@ -352,6 +352,7 @@ export async function claimPendingDeviceLogin(
   const clock = readClock(now);
   return withCredentialStoreLock(async () => {
     const { generation: currentGen, store } = await readStoreSnapshotOrCorrupt();
+    await fs.unlink(join(configDir(), "device-login.json")).catch(() => {});
     const priorOAuth = store?.credentials.oauth;
     const raw = await readPendingRawUnlocked();
     if (raw === null) return { status: "none", started: currentGen, priorOAuth };
