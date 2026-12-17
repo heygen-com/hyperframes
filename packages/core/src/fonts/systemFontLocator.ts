@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir, platform } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { readSfntFaces } from "./sfntNames.js";
 
 export const SYSTEM_FONT_SIZE_LIMIT = 5 * 1024 * 1024;
@@ -140,9 +140,12 @@ export function toFamilyName(fileName: string): string | null {
   return family.length >= 2 ? family : null;
 }
 
+const isCollectionOfFaces = (fileName: string) => /\.ttc$/i.test(fileName);
+
 function familyOrWholeNameOf(fileName: string): string[] {
   const { family, style } = familyAndStyleWords(fileName.replace(FONT_EXT_RE, ""));
   const named = family.join(" ");
+  if (isCollectionOfFaces(fileName)) return [normalizeName(named)];
   return [named, [named, ...style].join(" "), [named, style.join("")].join(" ")].map(normalizeName);
 }
 
@@ -213,8 +216,13 @@ export function collectFontFileEntries(dir: string, depth = 0, maxDepth = 2): Fo
 interface FontCandidate {
   path: string;
   format: FontFileFormat;
-  weight: number;
-  italic: boolean;
+  weight: string;
+  style: "normal" | "italic";
+}
+
+function cssMatchRankFor400(weight: number): number {
+  if (weight >= 400 && weight <= 500) return weight - 400;
+  return weight < 400 ? 1000 + (400 - weight) : 2000 + weight;
 }
 
 function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0): FontCandidate[] {
@@ -222,27 +230,16 @@ function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0):
     .filter((e) => familyOrWholeNameOf(e.fileName).includes(targetFamily))
     .map((e) => {
       const ext = e.fileName.match(FONT_EXT_RE)?.[1] ?? "ttf";
-      const { weight, style } = inferWeightAndStyle(e.fileName);
-      return {
-        path: e.path,
-        format: extensionToFormat(ext),
-        weight: Number(weight),
-        italic: style === "italic",
-      };
+      return { path: e.path, format: extensionToFormat(ext), ...inferWeightAndStyle(e.fileName) };
     });
 }
 
 function pickBestCandidate(candidates: FontCandidate[]): LocatedFont | null {
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => {
-    if (a.italic !== b.italic) return a.italic ? 1 : -1;
-    const fromRegular = Math.abs(a.weight - 400) - Math.abs(b.weight - 400);
-    const heavierOnATie = b.weight - a.weight;
-    return (
-      fromRegular ||
-      heavierOnATie ||
-      (FORMAT_PRIORITY[a.format] ?? 9) - (FORMAT_PRIORITY[b.format] ?? 9)
-    );
+    if (a.style !== b.style) return a.style === "italic" ? 1 : -1;
+    const byWeight = cssMatchRankFor400(Number(a.weight)) - cssMatchRankFor400(Number(b.weight));
+    return byWeight || (FORMAT_PRIORITY[a.format] ?? 9) - (FORMAT_PRIORITY[b.format] ?? 9);
   });
   const best = candidates[0]!;
   return { path: best.path, format: best.format };
@@ -316,10 +313,8 @@ export function locateSystemFontVariants(
   for (const dir of fontDirectories()) {
     allCandidates.push(...collectCandidatesFromDir(dir, normalized));
   }
-  for (const c of allCandidates) {
-    const { weight, style } = inferWeightAndStyle(basename(c.path));
-    variants.push({ path: c.path, format: c.format, weight, style });
-  }
+  for (const { path, format, weight, style } of allCandidates)
+    variants.push({ path, format, weight, style });
   if (variants.length === 0 && options.byInnerName) {
     return regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
   }

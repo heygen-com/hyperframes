@@ -93,14 +93,25 @@ describe("system font weights and styles", () => {
     expect(basename(locateSystemFont("Hf Part")!.path)).toBe("HfPart-Medium.ttf");
   });
 
-  it("pick an upright face over an italic one, and the face nearest regular, heavier on a tie", () => {
+  it("pick an upright face over an italic one, then the face a browser matches to 400", () => {
     facesOf("Hf Slant", ["HfSlant-Italic.ttf", "HfSlant-Bold.ttf"]);
     facesOf("Hf Near", ["HfNear-Light.ttf", "HfNear-Regular.ttf", "HfNear-Bold.ttf"]);
     facesOf("Hf Tie", ["HfTie-Light.ttf", "HfTie-Medium.ttf"]);
+    facesOf("Hf Ends", ["HfEnds-Bold.ttf", "HfEnds-Thin.ttf"]);
 
     expect(basename(locateSystemFont("Hf Slant")!.path)).toBe("HfSlant-Bold.ttf");
     expect(basename(locateSystemFont("Hf Near")!.path)).toBe("HfNear-Regular.ttf");
     expect(basename(locateSystemFont("Hf Tie")!.path)).toBe("HfTie-Medium.ttf");
+    expect(basename(locateSystemFont("Hf Ends")!.path)).toBe("HfEnds-Thin.ttf");
+  });
+
+  it("find a single-face file by its whole name, never a collection", () => {
+    facesOf("Hf Wide", ["HfWide Bold Italic.ttf", "HfWide Condensed.ttc"]);
+
+    expect(locateSystemFontVariants("Hf Wide Bold Italic").map((v) => basename(v.path))).toEqual([
+      "HfWide Bold Italic.ttf",
+    ]);
+    expect(locateSystemFontVariants("Hf Wide Condensed")).toEqual([]);
   });
 
   it("find a file by its whole name too", () => {
