@@ -28,7 +28,10 @@ const wrap = (fragment) =>
     : `<html><body><div id="root" data-composition-id="main" data-start="0" data-duration="120" data-width="1920" data-height="1080">${fragment}</div><script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script><script>window.__timelines = window.__timelines || {};</script></body></html>`;
 
 test("SVG draw-ons start hidden in CSS and tween only the end offset", async () => {
-  assert.match(await read(FORMAT), /stroke-dashoffset: 110.*tl\.to\(path, \{ strokeDashoffset: 0/);
+  assert.match(
+    await read(FORMAT),
+    /stroke-dasharray:\s*100\s+120.*stroke-dashoffset:\s*110.*\.to\(.*strokeDashoffset:\s*0/,
+  );
   assert.match(await read(FILM), /stroke-dashoffset=.*CSS.*tl\.to/);
 });
 
