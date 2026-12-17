@@ -290,13 +290,14 @@ async function attemptAsTaker(
       countTaker(lock, -1);
       return { next, lock };
     }
-    const landedIn = await folderIdentityUnlessGone(home).catch(async (error: unknown) => {
+    try {
+      const landedIn = await folderIdentityUnlessGone(home);
+      if (landedIn === null || (landedIn === lock && (await ownerOf(file)) === process.pid))
+        return { next, lock };
+    } catch (error) {
       await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
       throw error;
-    });
-    const movedAwayWithItsLock = landedIn === null;
-    if (movedAwayWithItsLock || (landedIn === lock && (await ownerOf(file)) === process.pid))
-      return { next, lock };
+    }
     countTaker(lock, -1);
     return { next: "retry", lock };
   } catch (error) {

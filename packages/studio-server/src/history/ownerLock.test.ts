@@ -963,6 +963,22 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the take failed after linking owner.pid and left it naming this process.
+  it("removes a new lock if the first owner read fails after linking", async () => {
+    const home = newHome();
+    const file = join(home, "owner.pid");
+    let failed = false;
+    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
+      if (!failed && path === file) {
+        failed = true;
+        throw Object.assign(new Error("busy"), { code: "EBUSY" });
+      }
+      return realOpen(path, flags, mode);
+    });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ code: "EBUSY" });
+    expect(existsSync(file)).toBe(false);
+    expect(existsSync(`${file}.start`)).toBe(false);
+  });
+
   it("a take whose folder read is refused after it locked leaves no lock behind", async () => {
     const home = newHome();
     onSecondFolderRead(async () => {
