@@ -4671,3 +4671,230 @@ describe("gsap_tween_exceeds_duration", () => {
     expect(result.findings.some((f) => f.code === "gsap_tween_exceeds_duration")).toBe(false);
   });
 });
+
+describe("gsap_vars_array", () => {
+  const composition = (body: string, scriptAttrs = "") => `
+<html><body>
+<div data-composition-id="c1" data-width="1920" data-height="1080" data-duration="4">
+  <h1 id="title">Title</h1>
+  <p id="line">Line</p>
+</div>
+<script${scriptAttrs}>
+  const title = document.getElementById("title");
+  const line = document.getElementById("line");
+  ${body}
+</script>
+</body></html>`;
+
+  const lintVarsArray = async (body: string, scriptAttrs?: string) =>
+    (await lintHyperframeHtml(composition(body, scriptAttrs))).findings.filter(
+      (f) => f.code === "gsap_vars_array",
+    );
+
+  it("errors when gsap.set gets its settings as an array, with an array target", async () => {
+    const findings = await lintVarsArray(`
+  gsap.set([title, line], [{ opacity: 0 }]);
+  const tl = gsap.timeline({ paused: true });
+  tl.to([title, line], { opacity: 1, duration: 1 }, 0);
+  window.__timelines = { c1: tl };`);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]).toMatchObject({
+      severity: "error",
+      line: 11,
+      snippet: "gsap.set([title, line], [{ opacity: 0 }])",
+      fixHint: "Remove the square brackets around the settings object.",
+    });
+    expect(findings[0]?.message).toContain(
+      "GSAP settings must be an object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`.",
+    );
+    expect(findings[0]?.message).toContain('a CSS property named "0"');
+  });
+
+  it.each([
+    ["gsap.to", `gsap.to("#title", [{ x: 40, duration: 1 }]);`],
+    ["gsap.from", `gsap.from(title, [{ y: 20, duration: 1 }]);`],
+    ["window.gsap.set", `window.gsap.set("#title", [{ opacity: 0 }]);`],
+    [
+      "a timeline variable",
+      `const tl = gsap.timeline({ paused: true });
+  tl.to("#title", [{ x: 40, duration: 1 }], 0);`,
+    ],
+    [
+      "a timeline assigned after its declaration",
+      `let tl;
+  tl = gsap.timeline({ paused: true });
+  tl.set("#title", [{ opacity: 0 }], 0);`,
+    ],
+    [
+      "a call chained on gsap.timeline()",
+      `const tl = gsap.timeline({ paused: true }).to("#line", { x: 10, duration: 1 }).set("#title", [{ opacity: 0 }]);`,
+    ],
+    [
+      "a call chained on a timeline variable",
+      `const tl = gsap.timeline({ paused: true });
+  tl.to("#line", { x: 10, duration: 1 }, 0).from("#title", [{ y: 20, duration: 1 }], 0);`,
+    ],
+    [
+      "a name bound to a chained timeline",
+      `const root = gsap.timeline({ paused: true });
+  const scene = root.to("#line", { x: 10, duration: 1 });
+  scene.to("#title", [{ x: 40, duration: 1 }]);`,
+    ],
+  ])("errors on %s", async (_label, body) => {
+    const findings = await lintVarsArray(body);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.severity).toBe("error");
+  });
+
+  it("errors in a module script", async () => {
+    const findings = await lintVarsArray(
+      `await document.fonts.ready;
+  gsap.set("#title", [{ opacity: 0 }]);`,
+      ' type="module"',
+    );
+    expect(findings).toHaveLength(1);
+  });
+
+  it("names which fromTo settings argument is an array", async () => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  tl.fromTo("#title", [{ opacity: 0 }], { opacity: 1, duration: 1 }, 0);
+  gsap.fromTo("#line", { opacity: 0 }, [{ opacity: 1, duration: 1 }]);
+  tl["fromTo"]("#line", { y: 0 }, [{ y: 20, duration: 1 }], 1);`);
+    expect(findings.map((f) => f.message.split(" as an array")[0])).toEqual([
+      "`tl.fromTo()` gets its from settings",
+      "`gsap.fromTo()` gets its to settings",
+      '`tl["fromTo"]()` gets its to settings',
+    ]);
+  });
+
+  it.each([
+    ["several objects", `gsap.to("#title", [{ x: 40 }, { duration: 1 }]);`],
+    ["a variable", `const vars = { x: 40 };\n  gsap.to("#title", [vars]);`],
+    ["a number", `gsap.to("#title", [0.5]);`],
+    ["a comma expression", `gsap.to("#title", [(0, { x: 40 })]);`],
+  ])("asks for one settings object when the array holds %s", async (_label, body) => {
+    const findings = await lintVarsArray(body);
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("write `{ opacity: 0 }`, not `[{ opacity: 0 }]`");
+    expect(findings[0]?.fixHint).toMatch(/^Pass one settings object\./);
+    expect(findings[0]?.fixHint).toContain("keyframes: [...]");
+  });
+
+  it.each([
+    [
+      "a bracket-notation call",
+      `const tl = gsap.timeline({ paused: true });
+  tl["fromTo"](title, { y: 0 }, [{ y: 1 }]);`,
+    ],
+    ["a comment before the array", `gsap.set(title, /* hide */ [{ opacity: 0 }]);`],
+  ])("errors on %s as the only call in the script", async (_label, body) => {
+    expect(await lintVarsArray(body)).toHaveLength(1);
+  });
+
+  it("errors when every binding of a name is a timeline", async () => {
+    const findings = await lintVarsArray(`
+  let tl = gsap.timeline({ paused: true });
+  function reset() {
+    tl = gsap.timeline({ paused: true });
+  }
+  tl.set(title, [{ opacity: 0 }]);`);
+    expect(findings).toHaveLength(1);
+  });
+
+  it.each([
+    ["a const in an inner function", `function group() { const tl = new Map(); return tl; }`],
+    ["a parameter", `function group(tl) { return tl; }`],
+    ["a later assignment", `function reset() { tl = new Map(); }`],
+    ["a compound assignment", `function grow() { tl += 1; }`],
+    ["an update", `function bump() { tl++; }`],
+    ["a function name", `function outer() { function tl() {} return tl; }`],
+    ["a class name", `{ class tl {} }`],
+    ["a catch parameter", `try { title.focus(); } catch (tl) {}`],
+    ["a for-of variable", `for (const tl of [new Map()]) tl.clear();`],
+    ["a for-in target", `function keys(o) { for (tl in o); }`],
+    ["destructuring", `function pick(maps) { const { tl } = maps; return tl; }`],
+  ])("ignores a timeline name that is also bound by %s", async (_label, rebind) => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  ${rebind}
+  tl.set(1, [2, 3]);`);
+    expect(findings).toEqual([]);
+  });
+
+  it("does not check calls on a property such as scene.tl or this.tl", async () => {
+    const findings = await lintVarsArray(`
+  const scene = { tl: gsap.timeline({ paused: true }) };
+  scene.tl.set(title, [{ opacity: 0 }]);
+  class Card {
+    constructor() {
+      this.tl = gsap.timeline({ paused: true });
+      this.tl.set(title, [{ opacity: 0 }]);
+    }
+  }`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores a Map reached through an object returned by an arrow", async () => {
+    const findings = await lintVarsArray(`
+  const scene = { tl: gsap.timeline() };
+  const get = () => scene;
+  get().tl = new Map();
+  scene.tl.set(1, [1, 2]);`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores a name that a module imports", async () => {
+    const findings = await lintVarsArray(
+      `import { tl } from "./maps.js";
+  function scene() { const tl = gsap.timeline({ paused: true }); return tl; }
+  tl.set(1, [2, 3]);`,
+      ' type="module"',
+    );
+    expect(findings).toEqual([]);
+  });
+
+  it("accepts array targets with object settings", async () => {
+    const findings = await lintVarsArray(`
+  gsap.set([title, line], { opacity: 0 });
+  gsap.set(["#title", "#line"], { y: 20 });
+  const tl = gsap.timeline({ paused: true });
+  tl.to([title, line], { opacity: 1, duration: 1 }, 0);
+  tl.fromTo([title], { x: 0 }, { x: 40, duration: 1 }, 1);
+  window.__timelines = { c1: tl };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("accepts arrays inside the settings object", async () => {
+    const findings = await lintVarsArray(`
+  const tl = gsap.timeline({ paused: true });
+  tl.to("#title", { keyframes: [{ x: 0 }, { x: 40 }], duration: 1 }, 0);
+  tl.to("#line", { keyframes: { x: [0, 40, 0] }, duration: 1 }, 1);
+  gsap.set("#line", { attr: { points: [0, 0, 10, 10].join(" ") } });
+  window.__timelines = { c1: tl };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores .set and .to on receivers that are not GSAP", async () => {
+    const findings = await lintVarsArray(`
+  const cache = new Map();
+  cache.set("title", [{ opacity: 0 }]);
+  const seen = new WeakMap();
+  seen.set(title, [{ x: 1 }]);
+  const router = { to: (path, steps) => steps };
+  router.to("/next", [{ step: 1 }]);
+  const tl = new Map();
+  tl.set("key", [{ value: 1 }]);
+  const store = { gsap: { set: () => {} } };
+  store.gsap.set("#title", [{ opacity: 0 }]);
+  const timeline = gsap.timeline({ paused: true });
+  timeline.to("#title", { opacity: 1, duration: 1 }, 0);
+  window.__timelines = { c1: timeline };`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores an empty array and scripts that do not parse", async () => {
+    expect(await lintVarsArray(`gsap.set("#title", []);`)).toEqual([]);
+    expect(await lintVarsArray(`gsap.set("#title", [{ opacity: 0 }]`)).toEqual([]);
+  });
+});

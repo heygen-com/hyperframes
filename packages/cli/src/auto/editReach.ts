@@ -83,7 +83,9 @@ function attrsReach(el: Built, into: Reach): void {
 function markupReach(el: Built, into: Reach, shown: Reach): void {
   if (LOADERS.has(el.tag)) bump(into.loaders, el.tag);
   attrsReach(el, into);
-  if (el.tag === "style") for (const one of textAddresses(el.text())) offsiteInto(one, into);
+  if (el.tag === "style")
+    for (const text of new Set([el.text(), el.own()]))
+      for (const one of textAddresses(text)) offsiteInto(one, into);
   readBackInto(el, shown);
 }
 
@@ -99,7 +101,9 @@ const CDATA_IN_HTML =
   "the page has a <![CDATA[ outside SVG and MathML, which readers end in different places";
 type Comment = DefaultTreeAdapterMap["commentNode"];
 
-function standardElements(whole: string): Built[] {
+const standardElements = (whole: string): Built[] => elementsIn(parse(whole));
+
+function elementsIn(root: Node): Built[] {
   const all: Built[] = [];
   const walk = (node: Node): void => {
     for (const child of "childNodes" in node ? node.childNodes : []) {
@@ -122,7 +126,7 @@ function standardElements(whole: string): Built[] {
       );
     }
   };
-  walk(parse(whole));
+  walk(root);
   return all;
 }
 
@@ -150,13 +154,13 @@ const parsedElementsOf = (html: string): { standard: Built[]; linkedom: Built[] 
   return { standard: standardElements(whole), linkedom: linkedomElements(whole) };
 };
 
-const FOREIGN_HOSTS = ["svg", "math"];
+const FOREIGN_HOSTS = ["svg", "math"].map(
+  (tag) => parseFragment(`<${tag}></${tag}>`).childNodes[0] as El,
+);
 
 const elementsOf = (html: string): Built[] => {
   const { standard, linkedom } = parsedElementsOf(html);
-  const foreign = FOREIGN_HOSTS.flatMap((tag) =>
-    standardElements(wholePage(`<${tag}>${html}</${tag}>`)),
-  );
+  const foreign = FOREIGN_HOSTS.flatMap((host) => elementsIn(parseFragment(host, html, {})));
   return [...standard, ...linkedom, ...foreign];
 };
 

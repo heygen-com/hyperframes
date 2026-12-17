@@ -433,6 +433,7 @@ export interface CaptureSession {
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
   settlePageResponsiveness?: () => Promise<void>;
+  pageWatchReady?: Promise<string | undefined>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1958,6 +1959,7 @@ async function constructCaptureSession(
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
   session.settlePageResponsiveness = watch.settle;
+  session.pageWatchReady = watch.ready;
   return session;
 }
 
@@ -3680,6 +3682,13 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       console.error(`[initSession:${session.captureMode}] ${phase} (${Date.now() - initStart}ms)`);
   };
   const gotoEntryPage = async (): Promise<void> => {
+    const unwatched = await session.pageWatchReady;
+    if (unwatched) {
+      session.browserConsoleBuffer.push(`[Browser:UNWATCHED] ${unwatched}`);
+      console.warn(
+        `[FrameCapture] page progress not watched (${unwatched}); no busy verdict for this page`,
+      );
+    }
     appendBrowserDiagnostic(
       session,
       formatNavigationStartDiagnostic({

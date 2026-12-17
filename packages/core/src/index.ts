@@ -534,3 +534,4 @@ export {
   type MotionBlurFingerprintField,
 } from "./motionBlurFingerprint.js";
 export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { HF_PAGE_PROGRESS_BINDING } from "./pageProgress.js";

@@ -95,6 +95,32 @@ function submit(variables: Record<string, unknown>, entry?: string) {
 }
 
 describe("cloud render variable validation", () => {
+  it.each(["--variables", "--variables-file"])(
+    "checks %s against the selected entry on a dry run",
+    async (flag) => {
+      const file = join(project, "inputs.json");
+      const check = (title: number | string) => {
+        const json = JSON.stringify({ title });
+        if (flag === "--variables-file") writeFileSync(file, json);
+        return runCommand(render, {
+          rawArgs: [
+            project,
+            "--composition",
+            "compositions/intro.html",
+            flag,
+            flag === "--variables-file" ? file : json,
+            "--strict-variables",
+            "--dry-run",
+            "--json",
+          ],
+        });
+      };
+      await expect(check(42)).rejects.toThrow(CliRuntimeError);
+      await check("Welcome");
+      expect(requests).toEqual([]);
+    },
+  );
+
   it("submits values declared by the selected composition instead of index.html", async () => {
     await submit({ title: "Welcome" }, "compositions/intro.html");
 

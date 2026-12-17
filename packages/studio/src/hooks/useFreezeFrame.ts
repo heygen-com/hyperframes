@@ -1,7 +1,7 @@
 import { useCallback, useRef } from "react";
 import type { TimelineElement } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
-import { buildPatchTarget } from "../utils/timelineElementSplit";
+import { requirePatchTarget } from "../utils/timelineElementSplit";
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { markStudioWriteToken } from "../utils/studioFileVersion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
@@ -52,8 +52,7 @@ export async function requestFreezeFrame(input: {
   element: TimelineElement;
   playhead: number;
 }): Promise<FreezeFrameResponse> {
-  const target = buildPatchTarget(input.element);
-  if (!target) throw new Error("This clip has no id to freeze it by");
+  const target = requirePatchTarget(input.element);
   const expectedVersion = await readVersion(input.projectId, input.path);
   const transactionToken = `freeze:${crypto.randomUUID()}`;
   markStudioWriteToken(transactionToken);

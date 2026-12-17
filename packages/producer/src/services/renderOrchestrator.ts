@@ -1613,7 +1613,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       // transient-looking `Target closed`. Rethrow immediately so cancellation
       // never burns a retry (or logs a misleading transient-failure warning) —
       // the caller's abort handling owns cancellation.
-      if (failure.kind === "cancelled") {
+      if (options.abortSignal?.aborted || failure.kind === "cancelled") {
         throw error;
       }
       // A drawElement self-verify breach (a parallel disk worker's sampled
