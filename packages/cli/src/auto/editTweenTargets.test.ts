@@ -123,6 +123,30 @@ describe("a tween's keys are judged on every object its target can be", () => {
       ...after(`const A = [P];\n  gsap.set(gsap.utils.toArray([A]), { color: ${FAR_CSS} });`),
     ],
     [
+      "a list four deep handed through a parameter",
+      ...after(`function g(t) {\n    gsap.set(t, { color: ${FAR_CSS} });\n  }\n  g([[[[P]]]]);`),
+    ],
+    [
+      "a list's map beside a page function of that name",
+      ...after(
+        `const A = [P];\n  function map() {\n    return [];\n  }\n  gsap.set([A].map((x) => x), { color: ${FAR_CSS} });`,
+      ),
+    ],
+    [
+      "a list made from a function's arguments",
+      ...after(
+        `function g() {\n    gsap.set(Array.from(arguments), { color: ${FAR_CSS} });\n  }\n  g([P]);`,
+      ),
+    ],
+    [
+      "a list joined from a list holding a name",
+      ...after(`const A = [P];\n  gsap.set([].concat([A]), { color: ${FAR_CSS} });`),
+    ],
+    [
+      "an element read off a list",
+      ...after(`const A = [P];\n  gsap.set([A][0], { color: ${FAR_CSS} });`),
+    ],
+    [
       "a copy of a named list",
       ...after(
         `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,

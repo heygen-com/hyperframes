@@ -54,6 +54,16 @@ function across<M extends object>(edge: Edge<M>, base: Path, rest: Path): Step<M
   return [edge, edge.at, [...base, ...rest].slice(edge.from.length)];
 }
 
+const itemStep = (one: string) => one === ITEM || one === ANY;
+
+function underMeets(from: Path, key: string, full: Path): boolean {
+  if (!meets(from, full)) return false;
+  const rest = full.slice(from.length);
+  return (
+    rest.every(itemStep) || (rest.slice(0, -1).every(itemStep) && meets(rest.slice(-1), [key]))
+  );
+}
+
 export function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
   const list = map.get(key);
   if (list) list.push(value);
@@ -63,6 +73,7 @@ export function addTo<K, V>(map: Map<K, V[]>, key: K, value: V): void {
 export class Aliases<M extends object, S> {
   private edges = new WeakMap<M, Map<string, Edge<M>[]>>();
   private written = new WeakMap<M, Map<string, [Path, S][]>>();
+  private underItems = new WeakMap<M, Map<string, [Path, string, S][]>>();
   private ids = new WeakMap<M, number>();
   private count = 0;
   private known = new Map<string, S[] | null>();
@@ -92,6 +103,11 @@ export class Aliases<M extends object, S> {
     for (const one of held) this.hold(one, object, at);
   }
 
+  writeUnderItems(object: Place<M>, key: string, source: S): void {
+    if (object.at.every(itemStep))
+      addTo(this.of(this.underItems, object), object.name, [object.from, key, source]);
+  }
+
   /** What any name that may hold the object, whole or inside another, wrote into it. */
   read(named: Named<M>, path: Path): S[] | null {
     const start = this.key(named, path);
@@ -104,9 +120,13 @@ export class Aliases<M extends object, S> {
   }
 
   private writtenAt(one: Named<M>, base: Path, full: Path): S[] {
+    const under = this.filed(this.underItems, one).filter(([from, key]) =>
+      underMeets(from, key, full),
+    );
     return this.filed(this.written, one)
       .filter(([into]) => into.length > base.length && meets(full, into))
-      .map(([, source]) => source);
+      .map(([, source]) => source)
+      .concat(under.map(([, , source]) => source));
   }
 
   private walk(named: Named<M>, path: Path): S[] | null {

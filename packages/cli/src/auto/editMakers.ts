@@ -1304,7 +1304,8 @@ const listCopy = (value: Ast) =>
 type Target = [unknown, Frame[], boolean];
 type Seen = Set<unknown>;
 
-const DOM_LOOKUPS = new Set([
+const KNOWN_RESULTS = new Set([
+  "assign",
   "getElementById",
   "querySelector",
   "querySelectorAll",
@@ -1315,21 +1316,30 @@ const DOM_LOOKUPS = new Set([
   "createElementNS",
 ]);
 
+const copiedArgs = (call: Ast) =>
+  calledName(call.callee) === "concat" ? (call.arguments as unknown[]) : [];
+
 const listShaped = (value: unknown): boolean =>
   isAst(value) &&
   (value.type in CHOSEN ||
-    ["ArrayExpression", "Identifier", "CallExpression", "NewExpression"].includes(
-      String(value.type),
-    ));
+    [
+      "ArrayExpression",
+      "Identifier",
+      "CallExpression",
+      "NewExpression",
+      "MemberExpression",
+    ].includes(String(value.type)));
 
 function opaqueCall(call: Ast, frames: Frame[], scan: Scan): boolean {
   const callee = call.callee as Ast;
   const name = calledName(callee) ?? "";
-  if (call.type === "NewExpression") return true;
-  return !DOM_LOOKUPS.has(name) && !fnsNamed(callee, name, frames, scan).length;
+  if (call.type === "NewExpression" || callee.type !== "Identifier")
+    return !KNOWN_RESULTS.has(name);
+  return !fnsNamed(callee, name, frames, scan).length;
 }
 
-function unresolvedName(value: Ast, frames: Frame[], scan: Scan): boolean {
+function unread(value: Ast, frames: Frame[], scan: Scan): boolean {
+  if (value.type === "MemberExpression") return Boolean(value.computed);
   if (!isNamed(value)) return false;
   const name = String(value.name);
   return paramAt(name, frames) !== null || !writesOf(name, frames, scan).get(name)?.length;
@@ -1339,11 +1349,16 @@ function rootOf(node: unknown): unknown {
   return isAst(node) && node.type === "MemberExpression" ? rootOf(node.object) : node;
 }
 
+function libraryRoot(node: unknown, frames: Frame[]): boolean {
+  const root = rootOf(node);
+  return isNamed(root) && root.name !== "arguments" && globalRoot(root, frames);
+}
+
 function opaqueTargets(call: Ast, frames: Frame[]): Target[] {
   const callee = call.callee as Ast;
   const own = callee.type === "MemberExpression" ? [callee.object] : [];
   const handed = [...own, ...(call.arguments as unknown[])].filter(
-    (one) => !globalRoot(rootOf(one), frames),
+    (one) => !libraryRoot(one, frames),
   );
   return handed.map((one): Target => [argValue(one), frames, true]);
 }
@@ -1353,10 +1368,10 @@ function flattenedTargets(target: unknown, frames: Frame[], scan: Scan, seen: Se
   if (!isAst(value)) return [];
   const called =
     (value.type === "CallExpression" && !listCopy(value)) || value.type === "NewExpression";
-  if (called && opaqueCall(value, frames, scan)) return opaqueTargets(value, frames);
-  if (called) return returnedLists(value, frames, scan, seen);
-  const own: Target = [value, frames, unresolvedName(value, frames, scan)];
-  return [own, ...listsIn(value, frames, scan, seen)];
+  if (!called)
+    return [[value, frames, unread(value, frames, scan)], ...listsIn(value, frames, scan, seen)];
+  const opaque = opaqueCall(value, frames, scan) ? opaqueTargets(value, frames) : [];
+  return [...opaque, ...returnedLists(value, frames, scan, seen)];
 }
 
 const innerTargets = (one: unknown, frames: Frame[], scan: Scan, seen: Seen) =>
@@ -1367,7 +1382,7 @@ function listsIn(value: Ast, frames: Frame[], scan: Scan, seen: Seen): Target[] 
   const chosen = CHOSEN[value.type];
   if (chosen) return chosen(value).flatMap(inner);
   if (value.type === "ArrayExpression") return (value.elements as unknown[]).flatMap(inner);
-  if (listCopy(value)) return inner((value.callee as Ast).object);
+  if (listCopy(value)) return [(value.callee as Ast).object, ...copiedArgs(value)].flatMap(inner);
   const name = isNamed(value) ? String(value.name) : null;
   if (name === null || seen.has(name)) return [];
   seen.add(name);
@@ -1396,18 +1411,14 @@ const tweenTargets = (tween: Tweened, scan: Scan): Target[] => [
 
 const inList = (at: readonly string[]) => at.every((one) => one === ITEM || one === ANY);
 
-function tweenPaths(at: readonly string[], key: string, opaque: boolean): string[][] {
-  if (!opaque) return [inList(at) ? [...at, key] : [key]];
-  return [[key], [ITEM, key], [ITEM, ITEM, key], [ITEM, ITEM, ITEM, key]];
-}
-
 function tweenInto(tween: Tweened, key: string, source: Source, scan: Scan, each = false): void {
   const given = placesGiven(source, scan);
   const held = each ? project(given, [ANY]) : given;
   for (const [target, frames, opaque] of tweenTargets(tween, scan))
-    for (const object of placesOf(target, frames, scan))
-      for (const path of tweenPaths(object.at, key, opaque))
-        scan.aliases.write(object, path, source, held);
+    for (const object of placesOf(target, frames, scan)) {
+      scan.aliases.write(object, inList(object.at) ? [...object.at, key] : [key], source, held);
+      if (opaque) scan.aliases.writeUnderItems(object, key, source);
+    }
 }
 
 function tweenSet(tween: Tweened, key: string, value: unknown, from: Frame[], scan: Scan): void {
