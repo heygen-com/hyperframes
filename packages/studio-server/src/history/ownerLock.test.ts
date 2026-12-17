@@ -1076,6 +1076,22 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     await release();
   });
 
+  it("recognizes a writer whose path now redirects to a restored copy", async () => {
+    const parent = newHome();
+    const home = join(parent, "history");
+    const backup = join(parent, "backup");
+    const restored = join(parent, "restored");
+    const release = await takeHistoryOwnership(home, 0);
+    renameSync(home, backup);
+    cpSync(backup, restored, { recursive: true });
+    symlinkSync(restored, home, "junction");
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    await expect(takeHistoryOwnership(restored, 0)).rejects.toThrow(HistoryBusyError);
+    await release();
+    const next = await takeHistoryOwnership(restored, 100);
+    await next();
+  });
+
   it("does not reclaim a copy restored to the path of an active writer", async () => {
     const parent = newHome();
     const home = join(parent, "history");

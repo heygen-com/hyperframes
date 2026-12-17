@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { link, mkdir, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { cannotHardLink, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 
@@ -269,6 +269,15 @@ async function folderIdentityUnlessGone(home: string): Promise<string | null> {
   }
 }
 
+async function writerUsesFolder(lock: string, location: string): Promise<boolean> {
+  if (takersInThisProcess.has(location)) return true;
+  for (const active of takersInThisProcess.keys()) {
+    if (!isAbsolute(active)) continue;
+    if ((await folderIdentityUnlessGone(active).catch(() => lock)) === lock) return true;
+  }
+  return false;
+}
+
 async function rollbackClaim(file: string, home: string, lock: string): Promise<void> {
   for (let retry = 0; ; retry++) {
     try {
@@ -297,7 +306,7 @@ async function attemptAsTaker(
   let unlocated = false;
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
-      if (atStart?.count !== 1 || takersInThisProcess.has(location)) return false;
+      if (atStart?.count !== 1 || (await writerUsesFolder(lock, location))) return false;
       const here = await folderIdentity(home).catch(() => null);
       return (
         here === lock &&
@@ -375,12 +384,11 @@ export async function takeHistoryOwnership(
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
   let held = "";
-  let location = "";
+  const location = resolve(home);
   let unlocated: symbol | undefined;
   for (;;) {
     let next: Attempt = "wait";
     try {
-      location = await realpath(home);
       const tried = await attemptAsTaker(home, location, file, urlFile, deadline);
       next = tried.next;
       held = tried.lock;
