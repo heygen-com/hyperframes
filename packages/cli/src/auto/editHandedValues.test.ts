@@ -131,3 +131,43 @@ describe("gsap helpers that write into an object they are given", () => {
     ["quickSetter on a key no sink reads", 'const setX = gsap.quickSetter(P, "x");\n  setX(10);'],
   ])("keeps %s", (_, line) => kept(line));
 });
+
+describe("a function of the same name does not stand in for a library's method", () => {
+  const LERP = "gsap.utils.interpolate";
+  const decoys = (name: string): [string, string][] => [
+    ["an object's method", `const o = { ${name}() {} };`],
+    ["a class member", `class K {\n    ${name}() {}\n  }`],
+    ["an assigned member", `const o = {};\n  o.${name} = function () {};`],
+    ["a function", `function ${name}() {}`],
+  ];
+  const helpers: [string, string, string][] = [
+    ["interpolate", "interpolate", `${LERP}(P, { avatar: ${FAR} }, 1, true);`],
+    [
+      "interpolate through call",
+      "interpolate",
+      `${LERP}.call(null, P, { avatar: ${FAR} }, 1, true);`,
+    ],
+    ["quickSetter", "quickSetter", `gsap.quickSetter(P, "color")(${FAR_CSS});`],
+    ["quickTo", "quickTo", `const to = gsap.quickTo(P, "color");\n  to(${FAR_CSS});`],
+    ["a library's loader", "loadAnimation", `lottie.loadAnimation(${FAR});`],
+  ];
+  const rows = helpers.flatMap(([what, name, line]) =>
+    decoys(name).map(([decoy, made]): [string, string] => [
+      `${what} beside ${decoy}`,
+      `${made}\n  ${line}`,
+    ]),
+  );
+
+  it.each(rows)("refuses a value built in code written through %s", (_, line) => refused(line));
+
+  it.each([
+    [
+      "interpolate given a colour",
+      `const o = { interpolate() {} };\n  ${LERP}(P, { color: "#ffffff" }, 1, true);`,
+    ],
+    [
+      "the page's own method of that name",
+      `const o = { interpolate(a) {\n    return a;\n  } };\n  o.interpolate(P, { avatar: ${FAR} }, 1, true);`,
+    ],
+  ])("keeps %s", (_, line) => kept(line));
+});
