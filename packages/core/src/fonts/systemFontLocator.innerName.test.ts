@@ -97,6 +97,20 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ).toEqual(["400", "600", "700"]);
   });
 
+  it("keeps the only bold face even when that face is italic", () => {
+    const families = ["Hf Halo Display"];
+    writeFileSync(join(fonts, "Hf Halo Display.otf"), makeSfnt({ families, weight: 400 }));
+    writeFileSync(
+      join(fonts, "Hf Halo Display Bold Italic.otf"),
+      makeSfnt({ families, weight: 700, italic: true }),
+    );
+    expect(
+      locateSystemFontVariants("Hf Halo Display", INNER)
+        .map((v) => v.weight + v.style)
+        .sort(),
+    ).toEqual(["400normal", "700italic"]);
+  });
+
   it("fills in upright bold even if the italic face comes first", () => {
     const families = ["Hf Nimbus"];
     writeFileSync(

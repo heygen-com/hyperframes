@@ -384,16 +384,14 @@ function buildInnerNameIndex(): Map<string, LocatedFontVariant[]> {
 }
 
 function regularAndBold(variants: LocatedFontVariant[]): LocatedFontVariant[] {
-  const upright = variants.filter((v) => v.style === "normal");
-  const pool = upright.length ? upright : variants;
-  const nearest = (target: number) =>
-    pool.reduce<LocatedFontVariant | undefined>(
-      (best, v) =>
-        !best || Math.abs(Number(v.weight) - target) < Math.abs(Number(best.weight) - target)
-          ? v
-          : best,
+  const nearest = (target: number) => {
+    const rank = (v: LocatedFontVariant) =>
+      2 * Math.abs(Number(v.weight) - target) + Number(v.style === "italic");
+    return variants.reduce<LocatedFontVariant | undefined>(
+      (best, v) => (!best || rank(v) < rank(best) ? v : best),
       undefined,
     );
+  };
   return [...new Set([nearest(400), nearest(700)])].filter((v): v is LocatedFontVariant => !!v);
 }
 
