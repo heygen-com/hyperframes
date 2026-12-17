@@ -1,7 +1,10 @@
 import { MAX_COMPOSITION_HTML_BYTES } from "@hyperframes/core/compiler/composition-size-limit";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  closeSync,
+  ftruncateSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   statSync,
   truncateSync,
@@ -78,8 +81,15 @@ it.each([stampProjectHfIds, stampProjectHfIdsAsync])(
     expect(Object.keys(record).sort()).toEqual(["boundary.html", "p1.html"]);
     expect(readFileSync(join(dir, "p1.html"), "utf8")).toContain("data-hf-id");
     expect(stampFileHfIds(oversized)).toBeNull();
-    expect(statSync(oversized).size).toBe(MAX_COMPOSITION_HTML_BYTES + 1);
-    writeFileSync(oversized, PAGE);
+    const fd = openSync(oversized, "r+");
+    try {
+      const bytes = readFileSync(fd);
+      expect(bytes.length).toBe(MAX_COMPOSITION_HTML_BYTES + 1);
+      expect(bytes.toString("utf8", 0, PAGE.length)).toBe(PAGE);
+      ftruncateSync(fd, PAGE.length);
+    } finally {
+      closeSync(fd);
+    }
     await stamp(dir);
     expect(readFileSync(oversized, "utf8")).toContain("data-hf-id");
   },
