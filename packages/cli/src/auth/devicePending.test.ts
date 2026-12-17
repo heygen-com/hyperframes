@@ -312,6 +312,27 @@ describe("single-lock devicePending handoff", () => {
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("keeps the first code when overlapping issuances use different clients", async () => {
+    const first = await claimPendingDeviceLogin();
+    const second = await claimPendingDeviceLogin();
+    if (first.status !== "none" || second.status !== "none") throw new Error("expected no code");
+    const saved = await savePendingDeviceLogin(sampleIssued(), first.started);
+    if (!saved.saved) throw new Error("expected saved");
+    vi.stubEnv("HYPERFRAMES_OAUTH_CLIENT_ID", "client-other");
+    try {
+      expect(await savePendingDeviceLogin(sampleIssued(), second.started)).toEqual({
+        saved: false,
+        reason: "already_pending",
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(await claimPendingDeviceLogin()).toMatchObject({
+      status: "claimed",
+      pending: { loginId: saved.pending.loginId },
+    });
+  });
+
   it("protects a live claim from a second issuer during both resume and issuance", async () => {
     const started = await storeGeneration();
     const saved = await savePendingDeviceLogin(sampleIssued(), started);

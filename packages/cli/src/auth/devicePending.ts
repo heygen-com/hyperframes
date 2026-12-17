@@ -260,19 +260,19 @@ function readClock(now?: number | (() => number)): () => number {
   return now === undefined ? Date.now : () => now;
 }
 
-async function isExistingLivePending(
+async function pendingState(
   existing: PendingDeviceLogin,
   currentGen: string,
   credentials: Credentials | undefined,
   clock: () => number,
-): Promise<boolean> {
-  if (isConsumedForCurrentSession(existing, currentGen, credentials?.oauth)) return false;
-  if (!isPendingCurrent(existing, currentGen, credentials)) return false;
+): Promise<"claimed" | "available" | "retired"> {
+  if (isConsumedForCurrentSession(existing, currentGen, credentials?.oauth)) return "retired";
+  if (!isPendingCurrent(existing, currentGen, credentials)) return "retired";
   if (existing.claimedBy) {
     const state = await classifyLockOwner(existing.claimedBy);
-    if (state !== "dead") return clock() < deadlineOf(existing);
+    if (state !== "dead") return clock() < deadlineOf(existing) ? "claimed" : "retired";
   }
-  return matchesCurrentIssuer(existing) && existing.expiresAt > clock();
+  return existing.expiresAt > clock() ? "available" : "retired";
 }
 
 export async function savePendingDeviceLogin(
@@ -303,7 +303,7 @@ export async function savePendingDeviceLogin(
     const existing = await readPendingUnlocked();
     if (
       existing &&
-      (await isExistingLivePending(existing, currentGen, store?.credentials, clock))
+      (await pendingState(existing, currentGen, store?.credentials, clock)) !== "retired"
     ) {
       return { saved: false, reason: "already_pending" };
     }
@@ -350,7 +350,7 @@ async function handleOtherIssuer(
   credentials: Credentials | undefined,
   clock: () => number,
 ): Promise<ClaimPendingResult> {
-  if (await isExistingLivePending(pending, currentGen, credentials, clock)) {
+  if ((await pendingState(pending, currentGen, credentials, clock)) === "claimed") {
     return { status: "in_progress", pending };
   }
   await retireRefusedPending();
