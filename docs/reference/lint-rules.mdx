@@ -571,6 +571,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Define the variable in CSS, declare it in `data-composition-variables`, or add a `var(--x, #fff)` fallback.
 
+### `gsap_vars_array`
+
+**Error.** A `set`, `to`, `from` or `fromTo` call on `gsap` or a timeline gets its settings as an array, for example `gsap.set(el, [{ opacity: 0 }])`. GSAP reads the array index as a CSS property named `"0"`. While the element has no inline style this only logs a warning, but once it has any inline style the write throws, the script stops before the timeline is registered, and the composition cannot render. Array targets such as `gsap.set([a, b], { opacity: 0 })` and arrays inside the settings object such as `keyframes: [...]` are fine. The rule checks calls on `gsap`, `window.gsap` and on names that the script only ever binds to a timeline; calls on a property such as `this.tl` or `scene.tl` are not checked.
+
+**Fix:** Pass one settings object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`. Don't just drop the brackets around anything other than an object: GSAP reads a bare number such as `0.5` as a duration. For steps in sequence, use `keyframes: [...]` inside one settings object, or write one tween per step.
+
 ### `missing_gsap_plugin`
 
 **Error.** A tween uses a plugin-specific property such as `motionPath`, but the plugin is not loaded and registered, so core GSAP ignores the property.
