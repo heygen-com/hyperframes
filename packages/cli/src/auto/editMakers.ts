@@ -1009,8 +1009,32 @@ function sunkInto(sunk: Sunk, frames: Frame[], scan: Scan, shows: boolean): void
 const localCall = (call: Call, frames: Frame[]) =>
   call.callee.type === "Identifier" && frameOf(call.name, frames) !== undefined;
 
-const libraryCall = (call: Call, fns: Ast[], frames: Frame[]) =>
-  !fns.length && !localCall(call, frames) && outside(call);
+const MADE = new Set([
+  "ObjectExpression",
+  "ClassExpression",
+  "NewExpression",
+  "FunctionExpression",
+  "ArrowFunctionExpression",
+]);
+
+function pageObject(callee: Ast, frames: Frame[], scan: Scan): boolean {
+  const object = callee.object;
+  if (!isAst(object)) return false;
+  if (object.type === "ThisExpression") return true;
+  if (object.type !== "Identifier") return false;
+  const name = String(object.name);
+  const made = constOf(object, frames);
+  if (made !== undefined && MADE.has(made.type)) return true;
+  return scan.classes.has(name) || (frameOf(name, frames)?.fns.get(name)?.length ?? 0) > 0;
+}
+
+// Off an object no script makes, a method may be the library's own, whatever the page names alike.
+const libraryMayRun = (call: Call, fns: Ast[], frames: Frame[], scan: Scan) =>
+  !fns.length ||
+  (call.callee.type === "MemberExpression" && !pageObject(call.callee, frames, scan));
+
+const libraryCall = (call: Call, fns: Ast[], frames: Frame[], scan: Scan) =>
+  libraryMayRun(call, fns, frames, scan) && !localCall(call, frames) && outside(call);
 
 const handing = (call: Call, fns: Ast[], frames: Frame[], receivers: unknown[]): Handing => ({
   fns,
@@ -1160,7 +1184,7 @@ function onNew(node: Ast, frames: Frame[], scan: Scan): void {
   nestedHanded(call, fns, frames, scan);
   unnamedWrites(node, call, frames, scan);
   sunkInto(
-    callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames)),
+    callSinks(call, node.arguments as unknown[], libraryCall(call, fns, frames, scan)),
     frames,
     scan,
     false,
@@ -1625,7 +1649,7 @@ function quickWrites(node: Ast, call: Call, frames: Frame[], scan: Scan): void {
 }
 
 function helperWrites(node: Ast, call: Call, fns: Ast[], frames: Frame[], scan: Scan): void {
-  if (fns.length || call.callee.type !== "MemberExpression") return;
+  if (call.callee.type !== "MemberExpression" || !libraryMayRun(call, fns, frames, scan)) return;
   if (call.name === "interpolate") interpolated(node, call, frames, scan);
   if (QUICK.has(call.name)) quickWrites(node, call, frames, scan);
 }
@@ -1712,7 +1736,7 @@ function onCall(node: Ast, frames: Frame[], scan: Scan): void {
   helperWrites(node, call, site.fns, frames, scan);
   callbacksOf(call, frames, scan);
   constArgs(call, frames, scan);
-  const library = libraryCall(call, site.fns, frames);
+  const library = libraryCall(call, site.fns, frames, scan);
   const shows = ATTR_CALLS.has(call.name);
   sunkInto(callSinks(call, node.arguments as unknown[], library), frames, scan, shows);
   listSinks(call, frames, scan);
