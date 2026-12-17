@@ -33,7 +33,7 @@ import {
   onFileOverwritten,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion.js";
-import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
+import { isWritableInProject, missingAsUndefined, realFilePath } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
@@ -43,7 +43,7 @@ import {
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
-import { isUncopied, uncopiedOnlyHashes } from "./uncopied.js";
+import { isUncopied, isUncopiedMedia, uncopiedOnlyHashes } from "./uncopied.js";
 import {
   assertStillWithin,
   folderWithin,
@@ -245,8 +245,10 @@ interface Group {
 /** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
 const RACY_MS = 2000;
 const NAMED_SWEEP_MAX = 512;
-const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
-  `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+const mediaStat = (file: Omit<ListedFile, "path">) =>
+  `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+const statOf = (file: ListedFile) =>
+  isUncopiedMedia(file.path) ? mediaStat(file) : `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
 const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
   Math.max(file.mtimeMs, file.ctimeMs);
 
@@ -1355,7 +1357,7 @@ class Engine {
       }
       if (file) {
         this.emptied.delete(path);
-        changed = (await this.observe(path, this.statKey(file, sweptAt), when)) || changed;
+        changed = (await this.observe(file, this.statKey(file, sweptAt), when)) || changed;
         continue;
       }
       const known = this.tracked.get(path)!;
@@ -1416,17 +1418,43 @@ class Engine {
     }
   }
 
-  async observe(path: string, stat: string, when: WrittenAt): Promise<boolean> {
+  async readMedia(file: ListedFile, trusted: string) {
+    const { path } = file;
+    let before: Omit<ListedFile, "path"> = file;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const copied = await this.storeIfPresent(path);
+      if (typeof copied === "string") return;
+      const after = await lstat(join(this.dir, path)).catch(missingAsUndefined);
+      if (!after?.isFile()) return;
+      const key = mediaStat(after);
+      if (key === mediaStat(before)) {
+        const precise = after.ino !== 0 && !Number.isInteger(after.ctimeMs);
+        return { hash: copied.hash, stat: precise || key === trusted ? key : "" };
+      }
+      before = after;
+    }
+    throw new Error(`The file ${path} kept changing while history read it.`);
+  }
+
+  async readForSweep(file: ListedFile, stat: string): Promise<Tracked | undefined> {
+    if (isUncopiedMedia(file.path)) return this.readMedia(file, stat);
+    const copied = await this.storeIfPresent(file.path);
+    if (typeof copied === "object") return { hash: copied.hash, stat };
+  }
+
+  async observe(file: ListedFile, stat: string, when: WrittenAt): Promise<boolean> {
+    const { path } = file;
     const known = this.tracked.get(path) ?? { hash: null, stat: null };
     if (stat && known.stat === stat) return false;
     const heard = this.overwritten.get(path);
-    const copied = await this.storeIfPresent(path);
-    if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash } = copied;
-    this.tracked.set(path, { hash, stat });
+    const current = await this.readForSweep(file, stat);
+    if (!current || (await this.folderAnswer()) !== "here") return false;
+    const { hash } = current;
+    if (current.stat) this.statSince.delete(path);
+    this.tracked.set(path, current);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
-    return known.hash !== hash || known.stat !== stat;
+    return known.hash !== hash || known.stat !== current.stat;
   }
 
   async record(
