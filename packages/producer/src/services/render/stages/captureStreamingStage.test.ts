@@ -58,6 +58,7 @@ const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelSt
 // Which phase the wedged worker reports. frame_capture = past init, wedged in
 // a capture call (the watchdog's job); session_init = still booting (not).
 let hangParallelPhase: "session_init" | "frame_capture" = "frame_capture";
+let finishPendingWrite: (() => Promise<void>) | undefined;
 let scriptedPoolFailure: ScriptedPoolFailure | undefined;
 let workerFailurePageErrors: string[] = [];
 // Parallel capture that reports this many frames, advancing the clock by parallelFrameMs each.
@@ -612,9 +613,9 @@ mock.module("@hyperframes/engine", () => ({
         reorderAbortCalls.push(reason);
         if (!aborted) aborted = reason;
       },
-      waitForInFlightWrite: async () => {},
+      waitForInFlightWrite: async () => finishPendingWrite?.(),
       getNextFrame: () => nextFrame,
-      isWriting: () => false,
+      isWriting: () => Boolean(finishPendingWrite),
     };
   },
   distributeFrames: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
@@ -1155,7 +1156,7 @@ describe("runCaptureStreamingStage", () => {
     expect(String(caught)).toContain("Worker 1: Target closed");
   });
 
-  for (const order of ["write first", "busy first"]) {
+  for (const order of ["write first", "busy first", "pool settled first"]) {
     it(`fails on its own write failure beside a busy page (${order})`, async () => {
       scriptedPoolFailure = async (hooks, onFrameBuffer) => {
         let failWrite!: (error: Error) => void;
@@ -1174,9 +1175,16 @@ describe("runCaptureStreamingStage", () => {
           await frame;
           return rejectWithBusyPage(hooks);
         }
-        return rejectWithBusyPage(hooks).catch(async (poolError) => {
+        const finish = async () => {
           failWrite(new Error("FFmpeg stdin closed"));
           await frame;
+        };
+        if (order === "pool settled first") {
+          finishPendingWrite = finish;
+          return rejectWithBusyPage(hooks);
+        }
+        return rejectWithBusyPage(hooks).catch(async (poolError) => {
+          await finish();
           throw poolError;
         });
       };
@@ -1192,6 +1200,7 @@ describe("runCaptureStreamingStage", () => {
         (error: unknown) => error,
       );
       scriptedPoolFailure = undefined;
+      finishPendingWrite = undefined;
 
       expect(isPageScriptBusyError(caught)).toBe(false);
       expect(String(caught)).toContain("FFmpeg stdin closed");

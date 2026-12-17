@@ -270,8 +270,6 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-// The legacy cancellation matcher also matches paths containing "cancelled". In a live pool the
-// stop reason identifies the peers that actually stopped because of another worker.
 const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
   errors.filter(
     ({ failure }) =>

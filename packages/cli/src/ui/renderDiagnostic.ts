@@ -135,7 +135,6 @@ export function renderFailureDiagnostic(
 ): void {
   if (quiet) return;
   if (error instanceof DockerRenderExitError && error.containerDiagnosed) {
-    // The pipe already forwarded the code. The CLI's exit handler must not add a fallback.
     codeWritten = true;
     return;
   }

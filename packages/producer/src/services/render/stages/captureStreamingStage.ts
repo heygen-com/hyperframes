@@ -1190,8 +1190,11 @@ export async function runCaptureStreamingStage(
             abortSignal?.aborted !== true &&
             poolChoseDrainError &&
             isPageBusyOnly(err)
-          )
-            throw poolFailure(err, lastBrowserConsole);
+          ) {
+            if (!segmentPool && parallelQueue.isWriting())
+              await parallelQueue.waitForInFlightWrite();
+            throw poolFailure(stageOwnError ?? err, lastBrowserConsole);
+          }
           const drainFailure = parallelDrainError && poolChoseDrainError ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
