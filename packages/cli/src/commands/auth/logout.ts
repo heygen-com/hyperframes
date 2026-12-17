@@ -206,10 +206,9 @@ async function bestEffortRevokeRotated(
   const extraAccess = changedToken(removed.access_token, alreadyRevoked?.access_token);
   if (!extraRefresh && !extraAccess) return revoked;
   const rotated = await bestEffortRevoke({
+    ...removed,
     access_token: extraAccess ?? "",
     refresh_token: extraRefresh,
-    client_id: removed.client_id,
-    token_endpoint: removed.token_endpoint,
   });
   return revoked && rotated;
 }

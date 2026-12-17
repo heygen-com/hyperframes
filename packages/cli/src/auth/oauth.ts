@@ -45,7 +45,7 @@ import { startLoopback } from "./loopback.js";
 import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
-import { userDisplayName, withUserInfo } from "./user.js";
+import { profileFor, userDisplayName, withUserInfo } from "./user.js";
 import { credentialPath } from "./paths.js";
 import { explainNetworkFailure, provedNotSent } from "../utils/networkFailure.js";
 import {
@@ -285,13 +285,23 @@ function renewalOf(username: string, user: UserInfo): UserInfo {
   );
 }
 
-/** Any saved profile with a name, owned or not: only a guard here, never shown as the current account. */
+/** Keep the legacy name check, but never identify an OAuth login by another credential's profile. */
 async function storedAccount(): Promise<StoredUserInfo | undefined> {
-  const user = await readStore().then(
-    ({ credentials }) => credentials.user,
+  return readStore().then(
+    ({ credentials }) => accountForSwitch(credentials),
     () => undefined,
   );
-  return user?.username || user?.email ? user : undefined;
+}
+
+function accountForSwitch(credentials: Credentials): StoredUserInfo | undefined {
+  const { oauth, user } = credentials;
+  if (!user) return undefined;
+  if (!oauth || !user.owner) return user.username || user.email ? user : undefined;
+  return savedOAuthProfile(credentials, oauth.login_id);
+}
+
+function savedOAuthProfile(credentials: Credentials, login_id?: string): StoredUserInfo {
+  return profileFor(credentials, login_id ? { type: "oauth", login_id } : null) ?? {};
 }
 
 function sameAccount(stored: StoredUserInfo, fresh: UserInfo): boolean {

@@ -1393,6 +1393,28 @@ describe("auth login", () => {
       expect(telemetry.trackAuthLoginFailed).toHaveBeenLastCalledWith("device", "flow_error");
     });
 
+    it("does not use an API key's profile to replace another OAuth login unattended", async () => {
+      terminal.unattended = true;
+      const { withUserInfo } = await import("../../auth/user.js");
+      await writeStore(
+        withUserInfo(
+          {
+            oauth: { access_token: "bob-at", login_id: "bob" },
+            api_key: "hg_alice",
+            api_key_id: "key",
+          },
+          { email: "alice@example.com" },
+          { type: "api_key", api_key_id: "key" },
+        ),
+      );
+      deviceAuth.persist.mockImplementationOnce((...args) =>
+        realPersistVerifiedOAuthSession(...args),
+      );
+      await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+      expect((await readStore()).credentials.oauth?.access_token).toBe("bob-at");
+      expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+    });
+
     it("replaces the saved login without asking in a cloud sandbox", async () => {
       process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
       await runCommand({});

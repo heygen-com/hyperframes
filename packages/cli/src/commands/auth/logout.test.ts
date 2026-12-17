@@ -912,34 +912,49 @@ it("refuses to clear a newer API key written after a partial logout while pinOAu
   expect(after.credentials.api_key).toBe("hg_new_after_partial_logout");
 });
 
-// fails without the fix: logout dropped the saved revoke URL, so it never revoked a login made for another one.
-it("revokes a saved login at the revoke URL it was saved with", async () => {
-  revokeHook.passThrough = true;
-  vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://issuer.example/revoke");
-  const posted: string[] = [];
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string | URL | Request) => {
-      posted.push(String(input instanceof Request ? input.url : input));
-      return new Response(null, { status: 200 });
-    }),
-  );
-  try {
-    await persistVerifiedOAuthSession(
-      { access_token: "at_1", refresh_token: "rt_1" },
-      { email: "u@example.com" },
-      await storeGeneration(),
+// A refresh during logout must keep the same issuer check for the second pair of tokens.
+it.each([false, true])(
+  "checks the saved revoke URL after rotation (configuration changed: %s)",
+  async (changed) => {
+    revokeHook.passThrough = true;
+    const url = "https://issuer.example/revoke";
+    vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", url);
+    const posted: string[][] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const token = new URLSearchParams(String(init?.body)).get("token")!;
+        posted.push([String(input instanceof Request ? input.url : input), token]);
+        if (token === "at_1") {
+          await refreshTokens("rt_1", {
+            fetchImpl: async () => Response.json({ access_token: "at_2", refresh_token: "rt_2" }),
+          });
+          if (changed) vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", undefined);
+        }
+        return new Response(null, { status: 200 });
+      }),
     );
-    const cmd = (await import("./logout.js")).default;
-    await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
-      args: { yes: true },
-    });
-  } finally {
-    vi.unstubAllGlobals();
-    vi.unstubAllEnvs();
-  }
-  expect(posted).toEqual(["https://issuer.example/revoke", "https://issuer.example/revoke"]);
-});
+    try {
+      await persistVerifiedOAuthSession(
+        { access_token: "at_1", refresh_token: "rt_1" },
+        { email: "u@example.com" },
+        await storeGeneration(),
+      );
+      const cmd = (await import("./logout.js")).default;
+      await (cmd.run as (ctx: { args: Record<string, unknown> }) => Promise<void>)({
+        args: { yes: true },
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+    expect(await readStore()).toEqual({ credentials: {}, source: "absent" });
+    const expected = changed ? ["rt_1", "at_1"] : ["rt_1", "at_1", "rt_2", "at_2"];
+    expect(posted).toEqual(expected.map((token) => [url, token]));
+    if (changed)
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining("not confirmed"));
+  },
+);
 
 it("validates captured OAuth client_id and token_endpoint before sending post-clear rotated token revocations", async () => {
   process.env["HYPERFRAMES_OAUTH_CLIENT_ID"] = "hf-test-client";
