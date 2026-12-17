@@ -3330,7 +3330,9 @@ The CLI aims for 190 MiB by moving media to assets. It streams larger projects
 through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
-authenticating, uploading, or starting anything. Under `--json` that size comes
+authenticating, uploading, or starting anything. The dry run checks `--variables`
+and `--variables-file` against the selected composition just like a render.
+Under `--json` that size comes
 with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
 would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
 lower bound when the zip crossed the limit during writing, or `staged_media` when

@@ -298,6 +298,14 @@ export default defineCommand({
       resolution,
     );
 
+    const variables = resolveVariablesAndValidateIfLocal(
+      args.variables,
+      args["variables-file"],
+      args["strict-variables"] ?? false,
+      project,
+      args.composition,
+    );
+
     const includeOutsideFiles = args["include-outside-files"] === true;
     if (args["dry-run"]) {
       if (project.kind !== "dir") throw new Error("Dry-run project must be a local directory");
@@ -307,14 +315,6 @@ export default defineCommand({
       );
       return;
     }
-
-    const variables = resolveVariablesAndValidateIfLocal(
-      args.variables,
-      args["variables-file"],
-      args["strict-variables"] ?? false,
-      project,
-      args.composition,
-    );
 
     const client = await createCloudClient();
     let uploadedOffloadBytes = 0;
