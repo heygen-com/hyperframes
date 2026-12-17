@@ -206,9 +206,17 @@ esac
     assert.equal(check.env.REPO, "${{ github.repository }}");
     assert.match(title.if, /github.event_name == 'pull_request'/);
     const event = join(bin, "pr.json");
-    writeFileSync(event, JSON.stringify({ pull_request: pull({ merged_at: null }) }));
     const beforeQueue = (reviews) =>
       run([], { GITHUB_EVENT_PATH: event }, reviews, { check }).status;
+    for (const pr of [
+      pull({ head: { ...pull().head, ref: "release/v0.9.61-alpha.1" } }),
+      pull({ head: { ...pull().head, repo: { full_name: "example/fork" } } }),
+      pull({ base: { ref: "next" } }),
+    ]) {
+      writeFileSync(event, JSON.stringify({ pull_request: pr }));
+      assert.equal(beforeQueue([]), 0, "only a stable release into main needs release approval");
+    }
+    writeFileSync(event, JSON.stringify({ pull_request: pull({ merged_at: null }) }));
     assert.equal(beforeQueue(approved), 0);
     assert.equal(beforeQueue([review("genesis", "APPROVED", 1, head, "Bot")]), 1);
     assert.equal(beforeQueue([review("releaser", "APPROVED", 1)]), 1);

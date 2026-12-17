@@ -2245,8 +2245,10 @@ jobs:
           PR_EVENT_PATH: ${{ steps.pr.outputs.event_path }}
         run: |
           fields="$(jq -er --arg repo "$REPO" '.pull_request
-            | select(.head.repo.full_name == $repo and .base.ref == "main")
-            | [.head.ref, .number, .head.sha, .user.login, .user.type] | @tsv' "${PR_EVENT_PATH:-$GITHUB_EVENT_PATH}")"
+            | if (.head.ref | test("^release/v[0-9]+[.][0-9]+[.][0-9]+$")) and .head.repo.full_name == $repo and .base.ref == "main"
+              then [.head.ref, .number, .head.sha, .user.login, .user.type] | @tsv
+              else "skip" end' "${PR_EVENT_PATH:-$GITHUB_EVENT_PATH}")"
+          if [ "$fields" = skip ]; then exit 0; fi
           IFS=$'\t' read -r ref number head author author_type <<<"$fields"
           bash scripts/ci/check-release-approval.sh "$ref" "$number" "$head" "$author" "$author_type" || {
             echo "::error::Request independent maintainer approval of the final head, then rerun this job."
