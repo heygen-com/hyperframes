@@ -125,11 +125,11 @@ export function pauseKey(url: string): string | undefined {
 }
 
 /** A download from `key` succeeded: its pause ends, or its streak restarts if a refusal came after it was sent. */
-export function hostServed(key: string | undefined, startedAt = clock()): void {
+export function hostServed(key: string | undefined, startedAt = clock(), servedAt = clock()): void {
   const pause = key === undefined ? undefined : pauses.get(key);
   if (!pause) return;
   if (pause.lastAt <= startedAt) pauses.delete(key!);
-  else pause.firstAt = Math.max(pause.firstAt, startedAt);
+  else pause.firstAt = servedAt;
 }
 
 export function forgetHostPauses(): void {

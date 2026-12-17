@@ -106,16 +106,18 @@ describe("hostGate", () => {
     const refusal = { status: 429, retryAfterMs: 1_000 };
     for (let at = 0; at <= 33_000; at += 3_000) {
       pauseHost("cdn.example", 1_000, refusal, at);
-      hostServed("cdn.example", at - 1_000);
+      hostServed("cdn.example", at - 1_000, at);
     }
     expect(hostGate("cdn.example", 33_500)).toEqual({ waitMs: 500 });
   });
 
-  it("a success whose request went out before the streak began leaves its start alone", () => {
-    pauseHost("cdn.example", 1_000, { status: 429 }, 10_000);
-    hostServed("cdn.example", 5_000);
-    pauseHost("cdn.example", 1_000, { status: 429 }, 36_000);
-    expect(hostGate("cdn.example", 36_500), "26 s of refusing, not 31").toEqual({ waitMs: 500 });
+  it("restarts the streak on receipt of headers without shortening a newer pause", () => {
+    pauseHost("cdn.example", 1_000, refusal, 0);
+    pauseHost("cdn.example", 6_000, refusal, 6_000);
+    hostServed("cdn.example", 5_000, 10_000);
+    expect(hostGate("cdn.example", 10_000)).toEqual({ waitMs: 2_000 });
+    pauseHost("cdn.example", 1_000, refusal, 35_000);
+    expect(hostGate("cdn.example", 35_500)).toEqual({ waitMs: 500 });
   });
 
   // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.

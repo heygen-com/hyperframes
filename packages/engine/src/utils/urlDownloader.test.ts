@@ -812,19 +812,21 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
 
   // fails without the fix: every download a pause held asked the host at the same instant when it ended.
   it("downloads held by one pause do not all ask the host at the same instant", async () => {
-    vi.useRealTimers();
+    let now = 0;
+    _setHostClockForTests(() => now);
     vi.spyOn(Math, "random").mockReturnValueOnce(0).mockReturnValueOnce(0.6);
-    const askedAt: number[] = [];
-    const answers: (() => void)[] = [];
-    const fetchMock = vi.fn().mockImplementation(() => {
-      askedAt.push(performance.now());
-      const answered = new Promise<Response>((resolve) =>
-        answers.push(() => resolve(new Response("complete"))),
-      );
-      if (answers.length === 2) answers.forEach((answer) => answer());
-      return answered;
+    const waits: number[] = [];
+    let release!: () => void;
+    const both = new Promise<void>((resolve) => (release = resolve));
+    vi.mocked(sleep).mockImplementation(async (ms) => {
+      waits.push(Number(ms));
+      if (waits.length === 2) {
+        now = Math.max(...waits);
+        release();
+      }
+      await both;
     });
-    stubFetch(fetchMock);
+    stubFetch(vi.fn(async () => new Response("complete")));
     pauseHost(pauseKey("https://cdn.example/clips/a.mp4"), 300, { status: 429 });
 
     await Promise.all([
@@ -832,7 +834,7 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
       downloadToTemp("https://cdn.example/clips/b.mp4", makeTempDir(), 5_000),
     ]);
 
-    expect(Math.abs(askedAt[1]! - askedAt[0]!)).toBeGreaterThanOrEqual(400);
+    expect(waits).toEqual([300, 900]);
   });
 
   it("pauses one bucket of a path-style storage host, not its sibling", async () => {
