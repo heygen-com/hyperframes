@@ -894,3 +894,46 @@ it("reports an unrelated reservation error even if another holder appears", asyn
   await expect(takeHistoryOwnership(home, 0)).rejects.toThrow("volume error");
   await release!();
 });
+
+it("retains the token through a second move while recovering an interrupted close", async () => {
+  const parent = newHome();
+  const home = join(parent, "project");
+  const away = join(parent, "away");
+  const release = await takeHistoryOwnership(home, 0);
+  renameSync(home, away);
+  await release();
+  renameSync(away, home);
+  let reads = 0;
+  vi.mocked(open).mockImplementation(async (...args) => {
+    if (args[0] !== join(home, "owner.pid") || reads >= 2) return defaultOpen(...args);
+    reads++;
+    renameSync(home, away);
+    try {
+      return await defaultOpen(...args);
+    } finally {
+      renameSync(away, home);
+    }
+  });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+  vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
+  const next = await takeHistoryOwnership(home, 0);
+  await next();
+});
+
+it("uses the live evictor's claim age when another open sees a pre-boot PID", async () => {
+  const home = newHome();
+  const file = join(home, "owner.pid");
+  writeFileSync(file, "2147483646");
+  utimesSync(file, 1, 1);
+  let checked = false;
+  vi.mocked(rename).mockImplementation(async (from, to) => {
+    if (!checked && from === file) {
+      checked = true;
+      await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.pid });
+    }
+    return realRename(from, to);
+  });
+  const release = await takeHistoryOwnership(home, 0);
+  expect(checked).toBe(true);
+  await release();
+});

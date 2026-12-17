@@ -8,7 +8,12 @@ import {
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
 
-type Published = { pid?: "owner" | "evictor"; start: boolean; url: boolean };
+type Published = {
+  pid?: "owner" | "evictor";
+  start?: boolean;
+  url?: boolean;
+  recovering?: boolean;
+};
 const retired = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
@@ -68,7 +73,13 @@ async function withdraw(path: string, file: string) {
   }
 }
 
-type Owner = { file: string; urlFile: string; pid: (file: string) => Promise<number | null> };
+type Owner = {
+  start: string | null;
+  dead: (file: string, pid: number) => Promise<boolean>;
+  file: string;
+  urlFile: string;
+  pid: (file: string) => Promise<number | null>;
+};
 
 async function discard(released: string, token: string) {
   if (!(await matches(released, token))) return;
@@ -77,35 +88,37 @@ async function discard(released: string, token: string) {
   await fs.rmdir(released);
 }
 
-async function releaseRecords(
-  path: string,
-  owner: Owner,
-  published: Published,
-  recovering: boolean,
-) {
-  if (published.pid === undefined) return true;
+// Inspect the record through this token so a transient replacement cannot supply the PID.
+async function confirmedReplacement(path: string, file: string, owner: Owner) {
+  const check = join(path, randomUUID());
+  if (!(await publish(file, check))) return false;
+  const other = await owner.pid(check);
+  return other !== null && other !== process.pid;
+}
+
+async function releaseRecords(path: string, owner: Owner, published: Published) {
+  if (!published.pid) return true;
   const file = published.pid === "owner" ? owner.file : owner.file + ".evict";
-  if ((await owner.pid(file)) !== process.pid) {
-    // A transient replacement can supply a different PID through an already-open handle.
-    return recovering && (await owner.pid(file)) !== process.pid;
+  const pid = await owner.pid(file);
+  if (pid !== process.pid) {
+    if (!published.recovering) return false;
+    if (pid !== null) return confirmedReplacement(path, file, owner);
+    await publish(join(path, "pid"), file);
+    return false;
   }
   if (published.url) await withdraw(path, owner.urlFile);
   if (published.start) await withdraw(path, file + ".start");
-  if (!(await withdraw(path, file))) return false;
-  published.pid = undefined;
-  return true;
+  const removed = await withdraw(path, file);
+  if (removed) published.pid = undefined;
+  return removed;
 }
 
-function holder(
-  dir: string,
-  token: string,
-  owner: Owner,
-  published: Published = { start: false, url: false },
-) {
+function holder(dir: string, token: string, owner: Owner, published: Published = {}) {
   const path = join(dir, token);
   const owns = () => matches(path, token);
   return {
     owns,
+    start: owner.start,
     async record(file: string, value?: string) {
       if (value === undefined) return withdraw(path, file);
       const draft = join(path, basename(file));
@@ -121,17 +134,16 @@ function holder(
       return true;
     },
     async close() {
-      const recovering = retired.delete(token);
+      published.recovering = retired.delete(token);
       let finished = false;
       try {
         if (!(await owns())) return;
-        if (!(await releaseRecords(path, owner, published, recovering))) return;
+        if (!(await releaseRecords(path, owner, published))) return;
         const released = dir + "-" + token + ".released";
         await fs.rename(path, released);
         finished = true;
         await discard(released, token);
         await removeEmpty(dir);
-        return;
       } catch (error) {
         if (!missing(error)) throw error;
       } finally {
@@ -165,7 +177,7 @@ async function readClaim(dir: string) {
   return name;
 }
 
-async function existingOwner(dir: string, owner: Owner, dead: (pid: number) => Promise<boolean>) {
+async function existingOwner(dir: string, owner: Owner) {
   const name = await readClaim(dir);
   if (name === undefined) return;
   if (name === null) return NaN;
@@ -175,15 +187,11 @@ async function existingOwner(dir: string, owner: Owner, dead: (pid: number) => P
     const remaining = await readClaim(dir);
     return remaining === undefined ? undefined : Number(remaining?.split("-")[0]);
   }
-  if (!(await dead(pid))) return pid;
+  if (!(await owner.dead(join(dir, name, "token"), pid))) return pid;
   await holder(dir, name, owner).close();
 }
 
-export async function reserve(
-  home: string,
-  owner: Owner,
-  dead: (pid: number) => Promise<boolean>,
-): Promise<OwnerClaim | number> {
+export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
   const draft = await createStagingDirAsync(home, `owner.pid-${process.pid}-`);
   const token = process.pid + "-" + randomUUID();
@@ -193,7 +201,8 @@ export async function reserve(
     await fs.mkdir(path);
     await fs.writeFile(join(path, "token"), token, { flag: "wx" });
     await fs.writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
-    const busy = await existingOwner(dir, owner, dead);
+    if (owner.start) await fs.writeFile(join(path, "token.start"), owner.start, { flag: "wx" });
+    const busy = await existingOwner(dir, owner);
     if (busy !== undefined) return busy;
     try {
       await fs.rename(draft, dir);

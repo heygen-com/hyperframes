@@ -143,8 +143,7 @@ async function evictDeadOwner(file: string, reservation: OwnerClaim): Promise<bo
     await reservation.record(evictor);
     return true;
   }
-  const start = await processStart(process.pid);
-  if (start) await reservation.record(evictor + ".start", `${process.pid}\n${start}`);
+  if (reservation.start) await reservation.record(evictor + ".start", reservation.start);
   const pid = await ownerOf(file);
   if (pid !== null && (await deadHolder(file, pid))) {
     await reservation.record(file + ".start");
@@ -216,9 +215,9 @@ async function reserveOrBusy(
   url?: string,
 ): Promise<Attempt | (() => Promise<void>)> {
   try {
-    const claim = await reserve(home, { file, urlFile, pid: ownerOf }, (pid) =>
-      deadHolder(file, pid),
-    );
+    const time = await processStart(process.pid);
+    const start = time && `${process.pid}\n${time}`;
+    const claim = await reserve(home, { file, urlFile, pid: ownerOf, start, dead: deadHolder });
     if (typeof claim !== "number") return await takeReserved(claim, file, urlFile, deadline, url);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
@@ -244,8 +243,7 @@ async function takeReserved(
   try {
     const next = await attemptClaim(claim, file, urlFile, deadline);
     if (next !== "claimed") return next;
-    const start = await processStart(process.pid);
-    if (start) await claim.record(file + ".start", `${process.pid}\n${start}`);
+    if (claim.start) await claim.record(file + ".start", claim.start);
     if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))
       throw new HistoryBusyError(process.pid);
     await claim.record(urlFile, url ? JSON.stringify({ pid: process.pid, url }) : undefined);
