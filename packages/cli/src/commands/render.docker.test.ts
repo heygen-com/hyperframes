@@ -30,6 +30,8 @@ vi.mock("node:child_process", async (importOriginal) => {
 });
 
 const { renderDocker } = await import("./render.js");
+const { renderExitDiagnostic } = await import("../ui/renderDiagnostic.js");
+const { CliRuntimeError } = await import("../utils/commandResult.js");
 
 describe("renderDocker", () => {
   const roots: string[] = [];
@@ -92,19 +94,26 @@ describe("renderDocker", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     const printed = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
     Object.defineProperty(process.stdout, "isTTY", { value: false, configurable: true });
 
-    await expect(
-      renderDocker(root, join(root, "film.mp4"), {
+    try {
+      await renderDocker(root, join(root, "film.mp4"), {
         fps: { num: 30, den: 1 },
         quality: "standard",
         format: "mp4",
         gpu: false,
         hdrMode: "auto",
         quiet: false,
-        throwOnError: true,
-      }),
-    ).rejects.toThrow();
+      });
+      expect.fail("Docker should have failed");
+    } catch (error) {
+      expect(error).toBeInstanceOf(CliRuntimeError);
+      renderExitDiagnostic(error, "RENDER_FAILED");
+    } finally {
+      if (tty) Object.defineProperty(process.stdout, "isTTY", tty);
+      else Reflect.deleteProperty(process.stdout, "isTTY");
+    }
     const verdicts = printed.mock.calls
       .map(([chunk]) => String(chunk))
       .join("")

@@ -440,11 +440,6 @@ const failAWorkerThenAWrite: ScriptedPoolFailure = async (
   throw new Error("[Parallel] Capture failed: Worker 1: Target closed");
 };
 
-const rejectWithBusyPageAfterAFailedWrite: ScriptedPoolFailure = async (hooks, onFrameBuffer) => {
-  await onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
-  return rejectWithBusyPage(hooks);
-};
-
 async function replayStoppedCapture(
   signal: AbortSignal | undefined,
   onProgress: ((progress: unknown) => void) | undefined,
@@ -1160,27 +1155,48 @@ describe("runCaptureStreamingStage", () => {
     expect(String(caught)).toContain("Worker 1: Target closed");
   });
 
-  it("fails on its own write failure, not the busy page the pool names after it", async () => {
-    writeFrame.mockImplementationOnce(() => {
-      throw new Error("FFmpeg stdin closed");
-    });
-    scriptedPoolFailure = rejectWithBusyPageAfterAFailedWrite;
-    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
-    const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
-    const caught = await runCaptureStreamingStage({
-      ...baseInput,
-      totalFrames: 100,
-      plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
-      parallelCaptureLabel: "screenshot",
-    }).then(
-      () => null,
-      (error: unknown) => error,
-    );
-    scriptedPoolFailure = undefined;
+  for (const order of ["write first", "busy first"]) {
+    it(`fails on its own write failure beside a busy page (${order})`, async () => {
+      scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+        let failWrite!: (error: Error) => void;
+        const writing = new Promise<void>((started) => {
+          writeFrame.mockImplementationOnce(() => {
+            started();
+            return new Promise<boolean>((_, reject) => {
+              failWrite = reject;
+            }) as unknown as boolean;
+          });
+        });
+        const frame = onFrameBuffer?.(0, Buffer.from("0"), {}).catch(() => {});
+        await writing;
+        if (order === "write first") {
+          failWrite(new Error("FFmpeg stdin closed"));
+          await frame;
+          return rejectWithBusyPage(hooks);
+        }
+        return rejectWithBusyPage(hooks).catch(async (poolError) => {
+          failWrite(new Error("FFmpeg stdin closed"));
+          await frame;
+          throw poolError;
+        });
+      };
+      const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+      const baseInput = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      const caught = await runCaptureStreamingStage({
+        ...baseInput,
+        totalFrames: 100,
+        plan: { ...baseInput.plan, workerCount: 2, forceParallelStream: true },
+        parallelCaptureLabel: "screenshot",
+      }).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      scriptedPoolFailure = undefined;
 
-    expect(isPageScriptBusyError(caught)).toBe(false);
-    expect(String(caught)).toContain("FFmpeg stdin closed");
-  });
+      expect(isPageScriptBusyError(caught)).toBe(false);
+      expect(String(caught)).toContain("FFmpeg stdin closed");
+    });
+  }
 
   describe("a system sleep during capture", () => {
     const settled = (promise: Promise<unknown>) => {

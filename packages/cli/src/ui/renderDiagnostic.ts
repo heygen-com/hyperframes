@@ -133,7 +133,12 @@ export function renderFailureDiagnostic(
   error: unknown,
   quiet: boolean,
 ): void {
-  if (quiet || (error instanceof DockerRenderExitError && error.containerDiagnosed)) return;
+  if (quiet) return;
+  if (error instanceof DockerRenderExitError && error.containerDiagnosed) {
+    // The pipe already forwarded the code. The CLI's exit handler must not add a fallback.
+    codeWritten = true;
+    return;
+  }
   const interruptedFailures =
     error !== null &&
     typeof error === "object" &&

@@ -1185,7 +1185,12 @@ export async function runCaptureStreamingStage(
           const poolChoseDrainError =
             parallelDrainError === null ||
             (err instanceof Error && err.cause === parallelDrainError);
-          if (abortSignal?.aborted !== true && poolChoseDrainError && isPageBusyOnly(err))
+          if (
+            !stageOwnError &&
+            abortSignal?.aborted !== true &&
+            poolChoseDrainError &&
+            isPageBusyOnly(err)
+          )
             throw poolFailure(err, lastBrowserConsole);
           const drainFailure = parallelDrainError && poolChoseDrainError ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
