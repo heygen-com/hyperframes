@@ -318,7 +318,6 @@ function inferWeightAndStyle(
   const styleWords = familyAndStyleWords(fileName.replace(FONT_EXT_RE, "")).style.join("");
   const style =
     styleWords.includes("italic") || styleWords.includes("oblique") ? "italic" : "normal";
-  // An explicit weight after the requested family outranks one in its name, as in Acme Black Bold.
   for (const words of [styleWords.slice(matchedSuffix.length), matchedSuffix]) {
     for (const [token, weight] of WEIGHT_TOKENS_REGULAR_LAST_THEN_LONGEST) {
       if (words.includes(token)) return { weight, style };
@@ -343,7 +342,6 @@ export function locateSystemFontVariants(
   }));
   if (!options.byInnerName) return dedupeVariants(files);
 
-  // A recognized suffix like SemiBold must not hide regular and bold files with abbreviated names.
   const namedByFamily = candidates.some((c) => c.namedByFamily);
   const hasUpright = (weight: string) =>
     files.some((v) => v.style === "normal" && v.weight === weight);
