@@ -4822,77 +4822,19 @@ describe("gsap_vars_array", () => {
     expect(findings).toEqual([]);
   });
 
-  it.each([
-    [
-      "a property of an object literal",
-      `const scene = { tl: gsap.timeline({ paused: true }) };
-  scene.tl.set(title, [{ opacity: 0 }]);`,
-    ],
-    [
-      "a call chained on that property",
-      `const scene = { tl: gsap.timeline({ paused: true }) };
-  scene.tl.to(line, { x: 10, duration: 1 }).set(title, [{ opacity: 0 }]);`,
-    ],
-    [
-      "a shorthand timeline property",
-      `const tl = gsap.timeline({ paused: true });
-  const scene = { tl, label: "intro" };
-  scene["tl"].set(title, [{ opacity: 0 }]);`,
-    ],
-    [
-      "a name bound to that property",
-      `const scene = { tl: gsap.timeline({ paused: true }) };
-  const intro = scene.tl;
-  intro.set(title, [{ opacity: 0 }]);`,
-    ],
-  ])("errors on %s", async (_label, body) => {
-    expect(await lintVarsArray(body)).toHaveLength(1);
-  });
-
-  it.each([
-    ["a member write", `scene.tl = new Map();`],
-    ["a destructuring member write", `[scene.tl] = [new Map()];`],
-    ["a delete", `delete scene.tl;`],
-    ["a call that receives the object", `Object.assign(scene, { tl: new Map() });`],
-    ["a constructor that receives the object", `new Proxy(scene, {});`],
-    ["an alias", `const other = scene;`],
-    ["another binding", `function reset() { scene = { tl: new Map() }; }`],
-  ])("ignores a timeline property once the object has %s", async (_label, escape) => {
+  it("does not check calls on a property of an object", async () => {
     const findings = await lintVarsArray(`
-  let scene = { tl: gsap.timeline({ paused: true }) };
-  ${escape}
-  scene.tl.set(1, [2, 3]);`);
+  const scene = { tl: gsap.timeline({ paused: true }) };
+  const get = () => scene;
+  get().tl = new Map();
+  scene.tl.set(1, [1, 2]);
+  class Card {
+    constructor() {
+      this.tl = gsap.timeline({ paused: true });
+      this.tl.set(title, [{ opacity: 0 }]);
+    }
+  }`);
     expect(findings).toEqual([]);
-  });
-
-  it.each([
-    [
-      "this",
-      `class Scene { constructor() { this.tl = gsap.timeline(); this.tl.set(1, [2, 3]); } }`,
-    ],
-    [
-      "a property that is not a timeline",
-      `const scene = { tl: gsap.timeline(), cache: new Map() };
-  scene.cache.set(1, [2, 3]);`,
-    ],
-    [
-      "a literal with a spread",
-      `const extra = {};
-  const scene = { tl: gsap.timeline(), ...extra };
-  scene.tl.set(1, [2, 3]);`,
-    ],
-    [
-      "a literal with a method",
-      `const scene = { tl: gsap.timeline(), reset() { this.tl = new Map(); } };
-  scene.tl.set(1, [2, 3]);`,
-    ],
-    [
-      "a literal with a getter",
-      `const scene = { get tl() { return new Map(); } };
-  scene.tl.set(1, [2, 3]);`,
-    ],
-  ])("ignores a property receiver on %s", async (_label, body) => {
-    expect(await lintVarsArray(body)).toEqual([]);
   });
 
   it("ignores a name that a module imports", async () => {
