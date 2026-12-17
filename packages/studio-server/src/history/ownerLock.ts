@@ -1,12 +1,14 @@
+import { reserve, type OwnerClaim } from "./ownerClaim.js";
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { link, mkdir, open, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { uptime } from "node:os";
-import { join, resolve } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import { cannotHardLink, replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+
+const run = promisify(execFile);
 
 export class HistoryBusyError extends Error {
   constructor(
@@ -18,18 +20,22 @@ export class HistoryBusyError extends Error {
   }
 }
 
+const WINDOWS_BUSY = new Set(["EPERM", "EBUSY", "EACCES"]);
+const TAKING_MS = 2_000;
+const BOOT_SLACK_MS = 60_000;
+const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
+const NON_BLOCK = constants.O_NONBLOCK ?? 0;
+const LINKED = new Set(["ELOOP", "EMLINK"]);
+const WRITE_REFUSED = new Set(["EPERM", "EACCES", "EROFS"]);
+
 function busyOnWindows(error: unknown): boolean {
   return (
-    process.platform === "win32" &&
-    ["EPERM", "EBUSY", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")
+    process.platform === "win32" && WINDOWS_BUSY.has((error as NodeJS.ErrnoException).code ?? "")
   );
 }
 
 function mayOnlyRead(error: unknown): boolean {
-  return (
-    !busyOnWindows(error) &&
-    ["EPERM", "EACCES", "EROFS"].includes((error as NodeJS.ErrnoException).code ?? "")
-  );
+  return !busyOnWindows(error) && WRITE_REFUSED.has((error as NodeJS.ErrnoException).code ?? "");
 }
 
 function alive(pid: number): boolean {
@@ -50,7 +56,7 @@ export async function processStart(pid: number): Promise<string | null> {
       return fields.slice(fields.lastIndexOf(")") + 2).split(" ")[19] ?? null;
     }
     if (process.platform === "win32") return null;
-    const ps = await promisify(execFile)("ps", ["-o", "lstart=", "-p", String(pid)], {
+    const ps = await run("ps", ["-o", "lstart=", "-p", String(pid)], {
       encoding: "utf-8",
       env: { ...process.env, LC_ALL: "C" },
     });
@@ -62,10 +68,7 @@ export async function processStart(pid: number): Promise<string | null> {
 
 /** The text of `path` when it names a regular file, else null; a link is never followed, a FIFO never waited on. */
 export async function readPlainFile(path: string): Promise<string | null> {
-  const handle = await open(
-    path,
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-  );
+  const handle = await open(path, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
   try {
     return (await handle.stat()).isFile() ? await handle.readFile("utf-8") : null;
   } finally {
@@ -101,7 +104,7 @@ async function holdsLock(file: string, pid: number): Promise<boolean> {
     return now === null || now === recorded;
   }
   try {
-    return (await stat(file)).mtimeMs > Date.now() - (uptime() + 60) * 1000;
+    return (await stat(file)).mtimeMs > Date.now() - uptime() * 1000 - BOOT_SLACK_MS;
   } catch {
     return true;
   }
@@ -115,16 +118,16 @@ async function ownerOf(file: string): Promise<number | null> {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? "";
     if (code === "ENOENT") return null;
-    if (["ELOOP", "EMLINK"].includes(code)) return Number.NaN;
+    if (LINKED.has(code)) return Number.NaN;
     throw error;
   }
 }
 
-/** An empty lock younger than two seconds is a claim between create and write, not a dead owner's. */
+/** An empty lock younger than TAKING_MS is a claim between create and write, not a dead owner's. */
 async function beingTaken(file: string): Promise<boolean> {
   try {
     const { size, mtimeMs } = await stat(file);
-    return size === 0 && Date.now() - mtimeMs < 2_000;
+    return size === 0 && Date.now() - mtimeMs < TAKING_MS;
   } catch {
     return false;
   }
@@ -135,55 +138,59 @@ async function deadHolder(file: string, pid: number): Promise<boolean> {
 }
 
 /** Takes `file` if nobody holds it: linked in whole, or created in place where links fail. */
-async function claim(file: string, self?: Taker): Promise<boolean> {
+async function claim(file: string): Promise<boolean> {
   const draft = `${file}-${process.pid}-${randomUUID()}.tmp`;
-  const pid = String(process.pid);
-  await writeFile(draft, pid);
+  await writeFile(draft, String(process.pid));
   try {
     try {
-      await link(draft, file).catch((error: unknown) => {
-        if (!cannotHardLink(error)) throw error;
-        return writeFile(file, pid, { flag: "wx" });
-      });
+      await link(draft, file);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
-      throw error;
+      if (!cannotHardLink(error)) throw error;
+      return createExclusively(file);
     }
-    if (self) self.phase = "linked";
-    try {
-      await recordStart(file);
-      return true;
-    } catch (error) {
-      await releaseOwn(file);
-      throw error;
-    }
+    return await recordOwnership(file);
   } finally {
     await rm(draft, { force: true });
   }
 }
 
-/** Removes `file` only while it names this process, so a release never takes a later owner's lock. */
-async function releaseOwn(file: string, stillOurs?: () => Promise<boolean>): Promise<void> {
-  for (const path of [`${file}.start`, file]) {
-    if ((await ownerOf(file)) !== process.pid || (stillOurs && !(await stillOurs()))) return;
-    await rm(path, { force: true });
+async function createExclusively(file: string): Promise<boolean> {
+  try {
+    await writeFile(file, String(process.pid), { flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    return false;
   }
+  return recordOwnership(file);
+}
+
+async function recordOwnership(file: string): Promise<true> {
+  try {
+    await recordStart(file);
+    return true;
+  } catch (error) {
+    await releaseOwn(file);
+    throw error;
+  }
+}
+
+/** Removes `file` only while it names this process, so a release never takes a later owner's lock. */
+async function releaseOwn(file: string): Promise<void> {
+  if ((await ownerOf(file)) !== process.pid) return;
+  await rm(`${file}.start`, { force: true });
+  await rm(file, { force: true });
 }
 
 /**
  * Removes a dead owner's lock under an evict lock, re-reading the owner so a live owner's lock survives. False only
  * while a live evictor holds it. ponytail: a crashed evictor's lock is cleared unguarded; a race may give two owners.
  */
-async function evictDeadOwner(
-  file: string,
-  onlyTakerHere: () => Promise<boolean>,
-): Promise<boolean> {
+async function evictDeadOwner(file: string): Promise<boolean> {
   const evictor = `${file}.evict`;
   if (!(await claim(evictor))) {
     const holder = await ownerOf(evictor);
-    const leftByThisProcess = holder === process.pid && (await onlyTakerHere());
-    if (holder === null || (!leftByThisProcess && !(await deadHolder(evictor, holder))))
-      return false;
+    if (holder === null || !(await deadHolder(evictor, holder))) return false;
     await rm(evictor, { force: true });
     return true;
   }
@@ -227,121 +234,9 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-type Taker = {
-  home: string;
-  id: string;
-  phase: "taking" | "linked" | "held";
-  overlap: boolean;
-  probing?: boolean;
-};
-
-function takers() {
-  const shared = globalThis as { [key: symbol]: Set<Taker> | undefined };
-  return (shared[Symbol.for("hyperframes.history.takers")] ??= new Set<Taker>());
-}
-
-function enter(home: string, id: string): Taker {
-  const self: Taker = { home, id, phase: "taking", overlap: false };
-  for (const other of takers()) {
-    if (other.id === id || other.home === home) self.overlap = other.overlap = true;
-  }
-  takers().add(self);
-  return self;
-}
-
-async function folderIdentity(home: string): Promise<string> {
-  const { dev, ino } = await stat(home, { bigint: true });
-  return `${dev}:${ino}`;
-}
-
-async function folderIdentityUnlessGone(home: string): Promise<string | null> {
+async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {
   try {
-    return await folderIdentity(home);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ENOTDIR") return null;
-    throw error;
-  }
-}
-
-async function couldHold(other: Taker, id: string): Promise<boolean> {
-  if (other.probing) return true;
-  other.probing = true;
-  try {
-    const current = await folderIdentityUnlessGone(other.home);
-    return current === id || (current === null && other.phase !== "held");
-  } catch {
-    return true;
-  } finally {
-    other.probing = false;
-  }
-}
-
-function canReleaseFolder(held: Taker, current: string): boolean {
-  for (const other of takers()) {
-    if (other === held || other.phase === "taking") continue;
-    const samePath = other.home === held.home;
-    const sameFolder = other.id === current;
-    if (samePath && sameFolder) return false;
-    if (current !== held.id && (samePath || sameFolder)) return false;
-  }
-  return true;
-}
-
-async function alone(self: Taker) {
-  if (self.overlap) return false;
-  for (const other of takers()) {
-    if (!takers().has(self)) return false;
-    if (other === self) continue;
-    if (await Promise.race([couldHold(other, self.id), delay(100, true, { ref: false })]))
-      return false;
-  }
-  return (await folderIdentity(self.home).catch(() => null)) === self.id && !self.overlap;
-}
-
-async function rollbackClaim(file: string, home: string, lock: string): Promise<void> {
-  for (let retry = 0; ; retry++) {
-    try {
-      await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
-      return;
-    } catch (cleanupError) {
-      const code = (cleanupError as NodeJS.ErrnoException).code;
-      if (retry >= 3 || (code !== "EBUSY" && !busyOnWindows(cleanupError))) throw cleanupError;
-      await delay(50);
-    }
-  }
-}
-
-async function attemptAsTaker(
-  home: string,
-  file: string,
-  urlFile: string,
-  deadline: number,
-): Promise<Taker | "retry" | "wait"> {
-  const self = enter(home, await folderIdentity(home));
-  let held = false;
-  try {
-    const next = await attemptClaim(file, urlFile, deadline, self);
-    if (next !== "claimed") return next;
-    try {
-      const current = await folderIdentityUnlessGone(home);
-      if (current !== null && (current !== self.id || (await ownerOf(file)) !== process.pid))
-        return "retry";
-      if (current !== null) self.phase = "held";
-      held = true;
-      return self;
-    } catch (error) {
-      await rollbackClaim(file, home, self.id);
-      throw error;
-    }
-  } finally {
-    if (!held) takers().delete(self);
-  }
-}
-
-async function claimOrBusy(file: string, urlFile: string, self: Taker): Promise<boolean> {
-  try {
-    return await claim(file, self);
+    return await claim(file);
   } catch (error) {
     const pid = mayOnlyRead(error) ? await ownerOf(file) : null;
     if (pid === null || (await deadHolder(file, pid))) throw error;
@@ -349,23 +244,11 @@ async function claimOrBusy(file: string, urlFile: string, self: Taker): Promise<
   }
 }
 
-async function attemptClaim(
-  file: string,
-  urlFile: string,
-  deadline: number,
-  self: Taker,
-): Promise<Attempt> {
-  const onlyTakerHere = () => alone(self);
-  if (await claimOrBusy(file, urlFile, self)) return "claimed";
+async function attemptClaim(file: string, urlFile: string, deadline: number): Promise<Attempt> {
+  if (await claimOrBusy(file, urlFile)) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
-  const leftByThisProcess =
-    pid === process.pid && (await holdsLock(file, pid)) && (await onlyTakerHere());
-  if (leftByThisProcess) {
-    await releaseOwn(file, onlyTakerHere);
-    return "retry";
-  }
-  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file, onlyTakerHere))) return "retry";
+  if ((await deadHolder(file, pid)) && (await evictDeadOwner(file))) return "retry";
   if (Date.now() >= deadline) throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
   return "wait";
 }
@@ -378,57 +261,78 @@ export async function takeHistoryOwnership(
   home: string,
   waitMs: number,
   url?: string,
-): Promise<(mode?: "movedToTrash") => Promise<void>> {
-  home = resolve(home);
+): Promise<() => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
   const deadline = Date.now() + waitMs;
   await mkdir(home, { recursive: true });
-  let held: Taker;
   for (;;) {
+    let next: Attempt | (() => Promise<void>) = "wait";
     try {
-      const next = await attemptAsTaker(home, file, urlFile, deadline);
-      if (typeof next !== "string") {
-        held = next;
-        break;
-      }
-      if (next === "retry") continue;
+      next = await reserveOrBusy(home, file, urlFile, deadline, url);
+      if (typeof next === "function") return next;
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
     }
-    await delay(50);
+    if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
-  const release = async (mode?: "movedToTrash") => {
-    const retry = !takers().has(held);
-    if (retry) held = enter(held.home, held.id);
-    let selected: string | undefined;
-    const mayReleaseHere = async () => {
-      const current = await folderIdentityUnlessGone(home);
-      if (retry && held.overlap) throw new HistoryBusyError(process.pid);
-      if (!current) return false;
-      selected ??= current;
-      if (current !== selected) return false;
-      return canReleaseFolder(held, current);
-    };
-    try {
-      if (mode !== "movedToTrash" && (await mayReleaseHere())) {
-        if ((await servedBy(file, urlFile, process.pid)) && (await mayReleaseHere()))
-          await rm(urlFile, { force: true });
-        await releaseOwn(file, mayReleaseHere);
-      }
-    } finally {
-      takers().delete(held);
-    }
+}
+
+async function reserveOrBusy(
+  home: string,
+  file: string,
+  urlFile: string,
+  deadline: number,
+  url?: string,
+): Promise<Attempt | (() => Promise<void>)> {
+  const cleanup = async (owns: () => Promise<boolean>) => {
+    if ((await ownerOf(file)) !== process.pid) return;
+    if (await owns()) await rm(urlFile, { force: true });
+    if (await owns()) await rm(file + ".start", { force: true });
+    if (await owns()) await rm(file, { force: true });
   };
   try {
-    await advertise(urlFile, url);
+    const claim = await reserve(home, (pid) => deadHolder(file, pid), cleanup);
+    if (typeof claim !== "number")
+      return takeReserved(claim, file, urlFile, deadline, url, cleanup);
+    if (Date.now() >= deadline)
+      throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
+    return "wait";
   } catch (error) {
-    await release();
+    if (mayOnlyRead(error)) {
+      const pid = await ownerOf(file);
+      if (pid !== null && !(await deadHolder(file, pid)))
+        throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+    }
     throw error;
   }
+}
+
+async function takeReserved(
+  claim: OwnerClaim,
+  file: string,
+  urlFile: string,
+  deadline: number,
+  url: string | undefined,
+  cleanup: (owns: () => Promise<boolean>) => Promise<void>,
+): Promise<Attempt | (() => Promise<void>)> {
+  let claimed = false;
+  let held = false;
+  try {
+    const next = await attemptClaim(file, urlFile, deadline);
+    if (next !== "claimed") return next;
+    claimed = true;
+    if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))
+      throw new HistoryBusyError(process.pid);
+    await advertise(urlFile, url);
+    if (!(await claim.owns())) throw new HistoryBusyError(process.pid);
+    held = true;
+  } finally {
+    if (!held) await claim.close(claimed ? cleanup : undefined);
+  }
   let released: Promise<void> | undefined;
-  return (mode) =>
-    (released ??= release(mode).catch((error: unknown) => {
+  return () =>
+    (released ??= claim.close(cleanup).catch((error: unknown) => {
       released = undefined;
       throw error;
     }));

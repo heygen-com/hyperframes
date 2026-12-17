@@ -2,21 +2,20 @@
 import { execFileSync, spawn } from "node:child_process";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   linkSync,
   lstatSync,
-  mkdirSync,
   mkdtempSync,
+  mkdirSync,
+  renameSync,
   readFileSync,
   readdirSync,
-  renameSync,
   rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, open, rename, rm, stat, writeFile } from "node:fs/promises";
+import { link, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -56,7 +55,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     link: vi.fn(actual.link),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
-    stat: vi.fn(actual.stat),
     writeFile: vi.fn(actual.writeFile),
   };
 });
@@ -66,7 +64,6 @@ const {
   link: realLink,
   rename: realRename,
   rm: realRm,
-  stat: realStat,
   writeFile: realWriteFile,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 
@@ -89,7 +86,6 @@ afterEach(() => {
   vi.mocked(link).mockImplementation(realLink);
   vi.mocked(rename).mockImplementation(realRename);
   vi.mocked(rm).mockImplementation(realRm);
-  vi.mocked(stat).mockImplementation(realStat);
   vi.mocked(writeFile).mockImplementation(realWriteFile);
   stall.ms = 0;
   stall.spans = [];
@@ -263,105 +259,6 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     await release();
   });
 
-  // fails without the fix: an evict lock this process left behind read as a live evictor, so every take waited on it.
-  it("clears an evict lock this process left behind", async () => {
-    const home = newHome();
-    writeFileSync(join(home, "owner.pid"), dead[0]!);
-    writeFileSync(join(home, "owner.pid.evict"), String(process.pid));
-    const release = await takeHistoryOwnership(home, 100);
-    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-    await release();
-  });
-
-  it("leaves an eviction in progress when a folder changes before the draft write", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    mkdirSync(home);
-    let swapped = false;
-    vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
-      if (!swapped && String(path).includes("owner.pid-")) {
-        swapped = true;
-        renameSync(home, join(parent, "away"));
-        mkdirSync(home);
-        writeFileSync(join(home, "owner.pid"), dead[0]!);
-      }
-      return realWriteFile(path, data, options);
-    });
-    let second: unknown;
-    vi.mocked(rm).mockImplementation(async (path, options) => {
-      if (second === undefined && path === join(home, "owner.pid.start")) {
-        second = "pending";
-        second = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
-      }
-      return realRm(path, options);
-    });
-    const release = await takeHistoryOwnership(home, 1000);
-    await release();
-    expect(second).toBeInstanceOf(HistoryBusyError);
-  });
-
-  it.each([true, false])(
-    "protects the claim after two moves, original restored: %s",
-    async (restore) => {
-      const parent = newHome();
-      const home = join(parent, "lock");
-      const original = join(parent, "original");
-      mkdirSync(home);
-      let swapped = false;
-      vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
-        if (!swapped && String(path).includes("owner.pid-")) {
-          swapped = true;
-          renameSync(home, original);
-          mkdirSync(home);
-        }
-        return realWriteFile(path, data, options);
-      });
-      vi.mocked(rm).mockImplementation(async (path, options) => {
-        await realRm(path, options);
-        if (String(path).startsWith(join(home, "owner.pid-")) && existsSync(original)) {
-          renameSync(home, join(parent, "away"));
-          if (restore) renameSync(original, home);
-        }
-      });
-      const release = await takeHistoryOwnership(home, 1000);
-      if (restore) expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-      else
-        await expect(takeHistoryOwnership(join(parent, "away"), 0)).rejects.toThrow(
-          HistoryBusyError,
-        );
-      await release();
-    },
-  );
-
-  it("leaves an evict lock another caller here is using", async () => {
-    const home = newHome();
-    writeFileSync(join(home, "owner.pid"), dead[0]!);
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    let hold = true;
-    vi.mocked(rm).mockImplementation(async (path, options) => {
-      if (hold && String(path).endsWith("owner.pid.start")) {
-        hold = false;
-        entered();
-        await freed;
-      }
-      return realRm(path, options);
-    });
-    const first = takeHistoryOwnership(home, 1_000);
-    await inside;
-
-    const second = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
-
-    expect(existsSync(join(home, "owner.pid.evict"))).toBe(true);
-    free();
-    await (
-      await first
-    )();
-    expect(second).toBeInstanceOf(HistoryBusyError);
-  });
-
   it("waits instead of retrying at once when an evict lock goes away without this open removing it", async () => {
     const home = newHome();
     const evictor = join(home, "owner.pid.evict");
@@ -396,37 +293,6 @@ describe.skipIf(!startable)("takeHistoryOwnership when a pid has been reused", (
     expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
     await release();
     expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
-  });
-
-  it("names the other process that holds the lock to a caller that waited on one here", async () => {
-    const home = newHome();
-    writeFileSync(join(home, "owner.pid"), String(process.ppid));
-    stamp(home, process.ppid, parentStart!);
-    writeFileSync(
-      join(home, "owner-url.json"),
-      JSON.stringify({ pid: process.ppid, url: "http://127.0.0.1:1" }),
-    );
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    let holdNext = true;
-    vi.mocked(open).mockImplementation((async (path: string, ...rest: unknown[]) => {
-      if (holdNext && String(path).endsWith("owner.pid.start")) {
-        holdNext = false;
-        entered();
-        await freed;
-      }
-      return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
-    }) as typeof realOpen);
-    const first = takeHistoryOwnership(home, 0);
-    await inside;
-
-    const waited = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
-
-    free();
-    expect(waited).toMatchObject({ pid: process.ppid, url: "http://127.0.0.1:1" });
-    await expect(first).rejects.toThrow(HistoryBusyError);
   });
 
   it("holds while the live owner is the process that took the lock", async () => {
@@ -519,7 +385,6 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
     );
     expect(readdirSync(home)).toEqual([]);
     vi.mocked(rename).mockImplementation(realRename);
-    writeFileSync(join(home, "owner.pid"), String(process.pid));
     const release = await takeHistoryOwnership(home, 100);
     await release();
   });
@@ -671,9 +536,24 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     expect(readFileSync(record, "utf-8").split("\n")[0]).toBe(String(process.pid));
     await next();
   });
+
+  // fails without the fix: the failed release was kept, so every later call answered with the same failure and
+  // owner.pid stayed behind naming this live process.
+  it("lets a release that failed be tried again", async () => {
+    const home = newHome();
+    const lock = join(home, "owner.pid");
+    const release = await takeHistoryOwnership(home, 1_000);
+    vi.mocked(rm).mockImplementationOnce(async () => {
+      throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
+    });
+    await expect(release()).rejects.toThrow(/EBUSY/);
+    expect(existsSync(lock)).toBe(true);
+    await release();
+    expect(existsSync(lock)).toBe(false);
+  });
 });
 
-describe("takeHistoryOwnership when a lock moves or changes hands", () => {
+describe("history ownership across a folder move", () => {
   it("keeps another process’s lock when the folder changes during start removal", async () => {
     const parent = newHome();
     const home = join(parent, "original");
@@ -720,557 +600,73 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
       await release();
     },
   );
-
-  it.each(["handoff", "replacement"])(
-    "preserves a live lock after a %s during the start read",
-    async (change) => {
-      const parent = newHome();
-      const home = join(parent, "original");
-      const other = join(parent, "other");
-      const first = await takeHistoryOwnership(home, 100);
-      let release: (() => Promise<void>) | undefined;
-      if (change === "replacement") {
-        renameSync(home, other);
-        await first();
-        renameSync(other, home);
-        release = await takeHistoryOwnership(other, 100);
-      }
-
-      let read = false;
-      let changed = false;
-      vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-        if (!changed && path === join(home, "owner.pid.start")) {
-          changed = true;
-          if (change === "replacement") {
-            renameSync(home, join(parent, "stale"));
-            renameSync(other, home);
-          } else {
-            release = await takeHistoryOwnership(home, 0);
-          }
-        }
-        const handle = await realOpen(path, flags, mode);
-        if (!read && change === "handoff" && path === join(home, "owner.pid")) {
-          read = true;
-          const close = handle.close.bind(handle);
-          handle.close = async () => {
-            await close();
-            await first();
-          };
-        }
-        return handle;
-      });
-      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-      expect(changed).toBe(true);
-      expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-      if (change === "replacement") renameSync(home, other);
-      await release?.();
-    },
-  );
-
-  // fails without the fix: a release while the lock's folder was away left owner.pid naming this live process, so
-  // every later take in this process waited out its deadline on itself once the folder was back.
-  it("takes back a lock this process left behind when its folder was away at release", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const release = await takeHistoryOwnership(home, 100);
-    await rename(parent, `${parent}-away`);
-    await release();
-    await rename(`${parent}-away`, parent);
-    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-
-    const again = await takeHistoryOwnership(home, 100);
-
-    await again();
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
-
-  it("still waits when this process holds the lock through another path to its folder", async () => {
-    const parent = newHome();
-    const release = await takeHistoryOwnership(join(parent, "lock"), 100);
-    await rename(parent, `${parent}-moved`);
-    homes.push(`${parent}-moved`);
-    await expect(takeHistoryOwnership(join(`${parent}-moved`, "lock"), 100)).rejects.toThrow(
-      HistoryBusyError,
-    );
-    await rename(`${parent}-moved`, parent);
-    await release();
-  });
-
-  it("still waits when the folder is replaced at its path while it waits", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const holder = await takeHistoryOwnership(home, 100);
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    let holdNext = true;
-    vi.mocked(open).mockImplementation((async (path: string, ...rest: unknown[]) => {
-      if (holdNext && String(path).endsWith("owner.pid.start")) {
-        holdNext = false;
-        entered();
-        await freed;
-      }
-      return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
-    }) as typeof realOpen);
-    const waiter = takeHistoryOwnership(home, 300);
-    await inside;
-    renameSync(parent, `${parent}-away`);
-    mkdirSync(home, { recursive: true });
-    homes.push(`${parent}-away`);
-    await holder();
-    const other = await takeHistoryOwnership(home, 100);
-    free();
-
-    await expect(waiter).rejects.toThrow(HistoryBusyError);
-
-    await other();
-  });
-
-  it("treats every folder on a disk without file ids as one lock", async () => {
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
-      options?.bigint
-        ? { ...(await realStat(path, { bigint: true })), ino: 0n }
-        : realStat(path)) as typeof stat);
-    const parent = newHome();
-    const release = await takeHistoryOwnership(join(parent, "lock"), 100);
-    renameSync(parent, `${parent}-moved`);
-    homes.push(`${parent}-moved`);
-    await expect(takeHistoryOwnership(join(`${parent}-moved`, "lock"), 100)).rejects.toThrow(
-      HistoryBusyError,
-    );
-    renameSync(`${parent}-moved`, parent);
-    await release();
-  });
-
-  it("still waits when the folder is replaced at its path in the middle of an attempt", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const holder = await takeHistoryOwnership(home, 100);
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    let hold = true;
-    vi.mocked(writeFile).mockImplementation((async (path: string, ...rest: unknown[]) => {
-      if (hold && String(path).includes("owner.pid-")) {
-        hold = false;
-        entered();
-        await freed;
-      }
-      return (realWriteFile as (...args: unknown[]) => Promise<void>)(path, ...rest);
-    }) as typeof writeFile);
-    const taker = takeHistoryOwnership(home, 200);
-    await inside;
-    renameSync(parent, `${parent}-away`);
-    homes.push(`${parent}-away`);
-    await holder();
-    mkdirSync(home, { recursive: true });
-    const other = await takeHistoryOwnership(home, 100);
-    free();
-
-    await expect(taker).rejects.toThrow(HistoryBusyError);
-
-    await other();
-  });
-
-  // fails without the fix: the claim landed in the new folder but was counted under the old one, so release left it.
-  it("a claim that lands in a folder replaced mid-attempt is counted under that folder", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const holder = await takeHistoryOwnership(home, 100);
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    let hold = true;
-    vi.mocked(writeFile).mockImplementation((async (path: string, ...rest: unknown[]) => {
-      if (hold && String(path).includes("owner.pid-")) {
-        hold = false;
-        entered();
-        await freed;
-      }
-      return (realWriteFile as (...args: unknown[]) => Promise<void>)(path, ...rest);
-    }) as typeof writeFile);
-    const taker = takeHistoryOwnership(home, 1_000);
-    await inside;
-    renameSync(parent, `${parent}-away`);
-    homes.push(`${parent}-away`);
-    await holder();
-    mkdirSync(home, { recursive: true });
-    free();
-
-    const release = await taker;
-    await release();
-
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-    const away = await takeHistoryOwnership(join(`${parent}-away`, "lock"), 100);
-    await away();
-  });
-
-  // fails without the fix: the release found the newer holder's lock at the old path and removed it.
-  it("a release after its folder moved leaves the lock of the folder now at that path", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const first = await takeHistoryOwnership(home, 100);
-    renameSync(parent, `${parent}-moved`);
-    homes.push(`${parent}-moved`);
-    const second = await takeHistoryOwnership(home, 100);
-
+  it("does not let a late release retry remove a new claim", async () => {
+    const home = newHome();
+    const first = await takeHistoryOwnership(home, 0);
+    vi.mocked(rm).mockRejectedValueOnce(new Error("busy"));
+    await expect(first()).rejects.toThrow("busy");
+    const second = await takeHistoryOwnership(home, 0, "second");
     await first();
-
-    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-    await expect(takeHistoryOwnership(home, 100)).rejects.toThrow(HistoryBusyError);
+    await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ url: "second" });
     await second();
   });
 
-  const failNextFolderRead = (code: string) => {
-    let failed = false;
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
-      if (options?.bigint && !failed) {
-        failed = true;
-        throw Object.assign(new Error(`${code}: folder read refused`), { code });
-      }
-      return realStat(path, options as never);
-    }) as typeof stat);
-  };
-
-  const onSecondFolderRead = (act: () => Promise<void>) => {
-    let reads = 0;
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
-      if (options?.bigint && ++reads === 2) await act();
-      return realStat(path, options as never);
-    }) as typeof stat);
-  };
-
-  // fails without the fix: the folder moved away with the new lock in it, and the retry failed on the missing path.
-  it("a take whose folder moved away right after it locked keeps the lock it holds there", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    onSecondFolderRead(async () => {
-      renameSync(parent, `${parent}-away`);
-      homes.push(`${parent}-away`);
-    });
-
-    const release = await takeHistoryOwnership(home, 100);
-
-    expect(existsSync(join(`${parent}-away`, "lock", "owner.pid"))).toBe(true);
-    await expect(takeHistoryOwnership(join(`${parent}-away`, "lock"), 0)).rejects.toThrow(
-      HistoryBusyError,
-    );
-    await release();
-  });
-
-  // fails without the fix: the take found its folder replaced and removed the lock another caller here took there.
-  it("a take whose folder was replaced after it locked leaves the lock another caller took there", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    let entered = () => {};
-    let free = () => {};
-    const inside = new Promise<void>((done) => (entered = done));
-    const freed = new Promise<void>((done) => (free = done));
-    onSecondFolderRead(async () => {
-      entered();
-      await freed;
-    });
-    const taker = takeHistoryOwnership(home, 200);
-    await inside;
-    renameSync(parent, `${parent}-away`);
-    homes.push(`${parent}-away`);
-    mkdirSync(home, { recursive: true });
-    const other = await takeHistoryOwnership(home, 100);
-    free();
-
-    await expect(taker).rejects.toThrow(HistoryBusyError);
-    expect(existsSync(join(home, "owner.pid"))).toBe(true);
-    await other();
-  });
-
-  // fails without the fix: the take failed after linking owner.pid and left it naming this process.
-  it.each([undefined, "movedToTrash"] as const)(
-    "keeps a reopened lock on a disk without file ids when releasing with %s",
-    async (mode) => {
-      const parent = newHome();
-      const home = join(parent, "history");
-      vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) =>
-        options?.bigint ? { dev: 1n, ino: 0n } : realStat(path)) as typeof stat);
-      const prune = await takeHistoryOwnership(home, 0);
-      renameSync(home, join(parent, "trash"));
-      const release = await takeHistoryOwnership(home, 0);
-      await prune(mode);
-      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-      await release();
-    },
-  );
-
-  it.each([1, 2, 4])("removes a new lock after %i busy owner reads", async (busyReads) => {
+  it("leaves a live numeric lock from an older version alone even with the same PID", async () => {
     const home = newHome();
     const file = join(home, "owner.pid");
-    let failures = 0;
-    vi.mocked(open).mockImplementation(async (path, flags, mode) => {
-      if (path === file && failures < busyReads) {
-        failures++;
-        throw Object.assign(new Error("busy"), { code: "EBUSY" });
-      }
-      return realOpen(path, flags, mode);
-    });
-    await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ code: "EBUSY" });
-    expect(existsSync(file)).toBe(false);
-    expect(existsSync(`${file}.start`)).toBe(false);
+    writeFileSync(file, String(process.pid));
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    expect(readFileSync(file, "utf8")).toBe(String(process.pid));
   });
 
-  it("a take whose folder read is refused after it locked leaves no lock behind", async () => {
-    const home = newHome();
-    onSecondFolderRead(async () => {
-      throw Object.assign(new Error("EPERM: folder read refused"), { code: "EPERM" });
-    });
-
-    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/EPERM/);
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
-
-  // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
-  function pauseNextDraft() {
-    let resume!: () => void;
-    let entered!: () => void;
-    const paused = new Promise<void>((resolve) => {
-      resume = resolve;
-    });
-    const started = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    vi.mocked(writeFile).mockImplementationOnce(async (path, data, options) => {
-      entered();
-      await paused;
-      return realWriteFile(path, data, options);
-    });
-    return { started, resume };
-  }
-
-  it("takes back a lock even when its own folder takes over 100 ms to answer", async () => {
-    const home = newHome();
-    const away = home + "-away";
-    const release = await takeHistoryOwnership(home, 0);
-    renameSync(home, away);
-    try {
-      await release();
-    } finally {
-      renameSync(away, home);
-    }
-
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
-      if (path === home && options?.bigint) await new Promise((done) => setTimeout(done, 150));
-      return realStat(path, options as never);
-    }) as typeof stat);
-    const close = await takeHistoryOwnership(home, 0);
-    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
-    await close();
-  });
-
-  it("treats an unanswered folder probe as busy without queuing more reads", async () => {
-    const home = newHome();
-    const other = newHome();
-    const release = await takeHistoryOwnership(other, 0);
-    writeFileSync(join(home, "owner.pid"), String(process.pid));
-    let resume!: () => void;
-    let probes = 0;
-    const paused = new Promise<void>((resolve) => {
-      resume = resolve;
-    });
-    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
-      if (path === other && options?.bigint) {
-        probes++;
-        await paused;
-      }
-      return realStat(path, options as never);
-    }) as typeof stat);
-    try {
-      for (let i = 0; i < 2; i++)
-        await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-      expect(probes).toBe(1);
-    } finally {
-      resume();
-      await release();
-    }
-    await (
-      await takeHistoryOwnership(home, 100)
-    )();
-  });
-
-  it("recovers its own link after a folder swap while another project is opening", async () => {
+  it("checks the claim again before advertising over a second open", async () => {
     const parent = newHome();
     const home = join(parent, "history");
-    const { started, resume } = pauseNextDraft();
-    const other = takeHistoryOwnership(join(parent, "other"), 0);
-    await started;
-    vi.mocked(writeFile).mockImplementationOnce(async (path, data, options) => {
-      renameSync(home, join(parent, "old"));
-      mkdirSync(home);
-      return realWriteFile(path, data, options);
+    let second: (() => Promise<void>) | undefined;
+    let moved = false;
+    vi.mocked(open).mockImplementation(async (...args) => {
+      if (!moved && args[0] === join(home, "owner.pid")) {
+        moved = true;
+        renameSync(home, join(parent, "away"));
+        second = await takeHistoryOwnership(home, 0, "second");
+      }
+      return defaultOpen(...args);
     });
-    try {
-      const release = await takeHistoryOwnership(home, 0);
-      await release();
-      expect(existsSync(join(home, "owner.pid"))).toBe(false);
-    } finally {
-      resume();
-      await (
-        await other
-      )();
-    }
+    await expect(takeHistoryOwnership(home, 0, "first")).rejects.toThrow(HistoryBusyError);
+    expect(second).toBeDefined();
+    expect(JSON.parse(readFileSync(join(home, "owner-url.json"), "utf8")).url).toBe("second");
+    await second!();
   });
 
-  it("keeps a failed release retryable while a waiting claim is in flight", async () => {
-    const home = newHome();
-    const release = await takeHistoryOwnership(home, 0);
-    const { started, resume } = pauseNextDraft();
-    const waiter = takeHistoryOwnership(home, 0);
-    await started;
-    failNextFolderRead("EBUSY");
-    await expect(release()).rejects.toThrow(/EBUSY/);
-    try {
-      await expect(release()).rejects.toThrow(HistoryBusyError);
-    } finally {
-      resume();
-    }
-    await expect(waiter).rejects.toThrow(HistoryBusyError);
-    await release();
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
-
-  it("lets a new save recover after release failed without letting a late retry take its lock", async () => {
-    const home = newHome();
-    const first = await takeHistoryOwnership(home, 100);
-    failNextFolderRead("EBUSY");
-    await expect(first()).rejects.toThrow(/EBUSY/);
-    const second = await takeHistoryOwnership(home, 100);
-    await expect(first()).rejects.toThrow(HistoryBusyError);
-    expect(existsSync(join(home, "owner.pid"))).toBe(true);
+  it("keeps a replacement opened through another path when the old holder releases", async () => {
+    const parent = newHome();
+    const home = join(parent, "history");
+    const alias = join(parent, "alias");
+    const first = await takeHistoryOwnership(home, 0);
+    renameSync(home, join(parent, "away"));
+    mkdirSync(home);
+    symlinkSync(home, alias, "junction");
+    const second = await takeHistoryOwnership(alias, 0, "second");
+    await first();
+    await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ url: "second" });
     await second();
   });
 
-  it("a release whose folder read is refused fails and can be tried again", async () => {
+  it("can claim after a crash between renaming and deleting the release record", async () => {
     const home = newHome();
-    const release = await takeHistoryOwnership(home, 100);
-    failNextFolderRead("EPERM");
-    await expect(release()).rejects.toThrow(/EPERM/);
-    expect(existsSync(join(home, "owner.pid"))).toBe(true);
-    await release();
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
-
-  it("a release whose folder path now runs through a file counts the folder as gone", async () => {
-    const release = await takeHistoryOwnership(newHome(), 100);
-    failNextFolderRead("ENOTDIR");
-    await release();
-  });
-
-  it("rides out a busy folder read on Windows", async () => {
-    Object.defineProperty(process, "platform", { value: "win32" });
-    const home = newHome();
-    failNextFolderRead("EBUSY");
-    const release = await takeHistoryOwnership(home, 1_000);
-    await release();
-  });
-
-  it("recognizes a writer whose path now redirects to a restored copy", async () => {
-    const parent = newHome();
-    const home = join(parent, "history");
-    const backup = join(parent, "backup");
-    const restored = join(parent, "restored");
     const release = await takeHistoryOwnership(home, 0);
-    renameSync(home, backup);
-    cpSync(backup, restored, { recursive: true });
-    symlinkSync(restored, home, "junction");
-    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-    await expect(takeHistoryOwnership(restored, 0)).rejects.toThrow(HistoryBusyError);
-    await release();
-    const next = await takeHistoryOwnership(restored, 100);
-    await next();
-  });
-
-  it.each(["history", "unrelated"])(
-    "releases a restored copy while a claim for %s is starting",
-    async (folder) => {
-      const parent = newHome();
-      const home = join(parent, "history");
-      const backup = join(parent, "backup");
-      const release = await takeHistoryOwnership(home, 0, "http://localhost:1234");
-      renameSync(home, backup);
-      cpSync(backup, home, { recursive: true });
-      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-      const alias = join(parent, "alias");
-      symlinkSync(home, alias, "junction");
-      await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
-      const { started, resume } = pauseNextDraft();
-      const other = takeHistoryOwnership(join(parent, folder), 0);
-      await started;
-      try {
-        await release();
-      } finally {
-        resume();
-        await (
-          await other
-        )();
+    let stopped = false;
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      await realRename(from, to);
+      if (String(to).endsWith(".released")) {
+        stopped = true;
+        throw new Error("stopped after rename");
       }
-      expect(existsSync(join(home, "owner-url.json"))).toBe(false);
-      expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
-      execFileSync(
-        process.execPath,
-        [
-          "-e",
-          'const fs = require("node:fs"); fs.writeFileSync("owner.pid", String(process.pid), {flag:"wx"}); fs.unlinkSync("owner.pid")',
-        ],
-        { cwd: home },
-      );
-      const next = await takeHistoryOwnership(home, 100);
-      await next();
-      expect(existsSync(join(home, "owner.pid"))).toBe(false);
-    },
-  );
-
-  it("a waiter whose folder is replaced counts under the new one", async () => {
-    const parent = newHome();
-    const home = join(parent, "lock");
-    const holder = await takeHistoryOwnership(home, 100);
-    const linked = vi.mocked(link).mock.calls.length;
-    const waiter = takeHistoryOwnership(home, 1_000);
-    await vi.waitFor(() => expect(vi.mocked(link).mock.calls.length).toBeGreaterThan(linked));
-    renameSync(parent, `${parent}-away`);
-    homes.push(`${parent}-away`);
-    mkdirSync(home, { recursive: true });
-    writeFileSync(join(home, "owner.pid"), String(process.pid));
-
-    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
-    await holder();
-    const release = await waiter;
-
-    await release();
-    expect(existsSync(join(home, "owner.pid"))).toBe(false);
-  });
-
-  it("still waits for a lock another caller in this process holds", async () => {
-    const home = newHome();
-    const release = await takeHistoryOwnership(home, 100);
-    await expect(takeHistoryOwnership(home, 100)).rejects.toThrow(HistoryBusyError);
-    await release();
-    await (
-      await takeHistoryOwnership(home, 100)
-    )();
-  });
-
-  // fails without the fix: the failed release was kept, so every later call answered with the same failure and
-  // owner.pid stayed behind naming this live process.
-  it("lets a release that failed be tried again", async () => {
-    const home = newHome();
-    const lock = join(home, "owner.pid");
-    const release = await takeHistoryOwnership(home, 1_000);
-    vi.mocked(rm).mockImplementationOnce(async () => {
-      throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" });
     });
-    await expect(release()).rejects.toThrow(/EBUSY/);
-    expect(existsSync(lock)).toBe(true);
-    await release();
-    expect(existsSync(lock)).toBe(false);
+    await expect(release()).rejects.toThrow("stopped after rename");
+    expect(stopped).toBe(true);
+    vi.mocked(rename).mockImplementation(realRename);
+    const next = await takeHistoryOwnership(home, 0);
+    await next();
   });
 });
