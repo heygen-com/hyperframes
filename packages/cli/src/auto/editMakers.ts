@@ -1017,18 +1017,28 @@ const MADE = new Set([
   "ArrowFunctionExpression",
 ]);
 
+const madeAs = (one: Ast, name: string) =>
+  isAst(one.id) && one.id.name === name && isAst(one.init) && MADE.has(one.init.type);
+
+const madeConst = (frame: Frame, name: string) =>
+  statementsOf(frame.node).some(
+    (one) =>
+      one.type === "VariableDeclaration" &&
+      one.kind === "const" &&
+      (one.declarations as Ast[]).some((declared) => madeAs(declared, name)),
+  );
+
 function pageObject(callee: Ast, frames: Frame[], scan: Scan): boolean {
   const object = callee.object;
   if (!isAst(object)) return false;
   if (object.type === "ThisExpression") return true;
   if (object.type !== "Identifier") return false;
   const name = String(object.name);
-  const made = constOf(object, frames);
-  if (made !== undefined && MADE.has(made.type)) return true;
-  return scan.classes.has(name) || (frameOf(name, frames)?.fns.get(name)?.length ?? 0) > 0;
+  const frame = frameOf(name, frames);
+  if (frame && madeConst(frame, name)) return true;
+  return scan.classes.has(name) || (frame?.fns.get(name)?.length ?? 0) > 0;
 }
 
-// Off an object no script makes, a method may be the library's own, whatever the page names alike.
 const libraryMayRun = (call: Call, fns: Ast[], frames: Frame[], scan: Scan) =>
   !fns.length ||
   (call.callee.type === "MemberExpression" && !pageObject(call.callee, frames, scan));
