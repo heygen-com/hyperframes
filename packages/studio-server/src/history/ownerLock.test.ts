@@ -718,6 +718,38 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     await other();
   });
 
+  // fails without the fix: the claim landed in the new folder but was counted under the old one, so release left it.
+  it("a claim that lands in a folder replaced mid-attempt is counted under that folder", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const holder = await takeHistoryOwnership(home, 100);
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    let hold = true;
+    vi.mocked(writeFile).mockImplementation((async (path: string, ...rest: unknown[]) => {
+      if (hold && String(path).includes("owner.pid-")) {
+        hold = false;
+        entered();
+        await freed;
+      }
+      return (realWriteFile as (...args: unknown[]) => Promise<void>)(path, ...rest);
+    }) as typeof writeFile);
+    const taker = takeHistoryOwnership(home, 1_000);
+    await inside;
+    renameSync(parent, `${parent}-away`);
+    homes.push(`${parent}-away`);
+    await holder();
+    mkdirSync(home, { recursive: true });
+    free();
+
+    const release = await taker;
+    await release();
+
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
   // fails without the fix: the release found the newer holder's lock at the old path and removed it.
   it("a release after its folder moved leaves the lock of the folder now at that path", async () => {
     const parent = newHome();
@@ -754,6 +786,12 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     expect(existsSync(join(home, "owner.pid"))).toBe(true);
     await release();
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
+  it("a release whose folder path now runs through a file counts the folder as gone", async () => {
+    const release = await takeHistoryOwnership(newHome(), 100);
+    failNextFolderRead("ENOTDIR");
+    await release();
   });
 
   it("rides out a busy folder read on Windows", async () => {
