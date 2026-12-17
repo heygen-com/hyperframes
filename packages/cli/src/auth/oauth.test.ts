@@ -1578,6 +1578,31 @@ describe("auth/oauth", () => {
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
 
+    it("keeps the old login when confirmation outlasts the new access-only grant", async () => {
+      await signedInAsAlice();
+      const now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+      const inner = signInAs(BOB);
+      const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) =>
+        String(url).endsWith("/oauth/token")
+          ? Response.json({ access_token: "new_at", expires_in: 90 })
+          : inner(url, init)) as typeof fetch;
+      const confirmAccountSwitch = vi.fn(async () => {
+        clock.mockReturnValue(now + 91_000);
+        return true;
+      });
+      try {
+        await expect(
+          startAuthorizationCodeFlow({ fetchImpl, confirmAccountSwitch }),
+        ).rejects.toThrow(/expired/);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(confirmAccountSwitch).toHaveBeenCalledOnce();
+      expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
+      expect(revoked).toEqual(["new_at"]);
+    });
+
     it("stores the other account and its name once the person agrees", async () => {
       await signedInAsAlice();
 

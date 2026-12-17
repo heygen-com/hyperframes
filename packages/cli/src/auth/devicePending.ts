@@ -17,6 +17,7 @@ import {
   type OAuthIssuer,
   type IssuedDeviceAuthorization,
 } from "./oauth.js";
+import { needsNewLogin } from "./resolver.js";
 import { configDir } from "./paths.js";
 import {
   classifyLockOwner,
@@ -364,8 +365,7 @@ async function recoverCommittedLogin(
   now: number,
 ): Promise<ClaimPendingResult> {
   const priorOAuth = credentials.oauth;
-  const expired = priorOAuth?.expires_at && Date.parse(priorOAuth.expires_at) <= now;
-  if (now >= deadlineOf(pending) || (expired && !priorOAuth?.refresh_token)) {
+  if (now >= deadlineOf(pending) || !priorOAuth || needsNewLogin(priorOAuth, new Date(now))) {
     await retireRefusedPending();
     return { status: "none", started, priorOAuth };
   }

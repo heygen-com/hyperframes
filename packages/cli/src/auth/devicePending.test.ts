@@ -713,7 +713,7 @@ describe("single-lock devicePending handoff", () => {
       await persistVerifiedOAuthSession(
         {
           access_token: "device-at",
-          expires_at: new Date(now + 500).toISOString(),
+          expires_at: new Date(now + 31_000).toISOString(),
           refresh_token: reason === "deadline" ? "rt" : undefined,
         },
         { email: "alice@example.com" },

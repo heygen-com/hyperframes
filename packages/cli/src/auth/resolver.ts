@@ -342,6 +342,10 @@ export function applyRefreshedOAuth(
   };
 }
 
+export function needsNewLogin(tokens: OAuthTokens, now: Date): boolean {
+  return !tokens.refresh_token && isTokenExpired(parseDate(tokens.expires_at), now);
+}
+
 export function isTokenExpired(expiresAt: Date | undefined, now: Date): boolean {
   return expiresAt !== undefined && expiresAt.getTime() - EXPIRY_SKEW_MS < now.getTime();
 }

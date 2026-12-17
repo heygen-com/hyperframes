@@ -46,6 +46,7 @@ import { openBrowser } from "./browser.js";
 import { scrubCredentials } from "./scrub.js";
 import { ACCOUNT_REQUEST_TIMEOUT_MS, AuthClient, type UserInfo } from "./client.js";
 import { profileFor, userDisplayName, withUserInfo } from "./user.js";
+import { needsNewLogin } from "./resolver.js";
 import { credentialPath } from "./paths.js";
 import { explainNetworkFailure, provedNotSent } from "../utils/networkFailure.js";
 import {
@@ -1184,7 +1185,18 @@ export async function persistVerifiedOAuthSession(
       return next;
     },
     undefined,
-    { signal: opts.signal, beforeRename: opts.beforeRename, afterCommit: opts.afterCommit },
+    {
+      signal: opts.signal,
+      beforeRename: () => {
+        opts.beforeRename?.();
+        if (needsNewLogin(tokens, new Date(Date.now()))) {
+          throw new Error(
+            "This sign-in expired before it could be saved. Run `hyperframes auth login` again.",
+          );
+        }
+      },
+      afterCommit: opts.afterCommit,
+    },
   );
   return loginId;
 }
