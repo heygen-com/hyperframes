@@ -53,14 +53,14 @@ afterEach(() => {
 
 describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for PowerShell", () => {
   /** A powershell.exe that answers `answer` and counts its starts. */
-  function windowsAnswering(answer: string): () => number {
+  function windowsAnswering(answer: string, first = ""): () => number {
     const root = tempDir();
     const dir = join(root, "System32", "WindowsPowerShell", "v1.0");
     const starts = join(root, "starts");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "powershell.exe"),
-      `#!/bin/sh\necho started >> '${starts}'\necho '${answer}'\n`,
+      `#!/bin/sh\necho started >> '${starts}'\n${first}\necho '${answer}'\n`,
       { mode: 0o755 },
     );
     vi.stubEnv("SystemRoot", root);
@@ -68,8 +68,8 @@ describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for 
     return () => (existsSync(starts) ? readFileSync(starts, "utf-8").trim().split("\n").length : 0);
   }
 
-  const windowsWhereOthersStarted = (at: number) =>
-    windowsAnswering(String((BigInt(Math.round(at)) + 11_644_473_600_000n) * 10_000n));
+  const windowsWhereOthersStarted = (at: number, first?: string) =>
+    windowsAnswering(String((BigInt(Math.round(at)) + 11_644_473_600_000n) * 10_000n), first);
 
   it("takes over a lock whose pid a later process reuses", async () => {
     const { home } = lockHeldBy(OTHER, 1_700_000_000_000);
@@ -141,6 +141,59 @@ describe.skipIf(onWindows)("the owner of a lock on Windows, with a stand-in for 
     await expectHeld(home);
     await release();
     expect(starts()).toBe(0);
+  });
+
+  it("asks again about a held lock only once the lock changes or the answer is a minute old", async () => {
+    const { home, file, writtenAt } = lockHeldBy(OTHER, 1_700_000_000_000);
+    const starts = windowsWhereOthersStarted(1_700_000_000_000);
+    await expectHeld(home);
+    await expectHeld(home);
+    expect(starts()).toBe(1);
+    const rewritten = new Date(writtenAt - 1_000);
+    utimesSync(file, rewritten, rewritten);
+    await expectHeld(home);
+    expect(starts()).toBe(2);
+    const later = performance.now() + 61_000;
+    vi.spyOn(performance, "now").mockReturnValue(later);
+    await expectHeld(home);
+    expect(starts()).toBe(3);
+  });
+
+  it("takes a lock its owner released while it was being judged, with no time to wait", async () => {
+    const { home, file } = lockHeldBy(OTHER, 1_700_000_000_000);
+    windowsWhereOthersStarted(1_700_000_000_000, `rm '${file}'`);
+    await expectTaken(home);
+  });
+
+  it("judges a longer wait's owner once it has had half a second to let go", async () => {
+    const { home } = lockHeldBy(OTHER, 1_700_000_000_000);
+    windowsWhereOthersStarted(1_700_000_000_000 + HOUR);
+    const began = Date.now();
+    const release = await takeHistoryOwnership(home, 30_000);
+    expect(Date.now() - began).toBeGreaterThanOrEqual(500);
+    expect(Date.now() - began).toBeLessThan(4_000);
+    await release();
+  });
+
+  it.each([
+    ["fails", "exit 1"],
+    ["hangs", "exec sleep 30"],
+  ])(
+    "keeps a live pid's lock when PowerShell %s",
+    async (_how, first) => {
+      const { home } = lockHeldBy(OTHER, 1_700_000_000_000);
+      windowsWhereOthersStarted(1_700_000_000_000 + HOUR, first);
+      await expectHeld(home);
+    },
+    20_000,
+  );
+
+  it("keeps a lock from before the boot whose pid's process is older still", async () => {
+    const { home, file } = lockHeldBy(OTHER);
+    const beforeBoot = Date.now() - uptime() * 1000 - HOUR;
+    utimesSync(file, new Date(beforeBoot), new Date(beforeBoot));
+    windowsWhereOthersStarted(beforeBoot - HOUR);
+    await expectHeld(home);
   });
 
   it("writes a record that versions comparing its first line with the pid do not take as theirs", async () => {

@@ -5,13 +5,12 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 const READ_MS = 5_000;
+const KEPT_MS = 60_000;
 const UNIX_EPOCH_AS_FILETIME_MS = 11_644_473_600_000;
-
-export type ReadCreation = (pid: number) => Promise<number | null>;
 
 const justAfterOwnCreation = () => Math.ceil(performance.timeOrigin);
 
-export const windowsCreatedAt: ReadCreation = async (pid) => {
+export async function windowsCreatedAt(pid: number): Promise<number | null> {
   if (pid === process.pid) return justAfterOwnCreation();
   // CreationDate is local time, so one in the hour a clock repeats each autumn is left unread.
   const query =
@@ -30,18 +29,25 @@ export const windowsCreatedAt: ReadCreation = async (pid) => {
       { encoding: "utf-8", timeout: READ_MS, windowsHide: true },
     );
     const filetime = /^\d+$/.exec(stdout.trim());
-    return filetime && Math.floor(Number(filetime[0]) / 10_000) - UNIX_EPOCH_AS_FILETIME_MS;
+    return filetime && Number(BigInt(filetime[0]) / 10_000n) - UNIX_EPOCH_AS_FILETIME_MS;
   } catch {
     return null;
   }
-};
+}
 
-/** One read per pid. A later process with that pid was created later, so a kept answer can only favour the owner. */
-export function keptCreations(): ReadCreation {
-  const reads = new Map<number, Promise<number | null>>();
-  return (pid) => {
-    const read = reads.get(pid) ?? windowsCreatedAt(pid);
-    reads.set(pid, read);
-    return read;
-  };
+type Kept = { lock: string; read: Promise<number | null>; until: number };
+const kept = new Map<string, Kept>();
+
+/** A later process with that pid was created later, so a kept answer can only favour the owner. */
+export function keptCreatedAt(
+  file: string,
+  pid: number,
+  written: number | null,
+): Promise<number | null> {
+  const lock = `${pid} ${written}`;
+  const known = kept.get(file);
+  if (known?.lock === lock && performance.now() < known.until) return known.read;
+  const read = windowsCreatedAt(pid);
+  kept.set(file, { lock, read, until: performance.now() + KEPT_MS });
+  return read;
 }
