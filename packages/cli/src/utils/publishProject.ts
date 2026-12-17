@@ -50,7 +50,10 @@ import {
   decodeTextHonoringBom,
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  isUnresolvedAssetPlaceholder,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
@@ -835,6 +838,16 @@ interface RewriteHtmlAttributesOptions {
   selector?: string;
 }
 
+// Linkedom preserves the spelling of HTML attributes, so CSS attribute selectors miss mixed-case names.
+export function* matchingHtmlAttributes(document: Document, attrs: string[], selector = "*") {
+  for (const el of queryIncludingTemplates(document, selector)) {
+    for (const name of el.getAttributeNames()) {
+      const attr = name.toLowerCase();
+      if (attrs.includes(attr)) yield { el, name, attr, value: el.getAttribute(name) ?? "" };
+    }
+  }
+}
+
 /**
  * Walk every element matching `selector` (default: anything with `src`/
  * `href`) and rewrite the given `attrs` whose value `resolveTarget` maps to an
@@ -852,19 +865,18 @@ export function rewriteHtmlAttributes(
   options: RewriteHtmlAttributesOptions = {},
 ): boolean {
   const attrs = options.attrs ?? ["src", "href"];
-  const selector = options.selector ?? "*";
   let modified = false;
-  for (const el of queryIncludingTemplates(document, selector)) {
-    for (const name of el.getAttributeNames()) {
-      const attr = name.toLowerCase();
-      if (!attrs.includes(attr)) continue;
-      const val = (el.getAttribute(name) || "").trim();
-      if (!val) continue;
-      const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
-      if (!target) continue;
-      el.setAttribute(name, referenceFrom(entryPath, target));
-      modified = true;
-    }
+  for (const { el, name, attr, value } of matchingHtmlAttributes(
+    document,
+    attrs,
+    options.selector,
+  )) {
+    const val = value.trim();
+    if (!val || isUnresolvedAssetPlaceholder(val)) continue;
+    const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
+    if (!target) continue;
+    el.setAttribute(name, referenceFrom(entryPath, target));
+    modified = true;
   }
   return modified;
 }
@@ -885,12 +897,11 @@ export function rewriteStyleBlocks(
       modified = true;
     }
   }
-  for (const el of queryIncludingTemplates(document, "[style]")) {
-    const style = el.getAttribute("style") || "";
+  for (const { el, name, value: style } of matchingHtmlAttributes(document, ["style"])) {
     if (!style.includes("url(")) continue;
     const result = rewriteCssUrls(style, referrerAbsDir, entryPath, resolveTarget);
     if (result.modified) {
-      el.setAttribute("style", result.css);
+      el.setAttribute(name, result.css);
       modified = true;
     }
   }
@@ -904,15 +915,14 @@ function rewriteHtmlSrcsets(
   resolveTarget: HtmlAttributeResolver,
 ): boolean {
   let modified = false;
-  for (const el of queryIncludingTemplates(document, "[srcset]")) {
-    const srcset = el.getAttribute("srcset");
+  for (const { el, name, value: srcset } of matchingHtmlAttributes(document, ["srcset"])) {
     if (!srcset) continue;
     const rewritten = rewriteSrcsetUrls(srcset, (url) => {
       const target = resolveTarget(url, referrerAbsDir);
       return target ? referenceFrom(entryPath, target) : url;
     });
     if (rewritten === srcset) continue;
-    el.setAttribute("srcset", rewritten);
+    el.setAttribute(name, rewritten);
     modified = true;
   }
   return modified;

@@ -85,16 +85,28 @@ describe("a media file referenced by its filesystem path", () => {
   it("outside the project is archived and rewritten inside a sub-composition's <template> too", () => {
     const { files, index, external } = stage((ext) => {
       writeFileSync(join(ext, "bg.png"), "image");
+      writeFileSync(join(ext, "inline.png"), "inline");
+      writeFileSync(join(ext, "set.png"), "set");
       const bg = join(ext, "bg.png");
       return (
         `<html><template><audio src="${join(ext, "song.mp3")}"></audio>` +
-        `<style>.a{background:url("${bg}")}</style><div style="background:url(${bg})"></div>` +
-        `<template><img srcset="${bg} 1x"></template></template></html>`
+        `<style>.a{background:url("${bg}")}</style><div StYLe="background:url(${join(ext, "inline.png")})"></div>` +
+        `<template><img SrCsEt="${join(ext, "set.png")} 1x"></template></template></html>`
       );
     });
     const archived = [...files.keys()].filter((key) => key.startsWith("_ext/"));
-    expect(archived.map((key) => basename(key)).sort()).toEqual(["bg.png", "song.mp3"]);
+    expect(archived.map((key) => basename(key)).sort()).toEqual([
+      "bg.png",
+      "inline.png",
+      "set.png",
+      "song.mp3",
+    ]);
     expect(index).not.toContain(external);
+  });
+
+  it("leaves a template placeholder for the script that fills it", () => {
+    const { index } = stage(() => `<html><template><img src="{{avatar}}"></template></html>`);
+    expect(index).toContain('src="{{avatar}}"');
   });
 
   it("that does not exist is left as written, like any root-relative URL", () => {

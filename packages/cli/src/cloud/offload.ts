@@ -46,6 +46,7 @@ import {
   archiveKey,
   assertUnchanged,
   type HtmlAttributeResolver,
+  matchingHtmlAttributes,
   readChecked,
   rewriteCssUrls,
   rewriteHtmlAttributes,
@@ -1237,8 +1238,7 @@ function rewriteStringLiterals(code: string, urlFor: UrlFor): string | null {
 
 function rewriteSrcsets(document: Document, resolveTarget: HtmlAttributeResolver): boolean {
   let modified = false;
-  for (const el of queryIncludingTemplates(document, "[srcset]")) {
-    const srcset = el.getAttribute("srcset") ?? "";
+  for (const { el, name, value: srcset } of matchingHtmlAttributes(document, ["srcset"])) {
     // A data: candidate carries its own commas; leave such a srcset as authored.
     if (srcset.includes("data:")) continue;
     let changed = false;
@@ -1253,7 +1253,7 @@ function rewriteSrcsets(document: Document, resolveTarget: HtmlAttributeResolver
       })
       .join(", ");
     if (changed) {
-      el.setAttribute("srcset", next);
+      el.setAttribute(name, next);
       modified = true;
     }
   }
