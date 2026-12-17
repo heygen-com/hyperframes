@@ -1316,7 +1316,7 @@ class Engine {
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
-    const inScope = scope && this.isOrIsUnder(scope);
+    const inScope = scope && this.goneIfUnlisted(scope, seen);
     const removed = [...this.tracked.keys()]
       .filter((path) => !present.has(path) && (!inScope || inScope(path)))
       .map((path) => {
@@ -1828,9 +1828,17 @@ class Engine {
     return scope;
   }
 
-  isOrIsUnder(scope: ReadonlySet<string>): (path: string) => boolean {
+  goneIfUnlisted(
+    scope: ReadonlySet<string>,
+    listed: readonly ListedFile[],
+  ): (path: string) => boolean {
     const named = new Set([...scope].map((path) => this.nameKey(path)));
+    const foldersOfListed = new Set<string>();
+    for (const file of listed)
+      for (let key = this.nameKey(file.path); key.includes("/"); )
+        foldersOfListed.add((key = key.slice(0, key.lastIndexOf("/"))));
     return (path) => {
+      if (foldersOfListed.has(this.nameKey(path))) return true;
       for (let key = this.nameKey(path); key; key = key.slice(0, Math.max(0, key.lastIndexOf("/"))))
         if (named.has(key)) return true;
       return false;

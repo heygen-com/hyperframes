@@ -353,6 +353,23 @@ describe("a host that watches the folder: claims and watch events read the named
     await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
   });
 
+  // fails without the fix: the claim's step came before the removal of file a, so its undo found a/b.html in the way.
+  it("a file replaced by a folder is taken in as removed before a claim of a file in that folder", async () => {
+    const { history, write, projectDir } = await settledProject({ "index.html": "A", a: "file" });
+    rmSync(join(projectDir, "a"));
+    write("a/b.html", "B");
+
+    await history.claim(you, "Make b", ["a/b.html"]);
+    history.noteChange("a");
+    await history.flush();
+
+    expect(pathsIn(history)).toEqual([
+      ["a", false],
+      ["a/b.html", true],
+    ]);
+    expect((await history.step("back", you)).ok).toBe(true);
+  });
+
   it("a named path through a linked folder is not taken in", async () => {
     const outside = mkdtempSync(join(tmpdir(), "hf-outside-"));
     try {
