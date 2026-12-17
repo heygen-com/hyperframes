@@ -625,6 +625,11 @@ const taggedPlaces: Places = (node, frames, scan, seen) => [
   ...placesIn((node.quasi as Ast).expressions as unknown[], frames, scan, seen).flatMap(heldBy),
 ];
 
+const LOGICAL_ASSIGN = new Set(["||=", "&&=", "??="]);
+
+const assigned = (node: Ast): unknown[] =>
+  LOGICAL_ASSIGN.has(String(node.operator)) ? [node.left, node.right] : [node.right];
+
 const PLACES: Record<string, Places> = {
   Identifier: (node, frames, scan) => [whole(nameSlot(String(node.name), frames, scan))],
   ThisExpression: (_, frames, scan) => thisSlot(frames, scan).map(whole),
@@ -637,7 +642,7 @@ const PLACES: Record<string, Places> = {
   LogicalExpression: (node, ...rest) => placesIn([node.left, node.right], ...rest),
   SequenceExpression: (node, ...rest) =>
     placesIn((node.expressions as unknown[]).slice(-1), ...rest),
-  AssignmentExpression: (node, ...rest) => placesIn([node.right], ...rest),
+  AssignmentExpression: (node, ...rest) => placesIn(assigned(node), ...rest),
   ChainExpression: (node, ...rest) => placesIn([node.expression], ...rest),
   AwaitExpression: (node, ...rest) => placesIn([node.argument], ...rest),
   ArrayExpression: (node, ...rest) =>
@@ -783,7 +788,7 @@ const PARTS: Record<string, (node: Ast) => unknown[] | null> = {
   ConditionalExpression: (node) => [node.consequent, node.alternate],
   LogicalExpression: (node) => [node.left, node.right],
   SequenceExpression: (node) => (node.expressions as unknown[]).slice(-1),
-  AssignmentExpression: (node) => [node.right],
+  AssignmentExpression: assigned,
   ChainExpression: (node) => [node.expression],
   AwaitExpression: (node) => [node.argument],
 };
@@ -961,7 +966,7 @@ const partOf = (value: Ast, scan: Scan) => {
 };
 
 const MORE_CARRIED: Record<string, (node: Ast) => unknown[]> = {
-  AssignmentExpression: (node) => [node.right],
+  AssignmentExpression: assigned,
   ChainExpression: (node) => [node.expression],
   AwaitExpression: (node) => [node.argument],
 };

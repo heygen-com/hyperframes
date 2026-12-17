@@ -171,6 +171,10 @@ describe("a tween's keys are judged on every object its target can be", () => {
       ...after(`setTimeout((t) => gsap.set(t, { color: ${FAR_CSS} }), 0, [P]);`),
     ],
     [
+      "a logical assignment",
+      ...after(`let x = [[P]];\n  gsap.set((x ||= []), { color: ${FAR_CSS} });`),
+    ],
+    [
       "a copy of a named list",
       ...after(
         `const A = [P];\n  const B = A.toSpliced(0, 0);\n  gsap.set(B, { color: ${FAR_CSS} });`,
@@ -194,6 +198,12 @@ describe("a tween's keys are judged on every object its target can be", () => {
     ],
   ])("keeps %s", (_, old, now) => {
     kept(PAGE, old, now);
+  });
+});
+
+describe("a logical assignment gives back what its name held", () => {
+  it("refuses a value built in code written straight through it", () => {
+    refused(PAGE, ...after(`let x = P;\n  (x ||= {}).avatar = ${FAR};`));
   });
 });
 
