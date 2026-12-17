@@ -276,13 +276,17 @@ async function attemptAsTaker(
       if (takersInThisProcess.get(lock) !== 1) return false;
       return (await folderIdentity(home).catch(() => null)) === lock;
     });
-    if (next === "claimed" && (await folderIdentityUnlessGone(home)) !== lock) {
-      await releaseOwn(file);
+    if (next !== "claimed") {
       countTaker(lock, -1);
-      return { next: "retry", lock };
+      return { next, lock };
     }
-    if (next !== "claimed") countTaker(lock, -1);
-    return { next, lock };
+    const landedIn = await folderIdentityUnlessGone(home).catch(async (error: unknown) => {
+      await releaseOwn(file);
+      throw error;
+    });
+    if (landedIn === lock) return { next, lock };
+    countTaker(lock, -1);
+    return { next: "retry", lock };
   } catch (error) {
     countTaker(lock, -1);
     throw error;

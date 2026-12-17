@@ -777,6 +777,50 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     }) as typeof stat);
   };
 
+  const onSecondFolderRead = (act: () => Promise<void>) => {
+    let reads = 0;
+    vi.mocked(stat).mockImplementation((async (path: string, options?: { bigint?: boolean }) => {
+      if (options?.bigint && ++reads === 2) await act();
+      return realStat(path, options as never);
+    }) as typeof stat);
+  };
+
+  // fails without the fix: the take found its folder replaced and removed the lock another caller here took there.
+  it("a take whose folder was replaced after it locked leaves the lock another caller took there", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    let entered = () => {};
+    let free = () => {};
+    const inside = new Promise<void>((done) => (entered = done));
+    const freed = new Promise<void>((done) => (free = done));
+    onSecondFolderRead(async () => {
+      entered();
+      await freed;
+    });
+    const taker = takeHistoryOwnership(home, 200);
+    await inside;
+    renameSync(parent, `${parent}-away`);
+    homes.push(`${parent}-away`);
+    mkdirSync(home, { recursive: true });
+    const other = await takeHistoryOwnership(home, 100);
+    free();
+
+    await expect(taker).rejects.toThrow(HistoryBusyError);
+    expect(existsSync(join(home, "owner.pid"))).toBe(true);
+    await other();
+  });
+
+  // fails without the fix: the take failed after linking owner.pid and left it naming this process.
+  it("a take whose folder read is refused after it locked leaves no lock behind", async () => {
+    const home = newHome();
+    onSecondFolderRead(async () => {
+      throw Object.assign(new Error("EPERM: folder read refused"), { code: "EPERM" });
+    });
+
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/EPERM/);
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
   // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
   it("a release whose folder read is refused fails and can be tried again", async () => {
     const home = newHome();
