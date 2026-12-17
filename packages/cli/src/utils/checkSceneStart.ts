@@ -2,7 +2,6 @@ import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document
 
 /** A scene's own start work past this freezes its preview visibly: about the longest a viewer waits on a still. */
 export const SLOW_SCENE_START_MS = 300;
-/** A stall this long fails the check: the margin over the warning keeps the exit code off the machine's speed. */
 export const FROZEN_SCENE_START_MS = 1000;
 /** Scripts starting this soon after a scene's first seek are its start, counted whole; later work is drawing. */
 export const SCENE_START_WINDOW_MS = 2000;
