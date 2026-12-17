@@ -297,3 +297,30 @@ it("does not add the section start to the media duration floor", () => {
   });
   expect(window.__player!.getDuration()).toBe(70);
 });
+
+it("learns a far source length when it can extend the film", async () => {
+  const at = sections([60], [], (root) => root.removeAttribute("data-duration"));
+  expect(at(60).video.preload).toBe("metadata");
+  at(60).finishLoad();
+  await vi.waitFor(() => expect(window.__player!.getDuration()).toBe(90));
+});
+
+it("learns a far source length when another clip starts at its end", () => {
+  const at = sections([60], [], (root) => {
+    const later = document.createElement("div");
+    later.setAttribute("data-start", "v-60");
+    root.append(later);
+  });
+  expect(at(60).video.preload).toBe("metadata");
+});
+
+it("starts learning a deferred video's length when an edit refers to it", async () => {
+  const at = sections([60]);
+  const video = at(60).video;
+  expect(video.preload).toBe("none");
+  const later = document.createElement("div");
+  later.setAttribute("data-start", video.id);
+  video.parentElement!.after(later);
+  await window.__player!.seek(1);
+  expect(video.preload).toBe("metadata");
+});

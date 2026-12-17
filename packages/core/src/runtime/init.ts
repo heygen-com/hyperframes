@@ -187,6 +187,7 @@ import {
   type CompositionLengthFrom,
   resolveContentDerivedDuration as resolveContentDerivedDurationFor,
 } from "./compositionLength";
+import { parseStartExpression } from "./startExpression";
 import { createRuntimeStartTimeResolver } from "./startResolver";
 import { createClipTree } from "./clipTree";
 import { inlineMountTemplate, loadCompositions } from "./compositionLoader";
@@ -2831,18 +2832,15 @@ export function initSandboxRuntimeModular(): void {
   const hasMeasuredLength = (el: HTMLMediaElement) =>
     Number.isFinite(el.duration) && el.duration > 0;
   const armLength = (el: HTMLMediaElement) => {
-    if (
-      learnsLength(el) &&
-      resolveAbsoluteMediaStartSeconds(el) > state.currentTime + LOOKAHEAD_SECONDS
-    ) {
+    if (learnsLength(el) && preloadStart(el) > state.currentTime + LOOKAHEAD_SECONDS) {
       setRuntimePreload(el, "metadata");
       el.load();
     } else preloadMedia(el);
   };
   const swappedAfterLearning = (el: HTMLMediaElement) =>
     learnsLength(el) &&
-    !sectionWindow(el) &&
-    learned.has(el) &&
+    !canWaitForSection(el) &&
+    (learned.has(el) || mediaNearPlayhead.has(el)) &&
     !knowsLength(el) &&
     el.preload === "none";
   // A far clip can finish a load the parser started before its window was decided.
@@ -3155,7 +3153,7 @@ export function initSandboxRuntimeModular(): void {
   const sectionWindow = (el: Element) => {
     if (!studioPreview || !mediaDeferred) return null;
     const section = silentVideoSection(el);
-    if (!section) return null;
+    if (!section || isDiscoveryStamped(section)) return null;
     const options = {
       timelineRegistry: window.__timelines ?? {},
       resolver: timingResolverFor(true),
@@ -3163,11 +3161,30 @@ export function initSandboxRuntimeModular(): void {
     let span = runtimeElementWindow(section, options);
     for (let parent = section.parentElement; span && parent; parent = parent.parentElement) {
       if (parent.hasAttribute("data-composition-id")) break;
-      if (!parent.hasAttribute("data-start")) continue;
+      if (!parent.hasAttribute("data-start") || isDiscoveryStamped(parent)) continue;
       const outer = runtimeElementWindow(parent, options);
       if (outer) span = cutToHostSlots(span, [outer]);
     }
     return span;
+  };
+  // A film without a fixed end or a clip timed from this source needs its length before playback.
+  let referenceRevision = -1;
+  const timingTargets = new Set<string>();
+  const canWaitForSection = (el: HTMLMediaElement) => {
+    if (!sectionWindow(el)) return false;
+    const root = resolveRootCompositionElement();
+    if ((parseStrictFiniteTimingNumber(root?.getAttribute("data-duration")) ?? 0) <= 0)
+      return false;
+    if (!el.id) return true;
+    if (referenceRevision !== compositionTimingRevision) {
+      timingTargets.clear();
+      for (const node of document.querySelectorAll("[data-start]")) {
+        const value = parseStartExpression(node.getAttribute("data-start"));
+        if (value && value.kind !== "absolute") timingTargets.add(value.refId);
+      }
+      referenceRevision = compositionTimingRevision;
+    }
+    return !timingTargets.has(el.id);
   };
   const preloadStart = (el: HTMLMediaElement) =>
     sectionWindow(el)?.start ?? resolveAbsoluteMediaStartSeconds(el);
@@ -3273,7 +3290,7 @@ export function initSandboxRuntimeModular(): void {
     mediaDeferred &&
     el.hasAttribute("data-start") &&
     (lengthIsAuthored(el) ||
-      sectionWindow(el) !== null ||
+      canWaitForSection(el) ||
       (remembersLength(el) && knowsLength(el) && Number.isFinite(sourceLengthOf(el))) ||
       (!loadsAhead && el.readyState === HTMLMediaElement.HAVE_NOTHING));
 
