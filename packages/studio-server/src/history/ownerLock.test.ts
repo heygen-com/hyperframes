@@ -272,6 +272,59 @@ describe("takeHistoryOwnership after the evictor of a dead owner died too", () =
     await release();
   });
 
+  it("leaves an eviction in progress when a folder changes before the draft write", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    mkdirSync(home);
+    let swapped = false;
+    vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
+      if (!swapped && String(path).includes("owner.pid-")) {
+        swapped = true;
+        renameSync(home, join(parent, "away"));
+        mkdirSync(home);
+        writeFileSync(join(home, "owner.pid"), dead[0]!);
+      }
+      return realWriteFile(path, data, options);
+    });
+    let second: unknown;
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      if (second === undefined && path === join(home, "owner.pid.start")) {
+        second = "pending";
+        second = await takeHistoryOwnership(home, 0).catch((error: unknown) => error);
+      }
+      return realRm(path, options);
+    });
+    const release = await takeHistoryOwnership(home, 1000);
+    await release();
+    expect(second).toBeInstanceOf(HistoryBusyError);
+  });
+
+  it("retries if the original folder came back without the new lock", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    const original = join(parent, "original");
+    mkdirSync(home);
+    let swapped = false;
+    vi.mocked(writeFile).mockImplementation(async (path, data, options) => {
+      if (!swapped && String(path).includes("owner.pid-")) {
+        swapped = true;
+        renameSync(home, original);
+        mkdirSync(home);
+      }
+      return realWriteFile(path, data, options);
+    });
+    vi.mocked(rm).mockImplementation(async (path, options) => {
+      await realRm(path, options);
+      if (String(path).includes("owner.pid-") && existsSync(original)) {
+        renameSync(home, join(parent, "away"));
+        renameSync(original, home);
+      }
+    });
+    const release = await takeHistoryOwnership(home, 1000);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    await release();
+  });
+
   it("leaves an evict lock another caller here is using", async () => {
     const home = newHome();
     writeFileSync(join(home, "owner.pid"), dead[0]!);

@@ -244,6 +244,10 @@ const takersInThisProcess = ((
   globalThis as { [key: symbol]: Map<string, { count: number }> | undefined }
 )[Symbol.for("hyperframes.history.takers")] ??= new Map<string, { count: number }>());
 
+const pendingClaims = ((globalThis as { [key: symbol]: Set<symbol> | undefined })[
+  Symbol.for("hyperframes.history.pendingClaims")
+] ??= new Set<symbol>());
+
 function countTaker(lock: string, by: 1 | -1): void {
   const takers = (takersInThisProcess.get(lock)?.count ?? 0) + by;
   if (takers > 0) takersInThisProcess.set(lock, { count: takers });
@@ -274,27 +278,32 @@ async function attemptAsTaker(
   const lock = await folderIdentity(home);
   countTaker(lock, 1);
   const atStart = takersInThisProcess.get(lock);
+  const pending = Symbol();
+  pendingClaims.add(pending);
   try {
     const next = await attemptClaim(file, urlFile, deadline, async () => {
       if (atStart?.count !== 1) return false;
       const here = await folderIdentity(home).catch(() => null);
-      return here === lock && takersInThisProcess.get(lock) === atStart;
+      return here === lock && pendingClaims.size === 1 && takersInThisProcess.get(lock) === atStart;
     });
     if (next !== "claimed") {
       countTaker(lock, -1);
       return { next, lock };
     }
     const landedIn = await folderIdentityUnlessGone(home).catch(async (error: unknown) => {
-      await releaseOwn(file);
+      await releaseOwn(file, async () => (await folderIdentityUnlessGone(home)) === lock);
       throw error;
     });
     const movedAwayWithItsLock = landedIn === null;
-    if (landedIn === lock || movedAwayWithItsLock) return { next, lock };
+    if (movedAwayWithItsLock || (landedIn === lock && (await ownerOf(file)) === process.pid))
+      return { next, lock };
     countTaker(lock, -1);
     return { next: "retry", lock };
   } catch (error) {
     countTaker(lock, -1);
     throw error;
+  } finally {
+    pendingClaims.delete(pending);
   }
 }
 
