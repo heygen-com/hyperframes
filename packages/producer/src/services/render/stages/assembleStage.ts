@@ -22,7 +22,7 @@
 
 import { applyFaststart, muxVideoWithAudio, packageHls } from "@hyperframes/engine";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { dirname, extname } from "node:path";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { AAC_DELIVERY_TRUE_PEAK_DBFS, padOrTrimAudioToVideoFrameCount } from "../audioPadTrim.js";
@@ -85,7 +85,8 @@ function startAssembleProgress(
 }
 
 function ensureOutputDirectory(outputPath: string): void {
-  mkdirSync(toWin32LongPath(dirname(outputPath)), { recursive: true });
+  const dir = toWin32LongPath(dirname(outputPath));
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) mkdirSync(dir, { recursive: true });
 }
 
 export async function runAssembleStage(input: AssembleStageInput): Promise<AssembleStageResult> {
