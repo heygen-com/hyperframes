@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/cli",
-  "version": "0.10.46",
+  "version": "0.10.48",
   "description": "Make videos with code and AI agents: write HTML, render MP4. Open source.",
   "keywords": [
     "ai-agents",
@@ -73,7 +73,8 @@
     "postcss": "^8.5.8",
     "puppeteer-core": "^25.10.0",
     "undici": "8.13.0",
-    "yauzl": "^3.4.0"
+    "yauzl": "^3.4.0",
+    "yazl": "^3.3.1"
   },
   "devDependencies": {
     "@clack/prompts": "^1.1.0",
@@ -92,6 +93,7 @@
     "@types/css-tree": "^3.2.0",
     "@types/fontkit": "^2.0.9",
     "@types/node": "^25.0.10",
+    "@types/yazl": "^3.3.1",
     "ajv": "^8.20.0",
     "gsap-3.14.2": "npm:gsap@3.14.2",
     "linkedom": "^0.18.12",
