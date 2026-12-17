@@ -72,7 +72,7 @@ import { freemem, tmpdir } from "node:os";
 import { resolve, dirname, join, basename } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { loadProducer } from "../utils/producer.js";
-import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { c } from "../ui/colors.js";
 import { desktopHint } from "../utils/desktopApp.js";
 import {
@@ -365,8 +365,8 @@ export default defineCommand({
     "refuse-outside-files": {
       type: "boolean",
       description:
-        "Leave out every file the project references from outside its folder. A --docker render passes it " +
-        "into the container when the received-files rule refuses those files on the host.",
+        "Leave out every file the project references from outside its folder. A --docker render always " +
+        "passes it into the container.",
       default: false,
       hidden: true,
     },
@@ -886,20 +886,13 @@ async function registerRenderOutputOrWarn(projectDir: string, outputPath: string
   );
 }
 
-function outsideAssetsAllowedOrWarn(projectDir: string, entryFile: string | undefined): boolean {
-  return outsideAssetsAllowed(projectDir, entryFile, (line) => console.warn(c.warn(`  ${line}`)));
-}
-
 /**
- * The render options passed into the container. The received-files rule is
- * decided here on the host, because the container mounts only the project and
- * cannot see a record in a folder above it. A container CLI without
- * --refuse-outside-files rejects it as an unknown flag and does not render.
+ * The render options passed into the container. The container mounts only the
+ * project and the output folder, so the only outside files it could copy are
+ * in the output folder: it always gets --refuse-outside-files. A container CLI
+ * without that flag rejects it as an unknown flag and does not render.
  */
-export function dockerRenderOptions(
-  projectDir: string,
-  options: RenderOptions,
-): DockerRenderOptions {
+export function dockerRenderOptions(options: RenderOptions): DockerRenderOptions {
   return {
     fps: options.fps,
     quality: options.quality,
@@ -932,8 +925,7 @@ export function dockerRenderOptions(
     pageNavigationTimeoutMs: options.pageNavigationTimeoutMs,
     protocolTimeoutMs: options.protocolTimeout,
     playerReadyTimeoutMs: options.playerReadyTimeout,
-    refuseOutsideFiles:
-      options.refuseOutsideFiles ?? !outsideAssetsAllowedOrWarn(projectDir, options.entryFile),
+    refuseOutsideFiles: true,
   };
 }
 
@@ -975,7 +967,7 @@ export async function renderDocker(
     outputFilename,
     platform,
     hostStdoutIsTty: process.stdout.isTTY === true,
-    options: dockerRenderOptions(projectDir, options),
+    options: dockerRenderOptions(options),
   });
 
   if (!options.quiet) {
@@ -1204,7 +1196,7 @@ async function executeLocalRender(
   const producer = await loadProducer();
   const allowOutsideProjectAssets =
     options.refuseOutsideFiles === undefined
-      ? outsideAssetsAllowedOrWarn(projectDir, options.entryFile)
+      ? outsideAssetsAllowedOrWarn(projectDir, options.entryFile, options.includeOutsideScripts)
       : !options.refuseOutsideFiles;
   const includeOutsideScripts = options.includeOutsideScripts === true;
   const deParallelRouterActive =

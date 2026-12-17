@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
+import { addOwnProject } from "./ownProjects.js";
 import { terminalText } from "@hyperframes/core";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
@@ -91,6 +92,52 @@ function decide(dir: string, entry?: string) {
   const allowed = outsideAssetsAllowed(dir, entry, warn);
   return { allowed, warn, line: String(warn.mock.calls[0]?.[0] ?? "") };
 }
+
+describe("outsideAssetsAllowed when only the person's own projects may read outside them", () => {
+  const configDirs: string[] = [];
+  const ownOnly = (dir: string) => {
+    const config = mkdtempSync(join(tmpdir(), "hf-own-projects-"));
+    configDirs.push(config);
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", config);
+    const warn = vi.fn();
+    const allowed = () => outsideAssetsAllowed(dir, undefined, warn, { ownProjectsOnly: true });
+    return { allowed, warn };
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    for (const dir of configDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("leaves outside files out of a project with no record that is not on the list, and names them", () => {
+    const { allowed, warn } = ownOnly(project());
+    expect(allowed()).toBe(false);
+    const line = String(warn.mock.calls[0]?.[0] ?? "");
+    expect(line).toContain("has no received-files record and is not one you made on this machine");
+    expect(line).toContain("--include-outside-files");
+    for (const ref of ["../outside/pic.png", "../../outside/clip.mp4", "../outside/bg.png"]) {
+      expect(line).toContain(ref);
+    }
+  });
+
+  it("keeps outside files for a project on the list", () => {
+    const dir = project();
+    const { allowed, warn } = ownOnly(dir);
+    expect(addOwnProject(dir)).toBe(true);
+    expect(allowed()).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps outside files for a project off the list whose record lists only media", () => {
+    expect(ownOnly(project(received("assets/in.png"))).allowed()).toBe(true);
+  });
+
+  it("refuses outside files for a project on the list whose record lists a received entry", () => {
+    const dir = project(received("index.html"));
+    const { allowed } = ownOnly(dir);
+    addOwnProject(dir);
+    expect(allowed()).toBe(false);
+  });
+});
 
 describe("outsideAssetsAllowed", () => {
   it("refuses outside files for a received entry and names every reference it leaves out", () => {

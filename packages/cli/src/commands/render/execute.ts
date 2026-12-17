@@ -26,7 +26,7 @@ import { applyRenderEnvironment, renderOutputDirectory, type RenderPlan } from "
 import type { RenderOptions, SingleRenderResult } from "../render.js";
 import type { RenderCancellationScope } from "../../utils/renderCancellation.js";
 import { runRenderSetupWorker } from "../../utils/cancellableProcess.js";
-import { outsideAssetsAllowed } from "../../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../../utils/renderOutsideFiles.js";
 
 type RenderExecutor = (
   projectDir: string,
@@ -463,9 +463,7 @@ export function batchRowRenderOptions(
 }
 
 function outsideAssetsAllowedOnceForEveryRow(plan: RenderPlan): boolean {
-  return outsideAssetsAllowed(plan.project.dir, plan.entryFile, (line) =>
-    console.warn(c.warn(`  ${line}`)),
-  );
+  return outsideAssetsAllowedOrWarn(plan.project.dir, plan.entryFile, plan.includeOutsideScripts);
 }
 
 async function executeBatchRender(

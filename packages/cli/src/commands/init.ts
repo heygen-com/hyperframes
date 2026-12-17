@@ -6,6 +6,7 @@
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 import { writeNewFileSync } from "../utils/writeNewFile.js";
 import { runCommand } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
@@ -548,6 +549,7 @@ function patchVideoSrc(dir: string, media: InitMediaOptions): void {
 }
 
 async function finishScaffold(destDir: string, templateId: string, tailwind: boolean) {
+  addOwnProject(destDir);
   trackInitTemplate(templateId, { tailwind });
   const transcriptFile = resolve(destDir, TRANSCRIPT_FILE);
   if (existsSync(transcriptFile)) await patchTranscript(destDir, transcriptFile);

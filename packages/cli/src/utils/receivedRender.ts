@@ -9,6 +9,7 @@ import {
 } from "./privateProjectFile.js";
 import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
+import { isOwnProject } from "./ownProjects.js";
 import {
   htmlReferences,
   cssReferences,
@@ -280,6 +281,12 @@ interface Refusal {
 }
 
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
+const NOT_OWN_PROJECT: Refusal = {
+  reason:
+    "This project has no received-files record and is not one you made on this machine, " +
+    `${READS_NOTHING_OUTSIDE} If you trust it, render it once with --include-outside-files to add it to your own projects.`,
+  alwaysWarn: false,
+};
 
 function* holderIn(
   dir: string,
@@ -384,23 +391,32 @@ function* aliasRefusal(
   return { reason, alwaysWarn: false };
 }
 
-/** False when a received-files record of the project, an ancestor or a folder under the project cannot be read or found, lists a received file that is not positively media, a font or an image by extension and leading bytes, or a project file reaches a received file under another kind of name; `warn` then says why and names the references outside the project it refuses. */
+export interface OutsideAssetsRule {
+  ownProjectsOnly?: boolean;
+}
+
+/** False when a received-files record of the project, an ancestor or a folder under the project cannot be read or found, lists a received file that is not positively media, a font or an image by extension and leading bytes, a project file reaches a received file under another kind of name, or `rule.ownProjectsOnly` holds and a project with no record is not on the own-projects list; `warn` then says why and names the references outside the project it refuses. */
 export function outsideAssetsAllowed(
   projectDir: string,
   entryFile: string | undefined,
   warn: (line: string) => void,
+  rule: OutsideAssetsRule = {},
 ): boolean {
   const absProjectDir = resolve(projectDir);
-  const refusal = runSteps(outsideAssetsRefusal(absProjectDir));
+  const refusal = runSteps(outsideAssetsRefusal(absProjectDir, rule.ownProjectsOnly === true));
   if (refusal === null) return true;
   const refused = refusedReferences(outsideReferences(absProjectDir, entryFile ?? "index.html"));
   if (refusal.alwaysWarn || refused !== "") warn(terminalText(`${refusal.reason}${refused}`));
   return false;
 }
 
-function* outsideAssetsRefusal(absProjectDir: string): Steps<Refusal | null> {
+function* outsideAssetsRefusal(
+  absProjectDir: string,
+  ownProjectsOnly = false,
+): Steps<Refusal | null> {
   const record = yield* receivedRecordStatusSteps(absProjectDir);
-  return record === null ? null : yield* receivedRefusal(absProjectDir, record);
+  if (record !== null) return yield* receivedRefusal(absProjectDir, record);
+  return ownProjectsOnly && !isOwnProject(absProjectDir) ? NOT_OWN_PROJECT : null;
 }
 
 export async function outsideAssetsAllowedOff(
