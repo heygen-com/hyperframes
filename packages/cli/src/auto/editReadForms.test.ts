@@ -98,7 +98,10 @@ describe("character references are read as the markup a template writes reads th
 
 // Each holds markup that a foreign target's parser builds as elements, where an HTML reader sees style text.
 const IN_FOREIGN_STYLE: [string, string][] = [
-  ["a frame in a foreign object", "<style><foreignObject><iframe></iframe></foreignObject></style>"],
+  [
+    "a frame in a foreign object",
+    "<style><foreignObject><iframe></iframe></foreignObject></style>",
+  ],
   [
     "an address in a foreign object",
     '<style><foreignObject><img src="https://elsewhere.example/x.png"></foreignObject></style>',
@@ -111,11 +114,11 @@ const IN_FOREIGN_STYLE: [string, string][] = [
 const SPLIT_SHEETS: [string, string][] = [
   [
     "a url() with an element inside it",
-    "<style>.a { background: url(<g>x/</g>https://elsewhere.example/y.png) }</style>",
+    "<style>.a { background: url(/<g>x</g>/elsewhere.example/y.png) }</style>",
   ],
   [
     "an @import with an element inside it",
-    '<style>@import "<g>x/</g>https://elsewhere.example/y.css";</style>',
+    '<style>@import "/<g>x</g>/elsewhere.example/y.css";</style>',
   ],
   [
     "a url() finished by a CDATA section",
