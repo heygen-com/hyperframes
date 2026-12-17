@@ -2940,9 +2940,8 @@ export const gsapRules: LintRule<LintContext>[] = [
     return findings;
   },
 
-  // gsap_vars_array — GSAP reads an array's index as a CSS property "0". That only warns until
-  // the element has an inline style; then strict-mode `style[0] = ...` throws before the
-  // timeline registers.
+  // gsap_vars_array — GSAP reads an array's index as CSS property "0"; once the element has an
+  // inline style, the strict-mode `style[0] = ...` write throws before the timeline registers.
   ({ scripts, locate }) => {
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {

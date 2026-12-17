@@ -4822,18 +4822,25 @@ describe("gsap_vars_array", () => {
     expect(findings).toEqual([]);
   });
 
-  it("does not check calls on a property of an object", async () => {
+  it("does not check calls on a property such as scene.tl or this.tl", async () => {
     const findings = await lintVarsArray(`
   const scene = { tl: gsap.timeline({ paused: true }) };
-  const get = () => scene;
-  get().tl = new Map();
-  scene.tl.set(1, [1, 2]);
+  scene.tl.set(title, [{ opacity: 0 }]);
   class Card {
     constructor() {
       this.tl = gsap.timeline({ paused: true });
       this.tl.set(title, [{ opacity: 0 }]);
     }
   }`);
+    expect(findings).toEqual([]);
+  });
+
+  it("ignores a Map reached through an object returned by an arrow", async () => {
+    const findings = await lintVarsArray(`
+  const scene = { tl: gsap.timeline() };
+  const get = () => scene;
+  get().tl = new Map();
+  scene.tl.set(1, [1, 2]);`);
     expect(findings).toEqual([]);
   });
 

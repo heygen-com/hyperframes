@@ -20,7 +20,6 @@ export type ArrayTweenVars = {
   /** Zero-based. */
   argIndex: number;
   array: ArrayExpression;
-  /** Source of the array's only element when it is an object literal. */
   singleObjectSource: string | null;
 };
 
@@ -112,8 +111,7 @@ type Bindings = {
   rebound: Set<string>;
 };
 
-// A name is a timeline only if every binding of it in the script is one, so a shadowing Map,
-// param or loop variable of the same name rules it out instead of being mistaken for it.
+// A name is a timeline only if every binding of it is one, so a shadowing name rules it out.
 function valuesOfPlainBindings({ targets, values, rebound }: Bindings): Map<string, AnyNode[]> {
   const excluded = new Set(rebound);
   const valuesByName = new Map<string, AnyNode[]>();
