@@ -141,6 +141,14 @@ describe("system font weights and styles", () => {
     ]);
   });
 
+  it("find a compound weight after a width word", () => {
+    const files = ["Hf Acme Display SemiBold.ttf", "Hf Acme Display SemiBold Italic.ttf"];
+    expect(facesOf("Hf Acme Display SemiBold", files)).toEqual([
+      "Hf Acme Display SemiBold Italic.ttf 600 italic",
+      "Hf Acme Display SemiBold.ttf 600 normal",
+    ]);
+  });
+
   it("find a file by its whole name too", () => {
     facesOf("Hf Sans", ["HfSans.ttf", "HfSans-Semilight.ttf"]);
 

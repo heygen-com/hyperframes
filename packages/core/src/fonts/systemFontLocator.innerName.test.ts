@@ -79,6 +79,24 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ]);
   });
 
+  it("keeps the inner regular and bold when only SemiBold matches by file name", () => {
+    for (const [word, weight] of [
+      ["Rg", 400],
+      ["Bd", 700],
+      ["SemiBold", 600],
+    ] as const)
+      writeFileSync(
+        join(fonts, `Hf Delta-${word}.ttf`),
+        makeSfnt({ families: ["Hf Delta"], weight }),
+      );
+
+    expect(
+      locateSystemFontVariants("Hf Delta", INNER)
+        .map((v) => v.weight)
+        .sort(),
+    ).toEqual(["400", "600", "700"]);
+  });
+
   it("keeps every weight found by family instead of the inner names' regular and bold", () => {
     for (const [word, weight] of [
       ["Light", 300],

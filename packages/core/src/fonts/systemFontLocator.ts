@@ -154,7 +154,7 @@ function familyAndLongerNamesOf(fileName: string): { family: string; longer: str
   const longer = style
     .map((_, at) => style.slice(0, at + 1))
     .slice(lastWidthWord)
-    .flatMap((words) => [`${named} ${words.join(" ")}`, `${named} ${words.join("")}`]);
+    .map((words) => words.join(""));
   return { family: named, longer };
 }
 
@@ -239,7 +239,9 @@ function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0):
   return collectFontFileEntries(dir, depth).flatMap(({ path, fileName }) => {
     const { family, longer } = familyAndLongerNamesOf(fileName);
     const namedByFamily = family === targetFamily;
-    if (!namedByFamily && !longer.includes(targetFamily)) return [];
+    const suffix = targetFamily.slice(family.length + 1).replace(/\s+/g, "");
+    if (!namedByFamily && !(targetFamily.startsWith(`${family} `) && longer.includes(suffix)))
+      return [];
     const format = extensionToFormat(fileName.match(FONT_EXT_RE)?.[1] ?? "ttf");
     return [{ path, format, ...inferWeightAndStyle(fileName), namedByFamily }];
   });
@@ -320,13 +322,22 @@ export function locateSystemFontVariants(
   if (!normalized) return [];
 
   const candidates = fontDirectories().flatMap((dir) => collectCandidatesFromDir(dir, normalized));
-  if (options.byInnerName && !candidates.some((c) => c.namedByFamily)) {
-    const inner = regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
-    if (inner.length > 0) return inner;
-  }
-  return dedupeVariants(
-    candidates.map(({ path, format, weight, style }) => ({ path, format, weight, style })),
-  );
+  const files = candidates.map(({ path, format, weight, style }) => ({
+    path,
+    format,
+    weight,
+    style,
+  }));
+  if (!options.byInnerName) return dedupeVariants(files);
+
+  // A recognized suffix like SemiBold must not hide regular and bold files with abbreviated names.
+  const namedByFamily = candidates.some((c) => c.namedByFamily);
+  const hasUpright = (weight: string) =>
+    files.some((v) => v.style === "normal" && v.weight === weight);
+  if (namedByFamily && hasUpright("400") && hasUpright("700")) return dedupeVariants(files);
+  const inner = regularAndBold(dedupeVariants(variantsByInnerName(normalized)));
+  if (inner.length && !namedByFamily) return inner;
+  return dedupeVariants([...files, ...inner]);
 }
 
 const INNER_NAME_MAX_DEPTH = 4;
