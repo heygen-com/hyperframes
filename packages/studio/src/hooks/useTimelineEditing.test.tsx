@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { usePlayerStore, type TimelineElement } from "../player";
 import { jsonResponse, requestUrl } from "./fetchStubTestUtils";
 import { useTimelineEditing } from "./useTimelineEditing";
+import { useLinkedClipPreferences } from "../utils/linkedClipPreferences";
 import {
   buildMissingCompositionElements,
   createTimelineElementFromManifestClip,
@@ -1210,6 +1211,52 @@ describe("useTimelineEditing: canEdit gate", () => {
     });
     expect(outcome).toEqual({ status: "refused", reason: "Ask the agent to change this clip." });
     expect(writeProjectFile).not.toHaveBeenCalled();
+    unmount();
+  });
+
+  // fails without the fix: a linked partner the razor skips (no handle) refused the whole split.
+  it("splits a clip whose linked partner has no handle", async () => {
+    useLinkedClipPreferences.setState({ linkedSelection: true });
+    const iframe = createPreviewIframe([{ id: "clip", track: 0 }]);
+    const clip = {
+      ...timelineElement({ id: "clip", track: 0, zIndex: 0, tag: "video" }),
+      link: "L",
+    };
+    const partner: TimelineElement = {
+      id: "made",
+      tag: "audio",
+      start: 0,
+      duration: 2,
+      track: 1,
+      link: "L",
+      sourceFile: "index.html",
+    };
+    usePlayerStore.setState({ elements: [clip, partner] });
+    const showToast = vi.fn();
+    let hook: ReturnType<typeof useTimelineEditing> | null = null;
+    function Harness() {
+      hook = useTimelineEditing({
+        projectId: "p1",
+        activeCompPath: "index.html",
+        timelineElements: [clip, partner],
+        showToast,
+        writeProjectFile: vi.fn(async () => {}),
+        recordEdit: vi.fn(async () => {}),
+        reloadPreview: vi.fn(),
+        previewIframeRef: { current: iframe },
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+        uploadProjectFiles: vi.fn(async () => []),
+      });
+      return null;
+    }
+    const { unmount } = mountHarness(<Harness />);
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 500 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await act(async () => {
+      await hook!.handleRazorSplit(clip, 1).catch(() => {});
+    });
+    expect(showToast).not.toHaveBeenCalledWith("Ask the agent to change this clip.", "error");
+    expect(fetchMock, "the split went on to write").toHaveBeenCalled();
     unmount();
   });
 

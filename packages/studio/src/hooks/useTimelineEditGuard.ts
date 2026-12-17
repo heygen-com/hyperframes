@@ -32,9 +32,9 @@ export function useTimelineEditGuard(
   const showToastRef = useRef(showToast);
   showToastRef.current = showToast;
   const guardedRef = useRef(new WeakMap<GuardedTimelineHandler, GuardedTimelineEntry>());
-  // Refuses (no call, no write, no history entry) when a target it writes has no
-  // handle in the source, or the host blocks one; otherwise runs fn as before. Cached by fn identity — like
-  // track() — so a fresh closure here doesn't defeat track's own cache.
+  // Refuses (no call, no write, no history entry) when a target it writes has no handle in the source, or the host
+  // blocks one; otherwise runs fn as before. Cached by fn identity — like track() — so a fresh closure here doesn't
+  // defeat track's own cache.
   const guard = useCallback(
     <H extends (...args: never[]) => Promise<unknown>>(
       resolveTargets: (...args: Parameters<H>) => readonly TimelineElement[],
