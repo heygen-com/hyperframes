@@ -279,8 +279,12 @@ export async function assertAccountSwitchAllowed(
   const from = userDisplayName(stored) ?? "(unknown user)";
   const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
   if (await confirm?.(from, to)) return checkedGeneration;
+  const kept =
+    store?.credentials.api_key && !store.credentials.oauth
+      ? "Your saved API key was kept."
+      : `Your saved login for ${from} was kept.`;
   throw new Error(
-    `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
+    `This sign-in is for ${to}. ${kept} To switch accounts, run \`hyperframes auth login\` in your own terminal and confirm the switch.`,
   );
 }
 

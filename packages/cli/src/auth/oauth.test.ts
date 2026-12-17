@@ -1515,7 +1515,7 @@ describe("auth/oauth", () => {
       await signedInAsAlice();
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /bob@example\.com.*alice@example\.com.*auth logout/s,
+        /bob@example\.com.*alice@example\.com.*auth login.*own terminal.*confirm the switch/s,
       );
 
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
@@ -1537,7 +1537,7 @@ describe("auth/oauth", () => {
         const confirmAccountSwitch = vi.fn(async () => false);
         await expect(
           startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
-        ).rejects.toThrow(/auth logout/);
+        ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
         expect(confirmAccountSwitch).toHaveBeenCalledWith("(unknown user)", "bob@example.com");
         expect((await readStore()).credentials.oauth).toBeUndefined();
         expect(revoked).toEqual(["new_at", "new_rt"]);
@@ -1567,7 +1567,7 @@ describe("auth/oauth", () => {
 
       await expect(
         startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), persist: false }),
-      ).rejects.toThrow(/auth logout/);
+      ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
 
       expect(revoked).toEqual(["new_at", "new_rt"]);
     });
@@ -1578,7 +1578,7 @@ describe("auth/oauth", () => {
 
       await expect(
         startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB), confirmAccountSwitch }),
-      ).rejects.toThrow(/auth logout/);
+      ).rejects.toThrow(/auth login.*own terminal.*confirm the switch/);
 
       expect(confirmAccountSwitch).toHaveBeenCalledWith("alice@example.com", "bob@example.com");
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
@@ -1844,7 +1844,7 @@ describe("auth/oauth", () => {
       });
 
       await expect(startAuthorizationCodeFlow({ fetchImpl: signInAs(BOB) })).rejects.toThrow(
-        /bob@example\.com.*alice@example\.com.*auth logout/s,
+        /bob@example\.com.*alice@example\.com.*auth login.*own terminal.*confirm the switch/s,
       );
       expect((await readStore()).credentials.oauth?.access_token).toBe("alice_at");
       expect(revoked).toEqual(["new_at", "new_rt"]);

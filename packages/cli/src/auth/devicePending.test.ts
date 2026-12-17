@@ -672,8 +672,15 @@ describe("single-lock devicePending handoff", () => {
     const issued = sampleIssued();
     const saved = await savePendingDeviceLogin(issued, await storeGeneration());
     if (!saved.saved) throw new Error("expected saved");
-    const times = [issued.expiresAt - 1];
-    const claimed = await claimPendingDeviceLogin(() => times.shift() ?? issued.expiresAt + 1);
+    const original = fs.open.bind(fs);
+    let now = issued.expiresAt - 1;
+    const spy = vi.spyOn(fs, "open").mockImplementation(async (path, flags, mode) => {
+      if (String(path).startsWith(pendingFile(dir) + ".") && String(path).endsWith(".tmp"))
+        now = issued.expiresAt + 1;
+      return original(path, flags, mode);
+    });
+    const claimed = await claimPendingDeviceLogin(() => now).finally(() => spy.mockRestore());
+    expect(now).toBeGreaterThan(issued.expiresAt);
     expect(claimed.status).toBe("none");
     await expect(fs.stat(pendingFile(dir))).rejects.toMatchObject({ code: "ENOENT" });
   });

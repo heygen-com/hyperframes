@@ -3188,7 +3188,9 @@ On SSH or headless machines, where the browser can't reach this machine,
 and enter the code. Pass `--device` to choose the device code anywhere. CI
 refuses it, because a person has to approve the sign-in. When a browser or
 device sign-in returns an account other than the saved one, the CLI asks before
-switching, and keeps the saved login when nobody can answer. A cloud sandbox
+switching, and keeps the saved login when nobody can answer. If the CLI cannot
+identify the account for a saved API key, run `hyperframes auth login` in your
+own terminal and confirm the switch. The key stays saved. A cloud sandbox
 switches without asking, because you approved that account in your browser.
 
 In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the

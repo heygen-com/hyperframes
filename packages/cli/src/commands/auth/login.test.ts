@@ -1420,6 +1420,33 @@ describe("auth login", () => {
       await runCommand({ device: true }).catch(() => {});
     }
 
+    it.each(["plain text", "JSON"])(
+      "keeps a %s key without a profile and directs an unattended user to their own terminal",
+      async (format) => {
+        const key = "hg_saved_key_without_profile";
+        if (format === "plain text") await fs.writeFile(join(dir, "credentials"), key);
+        else await writeStore({ api_key: key });
+        terminal.unattended = true;
+        await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+        const printed = stripVTControlCharacters(
+          vi.mocked(console.error).mock.calls.flat().join("\n"),
+        );
+        expect(printed).toContain("Your saved API key was kept");
+        expect(printed).toContain("hyperframes auth login");
+        expect(printed).toContain("in your own terminal and confirm the switch");
+        expect(printed).not.toContain("auth logout");
+        expect(printed).not.toContain(key);
+        expect(deviceAuth.persist).not.toHaveBeenCalled();
+        expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+        expect((await readStore()).credentials).toEqual({ api_key: key });
+        await signInAnswering("y\n");
+        expect((await readStore()).credentials).toMatchObject({
+          api_key: key,
+          oauth: { access_token: "device-at" },
+        });
+      },
+    );
+
     // fails without the fix: the device sign-in replaced the saved account without asking.
     it("asks a person at the terminal and keeps the saved login on a no", async () => {
       await signInAnswering("n\n");
