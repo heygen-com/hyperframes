@@ -25,6 +25,7 @@
  * structured manifest rather than silently shipping an unplayable asset.
  */
 
+import { onStopSignal, registerBrowserSessionCleanup } from "../browser/launch.js";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
@@ -84,25 +85,7 @@ type Source = {
   sourcePath: string;
   variant: ReturnType<typeof proxyVariantFor>;
 };
-type Bake = (root: string, sources: Source[], signal?: AbortSignal) => Promise<void>;
-
-async function bakeStagedVideos(external: Map<string, Buffer>, bake: Bake) {
-  if (!external.size) return;
-  const { onStopSignal, registerBrowserSessionCleanup } = await import("../browser/launch.js");
-  const stop = new AbortController();
-  const unregister = registerBrowserSessionCleanup(async () => {
-    await Promise.allSettled([work]);
-  });
-  const forgetStop = onStopSignal(() => stop.abort());
-  const work = convertStagedVideos(external, bake, stop.signal);
-  try {
-    await work;
-    stop.signal.throwIfAborted();
-  } finally {
-    forgetStop();
-    unregister();
-  }
-}
+type Bake = (root: string, sources: Source[], signal: AbortSignal) => Promise<void>;
 
 async function convertStagedVideos(external: Map<string, Buffer>, bake: Bake, signal: AbortSignal) {
   const root = await mkdtemp(join(tmpdir(), "hf-publish-video-"));
@@ -124,7 +107,7 @@ async function convertStagedVideos(external: Map<string, Buffer>, bake: Bake, si
     }
     await bake(root, sources, signal);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   }
 }
 
@@ -164,6 +147,27 @@ export async function bakeMediaProxies(
   projectDir: string,
   fileContents: Map<string, Buffer>,
 ): Promise<ProxyBakeManifest> {
+  const stop = new AbortController();
+  const unregister = registerBrowserSessionCleanup(async () => {
+    await Promise.allSettled([work]);
+  });
+  const forgetStop = onStopSignal(() => stop.abort());
+  const work = bakeProjectVideos(projectDir, fileContents, stop.signal);
+  try {
+    const result = await work;
+    stop.signal.throwIfAborted();
+    return result;
+  } finally {
+    forgetStop();
+    unregister();
+  }
+}
+
+async function bakeProjectVideos(
+  projectDir: string,
+  fileContents: Map<string, Buffer>,
+  signal: AbortSignal,
+): Promise<ProxyBakeManifest> {
   const manifest = emptyManifest();
   const absProjectDir = resolve(projectDir);
   const htmlEntries = [...fileContents.entries()].filter(([path]) => isHtmlEntry(path));
@@ -176,10 +180,10 @@ export async function bakeMediaProxies(
 
   const external = stagedVideos(absProjectDir, htmlEntries, fileContents);
   const proxyByArchiveKey = new Map<string, string>();
-  async function bake(root: string, sources: Source[], signal?: AbortSignal) {
+  async function bake(root: string, sources: Source[], signal: AbortSignal) {
     if (!sources.length) return;
     const results = await resolveProxies(root, sources, undefined, undefined, signal);
-    signal?.throwIfAborted();
+    signal.throwIfAborted();
     await Promise.all(
       sources.map(async ({ pathname }, index) => {
         const result = results[index]!;
@@ -197,7 +201,8 @@ export async function bakeMediaProxies(
     );
   }
 
-  const codecMap = await scanProjectMediaCodecMap(absProjectDir, htmlSources);
+  const codecMap = await scanProjectMediaCodecMap(absProjectDir, htmlSources, { signal });
+  signal.throwIfAborted();
   const local: Source[] = [];
   for (const [pathname, facts] of Object.entries(codecMap)) {
     const key = archiveKey(pathname.slice(1));
@@ -208,14 +213,24 @@ export async function bakeMediaProxies(
       variant: proxyVariantFor(facts),
     });
   }
-  await bake(absProjectDir, local);
-  await bakeStagedVideos(external, bake);
+  await bake(absProjectDir, local, signal);
+  signal.throwIfAborted();
+  if (external.size) await convertStagedVideos(external, bake, signal);
   manifest.proxied.sort();
   manifest.skippedAlpha.sort();
   manifest.failed.sort((a, b) => a.path.localeCompare(b.path));
   if (manifest.failed.length > 0) throw new ProxyBakeError(manifest);
-  if (proxyByArchiveKey.size === 0) return manifest;
+  if (proxyByArchiveKey.size)
+    rewriteProxyReferences(absProjectDir, htmlEntries, fileContents, proxyByArchiveKey);
+  return manifest;
+}
 
+function rewriteProxyReferences(
+  absProjectDir: string,
+  htmlEntries: [string, Buffer][],
+  fileContents: Map<string, Buffer>,
+  proxyByArchiveKey: Map<string, string>,
+) {
   for (const [entryPath, content] of htmlEntries) {
     const { document } = parseHTML(content.toString("utf-8"));
     const referrerAbsDir = resolve(absProjectDir, dirname(entryPath));
@@ -232,5 +247,4 @@ export async function bakeMediaProxies(
     );
     if (modified) fileContents.set(entryPath, Buffer.from(document.toString(), "utf-8"));
   }
-  return manifest;
 }
