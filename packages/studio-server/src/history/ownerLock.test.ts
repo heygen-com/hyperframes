@@ -799,6 +799,9 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     const release = await takeHistoryOwnership(home, 100);
 
     expect(existsSync(join(`${parent}-away`, "lock", "owner.pid"))).toBe(true);
+    await expect(takeHistoryOwnership(join(`${parent}-away`, "lock"), 0)).rejects.toThrow(
+      HistoryBusyError,
+    );
     await release();
   });
 
