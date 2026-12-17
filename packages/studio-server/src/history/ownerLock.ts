@@ -282,8 +282,7 @@ function onlyWriterAtRestoredPath(location: string, current: string | null): boo
   return (
     current !== null &&
     takersInThisProcess.get(location)?.count === 1 &&
-    !takersInThisProcess.has(current) &&
-    pendingClaims.size === 0
+    !takersInThisProcess.has(current)
   );
 }
 

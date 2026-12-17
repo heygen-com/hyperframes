@@ -1011,9 +1011,7 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
-  it("keeps a failed release retryable while a waiting claim is in flight", async () => {
-    const home = newHome();
-    const release = await takeHistoryOwnership(home, 0);
+  function pauseNextDraft() {
     let resume!: () => void;
     let entered!: () => void;
     const paused = new Promise<void>((resolve) => {
@@ -1027,6 +1025,13 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
       await paused;
       return realWriteFile(path, data, options);
     });
+    return { started, resume };
+  }
+
+  it("keeps a failed release retryable while a waiting claim is in flight", async () => {
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 0);
+    const { started, resume } = pauseNextDraft();
     const waiter = takeHistoryOwnership(home, 0);
     await started;
     failNextFolderRead("EBUSY");
@@ -1103,7 +1108,17 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
     const alias = join(parent, "alias");
     symlinkSync(home, alias, "junction");
     await expect(takeHistoryOwnership(alias, 0)).rejects.toThrow(HistoryBusyError);
-    await release();
+    const { started, resume } = pauseNextDraft();
+    const other = takeHistoryOwnership(join(parent, "unrelated"), 0);
+    await started;
+    try {
+      await release();
+    } finally {
+      resume();
+      await (
+        await other
+      )();
+    }
     expect(existsSync(join(home, "owner-url.json"))).toBe(false);
     expect(existsSync(join(home, "owner.pid.start"))).toBe(false);
     execFileSync(
