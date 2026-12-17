@@ -147,12 +147,11 @@ describe("createProjectSignatureAsync", () => {
     const project = fixture();
     for (let i = 0; i < 60; i++) writeFileSync(resolve(project, `scenes/s${i}.html`), `${i}`);
     let turns = 0;
-    const tick = setInterval(() => turns++, 0);
-    try {
-      await createProjectSignatureAsync(project);
-    } finally {
-      clearInterval(tick);
-    }
+    setImmediate(() => {
+      turns++;
+      setImmediate(() => turns++);
+    });
+    await createProjectSignatureAsync(project);
     expect(turns).toBeGreaterThan(1);
   });
 });

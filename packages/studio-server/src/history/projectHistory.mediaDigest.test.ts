@@ -134,3 +134,46 @@ it("does not remove a video that is still changing when undo reads it", async ()
   expect(has("live.mp4")).toBe(true);
   expect(await history.undo(entry!.id, { who: you })).toMatchObject({ ok: false });
 });
+
+it("rechecks a prefix rewritten in the same tick during a slow read", async () => {
+  let now = Date.now();
+  let overwrite: (() => void) | undefined;
+  const { history, write } = await project(
+    {},
+    {
+      now: () => now,
+      onHashProgress: () => {
+        const run = overwrite;
+        overwrite = undefined;
+        run?.();
+        now += 5000;
+      },
+    },
+  );
+  const first = Buffer.alloc(2 * 1024 * 1024, 1);
+  const second = Buffer.from(first);
+  second[0] = 7;
+  const step = await history.beginWindow(agent, "Import");
+  write("tick.mp4", first);
+  overwrite = () => write("tick.mp4", second);
+  const entry = await step.close();
+  expect(entry?.files[0]?.after).toBe(digest(second));
+});
+
+it("never treats a file already changing at open as an addition by the next writer", async () => {
+  let change: (() => void) | undefined;
+  const { history, projectDir, write } = await project({}, { onHashProgress: () => change?.() });
+  write("live.mp4", "first");
+  let generation = 0;
+  change = () => {
+    const next = join(projectDir, ".swap");
+    writeFileSync(next, "updated" + ++generation);
+    renameSync(next, join(projectDir, "live.mp4"));
+  };
+  await expect(history.beginWindow(agent, "Next")).rejects.toThrow(/still changing/);
+  await expect(history.restore("start", you)).rejects.toThrow(/still changing/);
+  change = undefined;
+  const step = await history.beginWindow(agent, "Next");
+  expect(await step.close()).toBeNull();
+  expect(history.list()[0]?.who.kind).toBe("outside");
+});
