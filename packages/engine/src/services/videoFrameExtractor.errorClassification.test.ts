@@ -2,7 +2,6 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { forgetHostPauses } from "../utils/downloadRetryWait.js";
 import {
   _setDownloadFetchForTests,
   safeDownloadUrlIdentity,
@@ -20,7 +19,6 @@ import {
 const tempDirs: string[] = [];
 
 afterEach(() => {
-  forgetHostPauses();
   vi.unstubAllGlobals();
   _setDownloadFetchForTests();
   for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });

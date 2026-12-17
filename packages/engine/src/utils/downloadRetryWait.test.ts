@@ -1,16 +1,16 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
-  forgetHostPauses,
-  hostGate,
-  hostServed,
-  pauseHost,
+  pausesFor,
   pauseKey,
   rateLimitWaitMs,
   retryAfterMs,
   retryWaitMs,
 } from "./downloadRetryWait.js";
 
-afterEach(forgetHostPauses);
+let pacing: ReturnType<typeof pausesFor>;
+beforeEach(() => {
+  pacing = pausesFor();
+});
 
 describe("retryAfterMs", () => {
   it("reads delay-seconds and an HTTP date, and nothing else", () => {
@@ -76,67 +76,70 @@ describe("hostGate", () => {
   const refusal = { status: 429, retryAfterMs: 3_000 };
 
   it("drops expired folders even when only other folders are requested", () => {
-    pauseHost("cdn/a", 100, refusal, 0);
-    pauseHost("cdn/b", 100, refusal, 1);
-    pauseHost("cdn/a", 100, refusal, 20_000);
-    pauseHost("cdn/c", 100, refusal, 30_002);
-    expect(hostGate("cdn/b", 1)).toEqual({ waitMs: 0 });
-    expect(hostGate("cdn/a", 20_000)).toEqual({ waitMs: 100 });
+    pacing.pauseHost("cdn/a", 100, refusal, 0);
+    pacing.pauseHost("cdn/b", 100, refusal, 1);
+    pacing.pauseHost("cdn/a", 100, refusal, 20_000);
+    pacing.pauseHost("cdn/c", 100, refusal, 30_002);
+    expect(pacing.hostGate("cdn/b", 1)).toEqual({ waitMs: 0 });
+    expect(pacing.hostGate("cdn/a", 20_000)).toEqual({ waitMs: 100 });
   });
 
   it("holds every download to a paused host for what is left of the pause, and frees it on success", () => {
-    pauseHost("cdn.example", 3_000, refusal, 0);
-    expect(hostGate("cdn.example", 1_000)).toEqual({ waitMs: 2_000 });
-    expect(hostGate("other.example", 1_000)).toEqual({ waitMs: 0 });
-    expect(hostGate("cdn.example", 5_000)).toEqual({ waitMs: 0 });
-    pauseHost("cdn.example", 3_000, refusal, 6_000);
-    hostServed("cdn.example", 6_200);
-    expect(hostGate("cdn.example", 6_500), "a success frees the host").toEqual({ waitMs: 0 });
+    pacing.pauseHost("cdn.example", 3_000, refusal, 0);
+    expect(pacing.hostGate("cdn.example", 1_000)).toEqual({ waitMs: 2_000 });
+    expect(pacing.hostGate("other.example", 1_000)).toEqual({ waitMs: 0 });
+    expect(pacing.hostGate("cdn.example", 5_000)).toEqual({ waitMs: 0 });
+    pacing.pauseHost("cdn.example", 3_000, refusal, 6_000);
+    pacing.hostServed("cdn.example", 6_200);
+    expect(pacing.hostGate("cdn.example", 6_500), "a success frees the host").toEqual({
+      waitMs: 0,
+    });
   });
 
   // fails without the fix: a refusal after a long quiet kept the old streak and refused at once.
   it("starts a fresh streak for a refusal after 30 s of quiet", () => {
-    pauseHost("cdn.example", 1_000, { status: 429 }, 0);
-    pauseHost("cdn.example", 1_000, { status: 429 }, 100_000);
-    expect(hostGate("cdn.example", 100_001)).toEqual({ waitMs: 999 });
+    pacing.pauseHost("cdn.example", 1_000, { status: 429 }, 0);
+    pacing.pauseHost("cdn.example", 1_000, { status: 429 }, 100_000);
+    expect(pacing.hostGate("cdn.example", 100_001)).toEqual({ waitMs: 999 });
   });
 
   // fails without the fix: a host that served between its refusals was cut off as if it had refused for 30 s.
   it("restarts the streak on a success, even one whose request went out before the last refusal", () => {
     const refusal = { status: 429, retryAfterMs: 1_000 };
     for (let at = 0; at <= 33_000; at += 3_000) {
-      pauseHost("cdn.example", 1_000, refusal, at);
-      hostServed("cdn.example", at - 1_000, at);
+      pacing.pauseHost("cdn.example", 1_000, refusal, at);
+      pacing.hostServed("cdn.example", at - 1_000, at);
     }
-    expect(hostGate("cdn.example", 33_500)).toEqual({ waitMs: 500 });
+    expect(pacing.hostGate("cdn.example", 33_500)).toEqual({ waitMs: 500 });
   });
 
   it("restarts the streak on receipt of headers without shortening a newer pause", () => {
-    pauseHost("cdn.example", 1_000, refusal, 0);
-    pauseHost("cdn.example", 6_000, refusal, 6_000);
-    hostServed("cdn.example", 5_000, 10_000);
-    expect(hostGate("cdn.example", 10_000)).toEqual({ waitMs: 2_000 });
-    pauseHost("cdn.example", 1_000, refusal, 35_000);
-    expect(hostGate("cdn.example", 35_500)).toEqual({ waitMs: 500 });
+    pacing.pauseHost("cdn.example", 1_000, refusal, 0);
+    pacing.pauseHost("cdn.example", 6_000, refusal, 6_000);
+    pacing.hostServed("cdn.example", 5_000, 10_000);
+    expect(pacing.hostGate("cdn.example", 10_000)).toEqual({ waitMs: 2_000 });
+    pacing.pauseHost("cdn.example", 1_000, refusal, 35_000);
+    expect(pacing.hostGate("cdn.example", 35_500)).toEqual({ waitMs: 500 });
   });
 
   // fails without the fix: a later 1 s pause replaced a host's 60 s one, and the host was asked again after 1 s.
   it("keeps the longer of two pauses: a later short one does not shorten it", () => {
-    pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);
-    pauseHost("cdn.example", 1_000, { status: 429 }, 100);
-    expect(hostGate("cdn.example", 200)).toEqual({
+    pacing.pauseHost("cdn.example", 60_000, { status: 429, retryAfterMs: 60_000 }, 0);
+    pacing.pauseHost("cdn.example", 1_000, { status: 429 }, 100);
+    expect(pacing.hostGate("cdn.example", 200)).toEqual({
       refusal: { status: 429, retryAfterMs: 60_000 },
     });
   });
 
   it("refuses at once, sending nothing, when the host's pause runs past what we wait for", () => {
-    pauseHost("cdn.example", 120_000, refusal, 0);
-    expect(hostGate("cdn.example", 1_000)).toEqual({ refusal });
+    pacing.pauseHost("cdn.example", 120_000, refusal, 0);
+    expect(pacing.hostGate("cdn.example", 1_000)).toEqual({ refusal });
+    expect(pacing.hostGate("cdn.example", 8_000)).toEqual({ waitMs: 0 });
   });
 
   it("forgets a host left alone longer than the refusing budget", () => {
-    pauseHost("cdn.example", 120_000, refusal, 0);
-    expect(hostGate("cdn.example", 30_001)).toEqual({ waitMs: 0 });
+    pacing.pauseHost("cdn.example", 120_000, refusal, 0);
+    expect(pacing.hostGate("cdn.example", 30_001)).toEqual({ waitMs: 0 });
   });
 
   // fails without the fix: 50 clips on a host that keeps refusing each waited their own retries, one after another.
@@ -145,12 +148,12 @@ describe("hostGate", () => {
     let requests = 0;
     for (let clip = 0; clip < 50; clip += 1) {
       for (let attempt = 0; ; attempt += 1) {
-        const gate = hostGate("cdn.example", now);
+        const gate = pacing.hostGate("cdn.example", now);
         if ("refusal" in gate) break;
         now += gate.waitMs;
         requests += 1;
         const waitMs = retryWaitMs({ kind: "http_transient", status: 429 }, 8_000, attempt);
-        pauseHost("cdn.example", 8_000, refusal, now);
+        pacing.pauseHost("cdn.example", 8_000, refusal, now);
         if (waitMs === undefined) break;
       }
     }
@@ -168,6 +171,9 @@ describe("pauseKey", () => {
       pauseKey("https://storage.example/bucket-b/clip.mp4"),
     );
     expect(pauseKey("https://CDN.Example/clips/a.mp4")).toBe("cdn.example/clips");
+    expect(pauseKey("https://cdn.example:8443/clips/a.mp4")).not.toBe(
+      pauseKey("https://cdn.example/clips/a.mp4"),
+    );
     expect(pauseKey("not a url")).toBeUndefined();
   });
 

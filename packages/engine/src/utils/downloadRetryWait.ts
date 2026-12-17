@@ -58,57 +58,13 @@ interface HostPause {
   lastAt: number;
   until: number;
   refusal: HostRefusal;
+  longerThanRetry: boolean;
 }
 
-// Shared by every download in the process, renders included: a host limits the client, not one render.
-const pauses = new Map<string, HostPause>();
 let clock = (): number => performance.now();
 
 export function _setHostClockForTests(replacement?: () => number): void {
   clock = replacement ?? (() => performance.now());
-}
-
-/** Before a request to `host`: how long to wait, or the refusal to fail with at once, sending nothing. */
-export function hostGate(
-  host: string | undefined,
-  now = clock(),
-  waitedMs = 0,
-): { waitMs: number } | { refusal: HostRefusal } {
-  const pause = host === undefined ? undefined : pauses.get(host);
-  if (!pause) return { waitMs: 0 };
-  if (now - pause.lastAt > REFUSING_BUDGET_MS) {
-    pauses.delete(host!);
-    return { waitMs: 0 };
-  }
-  const left = pause.until - now;
-  const waitedTooLong = left > 0 && waitedMs + left > REFUSING_BUDGET_MS;
-  if (pause.lastAt - pause.firstAt >= REFUSING_BUDGET_MS || left > MAX_WAIT_MS || waitedTooLong) {
-    return { refusal: pause.refusal };
-  }
-  return { waitMs: Math.max(0, left) };
-}
-
-/** A pacing refusal from `host`: no request goes to it for `waitMs`, from any download; a pause only lengthens. */
-export function pauseHost(
-  host: string | undefined,
-  waitMs: number,
-  refusal: HostRefusal,
-  now = clock(),
-): void {
-  if (host === undefined) return;
-  for (const [key, old] of pauses) {
-    if (now - old.lastAt <= REFUSING_BUDGET_MS) break;
-    pauses.delete(key);
-  }
-  const before = pauses.get(host);
-  pauses.delete(host);
-  const longer = !before || now + waitMs >= before.until;
-  pauses.set(host, {
-    firstAt: before?.firstAt ?? now,
-    lastAt: now,
-    until: longer ? now + waitMs : before.until,
-    refusal: longer ? refusal : before.refusal,
-  });
 }
 
 export const pauseClock = (): number => clock();
@@ -116,22 +72,81 @@ export const pauseClock = (): number => clock();
 /** The pause key: the host, plus the path's first folder, so one bucket of a shared storage host pauses alone. */
 export function pauseKey(url: string): string | undefined {
   try {
-    const { hostname, pathname } = new URL(url);
+    const { host, pathname } = new URL(url);
     const [, first, ...rest] = pathname.split("/");
-    return rest.length > 0 ? `${hostname.toLowerCase()}/${first}` : hostname.toLowerCase();
+    return rest.length > 0 ? `${host.toLowerCase()}/${first}` : host.toLowerCase();
   } catch {
     return undefined;
   }
 }
 
-/** A download from `key` succeeded: its pause ends, or its streak restarts if a refusal came after it was sent. */
-export function hostServed(key: string | undefined, startedAt = clock(), servedAt = clock()): void {
-  const pause = key === undefined ? undefined : pauses.get(key);
-  if (!pause) return;
-  if (pause.lastAt <= startedAt) pauses.delete(key!);
-  else pause.firstAt = servedAt;
+function newPauses() {
+  const pauses = new Map<string, HostPause>();
+  /** Before a request to `host`: how long to wait, or the refusal to fail with at once, sending nothing. */
+  function hostGate(
+    host: string | undefined,
+    now = clock(),
+    waitedMs = 0,
+    spread = 0,
+  ): { waitMs: number } | { refusal: HostRefusal } {
+    const pause = host === undefined ? undefined : pauses.get(host);
+    if (!pause) return { waitMs: 0 };
+    if (now - pause.lastAt > REFUSING_BUDGET_MS) {
+      pauses.delete(host!);
+      return { waitMs: 0 };
+    }
+    const left = pause.until - now;
+    const waitMs = left > 0 ? Math.min(MAX_WAIT_MS, left + spread) : 0;
+    const waitedTooLong =
+      waitMs > 0 && (pause.longerThanRetry || waitedMs + waitMs > REFUSING_BUDGET_MS);
+    if (pause.lastAt - pause.firstAt >= REFUSING_BUDGET_MS || waitedTooLong) {
+      return { refusal: pause.refusal };
+    }
+    return { waitMs };
+  }
+
+  /** A long Retry-After ends local retries. Remember it for at most one bounded pause. */
+  function pauseHost(
+    host: string | undefined,
+    waitMs: number,
+    refusal: HostRefusal,
+    now = clock(),
+  ): void {
+    if (host === undefined) return;
+    for (const [key, old] of pauses) {
+      if (now - old.lastAt <= REFUSING_BUDGET_MS) break;
+      pauses.delete(key);
+    }
+    const before = pauses.get(host);
+    pauses.delete(host);
+    const until = now + Math.min(waitMs, MAX_WAIT_MS);
+    const current =
+      !before || until >= before.until
+        ? { until, longerThanRetry: waitMs > MAX_WAIT_MS, refusal }
+        : before;
+    pauses.set(host, { ...current, firstAt: before?.firstAt ?? now, lastAt: now });
+  }
+
+  /** A download from `key` succeeded: its pause ends, or its streak restarts if a refusal came after it was sent. */
+  function hostServed(key: string | undefined, startedAt = clock(), servedAt = clock()): void {
+    const pause = key === undefined ? undefined : pauses.get(key);
+    if (!pause) return;
+    if (pause.lastAt <= startedAt) pauses.delete(key!);
+    else pause.firstAt = servedAt;
+  }
+
+  return { hostGate, pauseHost, hostServed };
 }
 
-export function forgetHostPauses(): void {
-  pauses.clear();
+const renderPauses = new WeakMap<AbortSignal, ReturnType<typeof newPauses>>();
+
+/** Only downloads sharing a render's cancellation signal pace each other. Standalone calls pace their own retries. */
+export function pausesFor(signal?: AbortSignal) {
+  if (!signal) return newPauses();
+  let group = renderPauses.get(signal);
+  if (!group) {
+    group = newPauses();
+    renderPauses.set(signal, group);
+  }
+  return group;
 }

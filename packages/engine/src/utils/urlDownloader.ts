@@ -20,12 +20,10 @@ import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
-  hostGate,
+  pausesFor,
   type HostRefusal,
   hostIsPacing,
-  hostServed,
   pauseClock,
-  pauseHost,
   pauseKey,
   rateLimitWaitMs,
   readsRetryAfter,
@@ -120,6 +118,11 @@ export interface UrlDownloadOptions {
   /** Optional strong checksum supplied by a trusted caller. */
   expectedSha256?: string;
   onTelemetry?: (event: UrlDownloadTelemetry) => void;
+}
+
+interface AttemptOptions extends UrlDownloadOptions {
+  pauses: ReturnType<typeof pausesFor>;
+  redirectWait: RedirectWait;
 }
 
 export interface PublicHttpsTextOptions {
@@ -755,13 +758,21 @@ function resolveRedirectUrl(response: Response, currentUrl: string, redirects: n
   }
 }
 
+type RedirectWait = (url: string, signal: AbortSignal) => Promise<void>;
+
 async function fetchWithValidatedRedirects(
   initialUrl: string,
   controller: AbortController,
-): Promise<{ response: Response; finalUrl: string }> {
+  redirectWait?: RedirectWait,
+): Promise<{ response: Response; finalUrl: string; startedAt: number }> {
   let currentUrl = initialUrl;
   for (let redirects = 0; ; redirects += 1) {
     assertAllowedDownloadUrl(currentUrl, redirects > 0);
+    if (redirects > 0 && redirectWait) {
+      await redirectWait(currentUrl, controller.signal);
+      controller.signal.throwIfAborted();
+    }
+    const startedAt = pauseClock();
 
     // lgtm[js/file-access-to-http] — every redirect hop is fetched manually
     // only after the HTTPS/private-host guard above; automatic redirect
@@ -774,7 +785,8 @@ async function fetchWithValidatedRedirects(
       if (!refusedNonPublicAddress(error)) throw error;
       throw notPermittedError(redirects > 0);
     });
-    if (!REDIRECT_STATUSES.has(response.status)) return { response, finalUrl: currentUrl };
+    if (!REDIRECT_STATUSES.has(response.status))
+      return { response, finalUrl: currentUrl, startedAt };
 
     await cancelResponseBody(response);
     currentUrl = resolveRedirectUrl(response, currentUrl, redirects);
@@ -1200,13 +1212,16 @@ async function fetchToPartial(
   url: string,
   partialPath: string,
   controller: AbortController,
-  options: UrlDownloadOptions,
+  options: AttemptOptions,
   onBodyBytes: (byteCount: number, sized: boolean) => void,
   headroom: DiskHeadroomGuard,
 ): Promise<PartialIntegrity> {
-  const startedAt = pauseClock();
-  const { response, finalUrl } = await fetchWithValidatedRedirects(url, controller);
-  if (response.ok) hostServed(pauseKey(url), startedAt);
+  const { response, finalUrl, startedAt } = await fetchWithValidatedRedirects(
+    url,
+    controller,
+    options.redirectWait,
+  );
+  if (response.ok) options.pauses.hostServed(pauseKey(finalUrl), startedAt);
   const finalIdentity = safeDownloadUrlIdentity(finalUrl);
   const rangeDisposition = classifyRangeDisposition(response);
   if (rangeDisposition !== "none" && rangeDisposition !== "full_object_200") {
@@ -1502,7 +1517,7 @@ async function runDownloadAttempt(
   localPath: string,
   timeoutMs: number,
   attempt: number,
-  options: UrlDownloadOptions,
+  options: AttemptOptions,
   signal?: AbortSignal,
 ): Promise<string> {
   // A private, unguessable directory prevents symlink planting and keeps the
@@ -1518,12 +1533,14 @@ async function runDownloadAttempt(
   };
   signal?.addEventListener("abort", onCallerAbort, { once: true });
   let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const armTimeout = (): void => {
+  let timeoutAt = 0;
+  const armTimeout = (remaining = timeoutMs): void => {
+    timeoutAt = performance.now() + remaining;
     clearTimeout(timeoutId);
     timeoutId = setTimeout(() => {
       timedOut = true;
       controller.abort();
-    }, timeoutMs);
+    }, remaining);
   };
   armTimeout();
   // Unlike the attempt timeout, incoming data never moves this deadline.
@@ -1570,7 +1587,15 @@ async function runDownloadAttempt(
       url,
       partialPath,
       controller,
-      options,
+      {
+        ...options,
+        redirectWait: async (target, abort) => {
+          const remaining = timeoutAt - performance.now();
+          clearTimeout(timeoutId);
+          await options.redirectWait(target, abort);
+          armTimeout(remaining);
+        },
+      },
       onBodyBytes,
       headroom,
     );
@@ -1628,6 +1653,7 @@ async function runDownloadAttempt(
     });
     return localPath;
   } catch (error) {
+    if (error instanceof UrlDownloadError && error.telemetry?.outcome === "held_back") throw error;
     let classified: UrlDownloadError;
     if (callerAborted) {
       classified = new UrlDownloadError("cancelled", false, "Download cancelled");
@@ -1712,17 +1738,30 @@ async function downloadWithRetry(
   options: UrlDownloadOptions = {},
 ): Promise<string> {
   const identity = safeDownloadUrlIdentity(url);
-  const key = pauseKey(url);
-  const held = { waited: 0, spread: spreadSoHeldDownloadsDoNotAskAtOnce() };
+  const pauses = pausesFor(signal);
+  const held = { pauses, waited: 0, spread: spreadSoHeldDownloadsDoNotAskAtOnce() };
   let announce: (() => void) | undefined;
   for (let attempt = 0; ; attempt += 1) {
+    let key = pauseKey(url);
+    const redirectWait: RedirectWait = (target, abort) => {
+      key = pauseKey(target);
+      return waitForHost(url, key, attempt + 1, abort, options, held);
+    };
     await waitForHost(url, key, attempt, signal, options, held);
     if (!signal?.aborted) announce?.();
     try {
-      return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
+      return await runDownloadAttempt(
+        url,
+        localPath,
+        timeoutMs,
+        attempt + 1,
+        { ...options, pauses, redirectWait },
+        signal,
+      );
     } catch (error) {
       const classified = classifyDownloadFailure(error);
-      const waitMs = noteRefusal(key, classified, attempt);
+      if (classified.telemetry?.outcome === "held_back") throw classified;
+      const waitMs = noteRefusal(pauses, key, classified, attempt);
       if (waitMs === undefined) throw finalDownloadError(url, classified, attempt + 1);
       const failedAttempt = attempt + 1;
       // Said once the retry goes out: the gate may still hold it back.
@@ -1751,16 +1790,16 @@ async function waitForHost(
   attempt: number,
   signal: AbortSignal | undefined,
   options: UrlDownloadOptions,
-  held: { waited: number; spread: number },
+  held: { pauses: ReturnType<typeof pausesFor>; waited: number; spread: number },
 ): Promise<void> {
   // Another download may pause the host for longer while this one sleeps: ask again after every wait.
   for (;;) {
     if (signal?.aborted) return;
     const before = pauseClock();
-    const gate = hostGate(host, before, held.waited + held.spread);
+    const gate = held.pauses.hostGate(host, before, held.waited, held.spread);
     if ("refusal" in gate) throw heldBackError(url, gate.refusal, Math.max(1, attempt), options);
     if (gate.waitMs === 0) return;
-    await pause(gate.waitMs + held.spread, signal);
+    await pause(gate.waitMs, signal);
     held.waited += pauseClock() - before;
   }
 }
@@ -1791,8 +1830,8 @@ function heldBackError(
   );
 }
 
-/** The wait before this download's next attempt, or undefined to stop; a pacing refusal pauses its host for all. */
 function noteRefusal(
+  pauses: ReturnType<typeof pausesFor>,
   host: string | undefined,
   failure: UrlDownloadError,
   attempt: number,
@@ -1801,8 +1840,8 @@ function noteRefusal(
   const waitMs = retryWaitMs(failure, hostSaid, attempt);
   if (failure.kind === "http_transient" && hostIsPacing(failure.status, hostSaid)) {
     const pauseMs = waitMs ?? hostSaid ?? rateLimitWaitMs(attempt + 1, undefined) ?? 0;
-    pauseHost(host, pauseMs, { status: failure.status, retryAfterMs: hostSaid });
-    if ("refusal" in hostGate(host)) return undefined;
+    pauses.pauseHost(host, pauseMs, { status: failure.status, retryAfterMs: hostSaid });
+    if ("refusal" in pauses.hostGate(host)) return undefined;
   }
   return waitMs;
 }
