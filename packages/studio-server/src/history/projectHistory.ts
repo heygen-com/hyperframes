@@ -227,6 +227,7 @@ interface Tracked {
 }
 
 interface Group {
+  deferredMedia?: Set<string>;
   targets?: HistoryTarget[];
   id: string;
   who: HistoryWho;
@@ -1435,12 +1436,16 @@ class Engine {
     const abs = join(this.dir, path);
     for (let attempt = 0; attempt < 3; attempt++) {
       const early = this.guardEarlyRead(file, trusted);
-      const copied = await this.storeIfPresent(path, false, early?.record);
+      let length = 0;
+      const copied = await this.storeIfPresent(path, false, (chunk) => {
+        length += chunk.byteLength;
+        early?.record(chunk);
+      });
       if (typeof copied === "string") return;
       const check = await early?.check(abs);
       const after = await lstat(abs).catch(missingAsUndefined);
       if (!after?.isFile()) return;
-      const same = mediaStat(after) === mediaStat(file);
+      const same = length === after.size && mediaStat(after) === mediaStat(file);
       if (same && check !== "changed") {
         return { hash: copied.hash, stat: check === "unsettled" ? "" : mediaStat(after) };
       }
@@ -1482,8 +1487,11 @@ class Engine {
     if (endedBeforeThisWrite.length) await this.commitOutside();
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
-    if (window) this.touch(window, when);
-    addChange(window ?? this.outsideGroup(), path, before, after);
+    if (!window || window.deferredMedia?.has(path)) {
+      return addChange(this.outsideGroup(), path, before, after);
+    }
+    this.touch(window, when);
+    addChange(window, path, before, after);
   }
 
   /** ponytail: another's write between Studio's write and its sweep folds into Studio's entry (per-write tokens). */
@@ -2023,6 +2031,7 @@ class Engine {
     extra: Partial<HistoryEntry>,
   ): Promise<HistoryEntry | null> {
     this.assertWritable();
+    this.requireStableMedia(target.keys());
     const candidates = [...target].filter(
       ([path, hash]) =>
         this.studioWouldWrite(path) && (this.tracked.get(path)?.hash ?? null) !== hash,
@@ -2033,7 +2042,6 @@ class Engine {
     const changes = wanted
       .filter(([path, hash]) => hash !== null || !named.has(path))
       .sort(([, a], [, b]) => Number(a !== null) - Number(b !== null));
-    this.requireStableMedia(changes.map(([path]) => path));
     const setAsideByDeletesFirst = new Set(
       changes.filter(([, hash]) => hash === null).map(([path]) => this.tracked.get(path)?.hash),
     );
@@ -2051,6 +2059,7 @@ class Engine {
       .find(Boolean);
     if (blocked) throw inTheWay(blocked);
     const group = this.newGroup(who, label);
+    group.deferredMedia = new Set(this.changingMedia);
     this.windows.push(group);
     try {
       for (const [path, hash] of changes) await this.writeProjectFile(path, hash);

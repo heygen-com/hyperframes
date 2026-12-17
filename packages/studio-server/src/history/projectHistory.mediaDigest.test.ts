@@ -1,8 +1,23 @@
 import { createHash } from "node:crypto";
-import { readFileSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHistoryHarness, agent, you } from "./__fixtures__/projectHistoryHarness";
+
+const shortRead = vi.hoisted(() => ({ once: false }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return {
+    ...fs,
+    createReadStream: (path: string, options?: Parameters<typeof fs.createReadStream>[1]) => {
+      if (shortRead.once && path.endsWith("short.mp4")) {
+        shortRead.once = false;
+        return fs.createReadStream(path, { end: 65535 });
+      }
+      return fs.createReadStream(path, options);
+    },
+  };
+});
 
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof import("node:fs/promises")>();
@@ -67,7 +82,8 @@ it("rehashes a replacement made while the first video is being read", async () =
   const step = await history.beginWindow(agent, "Import");
   const path = join(projectDir, "take.mp4");
   write("take.mp4", first);
-  const { mtime } = statSync(path);
+  const mtime = new Date("2025-01-01T00:00:00Z");
+  utimesSync(path, mtime, mtime);
   replace = () => {
     const swap = join(projectDir, ".swap");
     writeFileSync(swap, second);
@@ -176,4 +192,55 @@ it("never treats a file already changing at open as an addition by the next writ
   const step = await history.beginWindow(agent, "Next");
   expect(await step.close()).toBeNull();
   expect(history.list()[0]?.who.kind).toBe("outside");
+});
+
+it("never caches a short read when the file has its original size again at EOF", async () => {
+  let now = Date.now();
+  const { history, write } = await project(
+    {},
+    {
+      now: () => now,
+      onHashProgress: () => {
+        now += 5000;
+      },
+    },
+  );
+  const step = await history.beginWindow(agent, "Import");
+  const bytes = Buffer.alloc(1024 * 1024, 5);
+  write("short.mp4", bytes);
+  shortRead.once = true;
+  const entry = await step.close();
+  expect(entry?.files[0]?.after).toBe(digest(bytes));
+});
+
+it("keeps a deferred outside video out of a title undo and its redo", async () => {
+  let change: (() => void) | undefined;
+  let previous = 0;
+  const { history, write, projectDir, has } = await project(
+    {},
+    {
+      onHashProgress: (total: number) => {
+        const delta = total - previous;
+        previous = total;
+        if (delta !== 5) change?.();
+      },
+    },
+  );
+  const step = await history.beginWindow(you, "Add title");
+  write("title.txt", "title");
+  const entry = await step.close();
+  write("live.mp4", "video-000");
+  let generation = 0;
+  change = () => {
+    if (generation === 3) return;
+    const next = join(projectDir, ".swap");
+    writeFileSync(next, "video" + ++generation);
+    renameSync(next, join(projectDir, "live.mp4"));
+  };
+  const undo = await history.undo(entry!.id, { who: you });
+  change = undefined;
+  if (!undo.ok || !undo.entry) throw new Error("expected undo");
+  expect(undo.entry.files.map(({ path }) => path)).toEqual(["title.txt"]);
+  expect(await history.undo(undo.entry.id, { who: you })).toMatchObject({ ok: true });
+  expect(has("live.mp4")).toBe(true);
 });
