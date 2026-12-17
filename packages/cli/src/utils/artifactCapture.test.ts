@@ -44,7 +44,7 @@ async function fixture() {
   const who = { kind: "agent", name: "test-agent" } as const;
   await withOwner(dir, async (owner) => {
     const turn = await owner.begin(who, "Edit video");
-    writeTurn(dir, {
+    await writeTurn(dir, {
       ...turn,
       who,
       label: "Edit video",
