@@ -82,6 +82,9 @@ for (let t = T.six; t < T.ind - 0.2; t += 0.001) { const th = (360 * t / PC) % 3
 const SHIFT = 0;
 const GEO = { circ: { x: 60, y: 385, w: 960, h: 330 }, v: { x: 60, y: 727, w: 960, h: 330 }, i: { x: 60, y: 1069, w: 960, h: 260 } };
 const CAP = { x: 90, y: 1343, w: 900, h: 92 };
-const panels = Object.values(GEO).map((z) => glass("", z.x, z.y, z.w, z.h, 44)).join("");
+// no backdrop-filter: the renderer samples the blurred backdrop inconsistently (97 flicker frames in the first 4K render); a denser
+// frosted fill over the soft orbs gives the same look, deterministically
+const NOBLUR = "<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style>";
+const panels = NOBLUR + Object.values(GEO).map((z) => glass("", z.x, z.y, z.w, z.h, 44)).join("");
 build({ dir: import.meta.url, title: "3-phase rectifier v3", DUR, cfg: { T, AK, PC, GEO, CAP, CAPS, TAB, PULSES }, panels, sched: { T, AK, PC, PULSES, LEAD, PH, VDC } });
 console.log("DUR", DUR, "PC", PC.toFixed(4), "pulses", PULSES.length, "voice end", VEND);

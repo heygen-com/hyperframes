@@ -80,6 +80,9 @@ const SHIFT = 70;                                   // the circuit and lanes are
 const GEO = { circ: { x: 60, y: 320, w: 960, h: 330 }, nod: { x: 60, y: 660, w: 960, h: 290 }, mesh: { x: 60, y: 960, w: 960, h: 430 } };
 const GEO0 = Object.fromEntries(Object.entries(GEO).map(([k, z]) => [k, { ...z, y: z.y - SHIFT }]));
 const CAP = { x: 90, y: 1398, w: 900, h: 88 };
-const panels = glass("", GEO.circ.x, GEO.circ.y, GEO.circ.w, GEO.circ.h, 44) + glass("", GEO.nod.x, GEO.nod.y, GEO.nod.w, GEO.nod.h, 44) + glass("", GEO.mesh.x, GEO.mesh.y, GEO.mesh.w, GEO.mesh.h, 44);
+// no backdrop-filter: the renderer samples the blurred backdrop inconsistently (dozens of flicker frames per 4K render); a denser
+// frosted fill over the soft orbs gives the same look, deterministically
+const NOBLUR = "<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style>";
+const panels = NOBLUR + glass("", GEO.circ.x, GEO.circ.y, GEO.circ.w, GEO.circ.h, 44) + glass("", GEO.nod.x, GEO.nod.y, GEO.nod.w, GEO.nod.h, 44) + glass("", GEO.mesh.x, GEO.mesh.y, GEO.mesh.w, GEO.mesh.h, 44);
 build({ dir: import.meta.url, title: "Nodal vs mesh v8", DUR, cfg: { T, GEO: GEO0, SHIFT, CAP, CAPS }, panels, sched: { T, LS, LEAD, TAKE: "voice8/take.wav" } });
 console.log("DUR", DUR, "LS", LS.join(" "), "\nCAPS", JSON.stringify(CAPS));
