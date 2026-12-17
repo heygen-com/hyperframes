@@ -77,4 +77,27 @@ describe("system font weights and styles", () => {
     expect(basename(locateSystemFont("Hf Raleway")!.path)).toBe("HfRaleway-Regular.ttf");
     expect(basename(locateSystemFont("Hf Lighthouse")!.path)).toBe("HfLighthouse.ttf");
   });
+
+  // fails without the fix: "roman" outranked "bold", so the Roman Bold file counted as the regular face.
+  it("never let a regular word outrank another weight word", () => {
+    expect(facesOf("Hf Times", ["HfTimes-Roman.ttf", "HfTimes-RomanBold.ttf"])).toEqual([
+      "HfTimes-Roman.ttf 400 normal",
+      "HfTimes-RomanBold.ttf 700 normal",
+    ]);
+    expect(basename(locateSystemFont("Hf Times")!.path)).toBe("HfTimes-Roman.ttf");
+  });
+
+  it("pick the upright face nearest regular when a family has no regular file", () => {
+    facesOf("Hf Part", ["HfPart-Bold.ttf", "HfPart-BoldItalic.ttf", "HfPart-Medium.ttf"]);
+
+    expect(basename(locateSystemFont("Hf Part")!.path)).toBe("HfPart-Medium.ttf");
+  });
+
+  it("find a file by its whole name too", () => {
+    facesOf("Hf Sans", ["HfSans.ttf", "HfSans-Semilight.ttf"]);
+
+    expect(locateSystemFontVariants("Hf Sans Semilight").map((v) => basename(v.path))).toEqual([
+      "HfSans-Semilight.ttf",
+    ]);
+  });
 });
