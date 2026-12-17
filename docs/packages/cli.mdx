@@ -3301,10 +3301,11 @@ as a whole: everything in it is left out, assets stored there included, and
 Studio, preview and render do not serve it either. Keep media a composition
 loads outside `.hyperframes/`.
 
-When the zip would be over the upload limit, media no page, script or variable
-names is left out first, then the largest media files the project names by path
-go up as HeyGen assets, just enough for the rest to fit, and the zip's copy of each HTML, CSS,
-script and JSON file points at the asset URL instead; your project files are not changed.
+Above the 190 MiB target, the CLI moves the largest media files it can link to HeyGen
+assets first and rewrites references in the ZIP. It keeps files it cannot match to a
+reference because a script or variable may select them at runtime. If the ZIP still
+exceeds 2 GiB, the CLI stops and lists the largest remaining files. Use
+`.hyperframesignore` for files you have confirmed the project does not need.
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
 Media the asset API does not take as is is converted on your machine first,

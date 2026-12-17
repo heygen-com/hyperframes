@@ -342,7 +342,6 @@ export default defineCommand({
               uploadedOffloadBytes += uploaded.size_bytes;
               return uploaded;
             },
-            variables && JSON.stringify(variables),
           )
         : undefined;
 
@@ -701,7 +700,6 @@ export interface ArchiveFileSummary {
 
 interface PreparedLocalArchive {
   project: ProjectDir;
-  /** Absent when the files left on disk alone are over the upload limit: they are never read. */
   archive?: CloudArchive;
   sizeBytes: number;
   sizeBasis: ArchiveSizeBasis;
@@ -726,7 +724,6 @@ async function prepareLocalArchive(
   asJson: boolean,
   includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
-  variablesText?: string,
 ): Promise<PreparedLocalArchive> {
   const project = resolveProject(source.dir);
   if (!asJson) {
@@ -745,7 +742,7 @@ async function prepareLocalArchive(
     fileMap,
   });
   if (swappedFonts.length > 0 && !asJson) console.log(c.dim(describeSwappedFonts(swappedFonts)));
-  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
+  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload);
 
   const zip = await zipWithinUploadLimit(fileMap);
   const { archive, sizeBytes } = zip;
@@ -882,7 +879,6 @@ async function offloadMedia(
   entryPath: string,
   asJson: boolean,
   upload: OffloadOptions["upload"],
-  variablesText?: string,
 ): Promise<OffloadedMedia[]> {
   let offloaded: OffloadedMedia[];
   try {
@@ -890,7 +886,6 @@ async function offloadMedia(
       apiBaseUrl: resolveCloudBaseUrl(),
       upload,
       entryPath,
-      variablesText,
       zipBudgetBytes: ZIP_BUDGET_BYTES,
       beforeUpload: upload ? assertProjectedArchiveFits : undefined,
       onFile: (item) =>
