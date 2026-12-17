@@ -1,4 +1,4 @@
-# The image's build context: only these paths reach a COPY, so naming anything else fails a BuildKit build.
+# The image's build context: BuildKit lets only these paths reach a COPY.
 # CI's gcp_beginframe filter must cover each one (scripts/check-gcp-beginframe-filter.test.mjs).
 *
 !package.json
