@@ -19,7 +19,14 @@
 !packages/gcp-cloud-run/
 !packages/lint/
 !packages/parsers/
-!packages/producer/
+!packages/producer/package.json
+!packages/producer/package-subpaths.json
+!packages/producer/tsconfig.json
+!packages/producer/build.mjs
+!packages/producer/buildEntries.mjs
+!packages/producer/scripts/
+!packages/producer/stubs/
+!packages/producer/src/
 !packages/sdk/
 !packages/sdk-playground/
 !packages/share/
