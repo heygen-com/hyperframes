@@ -284,7 +284,8 @@ async function attemptAsTaker(
       await releaseOwn(file);
       throw error;
     });
-    if (landedIn === lock) return { next, lock };
+    const movedAwayWithItsLock = landedIn === null;
+    if (landedIn === lock || movedAwayWithItsLock) return { next, lock };
     countTaker(lock, -1);
     return { next: "retry", lock };
   } catch (error) {

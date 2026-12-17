@@ -748,6 +748,8 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
     await release();
 
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
+    const away = await takeHistoryOwnership(join(`${parent}-away`, "lock"), 100);
+    await away();
   });
 
   // fails without the fix: the release found the newer holder's lock at the old path and removed it.
@@ -784,6 +786,21 @@ describe.skipIf(!startable)("takeHistoryOwnership handing a lock on within one p
       return realStat(path, options as never);
     }) as typeof stat);
   };
+
+  // fails without the fix: the folder moved away with the new lock in it, and the retry failed on the missing path.
+  it("a take whose folder moved away right after it locked keeps the lock it holds there", async () => {
+    const parent = newHome();
+    const home = join(parent, "lock");
+    onSecondFolderRead(async () => {
+      renameSync(parent, `${parent}-away`);
+      homes.push(`${parent}-away`);
+    });
+
+    const release = await takeHistoryOwnership(home, 100);
+
+    expect(existsSync(join(`${parent}-away`, "lock", "owner.pid"))).toBe(true);
+    await release();
+  });
 
   // fails without the fix: the take found its folder replaced and removed the lock another caller here took there.
   it("a take whose folder was replaced after it locked leaves the lock another caller took there", async () => {
