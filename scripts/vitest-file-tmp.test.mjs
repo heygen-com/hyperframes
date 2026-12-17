@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  globSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -12,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import ts from "typescript";
 
 const SETUP = join(import.meta.dirname, "vitest-file-tmp.mjs");
 const RUN_SETUP = join(import.meta.dirname, "vitest-run-tmp.mjs");
@@ -170,4 +172,51 @@ test("a producer test that fails during collection leaves no render or compiler 
     rmSync(fixture, { recursive: true, force: true });
     rmSync(outer, { recursive: true, force: true });
   }
+});
+
+// Loading configs would run their startup code, including changing HOME in the CLI.
+test("each package Vitest config registers both temporary directory hooks", () => {
+  const root = join(import.meta.dirname, "..");
+  const configs = globSync("packages/*/vitest.config.{ts,js,mts,mjs,cts,cjs}", { cwd: root });
+  assert.ok(configs.length > 0);
+  const missing = [];
+  for (const file of configs) {
+    const source = ts.createSourceFile(
+      file,
+      readFileSync(join(root, file), "utf8"),
+      ts.ScriptTarget.Latest,
+    );
+    const settings = new Map();
+    function visit(node) {
+      if (
+        ts.isPropertyAssignment(node) &&
+        node.name.getText(source) === "test" &&
+        ts.isObjectLiteralExpression(node.initializer)
+      ) {
+        for (const property of node.initializer.properties) {
+          if (ts.isPropertyAssignment(property))
+            settings.set(property.name.getText(source), property.initializer);
+        }
+        return;
+      }
+      ts.forEachChild(node, visit);
+    }
+    source.statements.filter(ts.isExportAssignment).forEach(visit);
+    for (const [key, name] of [
+      ["globalSetup", "vitest-run-tmp.mjs"],
+      ["setupFiles", "vitest-file-tmp.mjs"],
+    ]) {
+      const entry = settings.get(key);
+      const hooks = !entry ? [] : ts.isArrayLiteralExpression(entry) ? entry.elements : [entry];
+      const registered = hooks.some((hook, index) => {
+        if (key === "setupFiles" && index !== 0) return false;
+        // Producer resolves its paths with fileURLToPath(new URL(...)) for external roots.
+        const url = ts.isCallExpression(hook) && hook.arguments[0];
+        const path = url && ts.isNewExpression(url) ? url.arguments?.[0] : hook;
+        return path && ts.isStringLiteralLike(path) && path.text === "../../scripts/" + name;
+      });
+      if (!registered) missing.push(file + " needs " + key + " for " + name);
+    }
+  }
+  assert.deepEqual(missing, []);
 });

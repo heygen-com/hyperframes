@@ -1,5 +1,5 @@
-// Each test file gets a temp folder of its own as tmpdir(), removed when the file ends, so a test that never
-// cleans up leaves nothing behind. Every package's vitest config lists this file first.
+// Each package registers vitest-run-tmp.mjs in globalSetup and vitest-file-tmp.mjs first in setupFiles.
+// The parent removes the run folder even if a file fails collection and skips its own afterAll.
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

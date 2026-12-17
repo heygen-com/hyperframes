@@ -62,6 +62,7 @@ export default defineConfig({
     // hang. Prefer this one config knob over per-test/per-hook timeout bandaids.
     testTimeout: 20_000,
     hookTimeout: 30_000,
+    globalSetup: ["../../scripts/vitest-run-tmp.mjs"],
     setupFiles: ["../../scripts/vitest-file-tmp.mjs", "./scripts/test-file-home.mjs"],
     sequence: {
       sequencer: CliTimeSequencer,
