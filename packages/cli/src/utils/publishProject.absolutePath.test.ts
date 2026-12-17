@@ -104,6 +104,19 @@ describe("a media file referenced by its filesystem path", () => {
     expect(index).not.toContain(external);
   });
 
+  it("archives an external file when only the query is templated", () => {
+    const { index } = stage(
+      (ext) => `<html><audio src="${join(ext, "song.mp3")}?v={{version}}"></audio></html>`,
+    );
+    expect(index).toContain("song.mp3?v={{version}}");
+    expect(index).toContain('src="_ext/');
+  });
+
+  it("keeps an unused template with a missing draft image", () => {
+    const { index } = stage(() => `<html><template><img src="unused-draft.png"></template></html>`);
+    expect(index).toContain('src="unused-draft.png"');
+  });
+
   it("leaves a template placeholder for the script that fills it", () => {
     const { index } = stage(() => `<html><template><img src="{{avatar}}"></template></html>`);
     expect(index).toContain('src="{{avatar}}"');

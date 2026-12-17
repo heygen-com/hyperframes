@@ -50,10 +50,7 @@ import {
   decodeTextHonoringBom,
   resolveCompositionSrc,
 } from "@hyperframes/parsers/asset-resolution";
-import {
-  isUnresolvedAssetPlaceholder,
-  namesAnotherNetworkRoot,
-} from "@hyperframes/parsers/asset-resolution";
+import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
 
 const IGNORED_DIRS = new Set([".git", "node_modules", "dist", ".next", "coverage"]);
 const IGNORED_FILES = new Set([".DS_Store", "Thumbs.db"]);
@@ -807,7 +804,7 @@ function tryResolveExternal(
 export type HtmlAttributeResolver = (
   rawValue: string,
   referrerAbsDir: string,
-  ref?: { attr: string; tag: string },
+  ref?: { attr: string; tag: string; inTemplate: boolean },
 ) => string | null;
 
 function referenceFrom(entryPath: string, target: string): string {
@@ -872,8 +869,12 @@ export function rewriteHtmlAttributes(
     options.selector,
   )) {
     const val = value.trim();
-    if (!val || isUnresolvedAssetPlaceholder(val)) continue;
-    const target = resolveTarget(val, referrerAbsDir, { attr, tag: el.localName });
+    if (!val) continue;
+    const target = resolveTarget(val, referrerAbsDir, {
+      attr,
+      tag: el.localName,
+      inTemplate: !!el.closest("template"),
+    });
     if (!target) continue;
     el.setAttribute(name, referenceFrom(entryPath, target));
     modified = true;
@@ -939,6 +940,8 @@ function localizeHtmlEntry(ctx: ExternalAssetContext, entryPath: string, content
       entryPath,
       (ctx.filmPages?.has(entryPath) ?? true) &&
         ref !== undefined &&
+        // Inert markup can name draft files or placeholders supplied when the scene is mounted.
+        !ref.inTemplate &&
         HARD_REFERENCES.has(`${ref.tag}[${ref.attr}]`),
     );
   const attrsChanged = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
