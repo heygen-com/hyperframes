@@ -17,7 +17,7 @@ vi.mock("../../auth/index.js", async (orig) => {
   const actual = await orig<typeof import("../../auth/index.js")>();
   return {
     ...actual,
-    revokeTokens: async (token: string, opts?: Parameters<typeof actual.revokeTokens>[1]) => {
+    revokeTokens: async (token: string, opts: Parameters<typeof actual.revokeTokens>[1]) => {
       revokeHook.tokens.push(token);
       if (revokeHook.passThrough) {
         return await actual.revokeTokens(token, opts);

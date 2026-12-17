@@ -68,6 +68,7 @@ import { c } from "../ui/colors.js";
 import {
   assertOAuthIdentity,
   authorizeEndpoint,
+  DEFAULT_REVOKE_ENDPOINT,
   deviceAuthorizationEndpoint,
   oauthIdentity,
   resolveClientId,
@@ -226,6 +227,7 @@ export async function startAuthorizationCodeFlow(
     // Fresh login → clean OAuth block (no inherited refresh_token).
     if (opts.persist !== false)
       await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, {
+        issuer,
         signal: opts.signal,
         priorOAuth,
       });
@@ -256,11 +258,20 @@ async function accountToStore(tokens: OAuthTokens, opts: AuthorizeFlowOptions): 
     );
   }
   if (opts.sameAccountAs !== undefined) return renewalOf(opts.sameAccountAs, user);
+  await assertAccountSwitchAllowed(user, opts.confirmAccountSwitch);
+  return user;
+}
+
+/** A login for another account than the stored one is kept only with the person's yes; else this throws. */
+export async function assertAccountSwitchAllowed(
+  user: UserInfo,
+  confirm?: (from: string, to: string) => Promise<boolean>,
+): Promise<void> {
   const stored = await storedAccount();
-  if (!stored || sameAccount(stored, user)) return user;
+  if (!stored || sameAccount(stored, user)) return;
   const from = userDisplayName(stored) ?? "(unknown user)";
   const to = userDisplayName(toStoredUserInfo(user)) ?? "(unknown user)";
-  if (await opts.confirmAccountSwitch?.(from, to)) return user;
+  if (await confirm?.(from, to)) return;
   throw new Error(
     `This sign-in is for ${to}, but this computer is signed in as ${from}, and that login was kept. To switch accounts, run \`hyperframes auth logout\` and then \`hyperframes auth login\`.`,
   );
@@ -701,7 +712,7 @@ interface RefreshTarget {
   started: string;
   grant: OAuthTokens;
   clientId: string;
-  issuer: OAuthIssuer;
+  issuer: OAuthIssuer | null;
 }
 
 function matchesRefreshTarget(
@@ -729,12 +740,7 @@ async function readRefreshTarget(
   }
   assertOAuthIdentity(grant);
   const clientId = grant.client_id ?? resolveClientId();
-  const issuer = {
-    client_id: clientId,
-    token_endpoint: tokenEndpoint(),
-    revoke_endpoint: revokeEndpoint(),
-  };
-  return { started: generation, grant, clientId, issuer };
+  return { started: generation, grant, clientId, issuer: savedIssuer(grant) };
 }
 
 async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise<RefreshResult> {
@@ -762,9 +768,10 @@ async function refreshOnce(target: RefreshTarget, opts: RefreshOptions): Promise
     return { tokens: committed.oauth, storeGeneration: committed.storeGeneration };
   } catch (err) {
     const unsaved = await tokensNotSaved(tokens, target.grant);
-    const outcome = unsaved
-      ? await discardIssuedGrant(unsaved, target.issuer, fetchImpl)
-      : "unconfirmed";
+    const outcome =
+      unsaved && target.issuer
+        ? await discardIssuedGrant(unsaved, target.issuer, fetchImpl)
+        : "unconfirmed";
     throw withDiscarded(err, outcome);
   }
 }
@@ -793,8 +800,8 @@ export interface RevokeOptions extends RefreshOptions {
   token_type_hint?: "access_token" | "refresh_token";
   /** Abort the revoke after this many ms (default 5s). */
   timeoutMs?: number;
-  /** Captured grant identity to validate before sending tokens, even after local clear. */
-  oauth?: Pick<OAuthTokens, "client_id" | "token_endpoint">;
+  /** The saved grant's issuer fields, captured before a local clear. */
+  oauth: Pick<OAuthTokens, "client_id" | "token_endpoint" | "revoke_endpoint">;
 }
 
 /** Who issued a grant this process holds: captured before its flow starts, used through cleanup. */
@@ -803,6 +810,32 @@ export type OAuthIssuer = { client_id: string; token_endpoint: string; revoke_en
 export function captureIssuer(): OAuthIssuer {
   return { ...oauthIdentity(), revoke_endpoint: revokeEndpoint() };
 }
+
+/**
+ * The issuer a saved login was verified with, while the configuration still names all of it; else null.
+ * A login saved before revoke URLs were kept was made for the built-in one.
+ */
+export function savedIssuer(
+  oauth: Pick<OAuthTokens, "client_id" | "token_endpoint" | "revoke_endpoint">,
+): OAuthIssuer | null {
+  let current: OAuthIssuer;
+  try {
+    current = captureIssuer();
+  } catch {
+    return null;
+  }
+  const same =
+    oauth.client_id === current.client_id &&
+    oauth.token_endpoint === current.token_endpoint &&
+    (oauth.revoke_endpoint ?? DEFAULT_REVOKE_ENDPOINT) === current.revoke_endpoint;
+  return same ? current : null;
+}
+
+const issuerFields = (issuer: OAuthIssuer) => ({
+  client_id: issuer.client_id,
+  token_endpoint: issuer.token_endpoint,
+  revoke_endpoint: issuer.revoke_endpoint,
+});
 
 type Discarded = "revoked" | "unconfirmed";
 
@@ -826,29 +859,13 @@ export async function discardIssuedGrant(
 }
 
 /**
- * RFC 7009 revoke of a stored grant, checked against the current configuration. Best-effort:
- * never throws, so a hung IdP or unset client_id never blocks local logout. True only on 2xx.
+ * RFC 7009 revoke of a saved grant at the issuer it was saved with, only while the configuration still
+ * names that issuer. Best-effort: never throws, so a hung IdP never blocks local logout. True only on 2xx.
  */
-export async function revokeTokens(token: string, opts: RevokeOptions = {}): Promise<boolean> {
-  let clientId: string;
-  try {
-    clientId = resolveClientId();
-    if (opts.oauth) {
-      assertOAuthIdentity(opts.oauth);
-    } else {
-      const { credentials } = await readStore();
-      if (
-        credentials.oauth &&
-        (credentials.oauth.access_token === token || credentials.oauth.refresh_token === token)
-      ) {
-        assertOAuthIdentity(credentials.oauth);
-      }
-    }
-  } catch {
-    // OAuth not configured — nothing to revoke server-side.
-    return false;
-  }
-  return postRevoke(token, opts.token_type_hint, clientId, revokeEndpoint(), opts);
+export async function revokeTokens(token: string, opts: RevokeOptions): Promise<boolean> {
+  const issuer = savedIssuer(opts.oauth);
+  if (!issuer) return false;
+  return postRevoke(token, opts.token_type_hint, issuer.client_id, issuer.revoke_endpoint, opts);
 }
 
 async function postRevoke(
@@ -1030,6 +1047,7 @@ async function persistOAuth(
     priorOAuth?: OAuthTokens;
     signal?: AbortSignal;
     onAccepted?: (loginId: string) => void;
+    issuer?: OAuthIssuer;
   } = {},
 ): Promise<{ storeGeneration: string; oauth: OAuthTokens }> {
   const refreshed = opts.refreshed;
@@ -1060,7 +1078,12 @@ async function persistOAuth(
       if (refreshed !== undefined && !sameOAuthGrant(existing.oauth, refreshed)) {
         throw ErrLoginChanged();
       }
-      const oauth = nextOAuthRecord(existing.oauth, tokens, refreshed !== undefined);
+      const oauth = nextOAuthRecord(
+        existing.oauth,
+        tokens,
+        opts.issuer ?? captureIssuer(),
+        refreshed,
+      );
       committedOAuth = oauth;
       opts.onAccepted?.(oauth.login_id as string);
       return { ...existing, oauth };
@@ -1074,10 +1097,11 @@ async function persistOAuth(
 function nextOAuthRecord(
   existing: OAuthTokens | undefined,
   tokens: OAuthTokens,
-  refreshed: boolean,
+  issuer: OAuthIssuer,
+  refreshed: OAuthTokens | undefined,
 ): OAuthTokens {
   const revision = randomUUID();
-  if (!refreshed) return { ...tokens, ...oauthIdentity(), login_id: randomUUID(), revision };
+  if (!refreshed) return { ...tokens, ...issuerFields(issuer), login_id: randomUUID(), revision };
   return {
     ...existing,
     ...tokens,
@@ -1096,6 +1120,7 @@ export async function persistFreshOAuth(
     signal?: AbortSignal;
     priorOAuth?: OAuthTokens;
     onAccepted?: (loginId: string) => void;
+    issuer?: OAuthIssuer;
   } = {},
 ): Promise<void> {
   await persistOAuth(tokens, expected, opts);
@@ -1109,6 +1134,8 @@ export async function persistVerifiedOAuthSession(
   user: StoredUserInfo,
   expected?: string,
   opts: {
+    /** Who issued `tokens`; a flow passes the issuer it captured, else the configured one. */
+    issuer?: OAuthIssuer;
     signal?: AbortSignal;
     priorOAuth?: OAuthTokens;
     loginId?: string;
@@ -1126,7 +1153,13 @@ export async function persistVerifiedOAuthSession(
       if (opts.verifyOwnership && !(await opts.verifyOwnership())) {
         throw ErrLoginChanged();
       }
-      const next = await verifiedSession(tokens, loginId, user, read);
+      const next = await verifiedSession(
+        tokens,
+        loginId,
+        user,
+        read,
+        opts.issuer ?? captureIssuer(),
+      );
       opts.onAccepted?.(loginId);
       return next;
     },
@@ -1141,6 +1174,7 @@ async function verifiedSession(
   loginId: string,
   user: StoredUserInfo,
   read: () => Promise<{ credentials: Credentials }>,
+  issuer: OAuthIssuer,
 ): Promise<Credentials> {
   let credentials: Credentials = {};
   try {
@@ -1151,7 +1185,7 @@ async function verifiedSession(
   return withUserInfo(
     {
       ...credentials,
-      oauth: { ...tokens, login_id: loginId, ...oauthIdentity(), revision: randomUUID() },
+      oauth: { ...tokens, login_id: loginId, ...issuerFields(issuer), revision: randomUUID() },
     },
     user,
     { type: "oauth", login_id: loginId },

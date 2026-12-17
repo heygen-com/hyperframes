@@ -38,6 +38,7 @@ const KNOWN_OAUTH_KEYS = new Set([
   "token_type",
   "client_id",
   "token_endpoint",
+  "revoke_endpoint",
   "login_id",
   "revision",
 ]);
@@ -53,6 +54,8 @@ export interface OAuthTokens {
   token_type?: string;
   client_id?: string;
   token_endpoint?: string;
+  /** The revoke URL of the issuer this login was verified with. */
+  revoke_endpoint?: string;
   /** Set by each new sign-in and kept by refreshes: tells "refreshed" from "signed in again". */
   login_id?: string;
   /** New on every sign-in and refresh this CLI saves, kept by unrelated writes. */
@@ -887,6 +890,7 @@ function assignOptionalStrings(
 const OAUTH_OPTIONAL: readonly [string, FieldPicker][] = [
   ["client_id", "header_safe"],
   ["token_endpoint", "non_empty"],
+  ["revoke_endpoint", "non_empty"],
   ["login_id", "non_empty"],
   ["revision", "non_empty"],
   ["refresh_token", "header_safe"],
@@ -1055,6 +1059,7 @@ const SERIALIZED_OAUTH_KEYS = [
   "token_type",
   "client_id",
   "token_endpoint",
+  "revoke_endpoint",
   "login_id",
   "revision",
 ] as const;

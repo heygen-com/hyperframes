@@ -246,8 +246,8 @@ function noteUnconfirmedRevoke(revoked: boolean): void {
 async function bestEffortRevoke(oauth: OAuthTokens | undefined): Promise<boolean> {
   if (!oauth) return true;
   try {
-    const { access_token, refresh_token, client_id, token_endpoint } = oauth;
-    const identity = { client_id, token_endpoint };
+    const { access_token, refresh_token, client_id, token_endpoint, revoke_endpoint } = oauth;
+    const identity = { client_id, token_endpoint, revoke_endpoint };
     const refreshed =
       !refresh_token ||
       (await revokeTokens(refresh_token, { token_type_hint: "refresh_token", oauth: identity }));

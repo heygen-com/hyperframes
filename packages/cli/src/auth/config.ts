@@ -26,8 +26,10 @@ export function authorizeEndpoint(): string {
   return process.env["HYPERFRAMES_OAUTH_AUTHORIZE_URL"] || "https://app.heygen.com/oauth/authorize";
 }
 
+export const DEFAULT_REVOKE_ENDPOINT = "https://api2.heygen.com/v1/oauth/revoke";
+
 export function revokeEndpoint(): string {
-  return process.env["HYPERFRAMES_OAUTH_REVOKE_URL"] || "https://api2.heygen.com/v1/oauth/revoke";
+  return process.env["HYPERFRAMES_OAUTH_REVOKE_URL"] || DEFAULT_REVOKE_ENDPOINT;
 }
 
 export function deviceAuthorizationEndpoint(): string {

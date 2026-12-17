@@ -401,6 +401,29 @@ describe("auth/oauth", () => {
         expect(revoked).toEqual(["new_at", "new_rt"]);
       });
 
+      // fails without the fix: refresh cleanup sent new tokens to a revoke URL configured after sign-in.
+      it("sends a refused refresh's tokens to no revoke URL the login was not saved with", async () => {
+        await writeLegacyFile();
+        const sent: string[] = [];
+        const exchange = tokenFetchAfter(() => deleteStore());
+        const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+          if (!String(url).includes("revoke")) return exchange(url, init);
+          sent.push(String(url));
+          return new Response(null, { status: 200 });
+        }) as typeof fetch;
+        const expectedGeneration = await storeGeneration();
+        const expectedGrant = await grantNow();
+        vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+        try {
+          await expect(
+            refreshTokens("legacy_rt", { expectedGeneration, expectedGrant, fetchImpl }),
+          ).rejects.toMatchObject({ code: "LOGIN_CHANGED", discarded: "unconfirmed" });
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        expect(sent).toEqual([]);
+      });
+
       const refreshUnder = (answer: OAuthTokens, during: () => Promise<unknown>) => {
         const revoked: string[] = [];
         const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
@@ -1109,6 +1132,70 @@ describe("auth/oauth", () => {
   });
 
   describe("revokeTokens", () => {
+    // fails without the fix: the saved session dropped the revoke URL its sign-in was verified with.
+    it("keeps the revoke URL a login was verified with, through a refresh", async () => {
+      const issuer = { ...captureIssuer(), revoke_endpoint: "https://issuer.example/revoke" };
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", issuer.revoke_endpoint);
+      try {
+        await persistVerifiedOAuthSession(
+          { access_token: "at", refresh_token: "rt" },
+          { email: "a@example.com" },
+          await storeGeneration(),
+          { issuer },
+        );
+        const fetchImpl = (async () =>
+          Response.json({
+            access_token: "at2",
+            refresh_token: "rt2",
+            expires_in: 3600,
+          })) as typeof fetch;
+        await refreshTokens("rt", { fetchImpl });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect((await readStore()).credentials.oauth).toMatchObject({
+        access_token: "at2",
+        revoke_endpoint: issuer.revoke_endpoint,
+      });
+    });
+
+    // fails without the fix: logout sent the saved grant to a revoke URL configured after its sign-in.
+    it("does not send a saved grant to a revoke URL configured after its sign-in", async () => {
+      await persistVerifiedOAuthSession(
+        { access_token: "at" },
+        { email: "a@example.com" },
+        await storeGeneration(),
+      );
+      const saved = (await readStore()).credentials.oauth!;
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 200 }));
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+      try {
+        await expect(revokeTokens("at", { fetchImpl, oauth: saved })).resolves.toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    // fails without the fix: a login saved before revoke URLs were kept went to any configured one.
+    it("revokes a login saved before revoke URLs were kept only at the built-in revoke URL", async () => {
+      const { client_id, token_endpoint, revoke_endpoint } = captureIssuer();
+      const legacy = { client_id, token_endpoint };
+      const sent: string[] = [];
+      const fetchImpl = (async (url: string) => {
+        sent.push(url);
+        return new Response(null, { status: 200 });
+      }) as unknown as typeof fetch;
+      await expect(revokeTokens("at", { fetchImpl, oauth: legacy })).resolves.toBe(true);
+      vi.stubEnv("HYPERFRAMES_OAUTH_REVOKE_URL", "https://elsewhere.example/revoke");
+      try {
+        await expect(revokeTokens("at", { fetchImpl, oauth: legacy })).resolves.toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+      expect(sent).toEqual([revoke_endpoint]);
+    });
+
     it("does not revoke another client's stored grant", async () => {
       await writeUnboundStore({
         oauth: {
@@ -1119,7 +1206,8 @@ describe("auth/oauth", () => {
         },
       });
       const fetchImpl = vi.fn<typeof fetch>();
-      await revokeTokens("foreign-rt", { fetchImpl });
+      const oauth = { ...captureIssuer(), client_id: "another-client" };
+      await expect(revokeTokens("foreign-rt", { fetchImpl, oauth })).resolves.toBe(false);
       expect(fetchImpl).not.toHaveBeenCalled();
     });
 
@@ -1127,7 +1215,9 @@ describe("auth/oauth", () => {
       const fetchImpl = (async () => {
         throw new Error("connection refused");
       }) as unknown as typeof fetch;
-      await expect(revokeTokens("any_token", { fetchImpl })).resolves.toBe(false);
+      await expect(revokeTokens("any_token", { fetchImpl, oauth: captureIssuer() })).resolves.toBe(
+        false,
+      );
     });
 
     it("respects the timeout", async () => {
@@ -1141,7 +1231,7 @@ describe("auth/oauth", () => {
           });
         });
       }) as unknown as typeof fetch;
-      await revokeTokens("token", { fetchImpl, timeoutMs: 50 });
+      await revokeTokens("token", { fetchImpl, timeoutMs: 50, oauth: captureIssuer() });
       expect(aborted).toBe(true);
     });
 
@@ -1154,6 +1244,7 @@ describe("auth/oauth", () => {
       await revokeTokens("tok", {
         fetchImpl,
         token_type_hint: "refresh_token",
+        oauth: captureIssuer(),
       });
       expect(capturedBody).toContain("token_type_hint=refresh_token");
     });
@@ -1165,7 +1256,7 @@ describe("auth/oauth", () => {
       // a value AND nulling the default isn't possible from a test — instead
       // verify that the function never throws via the standard path.
       const fetchImpl = (async () => new Response("", { status: 200 })) as unknown as typeof fetch;
-      await expect(revokeTokens("tok", { fetchImpl })).resolves.toBe(true);
+      await expect(revokeTokens("tok", { fetchImpl, oauth: captureIssuer() })).resolves.toBe(true);
     });
   });
 

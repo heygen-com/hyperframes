@@ -45,6 +45,7 @@ export {
   refreshTokens,
   revokeTokens,
   discardIssuedGrant,
+  assertAccountSwitchAllowed,
   captureIssuer,
   type OAuthIssuer,
   startAuthorizationCodeFlow,

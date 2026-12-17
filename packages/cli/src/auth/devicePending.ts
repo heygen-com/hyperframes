@@ -243,6 +243,17 @@ async function unlinkPendingBestEffort(): Promise<void> {
   await fs.rm(pendingPath(), { force: true }).catch(() => {});
 }
 
+// A refused handoff that stays on disk would refuse every retry the same way, so its removal must work.
+async function retireRefusedPending(): Promise<void> {
+  await fs.rm(pendingPath(), { force: true }).catch((err: unknown) => {
+    throw ErrDeviceLoginFile(
+      pendingPath(),
+      err instanceof Error ? err.message : String(err),
+      "remove",
+    );
+  });
+}
+
 function readClock(now?: number | (() => number)): () => number {
   if (typeof now === "function") return now;
   return now === undefined ? Date.now : () => now;
@@ -353,11 +364,11 @@ export async function claimPendingDeviceLogin(
       return { status: "consumed", pending: parsed, credentials: store.credentials };
     }
     if (!matchesCurrentIssuer(parsed)) {
-      await unlinkPendingBestEffort();
+      await retireRefusedPending();
       return { status: "config_mismatch", pending: parsed };
     }
     if (!isPendingCurrent(parsed, currentGen, store?.credentials)) {
-      await unlinkPendingBestEffort();
+      await retireRefusedPending();
       return { status: "stale", pending: parsed };
     }
     return await evaluateClaimedOrUnclaimed(parsed, currentGen, priorOAuth, clock);

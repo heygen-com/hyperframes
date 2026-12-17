@@ -36,6 +36,7 @@ import { defineCommand } from "../../utils/defineCommand.js";
 import { stdin as input } from "node:process";
 import {
   AuthClient,
+  assertAccountSwitchAllowed,
   assertOAuthConfiguredOrExit,
   assertPendingCommitWindow,
   claimPendingDeviceLogin,
@@ -139,14 +140,18 @@ async function runDeviceLogin(deviceFlag: boolean): Promise<void> {
   assertOAuthConfiguredOrExit();
   const { trackAuthLoginStarted, trackAuthLoginCompleted, trackAuthLoginFailed, identifyUser } =
     await import("../../telemetry/index.js");
-  trackAuthLoginStarted("device");
-
-  const start = await deviceStartOrReport(trackAuthLoginFailed);
+  const trackStartFailed = (method: "device", reason: "flow_error" | "flow_timeout") => {
+    trackAuthLoginStarted(method);
+    trackAuthLoginFailed(method, reason);
+  };
+  const start = await deviceStartOrReport(trackStartFailed);
+  // A handoff an earlier run already saved is that run's sign-in, not a new attempt.
   if (start.kind === "consumed") {
     const owner = { type: "oauth" as const, login_id: start.loginId };
     printDeviceSignedIn(profileFor(start.credentials, owner) ?? undefined);
     return;
   }
+  trackAuthLoginStarted("device");
   const { pending, started, priorOAuth } = start;
   const issuer = pending ? issuerOf(pending) : captureIssuer();
   let tokens: OAuthTokens | null;
@@ -232,8 +237,18 @@ async function verifyAndSaveDeviceSession(
     return failUnsavedDeviceLogin(tokens, issuer, err, false);
   }
 
+  if (!isManagedCloudSandbox()) {
+    try {
+      await assertAccountSwitchAllowed(user, isUnattended() ? undefined : confirmAccountSwitch);
+    } catch (err) {
+      trackFailure("device", "rejected");
+      return failUnsavedDeviceLogin(tokens, issuer, err, true);
+    }
+  }
+
   try {
     const persistOpts = {
+      issuer,
       ...(priorOAuth ? { priorOAuth } : {}),
       ...(pending
         ? {
@@ -244,11 +259,7 @@ async function verifyAndSaveDeviceSession(
           }
         : {}),
     };
-    if (Object.keys(persistOpts).length > 0) {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, persistOpts);
-    } else {
-      await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started);
-    }
+    await persistVerifiedOAuthSession(tokens, toStoredUserInfo(user), started, persistOpts);
   } catch (err) {
     if (pending) await clearPendingDeviceLogin(pending).catch(() => {});
     trackFailure("device", "flow_error");

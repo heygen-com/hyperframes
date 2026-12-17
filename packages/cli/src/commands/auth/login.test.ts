@@ -102,6 +102,12 @@ const browserAuth = vi.hoisted(() => ({
   }),
 }));
 
+// The device flow's account-switch check: calls are recorded; `io` answers its question from a stream.
+const accountSwitch = vi.hoisted(() => ({
+  calls: 0,
+  io: undefined as { input: NodeJS.ReadableStream; output: NodeJS.WritableStream } | undefined,
+}));
+
 // Whether a person can be asked a question; each test that cares sets it.
 const terminal = vi.hoisted(() => ({ unattended: false }));
 vi.mock("../../utils/attendedTerminal.js", async (orig) => ({
@@ -131,6 +137,15 @@ vi.mock("../../auth/index.js", async (orig) => {
     pollIssuedDeviceAuthorization: deviceAuth.poll,
     persistVerifiedOAuthSession: deviceAuth.persist,
     revokeTokens: deviceAuth.revoke,
+    assertAccountSwitchAllowed: (
+      user: Parameters<typeof actual.assertAccountSwitchAllowed>[0],
+      confirm?: (from: string, to: string, io?: unknown) => Promise<boolean>,
+    ) => {
+      accountSwitch.calls += 1;
+      const io = accountSwitch.io;
+      const ask = confirm && io ? (from: string, to: string) => confirm(from, to, io) : confirm;
+      return actual.assertAccountSwitchAllowed(user, ask);
+    },
     discardIssuedGrant: async (
       tokens: { access_token: string; refresh_token?: string },
       oauth: unknown,
@@ -684,6 +699,7 @@ describe("auth login", () => {
       expect.objectContaining({ access_token: "device-at" }),
       expect.objectContaining({ email: "device@example.com" }),
       started,
+      { issuer: captureIssuer() },
     );
     expect(deviceAuth.revoke).not.toHaveBeenCalled();
     expect(telemetry.trackAuthLoginCompleted).toHaveBeenCalledWith("device", "device@example.com");
@@ -1298,6 +1314,83 @@ describe("auth login", () => {
       .mock.calls.map((call) => call.join(" "))
       .join("\n");
     expect(printed).toContain("Signed in as alice@example.com.");
+  });
+
+  // fails without the fix: returning a sign-in an earlier run saved counted as a new attempt with no end.
+  it("does not count a handed-off sign-in an earlier run saved as a new attempt", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.persist.mockImplementationOnce((...args) =>
+      realPersistVerifiedOAuthSession(...args),
+    );
+    const pendingPath = join(dir, "device-login.json");
+    const realRm = fs.rm.bind(fs);
+    const rmSpy = vi.spyOn(fs, "rm").mockImplementation(async (target, opts) => {
+      if (String(target) === pendingPath)
+        throw Object.assign(new Error("EPERM"), { code: "EPERM" });
+      return await realRm(target, opts);
+    });
+    try {
+      await runCommand({});
+    } finally {
+      rmSpy.mockRestore();
+    }
+    telemetry.trackAuthLoginStarted.mockClear();
+    telemetry.trackAuthLoginCompleted.mockClear();
+    await runCommand({});
+    expect(telemetry.trackAuthLoginStarted).not.toHaveBeenCalled();
+    expect(telemetry.trackAuthLoginCompleted).not.toHaveBeenCalled();
+  });
+
+  describe("a device sign-in for another account than the saved one", () => {
+    beforeEach(async () => {
+      await writeStore({ oauth: { access_token: "bob-at" }, user: { email: "bob@example.com" } });
+      accountSwitch.calls = 0;
+      accountSwitch.io = undefined;
+    });
+
+    async function signInAnswering(typed: string): Promise<void> {
+      terminal.unattended = false;
+      const input = new PassThrough();
+      const output = new PassThrough();
+      output.resume();
+      input.write(typed);
+      accountSwitch.io = { input, output };
+      deviceAuth.persist.mockImplementationOnce((...args) =>
+        realPersistVerifiedOAuthSession(...args),
+      );
+      await runCommand({ device: true }).catch(() => {});
+    }
+
+    // fails without the fix: the device sign-in replaced the saved account without asking.
+    it("asks a person at the terminal and keeps the saved login on a no", async () => {
+      await signInAnswering("n\n");
+      expect(accountSwitch.calls).toBe(1);
+      expect((await readStore()).credentials.user?.email).toBe("bob@example.com");
+      expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+    });
+
+    // fails without the fix: with nobody to ask, the device sign-in replaced the saved account.
+    it("keeps the saved login when nobody at the terminal can be asked", async () => {
+      terminal.unattended = true;
+      deviceAuth.persist.mockImplementationOnce((...args) =>
+        realPersistVerifiedOAuthSession(...args),
+      );
+      await expect(runCommand({ device: true })).rejects.toThrow(CliRuntimeError);
+      expect((await readStore()).credentials.user?.email).toBe("bob@example.com");
+      expect(deviceAuth.revoke).toHaveBeenCalledWith("device-at", expect.anything());
+    });
+
+    it("replaces the saved login without asking in a cloud sandbox", async () => {
+      process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+      await runCommand({});
+      deviceAuth.persist.mockImplementationOnce((...args) =>
+        realPersistVerifiedOAuthSession(...args),
+      );
+      await runCommand({});
+      expect(accountSwitch.calls).toBe(0);
+      expect((await readStore()).credentials.user?.email).toBe("alice@example.com");
+    });
   });
 
   // fails without the fix: the recovered device sign-in was reported as the account of a later API key.
