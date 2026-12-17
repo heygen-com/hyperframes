@@ -190,7 +190,8 @@ RUN bun packages/aws-lambda/scripts/probe-webgpu-adapter.ts \
 FROM beginframe-contract AS runtime
 
 # Copy source for the packages the render path needs, plus the shared post-emit
-# import rewrite their builds run.
+# import rewrite their builds run. Dockerfile.dockerignore must admit each source:
+# CI builds only the stage above, so it won't catch one that is missing here.
 COPY scripts/rewrite-relative-import-extensions.mjs scripts/rewrite-relative-import-extensions.mjs
 COPY packages/core/ packages/core/
 COPY packages/engine/ packages/engine/
