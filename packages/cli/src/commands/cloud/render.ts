@@ -302,6 +302,7 @@ export default defineCommand({
       args.variables,
       args["variables-file"],
       args["strict-variables"] ?? false,
+      asJson,
       project,
       args.composition,
     );
@@ -668,6 +669,7 @@ function resolveVariablesAndValidateIfLocal(
   inline: string | undefined,
   filePath: string | undefined,
   strict: boolean,
+  asJson: boolean,
   source: ProjectInputSource,
   composition: string | undefined,
 ): Record<string, unknown> | undefined {
@@ -681,7 +683,7 @@ function resolveVariablesAndValidateIfLocal(
   const project = resolveProject(source.dir);
   const entryPath = resolvePath(project.dir, composition ?? "index.html");
   const issues = validateVariablesAgainstProject(entryPath, variables);
-  reportVariableIssues(issues, { strict, quiet: false });
+  reportVariableIssues(issues, { strict, quiet: asJson });
   return variables;
 }
 
