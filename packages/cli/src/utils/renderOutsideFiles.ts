@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { c } from "../ui/colors.js";
 import { addOwnProject, isOwnProject } from "./ownProjects.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
@@ -10,7 +11,12 @@ export function outsideAssetsAllowedOrWarn(
 ): boolean {
   if (includeOutsideFiles && !isOwnProject(projectDir) && !addOwnProject(projectDir))
     console.warn(c.warn("  Could not add this project to your own projects for next time."));
-  return outsideAssetsAllowed(projectDir, entryFile, (line) => console.warn(c.warn(`  ${line}`)), {
-    ownProjectsOnly: !includeOutsideFiles,
-  });
+  return outsideAssetsAllowed(
+    projectDir,
+    entryFile,
+    (line) => console.warn(c.warn(`  ${terminalText(line)}`)),
+    {
+      ownProjectsOnly: !includeOutsideFiles,
+    },
+  );
 }
