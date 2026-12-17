@@ -387,13 +387,16 @@ export async function takeHistoryOwnership(
   const release = async (mode?: "movedToTrash") => {
     const retry = !counted;
     if (retry) {
-      if (takersInThisProcess.has(held)) return;
+      if (takersInThisProcess.has(held)) throw new HistoryBusyError(process.pid);
       countTaker(held, 1);
     }
     const atStart = takersInThisProcess.get(held);
-    const stillThisFolder = async () =>
-      (await folderIdentityUnlessGone(home)) === held &&
-      (!retry || takersInThisProcess.get(held) === atStart);
+    const stillThisFolder = async () => {
+      const current = await folderIdentityUnlessGone(home);
+      if (retry && takersInThisProcess.get(held) !== atStart)
+        throw new HistoryBusyError(process.pid);
+      return current === held;
+    };
     try {
       if (mode !== "movedToTrash" && (await stillThisFolder())) {
         if ((await servedBy(file, urlFile, process.pid)) && (await stillThisFolder()))

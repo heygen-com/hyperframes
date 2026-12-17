@@ -1010,13 +1010,43 @@ describe("takeHistoryOwnership when a lock moves or changes hands", () => {
   });
 
   // fails without the fix: the refused read counted as a moved folder, so the release kept owner.pid and resolved.
+  it("keeps a failed release retryable while a waiting claim is in flight", async () => {
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 0);
+    let resume!: () => void;
+    let entered!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    vi.mocked(writeFile).mockImplementationOnce(async (path, data, options) => {
+      entered();
+      await paused;
+      return realWriteFile(path, data, options);
+    });
+    const waiter = takeHistoryOwnership(home, 0);
+    await started;
+    failNextFolderRead("EBUSY");
+    await expect(release()).rejects.toThrow(/EBUSY/);
+    try {
+      await expect(release()).rejects.toThrow(HistoryBusyError);
+    } finally {
+      resume();
+    }
+    await expect(waiter).rejects.toThrow(HistoryBusyError);
+    await release();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+  });
+
   it("lets a new save recover after release failed without letting a late retry take its lock", async () => {
     const home = newHome();
     const first = await takeHistoryOwnership(home, 100);
     failNextFolderRead("EBUSY");
     await expect(first()).rejects.toThrow(/EBUSY/);
     const second = await takeHistoryOwnership(home, 100);
-    await first();
+    await expect(first()).rejects.toThrow(HistoryBusyError);
     expect(existsSync(join(home, "owner.pid"))).toBe(true);
     await second();
   });
