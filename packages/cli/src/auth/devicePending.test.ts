@@ -713,14 +713,14 @@ describe("single-lock devicePending handoff", () => {
       await persistVerifiedOAuthSession(
         {
           access_token: "device-at",
-          expires_at: new Date(now + 31_000).toISOString(),
+          expires_at: new Date(now + 90_000).toISOString(),
           refresh_token: reason === "deadline" ? "rt" : undefined,
         },
         { email: "alice@example.com" },
         started,
         { loginId: claim.pending.loginId },
       );
-      const later = reason === "deadline" ? expiresAt + 60_000 : now + 1_000;
+      const later = reason === "deadline" ? expiresAt + 60_000 : now + 60_000;
       const denied = vi.spyOn(fs, "rm").mockRejectedValueOnce(new Error("permission denied"));
       try {
         await expect(claimPendingDeviceLogin(later)).rejects.toMatchObject({
