@@ -1,0 +1,106 @@
+{
+ "take": "take.wav",
+ "len": 25.87,
+ "segs": [
+  [
+   "Mesh needs three equations.",
+   0.06,
+   1.67
+  ],
+  [
+   "Nodal needs one.",
+   1.83,
+   2.94
+  ],
+  [
+   "Mesh:",
+   3.46,
+   3.97
+  ],
+  [
+   "each loop adds all its resistors,",
+   4.44,
+   6.154
+  ],
+  [
+   "minus each shared one",
+   6.154,
+   7.234
+  ],
+  [
+   "times its neighbour's current,",
+   7.234,
+   8.789
+  ],
+  [
+   "equals its source.",
+   8.789,
+   9.69
+  ],
+  [
+   "Three loops,",
+   9.99,
+   10.96
+  ],
+  [
+   "three",
+   11.41,
+   12.11
+  ],
+  [
+   "equations,",
+   12.36,
+   13.18
+  ],
+  [
+   "solved together:",
+   13.41,
+   14.14
+  ],
+  [
+   "V is six volts.",
+   14.44,
+   15.82
+  ],
+  [
+   "Nodal:",
+   16.3,
+   16.73
+  ],
+  [
+   "every current leaving",
+   17.19,
+   18.56
+  ],
+  [
+   "the top node adds to zero.",
+   18.56,
+   19.84
+  ],
+  [
+   "One equation.",
+   20.16,
+   20.81
+  ],
+  [
+   "V is six volts.",
+   21.18,
+   22.46
+  ],
+  [
+   "Count before you solve.",
+   22.81,
+   24.26
+  ],
+  [
+   "Here,",
+   24.49,
+   24.81
+  ],
+  [
+   "one beats three.",
+   24.99,
+   25.78
+  ]
+ ]
+}

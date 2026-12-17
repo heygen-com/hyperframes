@@ -1,0 +1,5 @@
+FIRST COMMENT (pin it):
+Try it yourself: drag the firing angle and swap the R–L and R–C loads in the MAE Academy circuit lab 👉 <EXACT maeacademy.org circuit-lab deep link — not in the repo, to be filled in>
+
+REPLY LATER WITH THE ANSWER (not in the first comment):
+Answer: α = 60°. With continuous current V_dc ∝ cos α, and cos 60° = 0.5 (0.955 → 0.48 V_pk in the video).

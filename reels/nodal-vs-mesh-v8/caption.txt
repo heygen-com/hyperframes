@@ -1,0 +1,16 @@
+Mesh needs 3 equations. Nodal needs 1. Same circuit, same answer: V = 6 V ⚡
+
+Mesh: three windows, three loop currents. Each loop adds all its resistors, minus each shared one times its neighbour's current:
+8 i₁ − 6 i₂ = 12
+−6 i₁ + 10 i₂ − 4 i₃ = −2
+−4 i₂ + 10 i₃ = 2
+→ i₁ = 3 A, i₂ = 2 A, i₃ = 1 A, so V = 6 (i₁ − i₂) = 6 V.
+
+Nodal: one unknown, the top node voltage. Currents leaving the node sum to zero:
+(V − 12)/2 + V/6 + (V − 2)/4 + V/6 = 0 → 13 V = 78 → V = 6 V.
+
+Count before you solve: nodes − 1, or one per window. Here, one beats three.
+
+Which method do you reach for first? 👇
+
+#circuits #nodalanalysis #meshanalysis #electricalengineering #engineering #mechatronics

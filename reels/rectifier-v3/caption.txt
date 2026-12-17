@@ -1,0 +1,13 @@
+Same thyristor bridge. Two loads. Completely different output ⚡
+
+R–L load: the inductor keeps the current smooth and continuous, so the average voltage follows V_dc = (3/π)·V_pk·cos α. Past 60° the output even dips below zero, yet the current keeps flowing.
+
+R–C load: the capacitor holds the voltage flat near the peak (V_dc ≈ 0.92 V_pk at α = 30°), and the bridge only tops it up in sharp current spikes.
+
+Rule of thumb: an inductor smooths the current, a capacitor smooths the voltage.
+
+(Ideal 3-phase fully controlled bridge, V_pk = peak line voltage; R–L with ωL/R = 4, R–C with ωRC = 15. Every curve is simulated, not sketched.)
+
+Quiz: with the R–L load, at what firing angle does V_dc fall to half its maximum? 👇
+
+#powerelectronics #rectifier #thyristor #electricalengineering #MAEAcademy
