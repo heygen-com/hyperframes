@@ -11,9 +11,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
+import picomatch from "picomatch";
 import ts from "typescript";
+import { parse } from "yaml";
 
 const SETUP = join(import.meta.dirname, "vitest-file-tmp.mjs");
 const RUN_SETUP = join(import.meta.dirname, "vitest-run-tmp.mjs");
@@ -174,48 +176,109 @@ test("a producer test that fails during collection leaves no render or compiler 
   }
 });
 
+const callsVitest = (command) => /(?:^|[\s/])vitest(?:[\s;&|]|$)/.test(command);
+
+function runsVitest(dir, { name, scripts = {} }, steps) {
+  // Producer passes vitest to its mixed test runner as an argument.
+  if (
+    Object.entries(scripts).some(
+      ([key, command]) => /^test(?::|$)/.test(key) && callsVitest(command),
+    )
+  )
+    return true;
+
+  const relative = (path) => path.replace(/^\.\//, "").replace(/\/$/, "");
+  return steps.some((step) => {
+    const run = step.run ?? "";
+    if (!callsVitest(run)) return false;
+    const filter = run.match(/--filter[= ]+['"]?([^'"\s]+)/)?.[1];
+    const paths = run.split(/[\s'";=]+/).map(relative);
+    return (
+      relative(step["working-directory"] ?? "") === dir ||
+      paths.some((part) => part === dir || part.startsWith(dir + "/")) ||
+      Boolean(filter && name && picomatch.isMatch(name, filter))
+    );
+  });
+}
+
+test("Vitest discovery does not depend on a config already existing", () => {
+  const dir = "packages/example";
+  const pkg = { name: "@hyperframes/example" };
+  assert.ok(runsVitest(dir, { scripts: { test: "vitest run --passWithNoTests" } }, []));
+  assert.ok(runsVitest(dir, pkg, [{ run: "bun x vitest run", "working-directory": dir }]));
+  assert.ok(runsVitest(dir, pkg, [{ run: "bun --cwd ./packages/example x vitest run" }]));
+  assert.ok(
+    runsVitest(dir, pkg, [{ run: "bun --filter '@hyperframes/{example,other}' vitest run" }]),
+  );
+  assert.equal(
+    runsVitest(dir, { scripts: { test: "bun test" } }, [
+      { run: "cd packages/other && vitest run" },
+    ]),
+    false,
+  );
+});
+
 // Loading configs would run their startup code, including changing HOME in the CLI.
+function testSettings(root, file) {
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(join(root, file), "utf8"),
+    ts.ScriptTarget.Latest,
+  );
+  const settings = new Map();
+  function visit(node) {
+    if (
+      ts.isPropertyAssignment(node) &&
+      node.name.getText(source) === "test" &&
+      ts.isObjectLiteralExpression(node.initializer)
+    ) {
+      for (const property of node.initializer.properties) {
+        if (ts.isPropertyAssignment(property))
+          settings.set(property.name.getText(source), property.initializer);
+      }
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  source.statements.filter(ts.isExportAssignment).forEach(visit);
+  return settings;
+}
+
+function hasSetup(settings, key, name) {
+  const entry = settings.get(key);
+  if (!entry) return false;
+  const hooks = ts.isArrayLiteralExpression(entry) ? entry.elements : [entry];
+  return hooks.some((hook, index) => {
+    if (key === "setupFiles" && index !== 0) return false;
+    // Producer resolves its paths with fileURLToPath(new URL(...)) for external roots.
+    const url = ts.isCallExpression(hook) && hook.arguments[0];
+    const path = url && ts.isNewExpression(url) ? url.arguments?.[0] : hook;
+    return path && ts.isStringLiteralLike(path) && path.text === "../../scripts/" + name;
+  });
+}
+
 test("each package Vitest config registers both temporary directory hooks", () => {
   const root = join(import.meta.dirname, "..");
-  const configs = globSync("packages/*/vitest.config.{ts,js,mts,mjs,cts,cjs}", { cwd: root });
-  assert.ok(configs.length > 0);
+  const workflow = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8"));
+  const steps = Object.values(workflow.jobs).flatMap((job) => job.steps ?? []);
   const missing = [];
-  for (const file of configs) {
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(join(root, file), "utf8"),
-      ts.ScriptTarget.Latest,
-    );
-    const settings = new Map();
-    function visit(node) {
-      if (
-        ts.isPropertyAssignment(node) &&
-        node.name.getText(source) === "test" &&
-        ts.isObjectLiteralExpression(node.initializer)
-      ) {
-        for (const property of node.initializer.properties) {
-          if (ts.isPropertyAssignment(property))
-            settings.set(property.name.getText(source), property.initializer);
-        }
-        return;
-      }
-      ts.forEachChild(node, visit);
+  const manifests = globSync("packages/*/package.json", { cwd: root });
+  assert.ok(manifests.length > 0);
+  for (const manifest of manifests) {
+    const dir = dirname(manifest).replaceAll("\\", "/");
+    const pkg = JSON.parse(readFileSync(join(root, manifest), "utf8"));
+    if (!runsVitest(dir, pkg, steps)) continue;
+    const [file] = globSync(dir + "/vitest.config.{ts,js,mts,mjs,cts,cjs}", { cwd: root });
+    if (!file) {
+      missing.push(dir + " runs Vitest without a vitest.config");
+      continue;
     }
-    source.statements.filter(ts.isExportAssignment).forEach(visit);
+    const settings = testSettings(root, file);
     for (const [key, name] of [
       ["globalSetup", "vitest-run-tmp.mjs"],
       ["setupFiles", "vitest-file-tmp.mjs"],
     ]) {
-      const entry = settings.get(key);
-      const hooks = !entry ? [] : ts.isArrayLiteralExpression(entry) ? entry.elements : [entry];
-      const registered = hooks.some((hook, index) => {
-        if (key === "setupFiles" && index !== 0) return false;
-        // Producer resolves its paths with fileURLToPath(new URL(...)) for external roots.
-        const url = ts.isCallExpression(hook) && hook.arguments[0];
-        const path = url && ts.isNewExpression(url) ? url.arguments?.[0] : hook;
-        return path && ts.isStringLiteralLike(path) && path.text === "../../scripts/" + name;
-      });
-      if (!registered) missing.push(file + " needs " + key + " for " + name);
+      if (!hasSetup(settings, key, name)) missing.push(file + " needs " + key + " for " + name);
     }
   }
   assert.deepEqual(missing, []);
