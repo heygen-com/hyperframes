@@ -454,7 +454,7 @@ export function stagedSize(file: StagedFile): number {
   return Buffer.isBuffer(file) ? file.byteLength : file.size;
 }
 
-function assertSame(file: DiskFile, now: Stats | undefined): void {
+export function assertSame(file: DiskFile, now: Stats | undefined): void {
   if (now?.size !== file.size || now.mtimeMs !== file.mtimeMs) {
     throw new Error(`${file.absPath} changed on disk while it was being prepared. Run it again.`);
   }

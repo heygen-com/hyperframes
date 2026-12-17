@@ -70,21 +70,21 @@ export const OFFLOAD_MIN_BYTES = 5 * 1024 * 1024;
 const OFFLOAD_CONCURRENCY = 8;
 
 const MiB = 1024 * 1024;
-const AUDIO_MAX_BYTES = 1_500_000_000;
+const MEDIA_MAX_BYTES = 2 ** 31;
 export const CACHE_CHECK_TIMEOUT_MS = 10_000;
 
 // What POST /v3/assets/direct-uploads takes as-is, and its per-type cap.
 const ACCEPTED: Record<string, { contentType: string; maxBytes: number }> = {
-  ".mp4": { contentType: "video/mp4", maxBytes: 200 * MiB },
-  ".m4v": { contentType: "video/mp4", maxBytes: 200 * MiB },
-  ".mov": { contentType: "video/quicktime", maxBytes: 200 * MiB },
-  ".webm": { contentType: "video/webm", maxBytes: 200 * MiB },
+  ".mp4": { contentType: "video/mp4", maxBytes: MEDIA_MAX_BYTES },
+  ".m4v": { contentType: "video/mp4", maxBytes: MEDIA_MAX_BYTES },
+  ".mov": { contentType: "video/quicktime", maxBytes: MEDIA_MAX_BYTES },
+  ".webm": { contentType: "video/webm", maxBytes: MEDIA_MAX_BYTES },
   ".png": { contentType: "image/png", maxBytes: 200 * MiB },
   ".jpg": { contentType: "image/jpeg", maxBytes: 200 * MiB },
   ".jpeg": { contentType: "image/jpeg", maxBytes: 200 * MiB },
   ".webp": { contentType: "image/webp", maxBytes: 200 * MiB },
-  ".wav": { contentType: "audio/wav", maxBytes: AUDIO_MAX_BYTES },
-  ".mp3": { contentType: "audio/mpeg", maxBytes: AUDIO_MAX_BYTES },
+  ".wav": { contentType: "audio/wav", maxBytes: MEDIA_MAX_BYTES },
+  ".mp3": { contentType: "audio/mpeg", maxBytes: MEDIA_MAX_BYTES },
 };
 
 /** Visually lossless re-encodes for media the asset API refuses or caps. Quality lives here. */
@@ -169,7 +169,7 @@ export interface OffloadOptions {
   /** Media leaves the zip, largest first, only while the zip is over this; absent, all used media leaves. */
   zipBudgetBytes?: number;
   /** Runs once candidates are planned, on the projected post-offload archive, before any upload or encode. */
-  beforeUpload?: (projectedFileMap: Map<string, StagedFile>) => void;
+  beforeUpload?: (projectedFileMap: Map<string, StagedFile>) => void | Promise<void>;
 }
 
 export interface ReencodeProgress {
@@ -1048,7 +1048,7 @@ async function uploadLargestWhileOver(
 ): Promise<void> {
   const planned = await planLargestWhileOver(ctx, referenced, zipped, budget);
   if (ctx.opts.upload && ctx.opts.beforeUpload && planned.length > 0) {
-    ctx.opts.beforeUpload(projectAfterOffload(ctx, planned));
+    await ctx.opts.beforeUpload(projectAfterOffload(ctx, planned));
   }
   const items = await runWithConcurrencyLimit(planned, OFFLOAD_CONCURRENCY, async (entry) => {
     const item = await executePlannedOffload(ctx, entry);
@@ -1083,6 +1083,20 @@ function dropReplacedFiles(
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+// A comment can mention a removed clip. Keep comment-like strings in scripts and attributes.
+function withoutHtmlComments(html: string): string {
+  const { document } = parseHTML(html);
+  for (const root of [...document.childNodes]) {
+    if (root.nodeType === 8) root.remove();
+    if (root.nodeType !== 1) continue;
+    const walker = document.createTreeWalker(root, 128 /* SHOW_COMMENT */);
+    const comments = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) comments.push(node);
+    for (const comment of comments) comment.parentNode?.removeChild(comment);
+  }
+  return document.toString();
+}
+
 function namesFile(text: string, path: string): boolean {
   const tokens = text.match(new RegExp(`[\\w./-]*${escapeRegExp(basename(path))}`, "g")) ?? [];
   return tokens.some((token) => {
@@ -1105,7 +1119,11 @@ function isStillMentioned(
   for (const [entryPath, content] of fileMap) {
     const contentText = textOf(entryPath, content);
     if (entryPath === path || !contentText?.includes(name)) continue;
-    if (namesFile(withoutUrls(contentText), path)) return true;
+    const visible =
+      /\.html?$/i.test(entryPath) && contentText.includes("<!--")
+        ? withoutHtmlComments(contentText)
+        : contentText;
+    if (namesFile(withoutUrls(visible), path)) return true;
   }
   return false;
 }

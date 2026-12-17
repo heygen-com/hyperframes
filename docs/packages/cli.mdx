@@ -3308,7 +3308,7 @@ script and JSON file points at the asset URL instead; your project files are not
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
 Media the asset API does not take as is is converted on your machine first,
-which needs ffmpeg: video (for example MKV, or over 200 MB) and audio (for
+which needs ffmpeg: video (for example MKV, or over 2 GiB) and audio (for
 example FLAC or M4A) at visually lossless quality, still images such as AVIF to
 PNG, and animated GIFs of 5 MB or more in the entry composition to the same
 seekable video the renderer makes from them. A video or audio file that has to
@@ -3325,7 +3325,8 @@ once per whole percent, so a wrapper can tell a long encode from a stalled one. 
 file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
 about once a second.
 
-The zip has to come in under 200 MB — the direct-upload cap — or the command
+The CLI aims for 190 MiB by moving media to assets. It streams larger projects
+through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
 authenticating, uploading, or starting anything. Under `--json` that size comes

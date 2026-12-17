@@ -729,6 +729,23 @@ describe("offloadHeavyMedia", () => {
     expect(bytesMatchExtension(".jpg", HEADERS[".png"]!)).toBe(false);
   });
 
+  it.each(["mp4", "mp3"])("uploads a %s at the 2 GiB limit without converting it", async (ext) => {
+    const name = "long." + ext;
+    const dir = project({
+      "index.html": html(
+        `<${ext === "mp4" ? "video" : "audio"} src="${name}"></${ext === "mp4" ? "video" : "audio"}>`,
+      ),
+      [name]: HEAVY,
+    });
+    truncateSync(join(dir, name), 2 ** 31);
+    const report = await offloadHeavyMedia(dir, stagePublishFiles(dir, OFFLOAD_MIN_BYTES), {
+      apiBaseUrl: "https://api.example",
+      cachePath: cachePath(),
+      reencoder: { choose: async () => null, run: vi.fn() },
+    });
+    expect(report).toMatchObject([{ path: name, action: "upload" }]);
+  });
+
   it("fails naming the file when a re-encode is still over the asset cap", async () => {
     const dir = project({
       "index.html": html(`<video src="long.mkv"></video>`),
@@ -737,7 +754,7 @@ describe("offloadHeavyMedia", () => {
     const reencoder: Reencoder = {
       choose: async () => "video",
       run: async () => ({
-        bytes: { byteLength: 201 * 1024 * 1024 } as Uint8Array,
+        bytes: { byteLength: 2049 * 1024 * 1024 } as Uint8Array,
         filename: "long.mp4",
         contentType: "video/mp4",
       }),
@@ -751,7 +768,7 @@ describe("offloadHeavyMedia", () => {
         reencoder,
         cachePath: cachePath(),
       }),
-    ).rejects.toThrow(/^long\.mkv is 201(\.0)? MB after re-encoding/);
+    ).rejects.toThrow(/^long\.mkv is 2049(\.0)? MB after re-encoding/);
     expect(upload).not.toHaveBeenCalled();
   });
 
