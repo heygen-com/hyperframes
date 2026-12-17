@@ -149,6 +149,7 @@ export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): voi
 const COMPOSITION_HOST = "[data-composition-src], [data-composition-id], [data-composition-file]";
 
 export function silentVideoSection(element: Element): Element | null {
+  if (isWebKit()) return null;
   if (element.localName !== "video" || !element.hasAttribute("muted")) return null;
   if (!element.hasAttribute("data-hf-auto-start") || element.getAttribute("data-start") !== "0")
     return null;

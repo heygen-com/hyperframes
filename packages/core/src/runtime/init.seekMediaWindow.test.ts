@@ -324,3 +324,11 @@ it("starts learning a deferred video's length when an edit refers to it", async 
   await window.__player!.seek(1);
   expect(video.preload).toBe("metadata");
 });
+
+it("keeps WebKit on its existing load path because it cannot release buffered videos", () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (Macintosh) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+  );
+  const at = sections([60]);
+  expect(at(60).video.networkState).toBe(2);
+});
