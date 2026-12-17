@@ -142,10 +142,17 @@ describe("system font weights and styles", () => {
   });
 
   it("find a compound weight after a width word", () => {
-    const files = ["Hf Acme Display SemiBold.ttf", "Hf Acme Display SemiBold Italic.ttf"];
-    expect(facesOf("Hf Acme Display SemiBold", files)).toEqual([
-      "Hf Acme Display SemiBold Italic.ttf 600 italic",
-      "Hf Acme Display SemiBold.ttf 600 normal",
+    const files = ["Hf Orbit Display SemiBold.ttf", "Hf Orbit Display SemiBold Italic.ttf"];
+    expect(facesOf("Hf Orbit Display SemiBold", files)).toEqual([
+      "Hf Orbit Display SemiBold Italic.ttf 600 italic",
+      "Hf Orbit Display SemiBold.ttf 600 normal",
+    ]);
+  });
+
+  it("use a weight after the requested name before a weight inside it", () => {
+    expect(facesOf("Hf Orbit Black", ["Hf Orbit Black.ttf", "Hf Orbit Black Bold.ttf"])).toEqual([
+      "Hf Orbit Black Bold.ttf 700 normal",
+      "Hf Orbit Black.ttf 900 normal",
     ]);
   });
 

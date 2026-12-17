@@ -243,7 +243,14 @@ function collectCandidatesFromDir(dir: string, targetFamily: string, depth = 0):
     if (!namedByFamily && !(targetFamily.startsWith(`${family} `) && longer.includes(suffix)))
       return [];
     const format = extensionToFormat(fileName.match(FONT_EXT_RE)?.[1] ?? "ttf");
-    return [{ path, format, ...inferWeightAndStyle(fileName), namedByFamily }];
+    return [
+      {
+        path,
+        format,
+        ...inferWeightAndStyle(fileName, namedByFamily ? "" : suffix),
+        namedByFamily,
+      },
+    ];
   });
 }
 
@@ -304,12 +311,18 @@ export interface LocatedFontVariant extends LocatedFont {
   face?: number;
 }
 
-function inferWeightAndStyle(fileName: string): { weight: string; style: "normal" | "italic" } {
+function inferWeightAndStyle(
+  fileName: string,
+  matchedSuffix: string,
+): { weight: string; style: "normal" | "italic" } {
   const styleWords = familyAndStyleWords(fileName.replace(FONT_EXT_RE, "")).style.join("");
   const style =
     styleWords.includes("italic") || styleWords.includes("oblique") ? "italic" : "normal";
-  for (const [token, weight] of WEIGHT_TOKENS_REGULAR_LAST_THEN_LONGEST) {
-    if (styleWords.includes(token)) return { weight, style };
+  // An explicit weight after the requested family outranks one in its name, as in Acme Black Bold.
+  for (const words of [styleWords.slice(matchedSuffix.length), matchedSuffix]) {
+    for (const [token, weight] of WEIGHT_TOKENS_REGULAR_LAST_THEN_LONGEST) {
+      if (words.includes(token)) return { weight, style };
+    }
   }
   return { weight: "400", style };
 }
@@ -373,8 +386,10 @@ function buildInnerNameIndex(): Map<string, LocatedFontVariant[]> {
 }
 
 function regularAndBold(variants: LocatedFontVariant[]): LocatedFontVariant[] {
+  const upright = variants.filter((v) => v.style === "normal");
+  const pool = upright.length ? upright : variants;
   const nearest = (target: number) =>
-    variants.reduce<LocatedFontVariant | undefined>(
+    pool.reduce<LocatedFontVariant | undefined>(
       (best, v) =>
         !best || Math.abs(Number(v.weight) - target) < Math.abs(Number(best.weight) - target)
           ? v

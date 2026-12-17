@@ -97,6 +97,21 @@ describe("locateSystemFontVariants by the names inside the file", () => {
     ).toEqual(["400", "600", "700"]);
   });
 
+  it("fills in upright bold even if the italic face comes first", () => {
+    const families = ["Hf Nimbus"];
+    writeFileSync(
+      join(fonts, "Hf Nimbus-Bold-Italic.ttf"),
+      makeSfnt({ families, weight: 700, italic: true }),
+    );
+    writeFileSync(join(fonts, "Hf Nimbus-Rg.ttf"), makeSfnt({ families, weight: 400 }));
+    writeFileSync(join(fonts, "Hf Nimbus-ZBd.ttf"), makeSfnt({ families, weight: 700 }));
+    expect(
+      locateSystemFontVariants("Hf Nimbus", INNER)
+        .map((v) => v.weight + v.style)
+        .sort(),
+    ).toEqual(["400normal", "700italic", "700normal"]);
+  });
+
   it("keeps every weight found by family instead of the inner names' regular and bold", () => {
     for (const [word, weight] of [
       ["Light", 300],
