@@ -1,0 +1,26 @@
+# The image's build context: only these paths reach a COPY, so naming anything else fails the build.
+# CI's gcp_beginframe filter must cover each one (scripts/check-gcp-beginframe-filter.test.mjs).
+*
+!package.json
+!bun.lock
+!scripts/package-subpaths.mjs
+!scripts/tsc-build.mjs
+!scripts/rewrite-relative-import-extensions.mjs
+!packages/aws-lambda/package.json
+!packages/aws-lambda/scripts/probe-beginframe.ts
+!packages/aws-lambda/scripts/probe-webgpu-adapter.ts
+!packages/cli/package.json
+!packages/inspector/package.json
+!packages/player/package.json
+!packages/shader-transitions/package.json
+!packages/studio/package.json
+!packages/core/
+!packages/engine/
+!packages/gcp-cloud-run/
+!packages/lint/
+!packages/parsers/
+!packages/producer/
+!packages/sdk/
+!packages/sdk-playground/
+!packages/share/
+!packages/studio-server/
