@@ -67,8 +67,6 @@ export function isUnresolvedAssetPlaceholder(rawSrc: string): boolean {
   return UPPER_PLACEHOLDER.test(rawSrc.trim()) || hasUnresolvedTemplatingToken(rawSrc);
 }
 
-// Test the whole token before comparing its start to the first query or fragment delimiter.
-// A question mark inside a template expression does not end the pathname.
 export function isUnresolvedAssetPath(rawSrc: string): boolean {
   const src = rawSrc.trim();
   const path = cleanAssetUrl(src);
