@@ -33,6 +33,15 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   let heldElsewhere = false;
   let holder: { pid: number; judgedAt: number } | null = null;
 
+  const noteFailedOpen = (error: unknown) => {
+    const pid = error instanceof HistoryBusyError ? error.pid : null;
+    const busy = pid !== null || (heldElsewhere && lockBusyOnWindows(error));
+    if (!busy || !heldElsewhere)
+      console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
+    heldElsewhere = busy;
+    holder = pid === null ? null : { pid, judgedAt: performance.now() };
+    if (busy || error instanceof HistoryClosedError) histories.forget(projectDir);
+  };
   const open = async (): Promise<ProjectHistory | null> => {
     try {
       const history = await openProjectHistory({
@@ -45,13 +54,7 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
       holder = null;
       return history;
     } catch (error) {
-      const busy = error instanceof HistoryBusyError || (heldElsewhere && lockBusyOnWindows(error));
-      if (!busy || !heldElsewhere)
-        console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-      heldElsewhere = busy;
-      holder =
-        error instanceof HistoryBusyError ? { pid: error.pid, judgedAt: performance.now() } : null;
-      if (busy || error instanceof HistoryClosedError) histories.forget(projectDir);
+      noteFailedOpen(error);
       return null;
     }
   };
