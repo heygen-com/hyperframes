@@ -2056,6 +2056,7 @@ class HyperframesPlayer extends HTMLElement {
     const askAgain = this._timelineHeldForLoad;
     this._awaitingLoad = false;
     this._timelineHeldForLoad = false;
+    this.probe.loadedBeforeRuntime();
     const doc = this._getSameOriginIframeDocument();
     if (this._ready && doc === this._readyDocument) {
       // Its asset wait scanned at DOMContentLoaded; a script may have added first-frame media since.

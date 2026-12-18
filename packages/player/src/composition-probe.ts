@@ -104,6 +104,7 @@ export class CompositionProbe {
   private _preparedDocumentUnwritten = false;
   private _frameError: string | null = null;
   private _awaitingRuntime = false;
+  private _awaitingLoad = false;
 
   get failed(): boolean {
     if (this._failure === null || this._failure.deadline) return false;
@@ -123,6 +124,7 @@ export class CompositionProbe {
     this._timedFromNavigation = true;
     this._frameError = null;
     this._awaitingRuntime = false;
+    this._awaitingLoad = true;
     this._endPreparation();
     this._beforeLoadTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
@@ -131,8 +133,14 @@ export class CompositionProbe {
     const watching = this._interval !== null || this._awaitingRuntime;
     if (this._frameError !== null || (!this._navigationPending && !watching)) return;
     this._frameError = firstAuthorError([value]);
-    if (this._frameError !== null && watching)
-      this._settle({ kind: "error", message: this._frameError });
+    if (this._frameError === null || !watching) return;
+    // Held until the load, as for a frame the player reads: the film may still boot past its script's error.
+    if (this._awaitingRuntime && this._awaitingLoad) {
+      const left = Math.max(0, this._limitMs - (performance.now() - this._startedAt));
+      this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(), left);
+      return;
+    }
+    this._settle({ kind: "error", message: this._frameError });
   }
 
   showBeforeRuntimeUnlessBroken(): boolean {
@@ -140,6 +148,12 @@ export class CompositionProbe {
     this.stop();
     this._awaitingRuntime = true;
     return true;
+  }
+
+  /** At the load or its time limit, a held error fails at the next poll unless the runtime reports. */
+  loadedBeforeRuntime(): void {
+    this._awaitingLoad = false;
+    if (this._awaitingRuntime && this._frameError !== null) this.start();
   }
 
   markPreparation(): void {

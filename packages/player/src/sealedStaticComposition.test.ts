@@ -102,6 +102,53 @@ describe("a sealed film whose runtime boots late", () => {
     expect(events).toEqual(["ready", `error ${THROWN}`]);
   });
 
+  // fails without the fix: the player failed on the posted error at once, though the film went on to boot; an unsealed
+  // player first looks for errors after the load, so the same film loaded.
+  it("loads a film whose script threw before the page's load when its runtime still reports by then", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    postTimeline();
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
+    expect(player.duration).toBe(6);
+  });
+
+  it("loads that film when its runtime reports right after the load, before the first poll", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    player._onIframeLoad();
+    postTimeline();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]);
+  });
+
+  it("fails that film at the first poll after the load when its runtime never reports", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    expect(events).toEqual(["ready"]);
+    player._onIframeLoad();
+    vi.advanceTimersByTime(200);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  it("fails that film at the load limit when its page never finishes loading", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    vi.advanceTimersByTime(LIMIT - 1);
+    expect(events).toEqual(["ready"]);
+    vi.advanceTimersByTime(201);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
   it("ignores an error once its runtime has reported, as an unsealed player does", () => {
     const { events, postStatic, postError, postTimeline } = framedPlayer();
     postStatic();
