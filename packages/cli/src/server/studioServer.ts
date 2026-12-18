@@ -54,7 +54,6 @@ import {
   previewAllowedHostsFromEnv,
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
-import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
 import {
@@ -91,6 +90,8 @@ import {
   type RenderJobState,
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
+  createHeldHistory,
+  openProjectHistory,
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
@@ -545,7 +546,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return cachedProjectSignature;
   };
 
-  const history = createPreviewHistory({
+  const history = createHeldHistory({
+    openHistory: openProjectHistory,
     projectDir,
     historyRoot:
       options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
@@ -587,6 +589,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const adapter: PreviewApiAdapter = {
     history: () => (hostAppOwnsHistory ? null : history.get()),
+    historyState: () => (hostAppOwnsHistory ? null : history.state()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
     // otherwise honor the project's hyperframes.json media.autoProxy so every

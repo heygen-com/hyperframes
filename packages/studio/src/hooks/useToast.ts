@@ -37,6 +37,16 @@ export function useToast() {
     [clearTimer],
   );
 
+  const dismissToastsSaying = useCallback(
+    (message: string) => {
+      setToasts((prev) => {
+        for (const shown of prev) if (shown.message === message) clearTimer(shown.id);
+        return prev.filter((shown) => shown.message !== message);
+      });
+    },
+    [clearTimer],
+  );
+
   const showToast = useCallback(
     (message: string, tone: AppToast["tone"] = "error"): number => {
       const id = nextToastId++;
@@ -65,5 +75,5 @@ export function useToast() {
     timersRef.current.clear();
   });
 
-  return { toasts, showToast, dismissToast };
+  return { toasts, showToast, dismissToast, dismissToastsSaying };
 }

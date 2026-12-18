@@ -2471,6 +2471,8 @@ export interface ProjectHistoryView {
   list(): HistoryListItem[];
   peek(point: string): Record<string, string> | null;
   readBlob(hash: string): Promise<Buffer>;
+  /** What Cmd+Z (back) or Cmd+Shift+Z (forward) would revert for `who`, from the log as it stands. */
+  next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
 }
 
 /** Reads only: takes no lock and files, prunes or writes nothing; an owner's half-appended last line is skipped. */
@@ -2491,6 +2493,12 @@ export async function readProjectHistory(
   return {
     list: () => listOf(log),
     peek: (point) => peekOf(log, point),
+    next: (direction, who) =>
+      stepTarget(
+        log.entries,
+        direction,
+        (entry) => sameWho(entry.who, who) || sameWho(entry.who, OUTSIDE),
+      ),
     readBlob: async (hash) => {
       if (!home || !namesBlob(log, hash)) throw new Error("That is not a history blob.");
       return readBlob(join(home, "blobs"), hash);

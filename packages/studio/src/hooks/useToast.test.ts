@@ -40,3 +40,13 @@ it("shows a repeated error once, and a different error beside it", async () => {
   act(() => hook().dismissToast(hook().toasts[1]!.id));
   expect(hook().toasts.map((toast) => toast.message)).toEqual(["Redo failed: busy"]);
 });
+
+it("dismisses every toast saying a message and leaves the others", async () => {
+  const hook = await toaster();
+  act(() => {
+    hook().showToast("Another app is using the history", "error");
+    hook().showToast("Redo failed: busy", "error");
+  });
+  act(() => hook().dismissToastsSaying("Another app is using the history"));
+  expect(hook().toasts.map((toast) => toast.message)).toEqual(["Redo failed: busy"]);
+});

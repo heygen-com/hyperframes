@@ -1,0 +1,131 @@
+import { basename } from "node:path";
+import { terminalText } from "@hyperframes/core/terminal-text";
+import { HISTORY_HELD_ELSEWHERE, type HistoryHeldElsewhere } from "./heldElsewhere.js";
+import { historyCache } from "./historyCache.js";
+import { recordedHistoryDir } from "./historyId.js";
+import { liveHolder, lockBusyOnWindows, namesLiveOwner } from "./ownerLock.js";
+import {
+  openProjectHistory,
+  readProjectHistory,
+  type ProjectHistory,
+  type ProjectHistoryView,
+} from "./projectHistory.js";
+
+/** Between these, a holder is told from its pid alone: proving which process has that pid can start another one. */
+const JUDGE_HOLDER_EVERY_MS = 30_000;
+/** How long after a confirmed holder a refused lock file on Windows still reads as that holder letting go. */
+const RELEASING_MS = 10_000;
+
+/** What a project's history is right now, found without opening it: held by another app, free, or open here. */
+export type HistoryState =
+  | { state: "held" }
+  | { state: "free"; view: ProjectHistoryView }
+  | { state: "open"; history: ProjectHistory };
+
+export interface HeldHistoryOptions {
+  projectDir: string;
+  historyRoot: string;
+  ownerUrl?: () => string | undefined;
+  openHistory?: typeof openProjectHistory;
+}
+
+export interface HeldHistory {
+  /** The history, opened on first use; held when another process keeps it, null when none can be kept here. */
+  get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
+  /** Held, free or open, without opening anything. */
+  state(): Promise<HistoryState | null>;
+  noteChange(path: string): void;
+  close(): Promise<unknown>;
+}
+
+// By name: a dev server's engine is its own module copy, so its error classes are not this import's.
+const named = (error: unknown, name: string) => error instanceof Error && error.name === name;
+const holderPid = (error: unknown): number | null => {
+  const pid = named(error, "HistoryBusyError") ? (error as { pid?: unknown }).pid : null;
+  return typeof pid === "number" ? pid : null;
+};
+const namesLockFile = (error: unknown) =>
+  String((error as { path?: unknown }).path ?? "").endsWith("owner.pid");
+
+/** A failed open stays off for this run; one another process was holding is tried again on the next request. */
+export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
+  const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory } = options;
+  let heldElsewhere = false;
+  let holder: { pid: number; judgedAt: number } | null = null;
+  let lastHeldAt = Number.NEGATIVE_INFINITY;
+
+  const stillReleasing = (error: unknown) =>
+    heldElsewhere &&
+    lockBusyOnWindows(error) &&
+    (namesLockFile(error) || performance.now() - lastHeldAt < RELEASING_MS);
+
+  const reportFailedOpen = (error: unknown, busy: boolean, releasing: boolean) => {
+    if (releasing)
+      console.warn(
+        `[studio] Project history still looks held by another app: ${terminalText(String(error))}`,
+      );
+    else if (!busy || !heldElsewhere)
+      console.warn(
+        `[studio] Project history is off for ${basename(projectDir)}: ${terminalText(String(error))}`,
+      );
+  };
+  const noteFailedOpen = (error: unknown) => {
+    const pid = holderPid(error);
+    const releasing = pid === null && stillReleasing(error);
+    const busy = pid !== null || releasing;
+    reportFailedOpen(error, busy, releasing);
+    heldElsewhere = busy;
+    if (pid !== null) lastHeldAt = performance.now();
+    holder = pid === null ? null : { pid, judgedAt: performance.now() };
+    if (busy || named(error, "HistoryClosedError")) histories.forget(projectDir);
+  };
+  const open = async (): Promise<ProjectHistory | null> => {
+    try {
+      const history = await openHistory({
+        projectDir,
+        historyRoot,
+        ownerWaitMs: heldElsewhere ? 0 : undefined,
+        ownerUrl: ownerUrl?.(),
+      });
+      heldElsewhere = false;
+      holder = null;
+      return history;
+    } catch (error) {
+      noteFailedOpen(error);
+      return null;
+    }
+  };
+  const histories = historyCache(open);
+
+  const sameHolder = async () => {
+    if (!holder || performance.now() - holder.judgedAt >= JUDGE_HOLDER_EVERY_MS) return false;
+    const { pid } = holder;
+    const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
+    return home !== null && namesLiveOwner(home, pid);
+  };
+
+  return {
+    get: async () => {
+      if (await sameHolder()) return HISTORY_HELD_ELSEWHERE;
+      return (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
+    },
+    state: async () => {
+      const opened = await histories.peek(projectDir)?.catch(() => null);
+      if (opened && !(await opened.replacedNow())) return { state: "open", history: opened };
+      if (await sameHolder()) return { state: "held" };
+      const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
+      const pid = home ? await liveHolder(home).catch(() => null) : null;
+      if (pid !== null) {
+        holder = { pid, judgedAt: performance.now() };
+        lastHeldAt = performance.now();
+        return { state: "held" };
+      }
+      const view = await readProjectHistory({ projectDir, historyRoot }).catch(() => null);
+      return view ? { state: "free", view } : null;
+    },
+    noteChange: (path) => {
+      void histories.peek(projectDir)?.then((history) => history?.noteChange(path));
+    },
+    close: histories.closeAll,
+  };
+}

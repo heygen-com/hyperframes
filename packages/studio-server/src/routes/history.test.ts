@@ -22,6 +22,7 @@ import {
   type HistoryHeldElsewhere,
 } from "../history/heldElsewhere";
 import { START } from "../history/historyLog";
+import { createHeldHistory } from "../history/heldHistory";
 import { historyCache } from "../history/historyCache";
 import { createProjectSignature, resolveProjectSignature } from "../helpers/projectSignature";
 import type { StudioApiAdapter } from "../types";
@@ -592,6 +593,45 @@ describe("history routes", () => {
       status,
       { error: HELD_ELSEWHERE_MESSAGE, heldElsewhere: true },
     ]);
+  });
+
+  it("answers the state route held, free and open without opening a history the host has not opened", async () => {
+    const projectDir = tempDir("hf-history-routes-state-");
+    writeFileSync(join(projectDir, "index.html"), "A");
+    const historyRoot = tempDir("hf-history-routes-state-root-");
+    const owner = await openProjectHistory({ projectDir, historyRoot });
+    writeFileSync(join(projectDir, "index.html"), "B");
+    await owner.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+    await owner.close();
+    const kept = createHeldHistory({ projectDir, historyRoot });
+    cleanup.push(() => kept.close());
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history: () => kept.get(),
+      historyState: () => kept.state(),
+    } as unknown as StudioApiAdapter);
+    const state = async () => (await api.request("/projects/demo/history/state")).json();
+
+    expect(await state()).toMatchObject({
+      state: "free",
+      back: { label: "Undo", paths: ["index.html"] },
+      forward: null,
+    });
+    const other = await openProjectHistory({ projectDir, historyRoot });
+    expect(await state()).toEqual({ state: "held" });
+    await other.close();
+
+    expect(await state()).toMatchObject({ state: "free" });
+    await api.request("/projects/demo/history/step", {
+      method: "POST",
+      body: JSON.stringify({ direction: "back" }),
+    });
+    expect(await state()).toMatchObject({
+      state: "open",
+      back: null,
+      forward: { label: "Undid: Moved Title" },
+    });
   });
 
   it("say why when the project's history cannot open, on every route", async () => {

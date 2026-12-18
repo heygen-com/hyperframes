@@ -7,7 +7,13 @@ import {
   type HistoryWindow,
   type ProjectHistory,
 } from "../history/projectHistory.js";
-import { stepPaths, type HistoryWho, type HistoryTarget } from "../history/historyLog.js";
+import {
+  stepPaths,
+  type HistoryEntry,
+  type HistoryWho,
+  type HistoryTarget,
+} from "../history/historyLog.js";
+import type { HistoryState } from "../history/heldHistory.js";
 import { HistoryBusyError } from "../history/ownerLock.js";
 import { HELD_ELSEWHERE_MESSAGE, HISTORY_HELD_ELSEWHERE } from "../history/heldElsewhere.js";
 
@@ -102,6 +108,24 @@ function nextStep(history: ProjectHistory, direction: "back" | "forward") {
   return { id: target.id, label: target.label, endedAt: target.endedAt, paths };
 }
 
+/** A step read from a saved log: named plainly, as the log's own label would not be the one the open history gives. */
+function plainStep(entry: HistoryEntry | undefined) {
+  if (!entry) return null;
+  return {
+    id: entry.id,
+    label: entry.undoes ? "Redo" : "Undo",
+    endedAt: entry.endedAt,
+    paths: stepPaths(entry),
+  };
+}
+
+function stateOfHistory(
+  history: ProjectHistory | typeof HISTORY_HELD_ELSEWHERE | null | undefined,
+): HistoryState | null {
+  if (!history) return null;
+  return history === HISTORY_HELD_ELSEWHERE ? { state: "held" } : { state: "open", history };
+}
+
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const FORWARD_DEADLINE_MS = 5_000;
 
@@ -171,6 +195,29 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
       return { entries, back: nextStep(history, "back"), forward: nextStep(history, "forward") };
     }),
   );
+  // Held, free or open, answered without opening the history: an idle tab asking must not take it from another app.
+  api.get(`${base}/state`, async (c) => {
+    const project = await adapter.resolveProject(c.req.param("id") ?? "");
+    if (!project) return c.json({ error: "This project has no history here." }, 404);
+    const found = adapter.historyState
+      ? await adapter.historyState(project)
+      : await stateOfHistory(await adapter.history?.(project));
+    if (!found) return c.json({ error: "This project has no history here." }, 404);
+    if (found.state === "held") return c.json({ state: "held" });
+    if (found.state === "open")
+      return c.json({
+        state: "open",
+        entries: found.history.list(),
+        back: nextStep(found.history, "back"),
+        forward: nextStep(found.history, "forward"),
+      });
+    return c.json({
+      state: "free",
+      entries: found.view.list(),
+      back: plainStep(found.view.next("back", YOU)),
+      forward: plainStep(found.view.next("forward", YOU)),
+    });
+  });
   api.post(`${base}/checkpoint`, (c) =>
     withHistory(adapter, c, async (history) => {
       await history.checkpoint();
