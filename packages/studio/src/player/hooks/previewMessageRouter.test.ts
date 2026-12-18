@@ -152,6 +152,8 @@ describe("preview quality messages", () => {
       copiesFailed: sizes,
       copiesAbandoned: sizes,
       copiesLate: sizes,
+      unheardOn: { suspended: 0, interrupted: 0, closed: 0, stalled: 0, unrouted: 0 },
+      audioRate: 0,
     };
     routeMessage({ source: "hf-preview", type: "preview-trouble", trouble });
     expect(usePlayerStore.getState().previewTrouble).toEqual(trouble);
@@ -161,6 +163,10 @@ describe("preview quality messages", () => {
       trouble: { ...trouble, blankMs: "x" },
     });
     expect(usePlayerStore.getState().previewTrouble).toBeNull();
+    // A preview on an older runtime sends no unheard counts; its other counts still land.
+    const { unheardOn: _unheard, audioRate: _rate, ...older } = trouble;
+    routeMessage({ source: "hf-preview", type: "preview-trouble", trouble: older });
+    expect(usePlayerStore.getState().previewTrouble).toEqual(older);
   });
 
   it("keeps each failed media load the preview reports, and ignores other diagnostics", () => {

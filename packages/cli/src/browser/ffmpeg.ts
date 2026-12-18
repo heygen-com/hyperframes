@@ -113,9 +113,8 @@ export function getFFmpegInstallHint(): string {
     (name) => !findFfBinary(name, { configuredMustExist: true }),
   );
   const note = missing
-    .map(getSkippedX86Binary)
-    .filter((path) => path !== undefined)
-    .map((path) => ` (ignored ${terminalText(path)}: x86_64 only, it cannot run on this Mac)`);
+    .filter((name) => getSkippedX86Binary(name) !== undefined)
+    .map((name) => ` (ignored an x86_64-only ${name}: it cannot run on this Mac)`);
   const skipped = missing
     .map(skippedFfBinaryNote)
     .filter((text) => text !== undefined)

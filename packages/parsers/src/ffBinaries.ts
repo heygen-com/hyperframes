@@ -1,26 +1,19 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
-import {
-  accessSync,
-  closeSync,
-  constants,
-  existsSync,
-  mkdtempSync,
-  openSync,
-  readSync,
-  rmdirSync,
-  statSync,
-} from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readSync, rmdirSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import type { Readable } from "node:stream";
 import {
-  executableIn,
+  isExecutableFile,
   isTrustedExecutablePath,
+  pathBeforeTrustFilter,
   pathEntries,
   readEnv,
   trustedPathDirs,
+  untrustedFolderRule,
+  type UntrustedFolder,
 } from "./trustedExecutable.js";
 
 /**
@@ -34,7 +27,9 @@ export {
   findTrustedExecutable,
   isTrustedDirectory,
   isTrustedExecutablePath,
+  pathBeforeTrustFilter,
   pathEntries,
+  rememberPathBeforeTrustFilter,
   trustedPathDirs,
 } from "./trustedExecutable.js";
 import { assertLiteralMediaInput } from "./literalMediaInput.js";
@@ -103,37 +98,50 @@ function runsOnThisMac(candidate: string): boolean {
 }
 
 const skippedX86Binaries = new Map<FfBinaryName, string>();
-const skippedUntrusted = new Map<FfBinaryName, string>();
+const skippedUntrusted = new Map<FfBinaryName, { path: string; folder: UntrustedFolder }>();
+
+const FOLDER_WORDS: Record<UntrustedFolder, string> = {
+  relative: "in a PATH folder written as a relative path",
+  "working-directory": "in the working directory",
+  node_modules: "in a node_modules folder",
+  project: "inside the project",
+};
 
 function noteSkippedUntrusted(name: FfBinaryName): void {
-  const trusted = new Set(trustedPathDirs());
-  for (const dir of pathEntries(readEnv("PATH") ?? "")) {
-    const found = dir && !trusted.has(dir) ? executableIn(dir, name) : undefined;
-    if (found) return void skippedUntrusted.set(name, resolve(found));
+  skippedUntrusted.delete(name);
+  const pathValue = pathBeforeTrustFilter();
+  const trusted = new Set(trustedPathDirs(pathValue));
+  const untrusted = untrustedFolderRule();
+  for (const dir of pathEntries(pathValue)) {
+    const program = dir && !trusted.has(dir) ? join(resolve(dir), binaryFileName(name)) : "";
+    const folder = program && isExecutableFile(program) && untrusted(dir);
+    if (folder) return void skippedUntrusted.set(name, { path: program, folder });
   }
 }
 
-/** Why a `name` on PATH was passed over (it sits inside the project or a node_modules folder), or undefined. */
 export function skippedFfBinaryNote(name: FfBinaryName): string | undefined {
-  const path = skippedUntrusted.get(name);
-  return path === undefined
-    ? undefined
-    : `${path} was not used: a program inside the project or a node_modules folder is never run by name. To use it, set ${ENV_BY_NAME[name]} to its full path.`;
+  const skipped = skippedByLookup(name);
+  return skipped
+    ? `An ${name} ${FOLDER_WORDS[skipped.folder]} was not used: HyperFrames never runs a program from there by name.`
+    : undefined;
+}
+
+/** The full path of the `name` {@link skippedFfBinaryNote} describes, for a person's own terminal only. */
+export function skippedFfBinaryPath(name: FfBinaryName): string | undefined {
+  return skippedByLookup(name)?.path;
+}
+
+function skippedByLookup(name: FfBinaryName) {
+  return process.env[ENV_BY_NAME[name]]?.trim() ? undefined : skippedUntrusted.get(name);
 }
 
 /** The first x86_64-only `name` binary skipped on this Mac, for naming in the "not found" hint. */
 export function getSkippedX86Binary(name: FfBinaryName): string | undefined {
-  return skippedX86Binaries.get(name);
+  return process.env[ENV_BY_NAME[name]]?.trim() ? undefined : skippedX86Binaries.get(name);
 }
 
 function isExecutablePathCandidate(candidate: string): boolean {
-  if (process.platform === "win32") return existsSync(candidate);
-  try {
-    accessSync(candidate, constants.X_OK);
-    return statSync(candidate).isFile() && runsOnThisMac(candidate);
-  } catch {
-    return false;
-  }
+  return isExecutableFile(candidate) && runsOnThisMac(candidate);
 }
 
 function scanPath(name: FfBinaryName): string | undefined {
@@ -176,9 +184,8 @@ const COMMON_BIN_DIRS =
 function findInCommonDirsOrInstallerPackage(name: FfBinaryName): string | undefined {
   for (const dir of COMMON_BIN_DIRS) {
     const candidate = `${dir}/${name}`;
-    if (isTrustedExecutablePath(candidate) && existsSync(candidate) && runsOnThisMac(candidate)) {
+    if (isTrustedExecutablePath(candidate) && isExecutablePathCandidate(candidate))
       return candidate;
-    }
   }
   return findInInstallerPackage(name);
 }
@@ -212,8 +219,10 @@ function findInInstallerPackage(name: FfBinaryName): string | undefined {
 
 // No lookup program (`which`, `where`) runs by name: it could itself come from the project.
 function searchSystem(name: FfBinaryName): string | undefined {
+  skippedX86Binaries.delete(name);
   const found = scanPath(name) ?? findInCommonDirsOrInstallerPackage(name);
-  if (!found) noteSkippedUntrusted(name);
+  if (found) skippedUntrusted.delete(name);
+  else noteSkippedUntrusted(name);
   return found;
 }
 

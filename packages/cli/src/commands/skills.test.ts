@@ -309,6 +309,26 @@ describe("hyperframes skills", () => {
     },
   );
 
+  it("bare skills leaves community skills out; naming one installs it", async () => {
+    setPlatform("linux");
+    const { checkSkills } = await import("../utils/skillsManifest.js");
+    const withCommunity = {
+      ...DEFAULT_CHECK,
+      skills: [...DEFAULT_CHECK.skills, { name: "extra", status: "missing", community: true }],
+    };
+    vi.mocked(checkSkills).mockImplementation(async () => withCommunity as never);
+
+    const { default: skillsCmd } = await import("./skills.js");
+    await skillsCmd.run?.({ args: {}, rawArgs: [], cmd: skillsCmd } as never);
+    const bare = skillFlagValues(state.spawnCalls[0]?.args ?? []);
+    expect(bare).toContain("slideshow");
+    expect(bare).not.toContain("extra");
+
+    state.spawnCalls = [];
+    await runSkillsUpdateWith(["extra"]);
+    expect(skillFlagValues(state.spawnCalls[0]?.args ?? [])).toContain("extra");
+  });
+
   // The `skills check || skills update` recovery contract requires update to
   // fail loudly — a swallowed install failure would let the `||` chain pass
   // while nothing changed.

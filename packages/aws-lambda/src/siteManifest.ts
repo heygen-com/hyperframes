@@ -4,7 +4,7 @@
 import { readFileSync } from "node:fs";
 import { extname, join } from "node:path";
 import type { S3Client } from "@aws-sdk/client-s3";
-import type { RemoteProjectFile } from "@hyperframes/producer/distributed";
+import { isSiteManifestPath, type RemoteProjectFile } from "@hyperframes/producer/distributed";
 import { audioSidecarUri, contentStoreUri, probeFactsUri } from "./contentStore.js";
 import {
   downloadS3ObjectToFile,
@@ -52,7 +52,7 @@ export function parseSiteManifest(text: string): SiteFile[] {
   const seen = new Set<string>();
   return value.files.map((entry: Partial<SiteFile>, index) => {
     const { path, sha256, sizeBytes } = entry ?? {};
-    if (typeof path !== "string" || !isSafeRelativePath(path) || seen.has(path)) {
+    if (typeof path !== "string" || !isSiteManifestPath(path) || seen.has(path)) {
       throw siteManifestError(`files[${index}].path is not a unique relative path`);
     }
     if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) {
@@ -103,13 +103,6 @@ export async function downloadSiteFiles(
     await downloadS3ObjectToFileVerified(s3, uri, join(projectDir, ...path.split("/")), sha256);
   });
   return remoteFiles;
-}
-
-function isSafeRelativePath(path: string): boolean {
-  return (
-    path.split("/").every((segment) => segment !== "" && segment !== "." && segment !== "..") &&
-    !path.includes("\\")
-  );
 }
 
 function siteManifestError(detail: string): Error {

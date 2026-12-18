@@ -44,6 +44,12 @@
       "types": "./dist/beats/index.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./timeline-import": {
+      "source": "./src/timelineImport/index.ts",
+      "runtime": "./dist/timelineImport/index.js",
+      "types": "./dist/timelineImport/index.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./html-attr-safety": {
       "source": "./src/utils/htmlAttrSafety.ts",
       "runtime": "./dist/utils/htmlAttrSafety.js",
@@ -84,6 +90,12 @@
       "source": "./src/atomicFile.ts",
       "runtime": "./dist/atomicFile.js",
       "types": "./dist/atomicFile.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./bounded-text": {
+      "source": "./src/boundedText.ts",
+      "runtime": "./dist/boundedText.js",
+      "types": "./dist/boundedText.d.ts",
       "environments": ["bun", "node"]
     },
     "./load-limit": {
@@ -791,6 +803,12 @@
     "./schemas/registry-item.json": {
       "source": "./schemas/registry-item.json",
       "runtime": "./schemas/registry-item.json",
+      "types": null,
+      "environments": ["browser", "bun", "node"]
+    },
+    "./schemas/timeline-import.json": {
+      "source": "./schemas/timeline-import.json",
+      "runtime": "./schemas/timeline-import.json",
       "types": null,
       "environments": ["browser", "bun", "node"]
     },

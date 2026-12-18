@@ -139,6 +139,8 @@ export {
 export {
   hashProjectDir,
   isPrivateSitePath,
+  isSiteManifestPath,
+  siteSelectsFile,
   listSiteFiles,
   listSiteFilesForUpload,
 } from "./services/distributed/projectHash.js";

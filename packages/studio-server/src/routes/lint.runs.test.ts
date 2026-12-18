@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerLintRoutes } from "./lint";
+import { createProjectSignatureAsync } from "../helpers/projectSignature";
 import { stubAdapter } from "./stubAdapter.test-helpers";
 import type { ProjectLintResult, StudioApiAdapter } from "../types";
 
@@ -52,9 +53,14 @@ function workerPool() {
   };
 }
 
-function appFor(dirsById: Record<string, string>, lintProject: StudioApiAdapter["lintProject"]) {
+function appFor(
+  dirsById: Record<string, string>,
+  lintProject: StudioApiAdapter["lintProject"],
+  getProjectSignature?: StudioApiAdapter["getProjectSignature"],
+) {
   const adapter: StudioApiAdapter = {
     ...stubAdapter(""),
+    getProjectSignature,
     resolveProject: async (id: string) => {
       const dir = dirsById[id];
       return dir ? { id, dir } : null;
@@ -68,14 +74,32 @@ function appFor(dirsById: Record<string, string>, lintProject: StudioApiAdapter[
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+/** A signature read that waits until `count` requests have read theirs, so every request
+ * joins the run before the test acts on it: one still reading would start its own run. */
+function heldSignatures(count: number) {
+  const all = Promise.withResolvers<void>();
+  let seen = 0;
+  const signature = async (dir: string) => {
+    try {
+      return await createProjectSignatureAsync(dir);
+    } finally {
+      if (++seen === count) all.resolve();
+      await all.promise;
+    }
+  };
+  return { signature, joined: all.promise };
+}
+
 describe("project lint runs", () => {
   it("shares one run between concurrent requests for the same project", async () => {
     const pool = workerPool();
-    const app = appFor({ demo: projectDir() }, pool.lintProject);
+    const held = heldSignatures(5);
+    const app = appFor({ demo: projectDir() }, pool.lintProject, held.signature);
 
     const requests = Array.from({ length: 5 }, () =>
       app.request("http://localhost/projects/demo/lint"),
     );
+    await held.joined;
     await vi.waitFor(() => expect(pool.stats().started).toBe(1));
     await tick();
     expect(pool.stats().started).toBe(1);
@@ -101,13 +125,15 @@ describe("project lint runs", () => {
 
   it("aborts a run once no request waits on it", async () => {
     const pool = workerPool();
-    const app = appFor({ demo: projectDir() }, pool.lintProject);
+    const held = heldSignatures(2);
+    const app = appFor({ demo: projectDir() }, pool.lintProject, held.signature);
     const first = new AbortController();
     const second = new AbortController();
 
     const requests = [first, second].map((controller) =>
       app.request("http://localhost/projects/demo/lint", { signal: controller.signal }),
     );
+    await held.joined;
     await vi.waitFor(() => expect(pool.stats().live).toBe(1));
     first.abort();
     await tick();
@@ -115,6 +141,7 @@ describe("project lint runs", () => {
     second.abort();
     await tick();
     expect(pool.stats().live).toBe(0);
+    expect(pool.stats().started).toBe(1);
     await Promise.allSettled(requests);
   });
 

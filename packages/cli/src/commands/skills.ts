@@ -36,7 +36,10 @@ import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
 
 export const examples: Example[] = [
-  ["Install every HyperFrames skill, core and on-demand", "hyperframes skills"],
+  [
+    "Install every HyperFrames skill except community ones, which install by name",
+    "hyperframes skills",
+  ],
   ["Check whether installed skills are up to date", "hyperframes skills check"],
   ["Check, machine-readable (for agents / CI)", "hyperframes skills check --json"],
   [
@@ -382,7 +385,7 @@ export interface UpdateSkillsResult {
  *   - the core set (entry skill + shared skills — see skillsManifest),
  *   - with `refreshInstalled`, whatever is already installed (refreshed, so an
  *     update never *expands* a deliberate partial install),
- *   - with `all`, every skill the manifest publishes. The upstream `*` wildcard
+ *   - with `all`, every published skill but community ones. The upstream `*` wildcard
  *     is not used on any path: it also sweeps up the repo-internal skills under
  *     `.claude/skills` / `.agents/skills` (26 installed vs 20 published,
  *     observed 2026-09-04). Offline, where the published set is unknowable, the
@@ -400,7 +403,7 @@ export async function updateSkills(
     refreshInstalled?: boolean;
     /** Install only what is missing; never touch a skill that is already installed. */
     onlyMissing?: boolean;
-    /** Every skill the manifest publishes (bare `hyperframes skills`). */
+    /** Every published skill except community ones (bare `hyperframes skills`). */
     all?: boolean;
     strict?: boolean;
     cwd?: string;
@@ -486,7 +489,7 @@ export async function updateSkills(
 
   const targets = manifestSkills.filter(
     (s) =>
-      opts.all === true ||
+      (opts.all === true && s.community !== true) ||
       requested.includes(s.name) ||
       isCoreSkill(s.name) ||
       (opts.refreshInstalled === true && s.status !== "missing"),
@@ -866,8 +869,8 @@ const updateCommand = defineCommand({
     // (refreshed, but never expanded) — the on-demand skills install when
     // named. This is where `init` and the stale-skills nudge both lead;
     // pulling the complete skill set here is exactly what users complained
-    // about. Explicit full set: `hyperframes skills` or `npx skills add
-    // heygen-com/hyperframes --all`.
+    // about. Explicit full set: `hyperframes skills` (community skills only by
+    // name) or `npx skills add heygen-com/hyperframes --all` (community too).
     //
     // strict: this is the documented recovery path for the agent/CI contract
     // `hyperframes skills check || hyperframes skills update`. If the install fails (no npx, `skills add` exits

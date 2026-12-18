@@ -69,9 +69,12 @@ async function readChecked(path: string, hash: string): Promise<Buffer> {
 
 export const readBlob = (dir: string, hash: string) => readChecked(blobPath(dir, hash), hash);
 
-export async function hashFile(path: string): Promise<string> {
+export async function hashFile(path: string, onBytes?: (count: number) => void): Promise<string> {
   const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+    onBytes?.(chunk.byteLength);
+  }
   return hash.digest("hex");
 }
 
@@ -177,7 +180,10 @@ const listDir = (path: string) =>
     throw error;
   });
 
-export async function openBlobStore(dir: string): Promise<BlobStore> {
+export async function openBlobStore(
+  dir: string,
+  onBytes?: (count: number) => void,
+): Promise<BlobStore> {
   const sizes = new Map<string, number>();
   const asideDir = join(dirname(dir), "aside");
   const asideSizes = new Map<string, number>();
@@ -237,6 +243,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
   // The bytes hashed are the bytes filed, so a write racing the read can never file bytes under the wrong hash.
   const putBytes = async (bytes: Buffer, mode: number, pinned: boolean) => {
     const hash = sha256(bytes);
+    onBytes?.(bytes.byteLength);
     return inTurn(hash, () => filedBytes(hash, bytes, mode, pinned));
   };
   const filedBytes = async (hash: string, bytes: Buffer, mode: number, pinned: boolean) => {
@@ -281,7 +288,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
       return null;
     }
     onRead();
-    const hash = await hashFile(temp);
+    const hash = await hashFile(temp, onBytes);
     return inTurn(hash, async () => {
       if (sizes.has(hash)) {
         await rm(temp, { force: true });
@@ -305,7 +312,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
       }
       return null;
     },
-    reference: (absPath) => hashFile(absPath),
+    reference: (absPath) => hashFile(absPath, onBytes),
     has: (hash) => sizes.has(hash) || asideSizes.has(hash),
     read: (hash) => readChecked(pathOf(hash), hash),
     writeTo: async (hash, root, path, beforeReplace) =>
@@ -317,7 +324,7 @@ export async function openBlobStore(dir: string): Promise<BlobStore> {
       }
     },
     async keep(path, absPath, remove) {
-      const hash = await hashFile(absPath);
+      const hash = await hashFile(absPath, onBytes);
       if (sizes.has(hash)) return;
       if (asideSizes.has(hash)) {
         holds.get(hash)!.add(path);

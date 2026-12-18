@@ -41,6 +41,7 @@ const PACKAGES = [
 
 const PLUGINS = [
   ".claude-plugin/plugin.json",
+  "skills/.claude-plugin/plugin.json",
   ".codex-plugin/plugin.json",
   ".cursor-plugin/plugin.json",
   "plugin.json",

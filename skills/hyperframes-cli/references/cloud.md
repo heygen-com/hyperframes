@@ -50,13 +50,13 @@ Credential resolution order (first match wins): `HEYGEN_ACCESS_TOKEN` (an OAuth 
 
 The direct-upload limit is 200 MB. HyperFrames automatically excludes root-level `renders/` and `snapshots/`, along with its existing development exclusions such as `.git`, `node_modules`, `dist`, `.next`, `coverage`, and dotfiles. Add project-specific gitignore-style rules to `<project>/.hyperframesignore` when other generated or intermediate assets are not required at render time. The same rules affect `hyperframes publish`.
 
-Inspect the exact archive without authenticating, uploading, spending credits, or starting a render:
+Inspect the archive without authenticating, uploading, spending credits, or starting a render:
 
 ```bash
 npx hyperframes cloud render <project> --dry-run --json
 ```
 
-The result reports compressed `size_bytes`, `file_count`, the 200 MB limit, and the ten largest included files.
+The result reports `size_bytes` with `size_basis` (`zip`: the zip's measured size; `projected_zip`: an estimate, since media would move to HeyGen assets; `staged_media`: the large files on disk alone pass the limit, so no zip was built), `file_count`, the 200 MB limit, and the ten largest included files.
 
 When a cloud upload reports a size-limit error, agents must use this workflow:
 

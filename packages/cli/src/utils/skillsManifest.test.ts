@@ -130,6 +130,32 @@ describe("buildManifest", () => {
     const m = buildManifest(root, { source: "test" });
     expect(Object.keys(m.skills)).toEqual(["real"]);
   });
+
+  it("adds the community skills by name, not the community folder itself", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/extra", { "SKILL.md": "y" });
+    const m = buildManifest(root, { source: "test" });
+    expect(Object.keys(m.skills)).toEqual(["extra", "real"]);
+    expect(m.skills.extra!.files).toBe(1);
+    expect(m.skills.extra!.community).toBe(true);
+    expect(m.skills.real!.community).toBeUndefined();
+  });
+
+  it("carries the community mark into the diff", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/extra", { "SKILL.md": "y" });
+    const diff = diffSkills({}, buildManifest(root, { source: "test" }));
+    expect(diff.skills.map((s) => [s.name, s.community])).toEqual([
+      ["extra", true],
+      ["real", undefined],
+    ]);
+  });
+
+  it("refuses a community skill that shares a name with a bundled one", () => {
+    writeSkill("real", { "SKILL.md": "x" });
+    writeSkill("community/real", { "SKILL.md": "y" });
+    expect(() => buildManifest(root, { source: "test" })).toThrow(/published twice/);
+  });
 });
 
 describe("isCoreSkill", () => {
@@ -176,18 +202,19 @@ describe(".claude-plugin/marketplace.json core-skills pin", () => {
   // enumeration of core membership — pin it to isCoreSkill and the skills/
   // tree so neither surface can silently drift from the tiers `init` /
   // `skills update` actually enforce. It lives on a separate marketplace
-  // entry (not plugin.json, and not the `hyperframes` entry) precisely so
-  // the full `hyperframes` plugin keeps auto-discovering all skills.
+  // entry (not plugin.json, and not the `hyperframes` entry, which lists the
+  // bundled skills and leaves out skills/community/).
   it("lists exactly the core skills present in the repo's skills/ tree", () => {
     const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
     const marketplace = JSON.parse(
       readFileSync(join(repoRoot, ".claude-plugin", "marketplace.json"), "utf-8"),
-    ) as { plugins?: { name?: string; skills?: string[] }[] };
+    ) as { plugins?: { name?: string; source?: string; skills?: string[] }[] };
     const entry = marketplace.plugins?.find((p) => p.name === "core-skills");
     if (!entry?.skills) {
       throw new Error("marketplace.json is missing the core-skills entry's `skills` array");
     }
-    const declared = entry.skills.map((p) => p.replace(/^\.\/skills\//, "")).sort();
+    expect(entry.source).toBe("./skills");
+    const declared = entry.skills.map((p) => p.replace(/^\.\//, "")).sort();
 
     const skillsRoot = join(repoRoot, "skills");
     const coreOnDisk = readdirSync(skillsRoot)
@@ -196,23 +223,36 @@ describe(".claude-plugin/marketplace.json core-skills pin", () => {
       .sort();
 
     expect(declared).toEqual(coreOnDisk);
-    // Upstream resolves each entry relative to the repo root — the "./skills/"
-    // prefix is load-bearing (see vercel-labs/skills plugin-manifest.ts).
+    // Both Claude Code and vercel-labs/skills resolve each skills entry relative
+    // to plugin.source ("./skills"), keeping the cache copy scoped to skills/.
     for (const p of entry.skills) {
-      expect(p.startsWith("./skills/")).toBe(true);
+      expect(p.startsWith("./")).toBe(true);
+      expect(existsSync(join(repoRoot, entry.source!, p, "SKILL.md"))).toBe(true);
     }
-    // The full plugin must NOT carry a skills allowlist: Claude Code would
-    // narrow it to the listed subset instead of auto-discovering all skills.
+    // Claude Code narrows the full plugin to its skills list, which is how
+    // skills/community/ stays out of the bundle: it lists every bundled skill.
     const full = marketplace.plugins?.find((p) => p.name === "hyperframes");
     expect(full).toBeDefined();
-    expect(full?.skills).toBeUndefined();
+    expect(full?.source).toBe("./skills");
+    const bundled = readdirSync(skillsRoot)
+      .filter((n) => existsSync(join(skillsRoot, n, "SKILL.md")))
+      .sort();
+    expect(full?.skills?.map((p) => p.replace(/^\.\//, "")).sort()).toEqual(bundled);
+    for (const p of full?.skills ?? []) {
+      expect(p.startsWith("./")).toBe(true);
+      expect(existsSync(join(repoRoot, full!.source!, p, "SKILL.md"))).toBe(true);
+    }
     // Same for plugin.json (the direct-install manifest for the full plugin) —
     // and upstream lets plugin.json groupings override marketplace ones, so a
     // skills array here would also rename the picker group back to
-    // "Hyperframes".
-    const plugin = JSON.parse(
-      readFileSync(join(repoRoot, ".claude-plugin", "plugin.json"), "utf-8"),
-    ) as { skills?: string[] };
+    // "Hyperframes". The skills/.claude-plugin/plugin.json copy matches root.
+    const rootPluginRaw = readFileSync(join(repoRoot, ".claude-plugin", "plugin.json"), "utf-8");
+    const skillsPluginRaw = readFileSync(
+      join(repoRoot, "skills", ".claude-plugin", "plugin.json"),
+      "utf-8",
+    );
+    expect(skillsPluginRaw).toBe(rootPluginRaw);
+    const plugin = JSON.parse(rootPluginRaw) as { skills?: string[] };
     expect(plugin.skills).toBeUndefined();
   });
 });

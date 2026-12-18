@@ -1,3 +1,5 @@
+@import "./aurora-pill.css";
+
 /* Rules for Studio's components, for any page that renders them. Reads the tokens in
  * theme.css. The app shell (body, #root, preflight) stays in studio.css. */
 
@@ -1492,8 +1494,7 @@
   .hf-framey-mood .hf-framey-whole,
   .hf-framey-orbit,
   .hf-guide-swap,
-  .hf-guide-tick,
-  .hf-trim-shine {
+  .hf-guide-tick {
     animation: none;
   }
   .hf-scrubber-dot,
@@ -1504,119 +1505,10 @@
   .hf-scrubber-step {
     transition: none;
   }
-  .hf-trim-shine {
-    display: none;
-  }
 }
 
 .hf-logo-word {
   font-family: var(--hf-dc-font-display);
-}
-
-/* Aurora canvas host (install pill and Catalog upsell card). */
-.hf-aurora {
-  isolation: isolate;
-}
-.hf-aurora.hf-aurora-anchor {
-  position: relative;
-}
-.hf-aurora > canvas.hf-aurora-fill {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  z-index: -1;
-  border-radius: inherit;
-  pointer-events: none;
-}
-
-/* Header glowing "Make editing easier" pill (1:1 with prototype createTrim). */
-.hf-trim {
-  position: relative;
-  z-index: 2;
-  display: inline-flex;
-  align-items: center;
-  height: 32px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 999px;
-  isolation: isolate;
-  background: var(--hf-dc-trim-bg);
-  color: var(--hf-dc-trim-fg);
-  font: 700 13.5px / 1 var(--hf-dc-font-display);
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  cursor: pointer;
-  transition:
-    transform 0.15s var(--hf-dc-ease),
-    text-shadow 0.3s var(--hf-dc-ease);
-  box-shadow: var(--hf-dc-trim-shadow);
-}
-.hf-trim:active {
-  transform: scale(0.97);
-}
-.hf-trim:hover {
-  text-shadow: var(--hf-dc-trim-hover-glow);
-}
-/* A face of an icon and words lines up as one row; the shine sits over the words, at the row's end. */
-.hf-trim-label {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-.hf-trim-shine {
-  position: absolute;
-  inset: 0;
-  text-align: end;
-  color: transparent;
-  text-shadow: none;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity 0.5s var(--hf-dc-ease);
-  background: var(--hf-dc-trim-shine-bg) 120% 0 / 200% 100% no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: hf-trim-shine 4.8s cubic-bezier(0.37, 0, 0.63, 1) infinite paused;
-}
-.hf-trim:hover .hf-trim-shine {
-  opacity: 1;
-  animation-play-state: running;
-}
-@keyframes hf-trim-shine {
-  0% {
-    background-position: 120% 0;
-  }
-  75%,
-  100% {
-    background-position: -20% 0;
-  }
-}
-.hf-trim-edge {
-  position: absolute;
-  z-index: -1;
-  overflow: visible;
-  pointer-events: none;
-}
-.hf-trim-heat {
-  opacity: 0;
-  transition: opacity 0.3s var(--hf-dc-ease);
-}
-.hf-trim:hover .hf-trim-heat {
-  opacity: 1;
-}
-/* A pill that cannot be pressed shows no hover: no glow, no shine sweep, no rim heat. */
-.hf-trim:is(:disabled, [aria-disabled="true"]):hover {
-  text-shadow: none;
-}
-.hf-trim:is(:disabled, [aria-disabled="true"]) :is(.hf-trim-shine, .hf-trim-heat, .hf-trim-wisps) {
-  display: none;
-}
-.hf-trim-wisps {
-  position: absolute;
-  z-index: 2;
-  overflow: visible;
-  pointer-events: none;
 }
 
 /* Floating 5-scene Desktop app card (liquid glass in both light and dark themes). */

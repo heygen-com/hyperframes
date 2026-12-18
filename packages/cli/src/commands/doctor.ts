@@ -7,7 +7,11 @@ import { existsSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { resolveExtractCacheDir } from "@hyperframes/engine";
-import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
+import {
+  findTrustedExecutable,
+  getSkippedX86Binary,
+  skippedFfBinaryPath,
+} from "@hyperframes/parsers/ff-binaries";
 import type { Example } from "./_examples.js";
 import { CONFIG_PATH } from "../telemetry/config.js";
 import { withFileLock } from "../media-use/lib/config-lock.mjs";
@@ -435,6 +439,22 @@ export function buildDoctorReport(
   });
 }
 
+const FF_BINARY_OF_CHECK: Record<string, "ffmpeg" | "ffprobe"> = {
+  FFmpeg: "ffmpeg",
+  FFprobe: "ffprobe",
+};
+
+function skippedCopyLines(outcome: CheckOutcome): string[] {
+  const binary = FF_BINARY_OF_CHECK[outcome.name];
+  if (!binary || outcome.ok) return [];
+  const project = skippedFfBinaryPath(binary);
+  const x86 = getSkippedX86Binary(binary);
+  return [
+    ...(project ? [`Skipped (not a trusted folder): "${project}"`] : []),
+    ...(x86 ? [`Ignored (x86_64 only): "${x86}"`] : []),
+  ];
+}
+
 export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
   const allOk = requiredOk(outcomes);
   const warnings = outcomes.filter(isWarning);
@@ -452,6 +472,9 @@ export function printDoctorOutcomes(outcomes: CheckOutcome[]): void {
     );
     if (!outcome.ok && outcome.hint) {
       console.log(`  ${" ".repeat(19)}${c.accent(terminalLines(outcome.hint))}`);
+    }
+    for (const skipped of skippedCopyLines(outcome)) {
+      console.log(`  ${" ".repeat(19)}${c.dim(terminalText(skipped))}`);
     }
   }
 
