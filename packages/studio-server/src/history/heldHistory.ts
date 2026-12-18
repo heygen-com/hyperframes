@@ -135,10 +135,13 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
     return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
   };
+  let closing = false;
+  const outsideChanges = new Set<Promise<void>>();
   const noteOutsideChange = async (path: string) => {
     const found = await stateNow();
+    if (closing) return;
     if (found?.state === "open") found.history.noteChange(path);
-    if (found?.state !== "free" || !(await found.view.differs(path))) return;
+    if (found?.state !== "free" || !(await found.view.differs(path)) || closing) return;
     (await histories.get(projectDir))?.noteChange(path);
   };
 
@@ -151,8 +154,15 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     noteChange: (path) => {
       const cached = histories.peek(projectDir);
       if (cached) void cached.then((history) => history?.noteChange(path));
-      else void noteOutsideChange(path);
+      else if (!closing) {
+        const change = noteOutsideChange(path).finally(() => outsideChanges.delete(change));
+        outsideChanges.add(change);
+      }
     },
-    close: histories.closeAll,
+    close: async () => {
+      closing = true;
+      await Promise.allSettled([...outsideChanges]);
+      return histories.closeAll();
+    },
   };
 }

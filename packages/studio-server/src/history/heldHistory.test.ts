@@ -224,3 +224,14 @@ it("does not open the history for a change to a file it never records", async ()
   await new Promise((settle) => setTimeout(settle, 300));
   expect(await held.state()).toMatchObject({ state: "free" });
 });
+
+it("leaves the lock free after close, however soon an outside edit's event came before it", async () => {
+  const held = await savedAtB();
+  writeFileSync(join(projectDir, "index.html"), "C");
+  held.noteChange(join(projectDir, "index.html"));
+  await held.close();
+  await new Promise((settle) => setTimeout(settle, 350));
+
+  const next = await openProjectHistory({ projectDir, historyRoot, ownerWaitMs: 0 });
+  await next.close();
+});
