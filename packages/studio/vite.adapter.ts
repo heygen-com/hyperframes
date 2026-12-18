@@ -153,17 +153,15 @@ export function createViteAdapter(
     return _bundler;
   };
 
-  // The CLI's received-project rule, loaded from source: this adapter only runs in a source checkout.
+  // The CLI's render rule, loaded from source: this adapter only runs in a source checkout.
   const outsideAssetsAllowed = async (projectDir: string, entryFile: string | undefined) => {
     const mod = await server.ssrLoadModule(
-      resolve(__dirname, "../cli/src/utils/receivedRender.ts"),
+      resolve(__dirname, "../cli/src/utils/renderOutsideFiles.ts"),
     );
-    const decide: unknown = mod.outsideAssetsAllowed;
+    const decide: unknown = mod.outsideAssetsAllowedOrWarn;
     if (typeof decide !== "function")
-      throw new Error("receivedRender.ts has no outsideAssetsAllowed");
-    return (
-      decide(projectDir, entryFile, (line: string) => console.warn(`[studio] ${line}`)) === true
-    );
+      throw new Error("renderOutsideFiles.ts has no outsideAssetsAllowedOrWarn");
+    return decide(projectDir, entryFile) === true;
   };
 
   const getProducerModule = async () => {

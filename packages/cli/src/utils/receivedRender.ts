@@ -284,7 +284,7 @@ const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project."
 const NOT_OWN_PROJECT: Refusal = {
   reason:
     "This project has no received-files record and is not one you made on this machine, " +
-    `${READS_NOTHING_OUTSIDE} If you trust it, render it once with --include-outside-files to add it to your own projects.`,
+    `${READS_NOTHING_OUTSIDE} If you trust it, run hyperframes render --include-outside-files once to add it to your own projects.`,
   alwaysWarn: false,
 };
 

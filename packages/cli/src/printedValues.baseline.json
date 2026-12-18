@@ -70,7 +70,7 @@
   "commands/validate.ts": 6,
   "measure/face.ts": 1,
   "renderSetupWorker.ts": 1,
-  "server/studioServer.ts": 2,
+  "server/studioServer.ts": 1,
   "share/publishTransition.ts": 1,
   "timeline/a2MutationCommand.ts": 2,
   "ui/banner.ts": 1,

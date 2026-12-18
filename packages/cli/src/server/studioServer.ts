@@ -56,11 +56,8 @@ import {
 import { mountShareRoutes } from "./shareRoutes.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import {
-  outsideAssetsAllowed,
-  outsideAssetsAllowedOff,
-  outsideAssetsDecisionOff,
-} from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOff, outsideAssetsDecisionOff } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
@@ -743,10 +740,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             process.env.PRODUCER_HEADLESS_SHELL_PATH = browser.executablePath;
           }
 
-          const allowOutsideProjectAssets = outsideAssetsAllowed(
+          const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(
             opts.project.dir,
             opts.composition,
-            (line) => console.warn(`[studio] ${line}`),
           );
           const manifestContent = readStudioManualEditManifestContent(opts.project.dir);
           const manualEditsRenderScript = createStudioManualEditsRenderBodyScript(manifestContent);
