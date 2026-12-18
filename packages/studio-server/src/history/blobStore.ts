@@ -3,6 +3,7 @@ import { constants, createReadStream, createWriteStream, type Stats } from "node
 import {
   chmod,
   copyFile,
+  lstat,
   mkdir,
   open,
   readdir,
@@ -28,8 +29,13 @@ export interface BlobStore {
   reference(absPath: string): Promise<string>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
-  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. */
-  writeTo(hash: string, root: string, path: string, beforeReplace?: () => void): Promise<void>;
+  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. Returns the file as it was when it took its place. */
+  writeTo(
+    hash: string,
+    root: string,
+    path: string,
+    beforeReplace?: () => void,
+  ): Promise<Stats | undefined>;
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
@@ -120,7 +126,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<void> {
+): Promise<Stats | undefined> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -131,11 +137,13 @@ async function cloneOrCopy(
     assertLandedIn(folder, temp);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
+    let placed: Stats | undefined;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
           beforeReplace?.();
           assertStillWithin(folder);
+          placed = await lstat(from);
           await rename(from, to);
         },
       });
@@ -143,7 +151,9 @@ async function cloneOrCopy(
       if (!isWindowsHold(error)) throw error;
       beforeReplace?.();
       await writeInPlace(temp, folder, to, servedAs, hash);
+      placed = await lstat(to).catch(() => undefined);
     }
+    return placed;
   } finally {
     await rm(temp, { force: true });
   }

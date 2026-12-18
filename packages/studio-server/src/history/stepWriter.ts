@@ -272,9 +272,8 @@ async function writeChange(
   const at = join(folder, basename(path));
   await assertHoldsBefore(at);
   await removeEmptyFolders(at, path);
-  await history.blobs.writeTo(after, history.dir, path, () => {
+  return history.blobs.writeTo(after, history.dir, path, () => {
     history.assertWritable();
     if (!sameFile(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
   });
-  return fileAt(history.dir, path);
 }

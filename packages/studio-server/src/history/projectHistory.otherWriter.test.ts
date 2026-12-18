@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync, readdirSync, rmSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as historyLog from "./historyLog";
 import { START } from "./historyLog";
 import type { ProjectHistory } from "./projectHistory";
 import {
@@ -17,7 +18,25 @@ const hooks = vi.hoisted(() => ({
   atFile: null as null | ((path: string) => void),
   setAside: null as null | ((path: string) => void),
   beforeRename: null as null | (() => void),
+  afterWrite: null as null | ((path: string) => void),
 }));
+vi.mock("./blobStore", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./blobStore")>();
+  return {
+    ...original,
+    openBlobStore: async (dir: string) => {
+      const store = await original.openBlobStore(dir);
+      return {
+        ...store,
+        writeTo: async (hash: string, root: string, path: string, beforeReplace?: () => void) => {
+          const placed = await store.writeTo(hash, root, path, beforeReplace);
+          hooks.afterWrite?.(path);
+          return placed;
+        },
+      };
+    },
+  };
+});
 vi.mock("@hyperframes/core/atomic-file", async (importOriginal) => {
   const original = await importOriginal<typeof import("@hyperframes/core/atomic-file")>();
   return {
@@ -51,6 +70,7 @@ afterEach(async () => {
   hooks.atFile = null;
   hooks.setAside = null;
   hooks.beforeRename = null;
+  hooks.afterWrite = null;
   await reset();
 });
 
@@ -164,6 +184,30 @@ describe.each(["undo", "redo", "restore"] as const)("another program at work dur
   });
 });
 
+describe.each(["undo", "redo", "restore"] as const)("another program right after %s replaced a file", (name) => {
+  it.each([["edits it to a longer text"], ["deletes it"]] as const)(
+    "stops and puts the others back when it %s",
+    async (what) => {
+      const { projectDir, history, write, expectStopped } = await ready(name);
+      let path = "";
+      let seen = 0;
+      hooks.afterWrite = (written) => {
+        if (++seen !== 2) return;
+        hooks.afterWrite = null;
+        path = written;
+        if (what === "deletes it") rmSync(join(projectDir, written));
+        else write(written, THEIRS);
+      };
+
+      await expectStopped(() => path);
+
+      const standing = pagesOf(projectDir);
+      expect(path in standing ? standing[path] : null).toBe(what === "deletes it" ? null : THEIRS);
+      expect(replayed(history)).toEqual(hashes(standing));
+    },
+  );
+});
+
 describe("another program at work on the very file an undo is writing", () => {
   it("refuses when the file changes between its check and its replacement", async () => {
     const { read, write, expectStopped } = await ready("undo");
@@ -214,7 +258,7 @@ describe("another program at work on the very file an undo is writing", () => {
 
   it("does not hide a step from later sweeps when its log write fails", async () => {
     const { projectDir, history, run } = await ready("undo");
-    const persist = vi.spyOn(history, "persistLog").mockImplementationOnce(() => {
+    const persist = vi.spyOn(historyLog, "saveRecord").mockImplementationOnce(() => {
       throw new Error("disk full");
     });
 
