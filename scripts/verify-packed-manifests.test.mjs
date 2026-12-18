@@ -594,6 +594,38 @@ describe("ageBlockedPackages", () => {
     assert.equal(ageBlockedPackages(unpaired), null);
     assert.equal(ageBlockedPackages("error: fake-dep@^9.0.0 failed to resolve\n"), null);
   });
+
+  it("adds a package that only the allowed ones pulled in", () => {
+    const first =
+      blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0") +
+      blockedBy("^3.1193.0", "@aws-sdk/client-s3", "@aws-sdk/client-s3", "^3.1193.0");
+    const allowed = ageBlockedPackages(first);
+    assert.deepEqual(allowed, ["@aws-sdk/core", "@aws-sdk/client-s3"]);
+    const second = blockedBy(
+      "^3.1193.0",
+      "@aws-sdk/token-providers",
+      "@aws-sdk/token-providers",
+      "^3.1193.0",
+    );
+    assert.deepEqual(ageBlockedPackages(second, allowed), [
+      "@aws-sdk/core",
+      "@aws-sdk/client-s3",
+      "@aws-sdk/token-providers",
+    ]);
+  });
+
+  it("names none when bun blocks only packages already allowed", () => {
+    const again = blockedBy("^3.1193.0", "@aws-sdk/core", "@aws-sdk/core", "^3.1193.0");
+    assert.equal(ageBlockedPackages(again, ["@aws-sdk/core"]), null);
+  });
+
+  it("lists each package once", () => {
+    const stderr =
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^1.1.0", "fake-dep", "fake-dep", "^1.1.0") +
+      blockedBy("^2.0.1", "@scope/pkg", "@scope/pkg", "^2.0.1");
+    assert.deepEqual(ageBlockedPackages(stderr, ["@scope/pkg"]), ["@scope/pkg", "fake-dep"]);
+  });
 });
 
 describe("packed consumer install", () => {
