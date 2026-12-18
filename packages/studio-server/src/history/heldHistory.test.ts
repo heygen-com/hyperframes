@@ -214,3 +214,13 @@ it("answers held, not no history, while an open is still waiting on another app'
   expect(await held.state()).toEqual({ state: "held" });
   expect(await opening).toBe(HISTORY_HELD_ELSEWHERE);
 });
+
+it("does not open the history for a change to a file it never records", async () => {
+  const held = await savedAtB();
+  writeFileSync(join(projectDir, ".DS_Store"), "noise");
+  writeFileSync(join(projectDir, ".env"), "KEY=1");
+  held.noteChange(join(projectDir, ".DS_Store"));
+  held.noteChange(join(projectDir, ".env"));
+  await new Promise((settle) => setTimeout(settle, 300));
+  expect(await held.state()).toMatchObject({ state: "free" });
+});

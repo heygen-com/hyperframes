@@ -557,7 +557,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     },
   });
   const hostAppOwnsHistory = insideHostApp();
-  watcher.addListener(history.noteChange);
+  if (!hostAppOwnsHistory) watcher.addListener(history.noteChange);
 
   const inFlightRenders = new Map<AbortController, Promise<void>>();
   // Set synchronously by shutdown() before any await, so a render or

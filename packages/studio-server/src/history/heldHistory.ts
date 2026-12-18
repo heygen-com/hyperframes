@@ -120,7 +120,7 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     const stamp = await logStamp(home);
     if (saved?.stamp === stamp) return { state: "free", view: saved.view };
     const view = await readProjectHistory({ projectDir, historyRoot }).catch(() => null);
-    saved = view && stamp === (await logStamp(home)) ? { stamp, view } : null;
+    saved = view?.readable && stamp === (await logStamp(home)) ? { stamp, view } : null;
     return view ? { state: "free", view } : null;
   };
 
