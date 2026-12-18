@@ -126,10 +126,15 @@ describe("loadTranscript", () => {
     // "안녕하세요" in CP949, the encoding of most Korean subtitles from older tools
     const korean = Buffer.from("bec8b3e7c7cfbcbcbfe4", "hex");
     const path = tmpFile(
-      `cp949${ext}`,
+      `subtitles.utf8${ext}`,
       Buffer.concat([Buffer.from(`${header}${time}\n`), korean, Buffer.from("\n")]),
     );
     expect(() => loadTranscript(path)).toThrow(/is not UTF-8 text.*CP949.*iconv -f CP949/s);
+    // The suggested command must not redirect onto a fixed name: the shell would truncate
+    // an input already called subtitles.utf8.srt before iconv reads it.
+    expect(() => loadTranscript(path)).toThrow(
+      `iconv -f CP949 -t UTF-8 "${path}" > <new-file>${ext}`,
+    );
   });
 
   it.each([

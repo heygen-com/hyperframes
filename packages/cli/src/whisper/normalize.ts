@@ -520,8 +520,8 @@ function readSubtitleText(filePath: string): string {
   } catch {
     throw new Error(
       `${filePath} is not UTF-8 text. Subtitles saved by older Korean, Japanese or Chinese ` +
-        "tools are often CP949 (EUC-KR), Shift_JIS or GBK: convert the file to UTF-8 first, " +
-        `e.g. iconv -f CP949 -t UTF-8 "${filePath}" > subtitles.utf8${extname(filePath)}`,
+        "tools are often CP949 (EUC-KR), Shift_JIS or GBK: convert it to UTF-8 under a new file " +
+        `name first, e.g. iconv -f CP949 -t UTF-8 "${filePath}" > <new-file>${extname(filePath)}`,
     );
   }
 }
