@@ -38,7 +38,7 @@ Cloud renders now accept ZIP uploads up to 2 GiB. Studio previews load fewer vid
 - Local renders restrict outside file access for received projects. Restoring an older version preserves those restrictions ([849eb89743](https://github.com/heygen-com/hyperframes/commit/849eb89743bbecab92099adc44922d2fa09a15c0), [5dd5b1f708](https://github.com/heygen-com/hyperframes/commit/5dd5b1f708bf5128bfd0693bd3e33a53e5f9e124)).
 - Automatic edit checks follow GSAP targets, plugin settings and function calls more closely. They also handle escaped text, embedded markup and stylesheets more like a browser ([ee101a5a58](https://github.com/heygen-com/hyperframes/commit/ee101a5a58e621c75183987f2b019fdb92af1313), [284a3a8dc3](https://github.com/heygen-com/hyperframes/commit/284a3a8dc35bc86025117a398e3fb321fa85c618), [b0c82f91e4](https://github.com/heygen-com/hyperframes/commit/b0c82f91e4181f3f4678a67cc4eaa6d204a1ca4a), [f3dff1b213](https://github.com/heygen-com/hyperframes/commit/f3dff1b2133b8b2937e8f2fb69e8d7be306ef82e), [87e79e6670](https://github.com/heygen-com/hyperframes/commit/87e79e667099be96fb714a8f01149f23c29f3a20)).
 - If the final pass fails, automatic editing keeps only pages that passed browser checks ([eb811ad4be](https://github.com/heygen-com/hyperframes/commit/eb811ad4bee057746f4a6e8ecf4517e8746b16ce)).
-- The CLI asks before agents read tool logins. Project setup lists skills and destination folders before installation ([58b0ce1e09](https://github.com/heygen-com/hyperframes/commit/58b0ce1e095b13b3840ed6c0121bebea31279536), [5df11d97de](https://github.com/heygen-com/hyperframes/commit/5df11d97defe56e98d2c8d144219e4bbd16f068d)).
+- The CLI sends no telemetry on the run that displays the notice. Agents need permission to read tool logins ([58b0ce1e09](https://github.com/heygen-com/hyperframes/commit/58b0ce1e095b13b3840ed6c0121bebea31279536)).
 - Windows avoids running npm beneath existing npm projects. Agent Wrapped looks for media and compression tools in trusted folders ([28c04764bb](https://github.com/heygen-com/hyperframes/commit/28c04764bb08e5cfaf40cab88c9da3a243f70cd5), [a8b819c722](https://github.com/heygen-com/hyperframes/commit/a8b819c722bfde9e9ac97992a7f5755869735961)).
 - Project writes skip `HEAD` and editor workspace files. Studio Server excludes linked files in key and credential folders ([cab3835180](https://github.com/heygen-com/hyperframes/commit/cab38351802ab811a72a68b71c3a5bddb3046d3d), [e0e30c8e7e](https://github.com/heygen-com/hyperframes/commit/e0e30c8e7e0eefdb4aa02bcd07a3d5fb3e293371)).
 - Windows releases stale project history locks when process IDs are reused. Project scans and element ID updates limit how much HTML they read ([6117945d36](https://github.com/heygen-com/hyperframes/commit/6117945d36d842948ec36ef1e1ea2117ee59e919), [522159b932](https://github.com/heygen-com/hyperframes/commit/522159b9327c52e339463b1aa8feaa6217109fef), [3da5678eb5](https://github.com/heygen-com/hyperframes/commit/3da5678eb5a435c4b2040c74c4fe4f89592b8cb0)).
@@ -47,6 +47,7 @@ Cloud renders now accept ZIP uploads up to 2 GiB. Studio previews load fewer vid
 - With file watching enabled, Studio Server checks only changed paths for history claims. Moving or removing multiple tweens takes one parsing pass ([027ebe5858](https://github.com/heygen-com/hyperframes/commit/027ebe5858a52ac0f2d56cd39a0bc9aedacdb371), [3b8dde4b02](https://github.com/heygen-com/hyperframes/commit/3b8dde4b02aabbf5519a18de1a0e5fedf4eb66d2)).
 
 ## Docs & Examples
+- The CLI guide explains how `init` lists skills and destination folders before installation ([5df11d97de](https://github.com/heygen-com/hyperframes/commit/5df11d97defe56e98d2c8d144219e4bbd16f068d)).
 - The SVG animation guide shows how to start line drawing in CSS for faster first seeks ([6f7a372f7c](https://github.com/heygen-com/hyperframes/commit/6f7a372f7cd240aa769e18fb70613e8b563afb19)).
 
 ## Internal
@@ -75,7 +76,7 @@ Cloud render accepts project ZIPs up to 2 GiB, and publishing includes media in 
 - **Core:** Keep distant section videos unloaded in Studio preview ([c053dda657](https://github.com/heygen-com/hyperframes/commit/c053dda6572c9bc6de224b28956f60b3d0e89695), [#10382](https://github.com/heygen-com/hyperframes/pull/10382)).
 - **Studio:** A clip Studio can't find in the source offers no Delete or hide, only ask the agent ([f031eb7806](https://github.com/heygen-com/hyperframes/commit/f031eb780685daff3bff209ebf646977787b79fa), [#10358](https://github.com/heygen-com/hyperframes/pull/10358)).
 
-[View the full commit range](https://github.com/heygen-com/hyperframes/compare/27d1534c38097060f09236afddf4a3f678ab6220...v0.10.48).
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/27d1534c38097060f09236afddf4a3f678ab6220...cb2a61c9dd899404b0c847311809d784f41545ca).
 </Update>
 
 <Update
@@ -152,7 +153,7 @@ The render watchdog now counts completed redraws as progress while a page loads.
 - Tighten vacuous and constant-restatement unit tests in core, studio-server, studio, and cli ([ff727b0e5a](https://github.com/heygen-com/hyperframes/commit/ff727b0e5a8469f48d8db92f46aa6f2f92402a72), [#10283](https://github.com/heygen-com/hyperframes/pull/10283)).
 - Tighten vacuous and constant-restatement unit tests in core, parsers, player, and engine ([07e37a5e0d](https://github.com/heygen-com/hyperframes/commit/07e37a5e0dd98244f42fd2e91c1596b9611ee723), [#10279](https://github.com/heygen-com/hyperframes/pull/10279)).
 
-[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.46...v0.10.47).
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.46...27d1534c38097060f09236afddf4a3f678ab6220).
 </Update>
 
 <Update
