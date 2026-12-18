@@ -1481,7 +1481,6 @@ function spawnFfmpeg(
     proc.on("error", (err: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       if (signal.aborted) return;
-      // The message names ffmpeg's full path; pages read this text.
       reject(
         new FfmpegUnavailableError(`failed to spawn ffmpeg: ${err.code ?? err.name}`, stderrTail),
       );

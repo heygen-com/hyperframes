@@ -793,16 +793,14 @@ function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined
 
 const OUT_OF_SPACE = /\b(?:ENOSPC|EDQUOT)\b|No space left on device|Dis[ck] quota exceeded/i;
 
-/** A failed copy in one line. A system error gives its code and call only: its message names the file's path. */
-function copyFailureText(err: unknown): string {
+function copyFailureWithoutPaths(err: unknown): string {
   if (err instanceof ProxyTranscodeError) return err.message;
   const { code, errno, syscall } = (err ?? {}) as NodeJS.ErrnoException;
   if (typeof code !== "string") return "proxy transcode failed";
-  // Node has no name for a full quota: its code reads "Unknown system error -122".
-  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
-  // A failed spawn's syscall is "spawn <full path>".
-  const call = syscall?.split(" ")[0];
-  return `proxy transcode failed: ${name}${call ? ` (${call})` : ""}`;
+  const isQuotaNodeCannotName = errno === -constants.errno.EDQUOT;
+  const name = isQuotaNodeCannotName ? "EDQUOT" : code;
+  const callWithoutSpawnPath = syscall?.split(" ")[0];
+  return `proxy transcode failed: ${name}${callWithoutSpawnPath ? ` (${callWithoutSpawnPath})` : ""}`;
 }
 
 export function registerPreviewRoutes(
@@ -1446,7 +1444,7 @@ export function registerPreviewRoutes(
           return c.text(err.message, 503, { "Retry-After": "5" });
         }
         if (isProjectRootMissing(err)) throw err;
-        const message = copyFailureText(err);
+        const message = copyFailureWithoutPaths(err);
         return c.text(
           message,
           502,

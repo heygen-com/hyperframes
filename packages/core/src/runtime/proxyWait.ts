@@ -41,8 +41,7 @@ function reportProgress(res: Response | null, onProgress?: (fraction: number) =>
 
 const REASON_WORD = /^[a-z][a-z_]{0,39}$/;
 
-/** Every answer sets the reason again, so a wait ends with its last answer's word, or none. */
-function reportReason(res: Response | null, onReason?: (reason?: string) => void): void {
+function reportLastReason(res: Response | null, onReason?: (reason?: string) => void): void {
   const word = res?.status === 502 ? (res.headers.get(PREVIEW_PROXY_ERROR_HEADER) ?? "") : "";
   onReason?.(REASON_WORD.test(word) ? word : undefined);
 }
@@ -74,7 +73,7 @@ export async function waitForServedProxy(
         ),
       onAnswer: (answer) => {
         reportProgress(answer, onProgress);
-        reportReason(answer, onReason);
+        reportLastReason(answer, onReason);
       },
       addressAfterFirstAsk: withoutRetryFlag,
     });
