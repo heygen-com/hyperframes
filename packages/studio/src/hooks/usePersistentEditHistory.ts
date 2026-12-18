@@ -395,7 +395,10 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
         heldClaimRef.current = null;
         void refresh();
         if (!posted.ok) {
-          if (posted.heldElsewhere && projectIdRef.current === projectId) setHeldElsewhere(true);
+          if (posted.heldElsewhere && projectIdRef.current === projectId) {
+            setHeldElsewhere(true);
+            setView(EMPTY);
+          }
           return refusedStep(posted);
         }
         const reply = posted.body as HistoryResult;

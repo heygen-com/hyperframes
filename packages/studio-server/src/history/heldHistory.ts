@@ -13,10 +13,8 @@ import {
 
 /** Between these, a holder is told from its pid alone: proving which process has that pid can start another one. */
 const JUDGE_HOLDER_EVERY_MS = 30_000;
-/** How long after a confirmed holder a refused lock file on Windows still reads as that holder letting go. */
 const RELEASING_MS = 10_000;
 
-/** What a project's history is right now, found without opening it: held by another app, free, or open here. */
 export type HistoryState =
   | { state: "held" }
   | { state: "free"; view: ProjectHistoryView }
@@ -30,9 +28,7 @@ export interface HeldHistoryOptions {
 }
 
 export interface HeldHistory {
-  /** The history, opened on first use; held when another process keeps it, null when none can be kept here. */
   get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
-  /** Held, free or open, without opening anything. */
   state(): Promise<HistoryState | null>;
   noteChange(path: string): void;
   close(): Promise<unknown>;

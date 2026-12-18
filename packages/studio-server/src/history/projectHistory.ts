@@ -2471,7 +2471,6 @@ export interface ProjectHistoryView {
   list(): HistoryListItem[];
   peek(point: string): Record<string, string> | null;
   readBlob(hash: string): Promise<Buffer>;
-  /** What Cmd+Z (back) or Cmd+Shift+Z (forward) would revert for `who`, from the log as it stands. */
   next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
 }
 

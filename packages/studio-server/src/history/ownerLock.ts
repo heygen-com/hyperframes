@@ -176,7 +176,6 @@ export async function namesLiveOwner(home: string, pid: number): Promise<boolean
   return alive(pid) && (await ownerOf(join(home, "owner.pid")).catch(() => null)) === pid;
 }
 
-/** The pid of another live process that holds the lock in `home`, read without taking or changing anything. */
 export async function liveHolder(home: string): Promise<number | null> {
   const file = join(home, "owner.pid");
   const pid = await ownerOf(file);

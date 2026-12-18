@@ -667,6 +667,7 @@ it("keeps rechecking when the read right after a held undo fails", async () => {
   held = true;
   failNextStateRead("reject");
   expect(await act(() => hook().undo({ readFile }))).toMatchObject({ reason: "held-elsewhere" });
+  expect(hook().canUndo).toBe(false);
 
   await act(() => vi.advanceTimersByTimeAsync(3_000));
   await vi.waitFor(() => expect(hook().canUndo).toBe(false));
