@@ -676,6 +676,39 @@ describe("history routes", () => {
     expect(history).toHaveBeenCalled();
   });
 
+  it("keeps an idle tab's history free through a selection, and opens it for a real outside edit", async () => {
+    const projectDir = tempDir("hf-state-probe-");
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div>');
+    const historyRoot = tempDir("hf-state-probe-root-");
+    const owner = await openProjectHistory({ projectDir, historyRoot });
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div><div id="b"></div>');
+    await owner.claim({ kind: "person", name: "You" }, "Added b", ["index.html"]);
+    await owner.close();
+    const kept = createHeldHistory({ projectDir, historyRoot });
+    cleanup.push(() => kept.close());
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history: () => kept.get(),
+      historyState: () => kept.state(),
+    } as unknown as StudioApiAdapter);
+    const probe = () =>
+      api.request("/projects/demo/file-mutations/probe-elements/index.html", {
+        method: "POST",
+        body: JSON.stringify({ targets: [{ id: "a" }] }),
+      });
+
+    expect((await probe()).status).toBe(200);
+    kept.noteChange(join(projectDir, "index.html"));
+    expect((await probe()).status).toBe(200);
+    await new Promise((settle) => setTimeout(settle, 300));
+    expect(await kept.state()).toMatchObject({ state: "free" });
+
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div><div id="c"></div>');
+    kept.noteChange(join(projectDir, "index.html"));
+    await vi.waitFor(async () => expect(await kept.state()).toMatchObject({ state: "open" }));
+  });
+
   it("say why when the project's history cannot open, on every route", async () => {
     const projectDir = tempDir("hf-history-routes-busy-");
     writeFileSync(join(projectDir, "index.html"), "A");

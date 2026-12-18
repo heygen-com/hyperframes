@@ -1,4 +1,5 @@
 import { Hono, type Context, type Next } from "hono";
+import { routeReadsOnly } from "./helpers/readOnlyRoute.js";
 import { routePath } from "hono/route";
 import { markForAnotherSite } from "@hyperframes/core/compiler/html-document";
 import type { StudioApiAdapter, StudioRefusal, StudioRefusalWhy } from "./types.js";
@@ -360,11 +361,10 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    const publishesSelection = /\/projects\/[^/]+\/selection$/.test(c.req.path);
     if (
       c.req.method !== "GET" &&
       c.req.method !== "HEAD" &&
-      !publishesSelection &&
+      !routeReadsOnly(c) &&
       adapter.history
     ) {
       await Promise.resolve()
