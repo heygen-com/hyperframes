@@ -35,6 +35,9 @@ export function isRemoteOrInlineUrl(url: string): boolean {
   return /^(https?:|data:|blob:|\/\/|#)/i.test(url);
 }
 
+const TEMPLATE_TOKEN = /<<[^<>]+>>|\{\{[^{}]+\}\}|\$\{[^{}]+\}/;
+const UPPER_PLACEHOLDER = /^__[A-Z_]+__$/;
+
 /**
  * True when a URL still contains an unresolved templating placeholder —
  * `<<token>>`, `{{ token }}`, or `${token}` — that a build or templating step
@@ -46,7 +49,7 @@ export function isRemoteOrInlineUrl(url: string): boolean {
  * shared predicate asset-src sites skip on.)
  */
 export function hasUnresolvedTemplatingToken(url: string): boolean {
-  return /<<[^<>]+>>|\{\{[^{}]+\}\}|\$\{[^{}]+\}/.test(url);
+  return TEMPLATE_TOKEN.test(url);
 }
 
 /**
@@ -61,7 +64,14 @@ export function hasUnresolvedTemplatingToken(url: string): boolean {
  * route through, so the placeholder rules can't drift apart across call sites.
  */
 export function isUnresolvedAssetPlaceholder(rawSrc: string): boolean {
-  return /^__[A-Z_]+__$/.test(rawSrc.trim()) || hasUnresolvedTemplatingToken(rawSrc);
+  return UPPER_PLACEHOLDER.test(rawSrc.trim()) || hasUnresolvedTemplatingToken(rawSrc);
+}
+
+export function isUnresolvedAssetPath(rawSrc: string): boolean {
+  const src = rawSrc.trim();
+  const path = cleanAssetUrl(src);
+  const token = src.search(TEMPLATE_TOKEN);
+  return UPPER_PLACEHOLDER.test(path) || (token >= 0 && token < path.length);
 }
 
 /**

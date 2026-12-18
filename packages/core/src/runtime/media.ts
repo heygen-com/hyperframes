@@ -400,6 +400,14 @@ export function hasMediaSyncStateForTest(el: HTMLMediaElement): boolean {
 
 export const MEDIA_PRESEEK_SECONDS = 1.5;
 
+function isBufferedAt(el: HTMLMediaElement, time: number): boolean {
+  const buffered = el.buffered;
+  for (let i = 0; i < buffered.length; i++) {
+    if (time >= buffered.start(i) && time <= buffered.end(i)) return true;
+  }
+  return false;
+}
+
 export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): number {
   const elapsed = Math.max(0, Math.min(timeSeconds, clip.end) - (clip.origin ?? clip.start));
   const target = clip.mediaStart + sourceTimeAt(clip.rate ?? clip.playbackRate, elapsed);
@@ -431,6 +439,7 @@ function prepareUpcomingMedia(
     return;
   const target = mediaSourceTimeAt(clip, clip.start);
   if (!Number.isFinite(target) || target < 0 || Math.abs(el.currentTime - target) <= 0.001) return;
+  if (!isBufferedAt(el, mediaElementTime(target))) return;
   try {
     // A trimmed clip seeked as it opens shows no frame and plays late, then is seeked again while it sounds.
     // Hidden preparation must not hold the visible-frame seek barrier.

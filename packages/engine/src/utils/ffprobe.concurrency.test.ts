@@ -188,7 +188,7 @@ describe("runFfprobe concurrency cap", () => {
     expect(outcomes.every((entry) => entry.status === "rejected")).toBe(true);
     for (const entry of outcomes) {
       if (entry.status === "rejected") {
-        expect(String(entry.reason)).toMatch(/ffprobe abort/);
+        expect(entry.reason).toMatchObject({ name: "AbortError" });
       }
     }
 
@@ -336,7 +336,7 @@ describe("runFfprobe concurrency cap", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     cancelPrep.abort();
     releasePrep();
-    await expect(prepPending).rejects.toThrow(/ffprobe abort/);
+    await expect(prepPending).rejects.toMatchObject({ name: "AbortError" });
     expect(stats().totalSpawns).toBe(0);
 
     const cancelProxy = new AbortController();
@@ -344,7 +344,7 @@ describe("runFfprobe concurrency cap", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     cancelProxy.abort();
     releaseProxy();
-    await expect(proxyPending).rejects.toThrow(/ffprobe abort/);
+    await expect(proxyPending).rejects.toMatchObject({ name: "AbortError" });
     expect(stats().totalSpawns).toBe(0);
     expect(closeProxy).toHaveBeenCalledTimes(1);
   }, 15_000);
@@ -467,7 +467,7 @@ describe("runFfprobe concurrency cap", () => {
       );
       renderA.abort();
 
-      await expect(pendingA).rejects.toThrow(/ffprobe abort/);
+      await expect(pendingA).rejects.toMatchObject({ name: "AbortError" });
       expect(await pendingB).toBeCloseTo(3.966667, 4);
 
       const alreadyAborted = new AbortController();
@@ -478,7 +478,7 @@ describe("runFfprobe concurrency cap", () => {
           { videoStreamDurationSeconds: 4, videoStreamStartSeconds: 0 },
           alreadyAborted.signal,
         ),
-      ).rejects.toThrow(/ffprobe abort/);
+      ).rejects.toMatchObject({ name: "AbortError" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -622,7 +622,7 @@ describe("runFfprobe concurrency cap", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       cancelQueued.abort();
 
-      await expect(queued).rejects.toThrow(/ffprobe abort/);
+      await expect(queued).rejects.toMatchObject({ name: "AbortError" });
       for (const release of releases.splice(0)) release();
       await Promise.all([slot0, slot1]);
       expect(totalSpawns).toBe(2);
@@ -631,11 +631,12 @@ describe("runFfprobe concurrency cap", () => {
       const keepB = new AbortController();
       const runA = analyzeKeyframeIntervals(clipPath, meta, cancelA.signal);
       const runB = analyzeKeyframeIntervals(clipPath, meta, keepB.signal);
-      while (releases.length < 2) {
+      // Both renders share the one probe for the same file and window.
+      while (releases.length < 1) {
         await new Promise<void>((resolve) => waiters.push(resolve));
       }
       cancelA.abort();
-      await expect(runA).rejects.toThrow(/ffprobe abort/);
+      await expect(runA).rejects.toMatchObject({ name: "AbortError" });
       for (const release of releases.splice(0)) release();
       expect((await runB).keyframeCount).toBe(3);
 
@@ -644,6 +645,166 @@ describe("runFfprobe concurrency cap", () => {
       const warm = await analyzeKeyframeIntervals(clipPath, meta, warmSignal.signal);
       expect(warm.keyframeCount).toBe(3);
       expect(totalSpawns).toBe(spawnsBeforeWarm);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15_000);
+
+  /** A spawn whose children stay alive until the test finishes them, and record being killed. */
+  function createHeldSpawn() {
+    const children: Array<{
+      finish: (stdout: string) => void;
+      killed: boolean;
+      args: readonly string[];
+    }> = [];
+    const waiters: Array<() => void> = [];
+    const spawn = (_cmd: string, args: readonly string[] = []) => {
+      const proc = new EventEmitter() as FakeProc;
+      proc.stdout = new EventEmitter();
+      proc.stderr = new EventEmitter();
+      let closed = false;
+      const child = {
+        args,
+        killed: false,
+        finish: (stdout: string) => {
+          if (closed) return;
+          closed = true;
+          if (stdout) proc.stdout.emit("data", Buffer.from(stdout));
+          proc.emit("close", 0, null);
+        },
+      };
+      proc.kill = vi.fn((sig: NodeJS.Signals = "SIGTERM") => {
+        child.killed = true;
+        setImmediate(() => {
+          if (closed) return;
+          closed = true;
+          proc.emit("close", null, sig);
+        });
+        return true;
+      });
+      children.push(child);
+      setImmediate(() => proc.emit("spawn"));
+      for (const wake of waiters.splice(0)) wake();
+      return proc;
+    };
+    return {
+      spawn,
+      children,
+      nextSpawn: async (count: number) => {
+        while (children.length < count) await new Promise<void>((r) => waiters.push(r));
+      },
+    };
+  }
+
+  async function importWithSpawn(spawn: unknown, cpus = 4) {
+    vi.resetModules();
+    vi.doMock("../services/systemMemory.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../services/systemMemory.js")>()),
+      usableCpuCount: () => cpus,
+    }));
+    vi.doMock("./notMediaPayload.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("./notMediaPayload.js")>()),
+      playlistLeavesItsFolder: () => Promise.resolve(false),
+    }));
+    vi.doMock("child_process", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("child_process")>()),
+      spawn,
+    }));
+    return import("./ffprobe.js");
+  }
+
+  it("shares one ffprobe between two renders, keeps it when one stops and kills it when both have", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { runFfprobe } = await importWithSpawn(spawn);
+    const renderA = new AbortController();
+    const renderB = new AbortController();
+
+    const a = runFfprobe("/tmp/shared.mp4", ["-show_format"], renderA.signal);
+    const b = runFfprobe("/tmp/shared.mp4", ["-show_format"], renderB.signal);
+    await nextSpawn(1);
+    renderA.abort();
+    await expect(a).rejects.toMatchObject({ name: "AbortError" });
+    expect(children[0]?.killed).toBe(false);
+
+    renderB.abort(new Error("render B stopped"));
+    await expect(b).rejects.toThrow("render B stopped");
+    expect(children[0]?.killed).toBe(true);
+    expect(children).toHaveLength(1);
+  }, 15_000);
+
+  it("hands a killed probe's slot to the next probe without waiting for a deadline", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { runFfprobe } = await importWithSpawn(spawn, 4);
+    const stop = new AbortController();
+    const holders = Array.from({ length: 2 }, (_, i) =>
+      runFfprobe(`/tmp/held-${i}.mp4`, ["-show_format"], stop.signal),
+    );
+    const settledHolders = Promise.allSettled(holders);
+    await nextSpawn(2);
+
+    const waiting = runFfprobe("/tmp/waiting.mp4", ["-show_format"]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(children).toHaveLength(2);
+
+    stop.abort();
+    await settledHolders;
+    await nextSpawn(3);
+    expect(children[2]?.args).toContain("/tmp/waiting.mp4");
+    children[2]?.finish(VALID_PROBE_STDOUT);
+    await expect(waiting).resolves.toContain("1920");
+  }, 15_000);
+
+  it("never spawns a queued probe whose only subscriber stopped, and still spawns it for a peer render", async () => {
+    const { spawn, children, nextSpawn } = createHeldSpawn();
+    const { runFfprobe } = await importWithSpawn(spawn, 4);
+    const holders = Array.from({ length: 2 }, (_, i) =>
+      runFfprobe(`/tmp/busy-${i}.mp4`, ["-show_format"]),
+    );
+    await nextSpawn(2);
+
+    const stopped = new AbortController();
+    const dropped = runFfprobe("/tmp/dropped.mp4", ["-show_format"], stopped.signal);
+    const shared = runFfprobe("/tmp/queued-shared.mp4", ["-show_format"], stopped.signal);
+    const peer = runFfprobe("/tmp/queued-shared.mp4", ["-show_format"]);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    stopped.abort();
+    await expect(dropped).rejects.toMatchObject({ name: "AbortError" });
+    await expect(shared).rejects.toMatchObject({ name: "AbortError" });
+
+    children[0]?.finish(VALID_PROBE_STDOUT);
+    children[1]?.finish(VALID_PROBE_STDOUT);
+    await Promise.all(holders);
+    await nextSpawn(3);
+    children[2]?.finish(VALID_PROBE_STDOUT);
+    await expect(peer).resolves.toContain("1920");
+
+    expect(children.map((child) => child.args.at(-1))).toEqual([
+      "/tmp/busy-0.mp4",
+      "/tmp/busy-1.mp4",
+      "/tmp/queued-shared.mp4",
+    ]);
+  }, 15_000);
+
+  it("analyzes a replaced file's keyframes again but reuses the analysis of an unchanged one", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-keyframe-identity-"));
+    try {
+      const clipPath = join(dir, "clip.mp4");
+      writeFileSync(clipPath, "v1");
+      let calls = 0;
+      const { spawn } = createContendedSpawn(1, () => {
+        calls += 1;
+        return calls === 1 ? "0.0\n1.0\n" : "0.0\n1.0\n2.0\n3.0\n";
+      });
+      const { analyzeKeyframeIntervals } = await importWithSpawn(spawn);
+      const meta = { videoStreamDurationSeconds: 4, videoStreamStartSeconds: 0 };
+
+      expect((await analyzeKeyframeIntervals(clipPath, meta)).keyframeCount).toBe(2);
+      expect((await analyzeKeyframeIntervals(clipPath, meta)).keyframeCount).toBe(2);
+      expect(calls).toBe(1);
+
+      writeFileSync(clipPath, "v2-replaced-with-more-bytes");
+      expect((await analyzeKeyframeIntervals(clipPath, meta)).keyframeCount).toBe(4);
+      expect(calls).toBe(2);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

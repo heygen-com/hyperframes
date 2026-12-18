@@ -4,6 +4,7 @@ import test from "node:test";
 import { lintHyperframeHtml } from "../packages/lint/src/index.ts";
 
 const MIXING = "skills/media-use/references/mixing.md";
+const FILM = "skills/hyperframes/references/film.md";
 const FORMAT = "skills/hyperframes/references/format.md";
 const ENTRY_SKILL = "skills/hyperframes/SKILL.md";
 const VOLUME_TWEEN = /\.(?:to|from|fromTo|set)\(\s*["'`]#[\w-]+["'`]\s*,\s*\{[^}]*\bvolume\s*:/;
@@ -12,7 +13,7 @@ const TWEEN_SCANNED = [
   FORMAT,
   "skills/hyperframes/references/runtimes.md",
   "skills/hyperframes/references/motion.md",
-  "skills/hyperframes/references/film.md",
+  FILM,
   "skills/media-use/references/operations.md",
   "packages/cli/src/docs/data-attributes.md",
 ];
@@ -25,6 +26,14 @@ const wrap = (fragment) =>
   fragment.includes("<html")
     ? fragment
     : `<html><body><div id="root" data-composition-id="main" data-start="0" data-duration="120" data-width="1920" data-height="1080">${fragment}</div><script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script><script>window.__timelines = window.__timelines || {};</script></body></html>`;
+
+test("SVG draw-ons start hidden in CSS and tween only the end offset", async () => {
+  assert.match(
+    await read(FORMAT),
+    /stroke-dasharray:\s*100\s+120.*stroke-dashoffset:\s*110.*\.to\(.*strokeDashoffset:\s*0/,
+  );
+  assert.match(await read(FILM), /stroke-dashoffset=.*CSS.*tl\.to/);
+});
 
 test("every html example in the mixing doc lints with no errors and no volume double-automation", async () => {
   const blocks = htmlBlocks(await read(MIXING));

@@ -14,6 +14,7 @@ import { mintGroupId } from "../../components/editor/useFxCarveGrouping";
 import { runtimeAudioId } from "../lib/timelineElementHelpers";
 import { previewFrameOpaque, readPreviewDocumentCopy } from "../lib/previewChannel";
 import { isAudioOnlyTrack } from "../../utils/timelineInspector";
+import { getTimelineEditCapabilities } from "./timelineEditCapabilities";
 import { TimelineFxButton } from "./TimelineFxButton";
 import {
   getTimelinePropertyLanes,
@@ -217,6 +218,9 @@ export function TimelineTrackHeader({
   // moment an envelope appeared.
   const isKeyframeLayer = !!keyframeClip && disclosable && !isAudioTrack;
   const isAudioOnly = isAudioOnlyTrack(trackElements);
+  const addressable = trackElements.every(
+    (element) => getTimelineEditCapabilities(element).canWrite,
+  );
   // What the lane disclosure calls this row. A row of several clips is named
   // for the TRACK, not for whichever is selected — the lanes are the track's,
   // shared per property, so "Narration 2 lanes" read as if they were that one
@@ -334,6 +338,7 @@ export function TimelineTrackHeader({
               isTrackHidden={isTrackHidden}
               isAudioTrack={isAudioTrack}
               isAudioOnly={isAudioOnly}
+              addressable={addressable}
               onToggleTrackHidden={onToggleTrackHidden}
               // On the control line rather than a third row of its own.
               trailing={
@@ -406,6 +411,7 @@ export function TimelineTrackHeader({
               trackNumber={trackNumber}
               trackDisplayNumber={trackDisplayNumber}
               asMute={isAudioOnly}
+              addressable={addressable}
               onToggle={onToggleTrackHidden}
             />
           </LayerDisclosureRow>
