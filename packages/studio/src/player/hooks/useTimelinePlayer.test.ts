@@ -665,8 +665,18 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
     ).toBe(true);
   });
 
+  it("ignores playback keys while a native dialog is open", () => {
+    const document = stubStudioDocument(`<dialog open><video></video></dialog>`);
+    for (const code of ["Space", "KeyL", "KeyM"]) {
+      expect(
+        shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent(code, { target: document.body })),
+      ).toBe(true);
+    }
+  });
+
   it("keeps playback keys for dialogs that are hidden, inert or not modal", () => {
     for (const markup of [
+      `<dialog></dialog>`,
       `<div role="dialog" aria-modal="true" hidden></div>`,
       `<div inert><div role="dialog" aria-modal="true"></div></div>`,
       `<div role="dialog"></div>`,
