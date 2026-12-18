@@ -54,4 +54,6 @@ The next turn reads this note before changing anything.
 
 ## 5. After rendering
 
-If you stop at the Studio preview, skip this step. Once you render, run `npx hyperframes audio <video> --json` on the output file. Update `REVIEW.md` with whether the file has sound, when it hits and how loud it is. Say that you measured the audio without hearing it.
+If you stop at the Studio preview, skip this step. Once you render, run `npx hyperframes audio <video> --json` on the output file. If expected sound is missing, mistimed or at the wrong level, fix it using section 3, rerun `check`, render again and measure the new file before delivery.
+
+Update `REVIEW.md` with whether the file has sound, when it hits and how loud it is. Say that you measured the audio without hearing it.
