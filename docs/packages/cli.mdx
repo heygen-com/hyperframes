@@ -2191,6 +2191,14 @@ its own location.
 outbound connections are fenced and every refused probe is reported: history then always opens
 directly, as when no preview is running. `--selection` and `--context` still look for a preview.
 
+So `history begin` and the other `history` commands reach a running preview only when it listens
+on a port from 3002 to 3101 (or is the Studio dev server on 5190). A preview started with
+`--port` outside that range is not found, and the command opens the history directly. While that
+preview keeps the history, `begin`, `end`, `undo`, `restore` and `pin` wait 5 seconds for it,
+write nothing, exit 2 and name the preview's process as the app that keeps the history; the list,
+`show` and `peek` print the history as last saved. While the preview does not keep it, the command
+records directly, as when no preview is running.
+
 When a file in the entry has changed since, `undo` writes nothing, exits 2 and
 lists the newer entries. Run it again with `--just-this` to put back only that
 entry's files over the newer edits, or `--back-to-before` to go back to before
