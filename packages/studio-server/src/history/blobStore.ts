@@ -32,7 +32,7 @@ export interface BlobStore {
   writeTo(hash: string, root: string, path: string, beforeReplace?: () => void): Promise<void>;
   bytes(): number;
   size(hash: string): number;
-  keep(path: string, absPath: string, remove: boolean): Promise<void>;
+  keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
   release(held: Iterable<readonly [hash: string, path: string]>): Promise<void>;
   prune(keep: ReadonlySet<string>): Promise<void>;
   drop(hashes: Iterable<string>): Promise<void>;
@@ -141,6 +141,7 @@ async function cloneOrCopy(
       });
     } catch (error) {
       if (!isWindowsHold(error)) throw error;
+      beforeReplace?.();
       await writeInPlace(temp, folder, to, servedAs, hash);
     }
   } finally {
@@ -323,12 +324,14 @@ export async function openBlobStore(
         if (holds.get(hash)?.size === 0) await forgetAside(hash);
       }
     },
-    async keep(path, absPath, remove) {
-      const hash = await hashFile(absPath, onBytes);
-      if (sizes.has(hash)) return;
+    async keep(path, absPath, remove, hash) {
+      const before = await stat(absPath);
+      const same = async () => unchanged(before, await stat(absPath));
+      if ((await hashFile(absPath, onBytes)) !== hash || !(await same())) return "changed";
+      if (sizes.has(hash)) return "kept";
       if (asideSizes.has(hash)) {
         holds.get(hash)!.add(path);
-        return;
+        return "kept";
       }
       const to = blobPath(asideDir, hash);
       await mkdir(dirname(to), { recursive: true });
@@ -344,12 +347,17 @@ export async function openBlobStore(
           await rm(temp, { force: true });
           throw error;
         });
+        if (!(await same())) {
+          await rm(temp, { force: true });
+          return "changed";
+        }
         await renameWithRetryAsync(temp, to);
       }
       const size = (await stat(to)).size;
       asideSizes.set(hash, size);
       total += size;
       holds.set(hash, new Set([path]));
+      return "kept";
     },
     bytes: () => total,
     size: (hash) => sizes.get(hash) ?? 0,

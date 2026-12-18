@@ -81,6 +81,26 @@ describe("the history store on Windows, while another process briefly holds a fi
     expect(heard).toEqual([`${target} restored`]);
   });
 
+  it("asks once more whether it may replace the file before writing it in place", async () => {
+    const { store, hash, stop } = await heldRestore();
+    const steps: string[] = [];
+    vi.mocked(fsp.rename).mockImplementation(async () => {
+      steps.push("rename");
+      throw busy();
+    });
+    vi.mocked(fsp.copyFile).mockImplementation(async (from, to, mode) => {
+      steps.push("copy");
+      return realCopyFile(from, to, mode);
+    });
+    try {
+      await store.writeTo(hash, root, "index.html", () => steps.push("asked"));
+    } finally {
+      stop();
+    }
+
+    expect(steps.slice(-3)).toEqual(["rename", "asked", "copy"]);
+  });
+
   it("fails a write in place that does not match the kept copy, and keeps the copy", async () => {
     const { target, store, hash, heard, stop } = await heldRestore();
     vi.mocked(fsp.copyFile).mockImplementation(async (from, to, mode) => {
@@ -153,6 +173,41 @@ describe("the history store on Windows, while another process briefly holds a fi
     expect((await store.read(hash)).toString("utf8")).toBe("<p>kept</p>");
     expect(refused).toBe(2);
   });
+});
+
+describe("a file set aside while another program writes it", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "hf-blob-aside-"));
+  });
+  afterEach(() => {
+    vi.mocked(fsp.copyFile).mockImplementation(realCopyFile);
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(["before it is read", "while it is read", "while it is copied"])(
+    "is left alone, with nothing kept, when it changes %s",
+    async (moment) => {
+      const source = join(root, "clip.mp4");
+      writeFileSync(source, "a video");
+      const changeIt = () => writeFileSync(source, "another program's video");
+      let onRead = () => {};
+      const store = await openBlobStore(join(root, "history", "blobs"), () => onRead());
+      const hash = await store.reference(source);
+      if (moment === "before it is read") changeIt();
+      if (moment === "while it is read") onRead = changeIt;
+      if (moment === "while it is copied")
+        vi.mocked(fsp.copyFile).mockImplementation(async (...args) => {
+          changeIt();
+          return realCopyFile(...args);
+        });
+
+      expect(await store.keep("clip.mp4", source, false, hash)).toBe("changed");
+
+      expect([store.has(hash), store.bytes()]).toEqual([false, 0]);
+      expect(readFileSync(source, "utf8")).toBe("another program's video");
+    },
+  );
 });
 
 describe("a restore of a file the preview is serving", () => {

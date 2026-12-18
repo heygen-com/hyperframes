@@ -198,16 +198,21 @@ describe("a host that watches the folder: claims and watch events read the named
     expect(entry?.files.map((file) => file.path)).toEqual(["index.html"]);
   });
 
-  it("an undo's own sweep reads the whole folder, so a write landing while it writes is recorded", async () => {
+  it("an undo's own sweep reads the whole folder, so a write landing while it writes is recorded apart", async () => {
     const { history, write } = await settledProject({ "index.html": "A", "b.html": "B" });
     const window = await history.beginWindow(you, "Edit");
     write("index.html", "A2");
     const first = await window.close();
     held.alsoWrites = () => write("b.html", "B2");
 
-    expect((await history.undo(first!.id, { who: you })).ok).toBe(true);
+    const undone = await history.undo(first!.id, { who: you });
+    listings.whole = 0;
+    await vi.waitFor(() => expect(pathsIn(history)).toContainEqual(["b.html", true]));
 
-    expect(pathsIn(history)).toContainEqual(["b.html", true]);
+    expect([undone.ok && undone.entry?.files.map((file) => file.path), listings.whole]).toEqual([
+      ["index.html"],
+      0,
+    ]);
   });
 
   it("flush reads the whole folder", async () => {

@@ -18,7 +18,7 @@ import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./
 import { isUncopied, uncopiedOnlyHashes } from "./uncopied.js";
 import { isRelativeProjectPath } from "./containedPath.js";
 import { pruneGoneProjectHistoriesDaily } from "./pruneHistories.js";
-import { HistoryRefusedError, notKept } from "./historyRefused.js";
+import { ChangedMeanwhileError, HistoryRefusedError, notKept } from "./historyRefused.js";
 import {
   ID_PATH,
   isRecordedFolder,
@@ -32,7 +32,7 @@ import {
   type FolderIdentity,
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
-import { isMissingFolder, planStep, standingAt, writeProjectFile } from "./stepWriter.js";
+import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
 import { writeHistoryState } from "./videoState.js";
 import {
   START,
@@ -1885,19 +1885,42 @@ class Engine {
     this.assertWritable();
     const { changes, named } = await planStep(this, target);
     const group = this.newGroup(who, label);
-    this.windows.push(group);
+    const heard = new Map(this.overwritten);
     try {
-      for (const [path, hash] of changes) await writeProjectFile(this, path, hash);
-      await this.blobs.release(
-        changes.flatMap(([path, hash]) => (hash ? [[hash, path] as const] : [])),
-      );
-      await this.sweep();
-    } finally {
-      this.windows = this.windows.filter((open) => open !== group);
+      await writeStep(this, changes);
+    } catch (error) {
+      if (error instanceof ChangedMeanwhileError) await this.settle();
+      throw error;
+    }
+    for (const { path, before, after } of await this.asSpelledOnDisk(changes)) {
+      if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
+      else {
+        this.tracked.delete(path);
+        this.forgetWritesBefore(path, null, heard.get(path));
+      }
+      addChange(group, path, before, after);
     }
     const leftInPlace = [...named].map((path) => [path, this.tracked.get(path)!.hash]);
     const kept = { ...extra.keptInPlace, ...Object.fromEntries(leftInPlace) };
-    return this.commit(group, { ...extra, ...(Object.keys(kept).length && { keptInPlace: kept }) });
+    const entry = await this.commit(group, {
+      ...extra,
+      ...(Object.keys(kept).length && { keptInPlace: kept }),
+    });
+    await this.sweep();
+    return entry;
+  }
+
+  async asSpelledOnDisk(
+    changes: readonly HistoryFileChange[],
+  ): Promise<readonly HistoryFileChange[]> {
+    if (!this.foldsCase) return changes;
+    const listed = await this.historyFilesAt(changes.map(({ path }) => path));
+    const spelled = new Map(listed.map(({ path }) => [this.nameKey(path), path]));
+    return changes.map((change) =>
+      change.after === null
+        ? change
+        : { ...change, path: spelled.get(this.nameKey(change.path)) ?? change.path },
+    );
   }
 
   entry(id: string): HistoryEntry {
@@ -1923,6 +1946,15 @@ class Engine {
 
   async undoNow(id: string, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult> {
     const entry = this.entry(id);
+    try {
+      return await this.revert(entry, who, mode);
+    } catch (error) {
+      if (!(error instanceof ChangedMeanwhileError)) throw error;
+      return { ok: false, conflict: this.conflict(entry, [error]) };
+    }
+  }
+
+  async revert(entry: HistoryEntry, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult> {
     this.refuseUnseen(entry);
     const hashOf = (path: string) => this.tracked.get(path)?.hash ?? null;
     const steps = this.stepsOf(entry);
@@ -1947,7 +1979,7 @@ class Engine {
         this.undoLabel(entry),
         new Map(taken.map((step) => [step.path, step.to])),
         {
-          undoes: id,
+          undoes: entry.id,
           ...(entry.targets && { targets: entry.targets }),
           ...(inPlace.length && { keptInPlace: Object.fromEntries(inPlace) }),
         },

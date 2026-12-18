@@ -10,9 +10,11 @@ import { readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
 import { DELETED_VERSION, hashVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
-import type { BlobStore } from "./blobStore.js";
+import { missingAsUndefined } from "../helpers/safePath.js";
+import { hashFile, type BlobStore } from "./blobStore.js";
 import { assertStillWithin, folderWithin, removeWithin } from "./containedPath.js";
-import { inTheWay, notKept } from "./historyRefused.js";
+import type { HistoryFileChange } from "./historyLog.js";
+import { ChangedMeanwhileError, inTheWay, notKept } from "./historyRefused.js";
 import { isUncopied } from "./uncopied.js";
 
 /** What a step needs of the history it writes for. */
@@ -21,6 +23,8 @@ interface StepHost {
   readonly blobs: BlobStore;
   readonly tracked: ReadonlyMap<string, { hash: string }>;
   readonly writeToken: string | undefined;
+  readonly options: { onError?: (error: unknown) => void };
+  nameKey(path: string): string;
   assertWritable(): void;
   studioWouldWrite(path: string): boolean;
   recordsOnDisk(path: string): Promise<boolean>;
@@ -31,8 +35,8 @@ type StepWrite = readonly [path: string, hash: string | null];
 export const isMissingFolder = (error: unknown) =>
   ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
 
-/** Removes a folder at `dir` that holds only empty folders (blockedBy checked), so a file can take its place. */
-async function removeEmptyFolders(dir: string): Promise<void> {
+/** Removes a folder at `dir` that holds only empty folders, so a file can take its place as project path `path`. */
+async function removeEmptyFolders(dir: string, path: string): Promise<void> {
   let entries: Dirent[];
   try {
     entries = await readdir(dir, { withFileTypes: true });
@@ -40,8 +44,10 @@ async function removeEmptyFolders(dir: string): Promise<void> {
     if (isMissingFolder(error)) return;
     throw error;
   }
-  for (const entry of entries)
-    if (entry.isDirectory()) await removeEmptyFolders(join(dir, entry.name));
+  for (const entry of entries) {
+    if (!entry.isDirectory()) throw new ChangedMeanwhileError(path);
+    await removeEmptyFolders(join(dir, entry.name), path);
+  }
   assertStillWithin(dirname(dir));
   await rmdir(dir);
 }
@@ -89,7 +95,7 @@ function blockedBy(dir: string, path: string, deleted: ReadonlySet<string>): str
 export async function planStep(
   history: StepHost,
   target: ReadonlyMap<string, string | null>,
-): Promise<{ changes: StepWrite[]; named: Set<string> }> {
+): Promise<{ changes: HistoryFileChange[]; named: Set<string> }> {
   const candidates = [...target].filter(
     ([path, hash]) =>
       history.studioWouldWrite(path) && (history.tracked.get(path)?.hash ?? null) !== hash,
@@ -114,7 +120,11 @@ export async function planStep(
     .map(([path]) => blockedBy(history.dir, path, deleted))
     .find(Boolean);
   if (blocked) throw inTheWay(blocked);
-  return { changes, named };
+  const before = (path: string) => history.tracked.get(path)?.hash ?? null;
+  return {
+    changes: changes.map(([path, after]) => ({ path, before: before(path), after })),
+    named,
+  };
 }
 
 async function stillNamed(history: StepHost, changes: readonly StepWrite[]): Promise<Set<string>> {
@@ -174,34 +184,97 @@ async function pageText(history: StepHost, page: string, hash: string): Promise<
   }
 }
 
-/** Writes one project file (null deletes it), first leaving the running operation's receipt for its echo. */
-export async function writeProjectFile(
+const fileAt = (dir: string, path: string): Stats | undefined => {
+  const standing = standingAt(dir, path);
+  return standing?.at === path && !standing.stat.isDirectory() ? standing.stat : undefined;
+};
+
+const sameFile = (a: Stats | undefined, b: Stats | undefined) =>
+  a?.ino === b?.ino && a?.size === b?.size && a?.mtimeMs === b?.mtimeMs;
+
+interface Written {
+  change: HistoryFileChange;
+  left: Stats | undefined;
+}
+
+/** Writes every change, or puts back what it wrote: a file someone else changed meanwhile keeps their version. */
+export async function writeStep(
   history: StepHost,
-  path: string,
-  hash: string | null,
+  changes: readonly HistoryFileChange[],
 ): Promise<void> {
+  const written: Written[] = [];
+  try {
+    for (const change of changes)
+      written.push({ change, left: await writeChange(history, change) });
+    await assertStillWritten(history, written);
+  } catch (error) {
+    await putBack(history, written);
+    throw error;
+  }
+  await history.blobs.release(
+    changes.flatMap(({ path, after }) => (after ? [[after, path] as const] : [])),
+  );
+}
+
+async function assertStillWritten(history: StepHost, written: readonly Written[]): Promise<void> {
+  // Where `A` and `a` are one name, a delete of `A` before a write of `a` leaves the written file there.
+  const last = new Map(written.map((each) => [history.nameKey(each.change.path), each]));
+  for (const { change, left } of last.values()) {
+    const { path, after } = change;
+    const found = fileAt(history.dir, path);
+    if (sameFile(found, left)) continue;
+    const hash = found && (await hashFile(join(history.dir, path)).catch(missingAsUndefined));
+    if (hash !== after) throw new ChangedMeanwhileError(path);
+  }
+}
+
+async function putBack(history: StepHost, written: readonly Written[]): Promise<void> {
+  for (const { change } of [...written].reverse()) {
+    const { path, before, after } = change;
+    try {
+      await writeChange(history, { path, before: after, after: before });
+      if (before) await history.blobs.release([[before, path]]);
+    } catch (error) {
+      if (!(error instanceof ChangedMeanwhileError)) history.options.onError?.(error);
+    }
+  }
+}
+
+function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string | null): void {
+  if (!writeToken) return;
+  const version = after === null ? DELETED_VERSION : hashVersion(after);
+  recordFileWriteReceipt(join(dir, path), { path, version, writeToken });
+}
+
+/** Writes one file (null deletes it) that must still hold `before`; returns what then stands there. */
+async function writeChange(
+  history: StepHost,
+  { path, before, after }: HistoryFileChange,
+): Promise<Stats | undefined> {
   history.assertWritable();
-  const absPath = join(history.dir, path);
-  const { writeToken } = history;
-  if (writeToken) {
-    const version = hash === null ? DELETED_VERSION : hashVersion(hash);
-    recordFileWriteReceipt(absPath, { path, version, writeToken });
-  }
-  const folder = folderWithin(history.dir, path, hash !== null);
-  if (!folder) return;
-  const at = join(folder, basename(path));
-  const standing = lstatSync(at, { throwIfNoEntry: false });
-  const uncopied = standing?.isFile() === true && isUncopied(path, standing.size);
-  if (hash === null) {
+  leaveReceipt(history, path, after);
+  const folder = folderWithin(history.dir, path, after !== null);
+  const found = fileAt(history.dir, path);
+  const asLeft = before === null ? !found : found?.isFile();
+  if (!folder || !asLeft) throw new ChangedMeanwhileError(path);
+  const assertHoldsBefore = async (at: string) => {
+    if (before === null || !found) return;
+    const holds = isUncopied(path, found.size)
+      ? history.blobs.keep(path, at, after === null, before).then((kept) => kept === "kept")
+      : hashFile(at).then((hash) => hash === before);
+    if (!(await holds.catch(missingAsUndefined))) throw new ChangedMeanwhileError(path);
+  };
+  if (after === null) {
     history.assertWritable();
-    await removeWithin(
-      folder,
-      path,
-      uncopied ? (aside) => history.blobs.keep(path, aside, true) : undefined,
-    );
-    return;
+    await removeWithin(folder, path, assertHoldsBefore);
+    return undefined;
   }
-  if (uncopied) await history.blobs.keep(path, at, false);
-  await removeEmptyFolders(at);
-  await history.blobs.writeTo(hash, history.dir, path, () => history.assertWritable());
+  const at = join(folder, basename(path));
+  await assertHoldsBefore(at);
+  await removeEmptyFolders(at, path);
+  await history.blobs.writeTo(after, history.dir, path, () => {
+    history.assertWritable();
+    if (!sameFile(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
+  });
+  return fileAt(history.dir, path);
 }
