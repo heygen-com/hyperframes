@@ -360,7 +360,7 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    const publishesSelection = c.req.path.endsWith("/selection");
+    const publishesSelection = /\/projects\/[^/]+\/selection$/.test(c.req.path);
     if (
       c.req.method !== "GET" &&
       c.req.method !== "HEAD" &&

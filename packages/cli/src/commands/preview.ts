@@ -81,7 +81,7 @@ import {
   readBackgroundPreviewStatus,
   recordPreviewPort,
   recordedPreviewPorts,
-  PREVIEW_PROJECT_NAME_ENV,
+  takeHandedProjectName,
   startBackgroundPreview,
   stopBackgroundPreview,
   withProjectFolder,
@@ -474,12 +474,8 @@ export default defineCommand({
     }
     const dir = project.dir;
     const shellPath = isImplicitCwd ? shellPathOf(dir) : null;
-    const handedName = process.env[PREVIEW_PROJECT_NAME_ENV];
-    const projectName = shellPath
-      ? basename(shellPath)
-      : handedName
-        ? basename(handedName)
-        : project.name;
+    const handedName = takeHandedProjectName(dir);
+    const projectName = shellPath ? basename(shellPath) : (handedName ?? project.name);
 
     // Validation: --user-data-dir requires --browser-path
     if (args["user-data-dir"] && !args["browser-path"]) {

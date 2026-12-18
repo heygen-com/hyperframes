@@ -2472,6 +2472,7 @@ export interface ProjectHistoryView {
   peek(point: string): Record<string, string> | null;
   readBlob(hash: string): Promise<Buffer>;
   next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
+  differs(path: string): Promise<boolean>;
 }
 
 /** Reads only: takes no lock and files, prunes or writes nothing; an owner's half-appended last line is skipped. */
@@ -2492,6 +2493,14 @@ export async function readProjectHistory(
   return {
     list: () => listOf(log),
     peek: (point) => peekOf(log, point),
+    differs: async (path) => {
+      const inside = relative(dir, resolve(dir, path)).split(sep).join("/");
+      if (inside === "") return true;
+      if (inside.startsWith("..") || isAbsolute(inside)) return false;
+      const last = log.entries.at(-1);
+      const logged = (last ? manifestAt(log, last.id) : log.baseline)?.get(inside) ?? null;
+      return logged !== (await hashFile(join(dir, inside)).catch(() => null));
+    },
     next: (direction, who) =>
       stepTarget(
         log.entries,

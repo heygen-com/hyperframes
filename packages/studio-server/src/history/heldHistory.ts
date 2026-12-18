@@ -120,8 +120,26 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     const stamp = await logStamp(home);
     if (saved?.stamp === stamp) return { state: "free", view: saved.view };
     const view = await readProjectHistory({ projectDir, historyRoot }).catch(() => null);
-    saved = view && { stamp, view };
+    saved = view && stamp === (await logStamp(home)) ? { stamp, view } : null;
     return view ? { state: "free", view } : null;
+  };
+
+  const stateNow = async (): Promise<HistoryState | null> => {
+    const cached = histories.peek(projectDir);
+    if (cached) {
+      const opened = await cached.catch(() => null);
+      if (!opened && histories.peek(projectDir) === cached) return null;
+      if (opened && !(await opened.replacedNow())) return { state: "open", history: opened };
+    }
+    if (await sameHolder()) return { state: "held" };
+    const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
+    return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
+  };
+  const noteOutsideChange = async (path: string) => {
+    const found = await stateNow();
+    if (found?.state === "open") found.history.noteChange(path);
+    if (found?.state !== "free" || !(await found.view.differs(path))) return;
+    (await histories.get(projectDir))?.noteChange(path);
   };
 
   return {
@@ -129,19 +147,11 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       if (await sameHolder()) return HISTORY_HELD_ELSEWHERE;
       return (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
     },
-    state: async () => {
-      const cached = histories.peek(projectDir);
-      if (cached) {
-        const opened = await cached.catch(() => null);
-        if (!opened) return null;
-        if (!(await opened.replacedNow())) return { state: "open", history: opened };
-      }
-      if (await sameHolder()) return { state: "held" };
-      const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
-      return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
-    },
+    state: stateNow,
     noteChange: (path) => {
-      void histories.peek(projectDir)?.then((history) => history?.noteChange(path));
+      const cached = histories.peek(projectDir);
+      if (cached) void cached.then((history) => history?.noteChange(path));
+      else void noteOutsideChange(path);
     },
     close: histories.closeAll,
   };

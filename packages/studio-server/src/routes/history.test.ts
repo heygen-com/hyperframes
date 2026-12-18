@@ -667,6 +667,13 @@ describe("history routes", () => {
       body: JSON.stringify({ content: "B" }),
     });
     expect(history).toHaveBeenCalled();
+
+    history.mockClear();
+    await api.request("/projects/demo/files/selection", {
+      method: "PUT",
+      body: JSON.stringify({ content: "B" }),
+    });
+    expect(history).toHaveBeenCalled();
   });
 
   it("say why when the project's history cannot open, on every route", async () => {

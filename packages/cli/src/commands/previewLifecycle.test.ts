@@ -28,7 +28,9 @@ import {
   PreviewPortUnavailableError,
   buildBackgroundPreviewArgs,
   listBackgroundPreviewStatuses,
+  PREVIEW_PROJECT_DIR_ENV,
   PREVIEW_PROJECT_NAME_ENV,
+  takeHandedProjectName,
   previewSessionPath,
   readBackgroundPreviewStatus,
   recordPreviewPort,
@@ -577,6 +579,7 @@ describe("background preview lifecycle", () => {
     const spawn = vi.fn((_exec: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
       reported = args[args.indexOf("preview") + 1] ?? null;
       expect(options.env[PREVIEW_PROJECT_NAME_ENV]).toBe("film");
+      expect(options.env[PREVIEW_PROJECT_DIR_ENV]).toBe(real);
       return { pid: 5432, unref: vi.fn() };
     });
     const scan = vi.fn(async () =>
@@ -594,6 +597,22 @@ describe("background preview lifecycle", () => {
     });
 
     expect(result).toMatchObject({ type: "started", port: 3211, pid: 5432 });
+  });
+
+  it("takes the handed name once, only for the folder it was made for, and leaves nothing for what the child starts", () => {
+    vi.stubEnv(PREVIEW_PROJECT_NAME_ENV, "film");
+    vi.stubEnv(PREVIEW_PROJECT_DIR_ENV, "/work/real");
+
+    expect(takeHandedProjectName("/work/real")).toBe("film");
+    expect(process.env[PREVIEW_PROJECT_NAME_ENV]).toBeUndefined();
+    expect(process.env[PREVIEW_PROJECT_DIR_ENV]).toBeUndefined();
+    expect(takeHandedProjectName("/work/real")).toBeUndefined();
+
+    vi.stubEnv(PREVIEW_PROJECT_NAME_ENV, "film");
+    vi.stubEnv(PREVIEW_PROJECT_DIR_ENV, "/work/real");
+    expect(takeHandedProjectName("/work/other")).toBeUndefined();
+    expect(process.env[PREVIEW_PROJECT_NAME_ENV]).toBeUndefined();
+    vi.unstubAllEnvs();
   });
 
   it.each([

@@ -162,3 +162,39 @@ it("opens without waiting for a holder it has just seen", async () => {
   expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
   expect(waits).toEqual([0]);
 });
+
+async function savedAtB() {
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  writeFileSync(join(projectDir, "index.html"), "B");
+  await other.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+  await other.close();
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  return held;
+}
+
+const opened = async (held: ReturnType<typeof createHeldHistory>) => {
+  const found = await held.state();
+  return found?.state === "open" ? found.history : null;
+};
+
+it("does not open the history for a late event about a file the saved log already has", async () => {
+  const held = await savedAtB();
+  held.noteChange(join(projectDir, "index.html"));
+  await new Promise((settle) => setTimeout(settle, 300));
+  expect(await held.state()).toMatchObject({ state: "free" });
+});
+
+it("opens the history for an outside edit a free tab sees, and records each edit after it one by one", async () => {
+  const held = await savedAtB();
+  writeFileSync(join(projectDir, "index.html"), "C");
+  held.noteChange(join(projectDir, "index.html"));
+  await vi.waitFor(async () => expect(await opened(held)).not.toBeNull());
+  await vi.waitFor(async () => expect((await opened(held))?.list()).toHaveLength(2));
+
+  writeFileSync(join(projectDir, "index.html"), "D");
+  held.noteChange(join(projectDir, "index.html"));
+  await vi.waitFor(async () => expect((await opened(held))?.list()).toHaveLength(3), {
+    timeout: 5_000,
+  });
+});
