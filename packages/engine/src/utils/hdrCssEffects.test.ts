@@ -185,4 +185,25 @@ describe("filterBackdropUnder", () => {
     expect(pixel(canvas, 2 * width + 17)).toEqual(white);
     expect(pixel(canvas, 0 * width + 10)).toEqual(black);
   });
+
+  function glassOver(filter: string): Buffer {
+    const canvas = stripes();
+    const shape = new Uint16Array(width * height);
+    for (let y = 0; y < height; y++) for (let x = 5; x < 15; x++) shape[y * width + x] = 65535;
+    const ops = parseCssFilters([{ value: filter, scale: 1 }])!;
+    const content = new Uint8Array(width * height * 4);
+    filterBackdropUnder(canvas, width, height, "hlg", ops, shape, content);
+    return canvas;
+  }
+
+  it("keeps the backdrop where the filter leaves it transparent, as Chrome does", () => {
+    expect(glassOver("opacity(0)")).toEqual(stripes());
+    expectClose(pixel(glassOver("opacity(0.5)"), 2 * width + 11), white, 1);
+  });
+
+  it("lays a partly transparent filtered backdrop over the original", () => {
+    const half = black.map((v, c) => (v + white[c]!) / 2);
+    expectClose(pixel(glassOver("brightness(0) opacity(0.5)"), 2 * width + 11), half, 2);
+    expect(pixel(glassOver("brightness(0) opacity(0.5)"), 2 * width + 10)).toEqual(black);
+  });
 });

@@ -565,8 +565,8 @@ function reflect(v: number, start: number, length: number): number {
 
 /**
  * Draws an element's `backdrop-filter` into the canvas under it, before its own pixels go over: the canvas filtered,
- * mirrored at the edges of `shape` (Chrome's alpha for the element's border box) and laid in where the element shows
- * it. `content` is the element's own capture; what it covers is left for it, so laying it over afterwards gives
+ * mirrored at the edges of `shape` (Chrome's alpha for the element's border box) and laid over it where the element
+ * shows it. `content` is the element's own capture; what it covers is left for it, so laying it over afterwards gives
  * content over filtered backdrop, both at the element's opacity.
  */
 export function filterBackdropUnder(
@@ -595,7 +595,7 @@ export function filterBackdropUnder(
       const weight = backdropShare(shape[at]! / 65535, content[at * 4 + 3]! / 255);
       if (weight <= 0) continue;
       planesPixel(planes, (y + margin) * planes.w + x + margin, scale, pixel);
-      mixInto(dst, alpha, at, pixel, weight);
+      layOver(dst, alpha, at, pixel, weight);
     }
   });
 }
@@ -605,15 +605,16 @@ function backdropShare(shown: number, covered: number): number {
   return covered >= 1 ? 0 : Math.min(1, Math.max(0, (shown - covered) / (1 - covered)));
 }
 
-function mixInto(
+function layOver(
   dst: Uint16Array,
   alpha: AlphaPlane | undefined,
   at: number,
   pixel: Float64Array,
   weight: number,
 ): void {
+  const keep = 1 - weight * pixel[3]!;
   for (let c = 0; c < 3; c++) {
-    dst[at * 3 + c] = Math.round(dst[at * 3 + c]! + weight * (pixel[c]! - dst[at * 3 + c]!));
+    dst[at * 3 + c] = Math.round(weight * pixel[c]! + keep * dst[at * 3 + c]!);
   }
-  if (alpha) alpha[at] = Math.round(alpha[at]! + weight * (pixel[3]! * 65535 - alpha[at]!));
+  if (alpha) alpha[at] = Math.round(weight * pixel[3]! * 65535 + keep * alpha[at]!);
 }

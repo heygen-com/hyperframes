@@ -111,4 +111,22 @@ describe.skipIf(NO_FFMPEG)("CSS effects on and over HLG footage in an HDR render
     const [plainWhite, plainBlack] = stripePair(out, 200);
     expect(plainWhite! - plainBlack!, "beside the boxes, sharp").toBeGreaterThan(150);
   }, 180_000);
+
+  it("keeps the footage under a backdrop filter that leaves it transparent", async () => {
+    const out = await render(
+      "transparent-backdrop",
+      page(
+        video(),
+        box("half", 40, "backdrop-filter:brightness(0) opacity(0.5)") +
+          box("clear", 240, "backdrop-filter:opacity(0)"),
+      ),
+    );
+    const [plainWhite, plainBlack] = stripePair(out, 200);
+    const [clearWhite, clearBlack] = stripePair(out, 288);
+    expect(Math.abs(clearWhite! - plainWhite!), "under opacity(0), white").toBeLessThan(8);
+    expect(Math.abs(clearBlack! - plainBlack!), "under opacity(0), black").toBeLessThan(8);
+    const [halfWhite] = stripePair(out, 88);
+    expect(halfWhite, "under half a black backdrop, dimmed").toBeLessThan(plainWhite! - 40);
+    expect(halfWhite, "under half a black backdrop, not black").toBeGreaterThan(plainBlack! + 40);
+  }, 180_000);
 });
