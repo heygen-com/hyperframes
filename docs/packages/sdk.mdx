@@ -78,12 +78,7 @@ comp.dispose();
 All edits target stable HyperFrames element IDs. This makes the SDK safe for headless agents and backend jobs because mutations do not depend on mouse state or a current UI selection.
 
 ```typescript
-const allElements = comp.getElements();
-const imageIds = allElements
-  .filter((element) => element.tag === "img")
-  .map((element) => element.id);
-
-for (const id of imageIds) {
+for (const id of comp.find({ tag: "img" })) {
   comp.setAttribute(id, "loading", "eager");
 }
 ```

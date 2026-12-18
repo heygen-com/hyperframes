@@ -147,7 +147,10 @@ import { chromeLaunchRemediation } from "../browser/linuxDeps.js";
 import { macosOldChromeCrashRemediation } from "../browser/macosOldChromeCrash.js";
 import { windowsChromeCrashRemediation } from "../browser/windowsCrash.js";
 import { killOrphanedProcessesForRender } from "../utils/orphanCleanup.js";
-import { createRenderCancellationScope } from "../utils/renderCancellation.js";
+import {
+  createRenderCancellationScope,
+  renderCancellationAdvice,
+} from "../utils/renderCancellation.js";
 import { audioLoweredWarning } from "../utils/audioLoweredWarning.js";
 import {
   markRenderSucceeded,
@@ -534,6 +537,8 @@ export default defineCommand({
         const reason = cancellation.signal.reason;
         const message = reason instanceof Error ? reason.message : String(reason);
         process.stderr.write(`Render cancelled: ${message}\n`);
+        const advice = renderCancellationAdvice(message);
+        if (advice) process.stderr.write(`${terminalLines(advice)}\n`);
         recordFailure(`Render cancelled: ${message}`);
         requestCliExit(1);
       }
@@ -616,6 +621,7 @@ export interface RenderOptions {
   refuseOutsideFiles?: boolean;
   browserPath?: string;
   variables?: Record<string, unknown>;
+  strictVariables?: boolean;
   entryFile?: string;
   exitAfterComplete?: boolean;
   embedded?: boolean;
@@ -921,6 +927,7 @@ export function dockerRenderOptions(options: RenderOptions): DockerRenderOptions
     pageSideCompositing: options.pageSideCompositing,
     debug: options.debug,
     bestEffort: options.bestEffort,
+    strictVariables: options.strictVariables,
     experimentalFastCapture: options.experimentalFastCapture,
     pageNavigationTimeoutMs: options.pageNavigationTimeoutMs,
     protocolTimeoutMs: options.protocolTimeout,
@@ -1259,6 +1266,7 @@ async function executeLocalRender(
       chromaSubsampling: options.chromaSubsampling,
       pageMotionBlur: options.pageMotionBlur,
       variables: options.variables,
+      strictVariables: options.strictVariables,
       entryFile: options.entryFile,
       outputResolution: options.outputResolution,
       outputResolutionAspectAgnostic: options.outputResolutionAspectAgnostic,

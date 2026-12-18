@@ -172,6 +172,7 @@ export class ParentMediaManager {
     if (!m.el.src || m.claimed) return;
     m.el.play().catch((err: unknown) => {
       this._syncFrameMute();
+      if (err instanceof DOMException && err.name === "AbortError") return;
       this._reportPlaybackError(err);
     });
   }
