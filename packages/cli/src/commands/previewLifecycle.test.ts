@@ -31,6 +31,7 @@ import {
   recordPreviewPort,
   recordedPreviewPorts,
   startBackgroundPreview,
+  withProjectFolder,
   stopBackgroundPreview,
   writePreviewSession,
 } from "./previewLifecycle.js";
@@ -251,6 +252,22 @@ describe("background preview lifecycle", () => {
       "--no-open",
       "--force-new",
     ]);
+  });
+
+  it.each([
+    [[], ["/work/film"]],
+    [["."], ["/work/film"]],
+    [
+      ["--port", "3003", "film"],
+      ["--port", "3003", "/work/film"],
+    ],
+    [
+      ["3003", "--port", "3003", "--background"],
+      ["/work/film", "--port", "3003", "--background"],
+    ],
+    [["--port=3003"], ["/work/film", "--port=3003"]],
+  ])("names the project by its full path for %j", (typed, expected) => {
+    expect(withProjectFolder(typed, "/work/film", new Set(["--port"]))).toEqual(expected);
   });
 
   it("makes the detached child start its own server, never reuse a sibling launch's", () => {

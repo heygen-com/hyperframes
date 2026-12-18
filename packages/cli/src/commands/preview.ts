@@ -83,6 +83,7 @@ import {
   recordedPreviewPorts,
   startBackgroundPreview,
   stopBackgroundPreview,
+  withProjectFolder,
 } from "./previewLifecycle.js";
 import {
   lifecycleFailurePayload,
@@ -153,6 +154,13 @@ export function backgroundStartFailureCode(error: unknown): string {
   if (error instanceof PreviewPortUnavailableError) return "preview-port-unavailable";
   return "preview-start-failed";
 }
+
+const valueFlags = (args: object | undefined): ReadonlySet<string> =>
+  new Set(
+    Object.entries(args ?? {}).flatMap(([name, { type }]) =>
+      type === "string" ? `--${name}` : [],
+    ),
+  );
 
 export default defineCommand({
   meta: {
@@ -273,7 +281,7 @@ export default defineCommand({
       negativeDescription: "Disable auto-proxying of browser-hostile video codecs",
     },
   },
-  async run({ args }) {
+  async run({ args, rawArgs, cmd }) {
     const launchModeError = previewLaunchModeError({
       background: Boolean(args.background),
       foreground: Boolean(args.foreground),
@@ -546,6 +554,14 @@ export default defineCommand({
           // --browser-gpu/--no-browser-gpu request authorizes replacement.
           browserGpuMode: args["browser-gpu"] === undefined ? undefined : browserGpuMode,
           preferredPort: explicitPort,
+          // A shell's linked folder name is known only while the folder is left out, so it stays as typed.
+          ...(projectName === project.name && {
+            argv: [
+              ...process.argv.slice(1, 2),
+              "preview",
+              ...withProjectFolder(rawArgs, dir, valueFlags(cmd.args)),
+            ],
+          }),
         });
       } catch (error) {
         reportPreviewFailure(

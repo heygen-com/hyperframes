@@ -359,6 +359,20 @@ function startedServer(
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
 }
 
+/** `rawArgs` with the project folder it names, or leaves out, given as `projectDir`. */
+export function withProjectFolder(
+  rawArgs: readonly string[],
+  projectDir: string,
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const typed = rawArgs.findIndex(
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(rawArgs[at - 1] ?? ""),
+  );
+  return typed < 0
+    ? [projectDir, ...rawArgs]
+    : rawArgs.map((arg, at) => (at === typed ? projectDir : arg));
+}
+
 export function buildBackgroundPreviewArgs(argv: string[]): string[] {
   const filtered = argv.filter(
     (arg) =>

@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as clack from "@clack/prompts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -682,6 +682,31 @@ describe("startup lint", () => {
       await runCommand(previewCommand, { rawArgs: [dir, "--background"] });
 
       expect(error).toHaveBeenCalledWith("background preview did not stop for /work/video\\x1b[2J");
+    } finally {
+      lint.worker.mockReset();
+      killOrphanedProcesses.mockClear();
+    }
+  });
+
+  it("starts the background preview on the project's full path, however it was typed", async () => {
+    lint.worker.mockImplementation(neverSettles);
+    const start = vi
+      .spyOn(previewLifecycle, "startBackgroundPreview")
+      .mockRejectedValue(new Error("not started"));
+    vi.spyOn(clack.log, "error").mockImplementation(() => {});
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    const typed = relative(process.cwd(), dir);
+    try {
+      await runCommand(previewCommand, { rawArgs: ["--port", "3003", typed, "--background"] });
+
+      expect(start.mock.calls[0]?.[2]?.argv?.slice(1)).toEqual([
+        "preview",
+        "--port",
+        "3003",
+        resolve(typed),
+        "--background",
+      ]);
     } finally {
       lint.worker.mockReset();
       killOrphanedProcesses.mockClear();
