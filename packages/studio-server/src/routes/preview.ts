@@ -521,12 +521,15 @@ export function scriptJson(value: unknown): string {
 }
 
 // Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
+// An error whose filename is a browser extension URL is the extension's, not the
+// composition's, so it never enters the fatal path; unknown sources still do.
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
-addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
-var name,path="";
-try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
+addEventListener("error",function(e){var name,path="",url=null;
+try{name=e.error&&e.error.constructor&&e.error.constructor.name;url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
+if(url&&/^(?:chrome|moz|safari(?:-web)?|ms-browser)-extension:$/.test(url.protocol))return;
+var message=e.message||String(e);seen.push(message);
 var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
 if(!document.querySelector('meta[name="${PREVIEW_FOR_ANOTHER_SITE_META}"]'))try{parent.postMessage({source:"hf-preview",type:"${STUDIO_PREVIEW_ERROR_MESSAGE}",message:message,origin:kind.origin},"*")}catch(_){}});})();</script>`;
 

@@ -486,6 +486,14 @@ describe("registerPreviewRoutes", () => {
     });
     raise({ message: "d", filename: "https://cdn.example.com/lib.js" });
     raise({ message: "e", error: new ReferenceError("secret four"), filename: "" });
+    // A browser extension throwing inside the sandboxed frame is not a
+    // composition error: it is neither recorded nor posted to the parent.
+    raise({
+      message: "f",
+      filename: "chrome-extension://hoklmmgfnpapgjgcpechhaamimifchmp/frame_ant/frame_ant.js",
+    });
+    raise({ message: "g", filename: "moz-extension://abc/content.js" });
+    raise({ message: "h", filename: "safari-web-extension://abc/content.js" });
 
     expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(["a", "b", "c", "d", "e"]);
     expect(previewWindow[STUDIO_PREVIEW_ERROR_KINDS]).toEqual([
