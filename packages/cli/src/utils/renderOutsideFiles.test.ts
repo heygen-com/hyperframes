@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isOwnProject } from "./ownProjects.js";
 import { outsideAssetsAllowedOrWarn } from "./renderOutsideFiles.js";
+import { recordStudioOpened } from "./studioOpened.js";
 
 let root: string;
 let projectDir: string;
@@ -27,6 +28,13 @@ afterEach(() => {
 
 describe("outsideAssetsAllowedOrWarn", () => {
   it("leaves out the outside files of a project with no record that is not the person's own", () => {
+    expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(false);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("../outside/photo.png"));
+    expect(isOwnProject(projectDir)).toBe(false);
+  });
+
+  it("leaves them out of a folder this version opened in Studio before the list was ever read", () => {
+    recordStudioOpened(projectDir);
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(false);
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("../outside/photo.png"));
     expect(isOwnProject(projectDir)).toBe(false);
