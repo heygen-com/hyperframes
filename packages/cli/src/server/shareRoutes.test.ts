@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { Hono } from "hono";
 import type { ShareService, ShareState } from "../share/service.js";
 import { mountShareRoutes } from "./shareRoutes.js";
+import type { Switched } from "./shareSwitch.js";
 import { ReviewFailed } from "@hyperframes/share";
 import { AuthError } from "../auth/errors.js";
 import { createShareCsrf, localShareRequestAllowed } from "./shareBoundary.js";
@@ -50,7 +51,7 @@ function fixture(dir = "/fixed/project") {
   };
   const app = new Hono();
   const create = vi.fn(async () => service);
-  const login = vi.fn(async (_space?: string): Promise<(() => Promise<boolean>) | void> => {});
+  const login = vi.fn(async (_space?: string): Promise<Switched | void> => {});
   const track = vi.fn();
   mountShareRoutes(app, dir, create, login, track);
   return { app, service, create, login, track };
@@ -236,6 +237,12 @@ it.each(["off", "on", "access"] as const)(
   },
 );
 
+// A saved switch for the fixture's signed-in identity, current while `holds` says so.
+const switched = (holds: () => boolean): Switched => ({
+  owner: JSON.stringify(["owner", "https://heygen.com", "https://api.heygen.com"]),
+  current: async () => holds(),
+});
+
 async function finishedSwitch(app: Hono, csrf: string, body: object) {
   const started = await (await request(app, "actions", csrf, body)).json();
   let job = started;
@@ -250,7 +257,7 @@ it("reports a switch done only while the login it saved is still the one in effe
   const { app, login } = fixture();
   const csrf = await token(app);
   let current = true;
-  login.mockImplementation(async () => async () => current);
+  login.mockImplementation(async () => switched(() => current));
 
   expect((await finishedSwitch(app, csrf, { action: "login", space: "team2" })).state).toBe("done");
   current = false;
@@ -264,7 +271,7 @@ it("reports a switch done only while the login it saved is still the one in effe
 it("does not report a saved switch as failed when a read after it fails", async () => {
   const { app, login, service } = fixture();
   const csrf = await token(app);
-  login.mockImplementation(async () => async () => true);
+  login.mockImplementation(async () => switched(() => true));
   vi.mocked(service.status).mockRejectedValueOnce(new Error("connection reset"));
 
   const job = await finishedSwitch(app, csrf, { action: "login", space: "team2" });
@@ -272,11 +279,46 @@ it("does not report a saved switch as failed when a read after it fails", async 
   expect(job.error).toBeNull();
 });
 
+it("keeps a saved switch visible to its panel when the reads after it fail", async () => {
+  const { app, login, service } = fixture();
+  const csrf = await token(app);
+  const identity = await service.checkSession();
+  let down = true;
+  login.mockImplementation(async () => switched(() => true));
+  vi.mocked(service.status).mockRejectedValueOnce(new Error("connection reset"));
+  vi.mocked(service.checkSession).mockImplementation(async () => {
+    if (down) throw new Error("connection reset");
+    return identity;
+  });
+
+  const started = await (
+    await request(app, "actions", csrf, { action: "login", space: "team2" })
+  ).json();
+  await vi.waitFor(async () =>
+    expect((await request(app, `jobs/${started.id}`, csrf)).status).not.toBe(200),
+  );
+  down = false;
+  const job = await (await request(app, `jobs/${started.id}`, csrf)).json();
+  expect(job.state).toBe("done");
+  expect(job.error).toBeNull();
+});
+
+it("tries to start sharing again after a failed start", async () => {
+  const { app, create } = fixture();
+  const csrf = await token(app);
+  create.mockRejectedValueOnce(new Error("connection reset"));
+
+  expect((await request(app, "snapshot", csrf)).status).toBe(400);
+  const retried = await request(app, "snapshot", csrf);
+  expect(retried.status).toBe(200);
+  expect(create).toHaveBeenCalledTimes(2);
+});
+
 it("does not report a switch that another sign-in moved while its status was read", async () => {
   const { app, login, service } = fixture();
   const csrf = await token(app);
   let current = true;
-  login.mockImplementation(async () => async () => current);
+  login.mockImplementation(async () => switched(() => current));
   vi.mocked(service.status).mockImplementation(async () => {
     current = false;
     return state;

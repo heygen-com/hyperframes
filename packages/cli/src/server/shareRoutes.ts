@@ -15,7 +15,7 @@ import {
 } from "@hyperframes/share/projectSnapshot.mjs";
 import type { ShareService } from "../share/service.js";
 import { shareError } from "../share/errors.js";
-import { signInToWorkspace, switchRefused } from "./shareSwitch.js";
+import { signInToWorkspace, switchRefused, type Switched } from "./shareSwitch.js";
 import { localShareRequestAllowed } from "./shareBoundary.js";
 import { trackShareInteraction } from "../share/telemetry.js";
 import { shareEventInput } from "./shareEvents.js";
@@ -117,7 +117,7 @@ const defaultCreate: CreateService = async (path, progress) =>
     pinIdentity: true,
   });
 
-type Login = (workspaceHint?: string) => Promise<(() => Promise<boolean>) | void>;
+type Login = (workspaceHint?: string) => Promise<Switched | void>;
 
 async function defaultLogin(workspaceHint?: string) {
   if (workspaceHint) return signInToWorkspace(workspaceHint);
@@ -302,29 +302,35 @@ export function mountShareRoutes(
     session: NonNullable<ReturnType<typeof sessions.get>>,
     token: string,
   ) {
-    let switched: (() => Promise<boolean>) | void = undefined;
+    let switched: Switched | void = undefined;
     try {
       if (input.action === "login") {
         switched = await login(input.space);
+        if (switched) jobOwner = switched.owner;
         session.reset();
       }
       const sharing = await session.get();
       const result = await executeAction(sharing, input);
       jobOwner = shareSessionKey(await sharing.checkSession());
       const presented = await presentPortableShare(projectDir, result);
-      if (switched && !(await switched())) throw switchRefused("moved");
+      if (switched && !(await switched.current())) throw switchRefused("moved");
       current.result = presented;
       current.state = "done";
     } catch (error) {
-      const saved = switched && (await switched());
-      if (saved)
-        jobOwner = await session
-          .get()
-          .then((sharing) => sharing.checkSession())
-          .then(shareSessionKey, () => jobOwner);
-      current.error = saved ? null : await presentError(error, token);
-      current.state = saved ? "done" : "failed";
+      await endFailedJob(current, error, token, switched);
     }
+  }
+  // A switch that saved and still holds is done, even when a later read failed.
+  async function endFailedJob(
+    current: LocalShareJob,
+    error: unknown,
+    token: string,
+    switched: Switched | void,
+  ) {
+    const saved = switched ? await switched.current() : false;
+    if (switched && saved) jobOwner = switched.owner;
+    current.error = saved ? null : await presentError(error, token);
+    current.state = saved ? "done" : "failed";
   }
   async function presentError(error: unknown, token: string) {
     if (!(error instanceof ReviewFailed) || error.status !== 401) return shareError(error);
