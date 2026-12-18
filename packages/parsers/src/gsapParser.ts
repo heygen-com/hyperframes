@@ -1908,8 +1908,7 @@ export interface SplitAnimationsResult {
   skippedSelectors: string[];
 }
 
-// Position arguments on timeline entries outside the tween list. For example,
-// tl.addLabel("end") takes the timeline's duration at the point it is called.
+// Calls outside the tween list can depend on its duration, e.g. tl.addLabel("end").
 const timelinePositionIndex = new Map([
   ["add", 1],
   ["addLabel", 1],
@@ -1938,10 +1937,8 @@ function hasDependentEntry(parsed: ParsedGsapAst): boolean {
   return dependent;
 }
 
-// A four-second tween cut at two would pull a following ">" back two seconds.
-// The parser's cursor cannot prove that safe: GSAP uses the most recent child,
-// even when an earlier child runs longer. An inherited set inserted at the
-// front can also advance an implicit start, even before the selected tween.
+// Cutting a four-second tween at two must not pull a following ">" back two seconds.
+// GSAP uses the most recent child, which can end before the parser's cursor.
 function splitDependsOnTiming(parsed: ParsedGsapAst, selector: string, splitTime: number): boolean {
   let changesClock = false;
   let dependentFollower = false;
