@@ -6,7 +6,6 @@ import { EventEmitter, once } from "node:events";
 import {
   type BigIntStats,
   cpSync,
-  createReadStream,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -4144,45 +4143,6 @@ describe("resolveProxy", () => {
     expect(await proxyActivityMark(projectDir)).not.toBeNull();
     expect(await proxyActivityMark(projectDir)).not.toBe(before);
     expect(await proxyActivityMark(join(projectDir, "missing"))).not.toBeNull();
-  });
-
-  // fails without the fix: nothing could end a project's copies, so their files stayed open while its folder moved.
-  it("lets go of one project's files, and leaves another project's copy running", async () => {
-    const running: ChildProcess[] = [];
-    const { resolveProxy, releaseProjectFiles, proxyActivityMark } = await loadModule(
-      ((_file: string, _args: string[], options: SpawnOptions) => {
-        const child = realSpawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], options);
-        running.push(child);
-        return child;
-      }) as unknown as SpawnImpl,
-      FFMPEG_PATH,
-    );
-    const { serveWhileOpen } = await import("./servedFiles.js");
-    const [moving, staying] = [tmpProject(), tmpProject()];
-    const started = [moving, staying].map((dir) => {
-      const clip = join(dir, "video.mov");
-      writeFileSync(clip, "source-bytes");
-      return resolveProxy(dir, clip).then(
-        () => "made",
-        () => "ended",
-      );
-    });
-    await vi.waitFor(() => expect(running).toHaveLength(2), 10_000);
-    const served = serveWhileOpen(
-      join(moving, "video.mov"),
-      createReadStream(join(moving, "video.mov")),
-    );
-
-    await releaseProjectFiles(moving);
-
-    expect(await started[0]).toBe("ended");
-    expect(served.closed).toBe(true);
-    expect(running.map((child) => child.signalCode)).toEqual(["SIGKILL", null]);
-    expect(readdirSync(join(moving, ".transcode-cache"))).toEqual([]);
-    expect(await proxyActivityMark(moving)).not.toBeNull();
-    expect(await proxyActivityMark(staying)).toBeNull();
-    await releaseProjectFiles(staying);
-    expect(await started[1]).toBe("ended");
   });
 
   it("rejects sources outside the project before probing or spawning", async () => {

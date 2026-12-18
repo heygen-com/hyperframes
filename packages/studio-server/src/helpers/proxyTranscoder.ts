@@ -492,6 +492,13 @@ function endJob(job: ProxyJob): void {
 // --- per-key in-flight dedupe ----------------------------------------------
 
 const inFlight = new Map<string, { promise: Promise<string>; job: ProxyJob }>();
+const workWithOpenFiles = new Map<Promise<string>, string>();
+
+function holdingFiles(realProjectDir: string, work: Promise<string>): Promise<string> {
+  const closed = work.finally(() => workWithOpenFiles.delete(closed));
+  workWithOpenFiles.set(closed, realProjectDir);
+  return closed;
+}
 
 // A sized ask takes a sized copy of the same file that covers it, being made or made in this process, so a clip's
 // tile, preview and thumbnails share one ffmpeg. The whole-size copy never stands in: a sized ask exists to avoid it.
@@ -1744,19 +1751,19 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
 }
 
 export async function releaseProjectFiles(projectDir: string): Promise<void> {
-  const real = await realpathOff(projectDir).catch(() => null);
-  if (real === null) return;
-  const copies = [...inFlight].filter(([path]) => path.startsWith(real + sep));
-  const stills = [...stillsInFlight].filter(([path]) => path.startsWith(real + sep));
-  for (const [, { job }] of copies) endJob(job);
-  for (const [path, job] of stills) {
-    forgetStill(path, job);
-    job.abandoned.abort();
+  const real = await realpathOff(projectDir).catch(() => projectDir);
+  const spellings = [...new Set([projectDir, real])];
+  await Promise.all(spellings.map((dir) => askOrder.get(dir)));
+  for (const [path, { job }] of inFlight) if (path.startsWith(real + sep)) endJob(job);
+  for (const [path, still] of stillsInFlight) {
+    if (!path.startsWith(real + sep)) continue;
+    forgetStill(path, still);
+    still.abandoned.abort();
   }
+  const stillOpen = [...workWithOpenFiles].filter(([, dir]) => dir === real);
   await Promise.allSettled([
-    ...copies.map(([, { promise }]) => promise),
-    ...stills.map(([, { made }]) => made),
-    stopServingFolder(real),
+    ...stillOpen.map(([work]) => work),
+    ...spellings.map(stopServingFolder),
   ]);
 }
 
@@ -1879,7 +1886,7 @@ function startProxyJob(
       forget(job);
       proxyActivity += 1;
     });
-  const entry = { promise, job };
+  const entry = { promise: holdingFiles(source.projectDir, promise), job };
   inFlight.set(cachePath, entry);
   return entry;
 }
@@ -2031,7 +2038,7 @@ async function findStill(
   if (!job) {
     const abandoned = new AbortController();
     const made = startUncachedStill(() =>
-      makeStill(source, at, box, cachePath, abandoned.signal),
+      holdingFiles(source.projectDir, makeStill(source, at, box, cachePath, abandoned.signal)),
     ).finally(() => forgetStill(cachePath, started));
     const started: StillJob = { made, waiters: 0, abandoned };
     stillsInFlight.set(cachePath, started);
@@ -2072,6 +2079,7 @@ async function makeStill(
   cachePath: string,
   signal: AbortSignal,
 ): Promise<string> {
+  signal.throwIfAborted();
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
   if (!ffmpegPath) throw new FfmpegUnavailableError();
   const metadata = await probeMediaMetadata(source.sourcePath);

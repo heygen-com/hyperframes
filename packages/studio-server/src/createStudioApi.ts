@@ -34,6 +34,9 @@ import {
   documentFromAnotherSite,
   dropUnsent,
   embeddedLoadFromAnotherSite,
+  siteHeadersOf,
+  urlHost,
+  urlScheme,
   namesPage,
   fileLoadFromAnotherSite,
   requestFromAnotherSite,
@@ -43,7 +46,7 @@ import {
   sameOriginPost,
 } from "./helpers/requestIdentity.js";
 import { refuseServiceWorkerScripts } from "./helpers/serviceWorkerScripts.js";
-import { previewErrorPage, retryAfterSeconds } from "./helpers/previewErrorPage.js";
+import { answerRefusedFrameWithPage } from "./helpers/previewErrorPage.js";
 import type { CaptureSandboxOption } from "./helpers/captureLoads.js";
 import {
   createFrameTokens,
@@ -58,24 +61,7 @@ import {
   transformStreamedPreviewTail,
 } from "./helpers/streamPreviewShell.js";
 
-const answerRefusedFrameWithPage = (runtimeUrl: string) => async (c: Context, next: Next) => {
-  await next();
-  if (c.req.header("sec-fetch-dest") !== "iframe" || c.res.status < 400) return;
-  const headers = new Headers(c.res.headers);
-  headers.set("content-type", "text/html; charset=utf-8");
-  headers.delete("content-length");
-  const retryAfterS = retryAfterSeconds(c.res.headers.get("retry-after"));
-  c.res = new Response(previewErrorPage(c.res.status, runtimeUrl, retryAfterS), {
-    status: c.res.status,
-    headers,
-  });
-};
-
-const siteHeaders = (c: Context) => ({
-  fetchSite: c.req.header("sec-fetch-site"),
-  host: c.req.header("host") ?? urlHost(c.req.url),
-  referer: c.req.header("referer"),
-});
+const siteHeaders = (c: Context) => siteHeadersOf(c.req.raw);
 const fromAnotherSite = (c: Context) => requestFromAnotherSite(siteHeaders(c));
 const documentForAnotherSite = (c: Context) => documentFromAnotherSite(siteHeaders(c));
 
@@ -196,22 +182,6 @@ const refuseForAnotherSite = (what: string) => async (c: Context, next: Next) =>
     );
   return next();
 };
-
-function urlHost(url: string): string | undefined {
-  try {
-    return new URL(url).host || undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function urlScheme(url: string): string | undefined {
-  try {
-    return new URL(url).protocol.replace(/:$/, "") || undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const REFUSAL_WHYS: ReadonlySet<string> = new Set<StudioRefusalWhy>([
   "nul",
