@@ -36,8 +36,8 @@ vi.mock("./studioRenderTelemetry.js", () => ({
 const dirs: string[] = [];
 let server: StudioServer | undefined;
 
-afterEach(() => {
-  server?.watcher.close();
+afterEach(async () => {
+  await server?.shutdown();
   server = undefined;
   delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
   vi.clearAllMocks();
