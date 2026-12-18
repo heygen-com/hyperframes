@@ -9,6 +9,7 @@
  */
 
 import { useCallback, useRef } from "react";
+import { rootLevelClips } from "@hyperframes/core/timeline-lanes";
 import { liveTime, usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/playerStore";
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
@@ -18,8 +19,8 @@ import { acceptedRuntimeMessageFps } from "../lib/runtimeProtocol";
 import {
   previewClipManifest,
   previewClipParents,
-  previewDocumentCopy,
   previewFrameOpaque,
+  readPreviewDocumentCopy,
   samePreviewLoad,
 } from "../lib/previewChannel";
 import { inOrder, writesWaiting } from "../../hooks/sealedTimingQueue";
@@ -225,11 +226,7 @@ export function useTimelineSyncCallbacks({
       // A read lands only from the frame on screen, and only over nothing newer.
       if (iframe !== onScreen() || !landTimelineRevision(revision)) return false;
       usePlayerStore.getState().setClipManifest(data.clips);
-      // Show root-level clips: no parentCompositionId, OR parent is a "phantom wrapper"
-      const clipCompositionIds = new Set(data.clips.map((c) => c.compositionId).filter(Boolean));
-      const filtered = data.clips.filter(
-        (clip) => !clip.parentCompositionId || !clipCompositionIds.has(clip.parentCompositionId),
-      );
+      const filtered = rootLevelClips(data.clips);
       try {
         const domClipChildren = collectSubCompositionDomChildren(iframeDoc, data.clips, parentMap);
         usePlayerStore.getState().setClipParentMap(parentMap);
@@ -297,15 +294,15 @@ export function useTimelineSyncCallbacks({
       const revision = nextTimelineRevision();
       const sameLoad = samePreviewLoad(iframe);
       schedule(async () => {
-        const [data, doc, parents] = await Promise.all([
-          manifest,
-          previewDocumentCopy(iframe),
-          previewClipParents(iframe),
-        ]);
-        // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
-        if (!data || !iframe.isConnected || !sameLoad()) return;
-        if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
-          addMissingCompositions(doc, manifestTimelines(data.clips));
+        const read = readPreviewDocumentCopy(iframe, async (doc) => {
+          const [data, parents] = await facts;
+          // A frame its player removed is gone: callback refs keep it (promotion repoints them), the page does not.
+          if (!data || !iframe.isConnected || !sameLoad()) return;
+          if (applyTimelineMessage(data, doc, parents, iframe, previewDuration, revision) && doc)
+            addMissingCompositions(doc, manifestTimelines(data.clips));
+        });
+        const facts = Promise.all([manifest, previewClipParents(iframe)]);
+        await Promise.all([read, facts]);
       });
     },
     [applyTimelineMessage, addMissingCompositions],

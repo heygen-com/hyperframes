@@ -1,3 +1,5 @@
+import { loadLimitMs } from "@hyperframes/player/load-limit";
+
 // Dynamic, since registering the element throws under SSR; kicked at load to be in flight before first layout.
 let playerModule: Promise<unknown> | null = null;
 
@@ -11,5 +13,15 @@ export function loadPlayerModule(): Promise<unknown> {
 
 if (typeof window !== "undefined") void loadPlayerModule().catch(() => {});
 
-export const afterRegistration = <T>(read: T | Promise<T>) =>
-  customElements.get("hyperframes-player") ? read : loadPlayerModule().then(() => read);
+export function afterRegistration(run: () => void, fail: (err: unknown) => void): void {
+  if (customElements.get("hyperframes-player")) return run();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = loadLimitMs();
+  const expired = new Promise<never>((_, reject) => {
+    const message = `The player module did not load within ${limit / 1000}s`;
+    timer = setTimeout(() => reject(new Error(message)), limit);
+  });
+  void Promise.race([loadPlayerModule(), expired])
+    .finally(() => clearTimeout(timer))
+    .then(run, fail);
+}

@@ -1,14 +1,16 @@
 // One effect on the person's seconds: its template with the clip in its footage slots, the canvas and every whole-film
 // layer set to the clip's size and length, the values written where the template reads them (window.__EFFECT_PARAMS),
 // the text slots filled, and the sound clips placed. No I/O: what a page is given can be read and tested as text.
+import { type DefaultTreeAdapterMap, parse } from "parse5";
 import { PAGE_LEFT, pageLeft, pageTexts, pageWordsSet } from "./pageText.js";
+import { defaultsOf } from "./defaults.js";
+import { cssLoads, inertValues } from "./paramSafe.js";
 import { g, isObject, type Json, type JsonObject, objectOf, round } from "./json.js";
 import { composeSeconds, type Effect, leftoverText, pyDumps } from "./library.js";
 import { inFrames } from "./frames.js";
 import { lastsWithin } from "./grid.js";
 import * as sounds from "./sounds.js";
 import {
-  CLIP_AUDIO_TAG,
   escapeHtml,
   HEAD_TAG,
   LAYER_TAG,
@@ -19,13 +21,12 @@ import {
   TEXT_SLOT_TAG,
 } from "./tags.js";
 
-export class ComposeError extends Error {}
+class ComposeError extends Error {}
 
 const MAX_GIVEN_CHARS = 256_000;
 const MAX_TEXT_SLOTS = 64;
 const MAX_FOOTAGE_TAGS = 32;
 const SOUND_ON = 'data-has-audio="true"';
-const CLIP_AUDIO_CLOSE = /^\s*<\/audio>/;
 
 /** The person's seconds as the template plays them: a project file that starts at 0 and lasts `seconds`. */
 export interface ComposeClip {
@@ -56,17 +57,37 @@ function setAttr(tag: string, name: string, value: string | number): string {
   return `${(body.endsWith("/") ? body.slice(0, -1) : body).trimEnd()} ${shown}${close}`;
 }
 
-function withoutClipAudio(page: string, path: string): string {
-  const out: string[] = [];
-  let at = 0;
-  for (const found of tags(CLIP_AUDIO_TAG, page)) {
-    const close = CLIP_AUDIO_CLOSE.exec(page.slice(found.end));
-    if (found[1] === path && close) {
-      out.push(page.slice(at, found.start));
-      at = found.end + close[0].length;
+type Parent = DefaultTreeAdapterMap["parentNode"];
+type Template = DefaultTreeAdapterMap["template"];
+type El = DefaultTreeAdapterMap["element"];
+
+function emptyAudioSpan(el: El, page: string, path: string): [number, number] | null {
+  const at = el.sourceCodeLocation;
+  if (el.tagName !== "audio" || !at?.startTag || !at.endTag) return null;
+  if (!el.attrs.some((a) => a.name === "src" && a.value === path)) return null;
+  if (page.slice(at.startTag.endOffset, at.endTag.startOffset).trim()) return null;
+  return [at.startTag.startOffset, at.endTag.endOffset];
+}
+
+function emptyAudioSpansOf(page: string, path: string): [number, number][] {
+  const out: [number, number][] = [];
+  const walk = (node: Parent): void => {
+    for (const child of node.childNodes) {
+      if (!("tagName" in child)) continue;
+      const span = emptyAudioSpan(child, page, path);
+      if (span) out.push(span);
+      walk(child.tagName === "template" ? (child as Template).content : child);
     }
-  }
-  return out.join("") + page.slice(at);
+  };
+  walk(parse(page, { sourceCodeLocationInfo: true }));
+  return out.sort((a, b) => b[0] - a[0]);
+}
+
+function withoutClipAudio(page: string, path: string): string {
+  let out = page;
+  for (const [start, end] of emptyAudioSpansOf(page, path))
+    out = out.slice(0, start) + out.slice(end);
+  return out;
 }
 
 const CUSTOM_PROPERTY = /^--[\w-]+$/;
@@ -99,6 +120,7 @@ function propertiesSet(page: string, params: JsonObject): string {
       typeof pair[1] === "string" &&
       PLAIN_CSS_VALUE.test(pair[1]) &&
       !pair[1].includes("/*") &&
+      !cssLoads(pair[1]) &&
       closed(pair[1]),
   );
   if (!set.length) return page;
@@ -276,7 +298,10 @@ export function compose(
     page = sounds.placed(page, sounds.clips(soundRules, values, clip.seconds));
   else if (soundRules)
     notes.push("the sound clips are as your patches left them: they do not follow the values");
-  const written = pyDumps(values).replaceAll("<", "\\u003c");
+  const written = pyDumps(inertValues(values, defaultsOf(effect.template))).replaceAll(
+    "<",
+    "\\u003c",
+  );
   const head = tags(HEAD_TAG, page).next().value;
   if (!head) throw new ComposeError(`${effect.id} has no <head> to write its values into.`);
   page = `${page.slice(0, head.end)}\n    <script>window.__EFFECT_PARAMS = ${written};</script>${page.slice(head.end)}`;

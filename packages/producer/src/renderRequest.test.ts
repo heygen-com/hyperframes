@@ -322,6 +322,22 @@ describe("RenderRequest", () => {
     }
   });
 
+  it("parses an engine snapshot written before vp9Deadline existed, with the preset's deadline", () => {
+    const value = request();
+    const { vp9Deadline: _added, ...before } = value.options.engineConfig;
+    const wire = JSON.stringify({ ...value, options: { ...value.options, engineConfig: before } });
+    expect(parseRenderRequest(wire).options.engineConfig.vp9Deadline).toBe("auto");
+
+    const distributed = distributedConfigFromRequest(value);
+    (distributed as { engineConfig: unknown }).engineConfig = before;
+    const reversed = renderRequestFromDistributedConfig({
+      projectDir: value.projectDir,
+      outputPath: value.outputPath,
+      config: distributed,
+    });
+    expect(reversed.options.engineConfig.vp9Deadline).toBe("auto");
+  });
+
   it("parses an engine snapshot written before windowsBeginFrame existed, with it off", () => {
     const value = request();
     const { windowsBeginFrame: _added, ...before } = value.options.engineConfig;

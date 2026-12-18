@@ -157,6 +157,11 @@ bun run --cwd packages/studio test:edit-accuracy -- --grid pr --filter '^resize-
 - **`bunx fallow audit --base origin/main --fail-on-issues`** — complexity per
   function, duplication, unused exports. Adding branches to an already-complex
   function trips it; extract rather than nest.
+  Its duplication pass never reads `**/*.test.*` (fallow's own default ignore,
+  visible under `bunx fallow dupes --explain-skipped`), so a
+  `// fallow-ignore-file code-duplication` in a test file suppresses nothing.
+  Drop that token from a test file's directive; the others (`complexity`,
+  `unused-file`, …) still apply there.
 - **oxlint and oxfmt**, not eslint or prettier.
 - **Before and After captures.** A PR that changes code under `packages/studio`
   or `packages/player` needs `## Before` and `## After` sections in its

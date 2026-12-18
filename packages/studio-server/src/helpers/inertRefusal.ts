@@ -14,12 +14,7 @@ export function inertRefusal(status: 400 | 404, fixedMessage: string): Response 
   return new Response(`${fixedMessage}\n`, { status, headers: INERT_REFUSAL_HEADERS });
 }
 
-const OAUTH_RETURN_PARAMS = ["code", "state"] as const;
-
-export function carriesOAuthReturn(urlOrRequestTarget: string): boolean {
-  const params = new URL(urlOrRequestTarget, "http://loopback").searchParams;
-  return OAUTH_RETURN_PARAMS.some((name) => params.has(name));
-}
+export { carriesSignInReturn as carriesOAuthReturn } from "@hyperframes/share/signInReturn.mjs";
 
 export function refuseOAuthReturn(): Response {
   return inertRefusal(400, "This HyperFrames preview server does not accept sign-in returns.");

@@ -8,7 +8,8 @@ import {
   settleFrameToken,
   stubFrameTokenFetch,
 } from "./compositionsTabTestUtils";
-import { FRAME_TOKEN_DEADLINE_MS } from "../../player/lib/frameToken";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 
 type PostedControl = { source: string; type: string; action: string; muted?: boolean };
 
@@ -79,7 +80,7 @@ describe("composition card hover preview", () => {
   it("keeps the still when the token is unavailable by the deadline", async () => {
     vi.restoreAllMocks();
     stubFrameTokenFetch(null);
-    await expect(hoverPreview(FRAME_TOKEN_DEADLINE_MS)).rejects.toThrow("did not mount");
+    await expect(hoverPreview(LOOKUP_DEADLINE_MS)).rejects.toThrow("did not mount");
   });
 
   it("plays muted over the runtime bridge once the runtime is listening", async () => {

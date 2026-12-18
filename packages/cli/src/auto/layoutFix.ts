@@ -21,11 +21,10 @@ import { coveredIn, dropFromHere, FACE_COVERED } from "./look.js";
 import { editAgainAsk, editedPage } from "./editFit.js";
 import { imagePart, type Ask } from "./read.js";
 import type { Word } from "./words.js";
-import { existsSync } from "node:fs";
 import { facesCut } from "./layoutFrame.js";
 import { faceIn } from "./said.js";
 import { coveredOf } from "./layoutCovered.js";
-import { folderIn } from "./output.js";
+import { folderIn, isOwnFile } from "./output.js";
 import type { Placed } from "./plan.js";
 import type { PrelaunchedBrowser } from "../capture/captureCompositionFrame.js";
 import { editContextOf, layHere, partsOfWork } from "./steps.js";
@@ -77,7 +76,7 @@ export async function againAsk(work: Work, p: Placed, found: Finding[]): Promise
   const shot = join(work.file(SHOTS), `${p.id}.held.jpg`);
   const ask: Ask = {
     job: "fit",
-    parts: [{ text }, ...(existsSync(shot) ? [await imagePart(shot)] : [])],
+    parts: [{ text }, ...(isOwnFile(shot) ? [await imagePart(shot)] : [])],
   };
   const name = `layout-ask-${p.id}.json`;
   await work.write(name, JSON.stringify(ask));
@@ -117,7 +116,7 @@ export async function checkedNow(
   ps: Placed[],
   browser?: PrelaunchedBrowser,
 ): Promise<Checked> {
-  const shots = work.file(SHOTS);
+  const shots = folderIn(work.dir, work.file(SHOTS));
   const words = await work.words();
   const result = await checkLayout(
     work.state.project,

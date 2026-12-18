@@ -22,9 +22,10 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
 
-type WhoAndRetry = { owner?: "user" | "system"; retryable: boolean; trueUnderAnyWrapper?: true };
+type WhoAndRetry = { owner?: "user" | "system"; retryable?: boolean; trueUnderAnyWrapper?: true };
 const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
   [SETUP_REJECTED, { owner: "user", retryable: false }],
+  ["COMPOSITION_SCRIPT_FAILED", { trueUnderAnyWrapper: true }],
   ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
 ]);
 

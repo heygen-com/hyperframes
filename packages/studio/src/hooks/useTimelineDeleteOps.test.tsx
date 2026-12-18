@@ -121,9 +121,9 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     });
   });
 
-  it("a delete that lands names the clip and the undo key, as the ripple toast does", async () => {
+  it("a first ripple delete raises one notice that says so, later deletes the short one", async () => {
     const showToast = vi.fn();
-    const { b, getHook } = mountDeleteHarness({
+    const { elements, b, getHook } = mountDeleteHarness({
       handleTimelineGroupMove: vi.fn().mockResolvedValue(undefined),
       showToast,
     });
@@ -131,10 +131,15 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     await act(async () => {
       await getHook().handleTimelineElementDelete(b);
     });
+    await act(async () => {
+      await getHook().handleTimelineElementDelete(elements[0]);
+    });
 
     const undo = keyHint("undo");
-    expect(showToast.mock.calls[0]).toEqual([`Deleted hf-b. Undo (${undo}) restores it.`, "info"]);
-    expect(showToast.mock.calls[1]?.[0]).toContain(`Undo (${undo}) restores it`);
+    expect(showToast.mock.calls).toEqual([
+      [`Deleted hf-b. Ripple closed the gap. Undo (${undo}) restores it.`, "info"],
+      [`Deleted hf-a. Undo (${undo}) restores it.`, "info"],
+    ]);
   });
 
   // editHistory.ts's coalescing keeps the LAST recordEdit call's label, so the
@@ -419,6 +424,7 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
     ],
     [423, "busy", "index.html is open in another program. Close it there, then try again."],
   ])("a delete the server refuses with %i names the file and why", async (status, why, words) => {
+    // fails without the fix: the refused delete passed only its words, so the host could not count why it failed.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
@@ -434,7 +440,19 @@ describe("useTimelineDeleteOps: ripple undo label", () => {
       await getHook().handleTimelineElementDelete(b);
     });
 
-    expect(showToast.mock.calls.map(([message]) => message)).toEqual([words]);
+    expect(showToast.mock.calls).toEqual([
+      [
+        words,
+        undefined,
+        {
+          operation: "delete",
+          error_class: "StudioSaveHttpError",
+          error_key: "held",
+          server_why: why,
+          block_reason: undefined,
+        },
+      ],
+    ]);
   });
 
   it("shows exactly one toast when a ripple fails to persist after a committed delete", async () => {

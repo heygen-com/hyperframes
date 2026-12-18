@@ -9,7 +9,13 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioApi } from "./createStudioApi";
-import { previewAllowedHostsFromEnv, wildcardBindHostAllowed } from "./helpers/requestIdentity";
+import {
+  carriesFileNotPage,
+  dropUnsent,
+  namesPage,
+  previewAllowedHostsFromEnv,
+  wildcardBindHostAllowed,
+} from "./helpers/requestIdentity";
 import { stubAdapter } from "./routes/stubAdapter.test-helpers";
 
 const tempDirs: string[] = [];
@@ -387,6 +393,104 @@ describe("wildcardBindHostAllowed", () => {
     } finally {
       if (saved === undefined) delete process.env["HYPERFRAMES_PREVIEW_HOST"];
       else process.env["HYPERFRAMES_PREVIEW_HOST"] = saved;
+    }
+  });
+});
+
+describe("carriesFileNotPage", () => {
+  const answer = (type: string | null, status = 200) =>
+    new Response("x", { status, headers: type === null ? {} : { "content-type": type } });
+
+  // fails without the fix: the type was matched as a case-sensitive prefix, so a page in another case read as a file
+  it.each(["text/html", "text/html; charset=utf-8", "Text/HTML; charset=utf-8", " text/html ;x=1"])(
+    "reads %j as a page",
+    (type) => {
+      expect(carriesFileNotPage(answer(type))).toBe(false);
+    },
+  );
+
+  // fails without the fix: a type that only starts with the page type read as a page
+  it.each([
+    "text/htmlx",
+    "text/html-sandboxed",
+    "text/html+xml",
+    "image/png",
+    "application/javascript",
+    "",
+  ])("reads %j as a file", (type) => {
+    expect(carriesFileNotPage(answer(type))).toBe(true);
+  });
+
+  // fails without the fix: a type sent twice was read by its first entry, where a browser reads the last
+  it.each(["text/html, text/html", "text/html, image/png", "text/html; charset=utf-8, image/png"])(
+    "reads the doubled type %j as a file",
+    (type) => {
+      expect(carriesFileNotPage(answer(type))).toBe(true);
+    },
+  );
+
+  it("reads an answer with no type as a file, and an answer that is not a success as neither", () => {
+    const untyped = new Response(null, { status: 200 });
+    expect(untyped.headers.get("content-type")).toBeNull();
+    expect(carriesFileNotPage(untyped)).toBe(true);
+    expect(carriesFileNotPage(answer("image/png", 404))).toBe(false);
+  });
+});
+
+describe("namesPage", () => {
+  // fails without the fix: the steps that mark and rewrite a page matched a lowercase prefix, so a page in another case went out unmarked
+  it.each(["text/html", "Text/HTML; charset=utf-8", " text/html ;x=1"])(
+    "reads %j as a page",
+    (type) => {
+      expect(namesPage(type)).toBe(true);
+    },
+  );
+
+  it.each([
+    "text/htmlx",
+    "text/html+xml",
+    "image/png, text/html",
+    "text/html, image/png",
+    "text/html; a=1, text/html",
+    "",
+    null,
+    undefined,
+  ])("reads %j as not a page", (type) => {
+    expect(namesPage(type)).toBe(false);
+  });
+});
+
+describe("dropUnsent", () => {
+  const stream = (cancel: () => void | Promise<void>) => new ReadableStream<Uint8Array>({ cancel });
+
+  const held = (cancel: () => void | Promise<void>) => new Response(stream(cancel));
+  const beingRead = () => {
+    const res = held(() => undefined);
+    res.body?.getReader();
+    return res;
+  };
+
+  it.each([
+    [
+      "throws",
+      () =>
+        held(() => {
+          throw new Error("would not let go");
+        }),
+    ],
+    ["rejects", () => held(() => Promise.reject(new Error("would not let go")))],
+    ["is already being read", beingRead],
+    ["is absent", () => new Response(null)],
+  ])("neither throws nor leaves a rejection when the stream %s", async (_how, make) => {
+    const unhandled: unknown[] = [];
+    const note = (reason: unknown) => void unhandled.push(reason);
+    process.on("unhandledRejection", note);
+    try {
+      expect(() => dropUnsent(make())).not.toThrow();
+      await new Promise((done) => setTimeout(done, 20));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", note);
     }
   });
 });

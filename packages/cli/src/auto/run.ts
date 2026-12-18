@@ -9,6 +9,7 @@ import {
   CUTOUT_WAIT_MS,
   inTime,
   lateReason,
+  openingIfSeen,
   withoutCutouts,
 } from "./cutoutWait.js";
 import type { Json } from "./json.js";
@@ -36,6 +37,7 @@ import {
   placeStep,
   planned,
 } from "./steps.js";
+import { originKept } from "./passedPages.js";
 import type { Work } from "./work.js";
 
 const PASSED = "its fit passed on it";
@@ -113,7 +115,8 @@ async function runSteps(
     await work.write(name, given);
     return work.file(name);
   };
-  const cutouts = new Cutouts(await work.clip(), work.dir, work.onStatus, options.mailbox ?? null);
+  const clip = await work.clip();
+  const cutouts = new Cutouts(clip, work.dir, work.onStatus, options.mailbox ?? null);
   const pick: Pick = afterPick(
     (ask, every) =>
       asked(
@@ -128,7 +131,7 @@ async function runSteps(
         },
         ASK_WITHIN_MS.other,
       ),
-    () => void cutouts.opening().catch(() => undefined),
+    () => void openingIfSeen(cutouts, work.motion(), clip).catch(() => undefined),
   );
 
   work.words().catch(() => undefined);
@@ -330,6 +333,7 @@ async function runSteps(
     }
     await work.write("loops.json", JSON.stringify(loops));
 
+    const gate: { notChecked?: string } = {};
     if (options.layoutCheck !== false) {
       emit({
         type: "step",
@@ -337,19 +341,21 @@ async function runSteps(
         message: "Final check: nothing off the frame or over the face",
       });
       await work
-        .timed("gate", () => lastGate(work))
+        .timed("gate", () => originKept(work, () => lastGate(work)))
         .catch(async (err: unknown) => {
           unlessFatal(err);
-          await work.noted({ job: "no gate", fault: reasonOf(err) });
-          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: reasonOf(err) });
+          gate.notChecked = reasonOf(err);
+          await work.noted({ job: "no gate", fault: gate.notChecked });
+          await work.write(LAYOUT_FILE, { ...keptLayout(work), not_checked: gate.notChecked });
         });
       await layers();
     }
 
-    const done = await finishStep(
+    const account = await finishStep(
       work,
       [...left].map(([id, reason]) => ({ id, reason })),
     );
+    const done: Done = gate.notChecked ? { ...account, not_checked: gate.notChecked } : account;
     await layers();
     emit(done);
     return done;

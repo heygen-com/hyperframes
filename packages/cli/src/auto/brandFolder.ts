@@ -2,6 +2,7 @@
 // the lines Desktop puts in the note, so the run reads a server's kit exactly as it reads Desktop's.
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { relative, resolve } from "node:path";
+import { fileBelow, realBelow } from "./fileBelow.js";
 import { isObject, type Json, listOf } from "./json.js";
 
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -10,11 +11,6 @@ const WEIGHTS: Record<string, number> = { heading: 700, body: 400 };
 
 const textOf = (value: Json | undefined): string =>
   typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
-
-const inside = (root: string, file: string): boolean => {
-  const from = relative(resolve(root), file);
-  return !!from && !from.startsWith("..");
-};
 
 const isFile = (file: string): boolean => {
   try {
@@ -27,8 +23,8 @@ const isFile = (file: string): boolean => {
 /** A file the kit names, as a path from the project's folder; null when it is missing or not inside the kit's folder. */
 function fileIn(project: string, dir: string, given: Json | undefined): string | null {
   const name = textOf(given);
-  const file = resolve(dir, name);
-  if (!name || !inside(dir, file) || !inside(project, file) || !isFile(file)) return null;
+  const file = fileBelow(dir, name);
+  if (!file || !realBelow(project, file) || !isFile(file)) return null;
   const inProject = relative(resolve(project), file);
   return /[,;()\n]/.test(inProject) ? null : inProject;
 }

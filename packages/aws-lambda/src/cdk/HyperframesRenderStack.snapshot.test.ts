@@ -501,6 +501,15 @@ describe("HyperframesRenderStack — snapshot", () => {
         "DurationMs.$": "$.Payload.DurationMs",
         "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
       });
+      const withLaunch = requireRecord(
+        chunkProcessorStates(definition).ChunkRecordWithLaunchMode,
+        "ChunkRecordWithLaunchMode state",
+      );
+      expect(withLaunch).toMatchObject({ Type: "Pass", End: true });
+      expect(withLaunch.Parameters).toEqual({
+        ...row.Parameters,
+        "LaunchCaptureMode.$": "$.Payload.LaunchCaptureMode",
+      });
       const assemble = sentPayload(requireRecord(v2.AssembleV2, "AssembleV2 state"));
       expect(assemble).toMatchObject({
         "ChunkResults.$": "$.Render.Chunks",
@@ -522,6 +531,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         Sha256: "e".repeat(64),
         FramesEncoded: 240,
         CaptureMode: "beginframe",
+        LaunchCaptureMode: "beginframe",
         DurationMs: 123456,
         ChunkRecordVersion: CHUNK_RECORD_VERSION,
       },
@@ -541,7 +551,7 @@ describe("HyperframesRenderStack — snapshot", () => {
         "chunk result selector",
       );
       const row = requireRecordProperty(
-        requireRecord(states.ChunkRecord, "ChunkRecord state"),
+        requireRecord(states.ChunkRecordWithLaunchMode, "ChunkRecordWithLaunchMode state"),
         "Parameters",
         "chunk record fields",
       );
@@ -685,8 +695,14 @@ describe("HyperframesRenderStack — snapshot", () => {
       expect([
         next(replied),
         next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION }),
+        next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION, LaunchCaptureMode: null }),
         next({ ...replied, ChunkRecordVersion: CHUNK_RECORD_VERSION + 1 }),
-      ]).toEqual(["ChunkWorkerOutdated", "ChunkRecord", "ChunkWorkerOutdated"]);
+      ]).toEqual([
+        "ChunkWorkerOutdated",
+        "ChunkRecord",
+        "ChunkRecordWithLaunchMode",
+        "ChunkWorkerOutdated",
+      ]);
       expect(states.ChunkWorkerOutdated).toMatchObject({
         Type: "Fail",
         Error: "VIDEO_WORKER_OUTDATED",
@@ -709,6 +725,28 @@ describe("HyperframesRenderStack — snapshot", () => {
         Type: "Fail",
         Error: "CHUNK_RESULTS_MISMATCH",
       });
+    }
+  });
+
+  it("stops retrying a worker check whose function has no browser, in CDK and SAM", () => {
+    const warmTasks = (states: Record<string, unknown>) =>
+      Object.entries(lambdaTasks(states)).filter(([, task]) => sentPayload(task).Action === "warm");
+    for (const [definition, names] of [
+      [SYNTHED.definition, ["CheckVideoWorker"]],
+      [readSamDefinition(), ["WarmRender", "CheckVideoWorker"]],
+    ] as const) {
+      const checks = warmTasks(definition.States);
+      expect(checks.map(([name]) => name)).toEqual(names);
+      for (const [name, task] of checks) {
+        // Step Functions applies the first retrier that matches.
+        const retriers = requireRecord(task, name).Retry as Record<string, unknown>[];
+        const applied = retriers.find(({ ErrorEquals }) =>
+          ["ChromeBinaryUnavailableError", "States.ALL"].some((error) =>
+            (ErrorEquals as string[]).includes(error),
+          ),
+        );
+        expect({ name, attempts: applied?.MaxAttempts }).toEqual({ name, attempts: 0 });
+      }
     }
   });
 

@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { findTrustedExecutable } from "@hyperframes/parsers/ff-binaries";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Clip } from "./clip.js";
 import { Cutouts, useCli } from "./cutouts.js";
@@ -76,7 +77,7 @@ describe.runIf(hasTools)("a CLI child auto starts", () => {
       ...["-v", "error", "-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono"],
       ...["-t", "0.5", clip],
     ]);
-    useCli("bun", ["run", cliEntry]);
+    useCli(() => [findTrustedExecutable("bun") ?? "bun", ["run", cliEntry]]);
     const keys = await keysSent(async (base) => {
       vi.stubEnv("HEYGEN_API_URL", base);
       await transcribe(project, clip, join(root, "words"));
@@ -100,7 +101,7 @@ describe.runIf(hasTools)("a CLI child auto starts", () => {
       height: 320,
       sound: false,
     };
-    useCli("bun", ["run", cliEntry]);
+    useCli(() => [findTrustedExecutable("bun") ?? "bun", ["run", cliEntry]]);
     const work = join(root, "work");
     mkdirSync(work);
     const cutouts = new Cutouts(clip, work, () => undefined);

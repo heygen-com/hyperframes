@@ -8,7 +8,8 @@
 // An entry exposes any of three capability methods — search / generate /
 // process — plus { name }. media-use holds no keys; each external tool owns its
 // own auth. Providers, by type:
-//   - heygen CLI: catalog search for music, sound effects, images and icons
+//   - HyperFrames sign-in: catalog search for music and sound effects (heygen CLI without one)
+//   - heygen CLI: catalog search for images and icons
 //     (free; the heygen CLI owns that sign-in)
 //   - HeyGen voice and avatar video: made by the HyperFrames CLI's own
 //     `media-use generate` (HyperFrames sign-in, pricing, credit limit and job

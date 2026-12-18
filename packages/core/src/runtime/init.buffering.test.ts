@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
+import { resetPreviewTiming } from "./previewTiming";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
@@ -140,6 +141,7 @@ it("a clip that starves again after playing is waited for again", () => {
   const { voiceReady, states, playFor } = playPodcast(0, "video", "", 30);
   playFor(9);
   voiceReady.value = 4;
+  voiceReady.bufferedTo = 11;
   playFor(2);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
 
@@ -240,6 +242,99 @@ it("waits for real data ahead: a starved clip reporting a little future data doe
   voiceReady.bufferedTo = 2;
   playFor(0.5);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+function suspendedWithItsFile(
+  voice: HTMLMediaElement,
+  voiceReady: { value: number; bufferedTo?: number },
+  wakes: boolean,
+) {
+  voiceReady.bufferedTo = 4;
+  const { get, set } = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  const seeks: number[] = [];
+  Object.defineProperty(voice, "currentTime", {
+    get,
+    set: (t: number) => {
+      seeks.push(t);
+      set!.call(voice, t);
+      if (wakes) voiceReady.value = 4;
+    },
+    configurable: true,
+  });
+  return seeks;
+}
+
+it("a held clip whose player sleeps with its file buffered is sought to its own time and the film resumes", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+
+  playFor(0.4);
+  expect(seeks).toEqual([]);
+  playFor(0.6);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(0.3);
+});
+
+it("a held clip is sought to its own time once per hold, then given up on as before", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+
+  playFor(7);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+  playFor(2);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip is woken at the time it stopped on, not at the clip's start", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  voiceReady.value = 4;
+  playFor(1);
+  const stoppedAt = voice.currentTime;
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+  voiceReady.value = 1;
+
+  playFor(1);
+  expect(stoppedAt).toBeGreaterThan(0.9);
+  expect(seeks).toHaveLength(1);
+  expect(seeks[0]).toBeCloseTo(stoppedAt, 3);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a held clip without the next second buffered is left to load, not sought", () => {
+  const { voice, voiceReady, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.bufferedTo = 0.5;
+
+  playFor(7);
+  expect(seeks).toEqual([]);
+});
+
+it("a clip the film plays on without is never sought while it plays", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+  playFor(0.1);
+  const seeks = suspendedWithItsFile(voice, voiceReady, false);
+  voiceReady.value = 2;
+
+  playFor(2);
+  expect(voice.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(seeks).toEqual([]);
+});
+
+it("a clip that got no data while the film played on without it stays given up once the film would wait for it", () => {
+  const { voice, states, playFor } = playPodcast(0, "video", "", 10);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation((el) => el === voice);
+  voice.defaultMuted = true;
+  playFor(9);
+  vi.mocked(playsItsFileUntilCopy).mockImplementation(() => false);
+
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+  expect(window.__player!.getTime()).toBeGreaterThan(9.4);
 });
 
 it("a video a little behind the film is not sought when it starves or when it resumes", () => {
@@ -364,6 +459,26 @@ it("a hold for an audio clip leaves a video on screen that has played as it is, 
   expect(window.__player!.getTime()).toBeGreaterThan(heldAt + 0.9);
 });
 
+it("a clip that gets no new data stays given up, even when it can play a moment from what it has", () => {
+  const { voiceReady, states, step, playFor } = playPodcast(0, "audio", "", 10);
+  voiceReady.value = 4;
+  voiceReady.bufferedTo = 2;
+  playFor(1);
+  voiceReady.value = 1;
+  playFor(9);
+  const holds = () => states.filter((s, i) => s.buffering && !states[i - 1]?.buffering).length;
+  const holdsAfterGivingUp = holds();
+  const gaveUpAt = window.__player!.getTime();
+
+  voiceReady.value = 4;
+  step(1000 / 60);
+  voiceReady.value = 1;
+  playFor(3);
+
+  expect(holds()).toBe(holdsAfterGivingUp);
+  expect(window.__player!.getTime()).toBeGreaterThan(gaveUpAt + 2.9);
+});
+
 it("a hold for data does not reload a later clip", () => {
   const load = vi.spyOn(HTMLMediaElement.prototype, "load").mockImplementation(() => {});
   const mark = document.createElement("meta");
@@ -463,6 +578,32 @@ it("a seek that keeps playing during a hold for data plays on once the track is 
   mark.remove();
   expect(window.__player!.getTime()).toBeGreaterThan(0.5);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("counts a scene start that waits on media as that scene's hold in previewtiming", () => {
+  const scenes =
+    '<div data-composition-id="scene-a" data-start="0" data-duration="2"></div>' +
+    '<div data-composition-id="scene-b" data-start="2" data-duration="8"></div>';
+  resetPreviewTiming();
+  const { voiceReady, playFor } = playPodcast(2, "audio", scenes, 4);
+
+  playFor(2.5);
+  expect(window.__player!.getTime()).toBeLessThan(2.1);
+  voiceReady.value = 4;
+  playFor(0.5);
+  window.__player!.pause();
+  playFor(0.1);
+
+  const timings = vi
+    .mocked(window.parent.postMessage)
+    .mock.calls.map(
+      ([m]) =>
+        m as { type?: string; timing?: { playback: { holds: number; worstScene: unknown } } },
+    )
+    .filter((m) => m?.type === "preview-timing");
+  const playback = timings.at(-1)!.timing!.playback;
+  expect(playback.holds).toBe(1);
+  expect(playback.worstScene).toMatchObject({ startS: 2, holds: 1 });
 });
 
 afterEach(() => {

@@ -193,7 +193,6 @@ export function windowDb(samples: Float32Array, from: number, count: number): nu
 
 const fftSizeFor = (sampleRate: number) => windowSizeFor(sampleRate, 0.023);
 
-/** Magnitude spectra of Hann-windowed frames centred on each hop, limited to `band`. */
 /** The FFT bins inside `band`, as [first, end). */
 function bandBins(sampleRate: number, size: number, band?: [number, number]): [number, number] {
   const binHz = sampleRate / size;
@@ -217,51 +216,39 @@ function loadFrame(
   }
 }
 
-function spectra(
-  samples: Float32Array,
-  sampleRate: number,
+/** Mean magnitude spectrum per hop across channels (opposite polarity cannot cancel); buffer is reused. */
+function forEachMeanSpectrum(
+  signal: AudioSignal,
   hopMs: number,
-  band?: [number, number],
-): Float64Array[] {
-  const size = fftSizeFor(sampleRate);
-  const hop = hopSamples(sampleRate, hopMs);
+  band: [number, number] | undefined,
+  visit: (magnitudes: Float64Array, frameIndex: number) => void,
+): void {
+  const sampleCount = signal.channels[0]?.length ?? 0;
+  if (sampleCount === 0) return;
+  const size = fftSizeFor(signal.sampleRate);
+  const hop = hopSamples(signal.sampleRate, hopMs);
   const window = Float64Array.from(
     { length: size },
     (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / size),
   );
-  const [low, high] = bandBins(sampleRate, size, band);
-  const frames: Float64Array[] = [];
+  const [low, high] = bandBins(signal.sampleRate, size, band);
+  const bins = high - low;
   const re = new Float64Array(size);
   const im = new Float64Array(size);
-  for (let center = 0; center < samples.length; center += hop) {
-    loadFrame(samples, center, window, re, im);
-    fft(re, im);
-    const magnitudes = new Float64Array(high - low);
-    for (let k = low; k < high; k++) magnitudes[k - low] = Math.hypot(re[k]!, im[k]!);
-    frames.push(magnitudes);
+  const mixed = new Float64Array(bins);
+  const scale = signal.channels.length || 1;
+  let frameIndex = 0;
+  for (let center = 0; center < sampleCount; center += hop) {
+    mixed.fill(0);
+    for (const channel of signal.channels) {
+      loadFrame(channel, center, window, re, im);
+      fft(re, im);
+      for (let k = low; k < high; k++) mixed[k - low]! += Math.hypot(re[k]!, im[k]!);
+    }
+    for (let b = 0; b < bins; b++) mixed[b]! /= scale;
+    visit(mixed, frameIndex);
+    frameIndex += 1;
   }
-  return frames;
-}
-
-function averageMagnitudes(frames: Float64Array[]): Float64Array {
-  const mixed = new Float64Array(frames[0]?.length ?? 0);
-  for (const frame of frames)
-    for (let bin = 0; bin < mixed.length; bin++) mixed[bin]! += frame[bin]!;
-  const scale = frames.length || 1;
-  for (let bin = 0; bin < mixed.length; bin++) mixed[bin]! /= scale;
-  return mixed;
-}
-
-/** Mean magnitude spectrum across channels, so opposite polarity cannot cancel a bin. */
-function meanSpectra(signal: AudioSignal, hopMs: number, band?: [number, number]): Float64Array[] {
-  const stacked = signal.channels.map((channel) =>
-    spectra(channel, signal.sampleRate, hopMs, band),
-  );
-  const count = stacked[0]?.length ?? 0;
-  const mixed: Float64Array[] = [];
-  for (let frame = 0; frame < count; frame++)
-    mixed.push(averageMagnitudes(stacked.map((channel) => channel[frame]!)));
-  return mixed;
 }
 
 export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): Envelope {
@@ -269,13 +256,20 @@ export function envelope(signal: AudioSignal, options: EnvelopeOptions = {}): En
   const windowMs = options.windowMs ?? hopMs * 2;
   const size = fftSizeFor(signal.sampleRate);
   // Parseval over the band's bins; a Hann window keeps 0.375 of a frame's power.
-  const amplitudes = band
-    ? meanSpectra(signal, hopMs, band).map((frame) => {
-        let sum = 0;
-        for (const magnitude of frame) sum += magnitude * magnitude;
-        return Math.sqrt((2 * sum) / (size * size * 0.375));
-      })
-    : rmsFrames(energyMix(signal), signal.sampleRate, hopMs, windowMs);
+  let amplitudes: number[];
+  if (band) {
+    amplitudes = [];
+    forEachMeanSpectrum(signal, hopMs, band, (frame) => {
+      let sum = 0;
+      for (let k = 0; k < frame.length; k++) {
+        const magnitude = frame[k]!;
+        sum += magnitude * magnitude;
+      }
+      amplitudes.push(Math.sqrt((2 * sum) / (size * size * 0.375)));
+    });
+  } else {
+    amplitudes = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, windowMs);
+  }
   return { hopMs, scale, values: amplitudes.map((a) => (scale === "db" ? toDb(a) : a)) };
 }
 
@@ -286,25 +280,37 @@ function noveltyCurve(
   hopMs: number,
   band?: [number, number],
 ): number[] {
-  const samples = energyMix(signal);
   if (method === "energy") {
-    const rms = rmsFrames(samples, signal.sampleRate, hopMs, hopMs * 2);
+    const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, hopMs * 2);
     return rms.map((value, i) => Math.max(0, value - (rms[i - 1] ?? 0)));
   }
-  const frames = meanSpectra(signal, hopMs, band).map((frame) =>
-    frame.map((m) => Math.log1p(100 * m)),
-  );
+  const sampleCount = signal.channels[0]?.length ?? 0;
   // A frame cut off by the end of the signal splatters across the spectrum; that is the edge, not a hit.
   const lastWhole = Math.floor(
-    (samples.length - fftSizeFor(signal.sampleRate) / 2) / hopSamples(signal.sampleRate, hopMs),
+    (sampleCount - fftSizeFor(signal.sampleRate) / 2) / hopSamples(signal.sampleRate, hopMs),
   );
-  return frames.map((frame, i) => {
-    const previous = frames[i - 1];
-    if (!previous || i > lastWhole) return 0;
+  const curve: number[] = [];
+  let previous: Float64Array | null = null;
+  forEachMeanSpectrum(signal, hopMs, band, (frame, i) => {
+    if (!previous) {
+      previous = new Float64Array(frame.length);
+      for (let k = 0; k < frame.length; k++) previous[k] = Math.log1p(100 * frame[k]!);
+      curve.push(0);
+      return;
+    }
+    if (i > lastWhole) {
+      curve.push(0);
+      return;
+    }
     let flux = 0;
-    for (let k = 0; k < frame.length; k++) flux += Math.max(0, frame[k]! - previous[k]!);
-    return flux;
+    for (let k = 0; k < frame.length; k++) {
+      const current = Math.log1p(100 * frame[k]!);
+      flux += Math.max(0, current - previous[k]!);
+      previous[k] = current;
+    }
+    curve.push(flux);
   });
+  return curve;
 }
 
 /** Peaks of the novelty curve that stand out from their neighbourhood. */
@@ -327,10 +333,18 @@ function isOnsetPeak(
   return value >= sum / count + 0.05 * top;
 }
 
+function maxInArray(values: readonly number[], initial: number): number {
+  let max = initial;
+  for (let i = 0; i < values.length; i++) {
+    max = Math.max(max, values[i]!);
+  }
+  return max;
+}
+
 export function onsets(signal: AudioSignal, options: OnsetOptions = {}): Onsets {
   const { method = "spectral-flux", band, threshold = 0.1, minGapMs = 30, hopMs = 5 } = options;
   const curve = noveltyCurve(signal, method, hopMs, band);
-  const top = Math.max(0, ...curve);
+  const top = maxInArray(curve, 0);
   if (top <= 0) return { method, events: [] };
   const gap = Math.max(1, Math.round(minGapMs / hopMs));
   const context = Math.max(gap, Math.round(100 / hopMs));
@@ -525,7 +539,9 @@ export function loudness(signal: AudioSignal): Loudness {
     }
   return {
     lufsIntegrated,
-    lufsShortTermMax: shortTerm.length ? Math.round(Math.max(...shortTerm) * 10) / 10 : null,
+    lufsShortTermMax: shortTerm.length
+      ? Math.round(maxInArray(shortTerm, Number.NEGATIVE_INFINITY) * 10) / 10
+      : null,
     samplePeakDb: Math.round(toDb(samplePeak) * 10) / 10,
     truePeakDb: Math.round(toDb(Math.max(0, ...signal.channels.map(truePeak))) * 10) / 10,
     clipping: { count, firstAt },
@@ -575,9 +591,9 @@ function periodicity(curve: number[], hopMs: number): number {
 const HELD_ENVELOPE_MAX_SPREAD_TO_MEAN = 0.1;
 
 /** How much of the envelope's modulation sits at syllable rate (3–8 Hz); 0 for an envelope that barely moves, like a held tone. */
-function syllableModulation(signal: AudioSignal): number {
+function syllableModulation(samples: Float32Array, sampleRate: number): number {
   const hopMs = 10;
-  const rms = rmsFrames(energyMix(signal), signal.sampleRate, hopMs, 25);
+  const rms = rmsFrames(samples, sampleRate, hopMs, 25);
   const size = 2 ** Math.floor(Math.log2(Math.min(rms.length, 1024)));
   if (size < 64) return 0;
   const re = Float64Array.from(rms.slice(0, size));
@@ -599,19 +615,20 @@ function syllableModulation(signal: AudioSignal): number {
   return total ? inBand / total : 0;
 }
 
-function sustainShare(signal: AudioSignal): number {
-  const levels = rmsFrames(energyMix(signal), signal.sampleRate, 50, 100).map(toDb);
+function sustainShare(samples: Float32Array, sampleRate: number): number {
+  const levels = rmsFrames(samples, sampleRate, 50, 100).map(toDb);
   if (!levels.length) return 0;
   const loud = [...levels].sort((a, b) => a - b)[Math.floor((levels.length - 1) * 0.95)]!;
   return levels.filter((level) => level > loud - 20).length / levels.length;
 }
 
 export function kindFeatures(signal: AudioSignal): KindFeatures {
+  const mixed = energyMix(signal);
   return {
     duration: round(signalDuration(signal)),
     regularity: round(periodicity(noveltyCurve(signal, "spectral-flux", 10), 10)),
-    syllables: round(syllableModulation(signal)),
-    sustain: round(sustainShare(signal)),
+    syllables: round(syllableModulation(mixed, signal.sampleRate)),
+    sustain: round(sustainShare(mixed, signal.sampleRate)),
   };
 }
 

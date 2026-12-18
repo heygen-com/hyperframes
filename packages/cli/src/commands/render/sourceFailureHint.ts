@@ -7,6 +7,8 @@ const SOURCE_HINTS: Readonly<Record<string, string>> = {
     "FFmpeg could not read the file as a video. Check it with `ffprobe <file>`: a file that is still being written, or was cut short, fails this way. Render again once it is complete.",
   source_missing:
     "The video file is not there. Check the `src` of the <video> against the project folder.",
+  truncated_decode:
+    "The video file is damaged partway through. Check it with `ffmpeg -v error -i <file> -f null -`, then export it again or replace it.",
   download_not_found:
     "The video URL answered 404 or 410. Check the `src` of the <video>, or download the file into the project.",
 };

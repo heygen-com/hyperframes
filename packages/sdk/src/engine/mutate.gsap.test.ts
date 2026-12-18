@@ -102,6 +102,58 @@ describe("validateOp with GSAP script", () => {
     if (!r.ok) expect(r.code).toBe("E_TARGET_NOT_FOUND");
   });
 
+  const helperScript = (calls: string) => `var tl = gsap.timeline({ paused: true });
+function show(p) { tl.to("[data-hf-id=\\"hf-box\\"]", { x: 100 }, p); }
+${calls}
+window.__timelines["t"] = tl;`;
+  const helperTweenId = (seconds: number) => `[data-hf-id="hf-box"]-to-${seconds * 1000}-position`;
+
+  it("setGsapTween → ok:true for a tween a helper builds once", () => {
+    const r = validateOp(fresh(helperScript("show(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("setGsapTween → E_TARGET_SHARED for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "setGsapTween",
+      animationId: helperTweenId(2),
+      properties: { duration: 3 },
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.code).toBe("E_TARGET_SHARED");
+      expect(r.message).toContain(
+        "made by code that runs more than once (a helper or a loop); edit it in the script",
+      );
+    }
+  });
+
+  it("unrollDynamicAnimations → ok:true for a loop's shared tween", () => {
+    const script = `var tl = gsap.timeline({ paused: true });
+["[data-hf-id=\\"hf-box\\"]", "#b"].forEach(function (sel) { tl.to(sel, { x: 100 }, 1); });
+window.__timelines["t"] = tl;`;
+    const r = validateOp(fresh(script), {
+      type: "unrollDynamicAnimations",
+      animationId: "#b-to-1000-position",
+      elements: [{ selector: "#b", keyframes: [] }],
+    });
+    expect(r.ok).toBe(true);
+  });
+
+  it("unrollDynamicAnimations → E_TARGET_SHARED for a tween made by a helper called twice", () => {
+    const r = validateOp(fresh(helperScript("show(1);\nshow(2);")), {
+      type: "unrollDynamicAnimations",
+      animationId: helperTweenId(2),
+      elements: [{ selector: '[data-hf-id="hf-box"]', keyframes: [] }],
+    });
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.code).toBe("E_TARGET_SHARED");
+  });
+
   it("addLabel → ok:true", () => {
     expect(validateOp(fresh(), { type: "addLabel", name: "start", position: 0 }).ok).toBe(true);
   });
@@ -650,7 +702,7 @@ window.__timelines["t"] = tl;`;
     expect(newScript).toContain("#hero-2");
   });
 
-  it("spanning tween produces fromTo on new element", () => {
+  it("copies a spanning tween to the new element with its own timing", () => {
     const parsed = freshSplit();
     const result = applyOp(parsed, {
       type: "splitAnimations",
@@ -661,8 +713,8 @@ window.__timelines["t"] = tl;`;
       elementDuration: 4,
     });
     const newScript = String(result.forward[0]?.value ?? "");
-    expect(newScript).toContain(".fromTo(");
-    expect(newScript).toContain("#hero-2");
+    expect(newScript).toContain('tl.to("#hero", { x: 200, duration: 4 }, 0)');
+    expect(newScript).toContain('tl.to("#hero-2", { x: 200, duration: 4 }, 0)');
   });
 
   it("no-op when originalId not found", () => {

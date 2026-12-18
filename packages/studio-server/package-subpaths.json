@@ -121,6 +121,12 @@
       "runtime": "./dist/helpers/mediaRange.js",
       "types": "./dist/helpers/mediaRange.d.ts",
       "environments": ["bun", "node"]
+    },
+    "./project-signature": {
+      "source": "./src/helpers/projectSignature.ts",
+      "runtime": "./dist/helpers/projectSignature.js",
+      "types": "./dist/helpers/projectSignature.d.ts",
+      "environments": ["bun", "node"]
     }
   }
 }

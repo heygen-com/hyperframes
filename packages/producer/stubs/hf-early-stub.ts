@@ -124,6 +124,7 @@ interface TimelineProxy extends GsapTimeline {
 
 const BATCH_SIZE = 100;
 const activeProxies: TimelineProxy[] = [];
+const proxyOfReal = new WeakMap<object, TimelineProxy>();
 const pendingOperations: TimelineOperation[] = [];
 let batchScheduled = false;
 let publishCheckScheduled = false;
@@ -327,7 +328,11 @@ function forwardRemainingMethods(proxy: TimelineProxy, real: GsapTimeline): void
         continue;
       if (key.charAt(0) === "_") continue;
       const desc = Object.getOwnPropertyDescriptor(obj, key);
-      if (!desc || typeof desc.value !== "function") continue;
+      if (!desc) continue;
+      if (typeof desc.value !== "function") {
+        forwardMember(proxy, real, key);
+        continue;
+      }
       const fn = desc.value as (...a: unknown[]) => unknown;
       (proxy as Record<string, unknown>)[key] = function (
         this: unknown,
@@ -340,6 +345,24 @@ function forwardRemainingMethods(proxy: TimelineProxy, real: GsapTimeline): void
     }
     obj = Object.getPrototypeOf(obj);
   }
+}
+
+// Live, so queued adds and GSAP's own writes (labels, parent) show;
+// a wrapped timeline reads as its proxy.
+function forwardMember(proxy: TimelineProxy, real: GsapTimeline, key: string): void {
+  Object.defineProperty(proxy, key, {
+    configurable: true,
+    enumerable: true,
+    get(): unknown {
+      if (pendingOperations.length > 0) flushPendingOperations();
+      const value = real[key];
+      return proxyOfReal.get(value as object) ?? value;
+    },
+    set(value: unknown): void {
+      if (pendingOperations.length > 0) flushPendingOperations();
+      real[key] = unwrapTimelineArg(value);
+    },
+  });
 }
 
 // Wrap a timeline with rAF-batched mutators; attach only methods present on `real` so runtime
@@ -392,6 +415,7 @@ function wrapTimeline(real: GsapTimeline): TimelineProxy {
 
   forwardRemainingMethods(proxy, real);
 
+  proxyOfReal.set(real, proxy);
   activeProxies.push(proxy);
   return proxy;
 }

@@ -1,0 +1,10 @@
+# Scoped to Dockerfile.test only: BuildKit reads <dockerfile>.dockerignore automatically.
+# Excludes repository trees never copied by Dockerfile.test plus packages/producer/tests (593 MB of
+# LFS golden MP4 fixtures), which every caller bind-mounts into /app/packages/producer/tests at run time.
+.git
+node_modules
+**/node_modules
+docs
+registry
+skills
+packages/producer/tests

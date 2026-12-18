@@ -1,8 +1,8 @@
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readdirSync, rmSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { mkdirOwnedWithinProject, readProjectCacheFileAsync } from "./safePath.js";
+import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
+import { mkdirOwnedWithinProjectAsync, readProjectCacheFileAsync } from "./safePath.js";
 import type { PreviewDocumentStore } from "./mediaProxyPreview.js";
 
 const MAX_DOCUMENT_BYTES = 256 * 1024 * 1024;
@@ -15,7 +15,7 @@ export function createPreviewDocumentStore(
   salt: string,
   secret: string,
 ): PreviewDocumentStore {
-  if (!secret) return { read: async () => null, write: () => {} };
+  if (!secret) return { read: async () => null, write: async () => {} };
   const dir = join(projectDir, ".hyperframes", "preview");
   const fileFor = (key: string) =>
     join(dir, `${createHash("sha256").update(`${salt}\n${key}`).digest("hex").slice(0, 32)}.html`);
@@ -24,8 +24,10 @@ export function createPreviewDocumentStore(
       .update(`preview-document\n${salt}\n${key}\n`)
       .update(html)
       .digest("hex");
+  let pending: Promise<void> = Promise.resolve();
   return {
     async read(key) {
+      await pending;
       const stored = await readProjectCacheFileAsync(projectDir, fileFor(key), MAX_DOCUMENT_BYTES);
       if (!stored || stored.length <= MAC_HEX_LENGTH) return null;
       const html = stored.subarray(MAC_HEX_LENGTH + 1).toString("utf-8");
@@ -33,16 +35,28 @@ export function createPreviewDocumentStore(
       return timingSafeEqual(mac, Buffer.from(macFor(key, html))) ? html : null;
     },
     write(key, html) {
-      try {
-        mkdirOwnedWithinProject(projectDir, dir);
-        const file = fileFor(key);
-        replaceFileAtomically(file, `${macFor(key, html)}\n${html}`, 0o644);
-        for (const name of readdirSync(dir)) {
-          if (join(dir, name) !== file) rmSync(join(dir, name), { force: true });
+      const persist = async () => {
+        try {
+          await mkdirOwnedWithinProjectAsync(projectDir, dir);
+          const file = fileFor(key);
+          await replaceFileAtomicallyAsync(
+            file,
+            `${macFor(key, html)}\n${html}`,
+            0o644,
+            undefined,
+            {
+              durable: false,
+            },
+          );
+          for (const name of await readdir(dir)) {
+            if (join(dir, name) !== file) await rm(join(dir, name), { force: true });
+          }
+        } catch {
+          // A document that fails to persist is rebuilt on the next open.
         }
-      } catch {
-        // A document that fails to persist is rebuilt on the next open.
-      }
+      };
+      pending = pending.then(persist, persist);
+      return pending;
     },
   };
 }

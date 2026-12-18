@@ -38,16 +38,16 @@ export function TimelineGroupLaneLabels({
   /** Select the bus and reveal this lane's exact parameter in its rack. */
   onReveal?: (target: string) => void;
 }) {
-  // The LIVE playhead, not the row's `currentTime` prop — that one only moves
-  // on seek, so the readout sat frozen while the curve was audibly working,
-  // which is precisely the failure this number exists to prevent.
-  const currentTime = useLivePlayheadTime();
   // The SAME source the curves and the reserved height use
   // (`TimelineGroupRow`), not raw `elementAutomationLanes`. Raw lanes are
   // neither deduped by property nor filtered for resolvability, and the old
   // `if (!parts) return null` consumed an index without drawing — so one
   // unresolvable target slid every later label one row off the curve it names.
   const laneGroups = groupAutomationLanes([groupElement]);
+  // The LIVE playhead, not the row's `currentTime` prop — that one only moves
+  // on seek, so the readout sat frozen while the curve was audibly working,
+  // which is precisely the failure this number exists to prevent.
+  const currentTime = useLivePlayheadTime(laneGroups.length > 0);
   return (
     <>
       {laneGroups.map((laneGroup, index) => {

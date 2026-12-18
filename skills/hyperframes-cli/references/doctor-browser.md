@@ -16,7 +16,7 @@ Runs independent checks and reports each as ok/warn/fail:
 - **CPU**, **Memory**, **Disk** — host resources
 - **Environment** — env vars that affect the renderer
 - **FFmpeg** / **FFprobe** — found, version, codecs
-- **Chrome** — bundled or system, version, path
+- **Chrome** — the one `render` will launch (`HYPERFRAMES_BROWSER_PATH`, else the pinned chrome-headless-shell), or that render downloads it first
 - **Docker** / **Docker running** — required only for `render --docker`
 - **/dev/shm** — inside containers only
 

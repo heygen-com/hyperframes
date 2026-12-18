@@ -1,16 +1,16 @@
-// How many effects a clip carries, and how many of them wait on a cut-out. Six or seven a minute reads as busy without
-// crowding; quick talk and shot cuts carry more, one long sentence fewer. The cut-outs go to HeyGen all at once and come
+// How many effects a clip carries, and how many of them wait on a cut-out. About fifteen a minute, one every four
+// seconds, keeps the clip moving; quick talk and shot cuts carry more, one long sentence fewer. The cut-outs go to HeyGen all at once and come
 // back together (two in 31 s on case2), so where they fall in the clip does not matter; how many go at once is capped.
 import { type JsonObject } from "./json.js";
 import type { Effect } from "./library.js";
 import type { Word } from "./words.js";
 
-const A_MINUTE = { least: 5, usual: 6.5, most: 10 } as const;
+const A_MINUTE = { least: 12, usual: 15, most: 20 } as const;
 const QUICK_WORDS_A_SECOND = 2.5;
 const SENTENCE_PAUSE = 0.8;
 const LONG_SENTENCE = 8;
 const CUTS_A_MINUTE = 4;
-const SWING = 0.75;
+const SWING = 1.75;
 /** The most effects of one run that each wait on their own cut-out from HeyGen, all asked at once. */
 export const MOST_CUTOUTS = 4;
 const PUNCH = "punch-in";

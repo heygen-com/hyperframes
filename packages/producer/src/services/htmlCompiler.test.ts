@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -3181,6 +3180,64 @@ describe("discoverAudioVolumeAutomationFromTimeline", () => {
       globalThis.HTMLVideoElement = previousVideoElement;
     }
   });
+
+  // Fails without the fix: every clip walks the timeline alone, so eight clips cost eight walks.
+  it("walks the timeline twice for clips that share one window", async () => {
+    class TestAudioElement {
+      dataset = { start: "0", duration: "2", volume: "1" };
+      volume = 1;
+      constructor(public id: string) {}
+    }
+    class TestVideoElement {}
+
+    const ids = Array.from({ length: 8 }, (_, index) => `clip-${index}`);
+    const elements = new Map(ids.map((id) => [id, new TestAudioElement(id)]));
+    let seeks = 0;
+    const previousWindow = globalThis.window;
+    const previousDocument = globalThis.document;
+    const previousAudioElement = globalThis.HTMLAudioElement;
+    const previousVideoElement = globalThis.HTMLVideoElement;
+
+    globalThis.window = {
+      __timelines: {
+        root: {
+          totalTime: (time: number) => {
+            seeks += 1;
+            for (const el of elements.values()) el.volume = time < 1 ? 1 : 0.5;
+          },
+        },
+      },
+    } as any;
+    globalThis.document = {
+      querySelector: () => ({ getAttribute: () => "root" }),
+      getElementById: (id: string) => elements.get(id) ?? null,
+    } as any;
+    globalThis.HTMLAudioElement = TestAudioElement as any;
+    globalThis.HTMLVideoElement = TestVideoElement as any;
+
+    try {
+      const page = {
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => fn(arg),
+      } as any;
+
+      const [alone] = await discoverAudioVolumeAutomationFromTimeline(page, ["clip-0"], 2, 10);
+      const rewind = 1;
+      const seeksPerWalk = seeks - rewind;
+      seeks = 0;
+
+      const all = await discoverAudioVolumeAutomationFromTimeline(page, ids, 2, 10);
+
+      expect(seeksPerWalk).toBeGreaterThan(1);
+      expect(seeks).toBe(2 * seeksPerWalk + rewind);
+      expect(all.map((entry) => entry.id)).toEqual(ids);
+      for (const entry of all) expect(entry.keyframes).toEqual(alone!.keyframes);
+    } finally {
+      globalThis.window = previousWindow;
+      globalThis.document = previousDocument;
+      globalThis.HTMLAudioElement = previousAudioElement;
+      globalThis.HTMLVideoElement = previousVideoElement;
+    }
+  });
 });
 
 describe("resolveCompositionDurations strict literal timing", () => {
@@ -3955,6 +4012,56 @@ describe("duplicate media ids across nested compositions", () => {
         el.getAttribute("data-hf-render-id"),
       ),
     ).toEqual(["clip", "clip__hf2"]);
+  });
+
+  function writeSinglePageProject(body: string): { projectDir: string; indexPath: string } {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-single-page-ids-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!doctype html><html><head></head><body><div id="stage" data-composition-id="main" data-width="640" data-height="360" data-duration="6">${body}</div></body></html>`,
+    );
+    return { projectDir, indexPath };
+  }
+
+  function renderIdsOf(html: string): (string | null)[] {
+    const { document } = parseHTML(html);
+    return Array.from(document.querySelectorAll("video")).map((el) =>
+      el.getAttribute("data-hf-render-id"),
+    );
+  }
+
+  it("keeps two same-id videos distinct on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>` +
+        `<video id="clip" src="" data-start="3" data-duration="3" data-track-index="1"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+    expect(compiled.html.match(/ id="clip"/g)).toHaveLength(2);
+  });
+
+  it("repairs colliding stamps on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" data-hf-render-id="clip" src="" data-start="0" data-duration="3"></video>` +
+        `<video id="clip" data-hf-render-id="clip" src="" data-start="3" data-duration="3"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+  });
+
+  it("stamps a lone video on a hostless page with its own id", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip"]);
   });
 });
 

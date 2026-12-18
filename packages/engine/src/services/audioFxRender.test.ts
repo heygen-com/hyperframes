@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyVolumeEnvelopeToWav } from "./audioVolumeEnvelope.js";
 import { defaultAudioFxParams, type HfAudioFxChain } from "@hyperframes/core/audio-fx";
 import {
@@ -1113,21 +1113,36 @@ describe("windowed rendering of a long input", () => {
     maxPrerollSeconds: 12,
   };
 
+  let memRefDir: string | undefined;
+  let memRef: Promise<{ input: string; whole: Float32Array }> | undefined;
+  afterAll(() => {
+    if (memRefDir) rmSync(memRefDir, { recursive: true, force: true });
+  });
+  const getMemoryReference = () => {
+    if (!memRef) {
+      memRef = (async () => {
+        memRefDir = mkdtempSync(join(tmpdir(), "hf-audiofx-memref-"));
+        const input = join(memRefDir, "mem.wav");
+        const wholePath = join(memRefDir, "mem-whole.wav");
+        writeWav(input, bursts(22), SR, 2, true);
+        await applyAudioFxChain(input, memoryChain(), wholePath, { trackId: "w" });
+        return { input, whole: readWav(wholePath).samples };
+      })();
+    }
+    return memRef;
+  };
   const renderBoth = async (
     streaming: typeof memoryLimits,
   ): Promise<{ whole: Float32Array; windowed: Float32Array }> => {
-    const input = join(dir, "mem.wav");
-    writeWav(input, bursts(22), SR, 2, true);
-    await applyAudioFxChain(input, memoryChain(), join(dir, "mem-whole.wav"), {
-      trackId: "w",
-    });
-    await applyAudioFxChain(input, memoryChain(), join(dir, "mem-windowed.wav"), {
+    const { input, whole } = await getMemoryReference();
+    const windowedPath = join(dir, "mem-windowed.wav");
+    await applyAudioFxChain(input, memoryChain(), windowedPath, {
       trackId: "s",
       streaming,
     });
     return {
-      whole: readWav(join(dir, "mem-whole.wav")).samples,
-      windowed: readWav(join(dir, "mem-windowed.wav")).samples,
+      whole,
+      windowed: readWav(windowedPath).samples,
     };
   };
   const worstDifference = (a: Float32Array, b: Float32Array): number => {

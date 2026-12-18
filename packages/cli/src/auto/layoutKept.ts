@@ -72,10 +72,63 @@ export const outside = <T extends { start?: unknown; end?: unknown }>(
     (w) => !spans.some(([from, to]) => Number(w.start) < to && Number(w.end ?? w.start) > from),
   );
 
-/** The page with the rules appended to its last style, so they win over the template's own. */
+const SELECTOR_CHAR = /[\w \t#.:*>+~,()[\]=-]|[\u0080-\uffff]/;
+const STRING_CHAR = /[^"\\\n\r\f<>]/;
+const NEWLINE = /[\n\r\f]/;
+const DECLARATION = /^\s*[a-z-]+\s*:[-\w .%!]*$/i;
+
+/** Where the quoted text from `at` ends, past its closing quote; -1 when it holds a newline or an angle bracket. */
+function stringEnd(text: string, at: number): number {
+  for (let k = at + 1; k < text.length; k += 1) {
+    const char = text[k] ?? "";
+    if (char === '"') return k + 1;
+    if (char === "\\") k += NEWLINE.test(text[k + 1] ?? "\n") ? text.length : 1;
+    else if (!STRING_CHAR.test(char)) return -1;
+  }
+  return -1;
+}
+
+function tokenEnd(text: string, at: number): number {
+  const char = text[at] ?? "";
+  if (char === "\\") return NEWLINE.test(text[at + 1] ?? "\n") ? -1 : at + 2;
+  if (char === '"') return stringEnd(text, at);
+  return SELECTOR_CHAR.test(char) ? at + 1 : -1;
+}
+
+const DEPTH: Record<string, number> = { "(": 1, "[": 1, ")": -1, "]": -1 };
+
+/** Names, ids, classes, quoted attribute values and combinators only: nothing that ends a rule, string or style. */
+export function plainSelector(selector: string): boolean {
+  if (selector.includes("<")) return false;
+  let depth = 0;
+  for (let k = 0; k < selector.length; ) {
+    const next = tokenEnd(selector, k);
+    if (next < 0) return false;
+    if (next === k + 1) depth += DEPTH[selector[k] ?? ""] ?? 0;
+    if (depth < 0) return false;
+    k = next;
+  }
+  return depth === 0 && selector.trim() !== "";
+}
+
+/** A rule code writes: a plain selector and declarations of plain values, `#x { zoom: 0.8; }`. */
+function fixRule(rule: string): boolean {
+  const open = rule.indexOf("{");
+  const body = rule.trimEnd();
+  if (open < 0 || !body.endsWith("}")) return false;
+  const declarations = body.slice(open + 1, -1).split(";");
+  return (
+    plainSelector(rule.slice(0, open)) &&
+    declarations.at(-1)?.trim() === "" &&
+    declarations.slice(0, -1).every((one) => DECLARATION.test(one))
+  );
+}
+
+/** The page with the rules code writes appended to its last style, so they win over the template's own. */
 export function withRules(page: string, rules: string[]): string {
-  if (!rules.length) return page;
+  const kept = rules.filter(fixRule);
+  if (!kept.length) return page;
   const at = page.lastIndexOf("</style>");
   if (at < 0) return page;
-  return `${page.slice(0, at)}\n${rules.join("\n")}\n${page.slice(at)}`;
+  return `${page.slice(0, at)}\n${kept.join("\n")}\n${page.slice(at)}`;
 }

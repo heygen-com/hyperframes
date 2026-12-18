@@ -44,6 +44,10 @@ const MAX_ITERS = 512;
 // ponytail: clone budget per script; >10x the measured max of 21,000 (registry, examples, skills, docs, producer tests).
 const MAX_EXPANDED_NODES = 250_000;
 
+export function expansionBudget(): { left: number } {
+  return { left: MAX_EXPANDED_NODES };
+}
+
 class ExpansionBudgetExceeded extends Error {}
 
 export function isFunctionNode(node: Node): boolean {
@@ -60,7 +64,7 @@ function isNode(x: Node): boolean {
  * The one place array-vs-single child traversal lives, so walkers stay flat.
  */
 function transformChildren(node: Node, fn: (child: Node) => Node): void {
-  for (const key of Object.keys(node)) {
+  for (const key in node) {
     if (SKIP_KEYS.has(key) || isNonValueIdentifierSlot(node, key)) continue;
     const child = node[key];
     if (Array.isArray(child)) {
@@ -789,8 +793,11 @@ export function inlineComputedTimelines(
   ast: Node,
   timelineVar: string,
   resolve: LiteralResolver,
+  budget: { left: number } = expansionBudget(),
 ): void {
+  const stmts: Node[] = ast.body ?? [];
   const helpers = collectInlinableHelpers(ast, timelineVar);
+  if (helpers.size === 0 && !hasTopLevelExpandableLoop(stmts)) return;
   const ctx: ExpandCtx = {
     helpers,
     timelineVar,
@@ -799,9 +806,10 @@ export function inlineComputedTimelines(
     site: { n: 0 },
     order: { n: 0 },
     rootStart: 0,
-    budget: { left: MAX_EXPANDED_NODES },
+    budget,
   };
-  const body = (ast.body ?? []).filter((stmt: Node) => !isHelperDecl(stmt, helpers));
+  const body =
+    helpers.size === 0 ? stmts : stmts.filter((stmt: Node) => !isHelperDecl(stmt, helpers));
   try {
     ast.body = body.flatMap((stmt: Node) => {
       ctx.rootStart = stmt.start;
@@ -810,4 +818,19 @@ export function inlineComputedTimelines(
   } catch (error) {
     if (!(error instanceof ExpansionBudgetExceeded)) throw error;
   }
+}
+
+function hasTopLevelExpandableLoop(stmts: Node[]): boolean {
+  for (let i = 0; i < stmts.length; i++) {
+    const stmt = stmts[i];
+    if (stmt.type === "ForStatement" || stmt.type === "ForOfStatement") return true;
+    if (
+      stmt.type === "ExpressionStatement" &&
+      stmt.expression?.type === "CallExpression" &&
+      isForEachCall(stmt.expression.callee)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

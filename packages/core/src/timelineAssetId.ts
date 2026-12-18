@@ -1,4 +1,4 @@
-import { decodedUrlPath } from "@hyperframes/parsers";
+import { decodedUrlPath } from "@hyperframes/parsers/url-path";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 
 function trimIdUnderscores(value: string): string {

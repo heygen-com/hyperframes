@@ -58,7 +58,6 @@ export interface MessageHandlerCallbacks extends PlaybackStateCallbacks {
   /** The frame's own static read, posted before its runtime boots, for a player that can't read the frame. */
   onStaticComposition?: (read: StaticComposition) => void;
   onFrameError?: (message: unknown) => void;
-  setBuffering?: (buffering: boolean) => void;
   setRuntimeFps?: (fps: number) => void;
   setRuntimeOwnsPlayRange?: (owns: boolean) => void;
   setRuntimeAnnounces?: (announces: boolean) => void;
@@ -115,6 +114,13 @@ export function handleRuntimeMessage(
     return;
   }
 
+  if (data["type"] === "preview-timing") {
+    const timing = data["timing"];
+    if (timing && typeof timing === "object")
+      callbacks.dispatchEvent(new CustomEvent("previewtiming", { detail: timing }));
+    return;
+  }
+
   if (data["type"] === STATIC_COMPOSITION) {
     const read = parseStaticComposition(data);
     if (read) callbacks.onStaticComposition?.(read);
@@ -142,6 +148,7 @@ export function handleRuntimeMessage(
   }
 
   if (data["type"] === "state") {
+    const buffering = data["buffering"] === true;
     callbacks.setPlaybackState(
       applyRuntimeStateMessage(
         {
@@ -151,13 +158,13 @@ export function handleRuntimeMessage(
           isPlaying: !!data["isPlaying"],
           ownsRange: ownsPlayRange,
           playSeq: typeof data["playSeq"] === "number" ? data["playSeq"] : undefined,
+          buffering,
         },
         protocol.fps,
         callbacks.getPlaybackState(),
         callbacks,
       ),
     );
-    callbacks.setBuffering?.(data["buffering"] === true);
     return;
   }
 

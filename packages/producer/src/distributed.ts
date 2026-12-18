@@ -139,6 +139,8 @@ export {
 export {
   hashProjectDir,
   isPrivateSitePath,
+  isSiteManifestPath,
+  siteSelectsFile,
   listSiteFiles,
   listSiteFilesForUpload,
 } from "./services/distributed/projectHash.js";
@@ -193,6 +195,7 @@ export {
   type ChunkReceiptFields,
   newChunkAttempt,
   receiptCaptureMode,
+  uploadUnderNewChunkKey,
 } from "./services/distributed/chunkObjectKeys.js";
 
 // ── Plan-time shared types from `freezePlan` ───────────────────────────────

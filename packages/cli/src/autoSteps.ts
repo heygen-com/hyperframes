@@ -1,7 +1,9 @@
 // `hyperframes auto`'s local steps on their own, for a sandbox that runs them as one bundled file without the
 // whole CLI: `node auto-steps.mjs <step> [flags]`. Each prints the same JSON object as `hyperframes auto <step>`.
-// Snapshots and transcripts (HeyGen's, signed in) come from a HyperFrames CLI: HF_AUTO_CLI, else `hyperframes` on
-// PATH, so pin it beside the bundle. `read` downloads hand and pose tracking into the cache on first use.
+// Snapshots and transcripts (HeyGen's, signed in) come from a HyperFrames CLI by absolute path: HF_AUTO_CLI, else
+// `hyperframes` from a trusted PATH folder, so pin it beside the bundle. `read` fetches hand and pose tracking once.
+import "./utils/windowsExeSearch.js";
+import { childCli } from "./auto/childCli.js";
 import { useCli } from "./auto/cutouts.js";
 import {
   failureOf,
@@ -18,10 +20,8 @@ const isStep = (name: string | undefined): name is StepName => STEPS.some((step)
 
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-function useNamedCli(named: string | undefined): void {
-  if (named && /\.[cm]?js$/.test(named)) useCli(process.execPath, [named]);
-  else useCli(named || "hyperframes");
-}
+const useFoundCli = () =>
+  useCli((projectFolders) => childCli(process.env.HF_AUTO_CLI, projectFolders));
 
 async function main(argv: string[]): Promise<number> {
   const [name, ...rest] = argv;
@@ -29,7 +29,7 @@ async function main(argv: string[]): Promise<number> {
   try {
     if (!isStep(name)) throw new StepUsageError(`the step is one of ${STEPS.join(", ")}`);
     const { values, positionals } = flagsOf(rest);
-    useNamedCli(process.env.HF_AUTO_CLI);
+    useFoundCli();
     const status = (message: string) => console.error(terminalText(message));
     const output = await stepOutput(name, { ...values, clip: positionals[0] }, status);
     console.log(JSON.stringify({ ok: true, ...output }));
@@ -44,7 +44,7 @@ async function main(argv: string[]): Promise<number> {
 async function next(args: string[]): Promise<number> {
   try {
     const round = roundOf(args);
-    useNamedCli(process.env.HF_AUTO_CLI);
+    useFoundCli();
     const line = await nextRound(round, (event) => console.log(JSON.stringify(event)));
     console.log(JSON.stringify(line));
     return line.type === "error" ? 1 : 0;

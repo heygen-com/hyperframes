@@ -26,6 +26,7 @@ import addCommand, {
   remapTarget,
   runAdd,
   tagAddJson,
+  timelineIntegrationLines,
 } from "./add.js";
 import { DEFAULT_REGISTRY_URL } from "../registry/index.js";
 import { stagePublishFiles } from "../utils/publishProject.js";
@@ -271,6 +272,36 @@ function writeRegistryConfig(
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
+
+describe("timelineIntegrationLines", () => {
+  it("reads the lines between the note heading and the comment end", () => {
+    const html = [
+      "<!--",
+      "  Timeline integration: add these",
+      '  tl.from(".card", { y: 40 }, 0);',
+      "",
+      '  tl.to(".card", { opacity: 0 }, 2);',
+      "-->",
+      '<div class="card"></div>',
+    ].join("\n");
+    expect(timelineIntegrationLines(html)).toEqual([
+      'tl.from(".card", { y: 40 }, 0);',
+      'tl.to(".card", { opacity: 0 }, 2);',
+    ]);
+  });
+
+  it("finds no lines when the note is never closed", () => {
+    expect(timelineIntegrationLines("<!-- Timeline integration:\n tl.to(a, {});")).toEqual([]);
+    expect(timelineIntegrationLines("<!-- Timeline integration: no newline")).toEqual([]);
+    expect(timelineIntegrationLines("<div></div>")).toEqual([]);
+  });
+
+  it("reads a file of many unclosed note headings in one pass", () => {
+    const html = "Timeline integration: x\n".repeat(200_000);
+    expect(html.length).toBeGreaterThan(4_000_000);
+    expect(timelineIntegrationLines(html)).toEqual([]);
+  });
+});
 
 describe("add command pure helpers", () => {
   describe("remapTarget", () => {

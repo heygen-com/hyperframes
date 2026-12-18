@@ -34,7 +34,11 @@ export default defineCommand({
       description: "The run's work folder, relative to the project (required)",
     },
     project: projectArg,
-    library: { type: "string", description: "The effects library folder (first round only)" },
+    library: {
+      type: "string",
+      description:
+        "The effects library folder (first round; again on each later round when it is outside the project)",
+    },
     "run-id": {
       type: "string",
       description: "The run's id; a new one starts the work folder again (first round only)",

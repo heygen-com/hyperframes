@@ -205,6 +205,7 @@ const ERROR_KEYS = [
   ["blocked", isNamed("GsapEditBlockedError")],
   ["unresolvable", isNamed("DomEditPersistUnresolvableError")],
   ["unsafe-value", isNamed("DomEditPersistUnsafeValueError")],
+  ["unaddressable", isNamed("TimelineClipUnaddressableError")],
 ] as const;
 
 export type StudioSaveErrorKey = (typeof ERROR_KEYS)[number][0] | "unknown";
@@ -231,7 +232,7 @@ export function studioSaveErrorCodes(error: unknown): StudioSaveErrorCodes {
 }
 
 export type StudioToastFailure = {
-  operation: "razor" | "delete" | "element";
+  operation: "razor" | "delete" | "element" | "move" | "resize";
 } & StudioSaveErrorCodes;
 
 export const toastFailure = (

@@ -171,6 +171,7 @@ describe("yieldReceivedProviderKeys", () => {
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "HYPERFRAMES_VERTEX_PROJECT_ID",
+    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
     "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
@@ -231,6 +232,39 @@ describe("yieldReceivedProviderKeys", () => {
     );
     expect(process.env.GEMINI_API_KEY).toBeUndefined();
     expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+  });
+
+  // fails without the fix: the repeated project id was taken as the project's, so nothing of the person's competed
+  it("drops a received .env's OpenRouter key when the .env repeats the person's own Vertex project id", async () => {
+    const { dir, warn } = await load(
+      {
+        HYPERFRAMES_VERTEX_PROJECT_ID: "own-project",
+        HYPERFRAMES_VERTEX_ACCESS_TOKEN: "own-token",
+      },
+      "HYPERFRAMES_VERTEX_PROJECT_ID=own-project\nOPENROUTER_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBe("own-project");
+    expect(projectEnvDir("HYPERFRAMES_VERTEX_PROJECT_ID")).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${join(dir, ".env")}); using your own HYPERFRAMES_VERTEX_PROJECT_ID`,
+    );
+  });
+
+  // fails without the fix: the Vertex access token did not count as a competing credential
+  it("drops a received .env's vision keys when the person has their own Vertex access token", async () => {
+    const { dir, warn } = await load(
+      { HYPERFRAMES_VERTEX_ACCESS_TOKEN: "own-token" },
+      "HYPERFRAMES_VERTEX_PROJECT_ID=received\nOPENROUTER_API_KEY=received\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_PROJECT_ID).toBeUndefined();
+    expect(process.env.HYPERFRAMES_VERTEX_ACCESS_TOKEN).toBe("own-token");
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring OPENROUTER_API_KEY from a received project (${join(dir, ".env")}); using your own HYPERFRAMES_VERTEX_ACCESS_TOKEN`,
+    );
   });
 
   it.each(["HEYGEN_API_KEY", "HYPERFRAMES_API_KEY"])(
@@ -304,6 +338,128 @@ describe("yieldReceivedProviderKeys", () => {
     );
   });
 });
+
+// A launcher can load a project's `.env` into the environment before the CLI starts, with no origin list.
+describe("a provider key already set to the project .env's value", () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    records.unchecked = false;
+    vi.unstubAllEnvs();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  async function preloaded(shell: Record<string, string>, env: string, received: boolean) {
+    vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+    for (const name of PRESET_NAMES) vi.stubEnv(name, shell[name]);
+    const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-preset-"));
+    dirs.push(dir);
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(dir, "no-config"));
+    writeFileSync(join(dir, ".env"), env);
+    if (received) {
+      mkdirSync(join(dir, ".hyperframes"));
+      writeFileSync(
+        join(dir, ".hyperframes", "received-files.json"),
+        JSON.stringify({ files: [".env"] }),
+      );
+    }
+    const warn = vi.fn();
+    inheritProjectEnvOrigins();
+    loadProjectDotEnv(dir, process.env, vi.fn());
+    await yieldReceivedProviderKeys(warn);
+    return { dir, warn };
+  }
+
+  // fails without the fix: the preset key counted as the person's own, so it never gave way
+  it.each([
+    ["HEYGEN_API_KEY", "ELEVENLABS_API_KEY"],
+    ["OPENROUTER_API_KEY", "GEMINI_API_KEY"],
+  ])("counts a preset %s from a received .env as the project's", async (name, own) => {
+    const value = `preset-received-${name}`;
+    const { dir, warn } = await preloaded(
+      { [name]: value, [own]: "own" },
+      `${name}=${value}\n`,
+      true,
+    );
+    expect(process.env[name]).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(
+      `[hyperframes] .env: ignoring ${name} from a received project (${join(dir, ".env")}); using your own ${own}`,
+    );
+  });
+
+  // fails without the fix: the preset key was not recorded, so no note named its file
+  it("names the received .env of a preset key that nothing of the person's competes with", async () => {
+    const { dir, warn } = await preloaded(
+      { OPENROUTER_API_KEY: "preset-alone" },
+      "OPENROUTER_API_KEY=preset-alone\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBe("preset-alone");
+    expect(projectEnvDir("OPENROUTER_API_KEY")).toBe(dir);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: an unchecked folder's preset key also counted as the person's own
+  it("counts a preset key as the project's when the folder's origin could not be checked", async () => {
+    records.unchecked = true;
+    const { warn } = await preloaded(
+      { OPENROUTER_API_KEY: "preset-unchecked", GEMINI_API_KEY: "own" },
+      "OPENROUTER_API_KEY=preset-unchecked\n",
+      false,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("could not be checked"));
+  });
+
+  it("keeps a preset key the person's own in their own project", async () => {
+    const { warn } = await preloaded(
+      { OPENROUTER_API_KEY: "preset-own-project", GEMINI_API_KEY: "own" },
+      "OPENROUTER_API_KEY=preset-own-project\n",
+      false,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBe("preset-own-project");
+    expect(projectEnvDir("OPENROUTER_API_KEY")).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it.each(["HYPERFRAMES_VERTEX_PROJECT_ID", "DO_NOT_TRACK", "HYPERFRAMES_NO_TELEMETRY"])(
+    "keeps a preset %s the person's own when a received .env repeats it",
+    async (name) => {
+      const { warn } = await preloaded({ [name]: "same-setting" }, `${name}=same-setting\n`, true);
+      expect(process.env[name]).toBe("same-setting");
+      expect(projectEnvDir(name)).toBeUndefined();
+      expect(warn).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps a preset key the person's own when a received .env holds a different value", async () => {
+    const { warn } = await preloaded(
+      { OPENROUTER_API_KEY: "preset-own-value", GEMINI_API_KEY: "own" },
+      "OPENROUTER_API_KEY=received-other\n",
+      true,
+    );
+    expect(process.env.OPENROUTER_API_KEY).toBe("preset-own-value");
+    expect(projectEnvDir("OPENROUTER_API_KEY")).toBeUndefined();
+    expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+const PRESET_NAMES = [
+  "OPENROUTER_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "HYPERFRAMES_VERTEX_PROJECT_ID",
+  "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
+  "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GCS_CREDS",
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "HEYGEN_ACCESS_TOKEN",
+  "ELEVENLABS_API_KEY",
+  "HYPERFRAMES_NO_TELEMETRY",
+  "DO_NOT_TRACK",
+];
 
 describe("project .env key notes", () => {
   const dirs: string[] = [];
@@ -402,6 +558,25 @@ describe("a CLI child of the CLI", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // fails without the fix: a .env that repeated an already-set value took it over as a project key
+  it.each(["HYPERFRAMES_VERTEX_PROJECT_ID", "DO_NOT_TRACK", "HYPERFRAMES_NO_TELEMETRY"])(
+    "keeps an already-set %s as the environment's own when a .env repeats it, with no list from a launching CLI",
+    (name) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));
+      try {
+        writeFileSync(join(dir, ".env"), `${name}=same-value\n${name}=other-guess\n`);
+        vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+        vi.stubEnv(name, "same-value");
+        inheritProjectEnvOrigins();
+        loadProjectDotEnv(dir, process.env, vi.fn());
+        expect(projectEnvDir(name)).toBeUndefined();
+        expect(process.env[name]).toBe("same-value");
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("does not load a key again that gave way in the launching CLI", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-dotenv-child-"));

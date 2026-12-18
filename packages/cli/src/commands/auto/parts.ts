@@ -1,6 +1,6 @@
 import { defineCommand } from "../../utils/defineCommand.js";
 import type { Example } from "../_examples.js";
-import { jsonArg, projectArg, runStep, workArg } from "./shared.js";
+import { jsonArg, libraryArg, projectArg, runStep, workArg } from "./shared.js";
 
 export const examples: Example[] = [
   [
@@ -23,6 +23,7 @@ export default defineCommand({
     },
     work: workArg,
     project: projectArg,
+    library: libraryArg,
     json: jsonArg,
   },
   async run({ args }) {

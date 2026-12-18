@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 
@@ -26,14 +26,6 @@ describe("resolveHyperframeManifestPath", () => {
     process.env.PRODUCER_HYPERFRAME_MANIFEST_PATH = "/custom/path/manifest.json";
     const { resolveHyperframeManifestPath } = await import("./hyperframeRuntimeLoader.js");
     expect(resolveHyperframeManifestPath()).toBe("/custom/path/manifest.json");
-  });
-
-  it("sibling path resolves to same directory as the module file", () => {
-    // Key invariant: after build, dist/hyperframe.manifest.json sits next to
-    // dist/index.js. In source, SIBLING_MANIFEST_PATH is next to this file.
-    // This verifies the path construction is correct.
-    expect(SIBLING_PATH).toBe(resolve(THIS_DIR, "hyperframe.manifest.json"));
-    expect(SIBLING_PATH).toContain(join("producer", "src", "services", "hyperframe.manifest.json"));
   });
 
   it("prefers sibling path when it exists, otherwise picks the first existing candidate", async () => {

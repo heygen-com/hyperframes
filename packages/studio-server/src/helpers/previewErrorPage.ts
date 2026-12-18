@@ -1,4 +1,4 @@
-import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler";
+import { previewRuntimeTag } from "@hyperframes/core/compiler/html-document";
 import {
   refusedPreviewMessage,
   STUDIO_PREVIEW_ERRORS,
@@ -7,9 +7,6 @@ import {
 
 const htmlText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-
-export const previewRuntimeTag = (runtimeUrl: string) =>
-  `<script ${RUNTIME_BOOTSTRAP_ATTR}="1" src="${runtimeUrl}"></script>`;
 
 export function previewRefusalPage(
   message: string,

@@ -22,6 +22,7 @@ export { ShortcutsButton } from "./player/components/ShortcutsPanel";
 export { dispatchLinkShortcut } from "./hooks/linkShortcuts";
 export { onSealedCanvasCancel } from "./components/editor/useSealedCanvasKeys";
 export { onPreviewRequestMiss } from "./player/lib/previewChannel";
+export { setPreviewPageAwaited, type PreviewPageAwaited } from "./player/hooks/shadowPagePhase";
 export type { PreviewRequestMiss } from "./player/lib/previewChannel";
 export type { LinkShortcutCallbacks } from "./hooks/linkShortcuts";
 export type { ShortcutsButtonProps } from "./player/components/ShortcutsPanel";
@@ -61,7 +62,7 @@ export {
   frameStyleValue,
   previewAuthoredStyles,
   previewComputedStylesOfEvery,
-  previewDocumentCopy,
+  readPreviewDocumentCopy,
   previewEditingClient,
   previewFontFaces,
   previewFrameOpaque,
@@ -248,6 +249,7 @@ export type {
 // A host's own waitForPendingDomEditSaves must also call this, or undo/redo
 // can race a write still in flight (see useTrackPendingTimelineEdit.ts).
 export { flushStudioPendingEdits } from "./utils/studioPendingEdits";
+export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
 export { setStudioTextEditAway } from "./hooks/textEditAway";
@@ -282,6 +284,11 @@ export type { TimelinePaneProps } from "./components/nle/TimelinePane";
 export { TimelineEditProvider } from "./contexts/TimelineEditContext";
 export type { TimelineEditCallbacks } from "./player/components/timelineCallbacks";
 export type { BlockedTimelineEditIntent } from "./player/components/timelineEditing";
+export {
+  getTimelineEditCapabilities,
+  UNADDRESSABLE_CLIP,
+  type TimelineEditCapabilities,
+} from "./player/components/timelineEditCapabilities";
 export { TimelineToolbar } from "./components/TimelineToolbar";
 export type { TimelineToolbarProps } from "./components/TimelineToolbar";
 export { TimelineHistoryButtons } from "./components/TimelineHistoryButtons";

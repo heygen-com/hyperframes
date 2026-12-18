@@ -21,8 +21,8 @@ const rows = (...spans: [number, number][]) =>
 const titles = (...spans: [number, number][]) =>
   spans.map(([start, end]) => ({ effect: "glass-title", start, end }));
 
-it("fills a stretch over ten seconds with a punch-in on its key word, instead of refusing the plan", () => {
-  const given = { key: [[12, 12]], placements: titles([0.4, 4.067], [18.3, 28.3], [30, 49]) };
+it("fills a stretch over five seconds with a punch-in on its key word, instead of refusing the plan", () => {
+  const given = { key: [[12, 12]], placements: titles([0.4, 9], [16, 28.3], [30, 49]) };
   const { given: right, said } = filledPlan(given, fill);
   expect(right.placements).toContainEqual({
     effect: "punch-in",
@@ -30,7 +30,7 @@ it("fills a stretch over ten seconds with a punch-in on its key word, instead of
     end: 13.9,
     slots: {},
   });
-  expect(said).toEqual(['4.067 to 18.3 s had no effect: a punch-in on "studio" at 11.7 s']);
+  expect(said).toEqual(['9 to 16 s had no effect: a punch-in on "studio" at 11.7 s']);
 });
 
 it("uses a title the plan was shown once the clip has two punch-ins, and stops a title at a shot cut", () => {
@@ -49,7 +49,7 @@ it("uses a title the plan was shown once the clip has two punch-ins, and stops a
 });
 
 it("leaves a plan with no long empty stretch as it is, and reads the ids a plan ask lists", () => {
-  const given = { key: [], placements: rows([0.2, 9], [15, 25], [30, 45]) };
+  const given = { key: [], placements: rows([0.2, 9], [13, 25], [29, 46]) };
   expect(filledPlan(given, fill)).toEqual({ given, said: [] });
   expect(
     shownIn("## titles\n\n- glass-title (1.5 to 3 s, usually 3): A title\n- outline (1 to 2 s): x"),

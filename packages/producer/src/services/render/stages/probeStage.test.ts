@@ -1865,6 +1865,31 @@ describe("runProbeStage — transient browser error retry (#1687)", () => {
     expect(closeCaptureSessionCallCount).toBe(input.expectedAttempts);
   }
 
+  it("gives a second attempt and a reopened probe the render's record of a passed setup", async () => {
+    const onSetupPassed = () => {};
+    const { runProbeStage } = await import("./probeStage.js");
+    const opened = async (arrange: () => void) => {
+      resetRetryMocks();
+      capturedOptions.length = 0;
+      arrange();
+      await runProbeStage({ ...makeProbeInput({}), onSetupPassed });
+      return capturedOptions.map(
+        (options) => (options as { onSetupPassed?: unknown }).onSetupPassed,
+      );
+    };
+    expect(
+      await opened(() => {
+        initializeSessionError = new Error("Target closed");
+        initializeSessionFailUntilAttempt = 1;
+      }),
+    ).toEqual([onSetupPassed, onSetupPassed]);
+    expect(
+      await opened(() => {
+        probeBeginFrameAlive = false;
+      }),
+    ).toEqual([onSetupPassed, onSetupPassed]);
+  });
+
   it("uses the replacement session after a BeginFrame liveness fallback", async () => {
     resetRetryMocks();
     capturedCfgs.length = 0;

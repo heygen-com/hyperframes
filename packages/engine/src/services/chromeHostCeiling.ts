@@ -32,7 +32,7 @@ export function exceedsChromeCeiling(versionName: string, ceiling: number | unde
 
 // Chrome Stable, so the managed shell keeps receiving stable security fixes. macOS 12 gets 150, the last headless
 // shell that launches there; it exposes canvas.drawElementImage under CanvasDrawElement.
-const CHROME_VERSION = "158.0.8127.88";
+const CHROME_VERSION = "158.0.8127.107";
 const MACOS_12_CHROME_VERSION = "150.0.7871.124";
 
 export function managedChromeVersion(
@@ -47,12 +47,12 @@ export function managedChromeVersion(
 /** Each pinned build's headless shell folder (Chrome for Testing), by `headlessShellDigest`, one per platform.
  * Regenerate with `bun run --cwd packages/cli pin:chrome <builds>` whenever a version above moves. */
 export const PINNED_SHELL_DIGESTS: Readonly<Record<string, readonly string[]>> = {
-  "158.0.8127.88": [
-    "a6856a54ddbe6a63924abe15002689863373bf006bc97c0d2de597aeffe90bf8",
-    "86b3c803ce030155862b9ffae24a47104cd210d7baecb8e97b5e015755877d68",
-    "484837f7ba541cbfbd8bd33e42b6783fa5d7ebe6563c847330380993bf6a1d5a",
-    "85bbe3b8089609184c194edb0507abeb8632f1eefbec0d1c6ecd00f5c66c3225",
-    "e101a1949999a0e6c915d5cbb095cb0cee6e51095f5b3b2f51186c3c06073fbe",
+  "158.0.8127.107": [
+    "e145db2eb7e5c8d7fb85b2dcc403fc3e297c637f04a8e5f19ce830a62702cd3a",
+    "457e8ac7106add4ecff4d4306c3348ce59663f1a8a57a84c30870849eb1e6ca5",
+    "4eff4a51547d2fc519131b43c8d6b03f91ff3eef5ef98c843385feb6b07b6e42",
+    "e106cb9bac55fec6b27917fc5841d59fcfdb9ee655e0e5006f0e0f23a4dbbdd2",
+    "35dc67c347e189859659dee776c0fe1850c1900b686d916b5809ce4b82bc6a57",
   ],
   "150.0.7871.124": [
     "8c1c8a8f68f53b66b2ca340bcf0d6b3f50f9961b3042b759cefdecc7d2eacd4b",

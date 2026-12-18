@@ -10,15 +10,17 @@ import type { Moment } from "./pick.js";
 import { type Effect, isKind, TAKEOVERS } from "./library.js";
 import { ridesFingers } from "./said.js";
 import { cutInside } from "./shots.js";
+import { isFontName } from "./fontFile.js";
+import { Refused } from "./refused.js";
 import type { Word } from "./words.js";
 
 const KEY_WORDS = 3;
 const KEY_SHARE = 0.3;
 const PAUSE = 0.5;
-export const EMPTY_SECONDS = 10;
-const EMPTY_MOST = 15;
+export const EMPTY_SECONDS = 5;
+const EMPTY_MOST = 8;
 const OPENS_BY = 1.5;
-export const AGAIN_SECONDS = 60;
+export const AGAIN_SECONDS = 30;
 export const TAKEOVER_SHARE = 0.35;
 
 export interface Style {
@@ -47,6 +49,10 @@ export function stylesFrom(given: Json): Style[] {
       ),
       faces: listOf(s.faces).map((f) => {
         const [family, weight, kind, file] = listOf(f);
+        if (!isFontName(String(file)))
+          throw new Refused(
+            `styles.json names ${JSON.stringify(file)} as a font file: give a font file name.`,
+          );
         return [String(family), Number(weight), String(kind), String(file)] as [
           string,
           number,
@@ -279,7 +285,7 @@ export function mixed(
       made.slice(0, k),
       (one) => one.effect === each.effect && !(each.series && one.series === each.series),
     );
-    if (same && each.start - same.end < AGAIN_SECONDS)
+    if (same && each.start - same.end < AGAIN_SECONDS - 1e-3)
       wrong.push(`${each.effect.id} twice within ${AGAIN_SECONDS} s`);
   });
   const takeovers = made.filter((p) => isKind(p.effect.id, TAKEOVERS));

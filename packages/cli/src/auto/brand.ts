@@ -1,7 +1,7 @@
 // The brand kit Desktop puts in the person's note: the plan reads its words and answers the video's own style from
 // them; the run takes the kit's fonts and logo from the project files the note lists. Without a kit nothing changes.
-import { existsSync } from "node:fs";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { basename, extname, join } from "node:path";
+import { realFileBelow } from "./fileBelow.js";
 import { isObject, type Json, type JsonObject, listOf, objectOf } from "./json.js";
 import { copyOver, folderIn } from "./output.js";
 import type { Style } from "./plan.js";
@@ -62,9 +62,7 @@ export function brandIn(note: string): { rest: string; block: string | null } {
 
 /** A path the note gives, as a file inside the project, or null. */
 function inProject(project: string, path: string): string | null {
-  const file = resolve(project, path.trim());
-  const inside = relative(resolve(project), file);
-  return inside && !inside.startsWith("..") && existsSync(file) ? file : null;
+  return realFileBelow(project, path);
 }
 
 const listed = (block: string, label: string) =>
@@ -137,11 +135,12 @@ function closest(brand: Brand, styles: Style[]): Style | null {
 function lookOf(given: Json, base: JsonObject, brand: Brand): JsonObject {
   const look = objectOf(given);
   const out: JsonObject = { ...base };
-  for (const key of ["weight", "size", "wide", "track"]) {
+  const font = families(brand).has(text(look.font)) ? text(look.font) : null;
+  for (const key of font ? ["weight", "size", "wide", "track"] : ["size", "wide", "track"]) {
     const value = look[key];
     if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
   }
-  if (families(brand).has(text(look.font))) out.font = text(look.font);
+  if (font) out.font = font;
   if (typeof look.colour === "string" && COLOURS.includes(look.colour)) out.colour = look.colour;
   return out;
 }

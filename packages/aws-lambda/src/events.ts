@@ -196,6 +196,7 @@ export interface AssembleLambdaResult {
 export interface WarmLambdaResult {
   Action: "warm";
   ChunkRecordVersion: number;
+  DurationMs: number;
 }
 
 export interface StitchPartsLambdaResult {

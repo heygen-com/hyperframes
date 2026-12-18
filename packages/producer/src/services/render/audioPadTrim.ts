@@ -31,6 +31,7 @@ import {
   ManagedChildProcess,
   removeScratch,
   renameWithRetry,
+  retrySpawnWhileLocked,
   runFfmpeg,
   trackChildProcess,
   type AudioMetadata,
@@ -267,8 +268,7 @@ export async function padOrTrimAudioToVideoFrameCount(
       : (audioPath: string, signal?: AbortSignal) =>
           measureTruePeakDbfs(audioPath, { timeoutMs, signal }));
 
-  // Probe video and audio in parallel — the two ffprobe invocations are
-  // independent and account for most of this function's wall-clock time.
+  // The two ffprobe invocations are independent and dominate this function's wall-clock time.
   const [videoResult, audioResult] = await Promise.allSettled([
     probeVideo(input.videoPath),
     probeAudio(input.audioPath, input.signal),
@@ -716,7 +716,12 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
-export async function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+// TODO(#10252): spawns outside the engine ffprobe slots and shared probes, so a stop cannot share them.
+export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
+  return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
+}
+
+async function runFfprobeJsonOnce<T>(args: string[], signal?: AbortSignal): Promise<T> {
   // Callers bake the input path into `args` (terminated with "--"), so this
   // helper cannot add the terminator itself — assert they did rather than
   // let a dash-prefixed path silently reach ffprobe as an option.

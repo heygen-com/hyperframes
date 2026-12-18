@@ -6,7 +6,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { Player, readPreviewErrorMessage, shouldShowCompositionLoadingOverlay } from "./Player";
 import { hasUnloadedAssets } from "./previewAssetWait";
 import { expectPreviewDocument, previewEditingClient } from "../lib/previewChannel";
-import { FRAME_TOKEN_DEADLINE_MS, primeFrameToken } from "../lib/frameToken";
+import { primeFrameToken } from "../lib/frameToken";
+import { loadLimitMs } from "@hyperframes/player/load-limit";
+import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
+const LOOKUP_DEADLINE_MS = loadLimitMs();
 import { usePlayerStore } from "../store/playerStore";
 import { READY_TIMEOUT_CAUSE } from "../hooks/useShadowReloadRetry";
 import { onPreviewDocumentLoaded } from "../sceneSwap";
@@ -378,6 +381,80 @@ describe("preview errors", () => {
   });
 });
 
+describe("a first load whose page the server is still building", () => {
+  const shownError = (host: HTMLElement) =>
+    host.querySelector('[data-testid="composition-preview-error"]') !== null;
+  const timedOut = new CustomEvent("error", {
+    detail: { message: "Composition timeline not found after 90s" },
+  });
+
+  /** The player's frame, connected under its addressed player, still on its first blank document. */
+  async function blankFramePlayer() {
+    vi.useFakeTimers();
+    onPlayerConnect = (next) => {
+      const frame = next.iframeElement;
+      next.shadowRoot!.append(frame);
+      Object.defineProperty(frame, "contentDocument", {
+        value: { URL: "about:blank", readyState: "complete" },
+        configurable: true,
+      });
+    };
+    const mounted = await mountPlayer();
+    const arrive = () =>
+      Object.defineProperty(mounted.player.iframeElement, "contentDocument", {
+        value: { URL: "http://localhost/api/projects/demo/preview", readyState: "complete" },
+        configurable: true,
+      });
+    return { ...mounted, arrive };
+  }
+  const wait = (ms: number) => act(async () => void vi.advanceTimersByTime(ms));
+  afterEach(() => void vi.useRealTimers());
+
+  // fails without the fix: the player's own limit passed while the page was still being built, and Studio showed
+  // "Composition timeline not found" for a film that came up once its page arrived.
+  it("keeps waiting past the player's limit, and comes up once its page arrives", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(30_000);
+    expect(shownError(host)).toBe(false);
+
+    arrive();
+    await wait(1_000);
+    act(() => void player.dispatchEvent(new Event("ready")));
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+  });
+
+  it("fails once its page arrived and its timeline still did not come within the player's limit", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    arrive();
+    await wait(1_000);
+    expect(shownError(host)).toBe(false);
+
+    await wait(LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails once the server's own page deadline and the player's limit pass with the page never sent", async () => {
+    const { host, player } = await blankFramePlayer();
+    act(() => void player.dispatchEvent(timedOut));
+    await wait(STUDIO_PREVIEW_PAGE_DEADLINE_MS);
+    expect(shownError(host)).toBe(false);
+
+    await wait(2 * LOOKUP_DEADLINE_MS);
+    expect(shownError(host)).toBe(true);
+  });
+
+  it("fails at the player's limit when the page has already arrived", async () => {
+    const { host, player, arrive } = await blankFramePlayer();
+    arrive();
+    act(() => void player.dispatchEvent(timedOut));
+    expect(shownError(host)).toBe(true);
+  });
+});
+
 describe("a host's sandbox origin", () => {
   const token = "T".repeat(43);
   /** Tickets in the form the server mints them: 43 base64url characters. */
@@ -405,6 +482,38 @@ describe("a host's sandbox origin", () => {
   afterEach(() => {
     primeFrameToken(null);
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: the sealed frame got its address only after the page's own ticket read answered.
+  it("sets a primed sealed preview's address in the turn it mounts, with no token or ticket read first", async () => {
+    let answer!: (response: Response) => void;
+    const lookups = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(() => new Promise<Response>((resolve) => (answer = resolve)));
+    primeFrameToken({ projectId: "demo", token, ticket: TICKET });
+    await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
+    await settle();
+    expect(shown().getAttribute("src")).toBe(
+      `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
+    );
+    expect(lookups.mock.calls.map(([url]) => String(url))).toEqual([
+      "/api/projects/demo/frame-token",
+    ]);
+    answer({ ok: true, json: async () => ({ token }) } as Response);
+  });
+
+  // fails without the fix: a read that rejected left the attempt open, with no player, failure or Retry.
+  it("fails with Retry preview when reading the preview's path throws", async () => {
+    stubFrameToken({ token });
+    primeFrameToken({ projectId: "..", token: "S".repeat(43) });
+    const { host } = await renderPlayer({
+      directUrl: undefined,
+      projectId: "demo",
+      sandboxOrigin: "opaque",
+    });
+    await settle();
+    expect(host.querySelector("hyperframes-player")).toBeNull();
+    expect(host.querySelector('[data-testid="composition-preview-error"]')).not.toBeNull();
   });
 
   // fails without the fix: a stale primed token left the player on a path the server refuses.
@@ -542,7 +651,7 @@ describe("a host's sandbox origin", () => {
     vi.useFakeTimers();
     try {
       retryAfterError();
-      await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
       expect(player().getAttribute("src")).toBe(
         `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
       );
@@ -577,7 +686,7 @@ describe("a host's sandbox origin", () => {
     vi.useFakeTimers();
     try {
       retryAfterError();
-      await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
       expect(player().getAttribute("src")).toBe(
         `/api/projects/demo/preview/~${"N".repeat(43)}?_hfStudioRetry=2&hf-doc=${TICKET.ticket}`,
       );
@@ -682,7 +791,7 @@ describe("a host's sandbox origin", () => {
       sandboxOrigin: "opaque",
       ...props,
     });
-    await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+    await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
     return {
       lookups,
       sources: () =>
@@ -699,6 +808,28 @@ describe("a host's sandbox origin", () => {
       const { lookups, sources } = await sealedFilm(() => answers.shift() ?? null);
       expect(lookups).toHaveBeenCalledTimes(2);
       expect(sources()).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`]);
+      expect(failedLoadShown()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // fails without the fix: a token a busy server sent after 5 s failed the load, though it came well within the limit.
+  it("loads a sealed film under a token its server answers late, within the player's load limit", async () => {
+    vi.useFakeTimers();
+    try {
+      const late = () =>
+        new Promise<Response>((done) => setTimeout(() => done(answered({ token })), 6_000));
+      stubLookups(late);
+      const { host } = await renderPlayer({
+        directUrl: undefined,
+        projectId: "demo",
+        sandboxOrigin: "opaque",
+      });
+      await act(() => vi.advanceTimersByTimeAsync(6_000));
+      expect(
+        [...host.querySelectorAll("hyperframes-player")].map((p) => p.getAttribute("src")),
+      ).toEqual([`/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`]);
       expect(failedLoadShown()).toBe(false);
     } finally {
       vi.useRealTimers();
@@ -806,7 +937,7 @@ describe("a host's sandbox origin", () => {
     const tickets: unknown[] = [TICKET];
     try {
       const { players, original } = await staleFilm(() => tickets.shift() ?? null);
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
       expect(players()).toEqual([original]);
       expect(failedLoadShown()).toBe(false);
     } finally {
@@ -1002,7 +1133,7 @@ describe("a host's sandbox origin", () => {
       await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
       await act(() => vi.advanceTimersByTimeAsync(0));
       await act(async () => held[0]?.(TICKET));
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
       expect(document.querySelector("hyperframes-player")?.getAttribute("src")).toBe(
         `/api/projects/demo/preview/~${token}?hf-doc=${TICKET.ticket}`,
       );
@@ -1018,7 +1149,7 @@ describe("a host's sandbox origin", () => {
       heldTickets();
       primeFrameToken({ projectId: "demo", token: "S".repeat(43) });
       await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
       expect(failedLoadShown()).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -1113,7 +1244,7 @@ describe("a host's sandbox origin", () => {
           .click(),
       );
       await act(async () => held[1]?.(TICKET));
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS));
       expect(shown()).not.toBe(first);
       expect(shown().getAttribute("src")).toBe(
         `/api/projects/demo/preview/~${token}?_hfStudioRetry=1&hf-doc=${TICKET.ticket}`,
@@ -1196,14 +1327,14 @@ describe("a host's sandbox origin", () => {
       stubLookups(
         () =>
           new Promise<Response>((done) =>
-            setTimeout(() => done(answered({ token })), FRAME_TOKEN_DEADLINE_MS - 100),
+            setTimeout(() => done(answered({ token })), LOOKUP_DEADLINE_MS - 100),
           ),
         () => tickets.shift() ?? null,
       );
       await renderPlayer({ directUrl: undefined, projectId: "demo", sandboxOrigin: "opaque" });
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS - 100));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS - 100));
       retryAfterError();
-      await act(() => vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS + 100));
+      await act(() => vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS + 100));
       expect(failedLoadShown()).toBe(true);
     } finally {
       vi.useRealTimers();
@@ -1221,7 +1352,7 @@ describe("a host's sandbox origin", () => {
       expect(asked).toBeGreaterThan(0);
       act(() => root?.unmount());
       root = null;
-      await vi.advanceTimersByTimeAsync(FRAME_TOKEN_DEADLINE_MS);
+      await vi.advanceTimersByTimeAsync(LOOKUP_DEADLINE_MS);
       expect(lookups).toHaveBeenCalledTimes(asked);
     } finally {
       vi.useRealTimers();
@@ -1339,6 +1470,28 @@ describe("callbacks after the player is already mounted", () => {
       player.dispatchEvent(new CustomEvent("error", { detail: { message: "boom" } }));
     });
     expect(onPreviewError).toHaveBeenCalledWith("boom");
+  });
+
+  // fails without the fix: the frame's load cleared a startup failure its runtime never recovered from.
+  it("keeps a startup failure on the shown preview when its frame loads after it, until it comes ready", async () => {
+    const { host, player } = await mountPlayer();
+    const failure = () => host.querySelector('[data-testid="composition-preview-error"]');
+    act(() => void player.dispatchEvent(new CustomEvent("error", { detail: { message: "boom" } })));
+    act(() => void player.iframeElement.dispatchEvent(new Event("load")));
+    expect(failure()).not.toBeNull();
+    act(() => void player.dispatchEvent(new Event("ready")));
+    expect(failure()).toBeNull();
+  });
+
+  // fails without the fix: paint called the onPainted of the mount, which a host may since have replaced.
+  it("reports a paint to the current onPainted, not the one it was mounted with", async () => {
+    const mounted = vi.fn();
+    const current = vi.fn();
+    const { player, rerender } = await mountPlayer({ onPainted: mounted });
+    await rerender({ onPainted: current });
+    act(() => void player.dispatchEvent(new Event("painted")));
+    expect(mounted).not.toHaveBeenCalled();
+    expect(current).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1550,6 +1703,21 @@ describe("ready to show", () => {
 
     shaderState(el, true);
     expect(onReadyToShowChange).toHaveBeenLastCalledWith(false);
+  });
+
+  // fails without the fix: a reload waited for every transition to warm, which outlasts its budget on slow machines.
+  it("lets a reload's player show while its shader transitions warm, under the player's own card", async () => {
+    const onReadyToShowChange = vi.fn();
+    const { player } = await mountPlayer({ onReadyToShowChange, readyWhileShaderWarms: true });
+    const el = player as TestHyperframesPlayer;
+
+    loadAndReady(el);
+    await twoFrames();
+    expect(onReadyToShowChange).not.toHaveBeenCalledWith(true);
+
+    shaderState(el, true);
+    await twoFrames();
+    expect(onReadyToShowChange).toHaveBeenLastCalledWith(true);
   });
 
   it("does not fire for a document that failed to load", async () => {

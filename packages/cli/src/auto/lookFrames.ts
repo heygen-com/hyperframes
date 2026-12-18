@@ -1,21 +1,19 @@
 // The frames the look round sends: each effect as the film shows it, captions over, at up to three moments its words show.
 import { join } from "node:path";
+import type { Page } from "puppeteer-core";
+import { replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import {
   AUDIT_SEEK_OPTIONS,
-  openSettledCompositionPage,
   type PrelaunchedBrowser,
   SCREENSHOT_SEEK_OPTIONS,
   seekCompositionTimeline,
 } from "../capture/captureCompositionFrame.js";
-import { bundleWithLocalizedFonts } from "../utils/bundleWithLocalizedFonts.js";
-import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
-import { exec } from "./clip.js";
+import { smallerPicture } from "./clip.js";
 import { round } from "./json.js";
 import { shownInPage } from "./layoutShown.js";
-import { makeFile } from "./output.js";
+import { onOwnPage } from "./ownPage.js";
 
 export const MOST_FRAMES = 3;
-const READY_MS = 45_000;
 const QUICK_SEEK = { ...AUDIT_SEEK_OPTIONS, waitForVideoFrames: false, waitForFontsMs: 0 };
 // The longest side of a frame sent: enough to read small words, small enough to send three.
 const LONGEST = 1280;
@@ -87,14 +85,29 @@ function momentsShown(times: number[], shown: string[][], most = MOST_FRAMES): n
 }
 
 /** A screenshot made small enough to send. */
-const smaller = (from: string, file: string) =>
-  makeFile(file, (fresh) =>
-    exec("ffmpeg", [
-      ...["-v", "error", "-y", "-i", from],
-      ...["-vf", `scale=w='trunc(min(1,${LONGEST}/max(iw,ih))*iw/2)*2':h=-2`],
-      ...["-frames:v", "1", "-q:v", "4", fresh],
-    ]),
-  );
+const smaller = (from: string, file: string) => smallerPicture(from, file, LONGEST, 4);
+
+async function framedIn(page: Page, one: LookAt, dir: string): Promise<Framed> {
+  const root = `[data-composition-id="auto-${one.id}"]`;
+  const times = one.at?.length ? [] : readTimes(one);
+  const shown: string[][] = [];
+  for (const t of times) {
+    await seekCompositionTimeline(page, t, QUICK_SEEK);
+    shown.push((await page.evaluate(shownInPage, root)).texts);
+  }
+  const found = one.at?.length ? one.at : momentsShown(times, shown);
+  const at = found.length ? found : one.otherwise === null ? [] : [one.otherwise];
+  const files: string[] = [];
+  for (const [k, t] of at.entries()) {
+    const raw = join(dir, `${one.id}.${k}.raw.jpg`);
+    await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
+    replaceFile(raw, await page.screenshot({ type: "jpeg", quality: 85 }));
+    const file = join(dir, `${one.id}.${k}.jpg`);
+    await smaller(raw, file);
+    files.push(file);
+  }
+  return { id: one.id, at, files };
+}
 
 /** Each effect in the project as it plays, captions and all, in one page: the frames written to `dir`. */
 export async function lookFrames(
@@ -103,44 +116,13 @@ export async function lookFrames(
   dir: string,
   prelaunched?: PrelaunchedBrowser,
 ): Promise<Framed[]> {
-  const html = await bundleWithLocalizedFonts(project);
-  const server = await serveStaticProjectHtml(project, html, "Failed to bind the look");
-  let browser: Awaited<ReturnType<typeof openSettledCompositionPage>>["browser"] | undefined;
-  try {
-    const session = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: READY_MS,
-      renderReadyWarningSuffix: "",
-      ...(prelaunched ? { prelaunched } : {}),
-    });
-    browser = session.browser;
-    if (session.renderReadyTimedOut) throw new Error("the page never became ready to look at");
-    const page = session.page;
-    const out: Framed[] = [];
-    for (const one of effects) {
-      const root = `[data-composition-id="auto-${one.id}"]`;
-      const times = one.at?.length ? [] : readTimes(one);
-      const shown: string[][] = [];
-      for (const t of times) {
-        await seekCompositionTimeline(page, t, QUICK_SEEK);
-        shown.push((await page.evaluate(shownInPage, root)).texts);
-      }
-      const found = one.at?.length ? one.at : momentsShown(times, shown);
-      const at = found.length ? found : one.otherwise === null ? [] : [one.otherwise];
-      const files: string[] = [];
-      for (const [k, t] of at.entries()) {
-        const raw = join(dir, `${one.id}.${k}.raw.jpg`);
-        await seekCompositionTimeline(page, t, SCREENSHOT_SEEK_OPTIONS);
-        await page.screenshot({ path: raw, type: "jpeg", quality: 85 });
-        const file = join(dir, `${one.id}.${k}.jpg`);
-        await smaller(raw, file);
-        files.push(file);
-      }
-      out.push({ id: one.id, at, files });
-    }
-    return out;
-  } finally {
-    await browser?.close().catch(() => undefined);
-    await server.close().catch(() => undefined);
-    await prelaunched?.discard();
-  }
+  return onOwnPage(
+    project,
+    { bind: "the look", ready: "to look at", prelaunched },
+    async (page) => {
+      const out: Framed[] = [];
+      for (const one of effects) out.push(await framedIn(page, one, dir));
+      return out;
+    },
+  );
 }

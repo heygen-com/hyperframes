@@ -145,10 +145,23 @@ describe("changed-path guard", () => {
           "packages/core/package.json",
           "packages/sdk/package.json",
           ".claude-plugin/plugin.json",
+          "skills/.claude-plugin/plugin.json",
           "plugin.json",
           "gemini-extension.json",
           "releases/v1.2.3.md",
         ],
+        allowed,
+      ),
+      [],
+    );
+  });
+
+  // fails without the fix: release:prepare's draft adds late commits to the previous notes, which set-version refused.
+  it("accepts the previous release's notes, where the draft lists commits merged after that cut", () => {
+    const allowed = releaseAllowedPaths("1.2.4");
+    assert.deepEqual(
+      findUnexpectedChanges(
+        ["packages/core/package.json", "releases/v1.2.4.md", "releases/v1.2.3.md"],
         allowed,
       ),
       [],

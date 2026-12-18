@@ -4,12 +4,30 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePopulateKeyframeCacheForFile } from "./useGsapTweenCache";
+
+const copy = vi.hoisted(() => ({ held: false }));
+vi.mock("./gsapShared", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./gsapShared")>();
+  return {
+    ...actual,
+    readTweenTargetDocument: (...args: Parameters<typeof actual.readTweenTargetDocument>) =>
+      copy.held ? new Promise<never>(() => {}) : actual.readTweenTargetDocument(...args),
+  };
+});
 import { usePlayerStore } from "../player/store/playerStore";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
-function HookHost({ sourceFile = "index.html", version = 1 }) {
-  usePopulateKeyframeCacheForFile("demo", sourceFile, version);
+function HookHost({
+  sourceFile = "index.html",
+  version = 1,
+  iframeRef,
+}: {
+  sourceFile?: string;
+  version?: number;
+  iframeRef?: React.RefObject<HTMLIFrameElement | null>;
+}) {
+  usePopulateKeyframeCacheForFile("demo", sourceFile, version, iframeRef);
   return null;
 }
 
@@ -34,6 +52,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  copy.held = false;
   if (root) {
     act(() => root?.unmount());
     root = null;
@@ -140,5 +159,25 @@ describe("usePopulateKeyframeCacheForFile", () => {
     expect(labReads()).toBe(2);
     await render("index.html");
     expect(labReads()).toBe(2);
+  });
+
+  // fails without the fix: each file's fetch waited for the sealed frame's copy, one round trip later than main.
+  it("fetches the files while a sealed frame's copy is still on its way", async () => {
+    copy.held = true;
+    const fetchMock = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve({ animations: [] }) }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const iframeRef = { current: document.createElement("iframe") };
+
+    act(() => {
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      root.render(<HookHost iframeRef={iframeRef} />);
+    });
+    await act(async () => {});
+
+    expect(fetchMock).toHaveBeenCalled();
   });
 });

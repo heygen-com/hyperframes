@@ -1,6 +1,5 @@
-// fallow-ignore-file code-duplication
 /**
- * Correctness regressions for the SDK-cutover review (PR #1539).
+ * Correctness regressions for the GSAP write ops.
  *
  * Each test asserts the REAL-WORLD-CORRECT result of a write op — NOT mere
  * agreement between the two writers. Several of these scenarios were cases where
@@ -73,23 +72,20 @@ tl.to("#h", { x: 100, y: 50 }, 0);`;
 
 // ── #5 — split midpoint uses forward baseline (earlier tweens), not reverse ──
 
-describe("#5 — split-spanning midpoint interpolates from the forward baseline", () => {
-  // A ends at x:100 (t=0..1). B runs x:?→300 over t=1..3. Split at t=2 lands at
-  // B's 50% point: mid = 100 + (300-100)*0.5 = 200 (NOT 150 from a 0 baseline).
+describe("#5 — a tween across the cut reaches the right half with its own values", () => {
   const TWO_TWEENS = `var tl = gsap.timeline({ paused: true });
 tl.to("#el", { x: 100, duration: 1 }, 0);
 tl.to("#el", { x: 300, duration: 2 }, 1);`;
 
-  it("computes midpoint x = 200 (100 + (300-100)*0.5), not 150", () => {
+  it("copies both tweens to the right half as written, with no interpolated midpoint", () => {
     const { script } = splitAnimationsInScript(TWO_TWEENS, {
       originalId: "el",
       newId: "el2",
       splitTime: 2,
     });
-    expect(script).toContain("x: 200");
-    expect(script).not.toContain("x: 150");
-    // The new element's second half starts from the midpoint, not from 0.
-    expect(script).toContain('tl.fromTo("#el2", { x: 200 }');
+    expect(script).toContain('tl.to("#el2", { x: 100, duration: 1 }, 0)');
+    expect(script).toContain('tl.to("#el2", { x: 300, duration: 2 }, 1)');
+    expect(script).not.toContain("x: 200");
   });
 });
 
@@ -324,5 +320,50 @@ tl.to(".a", { x: 100, duration: 1, delay: 0.3 }, 0);`;
     expect(out).toContain("keyframes:");
     expect(out).toContain("delay: 0.3"); // was lost → tween started 0.3s early
     expect(out).toContain("duration: 1");
+  });
+});
+
+// ── rebuilds keep methods and spreads as written ──
+
+describe("vars rebuilds preserve methods and spreads", () => {
+  const METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, onComplete() { return 1; } }, 0);`;
+
+  it("keeps a method in method form when another property changes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(METHOD, id, { properties: { x: 200 } });
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a method in method form when converting to keyframes", () => {
+    const id = parseGsapScriptAcornForWrite(METHOD)?.located[0]?.id ?? "";
+    const out = convertToKeyframesFromScript(METHOD, id);
+    expect(out).toContain("keyframes:");
+    expect(out).toContain("onComplete() { return 1; }");
+    expect(out).not.toContain("onComplete: ()");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a spread on a replace-properties edit", () => {
+    const SPREAD = `var tl = gsap.timeline({ paused: true });
+const more = { opacity: 0.5 };
+tl.to(".a", { ...more, x: 100, duration: 1 }, 0);`;
+    const id = parseGsapScriptAcornForWrite(SPREAD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(SPREAD, id, { properties: { x: 200 } });
+    expect(out).toContain("...more");
+    expect(out).toContain("x: 200");
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
+  });
+
+  it("keeps a method-form ease valid on an ease-only edit", () => {
+    const EASE_METHOD = `var tl = gsap.timeline({ paused: true });
+tl.to(".a", { x: 100, duration: 1, ease(t) { return t; } }, 0);`;
+    const id = parseGsapScriptAcornForWrite(EASE_METHOD)?.located[0]?.id ?? "";
+    const out = updateAnimationInScript(EASE_METHOD, id, { ease: "power2.out" });
+    expect(out).toContain('ease: "power2.out"');
+    expect(out).not.toContain('ease"power2.out"');
+    expect(parseGsapScriptAcornForWrite(out)?.located).toHaveLength(1);
   });
 });

@@ -36,6 +36,8 @@ import type { Placed } from "./plan.js";
 import { type Ask, imagePart } from "./read.js";
 import { layHere } from "./steps.js";
 import type { Work } from "./work.js";
+import { OffOrigin } from "./sameOrigin.js";
+import { passedNow } from "./passedPages.js";
 
 const LOOP_MS = 60_000;
 /** A round is not begun with less time than this left. */
@@ -61,7 +63,10 @@ const reasonOf = (err: unknown) => (err instanceof Error ? err.message : String(
 const editsIn = (list: Json[]): Edit[] =>
   list.map((one, k) => {
     if (!isObject(one) || typeof one.old !== "string" || typeof one.new !== "string")
-      throw new Refused(`edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`);
+      throw new Refused(
+        `edit ${k + 1} is not {"old": "...", "new": "..."} with text in both`,
+        "bad_answer",
+      );
     return { old: one.old, new: one.new };
   });
 
@@ -85,11 +90,11 @@ function stepOf(given: Json): Action {
     const word = given.trim();
     if (/^\W*skip\b/i.test(word)) return { skip: word.replace(/^\W*skip\W*/i, "") || "skipped" };
     if (/^\W*(done|ok)\W*$/i.test(word)) return { done: true };
-    throw new Refused(ACTIONS);
+    throw new Refused(ACTIONS, "bad_answer");
   }
   if (Array.isArray(given))
     return given.length ? { apply: { params: null, edits: editsIn(given) } } : { done: true };
-  if (!isObject(given)) throw new Refused(ACTIONS);
+  if (!isObject(given)) throw new Refused(ACTIONS, "bad_answer");
   const skip = given.skip ?? given.SKIP;
   if (skip === true || (typeof skip === "string" && skip.trim()))
     return { skip: typeof skip === "string" ? skip : "skipped" };
@@ -110,7 +115,7 @@ function stepOf(given: Json): Action {
   if (typeof given.action === "string" && NAMED.has(given.action))
     return actionOf({ [given.action]: given[given.action] ?? true });
   if (applies) return { done: true };
-  throw new Refused(ACTIONS);
+  throw new Refused(ACTIONS, "bad_answer");
 }
 
 /** What code measured, said as facts. */
@@ -178,7 +183,10 @@ async function lookedAt(
           clip.seconds,
           dir,
         ),
-        checkedNow(work, kept, [p]).catch((err: unknown) => ({ found: [], failed: reasonOf(err) })),
+        checkedNow(work, kept, [p]).catch((err: unknown) => {
+          if (err instanceof OffOrigin) throw err;
+          return { found: [], failed: reasonOf(err) };
+        }),
       ]),
     ),
   );
@@ -229,18 +237,39 @@ export async function loopOn(
   let best: { faults: number; back: () => Promise<void> } | null = null;
   let faults = Number.NaN;
   const look = async (at: number[], why: string) => {
-    const seen = await lookedAt(work, p, at, round).catch((err: unknown) => ({
-      files: [],
-      at: [],
-      facts: `the look failed: ${reasonOf(err)}`,
-      faults: Number.POSITIVE_INFINITY,
-    }));
+    const seen = await lookedAt(work, p, at, round).catch((err: unknown) => {
+      if (err instanceof OffOrigin) throw err;
+      return {
+        files: [],
+        at: [],
+        facts: `the look failed: ${reasonOf(err)}`,
+        faults: Number.POSITIVE_INFINITY,
+      };
+    });
     pictures = seen.files;
     latest = seen.facts;
     faults = seen.faults;
+    if (Number.isFinite(faults)) await passedNow(work, p);
     if (kept && faults < (best?.faults ?? Number.POSITIVE_INFINITY))
       best = { faults, back: await kept() };
     return `${why} (what it showed is below, with the frames)`;
+  };
+  // An edit whose page asks for another host is put back, like one that does not apply.
+  const madeAndSeen = async (answer: Answer): Promise<{ failed: string } | { seen: string }> => {
+    const back = await kept?.();
+    const failed = await apply(answer);
+    if (failed) return { failed };
+    const was = faults;
+    faults = Number.NaN;
+    if (round >= MOST_ROUNDS) return { seen: "made" };
+    try {
+      return { seen: await look([], "code looked at it") };
+    } catch (err) {
+      if (!(err instanceof OffOrigin) || !back) throw err;
+      await back();
+      faults = was;
+      return { failed: err.message };
+    }
   };
   if (lookFirst) {
     const seen = await look([], "code looked at it");
@@ -296,19 +325,17 @@ export async function loopOn(
       history.push(`Round ${round}: ${seen}.`);
       continue;
     }
-    const failed = await apply(action.apply);
+    const made = await madeAndSeen(action.apply);
     const what = answered(action.apply);
-    if (failed) {
-      out.rounds.push({ action: what, result: `not made: ${failed}` });
+    if ("failed" in made) {
+      out.rounds.push({ action: what, result: `not made: ${made.failed}` });
       history.push(
-        `Round ${round}: ${what}, which could not be made: ${failed}. The file is as it was.`,
+        `Round ${round}: ${what}, which could not be made: ${made.failed}. The file is as it was.`,
       );
       continue;
     }
-    faults = Number.NaN;
-    const seen = round < MOST_ROUNDS ? await look([], "code looked at it") : "made";
-    out.rounds.push({ action: what, result: seen });
-    history.push(`Round ${round}: ${what}; ${seen}.`);
+    out.rounds.push({ action: what, result: made.seen });
+    history.push(`Round ${round}: ${what}; ${made.seen}.`);
   }
   return keptBest(out, best, faults);
 }

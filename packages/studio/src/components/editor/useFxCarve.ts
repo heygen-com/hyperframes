@@ -304,11 +304,17 @@ export function useFxCarve(
     if (voices.length === 0) return;
     setAnalysing(true);
     try {
-      const measured = await measureCarve(doc, voices, active.strength, {
-        src: element.element?.getAttribute("src"),
-        start: element.dataAttributes?.["start"],
-        clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
-      });
+      const measured = await measureCarve(
+        doc,
+        voices,
+        active.strength,
+        {
+          src: element.element?.getAttribute("src"),
+          start: element.dataAttributes?.["start"],
+          clock: readClipClock((name) => element.dataAttributes?.[name.slice(5)]),
+        },
+        usePlayerStore.getState().timelineProjectId,
+      );
       if (!measured) return;
       await persistMeasuredCarve(measured);
     } catch {

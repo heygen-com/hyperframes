@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -11,6 +11,7 @@ import {
   withBrandFaces,
   withLogo,
 } from "./brand.js";
+import { styleFaces } from "./captions.js";
 import type { Style } from "./plan.js";
 
 // The kit's lines exactly as Desktop sent them for a run on a HeyGen kit.
@@ -103,6 +104,69 @@ describe("brandOf", () => {
     expect(brand.logo).toBe(join(project, "b/main.svg"));
     expect(brand.fonts).toEqual([]);
   });
+
+  it("takes no file named by a share, drive or rooted path, or added by a family holding the list's separators", () => {
+    files("fonts/real.woff2", "logo.png");
+    const elsewhere = mkdtempSync(join(tmpdir(), "hf-brand-elsewhere-"));
+    writeFileSync(join(elsewhere, "far.woff2"), "x");
+    writeFileSync(join(elsewhere, "far.png"), "x");
+    const block = [
+      "Brand kit for this message, picked in Desktop: Acme. Use its look unless the person asks otherwise.",
+      "Colors: Pink #E0245E (primary)",
+      `Logos (paths from this project's folder): //host/share/a.png (main logo), \\\\host\\share\\b.png (main logo), C:/c.png (main logo), ${join(elsewhere, "far.png")} (main logo)`,
+      `Font files (paths from this project's folder): A 400: \\\\host\\share\\a.woff2; B 400: D:\\b.woff2; C 400: ${join(elsewhere, "far.woff2")}; Evil; X 400: fonts/real.woff2 700: fonts/real.woff2`,
+    ].join("\n");
+    const brand = brandOf(project, block);
+    rmSync(elsewhere, { recursive: true, force: true });
+    expect(brand.logo).toBeNull();
+    expect(brand.fonts).toEqual([]);
+  });
+
+  describe("links in the project", () => {
+    let elsewhere = "";
+    beforeEach(() => {
+      elsewhere = mkdtempSync(join(tmpdir(), "hf-brand-elsewhere-"));
+      writeFileSync(join(elsewhere, "far.woff2"), "x");
+      writeFileSync(join(elsewhere, "far.png"), "x");
+    });
+    afterEach(() => rmSync(elsewhere, { recursive: true, force: true }));
+
+    const linkedKit = (logo: string, font: string) =>
+      [
+        "Brand kit for this message, picked in Desktop: Acme. Use its look unless the person asks otherwise.",
+        "Colors: Pink #E0245E (primary)",
+        `Logos (paths from this project's folder): ${logo} (main logo)`,
+        `Font files (paths from this project's folder): Acme Sans 700: ${font}`,
+      ].join("\n");
+
+    it.skipIf(process.platform === "win32")(
+      "takes no file that is a link out of the project",
+      () => {
+        mkdirSync(join(project, "assets"), { recursive: true });
+        symlinkSync(join(elsewhere, "far.png"), join(project, "assets", "linked.png"));
+        symlinkSync(join(elsewhere, "far.woff2"), join(project, "assets", "linked.woff2"));
+        const brand = brandOf(project, linkedKit("assets/linked.png", "assets/linked.woff2"));
+        expect(brand.logo).toBeNull();
+        expect(brand.fonts).toEqual([]);
+      },
+    );
+
+    it("takes no file reached through a folder that is a link out of the project", () => {
+      symlinkSync(elsewhere, join(project, "out"), "junction");
+      const brand = brandOf(project, linkedKit("out/far.png", "out/far.woff2"));
+      expect(brand.logo).toBeNull();
+      expect(brand.fonts).toEqual([]);
+    });
+
+    it("still takes the project's own files when the project itself is reached through a link", () => {
+      files("fonts/acme.woff2", "assets/logo.png");
+      const through = join(elsewhere, "project-link");
+      symlinkSync(project, through, "junction");
+      const brand = brandOf(through, linkedKit("assets/logo.png", "fonts/acme.woff2"));
+      expect(brand.logo).toBe(join(through, "assets/logo.png"));
+      expect(brand.fonts.map((face) => face.file)).toEqual([join(through, "fonts/acme.woff2")]);
+    });
+  });
 });
 
 describe("the plan's brand style", () => {
@@ -141,8 +205,22 @@ describe("the plan's brand style", () => {
       paper: "#f6f5f1",
       ink: "#171717",
     });
-    expect(own?.captions.lead).toEqual({ font: "Inter", weight: 500, size: 56 });
+    expect(own?.captions.lead).toEqual({ font: "Inter", weight: 600, size: 56 });
     expect(own?.captions.key).toEqual({ font: "Inter", weight: 900, size: 90, colour: "accent" });
+  });
+
+  it("keeps the base face's weight with its font, so every caption font has a face", () => {
+    const own = ownStyle(
+      { captions: { lead: { weight: 500 }, key: { font: "Instrument Serif", weight: 700 } } },
+      brand(),
+      styles,
+    );
+    expect(own?.captions.lead?.weight).toBe(600);
+    expect(own?.captions.key?.weight).toBe(900);
+    expect(own?.faces.map(([family, weight]) => `${family} ${weight}`)).toEqual([
+      "Inter 600",
+      "Inter 900",
+    ]);
   });
 
   it("sets headings and captions in the brand's heading face when its file is here", () => {
@@ -171,6 +249,22 @@ describe("the plan's brand style", () => {
 });
 
 describe("effect pages", () => {
+  it("declare the style's heading and body fonts from the faces the styles ship, never a brand family", () => {
+    const editorial: Style = {
+      ...style("editorial", "#00c3ff"),
+      fonts: ["Instrument Serif", "Inter"],
+      faces: [
+        ["Inter", 500, "normal", "Inter-500.woff2"],
+        ["Instrument Serif", 400, "italic", "InstrumentSerif-400-italic.woff2"],
+      ],
+    };
+    const { css, files } = styleFaces(editorial, [...styles, editorial], new Set(["Inter"]));
+    expect(files).toEqual(["InstrumentSerif-400-italic.woff2"]);
+    expect(css).toBe(
+      '@font-face { font-family: "Instrument Serif"; font-style: italic; font-weight: 400; src: url("style-fonts/InstrumentSerif-400-italic.woff2") format("woff2"); font-display: block; }',
+    );
+  });
+
   it("declare the brand's fonts from the effect's folder, and only an image value for a logo takes it", () => {
     files("k/Sans-700.woff2", "k/mark.svg");
     const brand = brandOf(

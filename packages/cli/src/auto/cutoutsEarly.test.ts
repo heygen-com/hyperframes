@@ -96,3 +96,15 @@ it("cuts an opening effect out of the opening's cut-out, sending nothing more, a
   expect(Object.keys(job.ms)).toEqual(["cut", "upload", "heygen", "download", "trim"]);
   expect(job.ms.heygen).toBe(9);
 });
+
+// fails without the fix: a screen recording with no one in it still sent its opening to HeyGen for a cut-out.
+it("asks the opening's cut-out only when a head shows in its seconds", async () => {
+  const { openingIfSeen } = await import("./cutoutWait.js");
+  const opening = vi.fn(async () => "opening.webm");
+  const seen = (heads: number[][]) => Promise.resolve({ heads } as never);
+  await openingIfSeen({ opening }, seen([]), clip);
+  await openingIfSeen({ opening }, seen([[20, 0.5, 0.3, 0.2]]), clip);
+  expect(opening).not.toHaveBeenCalled();
+  await openingIfSeen({ opening }, seen([[2, 0.5, 0.3, 0.2]]), clip);
+  expect(opening).toHaveBeenCalledTimes(1);
+});

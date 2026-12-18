@@ -305,6 +305,32 @@ describe("getRenderProgress", () => {
     );
   });
 
+  it("bills each worker check at its duration, memory size and architecture", async () => {
+    const sfn = new FakeSFN();
+    sfn.historyPages = [
+      [
+        stateEntered("WarmRender"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 30_000 }),
+        stateEntered("CheckVideoWorker"),
+        taskSucceeded({ Action: "warm", ChunkRecordVersion: 2, DurationMs: 50_000 }),
+      ],
+    ];
+    const progress = await getRenderProgress({
+      executionArn: "arn",
+      defaultMemorySizeMb: 4_096,
+      videoArchitecture: "arm64",
+      sfn: sfn as unknown as SFNClient,
+    });
+    const billed = { memorySizeMb: 4_096, estimated: false };
+    const expected = [
+      { ...billed, billedDurationMs: 30_000 },
+      { ...billed, billedDurationMs: 50_000, architecture: "arm64" as const },
+    ];
+    expect(progress.costs.breakdown.lambdaUsd).toBe(
+      computeRenderCost(expected, 0).breakdown.lambdaUsd,
+    );
+  });
+
   it("captures Lambda failures with the enclosing state name", async () => {
     const sfn = new FakeSFN();
     const failed: HistoryEvent = {
@@ -591,6 +617,71 @@ describe("getRenderProgress", () => {
         { state: "RenderChunkV2", error: "PLAN_HASH_MISMATCH", cause: "chunk 7 hash drift" },
       ]);
       expect(sfn.calls).toHaveLength(5);
+    });
+
+    it("prices a billed chunk that then fails the record version check", async () => {
+      const sfn = new FakeSFN();
+      sfn.historyPages = [parentUntilMapRun(3600)];
+      sfn.mapRunCounts[mapRunArn] = { total: 2, succeeded: 1, failed: 1 };
+      sfn.mapRunChildren[mapRunArn] = {
+        "child-0": {
+          status: "FAILED",
+          history: [
+            stateEntered("RenderChunkV2"),
+            taskScheduled(),
+            taskSucceeded({ FramesEncoded: 16, DurationMs: 5_000 }),
+            {
+              type: "ChoiceStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkRecordCurrent" },
+            } as HistoryEvent,
+            {
+              type: "FailStateEntered",
+              id: 1,
+              timestamp: new Date(),
+              stateEnteredEventDetails: { name: "ChunkWorkerOutdated" },
+            } as HistoryEvent,
+            {
+              type: "ExecutionFailed",
+              id: 1,
+              timestamp: new Date(),
+              executionFailedEventDetails: {
+                error: "VIDEO_WORKER_OUTDATED",
+                cause: "chunk record version is stale",
+              },
+            } as HistoryEvent,
+          ],
+        },
+      };
+      const p = await getRenderProgress({
+        executionArn: "arn:x",
+        videoArchitecture: "arm64",
+        sfn: sfn as unknown as SFNClient,
+      });
+      expect(p.errors).toEqual([
+        {
+          state: "<execution>",
+          error: "VIDEO_WORKER_OUTDATED",
+          cause: "chunk record version is stale",
+        },
+      ]);
+      expect(p.framesRendered).toBe(1800);
+      expect(p.lambdasInvoked).toBe(3);
+      const onArm = (billedDurationMs: number) => ({
+        billedDurationMs,
+        memorySizeMb: 10240,
+        estimated: false,
+        architecture: "arm64" as const,
+      });
+      expect(p.costs.breakdown.lambdaUsd).toBe(
+        computeRenderCost([onArm(1000), onArm(5_000)], 0).breakdown.lambdaUsd,
+      );
+      // Plan + Map entries, one estimated entry per started chunk, then the
+      // failed child's Choice and Fail entries past its first entry.
+      expect(p.costs.breakdown.stepFunctionsUsd).toBe(
+        computeRenderCost([], 6).breakdown.stepFunctionsUsd,
+      );
     });
   });
 

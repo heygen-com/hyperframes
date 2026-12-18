@@ -25,6 +25,13 @@ describe("sourceFailureHint", () => {
     ).toContain("404");
   });
 
+  // Guards: a file damaged partway being answered with the generic "Try --docker" hint.
+  it("tells the person to export a file that is damaged partway again", () => {
+    const hint = sourceFailureHint(stageError("VIDEO_SOURCE_UNRENDERABLE", ["truncated_decode"]));
+    expect(hint).toContain("damaged partway");
+    expect(hint).not.toContain("--docker");
+  });
+
   it("joins the hints when sources failed in different ways", () => {
     const hint = sourceFailureHint(
       stageError("VIDEO_SOURCE_UNRENDERABLE", ["invalid_media", "source_missing"]),

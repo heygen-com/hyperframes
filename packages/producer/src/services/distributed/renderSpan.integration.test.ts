@@ -128,7 +128,9 @@ describe("renderSpan", () => {
         );
       while (!firstPart()) await new Promise((done) => setTimeout(done, 20));
       controller.abort();
-      await expect(running).rejects.toBeInstanceOf(RenderCancelledError);
+      // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+      const error = await running.catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(RenderCancelledError);
       expect(existsSync(outputPath)).toBe(false);
     } finally {
       if (previousTmp === undefined) delete process.env.TMPDIR;
@@ -147,23 +149,22 @@ describe("renderSpan", () => {
       return dir;
     });
     try {
-      await expect(
-        renderSpan(
-          projectDir,
-          {
-            fps: 30,
-            width: 160,
-            height: 90,
-            format: "mp4",
-            quality: "draft",
-            hdrMode: "force-sdr",
-            chunkSize: 15,
-            abortSignal: controller.signal,
-          },
-          { startSeconds: 0, endSeconds: 0.4 },
-          outputPath,
-        ),
-      ).rejects.toBeInstanceOf(RenderCancelledError);
+      const error = await renderSpan(
+        projectDir,
+        {
+          fps: 30,
+          width: 160,
+          height: 90,
+          format: "mp4",
+          quality: "draft",
+          hdrMode: "force-sdr",
+          chunkSize: 15,
+          abortSignal: controller.signal,
+        },
+        { startSeconds: 0, endSeconds: 0.4 },
+        outputPath,
+      ).catch((err: unknown) => err);
+      expect(error).toBeInstanceOf(RenderCancelledError);
       expect(controller.signal.aborted).toBe(true);
       expect(readFileSync(outputPath, "utf8")).toBe("finished render");
     } finally {
