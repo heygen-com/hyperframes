@@ -5,6 +5,7 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { Readable } from "node:stream";
+import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
@@ -789,6 +791,17 @@ function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined
   return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
 }
 
+const OUT_OF_SPACE = /ENOSPC|EDQUOT|No space left|Dis[ck] quota/i;
+
+function copyFailureWithoutPaths(err: unknown): string {
+  if (err instanceof ProxyTranscodeError) return err.message;
+  const { code, errno, syscall = "" } = (err ?? {}) as NodeJS.ErrnoException;
+  if (!code) return "proxy transcode failed";
+  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
+  const call = syscall && ` (${syscall.split(" ")[0]})`;
+  return `proxy transcode failed: ${name}${call}`;
+}
+
 export function registerPreviewRoutes(
   api: Hono,
   adapter: PreviewApiAdapter,
@@ -1430,7 +1443,8 @@ export function registerPreviewRoutes(
           return c.text(err.message, 503, { "Retry-After": "5" });
         }
         if (isProjectRootMissing(err)) throw err;
-        const message = err instanceof ProxyTranscodeError ? err.message : "proxy transcode failed";
+        const message = copyFailureWithoutPaths(err);
+        if (OUT_OF_SPACE.test(message)) c.header(PREVIEW_PROXY_ERROR_HEADER, "disk_full");
         return c.text(message, 502);
       }
       // After the wait, not at the eligibility gate: one count per served proxy shares
