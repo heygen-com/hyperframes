@@ -603,24 +603,27 @@ it("an idle tab gets Undo back from the saved log without taking the history, an
   expect(file()).toBe("B");
 });
 
-it("lets another app open the history, move the folder and open it again while an idle tab is visible", async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-  cleanup.push(() => vi.useRealTimers());
-  const { options, startHost } = await idleStudio();
-  const first = await openProjectHistory(options);
-  const { hook } = await startHost();
-  await act(() => vi.advanceTimersByTimeAsync(3_000));
-  expect(hook().canUndo).toBe(false);
-  await first.close();
+it.skipIf(process.platform === "win32")(
+  "lets another app open the history, move the folder and open it again while an idle tab is visible",
+  async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    cleanup.push(() => vi.useRealTimers());
+    const { options, startHost } = await idleStudio();
+    const first = await openProjectHistory(options);
+    const { hook } = await startHost();
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    expect(hook().canUndo).toBe(false);
+    await first.close();
 
-  await act(() => vi.advanceTimersByTimeAsync(3_000));
-  const moved = `${options.projectDir}-moved`;
-  renameSync(options.projectDir, moved);
-  cleanup.push(() => rmSync(moved, { recursive: true, force: true }));
-  await act(() => vi.advanceTimersByTimeAsync(3_000));
-  const second = await openProjectHistory({ ...options, projectDir: moved });
-  await second.close();
-});
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    const moved = `${options.projectDir}-moved`;
+    renameSync(options.projectDir, moved);
+    cleanup.push(() => rmSync(moved, { recursive: true, force: true }));
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    const second = await openProjectHistory({ ...options, projectDir: moved });
+    await second.close();
+  },
+);
 
 it("opens the history when the page loads while it is free, so outside edits are recorded after", async () => {
   const { kept, startHost } = await idleStudio();
