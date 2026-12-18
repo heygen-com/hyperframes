@@ -25,6 +25,8 @@ function describeOverride(source: Exclude<TelemetryStatusSource, "config">): str
       return `${source} is set`;
     case "dev_mode":
       return "this is a development build";
+    case "managed_sandbox":
+      return "this is a vendor-managed cloud sandbox";
     case "telemetry_disabled_build":
       return "this build has no telemetry key";
   }

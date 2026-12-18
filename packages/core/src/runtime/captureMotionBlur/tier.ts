@@ -1,5 +1,14 @@
 import type { CaptureDefect } from "../../htmlInCanvasDefects";
 import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
+import type { Discovery } from "./discover";
+
+export interface HandedOffScan {
+  timeline: unknown;
+  discovery: Discovery;
+  readEvents: boolean;
+  fingerprint: MotionBlurFingerprint | null;
+  scanMs: number;
+}
 
 /** What the runtime drives: capture blur or the filter fallback, the same way. */
 
@@ -10,8 +19,9 @@ export interface CaptureMotionBlurHost {
   /** The bound root timeline; movers are re-scanned when it changes. */
   timeline: () => unknown;
   now: () => number;
-  /** Seek the timeline and adapters (not media) for a pose read. */
+  /** Full seek (not media); `measure`, for pose reads, skips `hf-seek` when silent. */
   seek: (t: number, suppressEvents: boolean) => void;
+  measure?: (t: number, suppressEvents: boolean) => void;
   holdFrame?: () => (t: number) => void;
   muteCallbacks?: () => () => void;
   ignoreMutations?: (write: () => void) => void;

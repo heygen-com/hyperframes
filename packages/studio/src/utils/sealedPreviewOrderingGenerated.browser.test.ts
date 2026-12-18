@@ -2,7 +2,7 @@
 // reloads, each checked against a fresh load of the saved file (sealedOrderingFixture.ts).
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
+import { closeTestChrome, launchTestChromeWith } from "../../tests/chromeTestUtils";
 import { expectGenerated } from "../../tests/sealedOrderingFixture";
 import { buildStudioBundle } from "../../tests/sealedPreviewHarness";
 
@@ -11,8 +11,7 @@ let browser: Browser;
 let studioBundle: string;
 
 beforeAll(async () => {
-  browser = await launchTestChrome();
-  studioBundle = await buildStudioBundle();
+  [browser, studioBundle] = await launchTestChromeWith(() => buildStudioBundle());
 });
 afterAll(() => closeTestChrome(browser));
 
@@ -22,4 +21,6 @@ const seeds =
   listed ??
   Array.from({ length: Number(process.env.HF_ORDERING_SEEDS ?? 40) }, (_, i) => base + i + 1);
 
-it.each(seeds)("generated sequence %i", (seed) => expectGenerated(browser, studioBundle, seed));
+it.concurrent.each(seeds)("generated sequence %i", (seed) =>
+  expectGenerated(browser, studioBundle, seed),
+);

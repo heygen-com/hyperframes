@@ -14,3 +14,6 @@ export const WORKERS = [
   { entry: "src/services/hyperframeLintWorker.ts", outfile: "dist/hyperframeLintWorker.js" },
   { entry: "src/services/compileWorker.ts", outfile: "dist/compileWorker.js" },
 ];
+// The GSAP files a render inlines with no download, at dist/vendor/npm/gsap@<version>/dist where
+// src/services/bundledScripts.ts looks. The same list as the CLI's (src/buildEntries.test.ts).
+export const GSAP_VENDOR_FILES = ["gsap.min.js", "CustomEase.min.js", "MotionPathPlugin.min.js"];

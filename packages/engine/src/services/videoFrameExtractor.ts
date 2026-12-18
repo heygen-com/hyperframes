@@ -85,6 +85,7 @@ import {
   UrlDownloadError,
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
+import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -513,8 +514,8 @@ export type VideoExtractionFailureStatusClass =
 
 export interface VideoExtractionFailureRetry {
   phase: "download";
-  used: 0 | 1;
-  budget: 1;
+  used: number;
+  budget: number;
 }
 
 export interface VideoExtractionFailureGroupDetails {
@@ -557,14 +558,18 @@ function downloadFailureGroup(
   const sourceIdentity = safeVideoExtractionSourceIdentity(source);
   const failureHost = error.telemetry?.finalHost ?? error.telemetry?.initialHost;
   const attempt = error.telemetry?.attempt;
+  const used = typeof attempt === "number" ? Math.max(0, attempt - 1) : 0;
   return {
     ...(sourceIdentity ? { sourceFingerprint: sourceIdentity.sourceFingerprint } : {}),
     ...((failureHost ?? sourceIdentity?.host) ? { host: failureHost ?? sourceIdentity?.host } : {}),
     statusClass: downloadStatusClass(error),
     retry: {
       phase: "download",
-      used: typeof attempt === "number" && attempt >= 2 ? 1 : 0,
-      budget: 1,
+      used,
+      budget: Math.max(
+        used,
+        retryBudget(hostIsPacing(error.status, error.telemetry?.retryAfterMs)),
+      ),
     },
   };
 }
@@ -1049,10 +1054,17 @@ function readFirstFrameColour(videoPath: string, codec: string) {
   return probe;
 }
 
+function effectiveVideoMatrix(metadata: VideoMetadata): string {
+  const matrix = metadata.colorSpace?.colorSpace;
+  return matrix && matrix !== "unknown"
+    ? matrix
+    : untaggedVideoMatrix(metadata.videoCodec, metadata.height);
+}
+
 function chromeGuessForUntaggedMatrix(metadata: VideoMetadata): string[] {
   const matrix = metadata.colorSpace?.colorSpace;
   if (matrix && matrix !== "unknown") return [];
-  return [`setparams=colorspace=${untaggedVideoMatrix(metadata.videoCodec, metadata.height)}`];
+  return [`setparams=colorspace=${effectiveVideoMatrix(metadata)}`];
 }
 
 export function sdrCanvasColourFilters(metadata: VideoMetadata, toneMappedToSdr = false): string[] {
@@ -1308,12 +1320,13 @@ function videoFilterChain(
   if (toneMapFrom) {
     tail.push(hdrToSdrToneMapFilter(metadata.colorSpace ?? {}, toneMapFrom));
   }
+  const halved =
+    format === "jpg" && input.shownBox ? [halveToCoverScaleFilter(input.shownBox)] : [];
   if (toneMappedToSdr || (!input.isHdr && !input.sdrToHdrTransfer)) {
     tail.push(...sdrCanvasColourFilters(metadata, toneMappedToSdr));
-    if (format === "jpg") {
-      if (input.shownBox) tail.push(halveToCoverScaleFilter(input.shownBox));
-      tail.push(SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
-    }
+    if (format === "jpg") tail.push(...halved, SDR_JPEG_AS_BT601_FULL_RANGE_FILTER);
+  } else {
+    tail.push(...halved);
   }
   return (seek, decodeFrom) => [...head, ...sampling(seek, decodeFrom), ...tail];
 }
@@ -1321,6 +1334,26 @@ function videoFilterChain(
 export interface VideoLayerInput {
   inputArgs: string[];
   filters: string[];
+  /** True when the source video is already BT.709 limited-range yuv420p and can composite directly in yuv420. */
+  directYuv420?: boolean;
+}
+
+export function isBt709TvYuv420(metadata: VideoMetadata): boolean {
+  if (metadata.pixelFormat !== "yuv420p") return false;
+  if (metadata.colorRange && metadata.colorRange !== "tv" && metadata.colorRange !== "unknown") {
+    return false;
+  }
+  const cs = metadata.colorSpace;
+  if (effectiveVideoMatrix(metadata) !== "bt709") return false;
+  if (cs?.colorPrimaries && cs.colorPrimaries !== "bt709" && cs.colorPrimaries !== "unknown") {
+    return false;
+  }
+  return (
+    !cs?.colorTransfer ||
+    cs.colorTransfer === "bt709" ||
+    cs.colorTransfer === "iec61966-2-1" ||
+    cs.colorTransfer === "unknown"
+  );
 }
 
 const VIDEO_LAYER_TAIL_SLACK_SECONDS = 0.5;
@@ -1333,8 +1366,9 @@ export async function buildVideoLayerInput(
   fps: Fps,
   canvas: { width: number; height: number },
   fit: "fill" | "cover" = "fill",
+  signal?: AbortSignal,
 ): Promise<VideoLayerInput | undefined> {
-  const metadata = await extractMediaMetadata(videoPath);
+  const metadata = await extractMediaMetadata(videoPath, { signal });
   if (
     startTime + duration >
       resolvePlayableVideoDuration(metadata) + VIDEO_LAYER_TAIL_SLACK_SECONDS ||
@@ -1354,7 +1388,10 @@ export async function buildVideoLayerInput(
     isHdr: false,
   });
   const filters = chain(startTime);
-  if (metadata.width !== canvas.width || metadata.height !== canvas.height) {
+  const displayWidth = metadata.sampleAspectRatio
+    ? Math.trunc((metadata.width * metadata.sampleAspectRatio) / 2) * 2
+    : metadata.width;
+  if (displayWidth !== canvas.width || metadata.height !== canvas.height) {
     filters.push(
       fit === "cover"
         ? `scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=increase:flags=bicubic,crop=${canvas.width}:${canvas.height}`
@@ -1372,6 +1409,7 @@ export async function buildVideoLayerInput(
       videoPath,
     ],
     filters,
+    ...(isBt709TvYuv420(metadata) ? { directYuv420: true } : {}),
   };
 }
 
@@ -1395,7 +1433,8 @@ async function movSourceBytes(
     return probed.format?.format_name === "mov,mp4,m4a,3gp,3g2,mj2" && bytes > 0
       ? bytes
       : undefined;
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
     return undefined;
   }
 }

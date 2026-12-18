@@ -1,17 +1,6 @@
 import type { Hono } from "hono";
-import {
-  closeSync,
-  type Dirent,
-  fstatSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import type { Dirent } from "node:fs";
+import { open, readdir, rename, rm, stat, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type { StudioApiAdapter } from "../types.js";
@@ -25,9 +14,9 @@ import { STUDIO_MOTION_PATH } from "../helpers/studioMotionRenderScript.js";
 import { thumbnailGenerationCoordinator } from "./thumbnailGenerationCoordinator.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import {
-  isLinkFreeWithinProject,
+  isLinkFreeWithinProjectAsync,
   isProjectRootMissing,
-  mkdirWithinProject,
+  mkdirWithinProjectAsync,
   projectRelativePath,
   readProjectCacheFileAsync,
   resolveWithinProject,
@@ -41,70 +30,125 @@ const THUMBNAIL_MAX_OUTPUT_WIDTH = 240;
 const THUMBNAIL_MAX_OUTPUT_HEIGHT = 135;
 const THUMBNAIL_CACHE_MAX_BYTES = 512 * 1024 * 1024;
 const THUMBNAIL_CACHE_MAX_AGE_MS = 14 * 24 * 60 * 60 * 1000;
+const PRUNE_STAT_CONCURRENCY = 16;
 const prunedCacheDirs = new Set<string>();
+const activePrunes = new Map<string, { run: Promise<void>; protectedPaths: Set<string> }>();
 
-export function pruneThumbnailCache(
+type CachedThumbStat = { path: string; bytes: number; mtimeMs: number };
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      await worker(items[next++]!);
+    }
+  });
+  await Promise.all(workers);
+}
+
+async function statCacheEntries(cacheDir: string, entries: Dirent[]): Promise<CachedThumbStat[]> {
+  const filePaths = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(cacheDir, entry.name));
+  const stats: CachedThumbStat[] = [];
+  await runWithConcurrency(filePaths, PRUNE_STAT_CONCURRENCY, async (path) => {
+    try {
+      const info = await stat(path);
+      stats.push({ path, bytes: info.size, mtimeMs: info.mtimeMs });
+    } catch {
+      // File removed concurrently.
+    }
+  });
+  return stats;
+}
+
+export async function pruneThumbnailCache(
   cacheDir: string,
   protectedPaths: ReadonlySet<string>,
   now = Date.now(),
-): void {
-  if (!isLinkFreeWithinProject(dirname(cacheDir), cacheDir)) return;
+): Promise<void> {
+  if (!(await isLinkFreeWithinProjectAsync(dirname(cacheDir), cacheDir))) return;
   let entries: Dirent[];
   try {
-    entries = readdirSync(cacheDir, { withFileTypes: true });
+    entries = await readdir(cacheDir, { withFileTypes: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
     throw err;
   }
-  const files = entries.flatMap((entry) => {
-    if (!entry.isFile()) return [];
-    const path = join(cacheDir, entry.name);
-    try {
-      const stats = statSync(path);
-      return [{ path, bytes: stats.size, mtimeMs: stats.mtimeMs }];
-    } catch {
-      return [];
-    }
-  });
-  const retained = [];
+  const files = await statCacheEntries(cacheDir, entries);
+  const retained: CachedThumbStat[] = [];
+  const expired: string[] = [];
   for (const file of files) {
     if (!protectedPaths.has(file.path) && now - file.mtimeMs > THUMBNAIL_CACHE_MAX_AGE_MS) {
-      rmSync(file.path, { force: true });
+      expired.push(file.path);
     } else {
       retained.push(file);
     }
   }
+  await runWithConcurrency(expired, PRUNE_STAT_CONCURRENCY, async (path) => {
+    if (protectedPaths.has(path)) return;
+    await rm(path, { force: true });
+  });
 
   let bytes = retained.reduce((total, file) => total + file.bytes, 0);
+  const overflow: string[] = [];
   for (const file of retained.sort((left, right) => left.mtimeMs - right.mtimeMs)) {
     if (bytes <= THUMBNAIL_CACHE_MAX_BYTES) break;
     if (protectedPaths.has(file.path)) continue;
-    try {
-      unlinkSync(file.path);
-      bytes -= file.bytes;
-    } catch {
-      // Another request may have pruned the same file.
-    }
+    overflow.push(file.path);
+    bytes -= file.bytes;
   }
+  await runWithConcurrency(overflow, PRUNE_STAT_CONCURRENCY, async (path) => {
+    if (protectedPaths.has(path)) return;
+    await unlink(path).catch(() => {
+      // Another request may have pruned the same file.
+    });
+  });
 }
 
-function writeThumbnailAtomically(path: string, buffer: Buffer): void {
+function coalescePruneThumbnailCache(
+  cacheDir: string,
+  protectedPaths: ReadonlySet<string>,
+): Promise<void> {
+  const existing = activePrunes.get(cacheDir);
+  if (existing) {
+    for (const path of protectedPaths) existing.protectedPaths.add(path);
+    return existing.run;
+  }
+  const mergedProtected = new Set(protectedPaths);
+  const entry = {
+    protectedPaths: mergedProtected,
+    run: Promise.resolve(),
+  };
+  entry.run = pruneThumbnailCache(cacheDir, mergedProtected).finally(() => {
+    if (activePrunes.get(cacheDir) === entry) activePrunes.delete(cacheDir);
+  });
+  activePrunes.set(cacheDir, entry);
+  return entry.run;
+}
+
+async function writeThumbnailAtomically(path: string, buffer: Buffer): Promise<void> {
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   try {
-    writeFileSync(temporaryPath, buffer, { flag: "wx" });
-    renameSync(temporaryPath, path);
+    await writeFile(temporaryPath, buffer, { flag: "wx" });
+    await rename(temporaryPath, path);
   } finally {
-    rmSync(temporaryPath, { force: true });
+    await rm(temporaryPath, { force: true });
   }
 }
 
 type FileRead = { data: Buffer; mtimeMs: number } | "missing" | "not-a-file";
 
 // One open for the stat and the read, so the file cannot change between the check and the use.
-function readFileOnce(file: string): FileRead {
-  let fd: number;
+async function readFileOnce(file: string): Promise<FileRead> {
+  let handle: Awaited<ReturnType<typeof open>>;
   try {
-    fd = openSync(file, "r");
+    handle = await open(file, "r");
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return "missing";
@@ -112,16 +156,16 @@ function readFileOnce(file: string): FileRead {
     throw err;
   }
   try {
-    const stat = fstatSync(fd);
-    if (!stat.isFile()) return "not-a-file";
-    return { data: readFileSync(fd), mtimeMs: stat.mtimeMs };
+    const info = await handle.stat();
+    if (!info.isFile()) return "not-a-file";
+    return { data: await handle.readFile(), mtimeMs: info.mtimeMs };
   } finally {
-    closeSync(fd);
+    await handle.close();
   }
 }
 
-function manifestKey(file: string): { key: string; mtimeMs: number } {
-  const manifest = readFileOnce(file);
+async function manifestKey(file: string): Promise<{ key: string; mtimeMs: number }> {
+  const manifest = await readFileOnce(file);
   if (typeof manifest === "string") return { key: "", mtimeMs: -Infinity };
   const hash = createHash("sha1").update(manifest.data).digest("hex").slice(0, 16);
   return { key: `_${hash}`, mtimeMs: Math.round(manifest.mtimeMs) };
@@ -144,8 +188,13 @@ export function registerThumbnailRoutes(
     if (compPath === null) return c.json({ error: "not found" }, 404);
     if (compPath && !compPath.includes(".")) compPath += ".html";
     const htmlFile = resolveWithinProject(project.dir, compPath);
-    const source = htmlFile ? readFileOnce(htmlFile) : "not-a-file";
-    if (!htmlFile || source === "not-a-file") return c.json({ error: "not found" }, 404);
+    if (!htmlFile) return c.json({ error: "not found" }, 404);
+    const [source, manualEdits, motion] = await Promise.all([
+      readFileOnce(htmlFile),
+      manifestKey(join(project.dir, STUDIO_MANUAL_EDITS_PATH)),
+      manifestKey(join(project.dir, STUDIO_MOTION_PATH)),
+    ]);
+    if (source === "not-a-file") return c.json({ error: "not found" }, 404);
     compPath = projectRelativePath(project.dir, htmlFile);
     // Keyed on what this composition renders from, so editing one scene leaves the others cached.
     const inputSignature = await compositionInputSignature(project.dir, compPath, projectSignature);
@@ -193,8 +242,6 @@ export function registerThumbnailRoutes(
         if (hMatch?.[1]) compH = parseInt(hMatch[1]);
       }
     }
-    const manualEdits = manifestKey(join(project.dir, STUDIO_MANUAL_EDITS_PATH));
-    const motion = manifestKey(join(project.dir, STUDIO_MOTION_PATH));
     sourceMtime = Math.max(sourceMtime, manualEdits.mtimeMs, motion.mtimeMs);
 
     const origin = thumbnailPreviewOrigin(adapter.serverOrigin?.(), c.req.header("host"));
@@ -228,7 +275,7 @@ export function registerThumbnailRoutes(
     const cachePath = join(cacheDir, cacheKey);
     if (!prunedCacheDirs.has(cacheDir)) {
       prunedCacheDirs.add(cacheDir);
-      pruneThumbnailCache(
+      await coalescePruneThumbnailCache(
         cacheDir,
         new Set([...thumbnailGenerationCoordinator.protectedKeys(), cachePath]),
       );
@@ -284,9 +331,9 @@ export function registerThumbnailRoutes(
             // but never file them under a signature they do not prove.
             return generated;
           }
-          if (!isLinkFreeWithinProject(project.dir, cacheDir)) return generated;
-          mkdirWithinProject(project.dir, cacheDir);
-          writeThumbnailAtomically(cachePath, generated);
+          if (!(await isLinkFreeWithinProjectAsync(project.dir, cacheDir))) return generated;
+          await mkdirWithinProjectAsync(project.dir, cacheDir);
+          await writeThumbnailAtomically(cachePath, generated);
           return generated;
         },
       );
@@ -296,7 +343,7 @@ export function registerThumbnailRoutes(
           500,
         );
       }
-      pruneThumbnailCache(cacheDir, thumbnailGenerationCoordinator.protectedKeys());
+      await coalescePruneThumbnailCache(cacheDir, thumbnailGenerationCoordinator.protectedKeys());
       return new Response(new Uint8Array(buffer), {
         headers: { "Content-Type": contentType, "Cache-Control": "no-cache" },
       });

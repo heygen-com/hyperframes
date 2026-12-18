@@ -26,7 +26,7 @@ const namesIn = (code: string, goal: "script" | "module") => {
   const tree = scriptTree(code, goal);
   if (!tree) throw new Error(`${goal} does not parse`);
   const into = emptyReach();
-  scriptReach(tree, code, new Set(), into);
+  scriptReach(tree, code, into);
   return into.names;
 };
 

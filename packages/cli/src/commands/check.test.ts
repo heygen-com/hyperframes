@@ -4994,3 +4994,135 @@ describe("check --lint-verbose", () => {
     expect(() => assertKnownFlags(check, ["--lint-loud"], "check")).toThrow("Unknown flag");
   });
 });
+
+describe("final resting frame layout sampling", () => {
+  it("samples the final resting frame on default multi-sample runs and preserves settled end-frame warnings", async () => {
+    const driver = fakeDriver({
+      getDuration: vi.fn(async () => 10),
+      collectLayout: vi.fn(async (time: number) =>
+        time >= 9.8
+          ? [
+              {
+                code: "text_occluded" as const,
+                severity: "warning" as const,
+                time,
+                selector: "#closing-zero",
+                message: "Occluded on closing frame",
+                rect: { left: 900, top: 500, right: 940, bottom: 540, width: 40, height: 40 },
+                bbox: { x: 900, y: 500, width: 40, height: 40 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+            ]
+          : [],
+      ),
+    });
+
+    const { report } = await runScenario(driver, { samples: 5, contrast: false, craft: false });
+
+    expect(report.layout.samples).toEqual([1, 3, 5, 7, 9, 9.967]);
+    expect(report.layout.findings).toContainEqual(
+      expect.objectContaining({
+        code: "text_occluded",
+        severity: "warning",
+        selector: "#closing-zero",
+        time: 9.967,
+      }),
+    );
+  });
+
+  it("demotes moving slide-off exits and fade-to-black outro occlusions on the closing frame to info", async () => {
+    const slideDriver = fakeDriver({
+      getDuration: vi.fn(async () => 4),
+      collectLayout: vi.fn(async (time: number) => {
+        if (time < 3.85) return [];
+        const left = time > 3.9 ? 1874 : 1614;
+        return [
+          {
+            code: "text_box_overflow" as const,
+            severity: "error" as const,
+            time,
+            selector: "#title",
+            message: "Text extends outside its nearest visual/container box.",
+            rect: { left, top: 400, right: left + 400, bottom: 480, width: 400, height: 80 },
+            bbox: { x: left, y: 400, width: 400, height: 80 },
+            sourceFile: "index.html",
+            dataAttributes: {},
+          },
+          {
+            code: "canvas_overflow" as const,
+            severity: "info" as const,
+            time,
+            selector: "#title",
+            message: "Text extends outside the composition canvas.",
+            rect: { left, top: 400, right: left + 400, bottom: 480, width: 400, height: 80 },
+            containerRect: {
+              left: 0,
+              top: 0,
+              right: 1920,
+              bottom: 1080,
+              width: 1920,
+              height: 1080,
+            },
+            overflow: { right: Math.max(1, left + 400 - 1920) },
+            bbox: { x: left, y: 400, width: 400, height: 80 },
+            sourceFile: "index.html",
+            dataAttributes: {},
+          },
+        ];
+      }),
+    });
+
+    const { report: slideReport } = await runScenario(slideDriver, {
+      samples: 5,
+      contrast: false,
+      craft: false,
+    });
+    expect(
+      slideReport.layout.findings.filter((f) => f.selector === "#title").map((f) => f.severity),
+    ).toEqual(["info", "info"]);
+
+    const fadeDriver = fakeDriver({
+      getDuration: vi.fn(async () => 4),
+      collectLayout: vi.fn(async (time: number) =>
+        time >= 3.85
+          ? [
+              {
+                code: "canvas_covered" as const,
+                severity: "error" as const,
+                time,
+                selector: "#fade",
+                message: "An opaque element covers the canvas.",
+                rect: { left: 0, top: 0, right: 1920, bottom: 1080, width: 1920, height: 1080 },
+                bbox: { x: 0, y: 0, width: 1920, height: 1080 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+              {
+                code: "text_occluded" as const,
+                severity: "error" as const,
+                time,
+                selector: "#title",
+                containerSelector: "#fade",
+                message: "Text is hidden beneath an opaque element.",
+                rect: { left: 400, top: 400, right: 900, bottom: 480, width: 500, height: 80 },
+                bbox: { x: 400, y: 400, width: 500, height: 80 },
+                sourceFile: "index.html",
+                dataAttributes: {},
+              },
+            ]
+          : [],
+      ),
+    });
+
+    const { report: fadeReport } = await runScenario(fadeDriver, {
+      samples: 5,
+      contrast: false,
+      craft: false,
+    });
+    expect(fadeReport.layout.findings.map((f) => [f.code, f.severity])).toEqual([
+      ["canvas_covered", "info"],
+      ["text_occluded", "info"],
+    ]);
+  });
+});

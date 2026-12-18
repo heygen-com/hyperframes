@@ -5,13 +5,21 @@ const ROUTE = "projects/:id/files";
 
 describe("requestSubPath", () => {
   it.each([
-    ["/api/projects/film/files/scenes/intro.html", "/projects/film/files/scenes/intro.html"],
-    ["/api/pr%6Fjects/film/files/sub", "/pr%6Fjects/film/files/sub"],
-    ["/api/projects/film/fil%65s/a%20b.html", "/projects/film/fil%65s/a%20b.html"],
-    ["/api/pr%6Fjects/film/files/..%2F..%2Fsub", "/pr%6Fjects/film/files/..%2F..%2Fsub"],
-  ])("reads the same path from %s before and after /api is stripped", (outer, inner) => {
+    [
+      "/api/projects/film/files/scenes/intro.html",
+      "/projects/film/files/scenes/intro.html",
+      "scenes/intro.html",
+    ],
+    ["/api/pr%6Fjects/film/files/sub", "/pr%6Fjects/film/files/sub", "sub"],
+    ["/api/projects/film/fil%65s/a%20b.html", "/projects/film/fil%65s/a%20b.html", "a b.html"],
+    [
+      "/api/pr%6Fjects/film/files/..%2F..%2Fsub",
+      "/pr%6Fjects/film/files/..%2F..%2Fsub",
+      "../../sub",
+    ],
+  ])("reads the same path from %s before and after /api is stripped", (outer, inner, expected) => {
     const before = requestSubPath(`http://localhost${outer}`, ROUTE);
-    expect(before).not.toBeNull();
+    expect(before).toBe(expected);
     expect(requestSubPath(`http://localhost${inner}`, ROUTE)).toBe(before);
   });
 

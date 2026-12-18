@@ -43,6 +43,14 @@ export class SwiftShaderAssertionError extends Error {
   }
 }
 
+/** Chrome created no WebGL context at all: vendor and renderer both read back empty. */
+export class NoWebGlContextError extends SwiftShaderAssertionError {
+  constructor(message: string) {
+    super(message, "", "");
+    this.name = "NoWebGlContextError";
+  }
+}
+
 /**
  * SwiftShader identifies itself on `chrome://gpu` and in
  * `WEBGL_debug_renderer_info` with this exact vendor string. Locking to
@@ -113,14 +121,13 @@ export async function assertSwiftShader(
 
   if (vendorMatches && rendererMatches) return;
 
-  throw new SwiftShaderAssertionError(
+  const message =
     `[assertSwiftShader] Chrome reported a non-SwiftShader WebGL backend. ` +
-      `Distributed renders require pure-software GL for pixel-identical retries. ` +
-      `Got vendor=${JSON.stringify(vendor)} renderer=${JSON.stringify(renderer)}; ` +
-      `expected vendor=${JSON.stringify(SWIFTSHADER_VENDOR_SIGNATURE)} renderer to contain "SwiftShader". ` +
-      `Ensure Chrome was launched with --use-gl=swiftshader --use-angle=swiftshader and that the ` +
-      `SwiftShader libraries are present in the runtime image.`,
-    vendor,
-    renderer,
-  );
+    `Distributed renders require pure-software GL for pixel-identical retries. ` +
+    `Got vendor=${JSON.stringify(vendor)} renderer=${JSON.stringify(renderer)}; ` +
+    `expected vendor=${JSON.stringify(SWIFTSHADER_VENDOR_SIGNATURE)} renderer to contain "SwiftShader". ` +
+    `Ensure Chrome was launched with --use-gl=swiftshader --use-angle=swiftshader and that the ` +
+    `SwiftShader libraries are present in the runtime image.`;
+  if (vendor === "" && renderer === "") throw new NoWebGlContextError(message);
+  throw new SwiftShaderAssertionError(message, vendor, renderer);
 }

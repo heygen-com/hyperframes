@@ -28,10 +28,12 @@ function plannedDuration(video: Element): number | undefined {
   return undefined;
 }
 
-/** Seconds from the start of each file the composition plays, by pathname; a file with any unknown use is left out. */
-export function mediaUsedSeconds(html: string): Map<string, number> {
+/** Where in each file the composition plays, by pathname; a file with any unknown use is left out. */
+export function mediaUsedWindows(
+  html: string,
+): Map<string, { fromSeconds: number; toSeconds: number }> {
   const { document } = parseHTML(html);
-  const used = new Map<string, number>();
+  const used = new Map<string, { fromSeconds: number; toSeconds: number }>();
   const whole = new Set<string>();
   for (const element of document.querySelectorAll("[src]")) {
     const pathname = pathnameOf(element.getAttribute("src") ?? "");
@@ -45,7 +47,11 @@ export function mediaUsedSeconds(html: string): Map<string, number> {
     const offset =
       (number(video.getAttribute("data-media-start")) ?? 0) +
       (number(video.getAttribute("data-playback-start")) ?? 0);
-    used.set(pathname, Math.max(used.get(pathname) ?? 0, offset + duration * rate));
+    const seen = used.get(pathname);
+    used.set(pathname, {
+      fromSeconds: Math.min(seen?.fromSeconds ?? offset, offset),
+      toSeconds: Math.max(seen?.toSeconds ?? 0, offset + duration * rate),
+    });
   }
   for (const pathname of whole) used.delete(pathname);
   return used;

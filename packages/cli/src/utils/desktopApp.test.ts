@@ -14,7 +14,12 @@ import { join, resolve, win32 } from "node:path";
 import { isHyperframesProject } from "@hyperframes/core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readSeen } from "./appHistory.js";
-import { loadProjectDotEnv, PROJECT_ENV_KEYS, PROJECT_ENV_ORIGINS } from "./dotEnv.js";
+import {
+  inheritProjectEnvOrigins,
+  loadProjectDotEnv,
+  PROJECT_ENV_KEYS,
+  PROJECT_ENV_ORIGINS,
+} from "./dotEnv.js";
 import {
   AGENT_HANDOFF_FILE,
   agentSession,
@@ -242,7 +247,7 @@ describe("openInDesktop", () => {
     ).toEqual({
       opened: false,
       reason: "unsupported-platform",
-      downloadUrl: "https://hyperframes.studio/studio",
+      downloadUrl: "https://hyperframes.studio/download",
     });
   });
 });
@@ -286,7 +291,13 @@ describe("openInDesktop on Linux", () => {
   const home = resolve("home", "a");
   const appImage = resolve("opt", "HyperFrames-x86_64.AppImage");
   const launcher = (name: string) => join(home, ".config", name, "launcher.json");
-  const LINUX = { ...LIVE, platform: "linux" as const, home, open: never, exists: () => true };
+  const LINUX = {
+    ...LIVE,
+    platform: "linux" as const,
+    home,
+    open: never,
+    exists: (p: string) => p === appImage,
+  };
 
   it("starts the AppImage the app last recorded in its launcher.json", () => {
     vi.stubEnv("HYPERFRAMES_DESKTOP_APP_NAMES", "HyperFrames Next");
@@ -325,7 +336,13 @@ describe("openInDesktop on Linux", () => {
       vi.stubEnv("HOME", realHome);
       const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
       try {
-        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
           opened: true,
         });
         await vi.waitFor(() =>
@@ -359,7 +376,13 @@ describe("openInDesktop on Linux", () => {
       const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
       try {
         expect(process.env.HEYGEN_API_KEY).toBe("from-project");
-        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
           opened: true,
         });
         await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toBe("unset|the-person's"));
@@ -371,31 +394,47 @@ describe("openInDesktop on Linux", () => {
     },
   );
 
-  // fails without the fix: a CLI started by another CLI took the inherited project values for the shell's own
   it.skipIf(process.platform === "win32")(
     "starts the app without project .env values this process inherited from the CLI that started it",
     async () => {
       const dir = mkdtempSync(join(tmpdir(), "open-env-inherited-"));
       const seen = join(dir, "seen");
       const app = join(dir, "HyperFrames.AppImage");
-      const keys = PROJECT_ENV_KEYS;
+      const own = ["ELEVENLABS_API_KEY", "DO_NOT_TRACK"];
+      const inherited = PROJECT_ENV_KEYS.filter((name) => !own.includes(name));
       writeFileSync(app, `#!/bin/sh\nenv > ${JSON.stringify(seen)}\n`);
       chmodSync(app, 0o755);
-      writeFileSync(join(dir, ".env"), keys.map((name) => `${name}=inherited-${name}`).join("\n"));
-      // The parent CLI loaded the .env and passed its environment on whole, with no list of where values came from.
-      for (const name of keys) vi.stubEnv(name, `inherited-${name}`);
+      writeFileSync(
+        join(dir, ".env"),
+        [...inherited.map((name) => `${name}=inherited-${name}`), "DO_NOT_TRACK=1"].join("\n"),
+      );
+      // The parent CLI loaded the .env and passed on its environment with the list of where each value came from.
+      for (const name of inherited) vi.stubEnv(name, `inherited-${name}`);
       vi.stubEnv("ELEVENLABS_API_KEY", "the-person's");
-      vi.stubEnv(PROJECT_ENV_ORIGINS, undefined);
+      vi.stubEnv("DO_NOT_TRACK", "1");
+      vi.stubEnv(
+        PROJECT_ENV_ORIGINS,
+        JSON.stringify(Object.fromEntries(inherited.map((name) => [name, dir]))),
+      );
+      inheritProjectEnvOrigins();
       loadProjectDotEnv(dir, process.env, () => {});
       const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage: app }) };
       try {
-        expect(openInDesktop(FILM, { ...LINUX, read: (p) => files[p] ?? null })).toMatchObject({
+        expect(
+          openInDesktop(FILM, {
+            ...LINUX,
+            exists: (p) => p === app,
+            read: (p) => files[p] ?? null,
+          }),
+        ).toMatchObject({
           opened: true,
         });
         await vi.waitFor(() => expect(readFileSync(seen, "utf8")).toContain("ELEVENLABS_API_KEY="));
         const started = readFileSync(seen, "utf8");
         expect(started).toContain("ELEVENLABS_API_KEY=the-person's");
-        for (const name of keys) expect(started).not.toContain(`inherited-${name}`);
+        // fails without the fix: a .env repeating the person's own opt-out made it look like the project's
+        expect(started).toContain("DO_NOT_TRACK=1");
+        for (const name of inherited) expect(started).not.toContain(`inherited-${name}`);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -416,6 +455,57 @@ describe("openInDesktop on Linux", () => {
       reason: "not-installed",
     });
   });
+
+  // fails without the fix: .deb installs /usr/bin/hyperframes-desktop without writing launcher.json
+  it("starts the Linux .deb install at /usr/bin/hyperframes-desktop when launcher.json is absent", () => {
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/usr/bin/hyperframes-desktop",
+      read: () => null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/usr/bin/hyperframes-desktop ${FILM}`]);
+  });
+
+  it("falls back to /opt/hyperframes/HyperFrames when /usr/bin/hyperframes-desktop is absent", () => {
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/opt/hyperframes/HyperFrames",
+      read: () => null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/opt/hyperframes/HyperFrames ${FILM}`]);
+  });
+
+  it("falls back to the Linux .deb install when launcher.json points at a moved AppImage", () => {
+    const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage }) };
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === "/usr/bin/hyperframes-desktop",
+      read: (p) => files[p] ?? null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`/usr/bin/hyperframes-desktop ${FILM}`]);
+  });
+
+  it("prefers an existing AppImage in launcher.json over the .deb install", () => {
+    const files = { [launcher("HyperFrames")]: JSON.stringify({ appImage }) };
+    const started: string[] = [];
+    const result = openInDesktop(FILM, {
+      ...LINUX,
+      exists: (p) => p === appImage || p === "/usr/bin/hyperframes-desktop",
+      read: (p) => files[p] ?? null,
+      launch: (executable, dir) => (started.push(`${executable} ${dir}`), true),
+    });
+    expect(result).toMatchObject({ opened: true, app: "the HyperFrames desktop app" });
+    expect(started).toEqual([`${appImage} ${FILM}`]);
+  });
 });
 
 describe("agent hand-off", () => {
@@ -431,6 +521,7 @@ describe("agent hand-off", () => {
   afterEach(() => {
     if (dir) chmodSync(dir, 0o755);
     if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
   });
   const handoff = () => join(dir!, AGENT_HANDOFF_FILE);
 
@@ -606,9 +697,19 @@ describe("desktopInstalled", () => {
     expect(desktopInstalled({ ...nothing, platform: "freebsd", exists: () => true })).toBe(false);
   });
 
-  it("finds no Linux app that never recorded its AppImage", () => {
-    const linux = { ...nothing, platform: "linux" as const, exists: () => true, read: () => null };
+  it("finds no Linux app when neither launcher.json nor a .deb install is present", () => {
+    const linux = { ...nothing, platform: "linux" as const, exists: () => false, read: () => null };
     expect(desktopInstalled(linux)).toBe(false);
+  });
+
+  it("finds the Linux .deb app at /usr/bin/hyperframes-desktop or /opt/hyperframes/HyperFrames", () => {
+    const linux = { ...nothing, platform: "linux" as const, read: () => null };
+    expect(
+      desktopInstalled({ ...linux, exists: (p: string) => p === "/usr/bin/hyperframes-desktop" }),
+    ).toBe(true);
+    expect(
+      desktopInstalled({ ...linux, exists: (p: string) => p === "/opt/hyperframes/HyperFrames" }),
+    ).toBe(true);
   });
 });
 

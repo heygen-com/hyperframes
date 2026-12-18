@@ -37,7 +37,7 @@ describe.runIf(executablePath && ffmpegPresent)("media ranges in Chromium", () =
     const clip = join(dir, "clip.mp4");
     execFileSync("ffmpeg", [
       ...["-v", "error", "-f", "lavfi", "-i", "color=c=black:s=640x360:d=120:r=25"],
-      ...["-vf", "geq=random(1)*255:128:128", "-pix_fmt", "yuv420p"],
+      ...["-vf", "noise=alls=100:allf=t", "-pix_fmt", "yuv420p"],
       ...["-c:v", "libx264", "-preset", "ultrafast", "-b:v", "3M", "-movflags", "+faststart"],
       ...["-y", clip],
     ]);

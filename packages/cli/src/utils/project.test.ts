@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, basename } from "node:path";
-import { InvalidProjectError, resolveLintTarget, resolveProjectOrThrow } from "./project.js";
+import { basename, dirname, join } from "node:path";
+import {
+  InvalidProjectError,
+  projectRootForFile,
+  resolveLintTarget,
+  resolveProjectOrThrow,
+} from "./project.js";
 
 describe("resolveProjectOrThrow", () => {
   it("rejects # as a project directory with a helpful message", () => {
@@ -74,6 +79,62 @@ describe("resolveProjectOrThrow", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("projectRootForFile", () => {
+  const tree = (files: string[]) => {
+    const root = mkdtempSync(join(tmpdir(), "hf-project-root-"));
+    for (const file of files) {
+      mkdirSync(dirname(join(root, file)), { recursive: true });
+      writeFileSync(join(root, file), "x");
+    }
+    return root;
+  };
+  const inTree = (files: string[], check: (root: string) => void) => {
+    const root = tree(files);
+    try {
+      check(root);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const board = "a/b/board.html";
+
+  it("takes the nearest folder holding index.html or hyperframes.json", () => {
+    inTree(["index.html", "a/hyperframes.json", board], (root) => {
+      expect(projectRootForFile(join(root, board), "/nowhere")).toBe(join(root, "a"));
+    });
+    inTree(["index.html", "a/b/index.html"], (root) => {
+      expect(projectRootForFile(join(root, board), "/nowhere")).toBe(join(root, "a/b"));
+    });
+  });
+
+  it("counts the folder holding .git, then stops there", () => {
+    inTree(["a/index.html", "a/.git", board], (root) => {
+      expect(projectRootForFile(join(root, board), "/nowhere")).toBe(join(root, "a"));
+    });
+    inTree(["index.html", "a/.git", board], (root) => {
+      expect(projectRootForFile(join(root, board), "/nowhere")).toBe(join(root, "a/b"));
+    });
+  });
+
+  it("stops below home and never takes home as the project", () => {
+    inTree(["index.html", board], (root) => {
+      expect(projectRootForFile(join(root, board), join(root, "a"))).toBe(join(root, "a/b"));
+    });
+    inTree(["a/index.html", "a/board.html"], (root) => {
+      expect(projectRootForFile(join(root, "a/board.html"), join(root, "a"))).toBe(join(root, "a"));
+    });
+    inTree(["index.html", "a/board.html"], (root) => {
+      expect(projectRootForFile(join(root, "a/board.html"), join(root, "a"))).toBe(join(root, "a"));
+    });
+  });
+
+  it("falls back to the file's own folder when nothing up to the boundary holds a project", () => {
+    inTree([".git", board], (root) => {
+      expect(projectRootForFile(join(root, board), "/nowhere")).toBe(join(root, "a/b"));
+    });
   });
 });
 

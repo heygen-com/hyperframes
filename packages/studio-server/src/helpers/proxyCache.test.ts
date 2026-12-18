@@ -109,6 +109,35 @@ describe("cleanupProxyCache", () => {
     expect(existsSync(newest)).toBe(true);
   });
 
+  // Fails without the fix: the first copy the system would not let go rejected the whole cleanup, so nothing after it
+  // in the folder was looked at, and the same error came back on every sweep.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a copy the system won't let go of and finishes the sweep",
+    async () => {
+      const cache = cacheDir();
+      const now = 1_800_000_000_000;
+      const idle = now - 31 * 24 * 60 * 60 * 1000;
+      const first = proxy(cache, "first");
+      const second = proxy(cache, "second");
+      writeEntry(first, 4, idle);
+      writeEntry(second, 4, idle);
+      chmodSync(cache, 0o555);
+      try {
+        const result = await cleanupProxyCache(cache, {
+          now,
+          maxIdleMs: 30 * 24 * 60 * 60 * 1000,
+          minSweepIntervalMs: 0,
+        });
+        expect(result.removed).toEqual([]);
+        expect(result.bytesAfter).toBe(8);
+      } finally {
+        chmodSync(cache, 0o755);
+      }
+      expect(existsSync(first)).toBe(true);
+      expect(existsSync(second)).toBe(true);
+    },
+  );
+
   it("counts the cached still frames toward the budget and sweeps them with the copies", async () => {
     const cache = cacheDir();
     const now = 1_800_000_000_000;

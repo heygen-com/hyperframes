@@ -5,6 +5,11 @@ import { servePausedVideoFrames } from "./pausedVideoProvider";
 const handedOver = vi.hoisted(() => ({
   ports: [] as MessagePort[],
   ready: Promise.resolve(),
+  retireListeners: new Set<() => void>(),
+  retire() {
+    for (const listener of [...this.retireListeners]) listener();
+    this.retireListeners.clear();
+  },
 }));
 vi.mock("./previewChannel", () => ({
   previewEditingClient: () => ({
@@ -14,16 +19,25 @@ vi.mock("./previewChannel", () => ({
       return { served: true };
     }),
   }),
+  onPreviewClientRetired: (_client: unknown, listener: () => void) => {
+    handedOver.retireListeners.add(listener);
+    return () => {
+      handedOver.retireListeners.delete(listener);
+    };
+  },
 }));
 
 afterEach(() => {
   handedOver.ready = Promise.resolve();
+  handedOver.retireListeners.clear();
   for (const port of handedOver.ports.splice(0)) port.close();
+  document.body.innerHTML = "";
 });
 
 /** A same-origin preview frame whose document the test swaps, as a navigation would. */
-function previewFrame() {
+function previewFrame(mount?: (iframe: HTMLIFrameElement) => void) {
   const iframe = document.createElement("iframe");
+  mount?.(iframe);
   let doc: Document = document.implementation.createHTMLDocument("served");
   Object.defineProperty(iframe, "contentDocument", { get: () => doc });
   Object.defineProperty(iframe, "src", {
@@ -78,5 +92,48 @@ it("keeps serving the page its client connects to when it was asked for while th
   expect(await answers(port)).toBe(true);
 
   frame.loadNextDocument();
+  expect(await answers(port)).toBe(false);
+});
+
+// fails without the fix: unmounting a served iframe without another load left the decoder host open.
+it("closes the decoder host when a mounted iframe is removed without another load", async () => {
+  const frame = previewFrame((iframe) => document.body.appendChild(iframe));
+  servePausedVideoFrames(frame.iframe);
+  await vi.waitFor(() => expect(handedOver.ports).toHaveLength(1));
+  const port = handedOver.ports[0]!;
+
+  expect(await answers(port)).toBe(true);
+  frame.iframe.remove();
+  await Promise.resolve();
+  expect(await answers(port)).toBe(false);
+});
+
+// fails without the fix: removing a shadow host around a served iframe left the decoder host open.
+it("closes the decoder host when a shadow host containing the iframe is removed", async () => {
+  const host = document.createElement("div");
+  const shadow = host.attachShadow({ mode: "open" });
+  const frame = previewFrame((iframe) => {
+    shadow.appendChild(iframe);
+    document.body.appendChild(host);
+  });
+  servePausedVideoFrames(frame.iframe);
+  await vi.waitFor(() => expect(handedOver.ports).toHaveLength(1));
+  const port = handedOver.ports[0]!;
+
+  expect(await answers(port)).toBe(true);
+  host.remove();
+  await Promise.resolve();
+  expect(await answers(port)).toBe(false);
+});
+
+// fails without the fix: retiring the editing client without another load left the decoder host open.
+it("closes the decoder host when its preview editing client is retired", async () => {
+  const frame = previewFrame();
+  servePausedVideoFrames(frame.iframe);
+  await vi.waitFor(() => expect(handedOver.ports).toHaveLength(1));
+  const port = handedOver.ports[0]!;
+
+  expect(await answers(port)).toBe(true);
+  handedOver.retire();
   expect(await answers(port)).toBe(false);
 });

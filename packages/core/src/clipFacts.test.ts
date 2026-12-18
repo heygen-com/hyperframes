@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   byStart,
   formatClipLine,
+  packLanes,
+  type LaneClip,
   PROMPT_LABEL_MAX,
   promptField,
   promptLabel,
@@ -159,5 +161,73 @@ describe("sameInstant", () => {
     expect(sameInstant(20 / 24 + 5e-7, 20 / 24)).toBe(false);
     expect(sameInstant(1.0000005, 1)).toBe(false);
     expect([sameInstant(5, Infinity), sameInstant(Infinity, Infinity)]).toEqual([false, true]);
+  });
+});
+
+const lane = (key: string, track: number, start = 0, duration = 2, audio = false): LaneClip => ({
+  key,
+  start,
+  duration,
+  track,
+  audio,
+});
+const lanesOf = (clips: LaneClip[]) => Object.fromEntries(packLanes(clips));
+
+describe("packLanes", () => {
+  it("gives three clips overlapping on track 0 three rows, so the row count is known without a player", () => {
+    const lanes = packLanes([lane("a", 0, 0, 5), lane("b", 0, 1, 5), lane("c", 0, 2, 5)]);
+    expect(Object.fromEntries(lanes)).toEqual({ a: 0, b: 1, c: 2 });
+    expect(new Set(lanes.values()).size).toBe(3);
+  });
+
+  it("orders visual lanes by authored track, ascending, with audio at the bottom", () => {
+    expect(lanesOf([lane("img", 0), lane("vid", 2), lane("mus", 5, 0, 2, true)])).toEqual({
+      img: 0,
+      vid: 1,
+      mus: 2,
+    });
+  });
+
+  it("compacts sparse tracks to adjacent lanes in the same order", () => {
+    expect(lanesOf([lane("a", 7), lane("b", 0), lane("c", 3)])).toEqual({ b: 0, c: 1, a: 2 });
+  });
+
+  it("drops audio below every visual lane, whatever its track", () => {
+    expect(lanesOf([lane("a", 0, 0, 10, true), lane("v", 5, 0, 10)])).toEqual({ v: 0, a: 1 });
+    expect(lanesOf([lane("v", 0), lane("a", 0, 0, 2, true)])).toEqual({ v: 0, a: 1 });
+  });
+
+  it("orders several audio tracks by their track", () => {
+    expect(lanesOf([lane("v", 0), lane("a2", 4, 0, 2, true), lane("a1", 1, 0, 2, true)])).toEqual({
+      v: 0,
+      a1: 1,
+      a2: 2,
+    });
+  });
+
+  it("lets clips that follow each other on one track share its lane", () => {
+    expect(lanesOf([lane("a", 0, 0, 5), lane("c", 0, 6, 3)])).toEqual({ a: 0, c: 0 });
+  });
+
+  it("keeps a transition pair on one lane and splits any other overlap", () => {
+    const transitionLabel = "hf:transition:outgoing:incoming:crossfade";
+    const paired = [
+      { ...lane("outgoing", 0, 0, 2.5), transitionLabel },
+      { ...lane("incoming", 0, 2, 2.5), transitionLabel },
+    ];
+    expect(lanesOf(paired)).toEqual({ outgoing: 0, incoming: 0 });
+    expect(lanesOf([lane("outgoing", 0, 0, 2.5), lane("incoming", 0, 2, 2.5)])).toEqual({
+      incoming: 0,
+      outgoing: 1,
+    });
+  });
+
+  it("spills an overlap to the next lane, first fit by key, and back when it ends", () => {
+    expect(lanesOf([lane("a", 1, 0, 5), lane("b", 1, 2, 5), lane("c", 1, 6, 3)])).toEqual({
+      a: 0,
+      b: 1,
+      c: 0,
+    });
+    expect(lanesOf([lane("b", 0, 0, 10), lane("a", 0, 0, 10)])).toEqual({ a: 0, b: 1 });
   });
 });

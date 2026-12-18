@@ -85,6 +85,8 @@ const HEAVY_OVERLAY_EXEMPT_TAGS = new Set([
 const HEAVY_OVERLAY_CSS_PATTERN =
   /(?:filter\s*:[^;}]*\bblur\s*\()|(?:clip-path\s*:(?!\s*(?:none|inherit|initial|unset)\b)\s*[^;}]+)|(?:radial-gradient\s*\()/i;
 const INLINE_STYLE_DISPLAY_NONE_PATTERN = /(?:^|;)\s*display\s*:\s*none\b/i;
+const TIMER_CALL_PATTERN =
+  /(?<![\w$.])(?:(?:window|globalThis|self)\??\.)?set(?:Timeout|Interval)\s*(?:\?\.\s*)?\(/;
 const COMPUTED_TIMELINE_REGISTRATION_PATTERN =
   /window\.__timelines\s*\[(?!\s*["'])(?:[^\r\n[\]]|\[[^\r\n\]]*\])+\]\s*(?:\?\?|\|\||&&)?=/;
 
@@ -1166,6 +1168,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("querySelector")) continue;
       const templateLiteralSelectorPattern =
         /(?:querySelector|querySelectorAll)\s*\(\s*`[^`]*\$\{[^}]+\}[^`]*`\s*\)/g;
       const scanned = stripJsCode(script.content);
@@ -1371,6 +1374,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
     if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
     const findings: HyperframeLintFinding[] = [];
     for (const script of scripts) {
+      if (!script.content.includes("requestAnimationFrame")) continue;
       const stripped = stripJsCode(blankInlinedLibraries(script.content));
       if (/requestAnimationFrame\s*\(/.test(stripped)) {
         findings.push({
@@ -1383,6 +1387,30 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
           snippet: truncateSnippet(script.content),
         });
       }
+    }
+    return findings;
+  },
+
+  // timer_in_composition
+  ({ scripts, rawSource, options, locate }) => {
+    if (isRegistrySourceFile(options.filePath) || isRegistryInstalledFile(rawSource)) return [];
+    const findings: HyperframeLintFinding[] = [];
+    for (const script of scripts) {
+      if (!script.content.includes("setTimeout") && !script.content.includes("setInterval")) {
+        continue;
+      }
+      const match = TIMER_CALL_PATTERN.exec(stripJsCode(blankInlinedLibraries(script.content)));
+      if (!match) continue;
+      findings.push({
+        ...locate(script, match.index),
+        code: "timer_in_composition",
+        severity: "warning",
+        message:
+          "`setTimeout`/`setInterval` run on wall-clock time, not the GSAP timeline, so a callback fires at an unpredictable frame in a render, or not at all.",
+        fixHint:
+          "Put timed changes on the GSAP timeline (`tl.call(fn, null, t)`, `tl.set`, tweens). A timer is only safe for load-time setup that finishes before the timeline is built.",
+        snippet: truncateSnippet(script.content),
+      });
     }
     return findings;
   },
@@ -1980,6 +2008,7 @@ export const compositionRules: Array<(ctx: LintContext) => HyperframeLintFinding
 
   // multiple_scene_templates: the renderer takes the first scene template of a file with no live root.
   ({ rawSource }) => {
+    if (!/<template\b/i.test(rawSource)) return [];
     const { document } = parseHTML(rawSource);
     if (document.querySelector("[data-composition-id]")) return [];
     const templates = Array.from(document.querySelectorAll("template")).filter(isHtmlTemplate);

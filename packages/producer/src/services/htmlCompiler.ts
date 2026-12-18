@@ -67,8 +67,10 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
+  emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
   inlineSubCompositions as inlineSubCompositionsShared,
   ensureExternalLinkTag,
@@ -159,7 +161,7 @@ import {
 } from "@hyperframes/studio-server/manual-edits-render-script";
 import { getPositionEditsRenderScript } from "@hyperframes/core/runtime/position-edits-render";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
-import { assertAssetMediaTypeProfile } from "./assetMediaType.js";
+import { assertAssetMediaTypeProfile, playsSoundOnly } from "./assetMediaType.js";
 import { withMediaProbeSlot } from "../utils/mediaProbeConcurrency.js";
 
 function logRemoteDownloadTelemetry(event: UrlDownloadTelemetry): void {
@@ -889,7 +891,7 @@ async function resolveMediaDuration(
         await assertMediaPayload(filePath, elementIdentity);
         const signal = run?.assets.signal;
         const profile = await probeMediaProfile(filePath, { signal });
-        if (tagName === "video") {
+        if (tagName === "video" && !playsSoundOnly(profile)) {
           const { durationSeconds } = await extractMediaMetadata(filePath, { signal });
           return { profile, fileDuration: durationSeconds };
         }
@@ -1359,6 +1361,10 @@ function coalesceHeadStylesAndBodyScripts(html: string): string {
     for (const { members, anchor } of inlineScriptRuns(
       Array.from(body.querySelectorAll("script")),
     )) {
+      if (members.length === 1) {
+        if (!(members[0]!.textContent || "").trim()) members[0]!.remove();
+        continue;
+      }
       const mergedJs = members
         .map((el) => (el.textContent || "").trim())
         .filter(Boolean)
@@ -1412,7 +1418,12 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
+    assignMediaRenderIds(document as unknown as Document);
+    const stamped = document.querySelector(`[${MEDIA_RENDER_ID_ATTR}]`) !== null;
+    return {
+      html: emitted || dropped || stamped ? document.toString() : html,
+      variablesByComp: {},
+    };
   }
 
   const readOnce = new Map<string, string | null>();
@@ -1461,6 +1472,7 @@ function inlineSubCompositions(
     document as unknown as Document,
     hosts as unknown as Element[],
     {
+      useSharedScopedRuntime: Boolean(head),
       // hostIdentityMap gives each repeated mount a unique runtime id; the
       // shared inliner's default buildScopeSelector already scopes by
       // `[data-composition-id="<runtime id>"]`, matching the preview bundler.
@@ -1551,12 +1563,21 @@ function inlineSubCompositions(
   // The per-instance variables table must exist before the sub-comp scripts run (their scoped getVariables() reads
   // it); the render path once dropped it (issue #2064). Same shared emitter as the bundler so they stay in lockstep.
   emitVariablesByCompScript(document as unknown as Document, result.variablesByComp);
+  if (result.usedSharedScopedRuntime) {
+    emitScopedCompositionRuntimeScript(document as unknown as Document);
+  }
   if (body) {
     let pending: string[] = [];
     const flushInline = () => {
       if (!pending.length) return;
-      const joined = pending.join("\n;\n");
-      for (const text of parsesAsScript(joined) ? [joined] : pending) {
+      const toEmit =
+        pending.length === 1
+          ? pending
+          : (() => {
+              const joined = pending.join("\n;\n");
+              return parsesAsScript(joined) ? [joined] : pending;
+            })();
+      for (const text of toEmit) {
         const scriptEl = document.createElement("script");
         scriptEl.textContent = text;
         body.appendChild(scriptEl);
@@ -3080,11 +3101,18 @@ async function compileWithAssets(
     )
       continue;
     advised.add(videoPath);
+    if (options.abortSignal?.aborted) continue;
     const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    const advisorySignal = options.abortSignal
+      ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(30_000)])
+      : AbortSignal.timeout(30_000);
     (async () => {
-      const metadata = await withMediaProbeSlot(() => extractMediaMetadata(videoPath));
+      const metadata = await withMediaProbeSlot(() =>
+        extractMediaMetadata(videoPath, { signal: advisorySignal }),
+      );
+      if (advisorySignal.aborted) return;
       const analysis = await withMediaProbeSlot(() =>
-        analyzeKeyframeIntervals(videoPath, metadata),
+        analyzeKeyframeIntervals(videoPath, metadata, advisorySignal),
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(

@@ -973,7 +973,9 @@ export const coreRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
       },
     ];
 
+    const nonDeterministicHint = /Math\.random|Date|performance\.now|crypto\.|random\s*\(/;
     for (const script of scripts) {
+      if (!nonDeterministicHint.test(script.content)) continue;
       const withoutComments = stripJsComments(blankInlinedLibraries(script.content));
       // Strings are content, not code. A composition that DISPLAYS source (the
       // code-snippet blocks) carries `Math.random()` inside a string

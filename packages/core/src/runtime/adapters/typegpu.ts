@@ -104,7 +104,7 @@ export function createTypegpuAdapter(): RuntimeDeterministicAdapter {
       forcedTime = Math.max(0, Number(ctx.time) || 0);
       lastForcedTime = forcedTime;
       window.__hfTypegpuTime = forcedTime;
-      dispatchSeekEvent(forcedTime);
+      if (!ctx.deferSeekEvent) dispatchSeekEvent(forcedTime);
     },
 
     pause: () => {

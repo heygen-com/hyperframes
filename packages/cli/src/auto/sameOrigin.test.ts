@@ -1,7 +1,8 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import * as editReach from "./editReach.js";
 import { pageAddresses } from "./editReach.js";
 import { Refused } from "./refused.js";
 import { addressesKnown, OffOrigin, originGuard, useTemplates } from "./sameOrigin.js";
@@ -83,6 +84,19 @@ describe("the addresses answered are the ones the pages had before any edit", ()
     expect(guard.check).toThrow(OffOrigin);
   });
 
+  it("skips scanning the bundled HTML when known off-origin addresses are empty", () => {
+    const spy = vi.spyOn(editReach, "pageAddresses");
+    try {
+      const guard = originGuard(edited, AT, new Set());
+      expect(spy).not.toHaveBeenCalled();
+      expect(guard.allowed(asked(`${AT}assets/clip.mp4`))).toBe(true);
+      expect(guard.allowed(asked(GSAP))).toBe(false);
+      expect(guard.check).toThrow(OffOrigin);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it("knows the project's own pages and the templates, not the effects saved from an answer", async () => {
     const project = mkdtempSync(join(tmpdir(), "hf-known-"));
     try {
@@ -107,5 +121,25 @@ describe("the addresses answered are the ones the pages had before any edit", ()
     } finally {
       rmSync(project, { recursive: true, force: true });
     }
+  });
+});
+
+describe("the addresses a page holds as it plays", () => {
+  it.each([
+    ["its own server", `${AT}assets/clip.mp4`],
+    ["its own server, at a time", `${AT}assets/clip.mp4#t=2`],
+    ["a blob", `blob:${AT}1f2e`],
+    ["the script it writes", GSAP],
+    ["the script it writes, at a fragment", `${GSAP}#t=2`],
+  ])("keeps %s", (_, href) => {
+    expect(originGuard(PAGE, AT).has(href)).toBe(true);
+  });
+
+  it.each([
+    ["another host", "https://host/x.png"],
+    ["a script address", "javascript:go()"],
+    ["no address at all", "http://["],
+  ])("does not keep %s", (_, href) => {
+    expect(originGuard(PAGE, AT).has(href)).toBe(false);
   });
 });
