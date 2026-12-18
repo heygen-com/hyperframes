@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   SCENE_START_WINDOW_MS,
   CHECK_RUNTIME_SOURCE,
+  FROZEN_SCENE_START_MS,
   SLOW_SCENE_START_MS,
   DELAYED_START_MS,
   judgeSceneStarts,
@@ -44,6 +45,23 @@ const page = (over: Partial<PageSceneStarts>): PageSceneStarts => ({
 });
 
 describe("slowSceneStarts", () => {
+  it("fails scenes that freeze for a second on a hardware WebGL run, and warns below that", () => {
+    const run = page({
+      seeks: [
+        { time: 0, at: 0 },
+        { time: 3, at: 3100 },
+        { time: 6, at: 6100 },
+      ],
+      scripts: [own(10, 2000), own(3110, 1100), own(6110, FROZEN_SCENE_START_MS - 1)],
+    });
+    expect(slowSceneStarts([run]).map(slowSceneStartMessage)).toMatchObject([
+      { severity: "error", time: 0 },
+      { severity: "error", time: 3 },
+      { severity: "warning", time: 6 },
+    ]);
+    expect(slowSceneStarts([{ ...run, renderer: "SwiftShader" }])).toEqual([]);
+  });
+
   it("charges a scene its own scripts from its first seek to the next, and names the heaviest", () => {
     const [slow, ...rest] = slowSceneStarts([
       page({
@@ -194,6 +212,11 @@ describe("slowSceneStarts", () => {
     const [slow] = slowSceneStarts([
       page({ seeks: [{ time: 4, at: 0 }], scripts: [own(10, 2200)] }),
     ]);
+    expect(slowSceneStartMessage(slow!)).toMatchObject({
+      severity: "error",
+      code: "slow_scene_start",
+      time: 3,
+    });
     expect(slowSceneStartMessage(slow!).message).toBe(
       'Scene "middle" blocks the page for 2.2 s when it starts, mostly in engine.js (boot), so the preview freezes there.',
     );

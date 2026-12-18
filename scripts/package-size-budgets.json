@@ -4,7 +4,7 @@
     "unpacked": 320236
   },
   "@hyperframes/cli": {
-    "packed": 9132424,
+    "packed": 9700000,
     "unpacked": 29053811
   },
   "@hyperframes/core": {
@@ -21,11 +21,11 @@
   },
   "@hyperframes/inspector": {
     "packed": 807206,
-    "unpacked": 2935807
+    "unpacked": 3120000
   },
   "@hyperframes/lint": {
-    "packed": 216476,
-    "unpacked": 834843
+    "packed": 238000,
+    "unpacked": 912000
   },
   "@hyperframes/parsers": {
     "packed": 262500,

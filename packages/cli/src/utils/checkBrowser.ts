@@ -1241,12 +1241,7 @@ async function slowSceneStartDrafts(
     bounded(helper),
   ]);
   const read = reads.filter((each): each is PageSceneStarts => each !== undefined);
-  return (await judgeSceneStarts(read, readAlone)).map((slow) => ({
-    code: "slow_scene_start",
-    severity: "warning",
-    time: slow.scene.start,
-    ...slowSceneStartMessage(slow),
-  }));
+  return (await judgeSceneStarts(read, readAlone)).map(slowSceneStartMessage);
 }
 
 /** The suspect scenes on a page of their own, each entered alone and held for its whole start window. */

@@ -107,6 +107,7 @@ export interface ProjectHistoryOptions {
   budgetBytes?: number;
   /** A sweep or commit that a watcher or timer started failed. */
   onError?: (error: unknown) => void;
+  onHashProgress?: (bytesHashedSinceOpen: number) => void;
   /** How long an open waits for another process to close the same history (default 5 s). */
   ownerWaitMs?: number;
   /** How long the first copy waits on one file before leaving it owed (default 10 s), or that wait per file. */
@@ -2416,13 +2417,29 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   if (!(await statOffThread(options.projectDir)))
     throw new HistoryClosedError(`${options.projectDir} is gone or now another project.`);
   const projectId = await projectHistoryId(options.projectDir, options.historyRoot);
+  let report = options.onHashProgress;
+  let bytesHashed = 0;
+  const onBytes = (count: number) => {
+    if (!report || !count) return;
+    bytesHashed += count;
+    try {
+      const result: unknown = report(bytesHashed);
+      if (result !== undefined) void Promise.resolve(result).catch(() => {});
+    } catch {}
+  };
+  const stopReporting = () => {
+    report = undefined;
+  };
   const release = await takeHistoryOwnership(
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
     options.ownerUrl,
   );
   try {
-    const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
+    const blobs = await openBlobStore(
+      join(options.historyRoot, projectId, "blobs"),
+      report && onBytes,
+    );
     const closedWindow = (await options.closedWindowAfterOwnership?.()) ?? options.closedWindow;
     const opened = await readOpenedFolder(
       resolve(options.projectDir),
@@ -2440,9 +2457,10 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     const api = engine.api();
     return {
       ...api,
-      close: () => api.close().finally(endPrune).finally(release),
+      close: () => api.close().finally(stopReporting).finally(endPrune).finally(release),
     };
   } catch (error) {
+    stopReporting();
     await release();
     throw error;
   }
