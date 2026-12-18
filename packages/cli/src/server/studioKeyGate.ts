@@ -9,7 +9,12 @@ import {
 import { isLoopbackHost } from "@hyperframes/studio-server/request-identity";
 
 const FRAME_TOKEN_PATH = /^\/api\/projects\/[^/]+\/preview\/~[\w-]{43}(\/|$)/;
-const PUBLIC_CODE_PATHS = new Set(["/__hyperframes_config", "/api/runtime.js", "/favicon.svg"]);
+const KEYLESS_PATHS = new Set([
+  "/__hyperframes_config",
+  "/__hyperframes_history/release",
+  "/api/runtime.js",
+  "/favicon.svg",
+]);
 const PUBLIC_CODE_FOLDERS = ["/api/vendor/", "/assets/", "/icons/"];
 const SHELL_PATHS = new Set(["/", "/index.html"]);
 const FETCH_SITES_THAT_MAY_USE_THE_COOKIE = new Set(["same-origin", "none"]);
@@ -22,7 +27,7 @@ export interface StudioKeys {
 export const newStudioSessionKey = () => randomBytes(32).toString("hex");
 
 const needsNoKey = (path: string) =>
-  PUBLIC_CODE_PATHS.has(path) ||
+  KEYLESS_PATHS.has(path) ||
   PUBLIC_CODE_FOLDERS.some((folder) => path.startsWith(folder)) ||
   FRAME_TOKEN_PATH.test(path);
 
