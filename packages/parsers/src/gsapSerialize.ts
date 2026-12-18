@@ -84,6 +84,7 @@ export interface GsapAnimation {
   hasPartialSelector?: boolean;
   /** Absolute start time computed by walking the timeline chain (handles +=, -=, <, >, labels). */
   resolvedStart?: number;
+  unclampedStart?: number;
   /** True when no position arg was authored — the tween is sequentially placed by GSAP. */
   implicitPosition?: boolean;
   /** Which property group this tween belongs to (position, scale, size, rotation, visual, other).
@@ -221,11 +222,22 @@ export function buildArcPath(
   return { arcPath: { enabled: true, autoRotate, segments }, waypoints };
 }
 
+/** A `tl.call()` or `tl.add()` child that starts before 0 on its timeline. */
+export interface GsapChildBeforeZero {
+  method: "call" | "add";
+  /** The child as written, e.g. the callback or the added timeline's name. */
+  child: string;
+  position: number | string;
+  start: number;
+}
+
 export interface ParsedGsap {
   animations: GsapAnimation[];
   timelineVar: string;
   preamble: string;
   postamble: string;
+  /** call() and add() children whose start is certainly before 0. */
+  childrenBeforeZero?: GsapChildBeforeZero[];
   multipleTimelines?: boolean;
   unsupportedTimelinePattern?: boolean;
 }
