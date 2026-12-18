@@ -120,6 +120,10 @@ clip supersedes an earlier pending seek; failed sources do not hold up the previ
 
 ## Events
 
+If you hide a cover when a composition opens, wait for `painted` rather than
+`ready`. The timeline can be ready while a video is still seeking to its first
+frame. A media error or the eight-second timeout can also end the wait.
+
 ```js
 const player = document.querySelector("hyperframes-player");
 
