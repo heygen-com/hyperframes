@@ -110,7 +110,9 @@ ink .94, soft dark text-shadow, words fading in (0.12s) on their timestamps,
 phrase swaps as sets.
 
 Imagery can continue behind the rail. Gate 1 checks scene text across the
-full width, including the corners. Keep the bottom edge of every scene text
-box at y ≤ 972 px. A 40 px label can start at y = 932 px, but at y = 960 px
-it overlaps the zone. The skeleton exempts the caption rail itself with
+full width, including the corners. It measures the element that owns the text,
+including padding and borders. Keep its bottom edge at y ≤ 972 px. A label
+with a 24 px line height, 8 px of padding on each side and no border is
+40 px tall. At y = 932 px it fits. At y = 940 px its bottom edge reaches
+980 px and fails the gate. The skeleton exempts the caption rail itself with
 `data-layout-allow-caption-zone`.
