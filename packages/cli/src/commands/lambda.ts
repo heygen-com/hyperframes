@@ -233,7 +233,7 @@ export default defineCommand({
     "max-concurrent": {
       type: "string",
       description:
-        "Max in-flight Step Functions executions for `render-batch` (default: 50). Distinct from --max-parallel-chunks (which caps chunks per render).",
+        "Max concurrent render launch requests for `render-batch` (default: 50). Distinct from --max-parallel-chunks (which caps chunks per render).",
     },
     "dry-run": {
       type: "boolean",

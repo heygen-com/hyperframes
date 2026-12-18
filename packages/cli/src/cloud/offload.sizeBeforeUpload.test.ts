@@ -26,10 +26,10 @@ const PNG_HEAD = Buffer.from([0x89, 0x50, 0x4e, 0x47, 13, 10, 26, 10]);
 function makeOverLimitProject(extraHtml = ""): string {
   const dir = mkdtempSync(join(tmpdir(), "hf-size-before-upload-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
-  // hero.png is offloadable (<img src>); raw/stay.mov is mentioned in a comment so it stays in the zip.
+  // hero.png is offloadable (<img src>); raw/stay.mov has a script-built path so it stays in the zip.
   writeFileSync(
     join(dir, "index.html"),
-    `<!doctype html><!-- raw/stay.mov --><html><body><div data-composition-id="main" data-width="1920" data-height="1080"><img src="hero.png">${extraHtml}</div></body></html>`,
+    `<!doctype html><script>play("raw/stay" + ".mov")</script><html><body><div data-composition-id="main" data-width="1920" data-height="1080"><img src="hero.png">${extraHtml}</div></body></html>`,
     "utf-8",
   );
   writeFileSync(
@@ -38,7 +38,7 @@ function makeOverLimitProject(extraHtml = ""): string {
   );
   mkdirSync(join(dir, "raw"));
   writeFileSync(join(dir, "raw", "stay.mov"), "");
-  truncateSync(join(dir, "raw", "stay.mov"), 210 * MiB);
+  truncateSync(join(dir, "raw", "stay.mov"), 2 ** 31 + 1);
   return dir;
 }
 
@@ -114,7 +114,12 @@ describe("cloud render size check before upload", () => {
   });
 
   it("refuses an over-limit project before making any upload HTTP call", async () => {
-    const { result, requests } = await renderJson(makeOverLimitProject());
+    const dir = makeOverLimitProject();
+    writeFileSync(
+      join(dir, "index.html"),
+      '<!doctype html><html><body><div data-composition-id="main" data-width="640" data-height="360" data-duration="1" data-no-timeline><img src="hero.png"></div></body></html>',
+    );
+    const { result, requests } = await renderJson(dir);
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Project too large for cloud render");
@@ -128,7 +133,7 @@ describe("cloud render size check before upload", () => {
 
   it.each([
     ["moves out", ""],
-    ["moves out and stays in the zip", "<!-- hero.png -->"],
+    ["moves out and stays in the zip", '<script>play("hero" + ".png")</script>'],
   ])(
     "labels a dry run's size as an estimate when media %s",
     async (_name, extraHtml) => {
@@ -151,34 +156,32 @@ describe("cloud render size check before upload", () => {
     60_000,
   );
 
-  it.each([
-    ["projected_zip", "media to move, checked before moving it", "The zip would be"],
-    ["zip", "nothing to move, checked on the final zip", "The zip is"],
-  ])(
-    "labels a built zip over the limit %s (%s)",
-    async (basis, _checked, words) => {
+  it.each([206, 643])(
+    "keeps a %i MiB script source in a file-backed zip",
+    async (size) => {
       const dir = makeOverLimitProject();
-      if (basis === "zip") {
-        rmSync(join(dir, "hero.png"));
-        writeFileSync(join(dir, "index.html"), "<!doctype html><!-- raw/stay.mov --><html></html>");
-      }
-      const stay = openSync(join(dir, "raw", "stay.mov"), "w");
-      for (let written = 0; written < 200 * MiB; written += 8 * MiB)
-        writeSync(stay, randomBytes(8 * MiB));
-      closeSync(stay);
-
-      const { result, requests } = await renderJson(dir);
-
-      expect(requests).toEqual([]);
-      const { error } = JSON.parse(result.stdout);
-      expect(error.code).toBe("archive_too_large");
-      expect(error.details.size_basis).toBe(basis);
-      expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
-      expect(error.hint).toContain(words);
-      expect(error.hint).toContain("Largest files left to upload:");
+      truncateSync(join(dir, "raw", "stay.mov"), size * MiB);
+      const { result } = await renderJson(dir, ["--dry-run"]);
+      expect(result.status).toBe(0);
+      const { archive } = JSON.parse(result.stdout);
+      expect(archive.exceeds_upload_limit).toBe(false);
+      expect(archive.size_bytes).toBeGreaterThan(size * MiB);
+      expect(archive.largest_files[0].path).toBe("raw/stay.mov");
     },
     60_000,
   );
+
+  it("ignores HTML comments without changing the page", async () => {
+    const dir = makeOverLimitProject("<!-- hero.png -->");
+    const fileMap = stagePublishFiles(dir, 5 * MiB);
+    const report = await offloadHeavyMedia(dir, fileMap, {
+      apiBaseUrl: "https://api.example.test",
+      zipBudgetBytes: 190 * MiB,
+    });
+    expect(report[0]!.kept_in_archive).toBeFalsy();
+    expect(fileMap.has("hero.png")).toBe(false);
+    expect(fileMap.get("index.html")?.toString()).toContain("<!-- hero.png -->");
+  });
 });
 
 /** `cloud render --json` of `dir` against a local API that records every request it gets. */

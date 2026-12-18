@@ -1,6 +1,7 @@
 import { memo } from "react";
 import { Tooltip } from "../../components/ui";
 import { trackStudioEvent } from "../../utils/studioTelemetry";
+import { isAudibleVolume } from "../../utils/studioUiPreferences";
 
 interface VolumeControlProps {
   audioMuted: boolean;
@@ -10,8 +11,7 @@ interface VolumeControlProps {
   setAudioVolume: (volume: number) => void;
 }
 
-function VolumeIcon({ muted, volume }: { muted: boolean; volume: number }) {
-  const silent = muted || volume === 0;
+function VolumeIcon({ silent, volume }: { silent: boolean; volume: number }) {
   return (
     <svg
       width="13"
@@ -48,7 +48,7 @@ export const VolumeControl = memo(function VolumeControl({
   setAudioVolume,
 }: VolumeControlProps) {
   const percentage = Math.round(audioVolume * 100);
-  const silent = audioMuted || audioVolume === 0;
+  const silent = audioMuted || !isAudibleVolume(audioVolume);
   const muteLabel = silent ? "Unmute audio" : "Mute audio";
 
   return (
@@ -86,7 +86,7 @@ export const VolumeControl = memo(function VolumeControl({
           type="button"
           onClick={() => {
             trackStudioEvent("playback", { action: "mute_toggle", muted: !silent });
-            if (silent && audioVolume === 0) setAudioVolume(1);
+            if (silent && !isAudibleVolume(audioVolume)) setAudioVolume(1);
             setAudioMuted(!silent);
           }}
           disabled={disabled}
@@ -96,7 +96,7 @@ export const VolumeControl = memo(function VolumeControl({
             silent ? "text-accent-ink" : "text-neutral-500 hover:text-neutral-200"
           }`}
         >
-          <VolumeIcon muted={audioMuted} volume={audioVolume} />
+          <VolumeIcon silent={silent} volume={audioVolume} />
         </button>
       </Tooltip>
     </div>

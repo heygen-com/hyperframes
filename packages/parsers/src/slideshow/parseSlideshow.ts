@@ -24,7 +24,7 @@ export function slideshowIslandRegex(flags = "i"): RegExp {
   // `type = "..."` is valid HTML; spacing must not make present lose the deck.
   const htmlWhitespace = "[\\t\\n\\f\\r ]*";
   return new RegExp(
-    `<script[^>]*type${htmlWhitespace}=${htmlWhitespace}["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/script>`,
+    `<script[^>]*type${htmlWhitespace}=${htmlWhitespace}["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/script${htmlWhitespace}>`,
     flags,
   );
 }
@@ -46,7 +46,7 @@ function slideshowIslandJson(html: string): string | null {
     if (!tag[0].endsWith(">")) return null;
     if (!ISLAND_TYPE_ATTR.test(tag[0])) continue;
     const bodyStart = tag.index + tag[0].length;
-    const close = /<\/script>/gi;
+    const close = /<\/script[\t\n\f\r ]*>/gi;
     close.lastIndex = bodyStart;
     const end = close.exec(html);
     return end ? html.slice(bodyStart, end.index) : null;
