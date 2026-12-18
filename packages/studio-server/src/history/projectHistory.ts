@@ -33,7 +33,7 @@ import {
   onFileOverwritten,
   recordFileWriteReceipt,
 } from "../helpers/fileVersion.js";
-import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
+import { isWritableInProject, missingAsUndefined, realFilePath } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
@@ -43,7 +43,8 @@ import {
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
-import { isUncopied, uncopiedOnlyHashes } from "./uncopied.js";
+import { earlyBytes } from "./earlyBytes.js";
+import { isUncopied, isUncopiedMedia, uncopiedOnlyHashes } from "./uncopied.js";
 import {
   assertStillWithin,
   folderWithin,
@@ -226,6 +227,7 @@ interface Tracked {
 }
 
 interface Group {
+  deferredMedia?: Set<string>;
   targets?: HistoryTarget[];
   id: string;
   who: HistoryWho;
@@ -245,8 +247,10 @@ interface Group {
 /** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
 const RACY_MS = 2000;
 const NAMED_SWEEP_MAX = 512;
-const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
-  `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+const mediaStat = (file: Omit<ListedFile, "path">) =>
+  `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
+const statOf = (file: ListedFile) =>
+  isUncopiedMedia(file.path) ? mediaStat(file) : `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
 const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
   Math.max(file.mtimeMs, file.ctimeMs);
 
@@ -1313,6 +1317,8 @@ class Engine {
     foundBy: number,
     sweptAt: number,
   ): Promise<boolean> {
+    const listedAt = this.now();
+    if (!scope) this.changingMedia.clear();
     const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
@@ -1355,11 +1361,12 @@ class Engine {
       }
       if (file) {
         this.emptied.delete(path);
-        changed = (await this.observe(path, this.statKey(file, sweptAt), when)) || changed;
+        changed = (await this.observe(file, this.statKey(file, listedAt), when)) || changed;
         continue;
       }
       const known = this.tracked.get(path)!;
       this.tracked.delete(path);
+      this.changingMedia.delete(path);
       this.forgetWritesBefore(path, null, heard.get(path));
       await this.record(path, known.hash, null, when);
       changed = true;
@@ -1382,16 +1389,16 @@ class Engine {
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
-  storeIfPresent(path: string, pin = false): Promise<Copied> {
+  storeIfPresent(path: string, pin = false, onChunk?: (chunk: Buffer) => void): Promise<Copied> {
     const before = this.reading.get(path) ?? Promise.resolve();
-    const read = before.catch(() => {}).then(() => this.storeNow(path, pin));
+    const read = before.catch(() => {}).then(() => this.storeNow(path, pin, onChunk));
     const turn = read.catch(() => {});
     this.reading.set(path, turn);
     void turn.then(() => this.reading.get(path) === turn && this.reading.delete(path));
     return read;
   }
 
-  async storeNow(path: string, pin = false): Promise<Copied> {
+  async storeNow(path: string, pin = false, onChunk?: (chunk: Buffer) => void): Promise<Copied> {
     try {
       const abs = join(this.dir, path);
       const { size } = await stat(abs);
@@ -1402,7 +1409,7 @@ class Engine {
         heardAtRead = new Map(this.overwritten.get(path));
       };
       if (isUncopied(path, size)) {
-        const hash = await this.blobs.reference(abs);
+        const hash = await this.blobs.reference(abs, onChunk);
         read();
         return { hash, referenced: true, readAfterStep, heardAtRead };
       }
@@ -1416,17 +1423,58 @@ class Engine {
     }
   }
 
-  async observe(path: string, stat: string, when: WrittenAt): Promise<boolean> {
+  changingMedia = new Set<string>();
+
+  guardEarlyRead(file: ListedFile, trusted: string) {
+    if (trusted || this.statKey(file, this.now())) return;
+    const since = this.statSince.get(file.path)?.at ?? this.now();
+    return earlyBytes(() => this.now() - since >= RACY_MS);
+  }
+
+  async readMedia(file: ListedFile, trusted: string) {
+    const { path } = file;
+    const abs = join(this.dir, path);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const early = this.guardEarlyRead(file, trusted);
+      let length = 0;
+      const copied = await this.storeIfPresent(path, false, (chunk) => {
+        length += chunk.byteLength;
+        early?.record(chunk);
+      });
+      if (typeof copied === "string") return;
+      const check = await early?.check(abs);
+      const after = await lstat(abs).catch(missingAsUndefined);
+      if (!after?.isFile()) return;
+      const same = length === after.size && mediaStat(after) === mediaStat(file);
+      if (same && check !== "changed") {
+        return { hash: copied.hash, stat: check === "unsettled" ? "" : mediaStat(after) };
+      }
+      file = { ...after, path };
+      trusted = "";
+    }
+    this.changingMedia.add(path);
+  }
+
+  async readForSweep(file: ListedFile, stat: string): Promise<Tracked | undefined> {
+    if (isUncopiedMedia(file.path)) return this.readMedia(file, stat);
+    const copied = await this.storeIfPresent(file.path);
+    if (typeof copied === "object") return { hash: copied.hash, stat };
+  }
+
+  async observe(file: ListedFile, stat: string, when: WrittenAt): Promise<boolean> {
+    const { path } = file;
     const known = this.tracked.get(path) ?? { hash: null, stat: null };
+    this.changingMedia.delete(path);
     if (stat && known.stat === stat) return false;
     const heard = this.overwritten.get(path);
-    const copied = await this.storeIfPresent(path);
-    if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash } = copied;
-    this.tracked.set(path, { hash, stat });
+    const current = await this.readForSweep(file, stat);
+    if (!current || (await this.folderAnswer()) !== "here") return false;
+    const { hash } = current;
+    if (current.stat) this.statSince.delete(path);
+    this.tracked.set(path, current);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
-    return known.hash !== hash || known.stat !== stat;
+    return known.hash !== hash || known.stat !== current.stat;
   }
 
   async record(
@@ -1439,8 +1487,11 @@ class Engine {
     if (endedBeforeThisWrite.length) await this.commitOutside();
     for (const window of endedBeforeThisWrite) await this.endWindow(window);
     const window = this.windows.at(-1);
-    if (window) this.touch(window, when);
-    addChange(window ?? this.outsideGroup(), path, before, after);
+    if (!window || window.deferredMedia?.has(path)) {
+      return addChange(this.outsideGroup(), path, before, after);
+    }
+    this.touch(window, when);
+    addChange(window, path, before, after);
   }
 
   /** ponytail: another's write between Studio's write and its sweep folds into Studio's entry (per-write tokens). */
@@ -1875,6 +1926,7 @@ class Engine {
     return this.queue(async () => {
       // Writes before the window opened are not this writer's, and are logged before it.
       await this.settle();
+      this.requireStableMedia();
       const at = this.now();
       if (exclusive) {
         const blocking = this.windows.find(
@@ -1965,6 +2017,12 @@ class Engine {
     return fileLeftIn(real, at, deleted);
   }
 
+  requireStableMedia(paths: Iterable<string> = this.changingMedia): void {
+    for (const path of paths)
+      if (this.changingMedia.has(path))
+        throw notKept(`${path} is still changing. Try again once it finishes saving.`);
+  }
+
   /** Writes `target` (path to hash, null deletes) as one entry of `who`'s. */
   async writeAs(
     who: HistoryWho,
@@ -1973,6 +2031,7 @@ class Engine {
     extra: Partial<HistoryEntry>,
   ): Promise<HistoryEntry | null> {
     this.assertWritable();
+    this.requireStableMedia(target.keys());
     const candidates = [...target].filter(
       ([path, hash]) =>
         this.studioWouldWrite(path) && (this.tracked.get(path)?.hash ?? null) !== hash,
@@ -2000,6 +2059,7 @@ class Engine {
       .find(Boolean);
     if (blocked) throw inTheWay(blocked);
     const group = this.newGroup(who, label);
+    group.deferredMedia = new Set(this.changingMedia);
     this.windows.push(group);
     try {
       for (const [path, hash] of changes) await this.writeProjectFile(path, hash);
@@ -2225,6 +2285,7 @@ class Engine {
   }
 
   async restoreNow(point: string, who: HistoryWho, label: string): Promise<HistoryEntry | null> {
+    this.requireStableMedia();
     const files = manifestAt(this.log, point);
     if (!files) throw notKept("That point is no longer kept in this project's history.");
     const target = new Map<string, string | null>(

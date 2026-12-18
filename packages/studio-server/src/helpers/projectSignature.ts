@@ -71,6 +71,8 @@ export function affectsProjectSignatureByName(projectDir: string, changedPath: s
 
 interface ProjectSignatureFile {
   file: string;
+  dev: number;
+  ino: number;
   mtimeMs: number;
   ctimeMs: number;
   size: number;
@@ -129,6 +131,8 @@ function signatureEntryStat(
 function signatureFileOf(file: string, stat: Stats): ProjectSignatureFile {
   return {
     file,
+    dev: stat.dev,
+    ino: stat.ino,
     mtimeMs: stat.mtimeMs,
     ctimeMs: stat.ctimeMs,
     size: stat.size,
@@ -301,13 +305,17 @@ async function walkProjectAsync(
   await walkManifestFilesAsync(normalizedProjectDir, prefix, onFile);
 }
 
-export type ListedProjectFile = { path: string; size: number; mtimeMs: number; ctimeMs: number };
+export type ListedProjectFile = Pick<Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs"> & {
+  path: string;
+};
 
 const listedOf = (projectDir: string, entry: ProjectSignatureFile): ListedProjectFile => ({
   path: entry.file
     .slice(projectDir.length + (projectDir.endsWith(sep) ? 0 : 1))
     .split(sep)
     .join("/"),
+  dev: entry.dev,
+  ino: entry.ino,
   size: entry.size,
   mtimeMs: entry.mtimeMs,
   ctimeMs: entry.ctimeMs,

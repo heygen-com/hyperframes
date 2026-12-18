@@ -25,7 +25,7 @@ export interface BlobStore {
   put(absPath: string, pin?: boolean, onRead?: () => void): Promise<string | null>;
   unpin(hash: string): void;
   pinned(): Iterable<string>;
-  reference(absPath: string): Promise<string>;
+  reference(absPath: string, onChunk?: (chunk: Buffer) => void): Promise<string>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
   /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. */
@@ -69,10 +69,15 @@ async function readChecked(path: string, hash: string): Promise<Buffer> {
 
 export const readBlob = (dir: string, hash: string) => readChecked(blobPath(dir, hash), hash);
 
-export async function hashFile(path: string, onBytes?: (count: number) => void): Promise<string> {
+export async function hashFile(
+  path: string,
+  onBytes?: (count: number) => void,
+  onChunk?: (chunk: Buffer) => void,
+): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) {
     hash.update(chunk);
+    onChunk?.(chunk);
     onBytes?.(chunk.byteLength);
   }
   return hash.digest("hex");
@@ -312,7 +317,7 @@ export async function openBlobStore(
       }
       return null;
     },
-    reference: (absPath) => hashFile(absPath, onBytes),
+    reference: (absPath, onChunk) => hashFile(absPath, onBytes, onChunk),
     has: (hash) => sizes.has(hash) || asideSizes.has(hash),
     read: (hash) => readChecked(pathOf(hash), hash),
     writeTo: async (hash, root, path, beforeReplace) =>

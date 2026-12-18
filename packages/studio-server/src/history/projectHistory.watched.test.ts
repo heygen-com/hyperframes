@@ -56,8 +56,9 @@ vi.mock("./blobStore", async (importOriginal) => {
       return {
         ...store,
         // A media file's hash in place can be held, as a long video's hash on a slow drive.
-        reference: async (absPath: string) => {
-          const hash = await store.reference(absPath);
+        reference: async (...args: Parameters<typeof store.reference>) => {
+          const [absPath] = args;
+          const hash = await store.reference(...args);
           if (held.referenceOf && absPath.endsWith(held.referenceOf)) {
             held.referenceOf = null;
             held.referenceReached();
