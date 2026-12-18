@@ -85,6 +85,7 @@ import {
   UrlDownloadError,
   writeUrlDownloadTelemetry,
 } from "../utils/urlDownloader.js";
+import { hostIsPacing, retryBudget } from "../utils/downloadRetryWait.js";
 import { ffmpegStatsReader, runFfmpeg, type RunFfmpegResult } from "../utils/runFfmpeg.js";
 import {
   isFfmpegFilterAvailable,
@@ -513,8 +514,8 @@ export type VideoExtractionFailureStatusClass =
 
 export interface VideoExtractionFailureRetry {
   phase: "download";
-  used: 0 | 1;
-  budget: 1;
+  used: number;
+  budget: number;
 }
 
 export interface VideoExtractionFailureGroupDetails {
@@ -557,14 +558,18 @@ function downloadFailureGroup(
   const sourceIdentity = safeVideoExtractionSourceIdentity(source);
   const failureHost = error.telemetry?.finalHost ?? error.telemetry?.initialHost;
   const attempt = error.telemetry?.attempt;
+  const used = typeof attempt === "number" ? Math.max(0, attempt - 1) : 0;
   return {
     ...(sourceIdentity ? { sourceFingerprint: sourceIdentity.sourceFingerprint } : {}),
     ...((failureHost ?? sourceIdentity?.host) ? { host: failureHost ?? sourceIdentity?.host } : {}),
     statusClass: downloadStatusClass(error),
     retry: {
       phase: "download",
-      used: typeof attempt === "number" && attempt >= 2 ? 1 : 0,
-      budget: 1,
+      used,
+      budget: Math.max(
+        used,
+        retryBudget(hostIsPacing(error.status, error.telemetry?.retryAfterMs)),
+      ),
     },
   };
 }
@@ -1428,7 +1433,8 @@ async function movSourceBytes(
     return probed.format?.format_name === "mov,mp4,m4a,3gp,3g2,mj2" && bytes > 0
       ? bytes
       : undefined;
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason ?? error;
     return undefined;
   }
 }

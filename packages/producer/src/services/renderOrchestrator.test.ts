@@ -614,15 +614,15 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     expect(retryBatches).toHaveLength(0);
   });
 
-  it("fails on a second stop without another retry", async () => {
-    const second = stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB");
+  // Browsers stopped while still small can be retried with more than will fit once they have drawn.
+  it("retries a second stop with fewer browsers again", async () => {
     const { outcome, retryBatches } = await capture(
       stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB"),
-      second,
+      stopped("2 browsers at 19000 MB of 24576 MB, largest 9500 MB"),
     );
 
-    expect(outcome).toBe(second);
-    expect(retryBatches).toHaveLength(1);
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map((batch) => batch.length)).toEqual([2, 1, 1, 1, 1]);
   });
 
   // A capture whose worker count was set by hand must fail on the stop, not run again with another count.

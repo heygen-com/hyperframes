@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createRenderCancellationScope, stoppedByCancelSignal } from "./renderCancellation.js";
+import {
+  createRenderCancellationScope,
+  renderCancellationAdvice,
+  stoppedByCancelSignal,
+} from "./renderCancellation.js";
 
 const { setHostHandlesSigint } = vi.hoisted(() => ({ setHostHandlesSigint: vi.fn() }));
 vi.mock("@hyperframes/engine", () => ({ setHostHandlesSigint }));
@@ -187,5 +191,21 @@ describe("stoppedByCancelSignal", () => {
     expect(stoppedByCancelSignal({ error: new Error("ETIMEDOUT"), signal: "SIGTERM" })).toBe(false);
     expect(stoppedByCancelSignal({ signal: "SIGKILL" })).toBe(false);
     expect(stoppedByCancelSignal({ code: 1, signal: null })).toBe(false);
+  });
+});
+
+describe("renderCancellationAdvice", () => {
+  it("says a launcher exited and names the switch that lets a render outlive it", () => {
+    const advice = renderCancellationAdvice("render_cancelled_parent_exited");
+    expect(advice).toContain("exited, so the render stopped with it");
+    expect(advice).toContain("HYPERFRAMES_RENDER_DETACHED=1");
+  });
+
+  it.each([
+    "render_cancelled_by_sigint",
+    "render_cancelled_by_sigterm",
+    "render_cancelled_by_sighup",
+  ])("adds nothing to %s, which the person sent themselves", (reason) => {
+    expect(renderCancellationAdvice(reason)).toBeNull();
   });
 });

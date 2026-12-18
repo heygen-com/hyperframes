@@ -2218,7 +2218,7 @@ describe("final video frame timestamp probes", () => {
     expect(calls[1]?.args).not.toContain("-read_intervals");
   });
 
-  it("does not share a caller-cancellable probe across render consumers", async () => {
+  it("shares one probe across render consumers, and stopping one render leaves the other's probe running", async () => {
     type KillableFakeProc = FakeProc & { kill: (signal?: NodeJS.Signals) => boolean };
     const processes: KillableFakeProc[] = [];
     const spawn = () => {
@@ -2252,15 +2252,14 @@ describe("final video frame timestamp probes", () => {
       metadata,
       secondController.signal,
     );
-    await vi.waitFor(() => expect(processes).toHaveLength(2));
 
     firstController.abort();
-    await expect(first).rejects.toThrow(/ffprobe abort/);
-    expect(processes[0]?.kill).toHaveBeenCalledWith("SIGTERM");
-    expect(processes[1]?.kill).not.toHaveBeenCalled();
+    await expect(first).rejects.toMatchObject({ name: "AbortError" });
+    expect(processes).toHaveLength(1);
+    expect(processes[0]?.kill).not.toHaveBeenCalled();
 
-    processes[1]?.stdout.emit("data", Buffer.from("2.000000\n"));
-    processes[1]?.emit("close", 0, null);
+    processes[0]?.stdout.emit("data", Buffer.from("2.000000\n"));
+    processes[0]?.emit("close", 0, null);
     await expect(second).resolves.toBe(2);
 
     expect(secondController.signal.aborted).toBe(false);

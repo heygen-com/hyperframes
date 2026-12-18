@@ -18,6 +18,8 @@ import {
 } from "fs";
 import { createHash, randomUUID } from "crypto";
 import dns from "node:dns";
+import { setTimeout as sleep } from "node:timers/promises";
+import { readsRetryAfter, retryAfterMs, retryWaitMs } from "./downloadRetryWait.js";
 import { fetchGoesThroughEnvProxy } from "@hyperframes/core/env-proxy";
 import { type LookupFunction } from "node:net";
 import type { buildConnector } from "undici";
@@ -97,6 +99,8 @@ export interface UrlDownloadTelemetry {
   failureKind?: UrlDownloadFailureKind;
   refusedBy?: string;
   refusalCode?: string;
+  retryAfterMs?: number;
+  waitMs?: number;
 }
 
 export interface UrlDownloadOptions {
@@ -1209,12 +1213,21 @@ async function fetchToPartial(
   if (!response.ok) {
     const refusal = await describeRefusal(response, [url, finalUrl]);
     const classified = classifyHttpFailure(response.status);
+    const hostWait = readsRetryAfter(response.status)
+      ? retryAfterMs(response.headers.get("retry-after"))
+      : undefined;
     throw new UrlDownloadError(
       classified.kind,
       classified.retryable,
       classified.message,
       classified.status,
-      { finalHost: finalIdentity.host, status: response.status, rangeDisposition, ...refusal },
+      {
+        finalHost: finalIdentity.host,
+        status: response.status,
+        rangeDisposition,
+        ...refusal,
+        ...(hostWait !== undefined && { retryAfterMs: hostWait }),
+      },
     );
   }
   if (!response.body) {
@@ -1649,6 +1662,61 @@ async function runDownloadAttempt(
   }
 }
 
+// A timer can wake early. Honor this download's deadline before following its redirects again.
+async function pause(ms: number, signal: AbortSignal | undefined): Promise<number> {
+  const start = performance.now();
+  const notBefore = start + ms;
+  let remaining = ms;
+  while (remaining > 0 && !signal?.aborted) {
+    await sleep(remaining, undefined, { signal }).catch((error) => {
+      if (!signal?.aborted) throw error;
+    });
+    remaining = Math.ceil(notBefore - performance.now());
+  }
+  return performance.now() - start;
+}
+
+function finalDownloadError(
+  url: string,
+  classified: UrlDownloadError,
+  attempt: number,
+): UrlDownloadError {
+  const identity = safeDownloadUrlIdentity(url);
+  return new UrlDownloadError(
+    classified.kind,
+    classified.retryable,
+    classified.message,
+    classified.status,
+    {
+      ...classified.telemetry,
+      urlFingerprint: identity.urlFingerprint,
+      initialHost: identity.host,
+      attempt,
+    },
+    classified.locallyRetryable,
+  );
+}
+
+function announceRetry(
+  identity: SafeDownloadUrlIdentity,
+  failure: UrlDownloadError,
+  attempt: number,
+  waitMs: number,
+  options: UrlDownloadOptions,
+  onTransientRetry?: (error: UrlDownloadError) => void,
+): void {
+  if (failure.retryable) onTransientRetry?.(failure);
+  emitDownloadTelemetry(options, {
+    urlFingerprint: identity.urlFingerprint,
+    initialHost: identity.host,
+    attempt,
+    outcome: "retrying",
+    failureKind: failure.kind,
+    ...failure.telemetry,
+    ...(waitMs > 0 && { waitMs }),
+  });
+}
+
 async function downloadWithRetry(
   url: string,
   localPath: string,
@@ -1657,38 +1725,18 @@ async function downloadWithRetry(
   onTransientRetry?: (error: UrlDownloadError) => void,
   options: UrlDownloadOptions = {},
 ): Promise<string> {
-  const maxTransientRetries = 1;
+  const identity = safeDownloadUrlIdentity(url);
+  let waitedMs = 0;
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await runDownloadAttempt(url, localPath, timeoutMs, attempt + 1, options, signal);
     } catch (error) {
-      const classified = classifyDownloadFailure(error);
-      if (!classified.locallyRetryable || attempt >= maxTransientRetries) {
-        const identity = safeDownloadUrlIdentity(url);
-        throw new UrlDownloadError(
-          classified.kind,
-          classified.retryable,
-          classified.message,
-          classified.status,
-          {
-            ...classified.telemetry,
-            urlFingerprint: identity.urlFingerprint,
-            initialHost: identity.host,
-            attempt: attempt + 1,
-          },
-          classified.locallyRetryable,
-        );
-      }
-      if (classified.retryable) onTransientRetry?.(classified);
-      const identity = safeDownloadUrlIdentity(url);
-      emitDownloadTelemetry(options, {
-        urlFingerprint: identity.urlFingerprint,
-        initialHost: identity.host,
-        attempt: attempt + 1,
-        outcome: "retrying",
-        failureKind: classified.kind,
-        ...classified.telemetry,
-      });
+      const failure = classifyDownloadFailure(error);
+      const waitMs = retryWaitMs(failure, failure.telemetry?.retryAfterMs, attempt, waitedMs);
+      if (waitMs === undefined) throw finalDownloadError(url, failure, attempt + 1);
+      if (waitMs > 0) waitedMs += await pause(waitMs, signal);
+      if (signal?.aborted) continue;
+      announceRetry(identity, failure, attempt + 1, waitMs, options, onTransientRetry);
     }
   }
 }

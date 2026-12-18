@@ -120,6 +120,10 @@ clip supersedes an earlier pending seek; failed sources do not hold up the previ
 
 ## Events
 
+If you hide a cover when a composition opens, wait for `painted` rather than
+`ready`. The timeline can be ready while a video is still seeking to its first
+frame. A media error or the eight-second timeout can also end the wait.
+
 ```js
 const player = document.querySelector("hyperframes-player");
 
@@ -140,7 +144,7 @@ player.addEventListener("timeupdate", (event) => {
 | `timeupdate`   | `{ currentTime }` | Playback position changed, approximately 10 times per second |
 | `play`         | —                 | Playback started, by `play()` or by the composition itself   |
 | `pause`        | —                 | Playback paused, by `pause()` or by the composition itself   |
-| `waiting`      | —                 | Playback is held while media loads                           |
+| `waiting`      | —                 | Playback and fallback audio wait for media to load. `paused` stays `false` |
 | `playing`      | —                 | Playback moves again after a `waiting`                       |
 | `ended`        | —                 | Playback reached end                                         |
 | `rangeclamped` | `{ rangeStart, rangeEnd, duration }` | A range past the film was cut to its end, or an empty one ignored (nulls) |

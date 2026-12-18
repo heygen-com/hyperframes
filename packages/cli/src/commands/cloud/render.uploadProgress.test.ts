@@ -1,7 +1,7 @@
 import { runCommand } from "citty";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { readdirSync, truncateSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -332,46 +332,58 @@ describe("cloud render --json upload_progress wire events", () => {
     }
   });
 
-  it("keeps upload_id, path, phase, and job_total_bytes stable across retries and reports the succeeding attempt", async () => {
-    writeFileSync(
-      join(dir, "index.html"),
-      `<!doctype html><html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-duration="1"></div></body></html>`,
-    );
+  it.each(["memory", "disk"])(
+    "keeps progress stable when retrying a zip from %s",
+    async (source) => {
+      if (source === "disk") {
+        // The staged size forces a file-backed upload, but the sparse data compresses to a small PUT.
+        const data = join(dir, "data.bin");
+        writeFileSync(data, "");
+        truncateSync(data, 190 * 1024 * 1024);
+        for (const key of ["TMPDIR", "TMP", "TEMP"]) vi.stubEnv(key, parent);
+      }
+      writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><body><div data-composition-id="main" data-width="1920" data-height="1080" data-duration="1"></div></body></html>`,
+      );
 
-    const server = await startMockCloudServer({ failFirstPut: true });
-    vi.stubEnv("HEYGEN_API_URL", server.baseUrl);
+      const server = await startMockCloudServer({ failFirstPut: true });
+      vi.stubEnv("HEYGEN_API_URL", server.baseUrl);
 
-    try {
-      const stderrLines = await runJsonRender([dir, "--json", "--no-wait"]);
-      const { events } = parseProgressLines(stderrLines);
+      try {
+        const stderrLines = await runJsonRender([dir, "--json", "--no-wait"]);
+        const { events } = parseProgressLines(stderrLines);
 
-      expect(events.length).toBeGreaterThanOrEqual(2);
-      const retryStart = events.find((e) => e.attempt === 2 && e.percent === 0);
-      const terminal = events.at(-1)!;
+        expect(events.length).toBeGreaterThanOrEqual(2);
+        const retryStart = events.find((e) => e.attempt === 2 && e.percent === 0);
+        const terminal = events.at(-1)!;
 
-      expect(retryStart).toBeDefined();
-      expect(retryStart!.sent_bytes).toBe(0);
-      expect(retryStart!.upload_id).toBe("archive:demo-proj.zip");
-      expect(retryStart!.path).toBe("demo-proj.zip");
-      expect(retryStart!.phase).toBe("archive");
-      expect(retryStart!.job_total_bytes).toBe(retryStart!.total_bytes);
+        expect(readdirSync(parent).filter((name) => name.startsWith("hf-cloud-"))).toEqual([]);
+        expect(retryStart).toBeDefined();
+        expect(retryStart!.sent_bytes).toBe(0);
+        expect(retryStart!.upload_id).toBe("archive:demo-proj.zip");
+        expect(retryStart!.path).toBe("demo-proj.zip");
+        expect(retryStart!.phase).toBe("archive");
+        expect(retryStart!.job_total_bytes).toBe(retryStart!.total_bytes);
 
-      expect(terminal).toEqual({
-        event: "upload_progress",
-        file: "demo-proj.zip",
-        attempt: 2,
-        percent: 100,
-        sent_bytes: terminal.total_bytes,
-        total_bytes: terminal.total_bytes,
-        upload_id: "archive:demo-proj.zip",
-        path: "demo-proj.zip",
-        phase: "archive",
-        job_total_bytes: terminal.total_bytes,
-      });
-    } finally {
-      await server.close();
-    }
-  });
+        expect(terminal).toEqual({
+          event: "upload_progress",
+          file: "demo-proj.zip",
+          attempt: 2,
+          percent: 100,
+          sent_bytes: terminal.total_bytes,
+          total_bytes: terminal.total_bytes,
+          upload_id: "archive:demo-proj.zip",
+          path: "demo-proj.zip",
+          phase: "archive",
+          job_total_bytes: terminal.total_bytes,
+        });
+      } finally {
+        await server.close();
+      }
+    },
+    60_000,
+  );
 });
 
 describe("reportUploadProgress", () => {

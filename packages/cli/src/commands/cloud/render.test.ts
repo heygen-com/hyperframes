@@ -134,7 +134,7 @@ describe("cloud render --dry-run", () => {
       };
       expect(payload.archive.file_count).toBe(2);
       expect(payload.archive.size_bytes).toBeGreaterThan(0);
-      expect(payload.archive.upload_limit_bytes).toBe(200 * 1024 * 1024);
+      expect(payload.archive.upload_limit_bytes).toBe(2 ** 31);
       expect(payload.archive.exceeds_upload_limit).toBe(false);
       expect(payload.archive.size_basis).toBe("zip");
       expect(payload.archive.largest_files.map((file) => file.path)).toContain("asset.bin");
@@ -239,7 +239,7 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     // A mention nothing can rewrite keeps the file in the zip.
     writeFileSync(
       join(dir, "index.html"),
-      `<!-- raw/take.mov -->${readFileSync(join(dir, "index.html"), "utf-8")}`,
+      `<script>play("raw/take" + ".mov")</script>${readFileSync(join(dir, "index.html"), "utf-8")}`,
     );
     mkdirSync(join(dir, "raw"));
     writeFileSync(join(dir, "raw", "take.mov"), "");
@@ -277,7 +277,7 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     const dir = writeComposition(1920, 1080);
     writeFileSync(
       join(dir, "index.html"),
-      `<!-- raw/take.mov -->${readFileSync(join(dir, "index.html"), "utf-8")}`,
+      `<script>play("raw/take" + ".mov")</script>${readFileSync(join(dir, "index.html"), "utf-8")}`,
     );
     mkdirSync(join(dir, "raw"));
     writeFileSync(join(dir, "raw", "take.mov"), "");
@@ -301,21 +301,22 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
       error: { code: string; details: Record<string, number | string> };
     };
     expect(error.code).toBe("archive_too_large");
-    expect(error.details.upload_limit_bytes).toBe(200 * 1024 * 1024);
+    expect(error.details.upload_limit_bytes).toBe(2 ** 31);
     expect(error.details.size_basis).toBe("staged_media");
     expect(error.details.size_bytes).toBeGreaterThanOrEqual(2 ** 32 + 1);
   });
 });
 
 describe("assertArchiveFits", () => {
+  it("reports a stopped zip as a lower bound, not a count of staged files", () => {
+    expect(refusedSize({ sizeBytes: 2 ** 31 + 1, partial: true }, "zip").basis).toBe("partial_zip");
+  });
   it("passes an archive at the limit and fails one over it, naming its largest files", () => {
-    expect(() =>
-      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024, basis: "zip" }, []),
-    ).not.toThrow();
+    expect(() => assertArchiveFits({ sizeBytes: 2 ** 31, basis: "zip" }, [])).not.toThrow();
     const errors = vi.mocked(console.error);
     const logs = vi.mocked(console.log);
     expect(() =>
-      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, [
+      assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis: "zip" }, [
         { path: "data/scan.tiff", size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);
@@ -324,23 +325,34 @@ describe("assertArchiveFits", () => {
     );
   });
 
-  it("refuses a zip one byte over the limit with its exact size and what it was measured on", () => {
-    const refused = (() => {
-      try {
-        assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, []);
-      } catch (error) {
-        return error;
-      }
-    })();
-    expect(refused).toMatchObject({
-      code: "archive_too_large",
-      details: {
-        size_bytes: 200 * 1024 * 1024 + 1,
-        size_basis: "zip",
-        upload_limit_bytes: 200 * 1024 * 1024,
-      },
-    });
-  });
+  it.each([
+    ["zip", "The zip is"],
+    ["projected_zip", "The zip would be"],
+  ] as const)(
+    "refuses %s one byte over the limit with its exact size and basis",
+    (basis, words) => {
+      const errors = vi.mocked(console.error);
+      errors.mockClear();
+      const refused = (() => {
+        try {
+          assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis }, []);
+        } catch (error) {
+          return error;
+        }
+      })();
+      const printed = errors.mock.calls.flat().join("\n");
+      expect(printed).toContain(words);
+      expect(printed).toContain("Largest files left to upload:");
+      expect(refused).toMatchObject({
+        code: "archive_too_large",
+        details: {
+          size_bytes: 2 ** 31 + 1,
+          size_basis: basis,
+          upload_limit_bytes: 2 ** 31,
+        },
+      });
+    },
+  );
 
   it("says a size is the media on disk when no zip was built", () => {
     expect(refusedSize({ archive: { buffer: Buffer.alloc(1) }, sizeBytes: 1 }, "zip").basis).toBe(
@@ -355,7 +367,7 @@ describe("assertArchiveFits", () => {
     const errors = vi.mocked(console.error);
     errors.mockClear();
     expect(() =>
-      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, [
+      assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis: "zip" }, [
         { path: `a${esc}[2J\n  190.0 MB  b.tiff`, size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);

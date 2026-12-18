@@ -361,6 +361,7 @@ export interface CreateVideoV3Response {
   video_id: string;
   status: string;
   output_format?: VideoOutputFormat;
+  service_tier?: AvatarAPIServiceTier | null;
   resolution?: VideoResolution | null;
   resolution_note?: string | null;
 }
@@ -553,14 +554,26 @@ export interface ListUploadedPartsResponse {
   parts: Array<UploadedPart>;
 }
 
-export interface LyriaMusicRequest {
-  model: "lyria-3-pro";
+export interface Lyria4MusicRequest {
   prompt: string;
-  duration_seconds: number;
   bpm?: number | null;
   intensity?: number | null;
   instrumental?: boolean;
   lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-4";
+  duration_seconds: number;
+}
+
+export interface LyriaMusicRequest {
+  prompt: string;
+  bpm?: number | null;
+  intensity?: number | null;
+  instrumental?: boolean;
+  lyrics?: string | null;
+  source_music_id?: string | null;
+  model: "lyria-3-pro";
+  duration_seconds: number;
 }
 
 export interface MinimaxH3Image4kRequest {
@@ -620,7 +633,7 @@ export interface MultipartUploadPlan {
   part_count: number;
 }
 
-export type MusicCreateRequest = LyriaMusicRequest;
+export type MusicCreateRequest = LyriaMusicRequest | Lyria4MusicRequest;
 
 export type MusicFailureCode =
   | "invalid_input"
@@ -635,7 +648,7 @@ export type MusicFailureCode =
 export interface MusicResponse {
   id: string;
   status: MusicStatus;
-  model: "lyria-3-pro";
+  model: "lyria-3-pro" | "lyria-4";
   created_at?: number | null;
   requested_duration_seconds: number;
   duration_seconds?: number | null;
@@ -906,6 +919,7 @@ export interface VideoDetail {
   subtitle_url?: string | null;
   duration?: number | null;
   folder_id?: string | null;
+  source_video_id?: string | null;
   output_language?: string | null;
   failure_code?: string | null;
   failure_message?: string | null;

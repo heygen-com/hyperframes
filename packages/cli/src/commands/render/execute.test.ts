@@ -58,6 +58,26 @@ describe("renderOptionsFromPlan", () => {
     expect(on.variables).toEqual({ title: "x" });
   });
 
+  it("carries --strict-variables from the plan into single and batch render options", () => {
+    const off = renderOptionsFromPlan(createRenderPlan({ dir: projectDir }), undefined, undefined);
+    expect(off.strictVariables).toBe(false);
+    expect(
+      batchRowRenderOptions(createRenderPlan({ dir: projectDir }), undefined).strictVariables,
+    ).toBe(false);
+    const on = renderOptionsFromPlan(
+      createRenderPlan({ dir: projectDir, "strict-variables": true }),
+      undefined,
+      { title: "x" },
+    );
+    expect(on.strictVariables).toBe(true);
+    expect(
+      batchRowRenderOptions(
+        createRenderPlan({ dir: projectDir, "strict-variables": true }),
+        undefined,
+      ).strictVariables,
+    ).toBe(true);
+  });
+
   it("carries --refuse-outside-files from the plan into the render options", () => {
     const plan = createRenderPlan({ dir: projectDir });
     expect(renderOptionsFromPlan(plan, undefined, undefined).refuseOutsideFiles).toBeUndefined();
