@@ -161,14 +161,6 @@ looks for `index.html` and items ship as `<name>.html` or `demo.html`:
 bun run lint:registry-items my-block
 ```
 
-To exercise the full gate, install the item into a scratch project and run there:
-
-```bash
-npx hyperframes init scratch && cd scratch
-npx hyperframes add my-block
-npx hyperframes check
-```
-
 Generate the Catalog page and preview assets:
 
 ```bash
@@ -180,6 +172,14 @@ These generators read the item directly from the working tree. The `add`
 command cannot install an unpublished local item by name: it resolves items
 from the registry URL in `hyperframes.json`. Test `npx hyperframes add my-block`
 from a clean project after the item is present in that registry manifest.
+
+To exercise the full gate, install the item into a scratch project and run there:
+
+```bash
+npx hyperframes init scratch && cd scratch
+npx hyperframes add my-block
+npx hyperframes check
+```
 
 Do not hand-edit the generated item page. Fix its registry manifest or the
 generator and regenerate it.

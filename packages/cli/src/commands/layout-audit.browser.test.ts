@@ -139,6 +139,64 @@ describe("layout-audit.browser", () => {
     });
   });
 
+  it("does not flag an absolutely positioned nowrap title wider than an unsized wrapper", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="head">
+          <div id="kicker">Anthropic S-1 · first half</div>
+          <div class="title" id="t1">Revenue and net loss, first half</div>
+        </div>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        head: rect({ left: 130, top: 104, width: 458, height: 31 }),
+        kicker: rect({ left: 130, top: 104, width: 458, height: 31 }),
+        t1: rect({ left: 130, top: 150, width: 1244, height: 74 }),
+      },
+      {
+        head: { position: "absolute" },
+        t1: { whiteSpace: "nowrap", position: "absolute" },
+      },
+    );
+
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(false);
+  });
+
+  it("still flags an absolutely positioned nowrap child wider than a clipping container", () => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="box">
+          <span id="word">OVERPAYING</span>
+        </div>
+      </div>
+    `;
+
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        box: rect({ left: 96, top: 533, width: 576, height: 140 }),
+        word: rect({ left: 96, top: 533, width: 823, height: 140 }),
+      },
+      {
+        box: { overflow: "hidden" },
+        word: { whiteSpace: "nowrap", position: "absolute" },
+      },
+    );
+
+    installAuditScript();
+
+    const overflow = runAudit().find((issue) => issue.code === "container_overflow");
+    expect(overflow).toMatchObject({
+      selector: "#word",
+      containerSelector: "#box",
+    });
+  });
+
   it("clears nowrap container overflow when the container allows overflow", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
@@ -784,6 +842,36 @@ it("groups text into reading blocks, caption layers included, for the safe-zone 
   expect(candidates.map(({ kind, selector, text }) => ({ kind, selector, text }))).toEqual([
     { kind: "block", selector: "#title", text: "Big title" },
     { kind: "block", selector: "#captions", text: "Hello world" },
+  ]);
+});
+
+it("quotes a reading block's text in reading order when it holds inline emphasis", () => {
+  document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1080" data-height="1920">
+        <p id="en">Tap <b id="en-b">here</b> to start</p>
+        <p id="ko"><b id="ko-b1">메시</b>는 한 여자<br><b id="ko-b2">호날두</b> 여친은 <b id="ko-b3">300명</b>?</p>
+      </div>
+    `;
+  const inline = { display: "inline" };
+  installGeometry(
+    {
+      root: rect({ left: 0, top: 0, width: 1080, height: 1920 }),
+      text: rect({ left: 100, top: 1500, width: 300, height: 80 }),
+    },
+    { "en-b": inline, "ko-b1": inline, "ko-b2": inline, "ko-b3": inline },
+  );
+  installAuditScript();
+
+  const candidates = runGeometryCandidates({
+    text: false,
+    media: false,
+    blocks: true,
+    tolerance: 2,
+  });
+
+  expect(candidates.map(({ selector, text }) => ({ selector, text }))).toEqual([
+    { selector: "#en", text: "Tap here to start" },
+    { selector: "#ko", text: "메시는 한 여자 호날두 여친은 300명?" },
   ]);
 });
 

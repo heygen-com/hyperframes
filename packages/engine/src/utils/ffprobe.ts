@@ -29,7 +29,7 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
-import { createConcurrencyLimit } from "./concurrencyLimit.js";
+import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
@@ -38,8 +38,8 @@ import { usableCpuCount } from "../services/systemMemory.js";
 
 const FFPROBE_DEADLINE_MS = 30_000;
 const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
-const inFfprobeSlot = createConcurrencyLimit(FFPROBE_SLOTS);
-const FFPROBE_ABORT_ERROR = "[FFmpeg] ffprobe abort with code null: ";
+const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
+const shareProbe = createSharedProbes();
 
 const FFPROBE_STDERR_MAX_BYTES = 8 * 1024;
 /** Bound on collected stdout. Generous — real -show_streams JSON is well
@@ -90,21 +90,33 @@ const localPathOf = (input: string): string => {
   }
 };
 
+// Concurrent probes of one file and args share a child; `signal` only unsubscribes the caller.
 export function runFfprobe(
   filePath: string,
   argsWithoutInput: string[],
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  return retrySpawnWhileLocked(getFfprobeBinary(), () =>
-    runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
+  const key = JSON.stringify([
+    filePath,
+    mediaFileIdentity(filePath),
+    argsWithoutInput,
+    stdoutOptions ?? null,
+  ]);
+  return shareProbe(
+    key,
+    (probeSignal) =>
+      retrySpawnWhileLocked(getFfprobeBinary(), () =>
+        runFfprobeOnce(filePath, argsWithoutInput, probeSignal, stdoutOptions),
+      ),
+    signal,
   );
 }
 
 async function runFfprobeOnce(
   filePath: string,
   argsWithoutInput: string[],
-  signal?: AbortSignal,
+  signal: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
   // `--` stops option parsing so a path like "-intro.mp4" is a filename, but
@@ -117,9 +129,12 @@ async function runFfprobeOnce(
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
 
+  signal.throwIfAborted();
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
+  // TODO(#10252): the playlist walk and proxy start take no signal, so an abort only drops their result.
   if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
     throw new PlaylistLeavesFolderError();
+  signal.throwIfAborted();
 
   const command = getFfprobeBinary();
   const args = [
@@ -134,11 +149,20 @@ async function runFfprobeOnce(
   const proxying = withPublicOnlyProxy(args, [args.length - 1]);
   const routed = proxying && (await proxying);
   try {
-    return await inFfprobeSlot(
-      () =>
-        spawnFfprobe(command, routed?.args ?? args, routed?.env, filePath, signal, stdoutOptions),
-      signal,
-    );
+    signal.throwIfAborted();
+    const releaseSlot = await ffprobeSlots.acquire(signal);
+    try {
+      return await spawnFfprobe(
+        command,
+        routed?.args ?? args,
+        routed?.env,
+        filePath,
+        signal,
+        stdoutOptions,
+      );
+    } finally {
+      releaseSlot();
+    }
   } finally {
     await routed?.close();
   }
@@ -152,9 +176,7 @@ async function spawnFfprobe(
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  if (signal?.aborted) {
-    throw new Error(FFPROBE_ABORT_ERROR);
-  }
+  signal?.throwIfAborted();
   const proc = spawn(command, args, {
     ...(env && { env }),
     // Nothing is ever written to the child's stdin; leaving it as a pipe is
@@ -1709,18 +1731,18 @@ export interface KeyframeAnalysis {
   isProblematic: boolean;
 }
 
-const keyframeCache = new Map<
-  string,
-  { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis }
->();
+interface KeyframeCacheEntry {
+  identity: string;
+  promise?: Promise<KeyframeAnalysis>;
+  value?: KeyframeAnalysis;
+}
+
+const keyframeCache = new Map<string, KeyframeCacheEntry>();
 
 /** Advisory threshold for seeking cost; GOP length alone does not establish incorrect output. */
 const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
 
-function setBoundedKeyframeCache(
-  cacheKey: string,
-  entry: { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis },
-): void {
+function setBoundedKeyframeCache(cacheKey: string, entry: KeyframeCacheEntry): void {
   keyframeCache.set(cacheKey, entry);
   if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
     const oldestKey = keyframeCache.keys().next().value;
@@ -1737,17 +1759,16 @@ export async function analyzeKeyframeIntervals(
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
   signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
-  if (signal?.aborted) throw new Error(FFPROBE_ABORT_ERROR);
+  signal?.throwIfAborted();
   const { videoStreamStartSeconds, videoStreamDurationSeconds, cacheKey } = resolveStreamWindow(
     filePath,
     metadata,
   );
+  const identity = mediaFileIdentity(filePath);
   const cached = keyframeCache.get(cacheKey);
-  if (cached && "value" in cached) {
-    return Promise.resolve(cached.value!);
-  }
-  if (!signal && cached?.promise) {
-    return cached.promise;
+  if (identity !== null && cached?.identity === identity) {
+    if ("value" in cached) return cached.value!;
+    if (!signal && cached.promise) return cached.promise;
   }
 
   const promise = analyzeKeyframeIntervalsUncached(
@@ -1756,20 +1777,21 @@ export async function analyzeKeyframeIntervals(
     videoStreamDurationSeconds,
     signal,
   );
+  if (identity === null) return promise;
   if (signal) {
     void promise.then(
       (value) => {
-        setBoundedKeyframeCache(cacheKey, { value });
+        setBoundedKeyframeCache(cacheKey, { identity, value });
       },
       () => {},
     );
     return promise;
   }
-  const entry = { promise };
+  const entry = { identity, promise };
   setBoundedKeyframeCache(cacheKey, entry);
   void promise.then(
     (value) => {
-      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { value });
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { identity, value });
     },
     () => {
       if (keyframeCache.get(cacheKey) === entry) keyframeCache.delete(cacheKey);
