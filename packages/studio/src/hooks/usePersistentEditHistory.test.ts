@@ -8,6 +8,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   createStudioApi,
   fileContentVersion,
+  HELD_ELSEWHERE_MESSAGE,
+  HISTORY_HELD_ELSEWHERE,
   identifyFileWrite,
   openProjectHistory,
   type StudioApiAdapter,
@@ -33,7 +35,7 @@ function tempDir(prefix: string): string {
 }
 
 /** The hook over the real history routes and engine, on a project whose index.html reads "A". */
-async function studio({ withHistory = true } = {}) {
+async function studio({ withHistory = true, isHeldElsewhere = () => false } = {}) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const dir = tempDir("hf-studio-history-");
   writeFileSync(join(dir, "index.html"), "A");
@@ -45,7 +47,9 @@ async function studio({ withHistory = true } = {}) {
   const api = createStudioApi({
     listProjects: () => [],
     resolveProject: (id: string) => (id === "demo" ? { id, dir } : null),
-    ...(withHistory && { history: () => history }),
+    ...(withHistory && {
+      history: () => (isHeldElsewhere() ? HISTORY_HELD_ELSEWHERE : history),
+    }),
   } as unknown as StudioApiAdapter);
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) =>
     api.request(url.replace(/^\/api/, ""), init),
@@ -506,6 +510,36 @@ it("without a history on the server an edit still saves, and there is nothing to
   expect(hook().canUndo).toBe(false);
   expect(await act(() => hook().undo({ readFile }))).toEqual({ ok: false, reason: "empty" });
   expect(file()).toBe("B");
+});
+
+it("undo says why while another app holds the history, and comes back by itself each time it is free", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, file, save, readFile } = await studio({ isHeldElsewhere: () => held });
+  for (const round of [1, 2, 3]) {
+    const label = `Edit ${round}`;
+    save("B");
+    await act(() =>
+      hook().recordEdit({ label, files: { "index.html": { before: "A", after: "B" } } }),
+    );
+    await vi.waitFor(() => expect(hook().undoLabel).toBe(label));
+
+    held = true;
+    expect(await act(() => hook().undo({ readFile }))).toEqual({
+      ok: false,
+      reason: "failed",
+      message: HELD_ELSEWHERE_MESSAGE,
+    });
+    await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+    expect(file()).toBe("B");
+
+    held = false;
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await vi.waitFor(() => expect(hook().undoLabel).toBe(label));
+    expect(await act(() => hook().undo({ readFile }))).toMatchObject({ ok: true });
+    expect(file()).toBe("A");
+  }
 });
 
 /** Answers requests to `route` with `reply` instead of the engine, every other request as before; returns the undo. */

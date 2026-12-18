@@ -127,6 +127,13 @@ function createOwnHistory() {
   };
 }
 const DEFAULT_COALESCE_MS = 300;
+const HELD_RECHECK_MS = 3_000;
+
+const saysHeldElsewhere = (reply: unknown) =>
+  typeof reply === "object" &&
+  reply !== null &&
+  "heldElsewhere" in reply &&
+  reply.heldElsewhere === true;
 
 function historyUrl(projectId: string, path = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}/history${path}`;
@@ -229,6 +236,7 @@ function closeHeldClaimWithAClaimOfNothing(
 export function usePersistentEditHistory({ projectId }: UsePersistentEditHistoryOptions) {
   const [view, setView] = useState<HistoryView>(EMPTY);
   const [loaded, setLoaded] = useState(false);
+  const [heldElsewhere, setHeldElsewhere] = useState(false);
   // A coalescing claim the server just took, until `refresh()` brings its entry into `view`.
   const heldClaimRef = useRef<{ paths: string[]; at: number } | null>(null);
   const claimsAfterTheClose = useRef<Promise<void>>(Promise.resolve());
@@ -242,10 +250,10 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     if (!projectId) return;
     const seen = own.changes();
     const response = await studioApiFetch(historyUrl(projectId)).catch(() => null);
-    const next = response?.ok
-      ? ((await response.json().catch(() => null)) as HistoryView | null)
-      : EMPTY;
+    const reply: unknown = await response?.json().catch(() => null);
+    const next = response?.ok ? (reply as HistoryView | null) : EMPTY;
     if (projectIdRef.current !== projectId) return;
+    if (response) setHeldElsewhere(!response.ok && saysHeldElsewhere(reply));
     if (!next) return console.error("The history's reply was unreadable.");
     setView(next);
     own.offered(seen, next);
@@ -258,6 +266,15 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     own.clear();
     void refresh().finally(() => setLoaded(true));
   }, [refresh, own]);
+
+  useEffect(() => {
+    if (!heldElsewhere) return;
+    const recheck = () => {
+      if (!document.hidden) void refresh();
+    };
+    const timer = setInterval(recheck, HELD_RECHECK_MS);
+    return () => clearInterval(timer);
+  }, [heldElsewhere, refresh]);
 
   useEffect(() => {
     setStudioPendingEditClaimClock(own.claimCount);

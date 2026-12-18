@@ -9,10 +9,11 @@ import {
 } from "../history/projectHistory.js";
 import { stepPaths, type HistoryWho, type HistoryTarget } from "../history/historyLog.js";
 import { HistoryBusyError } from "../history/ownerLock.js";
+import { HELD_ELSEWHERE_MESSAGE, HISTORY_HELD_ELSEWHERE } from "../history/heldElsewhere.js";
 
 const YOU: HistoryWho = { kind: "person", name: "You" };
 
-async function historyOf(adapter: StudioApiAdapter, c: Context): Promise<ProjectHistory | null> {
+async function historyOf(adapter: StudioApiAdapter, c: Context) {
   const project = await adapter.resolveProject(c.req.param("id") ?? "");
   return project ? ((await adapter.history?.(project)) ?? null) : null;
 }
@@ -139,10 +140,14 @@ async function withHistory(
   adapter: StudioApiAdapter,
   c: Context,
   task: (history: ProjectHistory, body: Record<string, unknown>) => Promise<unknown> | unknown,
+  // A 404 sends the CLI to the live owner's lock; a step the person asked for needs the reason.
+  statusWhenHeld: 404 | 409 = 404,
 ) {
   try {
     const history = await historyOf(adapter, c);
     if (!history) return c.json({ error: "This project has no history here." }, 404);
+    if (history === HISTORY_HELD_ELSEWHERE)
+      return c.json({ error: HELD_ELSEWHERE_MESSAGE, heldElsewhere: true }, statusWhenHeld);
     const result = await task(history, await bodyOf(c));
     return result instanceof Response ? result : c.json(result ?? null);
   } catch (error) {
@@ -173,29 +178,46 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
     }),
   );
   api.post(`${base}/step`, (c) =>
-    withHistory(adapter, c, (history, body) =>
-      history.step(body.direction === "forward" ? "forward" : "back", YOU, writing(c)),
+    withHistory(
+      adapter,
+      c,
+      (history, body) =>
+        history.step(body.direction === "forward" ? "forward" : "back", YOU, writing(c)),
+      409,
     ),
   );
   api.post(`${base}/undo`, (c) =>
-    withHistory(adapter, c, (history, body) => {
-      const mode = UNDO_MODES.find((known) => known === body.mode);
-      return history.undo(text(body.entryId) ?? "", { who: whoOf(body), mode, ...writing(c) });
-    }),
+    withHistory(
+      adapter,
+      c,
+      (history, body) => {
+        const mode = UNDO_MODES.find((known) => known === body.mode);
+        return history.undo(text(body.entryId) ?? "", { who: whoOf(body), mode, ...writing(c) });
+      },
+      409,
+    ),
   );
   api.post(`${base}/restore`, (c) =>
-    withHistory(adapter, c, (history, body) =>
-      history.restore(text(body.point) ?? "", whoOf(body), writing(c)),
+    withHistory(
+      adapter,
+      c,
+      (history, body) => history.restore(text(body.point) ?? "", whoOf(body), writing(c)),
+      409,
     ),
   );
   api.get(`${base}/peek/:point`, (c) =>
     withHistory(adapter, c, (history) => ({ files: history.peek(c.req.param("point")) })),
   );
   api.post(`${base}/pin`, (c) =>
-    withHistory(adapter, c, (history, body) => {
-      history.pin(text(body.entryId) ?? "", body.pinned === true);
-      return { ok: true };
-    }),
+    withHistory(
+      adapter,
+      c,
+      (history, body) => {
+        history.pin(text(body.entryId) ?? "", body.pinned === true);
+        return { ok: true };
+      },
+      409,
+    ),
   );
   api.get(`${base}/blob/:hash`, (c) =>
     withHistory(adapter, c, async (history) => {
@@ -224,20 +246,25 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
     }),
   );
   api.post(`${base}/window`, (c) =>
-    withHistory(adapter, c, async (history, body) => {
-      const idleMs = idleOf(body);
-      const window = await history.beginWindow(
-        whoOf(body),
-        text(body.label) ?? "Edited in Studio",
-        {
-          ...(idleMs ? { idleMs } : {}),
-          ...(body.exclusive === true && { exclusive: true }),
-        },
-      );
-      windows.set(window.id, { history, window });
-      // The window's id is its last entry's id, unless nothing was left after its last part.
-      return { windowId: window.id, startedAt: window.startedAt };
-    }),
+    withHistory(
+      adapter,
+      c,
+      async (history, body) => {
+        const idleMs = idleOf(body);
+        const window = await history.beginWindow(
+          whoOf(body),
+          text(body.label) ?? "Edited in Studio",
+          {
+            ...(idleMs ? { idleMs } : {}),
+            ...(body.exclusive === true && { exclusive: true }),
+          },
+        );
+        windows.set(window.id, { history, window });
+        // The window's id is its last entry's id, unless nothing was left after its last part.
+        return { windowId: window.id, startedAt: window.startedAt };
+      },
+      409,
+    ),
   );
   api.post(`${base}/window/:windowId/close`, (c) =>
     withHistory(adapter, c, async (history) => {

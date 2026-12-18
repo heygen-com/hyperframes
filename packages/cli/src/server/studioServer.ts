@@ -93,6 +93,8 @@ import {
   openProjectHistory,
   HistoryBusyError,
   HistoryClosedError,
+  HISTORY_HELD_ELSEWHERE,
+  lockBusyOnWindows,
   historyCache,
   carriesOAuthReturn,
   inertRefusal,
@@ -550,7 +552,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   // Opened on first use, so a server that never serves Studio's history never writes one. A failed open stays off
   // for this run; one another process was holding is tried again on the next request, which no write waits for.
-  let ownerWaitMs: number | undefined;
+  let heldElsewhere = false;
   const historyUrl = () => {
     const origin = options.origin?.();
     return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
@@ -561,22 +563,25 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       historyRoot:
         options.historyRoot ??
         resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
-      ownerWaitMs,
+      ownerWaitMs: heldElsewhere ? 0 : undefined,
       ownerUrl: historyUrl(),
     })
       .then((history) => {
-        ownerWaitMs = undefined;
+        heldElsewhere = false;
         return history;
       })
       .catch((error: unknown) => {
-        console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-        if (error instanceof HistoryBusyError) ownerWaitMs = 0;
-        if (error instanceof HistoryBusyError || error instanceof HistoryClosedError)
-          histories.forget(projectDir);
+        const busy =
+          error instanceof HistoryBusyError || (heldElsewhere && lockBusyOnWindows(error));
+        if (!busy || !heldElsewhere)
+          console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
+        heldElsewhere = busy;
+        if (busy || error instanceof HistoryClosedError) histories.forget(projectDir);
         return null;
       }),
   );
-  const projectHistory = () => histories.get(projectDir);
+  const projectHistory = async () =>
+    (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
   const hostAppOwnsHistory = insideHostApp();
   watcher.addListener((changedPath) => {
     void histories.peek(projectDir)?.then((opened) => opened?.noteChange(changedPath));

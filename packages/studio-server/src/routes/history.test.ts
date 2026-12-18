@@ -16,6 +16,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStudioApi } from "../createStudioApi";
 import { DELETED_VERSION, fileContentVersion, identifyFileWrite } from "../helpers/fileVersion";
 import { openProjectHistory, type ProjectHistory } from "../history/projectHistory";
+import {
+  HELD_ELSEWHERE_MESSAGE,
+  HISTORY_HELD_ELSEWHERE,
+  type HistoryHeldElsewhere,
+} from "../history/heldElsewhere";
 import { START } from "../history/historyLog";
 import { historyCache } from "../history/historyCache";
 import { createProjectSignature, resolveProjectSignature } from "../helpers/projectSignature";
@@ -53,7 +58,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-function apiFor(projectDir: string, history?: ProjectHistory) {
+function apiFor(projectDir: string, history?: ProjectHistory | HistoryHeldElsewhere) {
   const adapter = {
     listProjects: () => [],
     resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
@@ -567,6 +572,26 @@ describe("history routes", () => {
   it("answer 404 when the host keeps no history for the project", async () => {
     const call = apiFor(tempDir("hf-history-routes-none-"));
     expect((await call("")).status).toBe(404);
+  });
+
+  it.each([
+    [409, "/step", { direction: "back" }],
+    [409, "/undo", { entryId: "e" }],
+    [409, "/restore", { point: "e" }],
+    [409, "/pin", { entryId: "e", pinned: true }],
+    [409, "/window", { label: "Color" }],
+    [404, "", undefined],
+    [404, "/peek/e", undefined],
+    [404, `/blob/${"0".repeat(64)}`, undefined],
+    [404, "/claim", { label: "Color", paths: [] }],
+    [404, "/checkpoint", {}],
+  ])("answer %d at history%s while another app holds it", async (status, path, body) => {
+    const call = apiFor(tempDir("hf-history-routes-held-"), HISTORY_HELD_ELSEWHERE);
+    const reply = await call(path, body);
+    expect([reply.status, await reply.json()]).toEqual([
+      status,
+      { error: HELD_ELSEWHERE_MESSAGE, heldElsewhere: true },
+    ]);
   });
 
   it("say why when the project's history cannot open, on every route", async () => {

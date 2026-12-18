@@ -15,7 +15,7 @@ export const toastPersists = (tone: AppToast["tone"]) => tone === "error";
 let nextToastId = 1;
 
 /**
- * Stacked toasts (max 3). Info toasts auto-dismiss after 4s; error toasts persist.
+ * Stacked toasts (max 3). Info toasts auto-dismiss after 4s; error toasts persist, one per message.
  */
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -41,7 +41,9 @@ export function useToast() {
     (message: string, tone: AppToast["tone"] = "error"): number => {
       const id = nextToastId++;
       setToasts((prev) => {
-        const next = [...prev, { id, message, tone }];
+        const repeats = (shown: ToastItem) =>
+          toastPersists(tone) && shown.tone === tone && shown.message === message;
+        const next = [...prev.filter((shown) => !repeats(shown)), { id, message, tone }];
         // Cap the stack; drop the oldest (and its pending timer).
         while (next.length > MAX_TOASTS) {
           const dropped = next.shift();
