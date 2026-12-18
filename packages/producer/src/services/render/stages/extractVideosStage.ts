@@ -255,6 +255,7 @@ export class VideoExtractionStageError extends Error {
     ),
     ffmpegReason?: string,
     sources: readonly string[] = [],
+    whatToDo?: string,
   ) {
     const total = failures.reduce((sum, failure) => sum + failure.count, 0);
     const breakdown = failures.map((failure) => `${failure.kind}=${failure.count}`).join(",");
@@ -264,7 +265,8 @@ export class VideoExtractionStageError extends Error {
       sources.length > MAX_NAMED_SOURCES ? ` and ${sources.length - MAX_NAMED_SOURCES} more` : "";
     const files = sources.length > 0 ? ` (${shown}${more})` : "";
     super(
-      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}`,
+      `Video extraction failed for ${total} source(s) [${code}; ${breakdown}]${files}${reason}` +
+        (whatToDo ? `: ${whatToDo}` : ""),
     );
     this.name = "VideoExtractionStageError";
     this.publicMetadata = { extractionFailure };
