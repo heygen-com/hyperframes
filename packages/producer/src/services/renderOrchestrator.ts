@@ -1479,7 +1479,6 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
-  let memoryRetriesUsed = 0;
   // Set when the *previous* iteration retried after a transient browser death,
   // so the attempt it spawns is tagged `"transient-retry"` (vs the worker-halving
   // `"retry"`) for telemetry. Reset after each attempt is recorded.
@@ -1696,14 +1695,11 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         continue;
       }
 
-      // The pool stopped itself before memory ran out: capture the missing frames once more with the browsers
-      // that fit. A second stop fails below.
+      // The pool stopped itself before memory ran out: capture the missing frames again with the browsers that fit.
+      // Each retry runs fewer browsers and the watch never stops a lone one, so the retries end at one browser.
       const fitWorkers =
-        memoryRetriesUsed === 0 && failure.kind === "memory_exhaustion"
-          ? captureMemoryRetryWorkers(error)
-          : undefined;
+        failure.kind === "memory_exhaustion" ? captureMemoryRetryWorkers(error) : undefined;
       if (options.allowRetry && currentWorkers > 1 && fitWorkers !== undefined) {
-        memoryRetriesUsed++;
         const nextWorkers = Math.min(fitWorkers, currentWorkers - 1);
         options.log.warn(
           "[Render] Capture stopped before memory ran out; retrying missing frames with fewer workers.",
