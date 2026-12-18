@@ -251,6 +251,14 @@ export function lintFrontmatter(content: string): LineViolation[] {
   return validateShape(parsed.data as Record<string, unknown>);
 }
 
+/** Markdown other than SKILL.md may carry frontmatter too; tools that index skill folders parse it as YAML. */
+export function lintMarkdownFrontmatter(content: string): LineViolation[] {
+  const match = content.match(/^---\n([\s\S]*?)\n---/);
+  if (!match) return [];
+  const { error } = parseFrontmatterYaml(match[1] ?? "");
+  return error ? [violation(1, `Malformed YAML frontmatter: ${error}`, "<frontmatter block>")] : [];
+}
+
 /** Strip fenced code blocks so we only lint prose + inline code. */
 function stripFencedBlocks(content: string): string {
   return content.replace(/^```[\s\S]*?^```/gm, (match) =>
@@ -975,6 +983,7 @@ function lintMarkdownFiles(
   for (const path of paths) {
     const content = readFileSync(path, "utf-8");
     const file = relative(process.cwd(), path);
+    if (basename(path) !== "SKILL.md") report(file, lintMarkdownFrontmatter(content));
     report(file, lintDocRefs(path, content));
     report(file, lintRelativeScriptRuns(content));
     if (path.startsWith(join(REPO_ROOT, "skills") + sep)) {
