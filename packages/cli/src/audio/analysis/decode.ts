@@ -123,16 +123,28 @@ export async function decodeAudio(
   let stderr = "";
   child.stderr.setEncoding("utf8").on("data", (text: string) => (stderr += text));
   const seconds = Math.min(window.seconds ?? Infinity, probedInfo.duration - (window.from ?? 0));
+  const expected = Math.ceil((seconds + 1) * info.sampleRate) || 0;
   const [channels, code] = await Promise.all([
-    deinterleave(child.stdout, info.channels, Math.ceil((seconds + 1) * info.sampleRate)),
+    deinterleave(child.stdout, info.channels, expected, info.sampleRate).catch((error: unknown) => {
+      child.kill();
+      throw error;
+    }),
     new Promise<number | null>((resolve, reject) => child.on("error", reject).on("close", resolve)),
   ]);
   if (code !== 0) throw new Error(`Command failed: ${[ffmpeg, ...args].join(" ")}\n${stderr}`);
   return { signal: { sampleRate: info.sampleRate, channels }, stream: info };
 }
 
-async function deinterleave(pcm: AsyncIterable<Buffer>, count: number, capacity: number) {
-  let planes = Array.from({ length: count }, () => new Float32Array(Math.max(0, capacity)));
+const SECONDS_BEFORE_TRUSTING_PROBE = 10;
+
+async function deinterleave(
+  pcm: AsyncIterable<Buffer>,
+  count: number,
+  expected: number,
+  rate: number,
+) {
+  const first = Math.max(0, Math.min(expected, SECONDS_BEFORE_TRUSTING_PROBE * rate));
+  let planes = Array.from({ length: count }, () => new Float32Array(first));
   let frames = 0;
   let rest: Buffer = Buffer.alloc(0);
   for await (const chunk of pcm) {
@@ -141,7 +153,7 @@ async function deinterleave(pcm: AsyncIterable<Buffer>, count: number, capacity:
     const samples = new Float32Array(bytes.buffer, bytes.byteOffset, added * count);
     if (frames + added > planes[0]!.length)
       planes = planes.map((plane) => {
-        const grown = new Float32Array(2 * (frames + added));
+        const grown = new Float32Array(Math.max(2 * (frames + added), expected));
         grown.set(plane.subarray(0, frames));
         return grown;
       });
@@ -150,5 +162,7 @@ async function deinterleave(pcm: AsyncIterable<Buffer>, count: number, capacity:
     frames += added;
     rest = bytes.subarray(added * 4 * count);
   }
-  return planes.map((plane) => plane.subarray(0, frames));
+  return planes.map((plane) =>
+    plane.length - frames > frames / 8 ? plane.slice(0, frames) : plane.subarray(0, frames),
+  );
 }

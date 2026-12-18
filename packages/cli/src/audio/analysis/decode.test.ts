@@ -49,4 +49,17 @@ describe.skipIf(!findFfBinary("ffmpeg") || !findFfBinary("ffprobe"))("decodeAudi
     const decoded = await decodeAudio(path, {}, { ...stream!, duration: 0.1 });
     expect(decoded?.signal.channels).toEqual(planes);
   });
+
+  it("holds no more than the track when the probe claims far more of it", async () => {
+    const stream = await probeAudio(path);
+    const channels = (await decodeAudio(path, {}, { ...stream!, duration: 3600 }))?.signal.channels;
+    expect(channels).toEqual(planes);
+    for (const channel of channels!) expect(channel.buffer.byteLength).toBe(channel.byteLength);
+  });
+
+  it("copies a short read out of a longer allocation", async () => {
+    const channels = (await decodeAudio(path, { seconds: 2 }))?.signal.channels;
+    expect(channels).toEqual(planes.map((plane) => plane.subarray(0, 2 * RATE)));
+    for (const channel of channels!) expect(channel.buffer.byteLength).toBe(channel.byteLength);
+  });
 });
