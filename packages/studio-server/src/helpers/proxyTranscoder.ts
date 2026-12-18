@@ -1481,9 +1481,7 @@ function spawnFfmpeg(
     proc.on("error", (err: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       if (signal.aborted) return;
-      reject(
-        new FfmpegUnavailableError(`failed to spawn ffmpeg: ${err.code ?? err.name}`, stderrTail),
-      );
+      reject(new FfmpegUnavailableError(`failed to spawn ffmpeg: ${err.code}`, stderrTail));
     });
     proc.on("close", (code, killedBy) => {
       clearTimeout(timer);

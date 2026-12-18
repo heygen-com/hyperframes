@@ -791,16 +791,15 @@ function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined
   return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
 }
 
-const OUT_OF_SPACE = /\b(?:ENOSPC|EDQUOT)\b|No space left on device|Dis[ck] quota exceeded/i;
+const OUT_OF_SPACE = /ENOSPC|EDQUOT|No space left|Dis[ck] quota/i;
 
 function copyFailureWithoutPaths(err: unknown): string {
   if (err instanceof ProxyTranscodeError) return err.message;
-  const { code, errno, syscall } = (err ?? {}) as NodeJS.ErrnoException;
-  if (typeof code !== "string") return "proxy transcode failed";
-  const isQuotaNodeCannotName = errno === -constants.errno.EDQUOT;
-  const name = isQuotaNodeCannotName ? "EDQUOT" : code;
-  const callWithoutSpawnPath = syscall?.split(" ")[0];
-  return `proxy transcode failed: ${name}${callWithoutSpawnPath ? ` (${callWithoutSpawnPath})` : ""}`;
+  const { code, errno, syscall = "" } = (err ?? {}) as NodeJS.ErrnoException;
+  if (!code) return "proxy transcode failed";
+  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
+  const call = syscall && ` (${syscall.split(" ")[0]})`;
+  return `proxy transcode failed: ${name}${call}`;
 }
 
 export function registerPreviewRoutes(
@@ -1445,11 +1444,8 @@ export function registerPreviewRoutes(
         }
         if (isProjectRootMissing(err)) throw err;
         const message = copyFailureWithoutPaths(err);
-        return c.text(
-          message,
-          502,
-          OUT_OF_SPACE.test(message) ? { [PREVIEW_PROXY_ERROR_HEADER]: "disk_full" } : undefined,
-        );
+        if (OUT_OF_SPACE.test(message)) c.header(PREVIEW_PROXY_ERROR_HEADER, "disk_full");
+        return c.text(message, 502);
       }
       // After the wait, not at the eligibility gate: one count per served proxy shares
       // a unit with `prewarmsRequested`; a 304, a 202 or a failure serves none.
