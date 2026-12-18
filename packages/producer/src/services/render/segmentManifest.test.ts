@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   adoptSegments,
   computeSegmentPlanHash,
+  hashReferencedAssets,
   hashSegmentFile,
   probeSegmentFrameCount,
   readSegmentManifest,
@@ -35,6 +36,7 @@ import { segmentOutputPath } from "./segmentPlan.js";
 
 const hashInput: SegmentPlanHashInput = {
   compositionHash: "abc",
+  referencedAssetHash: "assets-a",
   cliVersion: "0.8.50",
   totalFrames: 9000,
   segmentFrames: 3000,
@@ -78,6 +80,7 @@ describe("computeSegmentPlanHash", () => {
     expect(computeSegmentPlanHash({ ...hashInput, segmentFrames: 1500 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, quality: 18 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, compositionHash: "abd" })).not.toBe(a);
+    expect(computeSegmentPlanHash({ ...hashInput, referencedAssetHash: "assets-b" })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, cliVersion: "0.8.51" })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, totalFrames: 8999 })).not.toBe(a);
     expect(computeSegmentPlanHash({ ...hashInput, fps: { num: 60, den: 1 } })).not.toBe(a);
@@ -279,6 +282,105 @@ describe("computeSegmentPlanHash", () => {
     expect(
       computeSegmentPlanHash({ ...hashInput, compositionHash: "ab", cliVersion: "c0.8.50" }),
     ).not.toBe(computeSegmentPlanHash({ ...hashInput, compositionHash: "abc" }));
+  });
+});
+
+describe("hashReferencedAssets", () => {
+  let dir = "";
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("changes when a referenced file changes in place at the same path", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    const html = '<img src="swatch.png">';
+    writeFileSync(join(dir, "swatch.png"), "red");
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "swatch.png"), "blue");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+    writeFileSync(join(dir, "swatch.png"), "red");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).toBe(before);
+  });
+
+  it("covers css url, srcset, poster, and SVG xlink:href references", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    writeFileSync(join(dir, "bg.png"), "a");
+    writeFileSync(join(dir, "wide.png"), "b");
+    writeFileSync(join(dir, "poster.png"), "p");
+    writeFileSync(join(dir, "icon.png"), "i");
+    const html =
+      '<style>.x{background:url(bg.png)}</style><img srcset="wide.png 2x"><video poster="poster.png"></video><svg><image xlink:href="icon.png"></image></svg>';
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    for (const [name, original, updated] of [
+      ["wide.png", "b", "c"],
+      ["bg.png", "a", "d"],
+      ["poster.png", "p", "q"],
+      ["icon.png", "i", "j"],
+    ] as const) {
+      writeFileSync(join(dir, name), updated);
+      expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+      writeFileSync(join(dir, name), original);
+    }
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).toBe(before);
+  });
+
+  it("follows url and @import references inside linked stylesheets and handles import cycles", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    mkdirSync(join(dir, "styles"));
+    mkdirSync(join(dir, "images"));
+    writeFileSync(join(dir, "images", "bg.png"), "a");
+    writeFileSync(join(dir, "images", "nested.png"), "n");
+    writeFileSync(
+      join(dir, "styles", "inner.css"),
+      '@import "s.css";\n.y{background:url(../images/nested.png)}',
+    );
+    writeFileSync(
+      join(dir, "styles", "s.css"),
+      '@import "inner.css";\n.x{background:url(../images/bg.png)}',
+    );
+    const html = '<link rel="stylesheet" href="styles/s.css">';
+    const before = hashReferencedAssets({ htmlDocuments: [html], projectDir: dir });
+    writeFileSync(join(dir, "images", "bg.png"), "b");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+    writeFileSync(join(dir, "images", "bg.png"), "a");
+    writeFileSync(join(dir, "images", "nested.png"), "m");
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).not.toBe(before);
+  });
+
+  it("covers sub-composition HTML, sub-composition relative assets, and external assets", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    const outside = mkdtempSync(join(tmpdir(), "hf-ext-"));
+    onTestFinished(() => rmSync(outside, { recursive: true, force: true }));
+    mkdirSync(join(dir, "scenes"));
+    writeFileSync(join(dir, "scenes", "panel.png"), "p1");
+    const extPath = join(outside, "logo.png");
+    writeFileSync(extPath, "e1");
+    const baseInput = {
+      htmlDocuments: ['<img src="hf-ext/logo.png">'],
+      projectDir: dir,
+      externalAssets: new Map([["hf-ext/logo.png", extPath]]),
+      subCompositions: new Map([["scenes/intro.html", '<img src="panel.png">']]),
+    };
+    const before = hashReferencedAssets(baseInput);
+    writeFileSync(join(dir, "scenes", "panel.png"), "p2");
+    expect(hashReferencedAssets(baseInput)).not.toBe(before);
+    writeFileSync(join(dir, "scenes", "panel.png"), "p1");
+    writeFileSync(extPath, "e2");
+    expect(hashReferencedAssets(baseInput)).not.toBe(before);
+    writeFileSync(extPath, "e1");
+    expect(
+      hashReferencedAssets({
+        ...baseInput,
+        subCompositions: new Map([["scenes/intro.html", '<img src="panel.png"><p>x</p>']]),
+      }),
+    ).not.toBe(before);
+  });
+
+  it("treats directory hrefs safely without throwing", () => {
+    dir = mkdtempSync(join(tmpdir(), "hf-assets-"));
+    mkdirSync(join(dir, "assets"));
+    const html = '<a href="/">home</a><a href="assets/">dir</a>';
+    expect(hashReferencedAssets({ htmlDocuments: [html], projectDir: dir })).toMatch(
+      /^[0-9a-f]{64}$/,
+    );
   });
 });
 
