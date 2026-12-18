@@ -18,6 +18,8 @@ import {
 } from "@hyperframes/core/compiler";
 import {
   CAPTURE_STILLS,
+  EXTENSION_URL,
+  STACK_FRAME,
   STUDIO_PREVIEW_CAPTURE_MODE,
   STUDIO_PREVIEW_MARK_META,
   STUDIO_PREVIEW_ERROR_KINDS,
@@ -522,11 +524,15 @@ export function scriptJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-// Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
+// First on the window: keeps errors raised before Studio's console capture, and stops an extension's own for all.
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
-addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
+function fromExtension(e){try{var extension=${EXTENSION_URL},thrown=e.error,stack=thrown==null?"":thrown.stack;
+if(typeof stack!=="string"&&thrown instanceof DOMException)stack="";
+return String(e.filename).search(extension)===0&&typeof stack==="string"&&stack.split("\\n").every(function(line){return !${STACK_FRAME}.test(line)||extension.test(line)})}catch(_){return false}}
+addEventListener("error",function(e){if(fromExtension(e)){e.stopImmediatePropagation();return}
+var message=e.message||String(e);seen.push(message);
 var name,path="";
 try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
 var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
