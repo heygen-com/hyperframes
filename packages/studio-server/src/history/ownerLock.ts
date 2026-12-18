@@ -31,14 +31,16 @@ const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
 const WRITE_REFUSED = new Set(["EPERM", "EACCES", "EROFS"]);
 
-function busyOnWindows(error: unknown): boolean {
+export function lockBusyOnWindows(error: unknown): boolean {
   return (
     process.platform === "win32" && WINDOWS_BUSY.has((error as NodeJS.ErrnoException).code ?? "")
   );
 }
 
 function mayOnlyRead(error: unknown): boolean {
-  return !busyOnWindows(error) && WRITE_REFUSED.has((error as NodeJS.ErrnoException).code ?? "");
+  return (
+    !lockBusyOnWindows(error) && WRITE_REFUSED.has((error as NodeJS.ErrnoException).code ?? "")
+  );
 }
 
 function alive(pid: number): boolean {
@@ -168,6 +170,17 @@ async function beingTaken(file: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function namesLiveOwner(home: string, pid: number): Promise<boolean> {
+  return alive(pid) && (await ownerOf(join(home, "owner.pid")).catch(() => null)) === pid;
+}
+
+export async function liveHolder(home: string): Promise<number | null> {
+  const file = join(home, "owner.pid");
+  const pid = await ownerOf(file);
+  if (pid === null || Number.isNaN(pid)) return null;
+  return (await holdsLock(file, pid)) ? pid : null;
 }
 
 async function deadHolder(file: string, pid: number): Promise<boolean> {
@@ -319,7 +332,7 @@ export async function takeHistoryOwnership(
     try {
       next = await attemptClaim(file, urlFile, judgeFrom, deadline);
     } catch (error) {
-      if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
+      if (!lockBusyOnWindows(error) || Date.now() >= deadline) throw error;
     }
     if (next === "claimed") break;
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));

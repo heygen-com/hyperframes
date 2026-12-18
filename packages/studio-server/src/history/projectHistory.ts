@@ -346,7 +346,7 @@ function isHistoryPath(path: string, ignores?: (path: string) => boolean): boole
   return !path.split("/").some((segment) => segment.startsWith("."));
 }
 
-const logFileIn = (home: string) => join(home, "log.jsonl");
+export const logFileIn = (home: string) => join(home, "log.jsonl");
 
 function listOf(log: HistoryLog): HistoryListItem[] {
   const undone = undoneIds(log.entries);
@@ -2318,6 +2318,10 @@ export interface ProjectHistoryView {
   list(): HistoryListItem[];
   peek(point: string): Record<string, string> | null;
   readBlob(hash: string): Promise<Buffer>;
+  /** Whether a saved log was read, or only the empty one a missing or unreadable log gives. */
+  readable: boolean;
+  next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
+  differs(path: string): Promise<boolean>;
 }
 
 /** Reads only: takes no lock and files, prunes or writes nothing; an owner's half-appended last line is skipped. */
@@ -2336,8 +2340,26 @@ export async function readProjectHistory(
     options.ignores,
   );
   return {
+    readable: !home || read !== null,
     list: () => listOf(log),
     peek: (point) => peekOf(log, point),
+    differs: async (path) => {
+      const inside = relative(dir, resolve(dir, path)).split(sep).join("/");
+      if (inside === "") return true;
+      if (inside.startsWith("..") || isAbsolute(inside)) return false;
+      if (!isHistoryPath(inside, options.ignores)) return false;
+      const last = log.entries.at(-1);
+      const logged = (last ? manifestAt(log, last.id) : log.baseline)?.get(inside) ?? null;
+      return logged !== (await hashFile(join(dir, inside)).catch(() => null));
+    },
+    next: (direction, who) =>
+      stepTarget(
+        log.entries,
+        direction,
+        (entry) =>
+          stepPaths(entry).some((path) => isWritableInProject(dir, path)) &&
+          (sameWho(entry.who, who) || sameWho(entry.who, OUTSIDE)),
+      ),
     readBlob: async (hash) => {
       if (!home || !namesBlob(log, hash)) throw new Error("That is not a history blob.");
       return readBlob(join(home, "blobs"), hash);

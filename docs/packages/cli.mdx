@@ -1271,6 +1271,12 @@ the CLI itself, or when you set `HYPERFRAMES_LOCAL_STUDIO=1`; a Studio in the
 project's own `node_modules` is not used otherwise.
 `--background` works with the embedded server only.
 
+One app at a time keeps a project's edit history. While another one keeps it,
+Studio still saves your edits, but its Undo and Redo buttons are greyed out.
+Pressing the Undo or Redo shortcut shows why, in a message that goes away once
+an undo or redo works. The buttons turn on again by themselves once that app
+finishes or closes.
+
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
 `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS` (comma separated). A refused request
