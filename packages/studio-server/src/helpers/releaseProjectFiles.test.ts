@@ -76,7 +76,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     clip = join(tmp(), "clip.mp4");
     const source = ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=14"];
     const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12"];
-    execFileSync(ffmpeg!, ["-v", "error", ...source, ...encode, clip]);
+    execFileSync(ffmpeg!, ["-v", "error", ...source, ...encode, "--", clip]);
   }, 60_000);
 
   it("ends a project's copy and closes its files, and leaves another project's running", async () => {
