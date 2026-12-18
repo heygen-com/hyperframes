@@ -120,7 +120,7 @@ export interface HistoryReleaseRequest {
 
 /** A key of its own per purpose, so a proof made for one request never serves as another's. */
 function historyProof(
-  purpose: "release",
+  purpose: "release" | "undo",
   endpoint: PreviewEndpoint,
   signed: readonly (string | number)[],
   token: string | null,
@@ -138,4 +138,16 @@ export function historyReleaseProof(
   token = previewToken(),
 ): string | null {
   return historyProof("release", endpoint, [holderPid, historyId, challenge], token);
+}
+
+export interface HistoryUndoRequest extends HistoryReleaseRequest {
+  entryId: string;
+}
+
+export function historyUndoProof(
+  { historyId, holderPid, entryId, challenge }: HistoryUndoRequest,
+  endpoint: PreviewEndpoint,
+  token = previewToken(),
+): string | null {
+  return historyProof("undo", endpoint, [holderPid, historyId, entryId, challenge], token);
 }
