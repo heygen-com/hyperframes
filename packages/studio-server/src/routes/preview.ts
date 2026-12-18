@@ -26,6 +26,7 @@ import {
 } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
@@ -789,6 +790,16 @@ function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined
   return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
 }
 
+const OUT_OF_SPACE = /\b(?:ENOSPC|EDQUOT)\b|No space left on device|Dis[ck] quota exceeded/i;
+
+/** A failed copy in one line. A system error gives its code and call only: its message names the file's path. */
+function copyFailureText(err: unknown): string {
+  if (err instanceof ProxyTranscodeError) return err.message;
+  const { code, syscall } = (err ?? {}) as NodeJS.ErrnoException;
+  if (typeof code !== "string") return "proxy transcode failed";
+  return `proxy transcode failed: ${code}${syscall ? ` (${syscall})` : ""}`;
+}
+
 export function registerPreviewRoutes(
   api: Hono,
   adapter: PreviewApiAdapter,
@@ -1430,8 +1441,12 @@ export function registerPreviewRoutes(
           return c.text(err.message, 503, { "Retry-After": "5" });
         }
         if (isProjectRootMissing(err)) throw err;
-        const message = err instanceof ProxyTranscodeError ? err.message : "proxy transcode failed";
-        return c.text(message, 502);
+        const message = copyFailureText(err);
+        return c.text(
+          message,
+          502,
+          OUT_OF_SPACE.test(message) ? { [PREVIEW_PROXY_ERROR_HEADER]: "disk_full" } : undefined,
+        );
       }
       // After the wait, not at the eligibility gate: one count per served proxy shares
       // a unit with `prewarmsRequested`; a 304, a 202 or a failure serves none.

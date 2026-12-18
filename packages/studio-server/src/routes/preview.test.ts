@@ -2738,6 +2738,62 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       expect(await res.text()).toBe("ffmpeg exited with code 1");
     });
 
+    // fails without the fix: a write the system refused was answered "proxy transcode failed", its code dropped.
+    it.each([
+      [
+        "the clip's own copy ran out of space",
+        Object.assign(new Error("ENOSPC: no space left on device, write '/Users/me/clip.mp4'"), {
+          code: "ENOSPC",
+          syscall: "write",
+        }),
+        "proxy transcode failed: ENOSPC (write)",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran out of space",
+        new FakeProxyTranscodeError(
+          "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+          228,
+          "",
+        ),
+        "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran past a Mac's quota",
+        new FakeProxyTranscodeError("ffmpeg exited with code 187: Disc quota exceeded", 187, ""),
+        "ffmpeg exited with code 187: Disc quota exceeded",
+        "disk_full",
+      ],
+      [
+        "a folder that can't be written",
+        Object.assign(new Error("EACCES: permission denied, open '/Users/me/x'"), {
+          code: "EACCES",
+          syscall: "open",
+        }),
+        "proxy transcode failed: EACCES (open)",
+        null,
+      ],
+      ["a plain error", new Error("boom /Users/me/x"), "proxy transcode failed", null],
+    ])("a failed copy says why, without a path: %s", async (_name, error, text, word) => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: async () => {
+          throw error;
+        },
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
+      );
+      expect(res.status).toBe(502);
+      expect(await res.text()).toBe(text);
+      expect(res.headers.get("X-HF-Copy-Error")).toBe(word);
+    });
+
     it("maps a full proxy queue to a retryable 503", async () => {
       const projectDir = createProjectDir();
       writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");

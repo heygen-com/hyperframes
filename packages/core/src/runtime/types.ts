@@ -304,6 +304,7 @@ export type RuntimePreviewCopiesMessage = {
     ready: number;
     failed: number;
     progress: number;
+    /** A failed copy's reason in one word (`disk_full`), or "failed" when none was given. */
     error: string | null;
   } | null;
 };
