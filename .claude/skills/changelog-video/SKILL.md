@@ -90,7 +90,7 @@ node skills/media-use/audio/scripts/heygen-tts.mjs ./vo-spoken.txt \
 ```
 
 Requires `heygen` CLI ≥0.3.0 authenticated (`heygen auth login --oauth`).
-**Check word timings before alignment.** Open `vo-words.json`. Its root must
+**Check word timings before alignment.** Open the file written by `--words`. Its root must
 be a nonempty array of spoken words with `text` and numeric `start` and `end`
 times in seconds. HeyGen also includes an `id`. A valid file looks like this:
 
@@ -120,7 +120,7 @@ writeFileSync("vo-words.json", JSON.stringify(words));
 JS
 ```
 
-Stop if either command fails. Once `vo-words.json` passes the check, align
+Stop if either command fails. Once the timing file passes the check, align
 the spoken timestamps to the display spelling in `script-tokens.json`:
 
 ```bash
@@ -129,8 +129,10 @@ node .claude/skills/changelog-video/scripts/align-captions.mjs \
 ```
 
 Resolve every `MISMATCH` before building. Whisper can mishear names, and
-TTS can split a lexicon entry into several words. **The audio is the clock**:
-all beat times come from `vo-words.json`. Regenerating the voiceover means
+TTS can split a lexicon entry into several words. Check the spoken tokens
+against the recording and correct transcription errors before realigning.
+**The audio is the clock**:
+all beats use the word timings. Regenerating the voiceover means
 checking every seam again.
 
 ### 5 · Build
@@ -143,8 +145,8 @@ internal beats on VO words → seam-gate verify.
 
 **Captions are non-optional.** The master-skeleton ships a caption-rail IIFE
 that reads a `LINES` array — leaving that array empty is a shipped bug, not a
-style choice. Copy only the `lines` array from `captions.json` into `LINES` before step 6.
-Leave out the enclosing object.
+style choice. Populate it from `captions.json` before proceeding to step 6:
+copy only the `lines` array into `LINES`. Leave out the enclosing object.
 
 ```javascript
 // paste in place of "const LINES = /* … */ []" in the caption-rail IIFE:
@@ -194,17 +196,17 @@ projects/active/weekly-changelog-<range>/
 
 ## Anti-patterns
 
-| Don't                                                 | Instead                                                                                                                                               |
-| ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Bullet-point slides for UI changes                    | Mock the surface acting out the change                                                                                                                |
-| Fake UI for un-representable items                    | Honest checklist scene                                                                                                                                |
-| Plain "JSON"/"CLI" in the TTS text                    | Lexicon spoken forms; display stays standard                                                                                                          |
-| Phonetic spellings in captions                        | Captions always render the display layer                                                                                                              |
-| Guessing an unknown term's pronunciation              | Ask, then grow the lexicon                                                                                                                            |
-| Speaking every changelog item                         | ≤3 per theme; the digest link carries the rest                                                                                                        |
-| Green accents everywhere                              | One green moment per scene (#5ef17c)                                                                                                                  |
-| Starting from a prior video's index.html              | Step 0 — copy `examples/master-skeleton.html` from this skill into `project/index.html`, always                                                       |
-| Hand-crafted `@font-face` / WebGL shader / custom BGM | Step 0 — copy this skill's `assets/` verbatim; the skill's assets ARE the brand                                                                       |
-| Delivered without CloudFront invalidation             | Run `aws cloudfront create-invalidation` on distribution `E2BSLVSZ7FG3U0` for the exact path after any S3 replace — CDN caches the old file otherwise |
-| Shipping with the `LINES` array empty in the scaffold | Paste the `lines` array from `captions.json` into the IIFE in step 5. Confirm captions on rendered frames at step 6 gate 5.                           |
-| No `vo-words.json` → skip captions and ship anyway    | Convert Whisper word timings as shown in step 4; captions are non-optional                                                                            |
+| Don't                                                 | Instead                                                                                                                                                                                          |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Bullet-point slides for UI changes                    | Mock the surface acting out the change                                                                                                                                                           |
+| Fake UI for un-representable items                    | Honest checklist scene                                                                                                                                                                           |
+| Plain "JSON"/"CLI" in the TTS text                    | Lexicon spoken forms; display stays standard                                                                                                                                                     |
+| Phonetic spellings in captions                        | Captions always render the display layer                                                                                                                                                         |
+| Guessing an unknown term's pronunciation              | Ask, then grow the lexicon                                                                                                                                                                       |
+| Speaking every changelog item                         | ≤3 per theme; the digest link carries the rest                                                                                                                                                   |
+| Green accents everywhere                              | One green moment per scene (#5ef17c)                                                                                                                                                             |
+| Starting from a prior video's index.html              | Step 0 — copy `examples/master-skeleton.html` from this skill into `project/index.html`, always                                                                                                  |
+| Hand-crafted `@font-face` / WebGL shader / custom BGM | Step 0 — copy this skill's `assets/` verbatim; the skill's assets ARE the brand                                                                                                                  |
+| Delivered without CloudFront invalidation             | Run `aws cloudfront create-invalidation` on distribution `E2BSLVSZ7FG3U0` for the exact path after any S3 replace — CDN caches the old file otherwise                                            |
+| Shipping with the `LINES` array empty in the scaffold | Step 4 must produce timed captions. In step 5, paste only the `lines` array into the caption rail. In step 6, gate 5, confirm captions appear on rendered frames for each scene before delivery. |
+| Missing timings → skip captions and ship anyway       | Convert Whisper word timings as shown in step 4; captions are non-optional                                                                                                                       |
