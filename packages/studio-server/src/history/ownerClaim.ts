@@ -91,8 +91,8 @@ async function discard(released: string, token: string) {
 async function releasePid(path: string, file: string, owner: Owner) {
   const pid = await owner.pid(file);
   if (pid === process.pid) return pid;
-  if (Number.isNaN(pid)) return null;
   if (pid === null && (await publish(join(path, "pid"), file))) return process.pid;
+  if (!(await fs.lstat(file)).isFile()) return null;
   const check = join(path, randomUUID());
   if (!(await publish(file, check))) return null;
   return owner.pid(check);
@@ -170,19 +170,19 @@ async function readClaim(dir: string) {
     await removeEmpty(dir);
     return;
   }
-  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}$/.test(name)) return null;
+  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}$/.test(name))
+    throw new Error("Unexpected entries in " + dir);
   return name;
 }
 
 async function existingOwner(dir: string, owner: Owner) {
   const name = await readClaim(dir);
   if (name === undefined) return;
-  if (name === null) return NaN;
   const pid = Number(name.split("-")[0]);
   if (retired.has(name)) {
     await holder(dir, name, owner, retired.get(name)).close();
     const remaining = await readClaim(dir);
-    return remaining === undefined ? undefined : Number(remaining?.split("-")[0]);
+    return remaining === undefined ? undefined : Number(remaining.split("-")[0]);
   }
   if (!(await owner.dead(join(dir, name, "token"), pid))) return pid;
   await holder(dir, name, owner).close();

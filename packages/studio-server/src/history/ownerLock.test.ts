@@ -938,24 +938,45 @@ it("uses the live evictor's claim age when another open sees a pre-boot PID", as
   await release();
 });
 
-it("lets a different process reopen when the PID vanished before close", async () => {
-  const home = newHome();
-  const release = await takeHistoryOwnership(home, 0);
-  rmSync(join(home, "owner.pid"));
-  await release();
-  const moduleUrl = new URL("./ownerLock.ts", import.meta.url).href;
-  execFileSync(
-    process.execPath,
-    [
-      "--import",
-      "tsx",
-      "--input-type=module",
-      "-e",
-      `import { takeHistoryOwnership } from ${JSON.stringify(moduleUrl)};
+it.each(["missing", "truncated"])(
+  "lets a different process reopen with a %s PID before close",
+  async (kind) => {
+    const home = newHome();
+    const release = await takeHistoryOwnership(home, 0);
+    const file = join(home, "owner.pid");
+    if (kind === "missing") rmSync(file);
+    else {
+      writeFileSync(file, "");
+      utimesSync(file, 1, 1);
+    }
+    await release();
+    if (kind === "truncated") expect(readFileSync(file, "utf8")).toBe("");
+    const moduleUrl = new URL("./ownerLock.ts", import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { takeHistoryOwnership } from ${JSON.stringify(moduleUrl)};
      const release = await takeHistoryOwnership(process.argv[1], 0);
      await release();`,
-      home,
-    ],
-    { stdio: "pipe" },
+        home,
+      ],
+      { stdio: "pipe" },
+    );
+  },
+);
+
+it("reports unexpected claim entries without removing them", async () => {
+  const home = newHome();
+  const dir = join(home, "owner.claim");
+  mkdirSync(dir);
+  const file = join(dir, ".DS_Store");
+  writeFileSync(file, "keep");
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(
+    /Unexpected entries in .*owner\.claim/,
   );
+  expect(readFileSync(file, "utf8")).toBe("keep");
 });
