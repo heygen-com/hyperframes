@@ -298,6 +298,25 @@ Short format
     expect(words[0]?.text).toBe("Bold and italic");
   });
 
+  it.each([
+    ["Score: 2 < 3 and 5 > 4.", "Score: 2 < 3 and 5 > 4."],
+    ["2<3 and <i>5</i>>4", "2<3 and 5>4"],
+    ['<b title="n > 2">index</b><length', "index<length"],
+    ['<font color="red">x</font> <= 2 &amp; y >= 1', "x <= 2 &amp; y >= 1"],
+  ])("keeps comparisons in SRT cue text: %s", (payload, text) => {
+    const { words } = loadTranscript(
+      tmpFile("math.srt", `1\n00:00:01,000 --> 00:00:02,100\n${payload}\n`),
+    );
+    expect(words).toEqual([{ id: "w0", start: 1, end: 2.1, text }]);
+  });
+
+  it("keeps SRT comment text out of exported cues, including a comment at end of input", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\n<i>2 < 3</i><!-- note --> &amp; 4<!-- draft";
+    const { words } = loadTranscript(tmpFile("comments.srt", srt));
+    expect(words[0]?.text).toBe("2 < 3 &amp; 4");
+    expect(formatVtt(words)).toContain("2 &lt; 3 &amp;amp; 4");
+  });
+
   it("assigns w{index} ids to normalized word arrays", () => {
     const input = [
       { text: "Hello", start: 0.0, end: 0.5 },
