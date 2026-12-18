@@ -1277,6 +1277,15 @@ Pressing the Undo or Redo shortcut shows why, in a message that goes away once
 an undo or redo works. The buttons turn on again by themselves once that app
 finishes or closes.
 
+An app running as the same user can ask the preview for the history with a
+signed request. The preview first finishes the saves in progress, then closes the
+history and answers that it released it once the lock file is gone. The app
+that took the history gives it back by sending a signed request that names
+itself as the holder, then reading the history list once it has closed it.
+The preview takes the history again on that read, or on a save or an undo,
+once the lock is free; it does so on its own after 15 seconds if nothing else
+happened.
+
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
 `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS` (comma separated). A refused request

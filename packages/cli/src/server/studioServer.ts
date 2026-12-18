@@ -54,6 +54,8 @@ import {
   previewAllowedHostsFromEnv,
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
+import { mountHistoryRelease } from "./historyReleaseRoute.js";
+import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
 import {
@@ -90,7 +92,6 @@ import {
   type RenderJobState,
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
-  createHeldHistory,
   openProjectHistory,
   carriesOAuthReturn,
   inertRefusal,
@@ -546,7 +547,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return cachedProjectSignature;
   };
 
-  const history = createHeldHistory({
+  const history = createPreviewHistory({
     openHistory: openProjectHistory,
     projectDir,
     historyRoot:
@@ -589,6 +590,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
 
   const adapter: PreviewApiAdapter = {
     history: () => (hostAppOwnsHistory ? null : history.get()),
+    beginWrite: history.beginWrite,
     historyState: () => (hostAppOwnsHistory ? null : history.state()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
@@ -1054,6 +1056,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return serve();
   });
 
+  mountHistoryRelease(app, history.release);
+
   // CLI-specific routes (before shared API)
   app.get("/api/runtime.js", (c) => {
     const serve = async () => {
@@ -1157,7 +1161,11 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (shouldWatchProjectFile(changedPath)) listener(changedPath);
       };
       watcher.addListener(wrappedListener);
-      if (!stream.aborted) await new Promise<void>((tabClosed) => stream.onAbort(tabClosed));
+      const tabClosed = history.tabOpened(() => {
+        stream.writeSSE({ event: "history-away", data: "" }).catch(() => {});
+      });
+      if (!stream.aborted) await new Promise<void>((aborted) => stream.onAbort(aborted));
+      tabClosed();
       watcher.removeListener(wrappedListener);
     });
   });

@@ -127,6 +127,8 @@ export type HistoryResult =
   | { ok: true; entry: HistoryEntry | null }
   | { ok: false; conflict: { files: string[]; newer: string[] } };
 
+export type ReleaseBlocker = "turn_open" | "first_copy";
+
 export interface HistoryWindow {
   readonly id: string;
   readonly startedAt: number;
@@ -181,6 +183,7 @@ export interface ProjectHistory {
   /** True when another project stands at the folder's path now, asked on this thread. */
   replacedAtPath(): boolean;
   replacedNow(): Promise<boolean>;
+  releaseBlocker(): ReleaseBlocker | null;
   close(): Promise<void>;
 }
 
@@ -2221,6 +2224,12 @@ class Engine {
       flush: () => this.queue(() => this.settleAll()),
       replacedAtPath: () => this.whereFolder() === "replaced",
       replacedNow: async () => (await this.folderAnswer()) === "replaced",
+      releaseBlocker: () => {
+        const at = this.now();
+        if (this.windows.some((open) => open.idleMs !== undefined && takesWrite(open, { at })))
+          return "turn_open";
+        return this.adopting.size ? "first_copy" : null;
+      },
       close: () =>
         (this.closing ??= (async () => {
           // A copy cut short would leave its media out of the baseline, so a change made while closed is lost.
