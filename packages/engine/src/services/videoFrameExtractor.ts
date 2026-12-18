@@ -1791,6 +1791,7 @@ async function extractVideoFramesRangeUnredacted(
       const correctedStreamDuration =
         startTime + framePaths.size / fps - (metadata.videoStreamLeadSeconds ?? 0);
       if (correctedStreamDuration < metadata.videoStreamDurationSeconds) {
+        metadata.probedVideoStreamDurationSeconds ??= metadata.videoStreamDurationSeconds;
         metadata.videoStreamDurationSeconds = correctedStreamDuration;
       }
     }
