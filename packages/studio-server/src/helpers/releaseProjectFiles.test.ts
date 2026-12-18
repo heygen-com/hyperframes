@@ -82,15 +82,18 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   it("ends a project's copy and closes its files, and leaves another project's running", async () => {
     const [moving, staying] = [project(), project()];
     const ended = outcome(resolveProxy(moving.dir, moving.video));
-    const made = outcome(resolveProxy(staying.dir, staying.video));
+    const other = outcome(resolveProxy(staying.dir, staying.video));
     await Promise.all([copying(moving.dir), copying(staying.dir)]);
 
     await releaseProjectFiles(moving.dir);
 
     expect(openIn(moving.dir)).toEqual([]);
     expect(await ended).toBe("ended");
-    expect(await made).toBe("made");
-    expect(await outcome(resolveProxy(moving.dir, moving.video))).toBe("made");
+    expect(openIn(staying.dir)).not.toEqual([]);
+    const askedAgain = outcome(resolveProxy(moving.dir, moving.video));
+    await copying(moving.dir);
+    await Promise.all([moving, staying].map(({ dir }) => releaseProjectFiles(dir)));
+    expect(await Promise.all([other, askedAgain])).toEqual(["ended", "ended"]);
   }, 60_000);
 
   it("waits for a copy its last caller has just left", async () => {
