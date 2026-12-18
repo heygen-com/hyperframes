@@ -229,6 +229,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
   remoteSources?: PlanV2RemoteSources;
   shownBoxes?: ReadonlyMap<string, ShownBox>;
   onProgress?: () => void;
+  signal?: AbortSignal;
 }): Promise<ExtractedFrames[]> {
   const deferred = input.planVideos.extracted.filter((video) => video.deferredRange);
   const remoteSources = input.remoteSources ?? {};
@@ -255,6 +256,7 @@ export async function extractDeferredVideoFramesForChunk(input: {
     cfg: input.cfg,
     shownBoxes: input.shownBoxes,
     ...(input.onProgress && { onProgress: input.onProgress }),
+    ...(input.signal && { signal: input.signal }),
     sourceOf: (video) => {
       const range = planned.get(video.videoId)!.deferredRange!;
       const remoteUrl = remoteSources[range.sourcePath];

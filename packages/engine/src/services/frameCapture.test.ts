@@ -1047,6 +1047,54 @@ describe("pollHfReady", () => {
       );
     });
   });
+
+  it("backs off adaptively from 10ms up to intervalMs instead of sleeping the full interval on fast readiness", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 25;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(150);
+      await done;
+
+      // Polls at 0ms, 10ms, 30ms — resolves at 30ms instead of waiting 100ms.
+      expect(pollTimes).toEqual([0, 10, 30]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("caps adaptive backoff at intervalMs for slow-booting pages", async () => {
+    vi.useFakeTimers();
+    try {
+      const pollTimes: number[] = [];
+      const start = Date.now();
+      const page = {
+        evaluate: async () => {
+          const elapsed = Date.now() - start;
+          pollTimes.push(elapsed);
+          return elapsed >= 250;
+        },
+      } as unknown as Parameters<typeof pollHfReady>[0];
+
+      const done = pollHfReady(page, 5_000);
+      await vi.advanceTimersByTimeAsync(400);
+      await done;
+
+      // 0 -> +10 (10) -> +20 (30) -> +40 (70) -> +80 (150) -> +100 (250)
+      expect(pollTimes).toEqual([0, 10, 30, 70, 150, 250]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("buildZeroDurationDiagnostic", () => {

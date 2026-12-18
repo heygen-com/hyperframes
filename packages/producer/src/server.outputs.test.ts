@@ -10,8 +10,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { serve } from "@hono/node-server";
 import type { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -121,6 +123,86 @@ describe("producer outputs: download tokens", () => {
     const res = await download(app, outputUrl);
     expect(res.status).toBe(404);
     expect(await res.text()).not.toContain("someone else's file");
+  });
+
+  it("does not raise uncaught ReadableStream close errors when a client closes after Content-Length", async () => {
+    const { app, rendersDir } = setup();
+    const { outputPath, outputUrl } = await render(app, {
+      outputPath: join(rendersDir, "large.mp4"),
+    });
+    const payloadSize = 512 * 1024;
+    writeFileSync(outputPath, Buffer.alloc(payloadSize, 65));
+
+    const uncaught: Error[] = [];
+    const onUncaught = (err: Error) => {
+      uncaught.push(err);
+    };
+    process.prependListener("uncaughtException", onUncaught);
+
+    let port = 0;
+    const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
+      const s = serve({ fetch: app.fetch, port: 0, hostname: "localhost" }, (info) => {
+        port = info.port;
+        resolve(s);
+      });
+      s.once("error", reject);
+    });
+
+    try {
+      for (let i = 0; i < 20; i++) {
+        const bytes = await new Promise<number>((resolve, reject) => {
+          const sock = connect(port, "localhost", () => {
+            sock.write(
+              `GET ${outputUrl} HTTP/1.1\r\nHost: localhost:${port}\r\nConnection: close\r\n\r\n`,
+            );
+          });
+          let headerDone = false;
+          let bodyBytes = 0;
+          let headBuf = Buffer.alloc(0);
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve(bodyBytes);
+          };
+          sock.on("data", (chunk) => {
+            if (!headerDone) {
+              headBuf = Buffer.concat([headBuf, chunk]);
+              const sep = headBuf.indexOf("\r\n\r\n");
+              if (sep !== -1) {
+                headerDone = true;
+                bodyBytes = headBuf.length - (sep + 4);
+              }
+            } else {
+              bodyBytes += chunk.length;
+            }
+            if (headerDone && bodyBytes >= payloadSize) {
+              sock.destroy();
+              done();
+            }
+          });
+          sock.once("end", done);
+          sock.once("close", done);
+          sock.once("error", (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+          });
+        });
+        expect(bytes).toBe(payloadSize);
+      }
+      await settle();
+    } finally {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        if ("closeAllConnections" in server && typeof server.closeAllConnections === "function") {
+          server.closeAllConnections();
+        }
+      });
+      process.removeListener("uncaughtException", onUncaught);
+    }
+
+    expect(uncaught).toEqual([]);
   });
 });
 

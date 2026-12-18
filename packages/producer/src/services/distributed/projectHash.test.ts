@@ -1,9 +1,24 @@
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { hashProjectDir, listSiteFiles, listSiteFilesForUpload } from "./projectHash.js";
+import {
+  hashProjectDir,
+  listSiteFiles,
+  listSiteFilesForUpload,
+  siteSelectsFile,
+} from "./projectHash.js";
 
 const dirs: string[] = [];
 function tempDir(): string {
@@ -115,6 +130,149 @@ describe("listSiteFiles / hashProjectDir", () => {
     ]);
   });
 
+  // fails without the fix: a project inside ~/.ssh uploaded a linked sibling key once outside files were included.
+  it("leaves out a linked file in a key or credentials folder even when outside files are included", () => {
+    const home = tempDir();
+    const dir = join(home, ".ssh", "project");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "index.html"), "<html>hi</html>");
+    writeFileSync(join(home, ".ssh", "id_work"), "key");
+    symlinkSync(join(home, ".ssh", "id_work"), join(dir, "key.txt"));
+    const leftOut: string[] = [];
+    expect(listSiteFiles(dir, (path) => leftOut.push(path), "include")).toEqual(["index.html"]);
+    expect(leftOut).toEqual(["key.txt"]);
+  });
+
+  // fails without the fix: a relative root hid the key folder the project sits in from the link-path check.
+  it("judges a relative project root by its full path", () => {
+    const home = tempDir();
+    const dir = join(home, ".ssh", "project");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(join(home, "plain"));
+    writeFileSync(join(dir, "index.html"), "<html>hi</html>");
+    writeFileSync(join(home, "plain", "clip.txt"), "clip");
+    symlinkSync(join(home, "plain", "clip.txt"), join(dir, "clip.txt"));
+    const cwd = process.cwd();
+    process.chdir(join(home, ".ssh"));
+    try {
+      expect(listSiteFiles("project", undefined, "include")).toEqual(["index.html"]);
+      expect(siteSelectsFile("project", "clip.txt", "include")).toBe(false);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  // fails without the fix: restore judged only the file's own name, so a skipped or key folder above it was missed.
+  it("selects a file for restore only when an upload would walk to it", () => {
+    const home = tempDir();
+    const dir = join(home, "project");
+    for (const folder of ["assets", "node_modules/pkg"])
+      mkdirSync(join(dir, folder), { recursive: true });
+    mkdirSync(join(home, ".ssh", "shared"), { recursive: true });
+    writeFileSync(join(dir, "assets", "logo.png"), "png");
+    writeFileSync(join(dir, "node_modules", "pkg", "index.js"), "js");
+    writeFileSync(join(home, ".ssh", "shared", "clip.mp4"), "mp4");
+    symlinkSync(join(home, ".ssh", "shared"), join(dir, "linked"));
+
+    expect(siteSelectsFile(dir, "assets/logo.png", "exclude")).toBe(true);
+    expect(siteSelectsFile(dir, "node_modules/pkg/index.js", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "linked/clip.mp4", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "assets/../assets/logo.png", "include")).toBe(false);
+    expect(listSiteFiles(dir, undefined, "include")).toEqual(["assets/logo.png"]);
+  });
+
+  it("keeps an approved outside file for restore only under the include policy", () => {
+    const home = tempDir();
+    const dir = join(home, "project");
+    mkdirSync(dir);
+    writeFileSync(join(home, "clip.mp4"), "mp4");
+    symlinkSync(join(home, "clip.mp4"), join(dir, "clip.mp4"));
+    expect(siteSelectsFile(dir, "clip.mp4", "include")).toBe(true);
+    expect(siteSelectsFile(dir, "clip.mp4", "exclude")).toBe(false);
+    // fails without the fix: a JavaScript caller that left out the policy, or misspelled it, got outside files.
+    const unchecked = siteSelectsFile as (dir: string, path: string, outside?: string) => boolean;
+    expect(unchecked(dir, "clip.mp4")).toBe(false);
+    expect(unchecked(dir, "clip.mp4", "Include")).toBe(false);
+  });
+
+  it("selects only a relative path with forward slashes", () => {
+    const dir = project();
+    // A backslash is a separator on Windows; elsewhere it can sit inside a real file name.
+    if (process.platform !== "win32") writeFileSync(join(dir, "odd\\name.png"), "png");
+    expect(siteSelectsFile(dir, "odd\\name.png", "include")).toBe(false);
+    for (const path of [
+      "/index.html",
+      "./index.html",
+      "a//index.html",
+      "..\\index.html",
+      "assets\\logo.png",
+    ]) {
+      expect(siteSelectsFile(dir, path, "include"), path).toBe(false);
+    }
+  });
+
+  // fails without the fix: a file gone since the manifest was read threw instead of counting as missing.
+  it("treats a missing entry as not selected, and throws when an entry cannot be inspected", () => {
+    const dir = project();
+    expect(siteSelectsFile(dir, "gone.png", "include")).toBe(false);
+    expect(siteSelectsFile(dir, "index.html/inner.png", "include")).toBe(false);
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    mkdirSync(join(dir, "locked"));
+    writeFileSync(join(dir, "locked", "logo.png"), "png");
+    chmodSync(join(dir, "locked"), 0o000);
+    try {
+      expect(() => siteSelectsFile(dir, "locked/logo.png", "include")).toThrow(
+        /cannot read locked\/logo\.png/,
+      );
+    } finally {
+      chmodSync(join(dir, "locked"), 0o700);
+    }
+  });
+
+  // fails without the fix: a missing project root threw where a missing entry counts as not selected.
+  it("treats a missing project root as not selected, and throws when the root cannot be inspected", () => {
+    const parent = tempDir();
+    expect(siteSelectsFile(join(parent, "gone"), "index.html", "include")).toBe(false);
+    if (process.platform === "win32" || process.getuid?.() === 0) return;
+    mkdirSync(join(parent, "project"));
+    chmodSync(parent, 0o000);
+    try {
+      expect(() => siteSelectsFile(join(parent, "project"), "index.html", "include")).toThrow(
+        /EACCES/,
+      );
+    } finally {
+      chmodSync(parent, 0o700);
+    }
+  });
+
+  // fails without the fix: the upload listed a name its own site manifest then refused to read.
+  it.skipIf(process.platform === "win32")(
+    "refuses to upload a name a site manifest cannot carry",
+    () => {
+      const dir = project();
+      writeFileSync(join(dir, "odd\\name.png"), "png");
+      expect(() => listSiteFiles(dir)).toThrow(/cannot upload odd\\name\.png/);
+    },
+  );
+
+  // fails without the fix: under a filesystem root every file counted as linked in from outside.
+  it.skipIf(process.platform === "win32")(
+    "selects a file under a filesystem root as inside it",
+    () => {
+      const file = join(realpathSync(project()), "index.html");
+      expect(siteSelectsFile("/", file.slice(1), "exclude")).toBe(true);
+    },
+  );
+
+  it("keeps a skipped folder skipped when a case-insensitive volume finds it under another case", () => {
+    const dir = project();
+    mkdirSync(join(dir, "output"));
+    writeFileSync(join(dir, "output", "frame.png"), "png");
+    expect(siteSelectsFile(dir, "output/frame.png", "include")).toBe(false);
+    if (!existsSync(join(dir, "OUTPUT"))) return; // a case-sensitive volume has no second spelling
+    expect(siteSelectsFile(dir, "Output/frame.png", "include")).toBe(false);
+  });
+
   it("names the private files an upload left out in one line, and says nothing when none was", () => {
     const notices: string[] = [];
     const clean = project();
@@ -206,10 +364,24 @@ describe("listSiteFiles / hashProjectDir", () => {
     expect(notices).toEqual([]);
   });
 
+  // fails without the fix: a JavaScript caller's truthy non-boolean ("yes", 1, {}) uploaded files from outside.
+  it("uploads outside files only when the caller passes exactly true", () => {
+    const dir = project();
+    const outside = tempDir();
+    writeFileSync(join(outside, "shared.css"), "a{}");
+    symlinkSync(join(outside, "shared.css"), join(dir, "shared.css"));
+    for (const notTrue of ["yes", 1, {}]) {
+      const files = listSiteFilesForUpload(dir, () => {}, notTrue as unknown as boolean);
+      expect(files, String(notTrue)).toEqual(["index.html"]);
+    }
+  });
+
   it("does not loop on a folder that links back to an ancestor", () => {
     const dir = project();
     symlinkSync(dir, join(dir, "self"));
     expect(listSiteFiles(dir)).toEqual(["index.html"]);
+    expect(siteSelectsFile(dir, "index.html", "include")).toBe(true);
+    expect(siteSelectsFile(dir, "self/index.html", "include")).toBe(false);
   });
 
   it("throws on a dangling symlink, naming it", () => {

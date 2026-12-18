@@ -1,12 +1,14 @@
 import { spawnSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { compileForRenderInWorker } from "./compileInWorker.js";
+import { compileForRenderInWorker, drainIdleCompileWorkers } from "./compileInWorker.js";
 import { scratchOutputOf } from "./compileScratch.js";
 import { compileForRender } from "./htmlCompiler.js";
 import { extractSafeRenderErrorMetadata } from "../server.js";
@@ -15,7 +17,8 @@ const FAKE = resolve(import.meta.dirname, "__fixtures__/compileWorkerFake.mjs");
 const REAL = resolve(import.meta.dirname, "__fixtures__/compileWorkerTs.mjs");
 
 const cleanups: Array<() => void> = [];
-afterEach(() => {
+afterEach(async () => {
+  await drainIdleCompileWorkers();
   for (const cleanup of cleanups.splice(0)) cleanup();
 });
 
@@ -189,4 +192,206 @@ describe("compileForRenderInWorker", () => {
     const onWorker = await compileForRenderInWorker(dir, html, downloads, { log }, { entry: REAL });
     expect(onWorker).toEqual(inProcess);
   }, 60_000);
+
+  it("reuses one warm compile worker across consecutive clean compiles without respawning", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-warm-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!doctype html><html><head></head><body>
+<main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>warm</p></main>
+</body></html>`,
+    );
+    const html = join(dir, "index.html");
+    const downloads = join(dir, "downloads");
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    const unrefSpy = vi.spyOn(Worker.prototype, "unref");
+    cleanups.push(() => {
+      postSpy.mockRestore();
+      unrefSpy.mockRestore();
+    });
+
+    const first = await compileForRenderInWorker(dir, html, downloads, {}, { entry: REAL });
+    const compilePostsAfterFirst = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePostsAfterFirst).toHaveLength(0);
+    expect(unrefSpy).toHaveBeenCalledTimes(1);
+
+    const second = await compileForRenderInWorker(dir, html, downloads, {}, { entry: REAL });
+    const compilePostsAfterSecond = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePostsAfterSecond).toHaveLength(1);
+    expect(second).toEqual(first);
+  }, 60_000);
+
+  it("never reuses a worker that errored, spawning a fresh worker for the next compile", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-err-reuse-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    const badHtml = join(dir, "bad.html");
+    const goodHtml = join(dir, "good.html");
+    writeFileSync(
+      badHtml,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1">${"<i></i>".repeat(100_001)}</main></body></html>`,
+    );
+    writeFileSync(
+      goodHtml,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>ok</p></main></body></html>`,
+    );
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    cleanups.push(() => postSpy.mockRestore());
+
+    await expect(
+      compileForRenderInWorker(dir, badHtml, join(dir, "downloads"), {}, { entry: REAL }),
+    ).rejects.toThrow();
+    const ok = await compileForRenderInWorker(
+      dir,
+      goodHtml,
+      join(dir, "downloads"),
+      {},
+      { entry: REAL },
+    );
+    expect(ok.html).toContain("<p>ok</p>");
+    const compilePosts = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePosts).toHaveLength(0);
+  }, 60_000);
+
+  it("does not keep the parent Node process alive while a warm compile worker is parked idle", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-exit-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    mkdirSync(join(dir, "downloads"));
+    const html = join(dir, "index.html");
+    const runner = join(dir, "run.mjs");
+    writeFileSync(
+      html,
+      `<!doctype html><html><head></head><body><main data-composition-id="main" data-start="0" data-width="320" data-height="180" data-duration="1"><p>exit</p></main></body></html>`,
+    );
+    const tsxApiUrl = pathToFileURL(createRequire(import.meta.url).resolve("tsx/esm/api")).href;
+    writeFileSync(
+      runner,
+      `import { register } from ${JSON.stringify(tsxApiUrl)};
+register();
+const { compileForRenderInWorker } = await import(${JSON.stringify(pathToFileURL(resolve(import.meta.dirname, "compileInWorker.ts")).href)});
+const r = await compileForRenderInWorker(${JSON.stringify(dir)}, ${JSON.stringify(html)}, ${JSON.stringify(join(dir, "downloads"))}, {}, { entry: ${JSON.stringify(REAL)} });
+if (!r.html.includes("<p>exit</p>")) process.exit(2);
+`,
+    );
+    const began = performance.now();
+    const child = spawnSync(process.execPath, [runner], {
+      cwd: resolve(import.meta.dirname, "../.."),
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    expect(child.stderr).toBe("");
+    expect(child.status).toBe(0);
+    // Must exit promptly after compile instead of waiting out the 60s idle TTL.
+    expect(performance.now() - began).toBeLessThan(10_000);
+  }, 20_000);
+
+  it("kills leftover child processes from a clean reusable compile when drained and avoids reusing busy workers", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-parked-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    const first = await compileForRenderInWorker(
+      "child-reusable",
+      "x.html",
+      dir,
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>ok</p>");
+    const pid = Number(readFileSync(join(dir, "child.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    // While the first compile's child is still alive, a second compile must not share its thread.
+    const postSpy = vi.spyOn(Worker.prototype, "postMessage");
+    cleanups.push(() => postSpy.mockRestore());
+    const second = await compileForRenderInWorker("env-probe", "x.html", dir, {}, { entry: FAKE });
+    expect(second.html).toBeTypeOf("string");
+    const compilePosts = postSpy.mock.calls.filter(
+      ([msg]) => (msg as { type?: string })?.type === "compile",
+    );
+    expect(compilePosts).toHaveLength(0);
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("child.pid")).toBe(""), {
+      timeout: 5_000,
+      interval: 100,
+    });
+  }, 15_000);
+
+  it("tracks and kills child processes spawned after a reusable compile has already returned", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-compile-late-child-"));
+    cleanups.push(() => rmSync(dir, { recursive: true, force: true }));
+    const running = (pidFile: string) =>
+      spawnSync("ps", ["-o", "stat=", "-p", readFileSync(join(dir, pidFile), "utf8")], {
+        encoding: "utf8",
+      })
+        .stdout.trim()
+        .replace(/^Z.*/, "");
+
+    await compileForRenderInWorker("child-after-result", "x.html", dir, {}, { entry: FAKE });
+    await vi.waitFor(() => expect(existsSync(join(dir, "late.pid"))).toBe(true), {
+      timeout: 5_000,
+      interval: 25,
+    });
+    const pid = Number(readFileSync(join(dir, "late.pid"), "utf8"));
+    cleanups.push(() => {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {}
+    });
+
+    await drainIdleCompileWorkers();
+    await vi.waitFor(() => expect(running("late.pid")).toBe(""), { timeout: 5_000, interval: 100 });
+  }, 15_000);
+
+  it("retries once on a fresh worker when a parked warm worker exits before answering", async () => {
+    const first = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(first.html).toBe("<p>first</p>");
+    const second = await compileForRenderInWorker(
+      "die-on-reuse",
+      "x.html",
+      "d",
+      {},
+      { entry: FAKE },
+    );
+    expect(second.html).toBe("<p>first</p>");
+  }, 15_000);
+
+  it("replaces a parked worker when process.env changes between compiles", async () => {
+    const prev = process.env.HYPERFRAMES_GSAP_BASE_URL;
+    cleanups.push(() => {
+      if (prev === undefined) delete process.env.HYPERFRAMES_GSAP_BASE_URL;
+      else process.env.HYPERFRAMES_GSAP_BASE_URL = prev;
+    });
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-a.invalid";
+    const first = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(first.html).toBe("https://cdn-a.invalid");
+
+    process.env.HYPERFRAMES_GSAP_BASE_URL = "https://cdn-b.invalid";
+    const second = await compileForRenderInWorker("env-probe", "x.html", "d", {}, { entry: FAKE });
+    expect(second.html).toBe("https://cdn-b.invalid");
+  }, 15_000);
 });

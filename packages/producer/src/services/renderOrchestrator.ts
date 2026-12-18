@@ -1471,6 +1471,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }): Promise<CaptureAttemptSummary[]> {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
@@ -1554,7 +1555,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
               verifyFirstSession: options.verifyFirstSession,
               prepareSession: options.prepareSession,
               onSessionUnprepared: options.onSessionUnprepared,
-              knownBrowserRssMb: attempts.length === 0 ? options.knownBrowserRssMb : undefined,
+              knownBrowserRssMb: attempt === 0 ? options.knownBrowserRssMb : undefined,
+              knownSoftwareGpuVerified:
+                attempt === 0 ? options.knownSoftwareGpuVerified : undefined,
             },
           );
           pushWorkerDedupPerfs(workerResults, options.dedupPerfs);
@@ -1610,7 +1613,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       // transient-looking `Target closed`. Rethrow immediately so cancellation
       // never burns a retry (or logs a misleading transient-failure warning) —
       // the caller's abort handling owns cancellation.
-      if (failure.kind === "cancelled") {
+      if (options.abortSignal?.aborted || failure.kind === "cancelled") {
         throw error;
       }
       // A drawElement self-verify breach (a parallel disk worker's sampled
@@ -3090,8 +3093,6 @@ export function isAppleGpuDiskCapture(args: {
 export function shouldStreamParallelCapture(args: {
   /** Router switch for this render — see isCaptureParallelStreamRouterEnabled. */
   routerEnabled: boolean;
-  /** True only when HF_CAPTURE_PARALLEL_STREAM was explicitly opted in. */
-  explicitOptIn?: boolean;
   workerCount: number;
   /** cfg.useDrawElement AFTER resolveConfig clamps. */
   useDrawElement: boolean;
@@ -3107,7 +3108,7 @@ export function shouldStreamParallelCapture(args: {
   const formatEligible =
     outputUsesH264Pipeline(args.outputFormat) ||
     args.outputFormat === "mov" ||
-    (args.outputFormat === "webm" && args.explicitOptIn === true);
+    args.outputFormat === "webm";
   return (
     args.routerEnabled &&
     args.workerCount > 1 &&
@@ -3331,6 +3332,7 @@ async function renderJob(
       },
     });
   } finally {
+    forgetWorkerPhases(job);
     await execution.dispose();
   }
 }
@@ -3734,7 +3736,9 @@ async function executeRenderPipeline(input: {
       projectDir,
       join(workDir, "compiled"),
       { width: outputWidth, height: outputHeight },
+      executionSignal,
     );
+    if (executionSignal.aborted) assertNotAborted();
     const probeResult = await observeRenderStage(
       observability,
       "browser_probe",
@@ -3861,6 +3865,7 @@ async function executeRenderPipeline(input: {
           page: probeSession.page,
           projectDir,
           compiledDir: join(workDir, "compiled"),
+          signal: executionSignal,
         });
         if (videoLayerPlan.videoId === undefined) {
           log.info(`[Render] Video layer passthrough off: ${videoLayerPlan.reason}`);
@@ -4995,7 +5000,6 @@ async function executeRenderPipeline(input: {
       outputFormat,
       streamingOk: shouldUseStreamingEncode(cfg, outputFormat, 1, job.duration),
       layeredOrEffectRoute: hasHdrContent || compiled.hasShaderTransitions,
-      explicitOptIn: captureOverrides.captureParallelStream === true,
     };
     const captureParallelStreamEligible = shouldStreamParallelCapture({
       routerEnabled: captureParallelStreamRouterEnabled,
@@ -5511,6 +5515,7 @@ async function executeRenderPipeline(input: {
             gopSize: deliveryEncoder.gopSize,
             pixelFormat: preset.pixelFormat,
             imageFormat: segmentImageFormat,
+            containerExtension: videoExt,
             useGpu: job.config.useGpu === true,
             // Device-scaled: the capture buffer, not the CSS composition size.
             outputWidth: captureCompositionWidth ?? width,
@@ -5562,6 +5567,8 @@ async function executeRenderPipeline(input: {
           candidateSegments = new Set<number>();
           const check = {
             expectedHash: segmentPlanHash,
+            segmentDir,
+            containerExtension: videoExt,
             totalFrames,
             segmentFrames,
             key: manifestKey,
@@ -5569,14 +5576,19 @@ async function executeRenderPipeline(input: {
           const stored = job.config.resumeSegments ? readSegmentManifest(segmentCacheDir) : null;
           const existing =
             stored && isUsableManifest(stored, check)
-              ? adoptSegments(stored, segmentCacheDir, segmentDir)
+              ? adoptSegments(stored, segmentCacheDir, segmentDir, videoExt)
               : null;
           if (existing) {
             completedSegments = await validateCompletedSegments(existing, {
               ...check,
               segmentDir,
-              probeFrames: (path) => probeSegmentFrameCount(path, extractMediaMetadata),
+              signal: executionSignal,
+              probeFrames: (path) =>
+                probeSegmentFrameCount(path, (p) =>
+                  extractMediaMetadata(p, { signal: executionSignal }),
+                ),
             });
+            assertNotAborted();
             const toRun = modesToRun(forcedScreenshot);
             segmentManifest.completed = existing.completed.filter(
               (entry) =>
@@ -5877,6 +5889,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 // The plan's forceScreenshot is per attempt (a retry forces
                 // it), so it outranks the mode resolved before the router.
                 parallelCaptureLabel: streamingPlan.forceScreenshot
@@ -6157,6 +6170,7 @@ async function executeRenderPipeline(input: {
                 dedupPerfs,
                 observedModes,
                 knownBrowserRssMb: captureCalibration?.estimate.browserRssMb,
+                knownSoftwareGpuVerified: captureCalibration?.estimate.softwareGpuVerified,
                 buildCaptureOptions: buildWorkerCaptureOptions,
                 createRenderVideoFrameInjector,
                 abortSignal: executionSignal,
@@ -6362,6 +6376,7 @@ async function executeRenderPipeline(input: {
         width: outputWidth,
         height: outputHeight,
       }),
+      { signal: executionSignal },
     );
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();

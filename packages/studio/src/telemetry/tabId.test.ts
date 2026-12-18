@@ -10,6 +10,8 @@ describe("tab id", () => {
     // The whole value of the property: every event from one page load must
     // carry the SAME id, or a burst still reads as several sources.
     const first = resolveTabId();
+    expect(typeof first).toBe("string");
+    expect(first.length).toBeGreaterThan(0);
     expect(resolveTabId()).toBe(first);
     expect(tabIdProperty()).toBe(first);
   });
@@ -36,7 +38,9 @@ describe("tab id", () => {
       setItem: (k: string) => void seen.push(`set:${k}`),
       removeItem: (k: string) => void seen.push(`remove:${k}`),
     });
-    resolveTabId();
+    const id = resolveTabId();
+    expect(typeof id).toBe("string");
+    expect(id.length).toBeGreaterThan(0);
     expect(seen).toEqual([]);
     vi.unstubAllGlobals();
   });

@@ -104,6 +104,34 @@ async function sessionErrors(
     { browserGpuMode: "software", playerReadyTimeout: 4_000 },
   );
   try {
+    let compResponseSeen = false;
+    session.page.on("response", (response) => {
+      if (
+        compResponseSeen ||
+        response.status() >= 400 ||
+        response.request().resourceType() !== "script" ||
+        !response.url().startsWith(`${server.url}/comp.js`)
+      ) {
+        return;
+      }
+      compResponseSeen = true;
+      // Run after initializeSession's own response listener marks comp.js served.
+      queueMicrotask(() => {
+        if ("comp.js" in files && files["comp.js"].includes("__runProjectScript")) {
+          void session.page
+            .evaluate(
+              "window.__projectScriptResponseSeen = true; if (typeof window.__runProjectScript === 'function') window.__runProjectScript();",
+            )
+            .catch(() => {});
+        } else if ("comp.js" in files) {
+          void session.page
+            .evaluate(
+              "var s = document.createElement('script'); s.src = 'comp.js?after-response=1'; document.body.appendChild(s);",
+            )
+            .catch(() => {});
+        }
+      });
+    });
     await initializeSession(session);
     for (let frame = 0; frame < frames; frame++)
       await captureFrameToBuffer(session, frame, frame / 30);
@@ -209,7 +237,8 @@ describe.concurrent("which uncaught errors fail a timeline that never registers"
       "a script file from the project throws",
       {
         "index.html": composition('<script src="comp.js"></script>'),
-        "comp.js": "function build() { var tl = null; tl.timeline(); }\nbuild();",
+        "comp.js":
+          "function build() { var tl = null; tl.timeline(); }\nvar ran = false; function run() { if (ran) return; ran = true; setTimeout(build, 0); }\nwindow.__runProjectScript = run; if (window.__projectScriptResponseSeen) run();",
       },
     ],
     [

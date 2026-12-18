@@ -15,6 +15,7 @@ import {
 import { realFilePath } from "./safePath.js";
 import { isPrivateProjectFileOff, realFilePathOff } from "./projectDisk.js";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import { inCredentialFolder } from "@hyperframes/parsers/private-path";
 import type { StudioApiAdapter } from "../types.js";
 
 export {
@@ -171,7 +172,7 @@ function inHomeAppData(projectDir: string, path: string): boolean {
   );
 }
 
-/** An existing file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
+/** A file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
 export const isPrivateOutsideFile = (projectDir: string, absPath: string): boolean =>
   privateOutside(projectDir, absPath, {
     realProjectDir: realFilePath(projectDir),
@@ -187,6 +188,8 @@ function privateOutside(projectDir: string, absPath: string, real: RealPaths): b
   return (
     isEnvOrGitPath(absPath) ||
     isEnvOrGitPath(real.realPath) ||
+    inCredentialFolder(absPath) ||
+    inCredentialFolder(real.realPath) ||
     inPrivateLocation(projectDir, absPath) ||
     inPrivateLocation(real.realProjectDir, real.realPath)
   );

@@ -285,7 +285,19 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 ## Document, CSS and scripts
 
-Source: `packages/lint/src/rules/core.ts`.
+Sources: `packages/lint/src/rules/core.ts` and `packages/lint/src/rules/rootPaths.ts`.
+
+### `import_map_invalid`
+
+**Warning.** The browser ignores an import map when its contents are invalid JSON.
+
+**Fix:** Use double quotes for property names and strings. Remove comments and trailing commas.
+
+### `root_path_missing_in_preview`
+
+**Warning.** A literal root-relative path in `fetch()`, `new URL()`, or a linked stylesheet can resolve during render but miss the project subpath in Studio preview.
+
+**Fix:** Make the path relative to the file that resolves it. For example, use `data/words.json` from the project entry page or `../assets/bg.png` from `styles/main.css`.
 
 ### `host_missing_composition_id`
 
@@ -471,7 +483,7 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 ### `gsap_function_value_hazard`
 
-**Error / warning.** A function-valued tween var reads transform-sensitive geometry, measures layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive reads and bad member access, warning otherwise.
+**Error / warning.** A function-valued tween var reads transform-sensitive geometry, reads computed style or layout at tween init, or accesses its first parameter (which is a number, not the element). Error for transform-sensitive geometry reads and bad member access, warning for non-geometry computed style or transform-invariant layout reads.
 
 **Fix:** Compute the value once at build time and pass a constant; for per-element logic use the second parameter: `(index, target) => ...`.
 
@@ -559,11 +571,23 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Define the variable in CSS, declare it in `data-composition-variables`, or add a `var(--x, #fff)` fallback.
 
+### `gsap_vars_array`
+
+**Error.** A `set`, `to`, `from` or `fromTo` call on `gsap` or a timeline gets its settings as an array, for example `gsap.set(el, [{ opacity: 0 }])`. GSAP reads the array index as a CSS property named `"0"`. While the element has no inline style this only logs a warning, but once it has any inline style the write throws, the script stops before the timeline is registered, and the composition cannot render. Array targets such as `gsap.set([a, b], { opacity: 0 })` and arrays inside the settings object such as `keyframes: [...]` are fine. The rule checks calls on `gsap`, `window.gsap` and on names that the script only ever binds to a timeline; calls on a property such as `this.tl` or `scene.tl` are not checked.
+
+**Fix:** Pass one settings object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`. Don't just drop the brackets around anything other than an object: GSAP reads a bare number such as `0.5` as a duration. For steps in sequence, use `keyframes: [...]` inside one settings object, or write one tween per step.
+
 ### `missing_gsap_plugin`
 
 **Error.** A tween uses a plugin-specific property such as `motionPath`, but the plugin is not loaded and registered, so core GSAP ignores the property.
 
 **Fix:** Load the plugin before the animation script and register it with `gsap.registerPlugin(...)`, or express the motion with core `x`/`y` tweens.
+
+### `gsap_loaded_after_use`
+
+**Error.** An inline script calls GSAP synchronously before its script has loaded. A later script tag, or one marked `async` or `defer`, cannot guarantee GSAP is ready for that call.
+
+**Fix:** Load GSAP with a blocking script before the inline call. A composition that inherits an already-loaded GSAP instance from its host can use that instance.
 
 ### `missing_gsap_script`
 
@@ -598,6 +622,34 @@ Or keep the element `visibility: hidden` until its draw tween starts.
 **Error / warning.** `getTotalLength()` is called on a path with no static `d` attribute, so it returns 0 and the dash animation dies. Error when no `d` assignment exists anywhere, warning when `d` is only assigned inside a function body.
 
 **Fix:** Assign the path's `d` synchronously at build time (top level, before measuring), or author a static `d` attribute in the HTML.
+
+## Animation performance
+
+Source: `packages/lint/src/rules/performance.ts`. `slow_scene_start` is the exception: `hyperframes check` measures it in a browser, and `hyperframes lint` never reports it.
+
+### `slow_scene_start`
+
+**Error from 1 second, warning over 300 ms.** Reported only by `hyperframes check`. During browser playback checks, a scene's own scripts blocked the page for this long in the first two seconds after entering it. Move expensive setup to load time, register readiness with `window.__hf.buildReady`, and reuse the result. The check skips WebGL compositions on software graphics and excludes framework work.
+
+### `perf_svg_sampling`
+
+**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them, and so does `if (stale) { points = sample(path); stale = false; }`. One sample per path per frame, such as the moving tip of each pen, is fine.
+
+### `perf_svg_stroke_setup`
+
+**Error.** A composition with at least 1,000 paths sets up individual `fromTo` stroke offsets in a path loop. On the first long seek, GSAP may read thousands of computed styles. For normalized paths with a known start, set `path.style.strokeDashoffset = "1"` and use `tl.to(path.style, { strokeDashoffset: 0, duration }, start)`. Compare a cold seek, a backward seek and a frame partway through a stroke.
+
+### `perf_layout_loop`
+
+**Error.** An animation loop writes a style that affects geometry before reading layout in the same iteration. Read the rectangles together, calculate the next positions, then write the styles together. Writing `transform` does not count.
+
+### `perf_reparse_loop`
+
+**Error.** A frame loop uses `innerHTML +=`, which rebuilds the subtree on each pass. Create nodes once and update their text or transforms.
+
+### `perf_canvas_readback`
+
+**Error.** A frame loop calls `getImageData(0, 0, canvas.width, canvas.height)` for each item. Share one buffer per frame or read only the needed region.
 
 ## Media elements
 
@@ -748,7 +800,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 **Warning.** A nested media element's `data-start` is ambiguous: composition-local or a legacy root-global timestamp, and the two read as different frames.
 
-**Fix:** Keep `data-start` composition-local, or mark the legacy basis with `data-hf-media-start-basis="global"`; otherwise convert to local time.
+**Fix:** Add `data-hf-media-start-basis="local"` to mark a nonzero composition-local `data-start` explicitly, or `data-hf-media-start-basis="global"` for a legacy root-global timestamp.
 
 ### `placeholder_media_url`
 
@@ -934,6 +986,14 @@ Source: `packages/lint/src/rules/adapters.ts`.
 **Error.** The composition uses Three.js but no Three.js script is loaded, so the 3D scene will not render.
 
 **Fix:** Add the Three.js `<script>` tag before the Three.js code.
+
+## Shaders
+
+### `shader_unbounded_cosine_pow`
+
+**Warning.** Lint detects a static GLSL pattern where `1.0 - dot(...)` can give `pow` a negative base if the dot product exceeds one.
+
+**Fix:** Clamp the dot product at both ends, for example `pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), exponent)`.
 
 ## Linked clips
 

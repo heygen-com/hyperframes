@@ -151,15 +151,25 @@ async function choose(value: string) {
     select.dispatchEvent(new Event("change", { bubbles: true }));
   });
 }
-it("requires explicit audience, uses the bound workspace and permits server-authoritative quota retries", async () => {
+const audience = () =>
+  host.querySelector<HTMLSelectElement>('[aria-label="Who can access"]')?.value;
+
+it("starts on anyone with the link, as Desktop does, uses the bound workspace and permits server-authoritative quota retries", async () => {
   await mount();
   expect(host.textContent).toContain("5 of 5 free share links used");
-  expect(button("Create share link")?.disabled).toBe(true);
-  expect(calls).toEqual([]);
-  await choose("public");
+  expect(audience()).toBe("public");
   expect(button("Create share link")?.disabled).toBe(false);
+  expect(calls).toEqual([]);
   await act(async () => button("Create share link")?.click());
   expect(calls).toEqual([{ action: "share", audience: "public", space: "team1" }]);
+});
+
+it("starts on the workspace's first allowed audience when anyone-with-the-link is not offered", async () => {
+  snapshot.spaces[0]!.audiences = ["invite", "private"];
+  await mount();
+  expect(audience()).toBe("invite");
+  await act(async () => button("Create share link")?.click());
+  expect(calls).toEqual([{ action: "share", audience: "invite", space: "team1" }]);
 });
 it("drains pending editor saves before creating or uploading", async () => {
   let resolveSave = () => {};
@@ -347,8 +357,8 @@ it("continues from a running browser login to fresh controls without refreshing 
   signedIn = true;
   await act(async () => vi.advanceTimersByTime(1000));
   expect(button("Sign in")).toBeUndefined();
-  expect(host.querySelector('[aria-label="Who can access"]')).not.toBeNull();
-  expect(button("Create share link")?.disabled).toBe(true);
+  expect(audience()).toBe("public");
+  expect(button("Create share link")?.disabled).toBe(false);
   expect(calls).toEqual([{ action: "login" }]);
 });
 
@@ -369,8 +379,8 @@ it.each(["snapshot", "poll"])(
     if (failureAt === "poll") await act(async () => vi.advanceTimersByTime(1000));
     restored = true;
     await act(async () => window.dispatchEvent(new Event("focus")));
-    expect(host.querySelector('[aria-label="Who can access"]')).not.toBeNull();
-    expect(button("Create share link")?.disabled).toBe(true);
+    expect(audience()).toBe("public");
+    expect(button("Create share link")?.disabled).toBe(false);
     expect(calls).toEqual([]);
   },
 );

@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, it, expect, vi } from "vitest";
 import {
-  ENCODER_PRESETS,
   appendLockedGopArgs,
   appendProresEncoderArgs,
   buildConcatArgs,
@@ -118,29 +117,17 @@ async function flushManagedProcessResolution(): Promise<void> {
   await Promise.resolve();
 }
 
-describe("ENCODER_PRESETS", () => {
-  it("has draft, standard, and high presets", () => {
-    expect(ENCODER_PRESETS).toHaveProperty("draft");
-    expect(ENCODER_PRESETS).toHaveProperty("standard");
-    expect(ENCODER_PRESETS).toHaveProperty("high");
-  });
+describe("getEncoderPreset quality tiers", () => {
+  it("resolves draft, standard, and high MP4 presets in descending CRF order", () => {
+    const draft = getEncoderPreset("draft", "mp4");
+    const standard = getEncoderPreset("standard", "mp4");
+    const high = getEncoderPreset("high", "mp4");
 
-  it("draft uses ultrafast preset with high CRF", () => {
-    expect(ENCODER_PRESETS.draft.preset).toBe("ultrafast");
-    expect(ENCODER_PRESETS.draft.quality).toBeGreaterThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.draft.codec).toBe("h264");
-  });
-
-  it("high uses the fast preset with low CRF for better quality", () => {
-    expect(ENCODER_PRESETS.high.preset).toBe("fast");
-    expect(ENCODER_PRESETS.high.quality).toBeLessThan(ENCODER_PRESETS.standard.quality);
-    expect(ENCODER_PRESETS.high.codec).toBe("h264");
-  });
-
-  it("standard uses the faster preset and sits between draft and high in quality", () => {
-    expect(ENCODER_PRESETS.standard.preset).toBe("faster");
-    expect(ENCODER_PRESETS.standard.quality).toBeGreaterThan(ENCODER_PRESETS.high.quality);
-    expect(ENCODER_PRESETS.standard.quality).toBeLessThan(ENCODER_PRESETS.draft.quality);
+    expect(draft).toMatchObject({ preset: "ultrafast", quality: 28, codec: "h264" });
+    expect(standard).toMatchObject({ preset: "faster", quality: 18, codec: "h264" });
+    expect(high).toMatchObject({ preset: "fast", quality: 15, codec: "h264" });
+    expect(draft.quality).toBeGreaterThan(standard.quality);
+    expect(standard.quality).toBeGreaterThan(high.quality);
   });
 });
 
@@ -893,8 +880,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("preserves quality values across formats", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
-      expect(getEncoderPreset(q, "webm").quality).toBe(ENCODER_PRESETS[q].quality);
+    for (const [q, expectedQuality] of [
+      ["draft", 28],
+      ["standard", 18],
+      ["high", 15],
+    ] as const) {
+      expect(getEncoderPreset(q, "mp4").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "webm").quality).toBe(expectedQuality);
+      expect(getEncoderPreset(q, "mov").quality).toBe(expectedQuality);
     }
   });
 
@@ -946,10 +939,14 @@ describe("getEncoderPreset", () => {
   });
 
   it("returns yuv444p for SDR mp4 when 4:4:4 chroma is requested", () => {
-    for (const q of ["draft", "standard", "high"] as const) {
+    for (const [q, expectedPreset] of [
+      ["draft", "ultrafast"],
+      ["standard", "faster"],
+      ["high", "fast"],
+    ] as const) {
       const preset = getEncoderPreset(q, "mp4", undefined, undefined, "444");
       expect(preset.codec).toBe("h264");
-      expect(preset.preset).toBe(ENCODER_PRESETS[q].preset);
+      expect(preset.preset).toBe(expectedPreset);
       expect(preset.pixelFormat).toBe("yuv444p");
     }
   });

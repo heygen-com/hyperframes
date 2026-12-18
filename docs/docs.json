@@ -1071,7 +1071,7 @@
           },
           {
             "label": "Download the app",
-            "href": "https://hyperframes.studio/studio/download?src=docs-footer"
+            "href": "https://hyperframes.studio/download?src=docs-footer"
           },
           {
             "label": "Blog",
@@ -1098,29 +1098,17 @@
       }
     ]
   },
-  "banner": {
-    "content": "**New** HyperFrames Studio is here: the free AI video editor, right in your browser. [Try it free →](https://hyperframes.studio/agent?send=1&src=docs-banner)",
-    "dismissible": true
-  },
   "navbar": {
     "links": [
       {
-        "label": "Desktop app",
-        "href": "https://hyperframes.studio/download"
-      },
-      {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
-      },
-      {
-        "type": "discord",
-        "href": "https://discord.gg/7uMDe3PwQn"
       }
     ],
     "primary": {
       "type": "button",
-      "label": "Open Studio",
-      "href": "https://hyperframes.studio/agent?send=1&src=docs-navbar"
+      "label": "Try it free",
+      "href": "https://hyperframes.studio/agent?src=docs-navbar"
     }
   },
   "redirects": [

@@ -19,13 +19,14 @@ export async function oversizedVideos(
   projectDir: string,
   compiledDir: string,
   canvas: { width: number; height: number },
+  signal?: AbortSignal,
 ): Promise<VideoElement[]> {
   const sized = await Promise.all(
     videos.map(async (video) => {
-      if (/^https?:\/\//i.test(video.src)) return false;
+      if (signal?.aborted || /^https?:\/\//i.test(video.src)) return false;
       try {
         const path = resolveProjectRelativeSrc(video.src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > canvas.width || height > canvas.height;
       } catch {
         return false; // extraction reports the unreadable source

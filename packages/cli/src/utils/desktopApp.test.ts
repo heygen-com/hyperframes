@@ -446,6 +446,7 @@ describe("agent hand-off", () => {
   afterEach(() => {
     if (dir) chmodSync(dir, 0o755);
     if (dir) rmSync(dir, { recursive: true, force: true });
+    dir = undefined;
   });
   const handoff = () => join(dir!, AGENT_HANDOFF_FILE);
 
