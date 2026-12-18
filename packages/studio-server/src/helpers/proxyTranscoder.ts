@@ -271,12 +271,13 @@ async function getCanonicalProxyCachePath(
   variant: ProxyVariant,
   box?: PreviewProxyBox,
   limitSeconds?: number,
+  fromSeconds?: number,
 ): Promise<string> {
   const key = fastCopyKey(
     source.sourcePath,
     checked,
     PROXY_PARAMS_VERSION,
-    keyVariant(variant, limitSeconds),
+    keyVariant(variant, limitSeconds, fromSeconds),
     await shrinkingBox(source.sourcePath, box),
   );
   const made = join(
@@ -300,6 +301,7 @@ export async function getProxyCachePath(
   variant: ProxyVariant = "h264",
   box?: PreviewProxyBox,
   limitSeconds?: number,
+  fromSeconds?: number,
 ): Promise<string> {
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   return getCanonicalProxyCachePath(
@@ -308,6 +310,7 @@ export async function getProxyCachePath(
     variant,
     box,
     limitSeconds,
+    fromSeconds,
   );
 }
 
@@ -319,8 +322,14 @@ function lengthArgs(seconds: number | undefined): string[] {
   return seconds === undefined ? [] : ["-t", String(seconds)];
 }
 
-function keyVariant(variant: ProxyVariant, limitSeconds: number | undefined): string {
-  return limitSeconds === undefined ? variant : `${variant}@${limitSeconds}s`;
+function keyVariant(variant: ProxyVariant, limitSeconds?: number, fromSeconds?: number): string {
+  if (limitSeconds === undefined) return variant;
+  return fromSeconds ? `${variant}@${fromSeconds}-${limitSeconds}s` : `${variant}@${limitSeconds}s`;
+}
+
+export function proxyWindowStart(usedFromSeconds: number): number | undefined {
+  const from = Math.floor((usedFromSeconds - 1) / PROXY_CHUNK_SECONDS) * PROXY_CHUNK_SECONDS;
+  return from >= PROXY_CHUNK_SECONDS ? from : undefined;
 }
 
 export async function proxyWindowSeconds(
@@ -487,8 +496,13 @@ const inFlight = new Map<string, { promise: Promise<string>; job: ProxyJob }>();
 // A sized ask takes a sized copy of the same file that covers it, being made or made in this process, so a clip's
 // tile, preview and thumbnails share one ffmpeg. The whole-size copy never stands in: a sized ask exists to avoid it.
 
-const copySourceKey = (path: string, version: string, variant: ProxyVariant, limit?: number) =>
-  [path, version, keyVariant(variant, limit)].join("\0");
+const copySourceKey = (
+  path: string,
+  version: string,
+  variant: ProxyVariant,
+  limit?: number,
+  from?: number,
+) => [path, version, keyVariant(variant, limit, from)].join("\0");
 
 const covers = (made: PreviewProxyBox | undefined, asked: PreviewProxyBox | undefined): boolean =>
   made !== undefined &&
@@ -951,6 +965,9 @@ async function keptPieces(
 const removeAll = (paths: string[]) => Promise.all(paths.map((path) => rm(path, { force: true })));
 
 const KEYFRAME_EVERY_SECOND_ARGS = ["-force_key_frames", "expr:gte(t,n_forced*1)"];
+const WINDOW_TIMESCALE_ARGS = ["-video_track_timescale", "90000"];
+const holdFirstFrame = (seconds: number) =>
+  `trim=end_frame=1,setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=${seconds},fps=1`;
 // Fixed recipe (a change bumps PROXY_PARAMS_VERSION); passthrough stops mp4 repeating frames up to 1000 a second.
 const H264_ARGS = [
   "-c:v",
@@ -1149,6 +1166,7 @@ async function runFfmpeg(
   signal: AbortSignal,
   onProgress: (progress: ProxyProgress) => void,
   isBackground: () => boolean = () => false,
+  fromSeconds?: number,
 ): Promise<void> {
   const metadata = await probeMediaMetadata(
     source.path,
@@ -1181,6 +1199,10 @@ async function runFfmpeg(
   const gate = keepsAlpha ? ALPHA_PIECE_GATE : UNGATED;
   const encode: EncodeFn = async (target, range, pieceSignal, onEncoded) => {
     const threads = String(proxyEncodeThreads(keepsAlpha && range ? gate.size : 1));
+    // An mp4 piece before the window holds its first frame at 1 fps: one frame decoded, not the whole piece. Every
+    // piece of a windowed mp4 shares one timescale, or the join refuses the 1 fps pieces' timestamps.
+    const windowed = fromSeconds !== undefined && !keepsAlpha;
+    const held = windowed && range && range.startSeconds + range.lengthSeconds <= fromSeconds;
     await withBoundInput(source, (inputPath, extraFd) =>
       spawnFfmpeg(
         ffmpegPath,
@@ -1200,11 +1222,12 @@ async function runFfmpeg(
           ...(range ? [] : soundMap),
           ...lengthArgs(range?.lengthSeconds ?? limitSeconds),
           "-vf",
-          videoFilter,
+          held ? `${videoFilter},${holdFirstFrame(range.lengthSeconds)}` : videoFilter,
           "-filter_threads",
           threads,
-          ...KEYFRAME_EVERY_SECOND_ARGS,
+          ...(held ? [] : KEYFRAME_EVERY_SECOND_ARGS),
           ...(keepsAlpha ? VP8_ARGS : H264_ARGS),
+          ...(windowed ? WINDOW_TIMESCALE_ARGS : []),
           "-threads",
           threads,
           target,
@@ -1493,7 +1516,14 @@ function spawnFfmpeg(
 async function transcodeToCache(
   job: ProxyJob,
   projectDir: string,
-  ...rest: [string, string, ProxyVariant, PreviewProxyBox | undefined, number | undefined]
+  ...rest: [
+    string,
+    string,
+    ProxyVariant,
+    PreviewProxyBox | undefined,
+    number | undefined,
+    number | undefined,
+  ]
 ): Promise<string> {
   const claims = claimsHeld(projectDir);
   try {
@@ -1512,6 +1542,7 @@ async function makeCopy(
   variant: ProxyVariant,
   box: PreviewProxyBox | undefined,
   limitSeconds: number | undefined,
+  fromSeconds: number | undefined,
 ): Promise<string> {
   await acquireSlot(job);
   try {
@@ -1539,7 +1570,7 @@ async function makeCopy(
       const contentKey = contentCopyKey(
         copied.bytesHash,
         PROXY_PARAMS_VERSION,
-        keyVariant(variant, limitSeconds),
+        keyVariant(variant, limitSeconds, fromSeconds),
         box,
       );
       const { target, contentIndex, made } = await copyTarget(
@@ -1580,25 +1611,39 @@ async function makeCopy(
       hold(target);
       pathsInUse.add(target);
       try {
-        await (variant === "audio" ? copySoundTrack : runFfmpeg)(
-          {
-            path: checkedPath,
-            from: absoluteSourcePath,
-            head,
-            openBoundInput,
-            stillChecked: async () => {
-              if (!(await isStill())) throw sourceChanged();
-            },
+        const input: CheckedInput = {
+          path: checkedPath,
+          from: absoluteSourcePath,
+          head,
+          openBoundInput,
+          stillChecked: async () => {
+            if (!(await isStill())) throw sourceChanged();
           },
-          tempPath,
-          chunks,
-          variant,
-          box,
-          limitSeconds,
-          job.abandoned.signal,
-          (progress) => reportProgress(job, progress),
-          () => (job.background || isPlaybackActive()) && !job.priority,
-        );
+        };
+        const progress = (made: ProxyProgress) => reportProgress(job, made);
+        await (variant === "audio"
+          ? copySoundTrack(
+              input,
+              tempPath,
+              chunks,
+              variant,
+              box,
+              limitSeconds,
+              job.abandoned.signal,
+              progress,
+            )
+          : runFfmpeg(
+              input,
+              tempPath,
+              chunks,
+              variant,
+              box,
+              limitSeconds,
+              job.abandoned.signal,
+              progress,
+              () => (job.background || isPlaybackActive()) && !job.priority,
+              fromSeconds,
+            ));
         await renameWithRetryAsync(tempPath, target);
         await filed();
         handOut(target);
@@ -1717,8 +1762,15 @@ async function lookUpCopy(
     variant,
     copyBox,
     options.limitSeconds,
+    options.fromSeconds,
   );
-  const sourceKey = copySourceKey(source.sourcePath, version, variant, options.limitSeconds);
+  const sourceKey = copySourceKey(
+    source.sourcePath,
+    version,
+    variant,
+    options.limitSeconds,
+    options.fromSeconds,
+  );
   const made = await claimMadeCopy(source.projectDir, cachePath, sourceKey, copyBox);
   const cached = made.release;
   try {
@@ -1793,6 +1845,7 @@ function startProxyJob(
     variant,
     box,
     options.limitSeconds,
+    options.fromSeconds,
   )
     .then((path) => {
       if (box)
@@ -1884,8 +1937,9 @@ export async function resolveProxies(
     variant: ProxyVariant;
     box?: PreviewProxyBox;
     limitSeconds?: number;
+    fromSeconds?: number;
   }>,
-  onSettled: (index: number) => void = () => {},
+  onSettled: (index: number, result: PromiseSettledResult<string>) => void = () => {},
   onProgress: (index: number, progress: ProxyProgress) => void = () => {},
   signal?: AbortSignal,
 ): Promise<PromiseSettledResult<string>[]> {
@@ -1903,16 +1957,17 @@ export async function resolveProxies(
   let next = 0;
   const worker = async (): Promise<void> => {
     for (let index = next++; index < sources.length; index = next++) {
-      const { sourcePath, variant, box, limitSeconds } = sources[index]!;
+      const { sourcePath, variant, box, limitSeconds, fromSeconds } = sources[index]!;
       results[index] = await resolveProxy(projectDir, sourcePath, variant, box, {
         limitSeconds,
+        fromSeconds,
         onProgress: (progress) => onProgress(index, progress),
         signal,
       }).then(
         (value) => ({ status: "fulfilled", value }),
         (reason: unknown) => ({ status: "rejected", reason }),
       );
-      onSettled(index);
+      onSettled(index, results[index]!);
     }
   };
   const workers = Math.min(MAX_CONCURRENT_TRANSCODES, sources.length);
@@ -2035,6 +2090,7 @@ async function makeStill(
 export interface ResolveProxyOptions {
   checkedSource?: BigIntStats;
   limitSeconds?: number;
+  fromSeconds?: number;
   /** How long this caller waits for a copy still being made (never for the lookup); then `ProxyWaitTimeoutError`. */
   waitMs?: number;
   priority?: boolean;

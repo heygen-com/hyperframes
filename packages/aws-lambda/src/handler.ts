@@ -13,7 +13,7 @@
 
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { availableParallelism, tmpdir } from "node:os";
-import { basename, join } from "node:path";
+import { extname, join } from "node:path";
 import { GetAccountSettingsCommand, InvokeCommand, LambdaClient } from "@aws-sdk/client-lambda";
 import { S3Client } from "@aws-sdk/client-s3";
 import {
@@ -908,7 +908,8 @@ async function downloadChunkObjects(
         throw new Error(`[handler] chunk URI at index ${i} is empty`);
       }
       const { key } = parseS3Uri(uri);
-      const localPath = join(chunksDir, basename(key));
+      const ext = key.endsWith(".tar.gz") ? ".tar.gz" : extname(key);
+      const localPath = join(chunksDir, `chunk-${pad(i)}${ext}`);
       await downloadS3ObjectToFile(s3, uri, localPath);
       if (format === "png-sequence") {
         const dirPath = join(chunksDir, `frames-${pad(i)}`);

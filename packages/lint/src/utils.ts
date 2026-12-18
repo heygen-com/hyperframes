@@ -5,6 +5,7 @@ import { Parser } from "htmlparser2";
 import { parse, type CallExpression, type Comment, type Program } from "acorn";
 import { base, recursive, simple } from "acorn-walk";
 import { readClipTiming } from "@hyperframes/parsers/composition-contract";
+import { spansOverlap } from "@hyperframes/parsers/time-spans";
 
 export type OpenTag = {
   raw: string;
@@ -275,7 +276,7 @@ export function mediaWindowsOverlap(
   b: { start: number; end: number } | null,
 ): boolean {
   if (!a || !b) return true;
-  return a.start < b.end && b.start < a.end;
+  return spansOverlap(a.start, a.end, b.start, b.end);
 }
 
 /** Read an HTML attribute using browser-equivalent character-reference decoding. */

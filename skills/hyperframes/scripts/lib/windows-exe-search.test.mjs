@@ -19,9 +19,12 @@ import { afterEach, test } from "node:test";
 const VAR = "NoDefaultCurrentDirectoryInExePath";
 const here = dirname(fileURLToPath(import.meta.url));
 const skillsRoot = resolve(here, "../../..");
-const guards = ["hyperframes/scripts/lib", "media-use/scripts/lib", "figma/scripts/lib"].map(
-  (dir) => join(skillsRoot, dir, "windows-exe-search.mjs"),
-);
+const guards = [
+  "hyperframes/scripts/lib",
+  "media-use/scripts/lib",
+  "figma/scripts/lib",
+  "community/agent-wrapped/scripts/lib",
+].map((dir) => join(skillsRoot, dir, "windows-exe-search.mjs"));
 const realPlatform = process.platform;
 const realValue = process.env[VAR];
 const realPath = process.env.PATH;
