@@ -24,7 +24,7 @@ export function slideshowIslandRegex(flags = "i"): RegExp {
   // `type = "..."` is valid HTML; spacing must not make present lose the deck.
   const htmlWhitespace = "[\\t\\n\\f\\r ]*";
   return new RegExp(
-    `<script[^>]*type${htmlWhitespace}=${htmlWhitespace}["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/script${htmlWhitespace}>`,
+    `<script(?=[\\t\\n\\f\\r >])[^>]*[\\t\\n\\f\\r ]type${htmlWhitespace}=${htmlWhitespace}["']${escaped}["'][^>]*>([\\s\\S]*?)<\\/script${htmlWhitespace}>`,
     flags,
   );
 }
@@ -36,13 +36,13 @@ interface SceneRange {
 }
 
 const ISLAND_TYPE_ATTR = new RegExp(
-  `type[\\t\\n\\f\\r ]*=[\\t\\n\\f\\r ]*["']${SLIDESHOW_ISLAND_TYPE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`,
+  `[\\t\\n\\f\\r ]type[\\t\\n\\f\\r ]*=[\\t\\n\\f\\r ]*["']${SLIDESHOW_ISLAND_TYPE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`,
   "i",
 );
 
 /** Group 1 of `slideshowIslandRegex("i").exec(html)`, reading each `<script` start tag once instead of backtracking per opener. */
 function slideshowIslandJson(html: string): string | null {
-  for (const tag of html.matchAll(/<script[^>]*>?/gi)) {
+  for (const tag of html.matchAll(/<script(?=[\t\n\f\r >])[^>]*>?/gi)) {
     if (!tag[0].endsWith(">")) return null;
     if (!ISLAND_TYPE_ATTR.test(tag[0])) continue;
     const bodyStart = tag.index + tag[0].length;
