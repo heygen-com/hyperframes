@@ -66,6 +66,7 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
       join(assets, "whole.mp4"),
     ]);
     breakVideoChunkAt(join(assets, "whole.mp4"), join(assets, "stops-late.mp4"), 0.7);
+    breakVideoChunkAt(join(assets, "whole.mp4"), join(assets, "stops-midway.mp4"), 0.55);
     breakVideoChunkAt(join(assets, "whole.mp4"), join(assets, "stops-early.mp4"), 0.25);
     generate([...picture, "-t", "7", ...h264, join(assets, "seven-seconds.mkv")]);
     generate([
@@ -85,13 +86,23 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  async function gateFor(file: string, framesCounted?: number): Promise<void> {
+  async function gateFor(
+    file: string,
+    framesCounted?: number,
+    extractCacheDir?: string,
+  ): Promise<void> {
     const html =
       `<div id="root" data-composition-id="root" data-start="0" data-duration="10" data-width="160" data-height="90">` +
       `<video id="clip" src="assets/${file}" muted data-start="0" data-duration="10"></video></div>`;
     const videos = parseVideoElements(html);
     const outputDir = mkdtempSync(join(projectDir, "frames-"));
-    const result = await extractAllVideoFrames(videos, projectDir, { fps: FPS, outputDir });
+    const result = await extractAllVideoFrames(
+      videos,
+      projectDir,
+      { fps: FPS, outputDir },
+      new AbortController().signal,
+      { extractCacheDir },
+    );
     expect(result.errors).toEqual([]);
     const reports = computeVideoFrameCoverage(videos, result.extracted, FPS).map((report) =>
       framesCounted === undefined
@@ -124,8 +135,37 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
       failures: [{ kind: "truncated_decode", count: 1 }],
     });
     expect(String(failure)).toMatch(
-      /Video "clip" stops playing at [78]\.\d s of its 12\.0 s: the file is damaged after that point\. Re-export or re-upload it\.$/,
+      /Video "clip" stops playing at [78]\.\d s of its 12\.0 s \(2\d\d of 300 frames delivered\): the file is damaged after that point\. Re-export or re-upload it\.$/,
     );
+  }, 120_000);
+
+  // Guards: a clip at or under the share a fresh extraction re-measures and passes being failed for good.
+  it("names the file only above the 60% share a fresh extraction re-measures", async () => {
+    const atTheShare = await gateFor("stops-midway.mp4", 180).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(isVideoFrameCoverageError(atTheShare)).toBe(true);
+
+    const aboveTheShare = await gateFor("stops-midway.mp4", 181).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(aboveTheShare).toMatchObject({ code: "VIDEO_SOURCE_UNRENDERABLE", retryable: false });
+    expect(String(aboveTheShare)).toContain("(181 of 300 frames delivered)");
+  }, 120_000);
+
+  // Guards: frames read back from the extraction cache, which a fresh extraction would re-measure and pass, being failed for good.
+  it("keeps the coverage error for a re-measurable source read back from the extraction cache", async () => {
+    const extractCacheDir = mkdtempSync(join(projectDir, "cache-"));
+    await expect(gateFor("stops-early.mp4", undefined, extractCacheDir)).resolves.toBeUndefined();
+
+    const failure = await gateFor("stops-early.mp4", undefined, extractCacheDir).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(isVideoFrameCoverageError(failure)).toBe(true);
+    expect(String(failure)).toMatch(/captured 9\d of expected 300 frames/);
   }, 120_000);
 
   // Guards: a file whose audio is longer than its video being called damaged.

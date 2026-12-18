@@ -19,12 +19,15 @@ const SECONDS_READ_BEFORE_THE_STOP = 1;
 const SECONDS_READ_PAST_THE_STOP = 2;
 const STRAIGHT_READ_TIMEOUT_MS = 30_000;
 const MAX_STOPS_NAMED = 3;
+const SHARE_OF_FRAMES_A_FRESH_EXTRACTION_REMEASURES_AND_PASSES = 0.6;
 
 interface VideoDecodeStop {
   videoId: string;
   srcPath: string;
   stopSeconds: number;
   playsToSeconds: number;
+  framesDelivered: number;
+  framesExpected: number;
 }
 
 const oneDecimal = (seconds: number) => seconds.toFixed(1);
@@ -32,7 +35,8 @@ const oneDecimal = (seconds: number) => seconds.toFixed(1);
 function decodeStopWords(stop: VideoDecodeStop): string {
   return (
     `Video "${stop.videoId}" stops playing at ${oneDecimal(stop.stopSeconds)} s of its ` +
-    `${oneDecimal(stop.playsToSeconds)} s: the file is damaged after that point. ` +
+    `${oneDecimal(stop.playsToSeconds)} s (${stop.framesDelivered} of ${stop.framesExpected} frames ` +
+    `delivered): the file is damaged after that point. ` +
     `Re-export or re-upload it.`
   );
 }
@@ -115,6 +119,10 @@ async function decodeStopOf(
   signal?: AbortSignal,
 ): Promise<VideoDecodeStop | null> {
   if (entry.deferredRange || report.capturedFrames === 0 || !report.source) return null;
+  const remeasuredWhenFresh =
+    report.capturedFrames <=
+    report.expectedFrames * SHARE_OF_FRAMES_A_FRESH_EXTRACTION_REMEASURES_AND_PASSES;
+  if (remeasuredWhenFresh) return null;
   const stopSeconds = video.mediaStart + report.capturedFrames / fpsToNumber(toFps(fps));
   if (!(await fileIsDamagedAt(entry, stopSeconds, report.source.readsTo, signal))) return null;
   return {
@@ -122,6 +130,8 @@ async function decodeStopOf(
     srcPath: entry.srcPath,
     stopSeconds,
     playsToSeconds: resolvePlayableVideoDuration(entry.metadata),
+    framesDelivered: report.capturedFrames,
+    framesExpected: report.expectedFrames,
   };
 }
 
