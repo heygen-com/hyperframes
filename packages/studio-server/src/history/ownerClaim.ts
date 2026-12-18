@@ -124,7 +124,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
         // A dead claimant may have lost its marker. Detach only its unique path and verify before deletion.
         if (!dead && !(await owns())) return;
         if (!(await releaseRecords(path, owner, published))) return;
-        const released = dir + "-" + randomUUID() + ".released";
+        const released = dir + "-" + (dead ? randomUUID() : token) + ".released";
         await fs.rename(path, released);
         finished = true;
         await discard(released, token, owner);
@@ -140,25 +140,18 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
 
 export type OwnerClaim = ReturnType<typeof holder>;
 
-async function current(dir: string) {
+async function readClaim(dir: string) {
+  let entries;
   try {
     if (!(await fs.lstat(dir)).isDirectory()) throw new Error("Expected a history claim directory");
-    return await fs.readdir(dir);
+    entries = await fs.readdir(dir);
   } catch (error) {
-    if (code(error) === "ENOENT") return;
+    if (missing(error)) return;
     throw error;
   }
-}
-
-async function readClaim(dir: string) {
-  const entries = await current(dir);
-  if (!entries) return;
   const [name] = entries;
-  if (!name) {
-    await removeEmpty(dir);
-    return;
-  }
-  if (entries.length !== 1 || !/^[^-]*-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(name))
+  if (!name) await removeEmpty(dir);
+  else if (entries.length !== 1 || !/^[^-]*-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(name))
     throw new Error("Unexpected entries in " + dir);
   return name;
 }
@@ -174,6 +167,27 @@ async function existingOwner(dir: string, owner: Owner) {
   }
   if (await owner.live(join(dir, name, "token"), pid)) return pid;
   await holder(dir, name, owner).close(true);
+}
+
+async function discardStale(dir: string, token: string, owner: Owner) {
+  const pid = token.match(/^(\d+)-[\da-f-]{36}$/)?.[1];
+  if (pid && !(await owner.live(dir, Number(pid)))) await discard(dir, token, owner);
+}
+
+async function sweep(home: string, owner: Owner) {
+  const sibling = /^owner\.(?:pid-(\d+)-[\da-f]{24}|claim-(?:\d+-)?[\da-f-]{36}\.released)$/;
+  for (const name of await fs.readdir(home)) {
+    const match = sibling.exec(name);
+    if (!match) continue;
+    const dir = join(home, name);
+    if (!(await fs.lstat(dir)).isDirectory()) continue;
+    const draft = match[1];
+    if (draft && (await owner.live(dir, Number(draft)))) continue;
+    const marker = join(dir, "token");
+    const token = draft ? await readClaim(dir) : await owner.read(marker).catch(() => null);
+    if (token) await discardStale(draft ? join(dir, token) : dir, token, owner);
+    await removeEmpty(dir);
+  }
 }
 
 export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | number> {
@@ -196,6 +210,7 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
     if (owner.start) await fs.writeFile(join(path, "token.start"), owner.start, { flag: "wx" });
     const busy = await existingOwner(dir, owner);
     if (busy !== undefined) return busy;
+    await sweep(home, owner).catch(() => undefined);
     try {
       await fs.rename(draft, dir);
     } catch (error) {

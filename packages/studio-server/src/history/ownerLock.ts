@@ -169,12 +169,9 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 
 type Attempt = "claimed" | "retry" | "wait";
 
-async function attemptClaim(
-  claim: OwnerClaim,
-  file: string,
-  urlFile: string,
-  deadline: number,
-): Promise<Attempt> {
+type Request = { file: string; urlFile: string; deadline: number; url?: string };
+async function attemptClaim(claim: OwnerClaim, request: Request): Promise<Attempt> {
+  const { file, urlFile, deadline } = request;
   if (await claim.publish()) return "claimed";
   const pid = await ownerOf(file);
   if (pid === null) return "retry";
@@ -199,7 +196,7 @@ export async function takeHistoryOwnership(
   for (;;) {
     let next: Attempt | (() => Promise<void>) = "wait";
     try {
-      next = await reserveOrBusy(home, file, urlFile, deadline, url);
+      next = await reserveOrBusy(home, { file, urlFile, deadline, url });
       if (typeof next === "function") return next;
     } catch (error) {
       if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
@@ -208,22 +205,17 @@ export async function takeHistoryOwnership(
   }
 }
 
-async function reserveOrBusy(
-  home: string,
-  file: string,
-  urlFile: string,
-  deadline: number,
-  url?: string,
-): Promise<Attempt | (() => Promise<void>)> {
+async function reserveOrBusy(home: string, request: Request) {
+  const { file, urlFile, deadline } = request;
   try {
     const time = await processStart(process.pid);
     const start = time && `${process.pid}\n${time}`;
     const owner = { file, urlFile, start, pid: ownerOf, read: readPlainFile, live: holdsLock };
     const claim = await reserve(home, owner);
-    if (typeof claim !== "number") return await takeReserved(claim, file, urlFile, deadline, url);
+    if (typeof claim !== "number") return await takeReserved(claim, request);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
-    return "wait";
+    return "wait" as const;
   } catch (error) {
     if (mayOnlyRead(error)) {
       const pid = await ownerOf(file);
@@ -234,16 +226,11 @@ async function reserveOrBusy(
   }
 }
 
-async function takeReserved(
-  claim: OwnerClaim,
-  file: string,
-  urlFile: string,
-  deadline: number,
-  url: string | undefined,
-): Promise<Attempt | (() => Promise<void>)> {
+async function takeReserved(claim: OwnerClaim, request: Request) {
+  const { file, urlFile, url } = request;
   let held = false;
   try {
-    const next = await attemptClaim(claim, file, urlFile, deadline);
+    const next = await attemptClaim(claim, request);
     if (next !== "claimed") return next;
     if (claim.start) await claim.record(file + ".start", claim.start);
     if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))

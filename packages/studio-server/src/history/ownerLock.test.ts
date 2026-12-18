@@ -1110,3 +1110,31 @@ it("omits an unknown PID when the collision winner has closed", async () => {
     /^This project's history is open in another process\.$/,
   );
 });
+
+it("sweeps dead drafts and released claims without touching live or unrelated siblings", async () => {
+  const home = newHome();
+  const dead = "2147483646";
+  const uuid = "00000000-0000-0000-0000-000000000000";
+  const draft = (pid: string) => join(home, "owner.pid-" + pid + "-" + "a".repeat(24));
+  const released = (pid: string) => join(home, `owner.claim-${pid}-${uuid}.released`);
+  const keep = [
+    draft(String(process.pid)),
+    released(String(process.pid)),
+    join(home, "owner.pid-2147483646-notes"),
+  ];
+  for (const path of [draft(dead), released(dead), ...keep]) mkdirSync(path);
+  mkdirSync(join(draft(dead), dead + "-" + uuid));
+  writeFileSync(join(draft(dead), dead + "-" + uuid, "token"), dead + "-" + uuid);
+  writeFileSync(join(released(dead), "token"), dead + "-" + uuid);
+  const previous = join(home, `owner.claim-${uuid}.released`);
+  mkdirSync(previous);
+  writeFileSync(join(previous, "token"), dead + "-" + uuid);
+  writeFileSync(join(released(String(process.pid)), "token"), process.pid + "-" + uuid);
+  const release = await takeHistoryOwnership(home, 0);
+  await release();
+  expect(
+    readdirSync(home)
+      .map((name) => join(home, name))
+      .sort(),
+  ).toEqual(keep.sort());
+});
