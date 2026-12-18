@@ -100,6 +100,6 @@ Batch rules:
 - `--batch-concurrency` defaults to `1`. Raise it conservatively because each render already uses workers.
 - `--batch-fail-fast` stops scheduling after the first failure. Without it, independent rows keep running and failures remain visible in the manifest.
 - `--strict-variables` validates every row before rendering and aborts before output when the declared variable contract is violated.
-- `--json` emits progress events suitable for agents and CI.
+- `--json` suppresses per-frame progress events and emits a single final `batch-complete` JSON document suitable for agents and CI.
 
 The command writes `manifest.json` in the common output directory and updates it throughout the run. It records each row's variables, status, output, error, and timing. Completion means the manifest has no failed rows and every completed output exists, is non-empty, and has a plausible duration.
