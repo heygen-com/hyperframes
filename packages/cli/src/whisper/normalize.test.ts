@@ -260,6 +260,18 @@ How are you
     expect(loadTranscript(tmpFile("multiline.srt", srt)).words[0]?.text).toMatch(/^First\s+line$/);
   });
 
+  it("keeps a partial timestamp line and its tail in the original SRT cue", () => {
+    const srt = "00:00:01,000 --> 00:00:02,000\nFirst\n \n00:00:03,000 --> a note\ntail";
+    expect(loadTranscript(tmpFile("partial.srt", srt)).words).toEqual([
+      {
+        text: expect.stringMatching(/^First\s+00:00:03,000 --> a note tail$/),
+        start: 1,
+        end: 2,
+        id: "w0",
+      },
+    ]);
+  });
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 

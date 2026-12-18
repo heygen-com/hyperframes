@@ -203,11 +203,13 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
 
 function parseSrt(content: string): Word[] {
   // With spaces or tabs between cues the next timestamp can leak into the text.
-  // Only split on padding before a cue header, keeping multiline phrases intact.
+  // Only split on padding before a complete time range, keeping multiline phrases intact.
   const blocks = content
     .replace(/\r\n?/g, "\n")
     .trim()
-    .split(/\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+[,.]\d+[ \t]*-->)/);
+    .split(
+      /\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+[,.]\d+[ \t]*-->[ \t]*\d+:\d+:\d+[,.]\d+(?:[ \t\n]|$))/,
+    );
   const words: Word[] = [];
 
   for (const block of blocks) {
