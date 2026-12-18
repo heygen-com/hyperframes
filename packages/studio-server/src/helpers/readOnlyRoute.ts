@@ -2,7 +2,6 @@ import type { Context, Env, Handler, Hono } from "hono";
 
 const readOnly = new WeakSet<Handler<Env, string>>();
 
-/** Declares a route whose handler changes no project file; a route declared any other way counts as writing. */
 export function readOnlyRoute<P extends string>(
   api: Hono,
   method: "post" | "put" | "delete",
