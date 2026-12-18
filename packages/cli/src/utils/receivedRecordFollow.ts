@@ -8,8 +8,11 @@ import {
   fileIdentity,
   filesListedInFolder,
   keptHashesAroundAsync,
+  markReceivedUnsettled,
   mayHoldLoadedFiles,
   receivedLinesAtOrAbove,
+  settleReceived,
+  unsettledReceived,
 } from "./privateProjectFile.js";
 import { contentHash, contentHashAsync, hashable, readReceivedContent } from "./receivedContent.js";
 import { isMediaFontOrImage, isMediaName } from "./receivedRender.js";
@@ -184,15 +187,40 @@ export async function plannedReceivedChange(
 }
 
 /** False when the received content cannot be read; it is then left as it is. */
-async function keepLeftContent(change: ReceivedChange): Promise<boolean> {
-  const hashes = [...change.leaving.values()].flat().flatMap((left) => left.hash ?? []);
+async function keepHashes(root: string, hashes: string[]): Promise<boolean> {
   if (hashes.length === 0) return true;
-  if (!readReceivedContent(change.root).readable) return false;
-  await changeReceivedRecordAsync(change.root, (files, content) => {
+  if (!readReceivedContent(root).readable) return false;
+  await changeReceivedRecordAsync(root, (files, content) => {
     hashes.forEach((hash) => content.hashes.add(hash));
     return files.size === 0;
   });
   return true;
+}
+
+const keepLeftContent = (change: ReceivedChange): Promise<boolean> =>
+  keepHashes(
+    change.root,
+    [...change.leaving.values()].flat().flatMap((left) => left.hash ?? []),
+  );
+
+const isListed = (path: string): boolean =>
+  receivedLinesAtOrAbove(dirname(path)).some(({ folder, lines }) =>
+    lines.some((line) => line.normalize("NFC") === keyIn(folder, path)),
+  );
+
+/** Before a Studio save, keeps what each listed file holds now, so an undo that puts it back finds it received. */
+export async function keepListedContentBeforeSave(
+  projectDir: string,
+  paths: string[],
+): Promise<void> {
+  const hashes: string[] = [];
+  for (const path of paths) {
+    if (isMediaName(path) || !isListed(path)) continue;
+    const hash = await contentHashAsync(path);
+    if (hash !== null) hashes.push(hash);
+  }
+  if (!(await keepHashes(registryRoot(projectDir), hashes)))
+    throw new Error("Could not read the received content beside the received-files record");
 }
 
 /**
@@ -287,16 +315,13 @@ export async function relistReceivedContent(
   const root = registryRoot(projectDir);
   const lines: string[] = [];
   for (const path of paths) {
-    const records = receivedLinesAtOrAbove(dirname(path));
-    const listed = records.some(({ folder, lines: listedLines }) =>
-      listedLines.some((line) => line.normalize("NFC") === keyIn(folder, path)),
-    );
-    if (listed) continue;
+    if (isListed(path)) continue;
     const hashes = kept ?? keptHashesAtOrAbove(dirname(path));
     if (hashes.size === 0) continue;
     const hash = await contentHashAsync(path);
     const line = keyIn(root, realFilePath(path));
-    if (hash !== null && hashes.has(hash) && !leavesFolder(line)) lines.push(line);
+    const unknown = hash === null && !isMediaName(path);
+    if ((unknown || (hash !== null && hashes.has(hash))) && !leavesFolder(line)) lines.push(line);
   }
   if (lines.length > 0) await addLines(new Map([[root, lines]]));
 }
@@ -342,13 +367,25 @@ export async function relistReceivedContentIn(projectDir: string, target: string
   await relistReceivedContent(projectDir, files, hashes);
 }
 
-/** Lists again each file a history undo, redo or restore wrote that holds received content. */
-export function relistHistoryWrites(
+/**
+ * Lists again each file a history undo, redo or restore wrote that holds received content. When the record cannot
+ * take them, a marker makes every reader treat the project as received until a later history write lists them.
+ */
+export async function relistHistoryWrites(
   projectDir: string,
   entry: { files: readonly { path: string }[] } | null,
 ): Promise<void> {
-  const written = (entry?.files ?? [])
-    .flatMap((file) => resolveWithinProject(projectDir, file.path) ?? [])
+  const written = [
+    ...(entry?.files ?? []).map((file) => file.path),
+    ...unsettledReceived(projectDir),
+  ]
+    .flatMap((path) => resolveWithinProject(projectDir, path) ?? [])
     .filter((path) => statSync(path, { throwIfNoEntry: false })?.isFile() === true);
-  return relistReceivedContent(projectDir, written);
+  try {
+    await relistReceivedContent(projectDir, written);
+  } catch (error) {
+    markReceivedUnsettled(projectDir, written);
+    throw error;
+  }
+  settleReceived(projectDir);
 }

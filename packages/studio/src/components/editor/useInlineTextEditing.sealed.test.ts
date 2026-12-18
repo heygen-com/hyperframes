@@ -32,6 +32,7 @@ afterEach(() => {
 async function sealedCanvas(
   selectedId: string,
   wrapHandedOverPort?: (port: MessagePort) => MessagePort,
+  options?: Parameters<typeof useInlineTextEditing>[1],
 ) {
   document.body.innerHTML = `<h1 id="title">Hello</h1><p id="other">x</p>`;
   const { iframe } = sealedPreviewFrame({ wrapHandedOverPort });
@@ -49,7 +50,9 @@ async function sealedCanvas(
   let canvas!: ReturnType<typeof useInlineTextEditing>;
   const root = createRoot(document.createElement("div"));
   act(() =>
-    root.render(createElement(() => ((canvas = useInlineTextEditing(selectionRef)), null))),
+    root.render(
+      createElement(() => ((canvas = useInlineTextEditing(selectionRef, options)), null)),
+    ),
   );
   cleanups.push(() => act(() => root.unmount()));
   return { canvas: () => canvas, select, selectionRef };
@@ -77,6 +80,41 @@ it("opens a sealed heading's text edit on a double press whose first press selec
   selectionRef.current = await select("title");
   act(() => void canvas().startFromPress(onBox()));
   await vi.waitFor(() => expect(editable("title")).toBe("true"));
+});
+
+/** A press the host takes before the canvas sees it, as the page delivers it. */
+const hostPress = () => {
+  const event = new MouseEvent("pointerdown", { ...press, button: 0, bubbles: true });
+  document.body.dispatchEvent(event);
+  return event;
+};
+
+// fails without the fix: the host took the first press, so the box's press had nothing to pair with.
+it("opens the text on a double press whose first press the host took, when the host takes presses", async () => {
+  const { canvas, select, selectionRef } = await sealedCanvas("other", undefined, {
+    hostInput: true,
+  });
+  hostPress();
+  selectionRef.current = await select("title");
+  const second = hostPress();
+  act(() => void canvas().startFromPress({ ...onBox(), nativeEvent: second }));
+  await vi.waitFor(() => expect(editable("title")).toBe("true"));
+});
+
+it("never pairs a press with itself when the host's record and the box both see it", async () => {
+  const { canvas } = await sealedCanvas("title", undefined, { hostInput: true });
+  const only = hostPress();
+  act(() => void canvas().startFromPress({ ...onBox(), nativeEvent: only }));
+  expect(canvas().editing).toBe(false);
+  expect(editable("title")).toBeNull();
+});
+
+it("records no host press when the canvas takes its own presses", async () => {
+  const { canvas, select, selectionRef } = await sealedCanvas("other");
+  hostPress();
+  selectionRef.current = await select("title");
+  act(() => void canvas().startFromPress({ ...onBox(), nativeEvent: hostPress() }));
+  expect(canvas().editing).toBe(false);
 });
 
 it("opens no edit on a double press that lands before the frame answers the first press's pick", async () => {

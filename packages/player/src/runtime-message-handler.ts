@@ -149,6 +149,7 @@ export function handleRuntimeMessage(
   }
 
   if (data["type"] === "state") {
+    const buffering = data["buffering"] === true;
     callbacks.setPlaybackState(
       applyRuntimeStateMessage(
         {
@@ -158,13 +159,14 @@ export function handleRuntimeMessage(
           isPlaying: !!data["isPlaying"],
           ownsRange: ownsPlayRange,
           playSeq: typeof data["playSeq"] === "number" ? data["playSeq"] : undefined,
+          buffering,
         },
         protocol.fps,
         callbacks.getPlaybackState(),
         callbacks,
       ),
     );
-    callbacks.setBuffering?.(data["buffering"] === true);
+    callbacks.setBuffering?.(buffering);
     return;
   }
 

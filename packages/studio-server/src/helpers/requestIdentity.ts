@@ -146,6 +146,41 @@ export function fileLoadFromAnotherSite(headers: {
   return !host || !refererNamesHost(headers.referer, host);
 }
 
+const EMBED_DESTS: ReadonlySet<string> = new Set(["embed", "object"]);
+
+export function embeddedLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  fetchDest?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  const { fetchSite, fetchDest, host } = headers;
+  if (fetchSite !== "cross-site" && fetchSite !== "same-site") return false;
+  if (fetchDest === undefined || !EMBED_DESTS.has(fetchDest)) return false;
+  return !host || !refererNamesHost(headers.referer, host);
+}
+
+export function unlabelledFileLoadFromAnotherSite(headers: {
+  fetchSite?: string;
+  host?: string;
+  referer?: string;
+}): boolean {
+  return headers.fetchSite === undefined && requestFromAnotherSite(headers);
+}
+
+export function namesPage(contentType: string | null | undefined): boolean {
+  if (!contentType || contentType.includes(",")) return false;
+  return contentType.split(";")[0]?.trim().toLowerCase() === "text/html";
+}
+
+export function carriesFileNotPage(res: Response): boolean {
+  return res.ok && !namesPage(res.headers.get("content-type"));
+}
+
+export function dropUnsent(res: Response): void {
+  void res.body?.cancel().catch(() => undefined);
+}
+
 export function proxyWorkFromAnotherSite(headers: {
   fetchSite?: string;
   host?: string;

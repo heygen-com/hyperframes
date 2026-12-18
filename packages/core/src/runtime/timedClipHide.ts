@@ -33,10 +33,35 @@ const hideHiddenClipContents = (clip: string) => {
   return `${rules} @layer ${LAYER_OUTRANKING_UNLAYERED_IMPORTANT} { ${rules} }`;
 };
 
+function suspendFirstPassHide(): () => void {
+  if (typeof document === "undefined") return () => {};
+  const detached = Array.from(document.querySelectorAll(`style[${HIDE_ATTR}]`)).flatMap((style) => {
+    const parent = style.parentNode;
+    if (!parent) return [];
+    const next = style.nextSibling;
+    style.remove();
+    return [{ style, parent, next }];
+  });
+  return () => {
+    if (!(window as FirstPassWindow).__hfFirstPassHidden) return;
+    for (const { style, parent, next } of detached) {
+      if (!style.isConnected && parent.isConnected) {
+        parent.insertBefore(style, next?.parentNode === parent ? next : null);
+      }
+    }
+  };
+}
+
 export function showHiddenClips(only: (el: HTMLElement) => boolean = () => true): () => void {
-  return showClips(
+  if (typeof document === "undefined") return () => {};
+  const restoreFirstPass = suspendFirstPassHide();
+  const restoreClips = showClips(
     Array.from(document.querySelectorAll<HTMLElement>(`[${CLIP_HIDDEN_ATTR}]`)).filter(only),
   );
+  return () => {
+    restoreClips();
+    restoreFirstPass();
+  };
 }
 
 export function showClips(hidden: Array<Element & ElementCSSInlineStyle>): () => void {
@@ -71,7 +96,7 @@ export function skipsHiddenImages(): boolean {
   return document.querySelector(`style[${SKIP_ATTR}]`) !== null;
 }
 
-export function hideTimedClipsUntilFirstPass(): void {
+export function hideTimedClipsUntilFirstPass(options?: { deferFirstPass?: boolean }): void {
   if (typeof document === "undefined") return;
   const parent = document.head ?? document.documentElement;
   if (!parent) return;
@@ -81,6 +106,7 @@ export function hideTimedClipsUntilFirstPass(): void {
     appendStyle(parent, SKIP_ATTR, skipHiddenImages(HIDDEN_CLIP_DOUBLED_FOR_WEIGHT));
   if (!document.querySelector(`style[${CONTENTS_ATTR}]`))
     appendStyle(parent, CONTENTS_ATTR, hideHiddenClipContents(HIDDEN_CLIP_DOUBLED_FOR_WEIGHT));
+  if (options?.deferFirstPass === false) return;
   const win = window as FirstPassWindow;
   // A runtime that already initialised may never run another pass to lift a new rule.
   if (win.__hfFirstPassHidden || win.__hyperframeRuntimeBootstrapped) return;

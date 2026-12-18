@@ -234,9 +234,13 @@ function conflictText(
  * What `undo --who` reverts: every entry of the agent's last turn still in effect, newest first. An agent that never
  * ended a turn here gets its newest entry.
  */
-function turnTargets(entries: HistoryListItem[], who: HistoryWho, dir: string): HistoryListItem[] {
+async function turnTargets(
+  entries: HistoryListItem[],
+  who: HistoryWho,
+  dir: string,
+): Promise<HistoryListItem[]> {
   const inEffect = (entry: HistoryListItem) => !entry.undone && !entry.undoes;
-  const parts = lastTurnParts(dir, who.name);
+  const parts = await lastTurnParts(dir, who.name);
   const newest = entries[lastIndex(entries, (e) => e.who.name === who.name && inEffect(e))];
   const targets = parts
     ? entries.filter((entry) => parts.includes(entry.id) && inEffect(entry)).reverse()
@@ -292,7 +296,9 @@ async function runUndo(args: {
     // Undo ends the caller's own open turn first, so its entries can be undone.
     if (turn?.who.name === who.name) await endTurn(owner, turn, projectDir);
     const entries = await owner.list();
-    const targets = args.ref ? [entryOf(entries, args.ref)] : turnTargets(entries, who, projectDir);
+    const targets = args.ref
+      ? [entryOf(entries, args.ref)]
+      : await turnTargets(entries, who, projectDir);
     const { undid, refused } = await undoWhole(owner, targets, who, mode);
     if (refused) {
       const { target, result } = refused;
@@ -502,15 +508,20 @@ export default defineCommand({
               args.label,
               args.exclusive && owner.via === "preview",
             );
-            writeTurn(projectDir, {
-              via: owner.via,
-              id,
-              who,
-              label: args.label,
-              startedAt,
-              lastWriteAt: startedAt,
-              parts: [],
-            });
+            try {
+              await writeTurn(projectDir, {
+                via: owner.via,
+                id,
+                who,
+                label: args.label,
+                startedAt,
+                lastWriteAt: startedAt,
+                parts: [],
+              });
+            } catch (error) {
+              await owner.end(id).catch(() => null);
+              throw error;
+            }
             print(args.json, { entryId: id }, short(id));
           }),
       ),

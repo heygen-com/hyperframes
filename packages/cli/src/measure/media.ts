@@ -2,8 +2,9 @@
 // Ported from the Studio's viral-clone media.mjs and tool.mjs.
 import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readSync, rmSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
-import { createStagingDir } from "@hyperframes/core/atomic-file";
+import { basename, dirname, extname, join, resolve } from "node:path";
+import { deflateSync } from "node:zlib";
+import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
@@ -440,8 +441,55 @@ export function meanAbsDiff(a: Uint8Array, b: Uint8Array): number {
   return s / (a.length || 1);
 }
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+
+function crc32(buf: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]!) & 0xff]! ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type: string, data: Uint8Array): Buffer {
+  const chunk = Buffer.allocUnsafe(12 + data.length);
+  chunk.writeUInt32BE(data.length, 0);
+  chunk.write(type, 4, 4, "ascii");
+  chunk.set(data, 8);
+  chunk.writeUInt32BE(crc32(chunk.subarray(4, 8 + data.length)), 8 + data.length);
+  return chunk;
+}
+
+function encodePng(px: Uint8Array, w: number, h: number, gray: boolean): Buffer {
+  const rowBytes = w * (gray ? 1 : 3);
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w <= 0 || h <= 0 || px.length < h * rowBytes)
+    throw new Error(`invalid PNG buffer: ${px.length} bytes for ${w}x${h}`);
+  const raw = Buffer.alloc(h * (rowBytes + 1));
+  for (let y = 0; y < h; y++)
+    raw.set(px.subarray(y * rowBytes, (y + 1) * rowBytes), y * (rowBytes + 1) + 1);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = gray ? 0 : 2;
+  return Buffer.concat([
+    PNG_SIGNATURE,
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
 /** Writes raw RGB (or grey) bytes as an image; the extension picks the format. */
 export function writeImage(path: string, px: Uint8Array, w: number, h: number, gray = false) {
+  if (extname(path).toLowerCase() === ".png") {
+    assertLiteralMediaOutput(path);
+    replaceFileAtomically(path, encodePng(px, w, h, gray));
+    return path;
+  }
   const header = Buffer.from(`${gray ? "P5" : "P6"}\n${w} ${h}\n255\n`);
   return ffmpegToFile(
     ["-y", "-f", gray ? "pgm_pipe" : "ppm_pipe", "-i", "-", "-frames:v", "1"],

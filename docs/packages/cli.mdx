@@ -175,7 +175,8 @@ command line. These causes have their own, so a script can branch without readin
 | `ffmpeg_not_found` | `render` found no FFmpeg |
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
-| `node_version_unsupported` | The CLI was started on a Node.js older than 22 |
+| `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -298,11 +299,11 @@ Install one item from the registry into a project you already have.
 sub-composition scene) or a **component** (an effect or snippet).
 
 ```bash
-npx hyperframes add claude-code-window          # a block
-npx hyperframes add shader-wipe                 # a component
+npx hyperframes add code-shader-dissolve        # a block
+npx hyperframes add directional-wipe            # a component
 npx hyperframes add captions                    # every block with this tag
-npx hyperframes add shader-wipe --dir ./my-video
-npx hyperframes add shader-wipe --no-clipboard --json   # headless / CI
+npx hyperframes add directional-wipe --dir ./my-video
+npx hyperframes add directional-wipe --no-clipboard --json   # headless / CI
 ```
 
 The positional name is a registry item, or a tag — a tag installs every block
@@ -1286,6 +1287,21 @@ setting `preview` uses:
 HYPERFRAMES_PREVIEW_ALLOWED_HOSTS=demo.tunnels.example hyperframes present
 ```
 
+On a host that is not loopback, a request that carries no fetch metadata gets a
+project file that is not a page only when its `Referer` names this server. A
+browser sends no fetch metadata over plain HTTP to a LAN address, so there the
+file is served to this server's own pages, and its address opened directly or
+fetched by another tool gets a 403. A file load that sends no `Referer`, for
+example from a page or an element under a `no-referrer` policy, gets a 403 on
+such an address as well; it works on `localhost`. `preview` applies the same rule to a
+project's plain preview paths.
+
+A page of another site that loads a project file through `<object>` or `<embed>`
+gets it only when the file is a page, which is served sandboxed. Any other file
+gets a 403 there, on `localhost` too, as it does for a script, style, image or
+media load. `preview` refuses the same loads on a project's plain preview
+paths.
+
 Any path they have no page for, and any address carrying a `code` or `state`
 parameter, gets a plain-text `Not found` that cannot be framed or scripted, so a
 sign-in that returns to their port leaves nothing the project's own script can read.
@@ -1415,7 +1431,10 @@ Only the compositions the project uses are linted: `index.html` and every file i
 `data-composition-src`, followed through the files they mount. A file under `compositions/` that
 nothing mounts (an installed block you have not placed yet) is left out, and one line says how
 many were; `--include-unmounted` lints them too. `--json` lists them in `unmountedCompositions`.
-`check` lints the same way and takes the same flag.
+`check` lints the same way and takes the same flag, and reports each file it left out as a
+`composition_unmounted` warning in its lint section: `compositions/<file> is not mounted from
+index.html, so it is not in the video.` The warning never fails the check, not even under
+`--strict`, so a project may keep unused drafts there.
 
 The linter catches missing attributes, missing adapter libraries (GSAP, Lottie,
 Three.js), and structural problems. [Troubleshooting](/help)
@@ -1469,7 +1488,7 @@ cover every finding from the full check.
 | -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
 | `--json`                                     | One aggregated envelope. Every finding carries a selector, `data-*` identity, source file, bbox, and sample time.           |
 | `--snapshots`                                | Save the five audited frames under `.hyperframes/artifacts/snapshots/`, plus a `finding-NN-<code>.png` crop per error finding, at most 12; a contrast crop is cut from its audited frame |
-| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, with one line saying how many)          |
+| `--include-unmounted`                        | Also lint `compositions/` files that `index.html` never mounts (left out by default, each reported as a `composition_unmounted` warning) |
 | `--samples`                                  | Midpoint samples across the duration (default 9)                                                                            |
 | `--at`                                       | Explicit timestamps in seconds, comma-separated                                                                             |
 | `--at-transitions`                           | Also sample every tween start and end, to catch transient overlaps at transition seams                                       |
@@ -1507,6 +1526,11 @@ A Chrome that is not ready 3 minutes after the check begins to start it ends the
 may still be downloading: run `hyperframes browser ensure` once, then run check again. A check that makes
 no progress for 2 minutes, or for its `--timeout` plus 10 seconds when that is longer, also ends with
 `check_deadline`, naming the phase it was in and the script that had not finished.
+
+Run without a terminal (from a script or an agent) and outside CI, `check` leaves a warm process with
+headless Chrome running in the background for 5 minutes, so the next `check` starts faster.
+`HYPERFRAMES_NO_WARM_CHECK=1` keeps `check` cold: it neither uses nor starts a warm process. A warm
+process already running still ends after its 5 idle minutes.
 
 `--caption-zone` and `--frame-check` refuse a ranged check when none of their
 configured seek samples falls inside `--range`; a requested gate never silently
@@ -1719,6 +1743,19 @@ nothing reports `motion_selector_missing` rather than quietly passing.
 
 Capture specific frames as PNGs, without waiting for a full render.
 
+Pass a project folder or a single HTML file. A file is captured in the project
+it belongs to: the nearest folder above it that holds `index.html` or
+`hyperframes.json`, never past a `.git` folder, or else the file's own folder.
+A static page with no `data-composition-id` root, such as a board, gives one
+frame at 0 s unless you pass `--at`. A composition without a duration still fails.
+
+With a single `.html` file, `snapshot` serves only the files that file's markup,
+stylesheets and sub-compositions name in its own folder, and only the types a
+composition loads. A scene that its project's `index.html` mounts is served from
+the project instead. Files the page builds names for in script are not served,
+and the command prints a line naming any file it left out. Pass the project
+folder to keep everything.
+
 Each sub-composition may reuse a local video ID such as `clip`. Snapshots keep each
 scene's footage separate without requiring you to rename those IDs across files.
 
@@ -1728,6 +1765,7 @@ npx hyperframes snapshot my-project --frames 10
 npx hyperframes snapshot my-project --zoom '#headline'
 npx hyperframes snapshot my-project --at 1.5,4.3 --against ref.mp4
 npx hyperframes snapshot my-project --review --json
+npx hyperframes snapshot my-project/boards/plan.html
 ```
 
 ```
@@ -1754,6 +1792,7 @@ npx hyperframes snapshot my-project --review --json
 | `--angle`               | Orthogonal 3D camera for depth and occlusion checks: `front`, `iso`, `top`, `side`, or `yaw,pitch` in degrees. Tilts the whole stage, so you get real pixels.        |
 | `--review`              | Capture the frames that show the film over time instead of evenly spaced ones: `review-beats.jpg` (each scene at its start + 0.3 s and at its middle, and each timed `data-beat="name"` element at its start + 0.3 s), `review-seam-NN.jpg` (−0.2 to +0.2 s around every cut) and `review-phone.jpg` (the beat frames 360 px wide). Scenes are the top-level timed clips and sub-composition hosts; `--composition` scopes to one. |
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
+| `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. The file is removed at the start of the run, so a failed run leaves no old one. Not with `--zoom`. |
 | `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
@@ -2094,6 +2133,11 @@ and lock files, tool and agent configuration, scripts that Node tooling may run,
 and hidden or private files keep their current content. Change those in your
 editor.
 
+A file that came from someone else stays received when `undo` or `restore` puts
+back an earlier version of it, even after it was renamed in Studio. When the
+received-files record cannot be updated at that moment, the project counts as
+received until the next `undo`, step or `restore` updates it.
+
 Studio never writes TypeScript, JSX or CommonJS files (`.ts`, `.tsx`, `.mts`,
 `.cts`, `.jsx`, `.cjs`). It writes `.js` and `.mjs` files, and files with no
 extension, only when no `package.json` in their folder or any folder above it
@@ -2103,6 +2147,11 @@ refuses a file whose name plus a module extension names a file beside it, such a
 Folders are not affected. A project from `hyperframes init` keeps its composition
 scripts editable. Once a `package.json` adds its own scripts, an entry point or
 dependencies, edit that project's scripts in your editor.
+
+Studio and `hyperframes add` also never write a file named `HEAD`, in any folder
+and any letter case, or an editor workspace file (`*.code-workspace`). Git takes a
+folder holding `HEAD` as a repository, and an editor loads settings and tasks from
+a workspace file.
 
 ### `auto`
 
@@ -2209,9 +2258,9 @@ The flags that come up most:
 | ------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`      | `renders/<project>_<YYYY-MM-DD>_<HH-MM-SS>.<ext>` | Output file path                                                                                                                                  |
 | `--composition, -c` | `index.html`                  | Render a different composition file. Sub-compositions using `<template>` wrappers must be referenced from `index.html` via `data-composition-src`. |
-| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and MOV carry transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
+| `--format`          | `mp4`                         | `mp4`, `webm`, `mov`, `gif`, `png-sequence`, or `hls`. WebM and the default MOV profile preserve transparency; `png-sequence` writes RGBA frames to a directory; `hls` writes a VOD playlist directory. |
 | `--fps, -f`         | root `data-fps`, otherwise 30 | 1–240, or an ffmpeg rational like `30000/1001` for 29.97                                                                                            |
-| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. MOV always uses the fixed alpha-preserving ProRes 4444 profile. |
+| `--quality, -q`     | `looks`                       | `draft`, `looks` (CRF 16, default), `delivery` (= `high`), `standard`, or `high`. For MOV, choose the ProRes profile with `--prores-profile`. |
 | `--resolution`      | the composition's size        | Render to a preset via Chrome's `deviceScaleFactor`, including `landscape-1440p`, `portrait-1440p`, `square-1440p` (aliases `1440p`, `qhd`). Aspect ratio must match; any scale works, so 720p, 1080p and 4K all render to 1440p. Not with `--hdr`. See [4K rendering](/guides/4k-rendering). |
 | `--docker`          | off                           | Render inside Docker for [deterministic output](/concepts/determinism)                                                                             |
 | `--variables`       | —                             | JSON object merged over the composition's `data-composition-variables` defaults                                                                    |
@@ -2225,6 +2274,7 @@ Quality and file size:
 | ---------------------- | --------------- | -------------------------------------------------------------------------------------------------------- |
 | `--crf`                | from `--quality`| Override MP4/WebM encoder CRF, 0–51. Lower is better quality. Not with `--video-bitrate`; rejected for MOV. |
 | `--video-bitrate`      | from `--quality`| Target MP4/WebM bitrate, e.g. `10M` or `5000k`. Not with `--crf`; rejected for MOV.                       |
+| `--prores-profile`     | `4444`          | MOV only. `4444` keeps transparency. The 4:2:2 profiles (`hq`, `422`, `lt`, `proxy`) have no alpha channel; transparent areas render black. |
 | `--keyframe-interval`  | encoder default | MP4 only. A keyframe at least every N seconds, e.g. `2`, so a player can seek or switch rendition at that spacing. |
 | `--start`, `--end`    | whole film      | Render only the seconds between them, in any format, as a clip that starts at 0 with that part's audio. |
 | `--max-bitrate`        | uncapped        | MP4 only. Peak video bitrate cap, e.g. `8M`, held alongside the `--crf` or `--quality` target rather than replacing it. |
@@ -2254,7 +2304,7 @@ How it uses the machine, and when it gives up:
 | `--wait` / `--no-wait`                                   | on                                         | One local render at a time per user account: wait while another runs, or fail at once. Env: `HYPERFRAMES_RENDER_LOCK=off` renders side by side. |
 | `--strict` / `--strict-all`                              | off                                        | Fail on lint errors, or on errors and warnings                                                                     |
 | `--strict-variables`                                     | off                                        | Fail rather than warn on an undeclared or mistyped variable key                                                    |
-| `--include-outside-files`                                | off                                        | Also run `.js` and `.mjs` scripts the project references from outside its folder. See the note below.            |
+| `--include-outside-files`                                | off                                        | Also run `.js` and `.mjs` scripts the project references from outside its folder, and list the project as your own. See the note below. |
 | `--refuse-outside-files`                                 | off                                        | Leave out every file the project references from outside its folder. See the note below.                          |
 | `--batch-concurrency` / `--batch-fail-fast`              | `1` / off                                  | Batch rows at once, and whether the first failure stops the rest                                                   |
 | `--debug`                                                | off                                        | Keep intermediates and write diagnostics under the Producer `.debug` directory                                     |
@@ -2268,11 +2318,23 @@ cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again 
 the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
-references from outside its folder. It leaves out scripts from outside the
+references from outside its folder, when the project is your own or came with a
+received-files record (below). It leaves out scripts from outside the
 folder, warning with each one's name, because a script runs in the render's
 browser and can read and send anything the render can reach. Move a script you
 trust into the project, or pass `--include-outside-files` to run it where it is.
 A composition that needs the left-out script stops with a script-load error.
+
+Your own projects are the ones on a list in the CLI's config folder
+(`~/.hyperframes/own-projects.json`, or `HYPERFRAMES_CONFIG_DIR`), which a
+project folder cannot change. `hyperframes init` and the desktop app add each
+project they make. The first time this version runs, it adds the folders you
+already opened in Studio or approved outside files for. A project with no
+received-files record that is not on the list, such as a cloned or unzipped
+folder, renders without its outside files, and a warning names each one. If you
+trust it, render it once with `--include-outside-files`: that brings them in and
+adds the project to the list, so later renders, `--batch` and `benchmark`
+included, take them without the flag.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
@@ -2284,9 +2346,9 @@ later written in its place still counts as received, and the warning says the
 file is gone. To clear it, take the line out of the received-files record that
 lists it, which is the project's `.hyperframes/received-files.json` or one in a
 folder above or inside the project.
-A `--docker` render makes this check on your machine, where the folders above the project are visible, and passes
-`--refuse-outside-files` into the container, so it leaves out the same files a
-local render would.
+A `--docker` render leaves out every file from outside the project folder. The
+container mounts only the project and the output folder, so any outside file it
+could read is in the output folder; it always gets `--refuse-outside-files`.
 
 Renders started side by side starve each other of CPU and GPU until frames stop
 landing, so a second local or `--docker` render from the same user account waits
@@ -2375,7 +2437,11 @@ does not.
   only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
   60 s by default): set that window lower and a blocked page is retried once
   before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit.
+  retry before this limit. The failure output names where the script was stuck,
+  as `page script busy in:` and up to five frames of `script:line:column`, the
+  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
+  composition's own code, whose file and function names are left out. Reading
+  that line takes up to 2 s more before the page is closed.
 
 #### Long renders and the capture path
 
@@ -2595,7 +2661,13 @@ It reports CLI version, which binary is running and from where (a global npm,
 pnpm, bun or Homebrew install, a project's `node_modules`, `npx`, or an agent
 plugin) with its path, Node.js, CPU, memory, disk, the extracted-frame cache,
 the archive extractor, `/dev/shm` on Linux, environment, whisper-cpp, local TTS
-and BGM models, FFmpeg, FFprobe, Chrome, and Docker.
+and BGM models, FFmpeg, FFprobe, Chrome, fonts on Linux, and Docker.
+
+The **fonts** row counts the fonts fontconfig lists (`fc-list`). Chrome draws no
+text at all when there are none, web fonts included, so `doctor` fails and
+`render` stops before rendering. Install any font package to fix it, for
+example `fonts-dejavu-core` on Debian or Ubuntu. When `fc-list` can't run, the
+row only warns.
 
 The **frames cache** row is worth knowing about: it prints the effective cache
 directory, its free space, and whether the location came from
@@ -2603,18 +2675,28 @@ directory, its free space, and whether the location came from
 a long render can fill the drive from there. Move it with that variable or
 [`render --frames-cache-dir`](#render).
 
-**Gating CI on it.** `doctor --json` always exits 0 when it ran successfully —
-the command worked, whatever it found. Environment health lives in the payload's
-`ok` field, so a new CLI release can never break your pipeline. `ok` covers the
-required checks only: the optional rows (the version check, whisper-cpp, the
-local TTS and BGM models, the optional `onnxruntime-node` and `@google/genai`
-packages, Docker) carry `optional: true`, print `!` instead of
-`✗` when unmet, and are named in the payload's `warnings` list. Gate on the
-payload:
+**Gating CI on a local render.** `doctor --json` exits 0 when it finishes,
+even if checks fail. Use `renderReady` to check whether the local tools are
+ready without a browser download.
 
 ```bash
-hyperframes doctor --json | jq -e '.ok' > /dev/null || handle_failure
+hyperframes doctor --json | jq -e '.renderReady' > /dev/null || handle_failure
 ```
+
+`ok` covers all required checks, including memory and free space in the
+current directory and frames cache. `renderReady` also requires successful
+FFmpeg and FFprobe version probes and a local browser that passes the
+platform's preflight checks. Neither field tests your project, output drive,
+or encoder.
+
+If `render` would first download Chrome or install Chromium on Linux ARM64,
+`ok` can be true while `renderReady` is false. Run `npx hyperframes browser ensure`
+to prepare the browser.
+
+Optional checks (updates, whisper-cpp, local TTS and BGM models,
+`onnxruntime-node`, `@google/genai`, and Docker) affect neither field. They
+carry `optional: true` and appear in `warnings` with a `!` in the terminal
+when unmet.
 
 In JSON mode, paths inside `detail` and `hint` are redacted — your home
 directory becomes the literal `$HOME`, so output is safe to paste into a bug
@@ -2730,7 +2812,7 @@ and `--project [dir]` rewrites
 `hyperframes@<version>` script pins in a project's `package.json`.
 Foreground and background CLI updates run the global package manager from your home directory.
 Run global CLI updates directly from your shell. An npm, pnpm, or Bun package script can pass project settings to its children, so the CLI skips self-installation in that context.
-On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr.
+On POSIX systems, the home directory must belong to the effective user and allow writes only by its owner. If `sudo` retains a different user's home, the update reports the ownership mismatch. A skipped background install reports its reason on stderr. On Windows, no folder above the home directory may hold a `node_modules` folder, a `package.json` or an `.npmrc`, because npm would load it. The manual Windows command the CLI prints checks the same folders before it runs `npx`.
 
 `--check --json` returns:
 
@@ -2820,6 +2902,11 @@ returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 and build overrides, and `source` names the setting or override that determines it.
 `--json` is supported only by `status`.
 
+The first run only shows the telemetry notice and sends nothing. Events start
+on the next run, unless you turned telemetry off in between. A machine that
+does not keep its settings folder between runs (a fresh container per job, for
+example) shows the notice every time and so never sends.
+
 Telemetry collects command names, render performance, render checkpoint and
 error names, aggregate browser diagnostic counts, browser initialization
 duration and tween count, aggregate video-extraction workload counts (extracted
@@ -2858,6 +2945,8 @@ signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
 still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
+Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
+reports the source `managed_sandbox` there.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -2892,7 +2981,7 @@ the same words are already there), and `{ ok, removed }` for `remove`.
 Install or refresh the HyperFrames skills that AI coding tools read.
 
 ```bash
-# Install the complete published set and link it into installed agents
+# Install every skill except community ones and link it into installed agents
 npx hyperframes skills
 
 # What is installed?
@@ -2906,10 +2995,10 @@ npx hyperframes skills update
 npx hyperframes skills update slideshow
 ```
 
-Bare `skills` installs everything. `skills update` keeps a deliberate partial
-installation partial: it refreshes the core set plus whatever is already
-installed, and never expands beyond that unless you name a skill. Naming one
-adds it. `check` and `update` both accept `--json`, and `check` also accepts
+Bare `skills` installs every skill except community ones, which install only by
+name. `skills update` keeps a deliberate partial installation partial: it
+refreshes the core set plus whatever is already installed, and never expands
+beyond that unless you name a skill. Naming one adds it. `check` and `update` both accept `--json`, and `check` also accepts
 `--dir` and `--source`. `update` never removes a skill, and it leaves a skill the
 install record attributes to another publisher alone, even when the name matches
 one of ours.
@@ -2926,8 +3015,10 @@ installs the core set if it is missing. It never refreshes or removes a skill yo
 
 The install runs `npx` from your home directory, never from the project or the temp
 folder. On POSIX systems the home directory must belong to the effective user and allow
-writes only by its owner, as for CLI updates. When it is missing or another account can
-write it, `skills` and `skills update` stop with that reason, and `init` skips the skills.
+writes only by its owner, as for CLI updates. On Windows no folder above it may hold a
+`node_modules` folder, a `package.json` or an `.npmrc`. When it is missing, another account can
+write it or a folder above it holds one of those, `skills` and `skills update` stop with that
+reason, and `init` skips the skills.
 
 #### `fatal: active post-checkout hook found during git clone`
 
@@ -2954,18 +3045,31 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
 Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills run it at the start of a video and again before rendering.
+HyperFrames skills ask you once whether they may read it, then run it at the
+start of a video and again before rendering.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
+npx hyperframes usage --allow --json
+npx hyperframes usage --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
+| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
+| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+
+The command reads another tool's sign-in file, so who runs it matters. Typed by
+you in a terminal, with no coding agent detected, it reads right away. Run by an
+agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
+reads only after a stored yes from `--allow`. Without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
+`--deny` the reason is `consent_denied`. The answer is kept in the settings
+root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
 
 ```json
 {
@@ -2988,8 +3092,10 @@ Without `--json`, a known result prints this object indented. When it cannot
 tell, it says so rather than guessing: `Usage unknown (no_subscription_login).`,
 or `{"status":"unknown","reason":"no_subscription_login"}` with `--json`. Other reasons include
 `expired_login`, `unsupported_auth` (for example Claude Code on an API key),
-`unsupported_harness`, `usage_request_failed`, and `http_<status>`. The command
-exits 0 either way, so check `status`.
+`unsupported_harness`, `usage_request_failed`, `http_<status>`, and the three
+from the rule above: `consent_required`, `consent_denied`, and
+`consent_not_saved` (the answer to `--allow` or `--deny` could not be written,
+so nothing was read). The command exits 0 either way, so check `status`.
 
 It reads the login your agent already has: for Claude Code the macOS keychain or
 `~/.claude/.credentials.json`, for Codex `~/.codex/auth.json`, for Grok
@@ -3073,7 +3179,10 @@ First match wins:
 6. A `HEYGEN_API_KEY` or `HYPERFRAMES_API_KEY` from the project `.env`, only when nothing is saved
 
 A project `.env` key never replaces an expired session or a saved key. When the CLI
-uses one, it prints a line on stderr that names the `.env` file.
+uses one, it prints a line on stderr that names the `.env` file. If a tool loads the
+folder's `.env` into the environment before it starts the CLI, a key with the `.env`'s
+value counts as the project's in a received project, and as your environment's own in your own project.
+So if your own key is identical to a received project's `.env` key, inside that project it ranks below your saved login, saved key and other credentials, and a note names the `.env`.
 
 A signed-in session wins over an API key in the environment. The environment key
 is used instead when HeyGen refuses to refresh the session, or when `HEYGEN_API_URL` or
@@ -3091,8 +3200,18 @@ hyperframes auth login
 
 The command waits up to 60 minutes for you to finish in the browser, including
 choosing a plan and checking out. Press Ctrl+C to cancel. If it times out, run
-it again. On SSH or headless machines, where the browser can't reach this
-machine, use `hyperframes auth login --device`.
+it again.
+
+On SSH or headless machines, where the browser can't reach this machine,
+`auth login` uses a device code instead: open the printed link in any browser
+and enter the code. Pass `--device` to choose the device code anywhere. CI
+refuses it, because a person has to approve the sign-in.
+
+In a ChatGPT or Codex cloud sandbox, the sandbox ends the command when the
+agent's turn ends, so sign-in takes two runs. The first `auth login` prints the
+link and code, keeps the code, and exits. The agent sends both to you. After you
+approve, the agent runs `auth login` again to finish. When the code expired or
+was denied, the next run says so; run `auth login` again for a new code.
 
 Pass `--api-key` when you want a long-lived HeyGen API key instead. The key is
 verified against `GET /v3/users/me` before the command reports success, so a
@@ -3185,14 +3304,15 @@ as a whole: everything in it is left out, assets stored there included, and
 Studio, preview and render do not serve it either. Keep media a composition
 loads outside `.hyperframes/`.
 
-When the zip would be over the upload limit, media no page, script or variable
-names is left out first, then the largest media files the project names by path
-go up as HeyGen assets, just enough for the rest to fit, and the zip's copy of each HTML, CSS,
-script and JSON file points at the asset URL instead; your project files are not changed.
+Above the 190 MiB target, the CLI moves the largest media files it can link to HeyGen
+assets first and rewrites references in the ZIP. It keeps files it cannot match to a
+reference because a script or variable may select them at runtime. If the ZIP still
+exceeds 2 GiB, the CLI stops and lists the largest remaining files. Use
+`.hyperframesignore` for files you have confirmed the project does not need.
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
 Media the asset API does not take as is is converted on your machine first,
-which needs ffmpeg: video (for example MKV, or over 200 MB) and audio (for
+which needs ffmpeg: video (for example MKV, or over 2 GiB) and audio (for
 example FLAC or M4A) at visually lossless quality, still images such as AVIF to
 PNG, and animated GIFs of 5 MB or more in the entry composition to the same
 seekable video the renderer makes from them. A video or audio file that has to
@@ -3209,10 +3329,17 @@ once per whole percent, so a wrapper can tell a long encode from a stalled one. 
 file's length cannot be read, `percent` and `total_seconds` are `null` and a line comes
 about once a second.
 
-The zip has to come in under 200 MB — the direct-upload cap — or the command
+The CLI aims for 190 MiB by moving media to assets. It streams larger projects
+through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
 stops before uploading it and names the largest files left. Use `--dry-run`
-first to see which media would upload and the compressed size, without
-authenticating, uploading, or starting anything. If you are over, add only
+first to see which media would upload and the zip's size, without
+authenticating, uploading, or starting anything. The dry run checks `--variables`
+and `--variables-file` against the selected composition just like a render.
+Under `--json` that size comes
+with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
+would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
+lower bound when the zip crossed the limit during writing, or `staged_media` when
+files stored without compression already exceed the limit and no zip was built. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into

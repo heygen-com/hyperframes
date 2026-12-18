@@ -1,6 +1,6 @@
 import { terminalText, terminalTextDeep } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { isWithinProjectRoot, readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
@@ -14,8 +14,12 @@ import {
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { ensureDOMParser } from "../utils/dom.js";
-import { resolveProject } from "../utils/project.js";
-import { leftOutNotice, stageReferencedFiles } from "../utils/stageReferencedFiles.js";
+import { projectRootForFile, resolveProject } from "../utils/project.js";
+import {
+  leftOutNotice,
+  singleFileStage,
+  stageReferencedFiles,
+} from "../utils/stageReferencedFiles.js";
 import { CliUsageError } from "../utils/commandResult.js";
 import { parsePositiveIntegerArg } from "../utils/integerArg.js";
 import { withMeta } from "../utils/updateCheck.js";
@@ -111,15 +115,8 @@ interface SurfacedComposition {
 
 // ── GSAP extraction ──────────────────────────────────────────────────────────
 
-// <template> content lives in an inert DocumentFragment that document-level
-// querySelectorAll does not traverse — and sub-compositions are REQUIRED to wrap
-// markup + script in <template>. Query the document and every template fragment
-// (including templates nested inside another template's fragment, walked
-// iteratively), or template-wrapped compositions surface zero tweens/keyframes.
-// Ordering contract: document-level matches come first, then template contents
-// in discovery order — NOT strict source order when a file mixes top-level and
-// template scripts. Spec-conformant sub-compositions keep everything in one
-// template, so mixed files only need to parse, not preserve interleaving.
+// Keep template contents detached so selectors and animated ancestors stop at the scene boundary.
+// Search the document first, then fragments in discovery order.
 function compositionRoots(html: string): Array<{ querySelectorAll(s: string): Iterable<Element> }> {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const roots: Array<{ querySelectorAll(s: string): Iterable<Element> }> = [doc];
@@ -967,21 +964,7 @@ async function captureOnionShot(
   }
 }
 
-export async function singleFileStage(file: string, projectDir: string) {
-  const { extractStandaloneEntryFromIndex, isTemplateEntry } =
-    await import("@hyperframes/core/compiler");
-  const index = join(projectDir, "index.html");
-  const entryFile = relative(projectDir, file).split(sep).join("/");
-  const scene = readFileSync(file, "utf8");
-  const mounted =
-    file !== index &&
-    existsSync(index) &&
-    isTemplateEntry(scene) &&
-    extractStandaloneEntryFromIndex(readFileSync(index, "utf8"), entryFile, scene) !== null;
-  return mounted
-    ? { root: projectDir, entries: [index, file], entryFile }
-    : { root: dirname(file), entries: [file], entryFile: basename(file) };
-}
+export { singleFileStage };
 
 interface ShotScope {
   projectDir: string | undefined;
@@ -1007,7 +990,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
     const entryPath = resolve(raw);
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
-    projectDir = findProjectRoot(entryPath);
+    projectDir = projectRootForFile(entryPath);
     entryFile = relative(projectDir, entryPath).split(sep).join("/");
     singleFile = entryPath;
   } else {
@@ -1041,18 +1024,6 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
       );
   }
   return { comps, allComps, projectName, projectDir, entryFile, singleFile };
-}
-
-function findProjectRoot(entryPath: string): string {
-  const entryDir = dirname(entryPath);
-  let candidate = entryDir;
-  for (;;) {
-    if (existsSync(join(candidate, "index.html"))) return candidate;
-    if (existsSync(join(candidate, ".git"))) return entryDir;
-    const parent = dirname(candidate);
-    if (parent === candidate) return entryDir;
-    candidate = parent;
-  }
 }
 
 function isEmptyComposition(cmp: SurfacedComposition): boolean {

@@ -13,7 +13,7 @@ export default defineConfig({
     "styles/tailwind-preset": "src/styles/tailwind-preset.ts",
   },
   format: ["esm"],
-  dts: true,
+  dts: process.env.HF_SKIP_DTS !== "1",
   clean: false,
   splitting: true,
   define: TELEMETRY_OPT_OUT_DEFINE,

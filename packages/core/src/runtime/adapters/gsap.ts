@@ -1,9 +1,30 @@
 import type { RuntimeDeterministicAdapter, RuntimeTimelineLike } from "../types";
+import { reportPageProgress } from "../../pageProgress";
 import { authoredOrderOf } from "./gsapAuthoredOrder";
 
 type GsapAdapterDeps = {
   getTimeline: () => RuntimeTimelineLike | null;
 };
+
+type Seekable = {
+  totalTime?: (time: number, suppressEvents?: boolean) => unknown;
+  seek?: (time: number, suppressEvents?: boolean) => unknown;
+};
+
+function seekStep(timeline: Seekable, t: number, suppressEvents: boolean): void {
+  if (typeof timeline.totalTime === "function") timeline.totalTime(t, suppressEvents);
+  else if (typeof timeline.seek === "function") timeline.seek(t, suppressEvents);
+  else return;
+  reportPageProgress();
+}
+
+function renderStep<A extends unknown[]>(
+  animation: { render: (...args: A) => unknown },
+  ...args: A
+): void {
+  animation.render(...args);
+  reportPageProgress();
+}
 
 /**
  * Re-renders a timeline already at `t`, silently, from just below (above at 0) so same-time steps apply in authored
@@ -55,9 +76,9 @@ function renderOntoInAuthoredOrder(
   structure: GsapStructureKey | undefined,
 ): void {
   const below = t >= REDRAW_STEP;
-  timeline.totalTime(below ? t - REDRAW_STEP : t + REDRAW_STEP, true);
+  seekStep(timeline, below ? t - REDRAW_STEP : t + REDRAW_STEP, true);
   primeTweensStartingAt(children, t, below ? REDRAW_STEP : 0);
-  timeline.totalTime(t, true);
+  seekStep(timeline, t, true);
   const own = structure ?? ownStructureOf(children);
   if (!below) {
     reapplyStepsInAuthoredOrder(timeline, own, t);
@@ -79,7 +100,7 @@ function reapplyStepsInAuthoredOrder(
   if (!structure) return;
   for (const step of stepsAt(timeline, structure, t)) {
     const { ratio, _zTime, _act } = step;
-    step.render(0, true, true);
+    renderStep(step, 0, true, true);
     Object.assign(step, { ratio, _zTime, _act });
   }
 }
@@ -257,14 +278,14 @@ function settleOverlapsEndedBetween(
   version: string,
 ): void {
   if (!(to > from)) return;
-  let restart = Infinity;
-  for (const { laterStart, earlierEnd, laterIsSet } of overlapSpansOf(timeline, version)) {
-    if (laterIsSet && earlierEnd > from && earlierEnd <= to)
-      restart = Math.min(restart, laterStart);
-  }
-  if (restart === Infinity || restart >= from) return;
-  timeline.totalTime?.(Math.max(0, restart - OVERLAP_RESTART), true);
-  timeline.totalTime?.(to, true);
+  const restart = Math.min(
+    ...overlapSpansOf(timeline, version)
+      .filter(({ earlierEnd, laterIsSet }) => laterIsSet && earlierEnd > from && earlierEnd <= to)
+      .map(({ laterStart }) => laterStart),
+  );
+  if (!(restart < from)) return;
+  seekStep(timeline, Math.max(0, restart - OVERLAP_RESTART), true);
+  seekStep(timeline, to, true);
 }
 
 function framesSkippedSinceLastSeek(
@@ -287,6 +308,29 @@ function framesSkippedSinceLastSeek(
   return [...replay].sort((x, y) => y - x).map((back) => t - back / fps);
 }
 
+function rewoundStartsCrossed(timeline: RuntimeTimelineLike, to: number): number[] {
+  const tweens = (timeline.getChildren?.(true, true, false) ?? []) as (GsapPlaced &
+    GsapAnimation)[];
+  const rewound = tweens.filter((tween) => tween._startAt && tween.vars?.immediateRender === false);
+  if (rewound.length === 0) return [];
+  const from = Number(timeline.totalTime?.());
+  const starts = rewound
+    .map((tween) => startOnOwner(tween, timeline) ?? Number.NaN)
+    .filter((start) => start > from && start <= to);
+  return [...new Set(starts)].sort((a, b) => a - b);
+}
+
+function replayRewoundStarts(
+  timeline: RuntimeTimelineLike,
+  t: number,
+  suppressEvents: boolean,
+): void {
+  for (const start of rewoundStartsCrossed(timeline, t)) {
+    seekStep(timeline, start, suppressEvents);
+    primeTweensStartingAt(timeline.getChildren?.(false, true, true) ?? [], start, REDRAW_STEP);
+  }
+}
+
 function landOn(
   timeline: RuntimeTimelineLike,
   t: number,
@@ -294,7 +338,8 @@ function landOn(
   version: string,
 ): number {
   const from = Number(timeline.totalTime?.());
-  timeline.totalTime?.(t, suppressEvents);
+  replayRewoundStarts(timeline, t, suppressEvents);
+  seekStep(timeline, t, suppressEvents);
   settleOverlapsEndedBetween(timeline, from, t, version);
   return from;
 }
@@ -307,7 +352,7 @@ export function seekGsapTimeline(
   renderFps?: number,
 ): boolean {
   if (typeof timeline.totalTime !== "function") {
-    if (typeof timeline.seek === "function") timeline.seek(t, suppressEvents);
+    seekStep(timeline, t, suppressEvents);
     return false;
   }
   const version = structure?.version ?? "";
@@ -578,7 +623,7 @@ type GsapAnimation = {
   totalDuration: () => number;
   paused: () => boolean;
   render: (totalTime: number, suppressEvents: boolean) => unknown;
-  vars?: { keyframes?: unknown };
+  vars?: { keyframes?: unknown; immediateRender?: unknown };
   _startAt?:
     | 0
     | { render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown };
@@ -604,10 +649,10 @@ const playsForward = (value: unknown): value is GsapAnimation => {
 
 function primedAtItsStart(tween: GsapAnimation): boolean {
   if (tween.vars?.keyframes) {
-    tween.render(BELOW_GSAP_TIME_RESOLUTION, true);
-    tween.render(-BELOW_GSAP_TIME_RESOLUTION, true);
+    renderStep(tween, BELOW_GSAP_TIME_RESOLUTION, true);
+    renderStep(tween, -BELOW_GSAP_TIME_RESOLUTION, true);
   }
-  if (tween._startAt) tween._startAt.render(BELOW_GSAP_TIME_RESOLUTION, true, true);
+  if (tween._startAt) renderStep(tween._startAt, BELOW_GSAP_TIME_RESOLUTION, true, true);
   return Boolean(tween.vars?.keyframes || tween._startAt);
 }
 
@@ -625,7 +670,7 @@ function primeTweensStartingAt(
 
 function primeStartedTween(child: GsapAnimation, local: number, stepBelow: number): void {
   if (local < stepBelow && child._startAt)
-    child._startAt.render(BELOW_GSAP_TIME_RESOLUTION, true, true);
+    renderStep(child._startAt, BELOW_GSAP_TIME_RESOLUTION, true, true);
   const nested = child.getChildren ? child : child.timeline;
   if (nested?.getChildren && local <= child.totalDuration()) {
     primeTweensStartingAt(nested.getChildren(false, true, true), local, stepBelow);
@@ -643,7 +688,8 @@ export function createGsapAdapter(deps: GsapAdapterDeps): RuntimeDeterministicAd
       const safeTime = Math.max(0, Number(ctx.time) || 0);
       const suppressEvents = ctx.suppressEvents === true;
       if (typeof timeline.totalTime === "function") {
-        timeline.totalTime(safeTime, suppressEvents);
+        replayRewoundStarts(timeline, safeTime, suppressEvents);
+        seekStep(timeline, safeTime, suppressEvents);
         rerenderGsapTimelineAt(
           {
             totalTime: timeline.totalTime.bind(timeline),
@@ -653,7 +699,7 @@ export function createGsapAdapter(deps: GsapAdapterDeps): RuntimeDeterministicAd
           safeTime,
         );
       } else {
-        timeline.seek(safeTime, suppressEvents);
+        seekStep(timeline, safeTime, suppressEvents);
       }
     },
     pause: () => {

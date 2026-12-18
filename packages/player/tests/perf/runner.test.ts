@@ -31,9 +31,23 @@ describe("waitForPlayerAssetsReady", () => {
   it("outlasts an asset gate slower than the old fixed 5s play-confirm window", async () => {
     vi.useFakeTimers();
     const page = pageWithSlowGate(7_000);
-    const done = waitForPlayerAssetsReady(page as never);
-    await vi.advanceTimersByTimeAsync(7_100);
-    await expect(done).resolves.toBeUndefined();
+    let settled = false;
+    let failure: unknown;
+    const done = waitForPlayerAssetsReady(page as never).then(
+      () => {
+        settled = true;
+      },
+      (err) => {
+        failure = err;
+      },
+    );
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(failure).toBeUndefined();
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await done;
+    expect(failure).toBeUndefined();
+    expect(settled).toBe(true);
   });
 
   it("names the queued asset gate when it never opens", async () => {

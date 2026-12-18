@@ -10,8 +10,10 @@ import {
   persistTimelineBatchEdit,
   persistTimelineEdit,
   readTargetAttribute,
+  requirePatchTarget,
   type PersistTimelineBatchChange,
 } from "./timelineEditingHelpers";
+import { studioSaveErrorKey } from "../utils/studioSaveDiagnostics";
 import { patchIframeDomTiming } from "./previewTimingPatch";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
@@ -672,5 +674,28 @@ describe("persistElementAttribute — unwind value", () => {
     // First the optimistic write, then the unwind — back to what the FILE said.
     expect(patched).toEqual(["0.9", "0.25"]);
     fetchSpy.mockRestore();
+  });
+});
+
+describe("requirePatchTarget", () => {
+  // fails without the fix: a clip with no handle threw Studio's internal words, shown raw in the toast.
+  it("refuses a clip with nothing to find it by, in words a person can act on", () => {
+    let refused: unknown;
+    try {
+      requirePatchTarget({ id: "clip-9" });
+    } catch (error) {
+      refused = error;
+    }
+    expect(refused).toBeInstanceOf(Error);
+    expect((refused as Error).message).toBe("Ask the agent to change this clip.");
+    expect(studioSaveErrorKey(refused)).toBe("unaddressable");
+  });
+
+  it("returns the target of a clip it can find", () => {
+    expect(requirePatchTarget({ id: "clip-9", hfId: "hf-9" })).toEqual({
+      hfId: "hf-9",
+      selector: undefined,
+      selectorIndex: undefined,
+    });
   });
 });

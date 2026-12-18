@@ -231,22 +231,22 @@ export const LayersPanel = memo(function LayersPanel({ host }: { host?: LayersPa
   }, [previewIframeRef, livePreviewIframe, collectLayers]);
 
   useEffect(() => {
-    if (!compositionLoading) {
-      const timer = setTimeout(collectLayers, 100);
-      return () => clearTimeout(timer);
-    }
+    if (compositionLoading) return;
+    const timer = setTimeout(collectLayers, 100);
+    return () => clearTimeout(timer);
   }, [compositionLoading, collectLayers]);
-
-  // Refresh while scrubbing: liveTime bypasses React state, so a currentTime store subscription never
-  // fires during the RAF loop. A trailing rAF + 100 ms cooldown keeps it off every frame.
+  const wasPlayingRef = useRef(isPlaying);
   useEffect(() => {
+    if (wasPlayingRef.current && !isPlaying) collectLayers();
+    wasPlayingRef.current = isPlaying;
+    if (isPlaying) return;
     const throttle = createRafThrottle(collectLayers, 100);
-    const unsubscribe = liveTime.subscribe(throttle.invoke);
+    const stop = liveTime.subscribe(throttle.invoke);
     return () => {
-      unsubscribe();
+      stop();
       throttle.cancel();
     };
-  }, [collectLayers]);
+  }, [collectLayers, isPlaying]);
 
   const resolveSelection = useCallback(
     async (layer: DomEditLayerItem) => {

@@ -132,6 +132,8 @@ export interface CaptureStageInput {
   verifyFirstSession?: (session: CaptureSession) => Promise<void>;
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
+  knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 export interface CaptureStageResult {
@@ -387,6 +389,12 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
   });
 
   if (workerCount > 1) {
+    if (probeSession) {
+      captureBeyondViewport = probeSession.options.captureBeyondViewport;
+      lastBrowserConsole = probeSession.browserConsoleBuffer;
+      await closeCaptureSession(probeSession);
+      probeSession = null;
+    }
     // Parallel capture. When `frameRange` is set (distributed chunk), pass
     // `frameRangeStart` so workers land on absolute composition frame indices
     // for time math while file names stay 0-indexed within the chunk range.
@@ -410,6 +418,8 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       verifyFirstSession: input.verifyFirstSession,
       prepareSession: input.prepareSession,
       onSessionUnprepared: input.onSessionUnprepared,
+      knownBrowserRssMb: input.knownBrowserRssMb,
+      knownSoftwareGpuVerified: input.knownSoftwareGpuVerified,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
@@ -433,19 +443,13 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
     }).catch((error: unknown) => {
       throw wrapCaptureStageError(
         error,
-        withWorkerPageErrors(probeSession?.browserConsoleBuffer ?? [], workerPageErrors),
+        withWorkerPageErrors(lastBrowserConsole, workerPageErrors),
       );
     });
     captureAttempts.push(...attempts);
     const lastAttempt = attempts[attempts.length - 1];
     if (lastAttempt) {
       workerCount = lastAttempt.workers;
-    }
-    if (probeSession) {
-      captureBeyondViewport = probeSession.options.captureBeyondViewport;
-      lastBrowserConsole = probeSession.browserConsoleBuffer;
-      await closeCaptureSession(probeSession);
-      probeSession = null;
     }
     lastBrowserConsole = withWorkerPageErrors(lastBrowserConsole, workerPageErrors);
   } else {
@@ -597,7 +601,8 @@ function planTransientResume(
     retriesUsed: number;
   },
 ): number | null {
-  const failure = classifyCaptureFailure(error, { signal: ctx.abortSignal });
+  if (ctx.abortSignal?.aborted) return null;
+  const failure = classifyCaptureFailure(error);
   const missing = findMissingFrameRanges(ctx.rangeFrames, ctx.framesDir, ctx.frameExt);
   const [firstMissing] = missing;
   if (!firstMissing) return null;

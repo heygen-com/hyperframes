@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, type TestContext } from "vitest";
 import Ajv from "ajv/dist/jtd.js";
 import type { JTDDataType } from "ajv/dist/jtd.js";
 import { terminateProcessTree } from "./processTree.js";
@@ -71,25 +71,29 @@ function writeHangProject(dir: string): void {
   );
 }
 
-it(
+it.concurrent(
   "check returns file-specific JSON, exit 1, and a stopped browser",
-  () => runWitness(false),
+  ({ onTestFinished }) => runWitness(onTestFinished, false),
   60_000,
 );
 // This extra witness reads Linux /proc and its zombie states, unavailable on Windows and macOS.
-it.skipIf(process.platform !== "linux")(
+it.skipIf(process.platform !== "linux").concurrent(
   "Linux /proc records live descendants that check stops",
-  () => runWitness(true),
+  ({ onTestFinished }) => runWitness(onTestFinished, true),
   60_000,
 );
 
-it(
+it.concurrent(
   "managed launches own distinct profiles while the first browser is alive",
-  () => runWitness(false, true),
+  ({ onTestFinished }) => runWitness(onTestFinished, false, true),
   60_000,
 );
 
-async function runWitness(inspectLinuxTree: boolean, inspectProfiles = false): Promise<void> {
+async function runWitness(
+  onCleanup: TestContext["onTestFinished"],
+  inspectLinuxTree: boolean,
+  inspectProfiles = false,
+): Promise<void> {
   const dir = mkdtempSync(join(tmpdir(), "hf-check-deadline-"));
   const pidFile = join(dir, "browser.pid");
   writeHangProject(dir);
@@ -126,7 +130,7 @@ async function runWitness(inspectLinuxTree: boolean, inspectProfiles = false): P
     output += data.toString();
   });
   const done = new Promise<number | null>((resolve) => child.once("close", resolve));
-  onTestFinished(async () => {
+  onCleanup(async () => {
     const exited = () => child.exitCode !== null || child.signalCode !== null;
     let terminationFailure: unknown;
     try {

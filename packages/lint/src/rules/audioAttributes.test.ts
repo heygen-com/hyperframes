@@ -66,7 +66,23 @@ describe("audio_attribute_unreadable", () => {
     ["data-automation", '{"version": 1, "lanes": [{"points": []}]}', /^Lane 0 has no `target`$/],
     ["data-fx-chain", '{"version": 1, "nodes": [7]}', /^Node 0 is not an object$/],
     ["data-fx-chain", '{"version": 1, "nodes": [{"id": "n1"}]}', /^Node 0 has no effect `type`$/],
+    [
+      "data-fx-chain",
+      JSON.stringify({
+        version: 1,
+        nodes: Array.from({ length: 65 }, () => ({ type: "gain" })),
+      }),
+      /at most 64/,
+    ],
   ] as const)("%s %s is refused", (attr, json, reason) => {
     expect(audioAttributeShapeError(attr, json)).toMatch(reason);
+  });
+
+  it("accepts a data-fx-chain at the 64-node limit", () => {
+    const atLimit = JSON.stringify({
+      version: 1,
+      nodes: Array.from({ length: 64 }, () => ({ type: "gain" })),
+    });
+    expect(audioAttributeShapeError("data-fx-chain", atLimit)).toBeNull();
   });
 });

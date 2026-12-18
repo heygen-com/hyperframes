@@ -61,6 +61,11 @@ const HOSTILE_COMPOSITION = `<!doctype html><html><head></head><body>${STAGE}<sc
 })();
 </script></body></html>`;
 
+const WITH_OWN_POLICY = HOSTILE_COMPOSITION.replace(
+  "<head></head>",
+  `<head><meta http-equiv="Content-Security-Policy" content="script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' * data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'self'"></head>`,
+);
+
 beforeAll(async () => {
   projectDir = mkdtempSync(join(tmpdir(), "hf-bootstrap-fail-closed-"));
   mkdirSync(projectDir, { recursive: true });
@@ -77,7 +82,8 @@ afterAll(async () => {
 
 type RuntimeResponse = { status: number; body: string };
 
-async function runSealedPreview(runtimeResponse: RuntimeResponse) {
+async function runSealedPreview(runtimeResponse: RuntimeResponse, page = HOSTILE_COMPOSITION) {
+  writeFileSync(join(projectDir, "index.html"), page);
   const api = createStudioApi({
     listProjects: () => [],
     resolveProject: async (id) => ({ id, dir: projectDir }),
@@ -92,10 +98,10 @@ async function runSealedPreview(runtimeResponse: RuntimeResponse) {
   });
   const { ticket, secret } = (await ticketRes.json()) as { ticket: string; secret: string };
 
-  const page: Page = await browser.newPage();
+  const tab: Page = await browser.newPage();
   try {
-    await page.setRequestInterception(true);
-    page.on("request", async (request) => {
+    await tab.setRequestInterception(true);
+    tab.on("request", async (request) => {
       const url = new URL(request.url());
       if (url.origin === ORIGIN && url.pathname === "/") {
         return void request.respond({
@@ -126,10 +132,10 @@ async function runSealedPreview(runtimeResponse: RuntimeResponse) {
       return void request.respond({ status: 404, body: "" });
     });
 
-    await page.goto(`${ORIGIN}/`);
-    await page.evaluate(studioBundle);
+    await tab.goto(`${ORIGIN}/`);
+    await tab.evaluate(studioBundle);
 
-    return await page.evaluate(
+    return await tab.evaluate(
       async (previewPath: string, expectedSecret: string) => {
         const studio = (window as unknown as { hfStudio: Studio }).hfStudio;
         const iframe = document.createElement("iframe");
@@ -165,7 +171,7 @@ async function runSealedPreview(runtimeResponse: RuntimeResponse) {
       secret,
     );
   } finally {
-    await page.close();
+    await tab.close();
   }
 }
 
@@ -177,6 +183,16 @@ describe("sealed preview bootstrap fails closed when runtime cannot claim the pr
     expect(result.hadHandoff).toBe(false);
     expect(result.stolen).toBeNull();
     // Studio talked to the real runtime, not the composition's spoofed port.
+    expect(result.reply).toBeTruthy();
+    expect((result.reply as { spoofed?: boolean }).spoofed).toBeUndefined();
+  });
+
+  it("connects editing to a page whose own policy meta follows the runtime, without leaving the proof readable", async () => {
+    const result = await runSealedPreview({ status: 200, body: runtimeSource }, WITH_OWN_POLICY);
+    expect(result.probeReceived).toBe(true);
+    expect(result.leakedInDom).toBe(false);
+    expect(result.hadHandoff).toBe(false);
+    expect(result.stolen).toBeNull();
     expect(result.reply).toBeTruthy();
     expect((result.reply as { spoofed?: boolean }).spoofed).toBeUndefined();
   });

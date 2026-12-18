@@ -580,6 +580,14 @@ describe("media rules", () => {
     expect(found).not.toContain("video_audio_double_source");
   });
 
+  it("video_audio_double_source ignores adjacent same-src clips whose sum rounds past the boundary in float", async () => {
+    const found = await codes(
+      wrap(`<audio id="lead" data-start="24.1" data-duration="0.12" src="clip.mp4"></audio>
+    <video id="v" data-start="24.22" data-duration="5" data-has-audio="true" src="clip.mp4"></video>`),
+    );
+    expect(found).not.toContain("video_audio_double_source");
+  });
+
   it("video_audio_double_source flags same-src clips that overlap in time", async () => {
     const found = await codes(
       wrap(`<video id="v" data-start="0" data-duration="4" data-has-audio="true" src="clip.mp4"></video>
@@ -871,6 +879,7 @@ describe("media rules", () => {
 
     expect(finding?.severity).toBe("warning");
     expect(finding?.message).toContain("local to its composition");
+    expect(finding?.fixHint).toContain('data-hf-media-start-basis="local"');
     expect(finding?.fixHint).toContain('data-hf-media-start-basis="global"');
   });
 

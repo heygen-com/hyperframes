@@ -31,39 +31,51 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
   let origin: string;
   let outputDir: string;
   let html = "";
+  // Held open for the whole file so the 15 cases reuse one warm Chrome instead of launching and closing 15
+  // cold Chrome + proxy + profile trees (which stalls Windows navigation/close under runner load).
+  let keepsBrowser: CaptureSession | undefined;
+  const newSession = (pageNavigationTimeout = 12_000) =>
+    createCaptureSession(
+      origin,
+      outputDir,
+      { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg", requiresWebGpu: false },
+      null,
+      {
+        forceScreenshot: true,
+        enableBrowserPool: true,
+        pageNavigationTimeout,
+        playerReadyTimeout: READY_MS,
+        protocolTimeout: 15_000,
+      },
+    );
 
   beforeAll(async () => {
+    const gif = Buffer.from(PIXEL.split(",")[1] ?? "", "base64");
     server = createServer((req, res) => {
       if (!req.url?.startsWith("/index.html")) {
-        res.writeHead(200, { "content-type": "image/gif" });
-        return void res.end(Buffer.from(PIXEL.split(",")[1] ?? "", "base64"));
+        res.writeHead(200, { "content-type": "image/gif", "content-length": gif.length });
+        return void res.end(gif);
       }
-      res.writeHead(200, { "content-type": "text/html" });
-      res.end(html);
+      const body = Buffer.from(html, "utf8");
+      res.writeHead(200, { "content-type": "text/html", "content-length": body.length });
+      res.end(body);
     });
     origin = await listenOnLoopback(server);
     outputDir = mkdtempSync(join(tmpdir(), "hf-page-open-"));
-  });
-  afterAll(() => {
+    html = film("", "");
+    keepsBrowser = await newSession(60_000);
+    await initializeSession(keepsBrowser);
+  }, 120_000);
+  afterAll(async () => {
+    if (keepsBrowser) await closeCaptureSession(keepsBrowser);
+    server?.closeAllConnections();
     server?.close();
     if (outputDir) rmSync(outputDir, { recursive: true, force: true });
   });
 
   async function withSession<T>(page: string, use: (session: CaptureSession) => Promise<T>) {
     html = page;
-    const session = await createCaptureSession(
-      origin,
-      outputDir,
-      { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
-      null,
-      {
-        forceScreenshot: true,
-        enableBrowserPool: false,
-        pageNavigationTimeout: 12_000,
-        playerReadyTimeout: READY_MS,
-        protocolTimeout: 15_000,
-      },
-    );
+    const session = await newSession();
     try {
       return await use(session);
     } finally {
@@ -98,7 +110,11 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
   it("opens the still-frame check's own page when it shows an alert", async () => {
     const title = await withSession(film("", `<script>alert("x")</script>`), async (session) => {
       const page = await createStaticVerificationPage(session);
-      return page.evaluate("document.querySelector('h1').textContent");
+      try {
+        return await page.evaluate("document.querySelector('h1').textContent");
+      } finally {
+        await page.close();
+      }
     });
     expect(title).toBe("film");
   }, 60_000);
@@ -131,18 +147,22 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
   it("leaves the first dialog to a one-shot caller that answers late, and declines the next", async () => {
     const answers = await withSession(film("", ""), async (session) => {
       const { browser } = session;
-      browser.once("targetcreated", async (target) => {
+      const onTarget = async (target: { page: () => Promise<Page | null> }) => {
+        browser.off("targetcreated", onTarget);
         const created = await target.page();
         created?.once("dialog", async (dialog) => {
           await Promise.resolve();
           await dialog.accept("mine");
         });
-      });
-      const page = await openFilmPage(browser);
+      };
+      browser.on("targetcreated", onTarget);
+      let page: Page | undefined;
       try {
+        page = await openFilmPage(browser);
         return [await page.evaluate(answered), await page.evaluate(answered)];
       } finally {
-        await page.close();
+        browser.off("targetcreated", onTarget);
+        await page?.close();
       }
     });
     expect(answers).toEqual(["mine", null]);
@@ -222,17 +242,20 @@ describe.skipIf(!hasBrowser)("a page that shows a dialog before capture", () => 
   it("emits on the page it is called on, whose dialogs are not its own to answer", async () => {
     const result = await withSession(film("", ""), async ({ browser, page }) => {
       const other = await browser.newPage();
-      const onFilm = seenBy(page);
-      const onOther = seenBy(other);
-      let declined = 0;
-      const dialog = {
-        type: () => "alert",
-        message: () => "x",
-        dismiss: async () => void declined++,
-      };
-      page.emit.call(other, "dialog", dialog as unknown as Dialog);
-      await other.close();
-      return { onFilm, onOther, declined };
+      try {
+        const onFilm = seenBy(page);
+        const onOther = seenBy(other);
+        let declined = 0;
+        const dialog = {
+          type: () => "alert",
+          message: () => "x",
+          dismiss: async () => void declined++,
+        };
+        page.emit.call(other, "dialog", dialog as unknown as Dialog);
+        return { onFilm, onOther, declined };
+      } finally {
+        await other.close();
+      }
     });
     expect(result).toEqual({ onFilm: [], onOther: ["x"], declined: 0 });
   }, 60_000);

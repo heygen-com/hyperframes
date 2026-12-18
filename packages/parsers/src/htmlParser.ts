@@ -93,8 +93,7 @@ function getElementName(el: Element): string {
   return el.id || el.className?.toString().split(" ")[0] || "Element";
 }
 
-function getZIndex(el: Element): number {
-  const timing = readClipTiming(el);
+function getZIndex(el: Element, timing = readClipTiming(el)): number {
   if (timing.trackSource !== "default" && timing.trackSource !== "invalid") {
     return timing.trackIndex;
   }
@@ -246,7 +245,7 @@ export function parseHtml(html: string): ParsedHtml {
     // persist until the user re-saves the composition through Studio. Not a bug.
     const id = el.getAttribute("data-hf-id") || el.id || `element-${++idCounter}`;
     const name = getElementName(el);
-    const zIndex = getZIndex(el);
+    const zIndex = getZIndex(el, timing);
 
     // Parse data-keyframes attribute if present
     const keyframesAttr = el.getAttribute("data-keyframes");

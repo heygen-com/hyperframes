@@ -34,6 +34,7 @@ import { retirePreviewEditingClient, watchStudioNavigations } from "../lib/previ
 import { type AssetWaitState, waitForPreviewAssets } from "./previewAssetWait";
 import { getShaderTransitionLoading, isRecord, previewReadiness } from "./previewReadiness";
 import { afterRegistration } from "./playerModule";
+import { failOnceServed, noteFrameAdded } from "../hooks/shadowPagePhase";
 if (typeof window !== "undefined") installAcceleratedCanvasTracker();
 
 interface PlayerProps {
@@ -251,6 +252,8 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         const isShown = () => shown?.iframe === iframe;
         const stopWatchingLoads = watchStudioNavigations(iframe);
         expectTicketedPage(iframe, opaque, ticket);
+        noteFrameAdded(iframe);
+        let stopServerWait = () => {};
         const preventToggle = (e: Event) => e.stopImmediatePropagation();
         const handleShaderTransitionState = (event: Event) => {
           const loading = getShaderTransitionLoading(event);
@@ -280,6 +283,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
           paintDeadline = timeoutAtLoadLimit(event, () => drop(READY_TIMED_OUT));
         };
         const handleReady = () => {
+          stopServerWait();
           if (!isShown()) return;
           setPreviewError(null);
           setCompositionLoading(false);
@@ -298,8 +302,9 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
         };
         const handleError = (event: Event) => {
           const message = readPreviewErrorMessage(event);
-          if (isShown()) return failPreview(message);
-          drop({ message });
+          stopServerWait();
+          if (!isShown()) return drop({ message });
+          stopServerWait = failOnceServed(iframe, () => failPreview(message));
         };
         let connecting = false;
         const isPreNavigationBlankLoad = () =>
@@ -343,6 +348,7 @@ export const Player = forwardRef<HTMLIFrameElement, PlayerProps>(
 
         const unmount = () => {
           clearTimeout(paintDeadline);
+          stopServerWait();
           player.removeEventListener("ready", armPaintDeadline);
           iframe.removeEventListener("load", handleLoad);
           player.removeEventListener("click", preventToggle, { capture: true });

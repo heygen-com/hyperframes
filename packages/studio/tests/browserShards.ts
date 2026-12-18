@@ -4,8 +4,11 @@ import timings from "./browserTimings.json";
 import { packByTime } from "./packByTime.mjs";
 
 const SECONDS: Record<string, number> = timings;
-/** Measured seconds (browserTimings.json, from browserTimings.mjs); a file never measured counts as the slowest. */
-export const browserSeconds = (id: string) => SECONDS[id] ?? Math.max(0, ...Object.values(SECONDS));
+const SORTED_SECONDS = Object.values(SECONDS).sort((a, b) => a - b);
+const MEDIAN_SECONDS =
+  SORTED_SECONDS.length === 0 ? 0 : SORTED_SECONDS[Math.floor(SORTED_SECONDS.length / 2)]!;
+/** Measured seconds (browserTimings.json); unmeasured files use the median so new fast tests do not skew shards. */
+export const browserSeconds = (id: string) => SECONDS[id] ?? MEDIAN_SECONDS;
 /** A test file's id in browserTimings.json: its path from `root`, with / on every platform. */
 export const fileId = (root: string, moduleId: string) =>
   posix.relative(root.replaceAll("\\", "/"), moduleId.replaceAll("\\", "/"));
@@ -18,12 +21,14 @@ export class BrowserTimeSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { index, count } = this.ctx.config.shard!;
     // Resolved on each project's config, though Vitest's ResolvedConfig type leaves it out.
-    const serial = (f: TestSpecification) =>
-      (f.project.config as { fileParallelism?: boolean }).fileParallelism === false;
+    const timedBrowser = (f: TestSpecification) => {
+      const cfg = f.project.config as { name?: string; fileParallelism?: boolean };
+      return cfg.name === "browser" || cfg.fileParallelism === false;
+    };
     const timed = files
-      .filter(serial)
+      .filter(timedBrowser)
       .map((spec) => ({ spec, id: fileId(this.ctx.config.root, spec.moduleId) }));
-    const rest = await super.shard(files.filter((f) => !serial(f)));
+    const rest = await super.shard(files.filter((f) => !timedBrowser(f)));
     return [
       ...rest,
       ...packByTime(timed, index, count, (t) => browserSeconds(t.id)).map((t) => t.spec),

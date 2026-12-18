@@ -13,7 +13,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, rename, rm, writeFile } from "node:fs/promises";
+import { link, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  const open = async (path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
+  const defaultOpen = async (path: Parameters<typeof actual.open>[0], ...rest: unknown[]) => {
     if (stalls(path)) {
       const began = performance.now();
       await new Promise((settle) => setTimeout(settle, stall.ms));
@@ -49,7 +49,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
   return {
     ...actual,
-    open,
+    open: vi.fn(defaultOpen),
     link: vi.fn(actual.link),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
@@ -58,11 +58,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 const {
+  open: realOpen,
   link: realLink,
   rename: realRename,
   rm: realRm,
   writeFile: realWriteFile,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+
+const defaultOpen = async (path: Parameters<typeof realOpen>[0], ...rest: unknown[]) => {
+  if (stalls(path)) {
+    const began = performance.now();
+    await new Promise((settle) => setTimeout(settle, stall.ms));
+    stall.spans.push([began, performance.now()]);
+  }
+  return (realOpen as (...args: unknown[]) => ReturnType<typeof realOpen>)(path, ...rest);
+};
 
 const platform = process.platform;
 const homes: string[] = [];
@@ -70,6 +80,7 @@ const homes: string[] = [];
 const canRefuseRead = process.platform !== "win32" && process.getuid?.() !== 0;
 
 afterEach(() => {
+  vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
   vi.mocked(link).mockImplementation(realLink);
   vi.mocked(rename).mockImplementation(realRename);
   vi.mocked(rm).mockImplementation(realRm);
@@ -382,16 +393,16 @@ describe.skipIf(process.platform === "win32")(
   "takeHistoryOwnership when the start record cannot be written",
   () => {
     it("gives the lock back instead of keeping a file nobody would release", async () => {
-      vi.mocked(writeFile).mockImplementation(async (...args) => {
+      vi.mocked(open).mockImplementation(async (...args) => {
         if (/\.start(\.hf[0-9a-f]{6}\.tmp)?$/.test(String(args[0]))) {
           throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
         }
-        return realWriteFile(...args);
+        return defaultOpen(...args);
       });
       const home = newHome();
       await expect(takeHistoryOwnership(home, 1_000)).rejects.toThrow(/ENOSPC/);
       expect(readdirSync(home)).toEqual([]);
-      vi.mocked(writeFile).mockImplementation(realWriteFile);
+      vi.mocked(open).mockImplementation(defaultOpen as typeof realOpen);
       const release = await takeHistoryOwnership(home, 100);
       await release();
     });

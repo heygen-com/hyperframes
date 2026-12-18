@@ -46,6 +46,8 @@ A release queued behind other PRs fails its notes check when they land first: it
 
 The publish workflow checks out the exact PR merge SHA, verifies it before publishing, creates the stable tag at that commit, publishes npm packages, and creates the GitHub release. Its Publish job waits in the `npm-publish` environment until one of the environment's required reviewers approves it, on top of the reviewed release PR.
 
+Within five minutes of the merge, check that the approval is there to give: `gh api repos/heygen-com/hyperframes/actions/runs/<run id>/pending_deployments` lists `npm-publish`. GitHub can show the job as waiting while that list is empty, and then nothing can approve it. If so, cancel the run, re-run only the Publish job (`gh api -X POST repos/heygen-com/hyperframes/actions/jobs/<Publish job id>/rerun`), and approve its fresh request. GitHub refuses the run-level and failed-jobs reruns after a cancel. The job rerun reuses the bundle the run's pack job built.
+
 If that workflow needs recovery, rerun its original merged-PR event. Stable tag pushes and manual dispatches do not publish, so recovery cannot select a different commit.
 
 For hotfixes, branch from the last stable tag, cherry-pick only the fix, publish the patch release, then merge or cherry-pick the same fix back into the prerelease branch.

@@ -142,3 +142,49 @@ describe.each([
     expect(history.peek(entry!.id)?.["a.html"]).toBe(hashOfVersion(fileContentVersion("cc")));
   });
 });
+
+describe("a turn reopened from a file in the project", () => {
+  // fails without the fix: the reopened window kept the file's future times, so its entry, and every later one, was
+  // dated ahead of now; and a window of any author was reopened.
+  it("dates nothing ahead of now when the turn's times are", async () => {
+    let at = Date.now();
+    const now = () => at;
+    const { history, projectDir, historyRoot, write } = await project(
+      { "a.html": "a1", "b.html": "b1" },
+      { now },
+    );
+    await history.close();
+    write("a.html", "a2");
+    const ahead = at + 365 * 24 * 60 * MINUTE;
+    const closedWindow = {
+      ...{ id: "turn-1", who: agent, label: "Turn", startedAt: ahead, lastWriteAt: ahead },
+      idleMs: MINUTE,
+    };
+    const reopened = await openProjectHistory({ projectDir, historyRoot, now, closedWindow });
+    cleanup.push(() => reopened.close());
+    at += 2 * MINUTE;
+    write("b.html", "b2");
+    await reopened.checkpoint();
+    const entries = reopened.list();
+    expect(entries.map((entry) => [entry.who.kind, entry.files[0]?.path])).toEqual([
+      ["agent", "a.html"],
+      ["outside", "b.html"],
+    ]);
+    expect(entries.map((entry) => entry.endedAt <= at)).toEqual([true, true]);
+  });
+
+  it("is only ever an agent's turn", async () => {
+    const { history, projectDir, historyRoot } = await project({ "b.html": "b1" }, {});
+    await history.close();
+    const closedWindow = {
+      ...{ id: "turn-1", who: you, label: "Turn", startedAt: 1, lastWriteAt: Date.now() },
+      idleMs: MINUTE,
+    };
+    rmSync(join(projectDir, "b.html"));
+    const reopened = await openProjectHistory({ projectDir, historyRoot, closedWindow });
+    cleanup.push(() => reopened.close());
+    expect(reopened.list().map((entry) => [entry.who.kind, entry.files[0]?.path])).toEqual([
+      ["outside", "b.html"],
+    ]);
+  });
+});

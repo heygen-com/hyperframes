@@ -80,6 +80,9 @@ export interface PreviewAdapter {
   /** Sync hit-test at composition coordinates. Requires same-origin iframe. */
   elementAtPoint(x: number, y: number, opts?: { atTime?: number }): ElementAtPointResult | null;
 
+  /** The same hit-test, async; a sealed frame reads an image as opaque unless it is `data:`, `blob:` or CORS. */
+  pickAt?(x: number, y: number): Promise<ElementAtPointResult | null>;
+
   /**
    * Is (x, y) provably free of ink — is it safe to let a click pass through to whatever
    * sits beneath this composition? Same coordinate space as `elementAtPoint`.

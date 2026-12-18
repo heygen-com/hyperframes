@@ -5,8 +5,27 @@ import {
   parsePreviewProxyBox,
   quantizePreviewProxyBox,
   scalePreviewProxyBox,
+  withoutAssetRevision,
   type PreviewSourceFacts,
 } from "./previewProxyBox";
+
+describe("withoutAssetRevision", () => {
+  // The scene-swap guard compares the URLs a scene loads before and after an edit, so a file that was rewritten
+  // has to read as the same address it had, or the swap is refused as loading unknown media.
+  it("drops the revision and keeps every other part of the URL", () => {
+    expect(withoutAssetRevision("assets/badge.png?hf-rev=2")).toBe("assets/badge.png");
+    expect(withoutAssetRevision("assets/clip.mp4?hf-proxy=h264&hf-rev=7")).toBe(
+      "assets/clip.mp4?hf-proxy=h264",
+    );
+    expect(withoutAssetRevision("assets/badge.png?hf-rev=2#frag")).toBe("assets/badge.png#frag");
+  });
+
+  it("leaves a URL that carries no revision exactly as it is", () => {
+    for (const url of ["assets/badge.png", "assets/badge.png?hf-proxy=h264", "", "#frag"]) {
+      expect(withoutAssetRevision(url)).toBe(url);
+    }
+  });
+});
 
 describe("preview proxy box", () => {
   it("rounds each side up to the next rung", () => {

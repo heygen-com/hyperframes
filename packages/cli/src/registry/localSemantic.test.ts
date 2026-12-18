@@ -355,4 +355,16 @@ describe("media-vector validation", () => {
       ),
     ).toBe(true);
   });
+
+  it.each(["local-vectors", "media-vectors"] as const)(
+    "accepts the bundled %s, built at the model's dimension",
+    (artifact) => {
+      const dir = new URL("../../../../registry/catalog-artifact/", import.meta.url);
+      const fetched = [`${artifact}.json`, `${artifact}.bin`].map((file): [string, Buffer] => [
+        file,
+        readFileSync(new URL(file, dir)),
+      ]);
+      expect(vectorPairAgrees(fetched, artifact)).toBe(true);
+    },
+  );
 });

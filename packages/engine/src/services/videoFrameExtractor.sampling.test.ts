@@ -355,6 +355,7 @@ describe.skipIf(!HAS_FFMPEG)("frame sampling at the output frame rate", () => {
       const firstFrameSize = async (
         videoId: string,
         shownBox: { width: number; height: number },
+        sdrToHdrTransfer?: "pq" | "hlg",
       ) => {
         const result = await extractVideoFramesRange(gopSource, videoId, 0, 1, {
           fps: 30,
@@ -362,6 +363,7 @@ describe.skipIf(!HAS_FFMPEG)("frame sampling at the output frame rate", () => {
           format: "jpg",
           frameRanges: [{ firstFrame: 0, frames: 1 }],
           shownBox,
+          sdrToHdrTransfer,
         });
         const [frame] = result.framePaths.values();
         return spawnSync("ffprobe", [
@@ -383,6 +385,13 @@ describe.skipIf(!HAS_FFMPEG)("frame sampling at the output frame rate", () => {
       // Exactly half (a 4K source in a 1080p box): one halving lands on the box and still covers it.
       expect(await firstFrameSize("shown-half", { width: 32, height: 18 })).toBe("32,18");
       expect(await firstFrameSize("shown-near-full", { width: 40, height: 20 })).toBe("64,36");
+      // An SDR source in an HDR film is converted to HDR first, then halved the same way.
+      expect(await firstFrameSize("shown-quarter-pq", { width: 16, height: 9 }, "pq")).toBe(
+        "16,10",
+      );
+      expect(await firstFrameSize("shown-quarter-hlg", { width: 16, height: 9 }, "hlg")).toBe(
+        "16,10",
+      );
     }, 30_000);
   });
 });

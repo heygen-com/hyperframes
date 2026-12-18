@@ -2,6 +2,7 @@ import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defineConfig } from "vitest/config";
+import { CliTimeSequencer } from "./scripts/cliShards";
 // Before workers fork, as below: the test run gets a home folder of its own.
 import "./scripts/test-home.mjs";
 
@@ -62,6 +63,9 @@ export default defineConfig({
     testTimeout: 20_000,
     hookTimeout: 30_000,
     setupFiles: ["../../scripts/vitest-file-tmp.mjs", "./scripts/test-file-home.mjs"],
+    sequence: {
+      sequencer: CliTimeSequencer,
+    },
     // Tests that drive a real Chrome (the four *.process.test.ts named here start one) run alone, after
     // everything else: a Chrome beside hundreds of parallel files was starved past its 30 s launch limit.
     projects: [
@@ -76,6 +80,7 @@ export default defineConfig({
             "src/**/*.{browser,chromium}.test.ts",
             "src/**/{chromeOrphans,launch,checkDeadline,warmCheck}.process.test.ts",
             "src/cli.agentMode.test.ts",
+            "src/timeline/timeline.e2e.test.ts",
           ],
           sequence: { groupOrder: 1 },
         },
@@ -93,13 +98,13 @@ export default defineConfig({
           sequence: { groupOrder: 2 },
         },
       },
-      // Spawns the CLI over and over (72 s alone on a Windows runner): beside the audio and ffmpeg files in its
-      // shard it starved them past their 20 s limits, and its own --help cases timed out.
+      // Spawns the CLI over and over: beside the audio and ffmpeg files in its shard it starved them past their
+      // 20 s limits, and its own --help cases timed out.
       {
         extends: true,
         test: {
           name: "spawn",
-          include: ["src/cli.agentMode.test.ts"],
+          include: ["src/cli.agentMode.test.ts", "src/timeline/timeline.e2e.test.ts"],
           fileParallelism: false,
           sequence: { groupOrder: 3 },
         },

@@ -95,6 +95,51 @@ describe("refuseUnknownHosts", () => {
   });
 });
 
+describe("sandboxForAnotherSite on a LAN address with no fetch metadata", () => {
+  const unreleasable = () =>
+    new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("file bytes"));
+      },
+      cancel() {
+        throw new Error("the stream would not let go");
+      },
+    });
+
+  // fails without the fix: the refusal waited on the stream being dropped, so a stream that refused turned the 403 into a server error
+  it("still refuses a file whose stream cannot be dropped", async () => {
+    const app = new Hono();
+    sandboxForAnotherSite(app, "/composition/*");
+    app.get(
+      "/composition/*",
+      () => new Response(unreleasable(), { headers: { "content-type": "image/png" } }),
+    );
+    const res = await app.request("http://192.168.1.20:3003/composition/logo.png");
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("file bytes");
+  });
+
+  // fails without the fix: a page whose type is written in another case was refused as a file
+  it("serves a page whatever the case of its type, and refuses a type that only starts like a page's", async () => {
+    const app = new Hono();
+    sandboxForAnotherSite(app, "/composition/*");
+    app.get(
+      "/composition/page",
+      () =>
+        new Response("<p>page</p>", { headers: { "content-type": "Text/HTML; charset=utf-8" } }),
+    );
+    app.get(
+      "/composition/other",
+      () => new Response("not a page", { headers: { "content-type": "text/htmlx" } }),
+    );
+    const page = await app.request("http://192.168.1.20:3003/composition/page");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts");
+    expect(await page.text()).toContain('<meta name="hyperframes-preview-for-another-site">');
+    expect((await app.request("http://192.168.1.20:3003/composition/other")).status).toBe(403);
+  });
+});
+
 describe("scriptsAfterWorkersDropped", () => {
   it("adds the page's scripts in order only after every worker on the origin is unregistered", async () => {
     const steps: string[] = [];

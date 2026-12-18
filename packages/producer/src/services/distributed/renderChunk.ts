@@ -125,6 +125,7 @@ import {
   buildChunkCaptureOptions,
   createChunkVideoFrameInjectorFactory,
   extractDeferredVideoFramesForChunk,
+  getChunkStaticDedupMemo,
   MISSING_PLAN_ARTIFACT,
   PLAN_HASH_MISMATCH,
   FFMPEG_VERSION_MISMATCH,
@@ -252,6 +253,7 @@ export interface RenderChunkOptions {
    */
   maxCaptureWorkers?: number;
   interleaveCapture?: boolean;
+  signal?: AbortSignal;
   logger?: ProducerLogger;
 }
 
@@ -621,10 +623,18 @@ export function hashChunkOutput(outputPath: string, kind: "file" | "frame-dir"):
  * the contract without a fast-test signal.
  */
 export function resolvePresetForLockedEncoder<
-  P extends { codec: "h264" | "h265" | "vp9" | "prores" },
->(basePreset: P, lockedEncoder: LockedRenderConfig["encoder"]): P {
+  P extends { codec: "h264" | "h265" | "vp9" | "prores"; preset: string },
+>(
+  basePreset: P,
+  lockedEncoder: LockedRenderConfig["encoder"],
+  quality: "draft" | "standard" | "high" = "standard",
+): P {
   if (lockedEncoder === "libx265-software") {
-    return { ...basePreset, codec: "h265" as const };
+    return {
+      ...basePreset,
+      codec: "h265" as const,
+      preset: getEncoderPreset(quality, "mp4", undefined, undefined, "420", "h265").preset,
+    };
   }
   return basePreset;
 }
@@ -886,6 +896,9 @@ export async function renderChunk(
       encoder,
       videoCount: planVideos?.videos.length ?? 0,
       html: readFileSync(join(compiledDir, "index.html"), "utf-8"),
+      compositionHash: plan.planHash,
+      staticDedupMemo: getChunkStaticDedupMemo(plan.planHash),
+      staticDedupFrameRange: { start: range.startFrame, end: range.endFrame },
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
@@ -1060,6 +1073,7 @@ export async function renderChunk(
               remoteSources,
               shownBoxes,
               onProgress: () => noteCaptureActivity(job),
+              ...(options?.signal && { signal: options.signal }),
             }).then((frames) => {
               videoExtractMs = Date.now() - extractStarted;
               return frames;
@@ -1106,7 +1120,7 @@ export async function renderChunk(
         undefined,
         encoder.proresProfile,
       );
-      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder);
+      const preset = resolvePresetForLockedEncoder(basePreset, encoder.encoder, job.config.quality);
       const effectiveQuality = encoder.crf ?? preset.quality;
       const effectiveBitrate = encoder.crf != null ? undefined : encoder.bitrate;
       // For non-pngseq, encodeStage writes to `outputPath` when `isPngSequence`
@@ -1400,6 +1414,7 @@ export async function renderChunk(
           chunkIndex: audioChunks.index,
           fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
           timeoutMs: cfg.ffmpegProcessTimeout,
+          ...(options?.signal && { signal: options.signal }),
         });
         removeWorkDir(videoOnlyPath, log);
         removeWorkDir(audioScratchPath, log);

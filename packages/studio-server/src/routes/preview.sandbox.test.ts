@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterAll, describe, expect, it } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioApi } from "../createStudioApi";
@@ -316,6 +316,180 @@ describe("a project file asked for on the plain path by another site", () => {
   it("is served as before by a host that does not ask", async () => {
     const res = await load(api, { "sec-fetch-site": "cross-site", "sec-fetch-dest": "image" });
     expect(res.status).toBe(200);
+  });
+
+  const lanFile = "http://192.168.1.20:3002/projects/demo/preview/icon.svg";
+
+  // fails without the fix: with no fetch metadata the file was served on a LAN address to a load no page of this server made
+  it.each([
+    ["no Referer", {}],
+    ["another site's Referer", { referer: "http://elsewhere.example/page.html" }],
+    ["an Accept that names a page", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }],
+  ])("is refused on a LAN address with no fetch metadata and %s", async (_what, headers) => {
+    const res = await load(refusing, headers, lanFile);
+    expect(res.status).toBe(403);
+    expect(await res.text()).not.toContain("<svg");
+    expect(res.headers.get("vary")).toBe("Sec-Fetch-Site, Referer");
+    expect((await load(api, headers, lanFile)).status).toBe(200);
+  });
+
+  it("is served on a LAN address with no fetch metadata to a page this server answered", async () => {
+    const own = { referer: "http://192.168.1.20:3002/?project=demo" };
+    expect((await load(refusing, own, lanFile)).status).toBe(200);
+  });
+
+  it("leaves a page on a LAN address with no fetch metadata sandboxed, not refused", async () => {
+    const res = await load(refusing, {}, lanFile.replace("icon.svg", "page.html"));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
+
+  it("is served under the project's token on a LAN address with no fetch metadata", async () => {
+    const framed = await refusing.request(lanFile.replace("icon.svg", "page.html"), {
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "iframe" },
+    });
+    const page = new URL(framed.headers.get("location")!, lanFile);
+    expect((await load(refusing, {}, new URL("icon.svg", page).href)).status).toBe(200);
+  });
+});
+
+// fails without the fix: another site's <object> or <embed> load of a file that is not a page was sent to the token path and served
+describe("a project file another site embeds on the plain path", () => {
+  const refusing = createStudioApi(adapter, { refuseOtherSitesPlainFileLoads: true });
+  const base = "http://localhost/projects/demo/preview/";
+  const embeds = ["object", "embed"].flatMap((dest) =>
+    ["cross-site", "same-site"].map((site) => [dest, site] as const),
+  );
+  const embed = (app: typeof api, name: string, dest: string, site: string) =>
+    app.request(base + name, { headers: { "sec-fetch-site": site, "sec-fetch-dest": dest } });
+
+  it.each(embeds)("is refused as %s from a %s page", async (dest, site) => {
+    const res = await embed(refusing, "icon.svg", dest, site);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ why: "another_site" });
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it.each(embeds)("still goes under the token when it is a page: %s, %s", async (dest, site) => {
+    const res = await embed(refusing, "page.html", dest, site);
+    expect(res.status).toBe(302);
+    expect(res.headers.get("location")).toMatch(/~[\w-]{43}\/page\.html$/);
+    expect(await res.text()).toBe("");
+    const page = await refusing.request(new URL(res.headers.get("location")!, base + "page.html"), {
+      headers: { "sec-fetch-site": site, "sec-fetch-dest": dest },
+    });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
+
+  it.each(["object", "embed", "image"])(
+    "is served under the token to the page's own %s load",
+    async (dest) => {
+      const framed = await embed(refusing, "page.html", "iframe", "cross-site");
+      const page = new URL(framed.headers.get("location")!, base + "page.html");
+      const res = await refusing.request(new URL("icon.svg", page), {
+        headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": dest },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toContain("<svg");
+    },
+  );
+
+  it("is served to a page this server answered, and by a host that does not ask", async () => {
+    const own = await followed(refusing, base + "icon.svg", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "object",
+      referer: base + "page.html",
+    });
+    expect(own.status).toBe(200);
+    const res = await followed(api, base + "icon.svg", {
+      "sec-fetch-site": "cross-site",
+      "sec-fetch-dest": "object",
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
+describe("what the last plain-path guard answers to another site's embed", () => {
+  const refusing = createStudioApi(adapter, { refuseOtherSitesPlainFileLoads: true });
+  const base = "http://localhost/projects/demo/preview/";
+  const ask = (app: typeof api, name: string, init: RequestInit = {}) =>
+    app.request(base + name, {
+      ...init,
+      headers: { "sec-fetch-site": "cross-site", "sec-fetch-dest": "object", ...init.headers },
+    });
+  const vary = (res: Response) => res.headers.get("vary")?.split(/,\s*/) ?? [];
+
+  it("refuses the file when the redirect step has no token", async () => {
+    let asked = 0;
+    const tokenless = createStudioApi(
+      {
+        ...adapter,
+        resolveProject: async (id: string) => {
+          if (asked++ === 0) throw new Error("not now");
+          return { id, dir: projectDir };
+        },
+      },
+      { refuseOtherSitesPlainFileLoads: true },
+    );
+    const file = await ask(tokenless, "icon.svg");
+    expect(file.status).toBe(403);
+    expect(await file.json()).toMatchObject({ why: "another_site" });
+    asked = 0;
+    const page = await ask(tokenless, "page.html");
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-security-policy")).toBe(SANDBOX);
+  });
+
+  it("refuses the file to HEAD, and a part of it", async () => {
+    const head = await ask(refusing, "icon.svg", { method: "HEAD" });
+    expect(head.status).toBe(403);
+    const part = await ask(refusing, "icon.svg", { headers: { range: "bytes=0-3" } });
+    expect(part.status).toBe(403);
+    expect(part.headers.get("content-range")).toBeNull();
+  });
+
+  it("keeps a downstream error's status and headers", async () => {
+    const missing = await ask(refusing, "missing.svg");
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("location")).toBeNull();
+    const size = (await (await get("/projects/demo/preview/icon.svg")).text()).length;
+    const past = await ask(refusing, "icon.svg", { headers: { range: `bytes=${size + 9}-` } });
+    expect(past.status).toBe(416);
+    expect(past.headers.get("content-range")).toBe(`bytes */${size}`);
+    expect(past.headers.get("location")).toBeNull();
+  });
+
+  it("sends a page under the token with none of the page's own headers", async () => {
+    const res = await ask(refusing, "page.html");
+    expect(res.status).toBe(302);
+    expect(await res.text()).toBe("");
+    expect([...res.headers.keys()].sort()).toEqual(["cache-control", "location", "vary"]);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(res.headers.get("location")).toMatch(/~[\w-]{43}\/page\.html$/);
+  });
+
+  it("names Sec-Fetch-Dest in Vary on what it refuses and on what it passes", async () => {
+    expect(vary(await ask(refusing, "icon.svg")).sort()).toEqual([
+      "Referer",
+      "Sec-Fetch-Dest",
+      "Sec-Fetch-Site",
+    ]);
+    expect(vary(await ask(refusing, "missing.svg"))).toContain("Sec-Fetch-Dest");
+    const own = await refusing.request(base + "icon.svg", {
+      headers: { "sec-fetch-site": "same-origin", "sec-fetch-dest": "image" },
+    });
+    expect(own.status).toBe(200);
+    expect(vary(own)).toContain("Sec-Fetch-Dest");
+  });
+
+  it("gives no pass to a path that only looks like a token path", async () => {
+    const res = await ask(refusing, `~${"a".repeat(43)}/icon.svg`);
+    expect(res.status).toBe(404);
+    mkdirSync(join(projectDir, "~notes"), { recursive: true });
+    writeFileSync(join(projectDir, "~notes", "icon.svg"), "<svg/>");
+    expect((await ask(refusing, "~notes/icon.svg")).status).toBe(403);
   });
 });
 

@@ -58,15 +58,17 @@ describe("studio preview document", () => {
     // Served by the bundler, not the raw-HTML fallback, so the assertions below mean something.
     expect(html).toContain('data-hyperframes-preview-runtime="1" src="/api/runtime.js"');
     expect(html).not.toContain("base64,");
-    expect(html.match(/src="assets\/pic\.png"/g)?.length).toBeGreaterThanOrEqual(3);
-    expect(html).toContain("url(assets/brand.ttf)");
-    expect(html).toContain('poster="assets/pic.png"');
+    // Each kept URL carries its file's revision, so a rewritten asset loads by a new address.
+    expect(html.match(/src="assets\/pic\.png\?hf-rev=[^"]+"/g)?.length).toBeGreaterThanOrEqual(3);
+    expect(html).toMatch(/url\(assets\/brand\.ttf\?hf-rev=[^)]+\)/);
+    expect(html).toMatch(/poster="assets\/pic\.png\?hf-rev=[^"]+"/);
+    // A srcset descriptor list is left as authored: its entries are not stamped.
     expect(html).toContain('srcset="assets/pic.png 1x, assets/pic@2x.png 2x"');
     // Kept URLs resolve against the preview's <base href> through the asset route.
     expect(html).toContain('<base href="/api/projects/film/preview/">');
     expect(await fetchAsset("assets/pic.png")).toEqual(PIC);
     const nested = html.match(/<img [^>]*id="nested" src="([^"]+)"/)?.[1];
-    expect(nested).toBe("assets/pic%402x.png");
+    expect(nested).toMatch(/^assets\/pic%402x\.png\?hf-rev=/);
     expect(await fetchAsset(nested ?? "")).toEqual(PIC_2X);
   });
 
