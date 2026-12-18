@@ -34,20 +34,20 @@ function storedFile(projectDir: string): string {
 it("stores a built document inside the project", async () => {
   const projectDir = tempDir();
   const store = createPreviewDocumentStore(projectDir, "salt", "secret");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   expect(await store.read("key")).toBe("<html></html>");
 });
 
 it("does not recreate a project folder renamed away while its preview is open", async () => {
   const projectDir = join(tempDir(), "film");
   const store = createPreviewDocumentStore(projectDir, "salt", "secret");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   expect(existsSync(projectDir)).toBe(false);
 });
 
 it("never serves a document written under another user's secret", async () => {
   const projectDir = tempDir();
-  createPreviewDocumentStore(projectDir, "salt", "the author's secret").write(
+  await createPreviewDocumentStore(projectDir, "salt", "the author's secret").write(
     "key",
     "<p>shipped</p>",
   );
@@ -57,7 +57,7 @@ it("never serves a document written under another user's secret", async () => {
 it("never serves a document the project shipped at a store name", async () => {
   const projectDir = tempDir();
   const store = createPreviewDocumentStore(projectDir, "salt", "secret");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   writeFileSync(storedFile(projectDir), `${"0".repeat(64)}\n<p>shipped</p>`);
   expect(await store.read("key")).toBeNull();
 });
@@ -66,7 +66,7 @@ it.skipIf(process.platform === "win32")("never reads through a link at a store n
   const projectDir = tempDir();
   const outside = join(tempDir(), "document.html");
   const store = createPreviewDocumentStore(projectDir, "salt", "secret");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   // The outside file is a valid document, so only the link check can refuse it.
   const file = storedFile(projectDir);
   renameSync(file, outside);
@@ -78,7 +78,7 @@ it.skipIf(process.platform === "win32")("never reads through a linked preview fo
   const projectDir = tempDir();
   const elsewhere = tempDir();
   const store = createPreviewDocumentStore(projectDir, "salt", "secret");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   // The moved folder still holds a valid document, so only the link check can refuse it.
   const preview = join(projectDir, ".hyperframes", "preview");
   renameSync(preview, join(elsewhere, "preview"));
@@ -89,7 +89,7 @@ it.skipIf(process.platform === "win32")("never reads through a linked preview fo
 it("keeps nothing without a secret", async () => {
   const projectDir = tempDir();
   const store = createPreviewDocumentStore(projectDir, "salt", "");
-  store.write("key", "<html></html>");
+  await store.write("key", "<html></html>");
   expect(await store.read("key")).toBeNull();
   expect(existsSync(join(projectDir, ".hyperframes"))).toBe(false);
 });

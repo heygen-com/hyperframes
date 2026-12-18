@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   isCopiedOutsideFileType,
+  isPrivateOutsideFile,
   isUploadedOutsideFileType,
   leftOutWarning,
 } from "./outsideFile.js";
@@ -83,5 +84,78 @@ describe("outside file types", () => {
     expect(leftOutWarning("index.html", "../a.pdf", "file_type", "render")).toBe(
       "index.html references ../a.pdf, which is outside the project and is not an image, video, audio, font, CSS or JS file; it was left out of the render. Move it into the project to include it.",
     );
+  });
+});
+
+/** Writes `path` (absolute), making its folders. */
+function put(path: string): string {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "x");
+  return path;
+}
+
+describe("private outside files", () => {
+  // fails without the fix: a project inside ~/.ssh read a linked sibling key from its parent folder as plain "id_rsa".
+  it("leaves out a file in a key or credentials folder wherever the project sits", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-outside-secret-"));
+    try {
+      for (const folder of [
+        ".ssh",
+        ".aws",
+        ".gnupg",
+        ".kube",
+        ".docker",
+        ".config/gcloud",
+        ".azure",
+        ".oci",
+      ]) {
+        const project = join(home, folder, "project");
+        mkdirSync(project, { recursive: true });
+        expect(isPrivateOutsideFile(project, put(join(home, folder, "key"))), folder).toBe(true);
+      }
+      for (const folder of [
+        ".password-store",
+        ".config/gh",
+        ".config/op",
+        ".config/rclone",
+        ".local/share/keyrings",
+      ]) {
+        const project = join(home, folder, "project");
+        mkdirSync(project, { recursive: true });
+        expect(isPrivateOutsideFile(project, put(join(home, folder, "key"))), folder).toBe(true);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("judges the link's own path and its real target each on their own", () => {
+    const home = mkdtempSync(join(tmpdir(), "hf-outside-each-"));
+    try {
+      const inAws = join(home, ".aws", "project");
+      mkdirSync(inAws, { recursive: true });
+      symlinkSync(put(join(home, "assets", "clip.mp4")), join(inAws, "clip.mp4"));
+      expect(isPrivateOutsideFile(inAws, join(inAws, "clip.mp4")), "link path").toBe(true);
+
+      const real = join(home, ".ssh", "work", "project");
+      mkdirSync(real, { recursive: true });
+      symlinkSync(real, join(home, "plain"));
+      symlinkSync(put(join(home, ".ssh", "work", "key")), join(real, "key.txt"));
+      const plain = join(home, "plain");
+      expect(isPrivateOutsideFile(plain, join(plain, "key.txt")), "real target").toBe(true);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("still sends a plain file in a folder next to the project", () => {
+    const base = mkdtempSync(join(tmpdir(), "hf-outside-plain-"));
+    try {
+      const project = join(base, "project");
+      mkdirSync(project, { recursive: true });
+      expect(isPrivateOutsideFile(project, put(join(base, "assets", "clip.mp4")))).toBe(false);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

@@ -34,10 +34,11 @@ updates standalone skills with `npx hyperframes skills update`.
 
 ## Plugin installs
 
-Check the directory two levels above the loaded `SKILL.md` for `plugin.json`,
+Check the directory one or two levels above the loaded `SKILL.md` for `plugin.json`,
 `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, or
 `.cursor-plugin/plugin.json` identifying `hyperframes`, or a Gemini extension manifest.
-That directory is `<PLUGIN_ROOT>`, and `<SKILLS>` is `<PLUGIN_ROOT>/skills`.
+That directory is `<PLUGIN_ROOT>`; `<SKILLS>` is `<PLUGIN_ROOT>` when the manifest sits beside
+the skill folders (Claude Code marketplace installs) or `<PLUGIN_ROOT>/skills` otherwise.
 
 Call the directory you run the launcher in the working directory. It is a plugin install only
 when all three of these hold:
@@ -55,7 +56,7 @@ For a plugin installation, these rules also apply in every skill and reference:
 
 - Do not run `hyperframes skills update`, `skills check`, or `npx skills add`.
   The agent's plugin manager owns installation and updates. Read the skill at
-  `<PLUGIN_ROOT>/skills/<name>/SKILL.md`; report a missing bundled skill instead
+  `<SKILLS>/<name>/SKILL.md`; report a missing bundled skill instead
   of downloading a different release. Resolve all skill references inside this
   bundle, even if a standalone copy is also installed. Claude exposes the router
   as `/hyperframes:hyperframes`; other clients may expose `/hyperframes`.

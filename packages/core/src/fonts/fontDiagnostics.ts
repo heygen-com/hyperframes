@@ -42,7 +42,6 @@ const headerText = (headers: Headers, name: string): string =>
 
 export class FontDiagCollector {
   private readonly families: FontFamilyDiag[] = [];
-  private current: FontFamilyDiag | undefined;
   private readonly refusals = new Map<string, number>();
 
   noteRefusal(status: number, headers: Headers): void {
@@ -56,20 +55,17 @@ export class FontDiagCollector {
     return [...this.refusals].map(([kind, seen]) => `${kind}x${seen}`).join(";");
   }
 
-  beginFamily(required: boolean): void {
-    this.current = { required, resolved: false, attempts: [] };
-    this.families.push(this.current);
-  }
-
-  endFamily(resolved: boolean): void {
-    if (this.current) this.current.resolved = resolved;
-    this.current = undefined;
+  openFamily(required: boolean): FontFamilyDiag {
+    const family: FontFamilyDiag = { required, resolved: false, attempts: [] };
+    this.families.push(family);
+    return family;
   }
 
   startAttempt(
     path: FontDiagPath,
     urlSource: FontAttemptDiag["urlSource"],
     textParam: FontAttemptDiag["textParam"],
+    family?: FontFamilyDiag,
   ): FontAttemptDiag {
     const attempt: FontAttemptDiag = {
       path,
@@ -81,7 +77,7 @@ export class FontDiagCollector {
       regexMatches: 0,
       assets: { total: 0, diskCacheHit: 0, fetchedOk: 0, nonOk: {}, errored: 0 },
     };
-    this.current?.attempts.push(attempt);
+    family?.attempts.push(attempt);
     return attempt;
   }
 

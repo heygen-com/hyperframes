@@ -41,6 +41,7 @@ import {
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
+import { prebakeStaticSoftwareBlurs } from "./staticBlurPrebake.js";
 import { holdRenderFrameVideos } from "./renderFrameVideoHold.js";
 import {
   DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS,
@@ -184,11 +185,11 @@ export type BeforeCaptureHook = ((
 
 /** The per-frame wait a capture is in, worded for the stall error a user reads. */
 type CaptureStep =
+  | "preparing the frame"
   | "seeking the timeline"
   | "decoding CSS background images"
   | "injecting video frames"
-  | "waiting for page seek handlers"
-  | "loading color-grading LUTs"
+  | "waiting for page seek handlers and LUTs"
   | "compositing the page"
   | "capturing the frame"
   | "waiting for a late image";
@@ -341,6 +342,8 @@ export interface CaptureSession {
   config?: Partial<EngineConfig>;
   /** True if running on SwiftShader (detected at init). Undefined before init. */
   isSwiftShader?: boolean;
+  /** True when the browser uses CPU/software rasterization (software GPU mode, disableGpu, or lowMemoryMode). */
+  softwareRasterizer?: boolean;
   /**
    * Low-cardinality GPU bucket (`<backend>/<vendor>`, e.g. `d3d11/nvidia`)
    * derived from the WebGL renderer at DE session init. Surfaces in
@@ -430,6 +433,7 @@ export interface CaptureSession {
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
   settlePageResponsiveness?: () => Promise<void>;
+  pageWatchReady?: Promise<string | undefined>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1695,6 +1699,10 @@ export async function createCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu: usesSoftwareWebGpu(requiresWebGpu, gpuConfig),
+    softwareRasterizer:
+      resolvedGpuMode === "software" ||
+      (config?.disableGpu ?? DEFAULT_CONFIG.disableGpu) ||
+      Boolean(config?.lowMemoryMode),
   });
 }
 
@@ -1708,6 +1716,7 @@ interface CaptureSessionConstructionInput {
   useDrawElement: boolean;
   requiresWebGpu?: boolean;
   softwareWebGpu?: boolean;
+  softwareRasterizer?: boolean;
 }
 
 async function constructCaptureSessionWithRollback(
@@ -1764,6 +1773,7 @@ async function constructCaptureSession(
     useDrawElement,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     onPageCreated,
   } = input;
   const { browser, captureMode } = browserLease;
@@ -1902,6 +1912,7 @@ async function constructCaptureSession(
     onBeforeCapture,
     requiresWebGpu,
     softwareWebGpu,
+    softwareRasterizer,
     isInitialized: false,
     browserConsoleBuffer: [],
     scriptLoadFailures: [],
@@ -1930,7 +1941,7 @@ async function constructCaptureSession(
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
   const watch = watchPageResponsive(page, {
     timeoutMs,
-    onUnresponsive: () => {
+    onUnresponsive: (busyStack) => {
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
         step: session.captureStep,
         setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
@@ -1938,12 +1949,17 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      void page.close().catch(() => {});
+      void busyStack.then((stack) => {
+        session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
+        console.warn(`[FrameCapture] page unresponsive, ${stack}`);
+        void page.close().catch(() => {});
+      });
     },
   });
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
   session.settlePageResponsiveness = watch.settle;
+  session.pageWatchReady = watch.ready;
   return session;
 }
 
@@ -2268,6 +2284,17 @@ export async function pollHfReadyForSession(
   }
 }
 
+const INITIAL_POLL_INTERVAL_MS = 10;
+
+function createPollBackoff(maxIntervalMs: number): () => number {
+  let nextMs = Math.min(maxIntervalMs, INITIAL_POLL_INTERVAL_MS);
+  return () => {
+    const delay = nextMs;
+    nextMs = Math.min(maxIntervalMs, Math.max(nextMs * 2, INITIAL_POLL_INTERVAL_MS));
+    return delay;
+  };
+}
+
 export async function pollHfReady(
   page: Page,
   timeoutMs: number,
@@ -2281,6 +2308,7 @@ export async function pollHfReady(
   // round-trips per failed render. One diagnostic per second is enough.
   const DIAGNOSTIC_INTERVAL_MS = 1_000;
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let lastDiagnosticAt = 0;
 
   const stateExpr = `typeof window.__hfStartupError === "string" ? window.__hfStartupError : ${readyExpr}`;
@@ -2322,7 +2350,7 @@ export async function pollHfReady(
       }
     }
 
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
 
   const diag = await evaluateHfDiagnostic(page);
@@ -2590,6 +2618,7 @@ export async function pollSubCompositionTimelines(
   })()`;
   const start = Date.now();
   const deadline = start + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   let ready = false;
   let scriptFailureBail = false;
   let lastAnswerOutlastedDeadline = false;
@@ -2631,7 +2660,7 @@ export async function pollSubCompositionTimelines(
       );
       break;
     }
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   if (lastAnswerOutlastedDeadline) ready = Boolean(await page.evaluate(expression));
   // Skipped known ids still count: if one is still unregistered, report the timeout again.
@@ -2700,9 +2729,10 @@ export async function pollVideosReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
@@ -2747,9 +2777,10 @@ export async function pollImagesReady(
     );
   };
   const deadline = Date.now() + timeoutMs;
+  const nextPollDelay = createPollBackoff(intervalMs);
   while (Date.now() < deadline) {
     if (await check()) return true;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
+    await new Promise((resolve) => setTimeout(resolve, nextPollDelay()));
   }
   return check();
 }
@@ -3651,6 +3682,13 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       console.error(`[initSession:${session.captureMode}] ${phase} (${Date.now() - initStart}ms)`);
   };
   const gotoEntryPage = async (): Promise<void> => {
+    const unwatched = await session.pageWatchReady;
+    if (unwatched) {
+      session.browserConsoleBuffer.push(`[Browser:UNWATCHED] ${unwatched}`);
+      console.warn(
+        `[FrameCapture] page progress not watched (${unwatched}); no busy verdict for this page`,
+      );
+    }
     appendBrowserDiagnostic(
       session,
       formatNavigationStartDiagnostic({
@@ -3779,6 +3817,8 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
     await armStaticDedup(session, session.page, logInitPhase);
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
+    await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3943,6 +3983,8 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await initDrawElementOrTransparentBackground(session, page, logInitPhase);
 
   await armStaticDedup(session, session.page, logInitPhase);
+  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -4014,18 +4056,54 @@ async function captureFrameErrorDiagnostics(
   }
 }
 
-/**
- * Internal helper: seek timeline and inject video frames.
- * Shared by captureFrame (disk) and captureFrameToBuffer (buffer).
- * Returns timing breakdown for perf tracking.
- */
+/** Wait for pending page seek handlers and active color-grading LUTs in one round trip. */
 export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
   await page.evaluate(async () => {
-    const waitForCompletion = (
-      window as Window & { __hfWaitForSeekCompletion?: () => Promise<void> }
-    ).__hfWaitForSeekCompletion;
-    await waitForCompletion?.();
+    const win = window as Window & {
+      __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
+    };
+    await win.__hfWaitForSeekCompletion?.();
+    await win.__hf?.colorGrading?.waitForActiveLuts?.();
   });
+}
+
+async function seekAndDecodeBackgrounds(
+  page: Page,
+  time: number,
+  seekOptions: HfSeekOptions | undefined,
+  includeCompletionAndLuts: boolean,
+): Promise<{ hasPendingComposite: boolean; lateBackgrounds: string[] | null }> {
+  const result = await page.evaluate(
+    async (t: number, opts: HfSeekOptions | undefined, waitAll: boolean) => {
+      const w = window as Window & {
+        __hf_page_composite_pending?: boolean;
+        __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+        __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hf?: {
+          seek?: (time: number, options?: HfSeekOptions) => void;
+          colorGrading?: { waitForActiveLuts?: () => Promise<number> };
+        };
+      };
+      if (w.__hf && typeof w.__hf.seek === "function") {
+        w.__hf.seek(t, opts);
+      }
+      const hasPendingComposite = !!w.__hf_page_composite_pending;
+      const lateBackgrounds =
+        typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
+          ? await w.__hfDecodeDynamicCssBackgroundImages()
+          : null;
+      if (waitAll && lateBackgrounds !== null) {
+        await w.__hfWaitForSeekCompletion?.();
+        await w.__hf?.colorGrading?.waitForActiveLuts?.();
+      }
+      return { hasPendingComposite, lateBackgrounds };
+    },
+    time,
+    seekOptions,
+    includeCompletionAndLuts,
+  );
+  return result ?? { hasPendingComposite: false, lateBackgrounds: null };
 }
 
 /**
@@ -4078,13 +4156,35 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
-  session.captureStep = "seeking the timeline";
-  const hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
-  await waitForShownLateImages(session, frameIndex);
+  const hasLateImages = Boolean(session.lateImages?.size);
+  let hasPendingComposite: boolean;
+  let completedInSeek = false;
+  if (!hasLateImages) {
+    const includeCompletionAndLuts = !session.onBeforeCapture;
+    session.captureStep = includeCompletionAndLuts ? "preparing the frame" : "seeking the timeline";
+    const seekResult = await seekAndDecodeBackgrounds(
+      page,
+      quantizedTime,
+      seekOptions,
+      includeCompletionAndLuts,
+    );
+    hasPendingComposite = seekResult.hasPendingComposite;
+    completedInSeek = includeCompletionAndLuts && seekResult.lateBackgrounds !== null;
+    if (seekResult.lateBackgrounds !== null) {
+      recordBackgroundDecodeTimeouts(session, seekResult.lateBackgrounds);
+    } else {
+      session.captureStep = "decoding CSS background images";
+      recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    }
+  } else {
+    session.captureStep = "seeking the timeline";
+    hasPendingComposite = await seekPageTimeline(page, quantizedTime, seekOptions);
+    await waitForShownLateImages(session, frameIndex);
 
-  session.captureStep = "decoding CSS background images";
-  // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
-  recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+    session.captureStep = "decoding CSS background images";
+    // Mocked pages answer evaluate() with undefined, so tolerate a missing list.
+    recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
+  }
 
   const seekMs = Date.now() - seekStart;
 
@@ -4096,17 +4196,10 @@ async function prepareFrameForCapture(
     session.captureStep = "injecting video frames";
     await session.onBeforeCapture(page, quantizedTime, heldVideoTime);
   }
-  session.captureStep = "waiting for page seek handlers";
-  await waitForPendingSeekCompletion(page);
-  session.captureStep = "loading color-grading LUTs";
-  await page.evaluate(async () => {
-    const runtime = (
-      window as Window & {
-        __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
-      }
-    ).__hf?.colorGrading;
-    await runtime?.waitForActiveLuts?.();
-  });
+  if (!completedInSeek) {
+    session.captureStep = "waiting for page seek handlers and LUTs";
+    await waitForPendingSeekCompletion(page);
+  }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
   // Page-side compositing three-phase protocol:
@@ -6603,6 +6696,7 @@ export async function closeCaptureSession(session: CaptureSession): Promise<void
     session.browserReleased = true;
   }
   session.isInitialized = false;
+  session.onBeforeCapture = null;
 }
 
 export async function prepareCaptureSessionForReuse(

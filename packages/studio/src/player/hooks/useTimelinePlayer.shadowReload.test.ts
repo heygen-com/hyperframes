@@ -1387,7 +1387,11 @@ function holdFrames() {
   vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
     if (flowing) return Number(setTimeout(() => callback(performance.now()), 16));
     held.push(callback);
-    return held.length;
+    return -held.length;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    if (id > 0) clearTimeout(id);
+    else held[-id - 1] = () => {};
   });
   return {
     resume: () => {
