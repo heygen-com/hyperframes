@@ -4083,7 +4083,7 @@ async function executeRenderPipeline(input: {
     if (failureToEnforce) throw failureToEnforce;
     // Gate AFTER the checkpoint so a coverage-failed render still emits
     // the observability row (partial telemetry is still worth having).
-    // `assertVideoFrameCoverage` no-ops on an empty report list AND on a
+    // The coverage gate no-ops on an empty report list AND on a
     // null threshold, so the gate is inert for no-video + opted-out
     // renders alike.
     await assertVideoFrameCoverageNamingDecodeStops(

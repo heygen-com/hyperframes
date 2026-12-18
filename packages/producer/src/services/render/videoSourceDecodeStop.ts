@@ -2,6 +2,7 @@ import { fpsToNumber, toFps, type FpsInput } from "@hyperframes/core";
 import {
   extractFinalVideoFrameTimestamp,
   resolvePlayableVideoDuration,
+  runFfmpeg,
   videoStartOnMediaTimeline,
   type ExtractedFrames,
   type VideoElement,
@@ -14,9 +15,14 @@ import {
 } from "./videoFrameCoverage.js";
 
 const SECONDS_OF_VIDEO_PAST_THE_STOP_THAT_PROVE_A_DAMAGED_FILE = 1;
+const SECONDS_READ_BEFORE_THE_STOP = 1;
+const SECONDS_READ_PAST_THE_STOP = 2;
+const STRAIGHT_READ_TIMEOUT_MS = 30_000;
+const MAX_STOPS_NAMED = 3;
 
 interface VideoDecodeStop {
   videoId: string;
+  srcPath: string;
   stopSeconds: number;
   playsToSeconds: number;
 }
@@ -31,6 +37,76 @@ function decodeStopWords(stop: VideoDecodeStop): string {
   );
 }
 
+/** True when a read straight through `stopSeconds` yields no frame past it. */
+async function straightReadEndsAt(
+  entry: ExtractedFrames,
+  stopSeconds: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const from = Math.max(0, stopSeconds - SECONDS_READ_BEFORE_THE_STOP);
+  const read = await runFfmpeg(
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-nostats",
+      "-progress",
+      "pipe:2",
+      "-ss",
+      String(from - videoStartOnMediaTimeline(entry.metadata)),
+      "-i",
+      entry.srcPath,
+      "-t",
+      String(stopSeconds - from + SECONDS_READ_PAST_THE_STOP),
+      "-map",
+      "0:v:0",
+      "-f",
+      "null",
+      "-",
+    ],
+    { signal, timeout: STRAIGHT_READ_TIMEOUT_MS },
+  );
+  if (read.terminationReason !== "exit") return false;
+  const counts = [...read.stderr.matchAll(/^frame=\s*(\d+)/gm)];
+  const framesRead = Number(counts.at(-1)?.[1] ?? Number.NaN);
+  const framesOfAWholeFile = (stopSeconds - from + SECONDS_READ_PAST_THE_STOP) * entry.metadata.fps;
+  const framesUpToTheStop = (stopSeconds - from) * entry.metadata.fps;
+  return framesRead < (framesUpToTheStop + framesOfAWholeFile) / 2;
+}
+
+async function finalFrameSecondsOf(entry: ExtractedFrames, signal?: AbortSignal): Promise<number> {
+  const streamLead = entry.metadata.videoStreamLeadSeconds ?? 0;
+  const finalFrame = await extractFinalVideoFrameTimestamp(
+    entry.srcPath,
+    {
+      videoStreamDurationSeconds: resolvePlayableVideoDuration(entry.metadata) - streamLead,
+      videoStreamStartSeconds: entry.metadata.videoStreamStartSeconds,
+    },
+    signal,
+  );
+  return videoStartOnMediaTimeline(entry.metadata) + finalFrame;
+}
+
+/** True when the file holds video the clip needs past `stopSeconds` and a straight read does not reach it. */
+async function fileIsDamagedAt(
+  entry: ExtractedFrames,
+  stopSeconds: number,
+  clipReadsTo: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  try {
+    const videoTheClipStillNeeds =
+      Math.min(clipReadsTo, await finalFrameSecondsOf(entry, signal)) - stopSeconds;
+    return (
+      videoTheClipStillNeeds > SECONDS_OF_VIDEO_PAST_THE_STOP_THAT_PROVE_A_DAMAGED_FILE &&
+      (await straightReadEndsAt(entry, stopSeconds, signal))
+    );
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return false;
+  }
+}
+
 async function decodeStopOf(
   report: VideoFrameCoverageReport,
   video: VideoElement,
@@ -40,31 +116,16 @@ async function decodeStopOf(
 ): Promise<VideoDecodeStop | null> {
   if (entry.deferredRange || report.capturedFrames === 0 || !report.source) return null;
   const stopSeconds = video.mediaStart + report.capturedFrames / fpsToNumber(toFps(fps));
-  const playsToSeconds = resolvePlayableVideoDuration(entry.metadata);
-  const streamLead = entry.metadata.videoStreamLeadSeconds ?? 0;
-  let finalFrameSeconds: number;
-  try {
-    finalFrameSeconds =
-      videoStartOnMediaTimeline(entry.metadata) +
-      (await extractFinalVideoFrameTimestamp(
-        entry.srcPath,
-        {
-          videoStreamDurationSeconds: playsToSeconds - streamLead,
-          videoStreamStartSeconds: entry.metadata.videoStreamStartSeconds,
-        },
-        signal,
-      ));
-  } catch {
-    return null;
-  }
-  const videoTheClipStillNeeds = Math.min(report.source.readsTo, finalFrameSeconds) - stopSeconds;
-  if (!(videoTheClipStillNeeds > SECONDS_OF_VIDEO_PAST_THE_STOP_THAT_PROVE_A_DAMAGED_FILE)) {
-    return null;
-  }
-  return { videoId: report.videoId, stopSeconds, playsToSeconds };
+  if (!(await fileIsDamagedAt(entry, stopSeconds, report.source.readsTo, signal))) return null;
+  return {
+    videoId: report.videoId,
+    srcPath: entry.srcPath,
+    stopSeconds,
+    playsToSeconds: resolvePlayableVideoDuration(entry.metadata),
+  };
 }
 
-/** The clips, among those that failed coverage, whose source file holds video past where its frames stopped. */
+/** One stop per source file, among the clips that failed coverage. */
 async function findVideoDecodeStops(
   failedReports: readonly VideoFrameCoverageReport[],
   videos: readonly VideoElement[],
@@ -72,15 +133,17 @@ async function findVideoDecodeStops(
   fps: FpsInput,
   signal?: AbortSignal,
 ): Promise<VideoDecodeStop[]> {
-  const stops: VideoDecodeStop[] = [];
+  const firstFailedClipOfEachFile = new Map<string, () => Promise<VideoDecodeStop | null>>();
   for (const report of failedReports) {
     const video = videos.find((candidate) => candidate.id === report.videoId);
     const entry = extracted.find((candidate) => candidate.videoId === report.videoId);
-    if (!video || !entry) continue;
-    const stop = await decodeStopOf(report, video, entry, fps, signal);
-    if (stop) stops.push(stop);
+    if (!video || !entry || firstFailedClipOfEachFile.has(entry.srcPath)) continue;
+    firstFailedClipOfEachFile.set(entry.srcPath, () =>
+      decodeStopOf(report, video, entry, fps, signal),
+    );
   }
-  return stops;
+  const stops = await Promise.all([...firstFailedClipOfEachFile.values()].map((read) => read()));
+  return stops.filter((stop): stop is VideoDecodeStop => stop !== null);
 }
 
 /**
@@ -100,16 +163,19 @@ export async function assertVideoFrameCoverageNamingDecodeStops(
   } catch (error) {
     if (!isVideoFrameCoverageError(error)) throw error;
     const stops = await findVideoDecodeStops(error.failedReports, videos, extracted, fps, signal);
-    const first = stops[0];
-    if (!first) throw error;
-    throw new VideoExtractionStageError(
+    if (stops.length === 0) throw error;
+    const named = stops.slice(0, MAX_STOPS_NAMED).map(decodeStopWords).join(" ");
+    const unnamed = error.failedReports.length - Math.min(stops.length, MAX_STOPS_NAMED);
+    const failure = new VideoExtractionStageError(
       "VIDEO_SOURCE_UNRENDERABLE",
       false,
       [{ kind: "truncated_decode", count: stops.length }],
       undefined,
       undefined,
       [],
-      decodeStopWords(first),
+      unnamed > 0 ? `${named} (+${unnamed} more clip(s) short of frames)` : named,
     );
+    failure.cause = error;
+    throw failure;
   }
 }

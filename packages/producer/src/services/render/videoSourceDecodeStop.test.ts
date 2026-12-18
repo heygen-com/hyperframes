@@ -85,7 +85,7 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
     rmSync(projectDir, { recursive: true, force: true });
   });
 
-  async function gateFor(file: string): Promise<void> {
+  async function gateFor(file: string, framesCounted?: number): Promise<void> {
     const html =
       `<div id="root" data-composition-id="root" data-start="0" data-duration="10" data-width="160" data-height="90">` +
       `<video id="clip" src="assets/${file}" muted data-start="0" data-duration="10"></video></div>`;
@@ -93,7 +93,15 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
     const outputDir = mkdtempSync(join(projectDir, "frames-"));
     const result = await extractAllVideoFrames(videos, projectDir, { fps: FPS, outputDir });
     expect(result.errors).toEqual([]);
-    const reports = computeVideoFrameCoverage(videos, result.extracted, FPS);
+    const reports = computeVideoFrameCoverage(videos, result.extracted, FPS).map((report) =>
+      framesCounted === undefined
+        ? report
+        : {
+            ...report,
+            capturedFrames: framesCounted,
+            ratio: framesCounted / report.expectedFrames,
+          },
+    );
     await assertVideoFrameCoverageNamingDecodeStops(
       reports,
       THRESHOLD,
@@ -115,7 +123,7 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
       retryable: false,
       failures: [{ kind: "truncated_decode", count: 1 }],
     });
-    expect((failure as Error).message).toMatch(
+    expect(String(failure)).toMatch(
       /Video "clip" stops playing at [78]\.\d s of its 12\.0 s: the file is damaged after that point\. Re-export or re-upload it\.$/,
     );
   }, 120_000);
@@ -127,7 +135,16 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
       (error: unknown) => error,
     );
     expect(isVideoFrameCoverageError(failure)).toBe(true);
-    expect((failure as Error).message).toMatch(/captured 21\d of expected 300 frames/);
+    expect(String(failure)).toMatch(/captured 21\d of expected 300 frames/);
+  }, 120_000);
+
+  // Guards: frames lost on the machine, from a file that reads straight through, being blamed on the file.
+  it("keeps the coverage error when the file reads straight through the point its frames stop", async () => {
+    const failure = await gateFor("whole.mp4", 210).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(isVideoFrameCoverageError(failure)).toBe(true);
   }, 120_000);
 
   // Guards: this gate failing a render the coverage gate passes.
