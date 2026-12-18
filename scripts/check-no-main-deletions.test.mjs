@@ -163,6 +163,40 @@ test("a stylesheet's relative url() counts as loading the font, and a same-named
   );
 });
 
+test("a generated page's relative reference counts as loading the font, from wherever the page sits", () => {
+  const page = (file, ref) => ({ [file]: `<link rel="preload" href="${ref}" as="font">` });
+  assert.deepEqual(
+    catalogFontsInUse(
+      [FONT],
+      filesReferencing(
+        page(
+          "docs/catalog/blocks/intro.html",
+          "../../public/catalog/assets/9fca1e9095ed2949.woff2",
+        ),
+      ),
+    ),
+    [FONT],
+  );
+  assert.deepEqual(
+    catalogFontsInUse(
+      [FONT],
+      filesReferencing(
+        page("docs/public/catalog/blocks/intro.html", "../assets/9fca1e9095ed2949.woff2"),
+      ),
+    ),
+    [FONT],
+  );
+  assert.deepEqual(
+    catalogFontsInUse(
+      [FONT],
+      filesReferencing(
+        page("docs/public/catalog/blocks/intro.html", "../fonts/9fca1e9095ed2949.woff2"),
+      ),
+    ),
+    [],
+  );
+});
+
 // fails without it: the guard looked for the absolute path only, so a relative url() let a still-loaded font go.
 test("the guard refuses a deleted or moved font a stylesheet still loads by a relative url()", () => {
   const root = mkdtempSync(join(tmpdir(), "no-main-deletions-"));
