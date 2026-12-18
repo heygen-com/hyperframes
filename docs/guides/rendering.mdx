@@ -144,7 +144,8 @@ browser already supports the source or you are diagnosing the proxy itself.
 
 If an export failed because two videos shared an ID in `meta/videos.json`, run the
 export again with the updated producer. It assigns a separate render key to each
-clip and leaves your HTML IDs unchanged. Use unique HTML IDs when writing scripts
+clip and leaves your HTML IDs unchanged. This also keeps audio and images with
+repeated IDs on their own scene timelines. Use unique HTML IDs when writing scripts
 that select individual clips with `getElementById`.
 
 ## Choose quality and frame rate

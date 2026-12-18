@@ -1418,12 +1418,12 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    // Two videos named v1 need distinct render keys without changing the IDs used by CSS or scripts.
-    const videoIds = Array.from(
-      document.querySelectorAll("video"),
-      (video) => video.getAttribute(MEDIA_RENDER_ID_ATTR) || video.id,
-    );
-    const collision = new Set(videoIds).size !== videoIds.length;
+    // Two clips named v1 need distinct render keys without changing the IDs used by CSS or scripts.
+    const mediaIds = Array.from(
+      document.querySelectorAll("video, audio, img[src], hf-audio-group[id]"),
+      (media) => media.getAttribute(MEDIA_RENDER_ID_ATTR) || media.id,
+    ).filter(Boolean);
+    const collision = new Set(mediaIds).size !== mediaIds.length;
     if (collision) assignMediaRenderIds(document as unknown as Document);
     return {
       html: emitted || dropped || collision ? document.toString() : html,

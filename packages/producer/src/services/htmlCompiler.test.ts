@@ -3929,6 +3929,30 @@ describe("duplicate media ids across nested compositions", () => {
     }
   });
 
+  it("keeps repeated media ids on their own inline scene clocks", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-inline-clocks-"));
+    try {
+      const indexPath = join(projectDir, "index.html");
+      const scene = (start: number) => `
+        <div data-composition-id="scene${start}" data-start="${start}" data-duration="3">
+          <audio id="vo" src="${start}.wav" data-start="0" data-duration="3"></audio>
+          <img id="still" src="${start}.jpg" data-start="0" data-duration="3">
+        </div>`;
+      writeFileSync(
+        indexPath,
+        `<html><head></head><body>
+          <div data-composition-id="root" data-start="0" data-duration="6" data-width="640" data-height="360">
+            ${scene(0)}${scene(3)}
+          </div></body></html>`,
+      );
+      const compiled = await compileForRender(projectDir, indexPath, projectDir);
+      expect(compiled.audios.map((audio) => audio.start)).toEqual([0, 3]);
+      expect(compiled.images.map((image) => image.start)).toEqual([0, 3]);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps both clips when two scenes declare the same video id", async () => {
     const { projectDir, indexPath } = writeTwoSceneProject("scene-a.html", "scene-b.html");
 
