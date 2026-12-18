@@ -287,10 +287,19 @@ locked-down production renders, compile Tailwind to CSS and link the stylesheet.
 Every new project gets an `AGENTS.md` and an identical `CLAUDE.md`: they tell a
 coding agent what HyperFrames is and which commands preview, check, snapshot and
 render the video. After scaffolding, `init` checks and installs any missing
-core AI skills from the current GitHub source. They install globally, into
-`~/.claude/skills` and `~/.agents/skills`, so every project on the machine uses
-them, even one with its own `hyperframes` dependency; pass `--skip-skills` to
-leave them alone. See [`skills`](#skills).
+core AI skills from the current GitHub source. Before it installs anything, it
+prints the skills it will add and every folder they go to. In the interactive
+wizard it asks first (the default is yes); with `--non-interactive` it prints
+the same list and goes ahead. If you say no, `init` leaves skills alone, and
+`npx hyperframes skills update` installs them later.
+
+The skills install globally, so every project on the machine uses them, even one
+with its own `hyperframes` dependency. They always go into `~/.agents/skills`.
+They also go into Claude Code's `~/.claude/skills` (or `skills/` under
+`CLAUDE_CONFIG_DIR`) when that folder already exists, and into the skills folder
+of each other agent installed on the machine. `init` never creates a folder for
+an agent you don't have. Pass `--skip-skills` to leave skills alone. See
+[`skills`](#skills).
 
 ### `add`
 
