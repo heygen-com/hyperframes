@@ -119,10 +119,14 @@ npx hyperframes render --format hls --output stream
 npx hyperframes render --format hls --hls-segment-seconds 6 --output stream
 ```
 
-Segments are exactly `--hls-segment-seconds` long (default 4) except the last,
-and every segment starts on a keyframe. HLS output is SDR only, so `--hdr` is
+`--hls-segment-seconds` sets the target duration (default 4 seconds). Each video
+segment starts on a keyframe, so its duration depends on the frame rate and
+where the keyframes fall. The final segment may be shorter. Read the `#EXTINF`
+entries in `video.m3u8` for the actual durations.
+
+HLS output is SDR only, so `--hdr` is
 rejected, and `--gpu` is rejected because GPU encoders ignore the forced-keyframe
-lock that fixed-length segments depend on. Cloud rendering (`lambda`,
+lock used for HLS. Cloud rendering (`lambda`,
 `cloudrun`) does not offer HLS yet.
 
 ## Input video codecs
