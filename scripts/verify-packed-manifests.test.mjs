@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -532,37 +533,44 @@ const server = createServer((req, res) => {
 server.listen(0, "127.0.0.1", () => parentPort.postMessage(server.address().port));
 `;
 
-function packTarball(dir, name, version) {
+function packTarball(dir, name, version, dependencies = {}) {
   const pkgDir = join(dir, `${name}-${version}`, "package");
   mkdirSync(pkgDir, { recursive: true });
-  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version }));
+  writeFileSync(join(pkgDir, "package.json"), JSON.stringify({ name, version, dependencies }));
   const file = join(dir, `${name}-${version}.tgz`);
   execFileSync("tar", ["-czf", file, "-C", dirname(pkgDir), "package"]);
   return readFileSync(file);
 }
 
-/** `versions`: version -> { daysOld, served }; a version not served lists but its tarball 404s. */
-async function withRegistry(name, versions, run) {
+/** `versions`: version -> { daysOld, served, dependencies }; a version not served lists but its tarball 404s. */
+function withRegistry(name, versions, run) {
+  return withPackages({ [name]: versions }, run);
+}
+
+/** `packages`: name -> versions, as `withRegistry` takes them. */
+async function withPackages(packages, run) {
   const dir = mkdtempSync(join(tmpdir(), "fake-registry-"));
   const tarballs = {};
-  const packument = { name, "dist-tags": {}, versions: {}, time: {} };
-  for (const [version, { daysOld, served }] of Object.entries(versions)) {
-    const tgz = packTarball(dir, name, version);
-    const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
-    const path = `${name}/-/${name}-${version}.tgz`;
-    if (served) tarballs[path] = tgz;
-    packument.versions[version] = {
-      name,
-      version,
-      dist: { tarball: `{{origin}}/${path}`, integrity },
-    };
-    packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
-    packument["dist-tags"].latest = version;
+  const packuments = {};
+  for (const [name, versions] of Object.entries(packages)) {
+    const packument = { name, "dist-tags": {}, versions: {}, time: {} };
+    for (const [version, { daysOld, served, dependencies = {} }] of Object.entries(versions)) {
+      const tgz = packTarball(dir, name, version, dependencies);
+      const integrity = `sha512-${createHash("sha512").update(tgz).digest("base64")}`;
+      const path = `${name}/-/${name}-${version}.tgz`;
+      if (served) tarballs[path] = tgz;
+      packument.versions[version] = {
+        name,
+        version,
+        dependencies,
+        dist: { tarball: `{{origin}}/${path}`, integrity },
+      };
+      packument.time[version] = new Date(Date.now() - daysOld * 86_400_000).toISOString();
+      packument["dist-tags"].latest = version;
+    }
+    packuments[name] = JSON.stringify(packument);
   }
-  const worker = new Worker(REGISTRY, {
-    eval: true,
-    workerData: { packuments: { [name]: JSON.stringify(packument) }, tarballs },
-  });
+  const worker = new Worker(REGISTRY, { eval: true, workerData: { packuments, tarballs } });
   try {
     const port = await new Promise((resolve) => worker.once("message", resolve));
     return await run(`http://127.0.0.1:${port}`, dir);
@@ -665,6 +673,19 @@ describe("packed consumer install", () => {
       );
       assert.equal(version, "1.1.0");
     }
+  });
+
+  it("allows a fresh package that only an allowed fresh package pulls in", async () => {
+    const fresh = { daysOld: 1 / 24, served: true };
+    const packages = {
+      "fake-dep": { "1.1.0": { ...fresh, dependencies: { "fake-inner": "^2.0.0" } } },
+      "fake-inner": { "2.0.0": fresh },
+    };
+    const installed = await withPackages(packages, (registry, dir) => {
+      install(registry, dir, { "fake-dep": "^1.1.0" });
+      return existsSync(join(dir, "consumer", "node_modules", "fake-inner", "package.json"));
+    });
+    assert.equal(installed, true);
   });
 
   it("still fails on a package the registry does not have", async () => {

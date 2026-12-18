@@ -755,8 +755,10 @@ export function installConsumer(dir, { args = [], env = process.env } = {}) {
       const next =
         retries < MAX_AGE_RETRIES ? ageBlockedPackages(`${error.stderr ?? ""}`, allowed) : null;
       if (!next) throw error;
+      console.log(
+        `Consumer install: newer than the release age, allowed: ${next.filter((name) => !allowed.includes(name)).join(", ")}`,
+      );
       allowed = next;
-      console.log(`Consumer install: newer than the release age, allowed: ${allowed.join(", ")}`);
       writeFileSync(
         join(dir, "bunfig.toml"),
         `[install]\nminimumReleaseAgeExcludes = ${JSON.stringify(allowed)}\n`,
