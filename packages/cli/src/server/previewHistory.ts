@@ -21,6 +21,7 @@ const DRAIN_MS = 5_000;
 const ANSWER_WITHIN_MS = 7_000;
 const RESERVED_MS = 15_000;
 const CLOSE_RETRY_MS = 200;
+const CLOSE_GIVE_UP_MS = 10_000;
 const JUDGE_HOLDER_EVERY_MS = 30_000;
 
 interface PreviewHistoryOptions {
@@ -133,6 +134,7 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
 
   const closeForAnother = async (history: ProjectHistory) => {
     const home = join(historyRoot, history.projectId);
+    const started = performance.now();
     inner.forget();
     knownHolder = null;
     setAway({ why: "handed_over", until: Number.POSITIVE_INFINITY, sawHolder: false });
@@ -145,6 +147,12 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
         );
       }
       if (stopped || !(await mayStillHold(home, process.pid))) break;
+      if (performance.now() - started >= CLOSE_GIVE_UP_MS) {
+        console.warn("[studio] Project history could not be released; keeping it in this preview.");
+        closing = null;
+        if (!(await inner.reopenOwn())) setAway({ why: "held" });
+        return;
+      }
       await new Promise((retry) => setTimeout(retry, CLOSE_RETRY_MS));
     }
     setAway({ why: "handed_over", until: performance.now() + RESERVED_MS, sawHolder: false });
@@ -181,18 +189,23 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
   const notHolder = async (historyId: string, holderPid: number): Promise<ReleaseAnswer> => {
     const home = await historyHome();
     const ours = home !== null && basename(home) === historyId;
-    if (ours && holderPid !== process.pid && !closing) heldBy(holderPid);
+    if (ours && holderPid !== process.pid && !closing && !inner.peek()) heldBy(holderPid);
     return { outcome: "not_holder", reclaims: ours && waits() };
   };
 
   return {
     get: async () => {
-      if (await keepsOff()) return HISTORY_HELD_ELSEWHERE;
-      const found = await inner.get();
-      if (found === HISTORY_HELD_ELSEWHERE) {
-        if (!away) setAway({ why: "held" });
-      } else if (away) setAway(null);
-      return found;
+      const done = await gate.begin("claim");
+      try {
+        if (await keepsOff()) return HISTORY_HELD_ELSEWHERE;
+        const found = await inner.get();
+        if (found === HISTORY_HELD_ELSEWHERE) {
+          if (!away) setAway({ why: "held" });
+        } else if (away) setAway(null);
+        return found;
+      } finally {
+        done();
+      }
     },
     state: async () => {
       if (await keepsOff()) return { state: "held" };
@@ -204,9 +217,14 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     },
     beginWrite: gate.begin,
     noteChange: (path) => {
-      void keepsOff().then((off) => {
-        if (!off) inner.noteChange(path);
-      });
+      void (async () => {
+        const done = await gate.begin("claim");
+        try {
+          if (!(await keepsOff())) await inner.noteChange(path);
+        } finally {
+          done();
+        }
+      })().catch(() => undefined);
     },
     tabOpened: (onAway) => {
       const tab = () => onAway();

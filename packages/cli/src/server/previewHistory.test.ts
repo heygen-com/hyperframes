@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   symlinkSync,
   readFileSync,
   rmSync,
@@ -408,6 +409,30 @@ it.each(["state", "noteChange"] as const)(
   },
 );
 
+const isGiveUp = (call: unknown[]) => String(call[0]).includes("could not be released");
+
+it("gives up releasing a lock it cannot remove and keeps its history", async () => {
+  const history = await ours();
+  const { projectId } = history;
+  const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const realSetTimeout = globalThis.setTimeout;
+  const close = vi.spyOn(history, "close").mockRejectedValue(new Error("EPERM"));
+  vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+  const answer = release(projectId);
+  for (let tries = 0; tries < 400 && !warned.mock.calls.some(isGiveUp); tries += 1) {
+    await vi.advanceTimersByTimeAsync(500);
+    await new Promise((settle) => realSetTimeout(settle, 20));
+  }
+  vi.useFakeTimers({ toFake: ["performance"] });
+  expect(await answer).toEqual({ outcome: "releasing" });
+  const settled = close.mock.calls.length;
+  expect(warned.mock.calls.filter(isGiveUp)).toHaveLength(1);
+  const back = await preview.get();
+  expect(back).not.toBe(HISTORY_HELD_ELSEWHERE);
+  expect(close.mock.calls.length).toBe(settled);
+  expect(existsSync(join(historyRoot, projectId, "owner.pid"))).toBe(true);
+});
+
 it("moves the waiting file with the history and clears those of dead processes", async () => {
   const other = await otherApp();
   const dead = join(historyRoot, other.projectId, "waiting", "999999999.json");
@@ -423,6 +448,27 @@ it("moves the waiting file with the history and clears those of dead processes",
   expect(existsSync(dead)).toBe(false);
   expect(readFileSync(outside, "utf-8")).toBe("keep");
 });
+
+it.skipIf(process.platform === "win32")(
+  "writes nothing into a waiting folder that is a link, and writes past an entry it cannot remove",
+  async () => {
+    const other = await otherApp();
+    const elsewhere = join(historyRoot, "elsewhere");
+    mkdirSync(elsewhere, { recursive: true });
+    writeFileSync(join(elsewhere, "999999999.json"), "{}");
+    const waiting = join(historyRoot, other.projectId, "waiting");
+    symlinkSync(elsewhere, waiting);
+    preview.tabOpened(() => {});
+    expect(await preview.get()).toBe(HISTORY_HELD_ELSEWHERE);
+    await new Promise((settle) => setTimeout(settle, 300));
+    expect(readdirSync(elsewhere)).toEqual(["999999999.json"]);
+
+    rmSync(waiting);
+    mkdirSync(join(waiting, "999999998.json"), { recursive: true });
+    preview.tabOpened(() => {});
+    await vi.waitFor(() => expect(existsSync(waitingFile(other.projectId))).toBe(true));
+  },
+);
 
 it("leaves the freed history alone for 15 s, then takes it back if nobody did", async () => {
   const { projectId } = await ours();

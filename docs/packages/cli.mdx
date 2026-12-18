@@ -1283,8 +1283,8 @@ history and answers that it released it once the lock file is gone. The app
 that took the history gives it back by sending a signed request that names
 itself as the holder, then reading the history list once it has closed it.
 The preview takes the history again on that read, or on a save or an undo,
-once the lock is free; it does so on its own after 15 seconds if nothing else
-happened.
+once the lock is free. It does not use a timer: after 15 seconds it takes the
+history back on the next save, undo, history read or outside file change.
 
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in

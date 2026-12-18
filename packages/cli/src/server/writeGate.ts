@@ -6,9 +6,6 @@ export interface WriteGate {
   begin(kind: "write" | "claim"): Promise<() => void>;
   /** Lets writes through until none is running and no claim can follow; then, in the same step, holds new writes (not claims) until the returned call. Null at `deadline`. */
   shutOnceQuiet(deadline: number): Promise<(() => void) | null>;
-  quiet(): boolean;
-  /** Waits for quiet while the gate stays shut. */
-  quietBy(deadline: number): Promise<boolean>;
 }
 
 const pause = () => new Promise((settle) => setTimeout(settle, POLL_MS));
@@ -21,7 +18,6 @@ export function createWriteGate(): WriteGate {
     inFlight === 0 && performance.now() - lastWriteEndedAt >= CLAIM_FOLLOWS_WITHIN_MS;
 
   return {
-    quiet,
     begin: async (kind) => {
       while (reopened && kind === "write") await reopened;
       inFlight += 1;
@@ -41,13 +37,6 @@ export function createWriteGate(): WriteGate {
         reopened = null;
         open();
       };
-    },
-    quietBy: async (deadline) => {
-      while (!quiet()) {
-        if (performance.now() >= deadline) return false;
-        await pause();
-      }
-      return true;
     },
   };
 }

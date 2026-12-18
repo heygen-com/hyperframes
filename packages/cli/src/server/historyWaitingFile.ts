@@ -48,11 +48,11 @@ export function createWaitingFile(waiting: () => Promise<Waiting | null>) {
       return;
     }
     const next = join(now.historyHome, "waiting", `${process.pid}.json`);
+    await mkdir(dirname(next), { recursive: true });
+    if (!(await plainDirectory(dirname(next)))) return;
     if (written && written !== next) await rm(written, { force: true });
     written = next;
-    await mkdir(dirname(written), { recursive: true });
-    if (!(await plainDirectory(dirname(written)))) return;
-    await clearDead(dirname(written));
+    await clearDead(dirname(next));
     const content = JSON.stringify({ protocol: 1, pid: process.pid, url: now.url });
     await replaceFileAtomicallyAsync(written, content, undefined, undefined, { durable: false });
   };

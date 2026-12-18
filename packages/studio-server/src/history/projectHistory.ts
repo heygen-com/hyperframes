@@ -77,6 +77,7 @@ export interface ProjectHistoryOptions {
   onHashProgress?: (bytesHashedSinceOpen: number) => void;
   /** How long an open waits for another process to close the same history (default 5 s). */
   ownerWaitMs?: number;
+  reclaimOwnLock?: boolean;
   /** How long the first copy waits on one file before leaving it owed (default 10 s), or that wait per file. */
   firstCopyFileMs?: number | ((path: string) => number);
   ownerUrl?: string;
@@ -2290,6 +2291,7 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
     options.ownerUrl,
+    options.reclaimOwnLock,
   );
   try {
     const blobs = await openBlobStore(
