@@ -291,8 +291,8 @@ import {
 } from "./render/observability.js";
 import { emitFallbackCaptureProfile } from "./render/fallbackCaptureProfile.js";
 import { type HdrPerfCollector, type HdrPerfSummary } from "./render/hdrPerf.js";
+import { assertVideoFrameCoverageNamingDecodeStops } from "./render/videoSourceDecodeStop.js";
 import {
-  assertVideoFrameCoverage,
   computeVideoFrameCoverage,
   countAuthoredTimedClips,
   resolveVideoCoverageThreshold,
@@ -4083,10 +4083,17 @@ async function executeRenderPipeline(input: {
     if (failureToEnforce) throw failureToEnforce;
     // Gate AFTER the checkpoint so a coverage-failed render still emits
     // the observability row (partial telemetry is still worth having).
-    // `assertVideoFrameCoverage` no-ops on an empty report list AND on a
+    // The coverage gate no-ops on an empty report list AND on a
     // null threshold, so the gate is inert for no-video + opted-out
     // renders alike.
-    assertVideoFrameCoverage(coverageReports, coverageThreshold);
+    await assertVideoFrameCoverageNamingDecodeStops(
+      coverageReports,
+      coverageThreshold,
+      composition.videos,
+      extractionResult?.extracted ?? [],
+      job.config.fps,
+      executionSignal,
+    );
 
     // ── HDR auto-detection ──────────────────────────────────────────────
     const autoPromotionTrigger = findRenderHdrAutoPromotionTrigger({

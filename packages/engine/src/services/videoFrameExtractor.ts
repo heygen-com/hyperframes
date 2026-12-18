@@ -462,6 +462,7 @@ export type VideoExtractionFailureKind =
   | "ffmpeg_failed"
   | "disk_full"
   | "zero_output"
+  | "truncated_decode"
   | "internal";
 
 export interface VideoExtractionFailure {
