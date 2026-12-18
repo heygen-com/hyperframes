@@ -393,7 +393,7 @@ function applyVideoExtractionFailurePolicy(
 
 export function logShortenedVideoDurations(result: ExtractionResult, log?: ProducerLogger): void {
   for (const entry of result.extracted) {
-    const probedSeconds = entry.metadata.probedVideoStreamDurationSeconds;
+    const probedSeconds = entry.probedVideoStreamDurationSeconds;
     if (probedSeconds === undefined) continue;
     log?.info("Video duration shortened to the frames delivered", {
       videoId: entry.videoId,

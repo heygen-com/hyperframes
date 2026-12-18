@@ -121,7 +121,7 @@ describe("logShortenedVideoDurations", () => {
   // Guards: a clip cut down to the frames its source delivered leaving no trace in the render's logs.
   it("logs one line for each clip whose probed duration was replaced, and none for the others", () => {
     const shortened = makeExtracted("v1", false);
-    shortened.metadata.probedVideoStreamDurationSeconds = 37;
+    shortened.probedVideoStreamDurationSeconds = 37;
     shortened.metadata.videoStreamDurationSeconds = 9.4;
     const result = { ...extractionResult([]), extracted: [shortened, makeExtracted("v2", false)] };
     const lines: Array<[string, Record<string, unknown> | undefined]> = [];

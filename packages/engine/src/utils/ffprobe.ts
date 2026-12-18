@@ -303,7 +303,6 @@ export interface VideoColorSpace {
 export interface VideoMetadata {
   durationSeconds: number;
   videoStreamDurationSeconds: number;
-  probedVideoStreamDurationSeconds?: number;
   /** Absolute presentation timestamp at which the selected video stream
    * starts. FFmpeg input seeks are relative to this point, while ffprobe frame
    * timestamps are absolute, so callers crossing those APIs must normalize by
