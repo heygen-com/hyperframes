@@ -484,21 +484,29 @@ const RETAINED_REVISIONS = 3;
  * deploy can finish on its revision. A first deploy, or a module from before revision tags, has none.
  */
 export function retainedRevisionVars(tfDir: string): string[] {
-  const res = spawnSync("terraform", ["output", "-json", "tagged_revision_ids"], {
-    encoding: "utf8",
-    cwd: tfDir,
-  });
-  if (res.status !== 0) return [];
-  let ids: unknown;
+  const stop = (why: string) =>
+    new Error(
+      `[cloudrun deploy] cannot read the revisions of the last deploy (${why}); stopping before terraform apply so running renders keep their revision.`,
+    );
+  const res = spawnSync("terraform", ["output", "-json"], { encoding: "utf8", cwd: tfDir });
+  assertStarted("terraform", res);
+  if (res.status !== 0) throw stop(`\`terraform output -json\` failed: ${res.stderr}`);
+  let outputs: unknown;
   try {
-    ids = JSON.parse(res.stdout);
+    outputs = JSON.parse(res.stdout);
   } catch {
-    return [];
+    throw stop("`terraform output -json` did not print JSON");
   }
-  if (!Array.isArray(ids)) return [];
-  const kept = ids
-    .filter((id): id is string => typeof id === "string")
-    .slice(0, RETAINED_REVISIONS);
+  if (typeof outputs !== "object" || outputs === null || Array.isArray(outputs)) {
+    throw stop("`terraform output -json` did not print an object");
+  }
+  if (!("tagged_revision_ids" in outputs)) return [];
+  const entry: unknown = outputs.tagged_revision_ids;
+  const ids = typeof entry === "object" && entry !== null && "value" in entry ? entry.value : null;
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+    throw stop("tagged_revision_ids is not a list of revision ids");
+  }
+  const kept = ids.slice(0, RETAINED_REVISIONS);
   return kept.length > 0 ? ["-var", `retained_revisions=${JSON.stringify(kept)}`] : [];
 }
 

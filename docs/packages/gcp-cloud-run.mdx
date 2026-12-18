@@ -126,7 +126,8 @@ token, which Cloud Run does not accept for a tag URL.
 
 Earlier revisions keep their tag URL only while they are listed in the
 `retained_revisions` variable. `hyperframes cloudrun deploy` keeps the three
-before the new one. If you apply the module yourself, pass the ids from the
+before the new one, and stops before `terraform apply` when it cannot read them
+from `terraform output -json`. If you apply the module yourself, pass the ids from the
 previous apply's `tagged_revision_ids` output, or a render that started before
 the deploy fails when its next call finds no revision at its URL.
 
