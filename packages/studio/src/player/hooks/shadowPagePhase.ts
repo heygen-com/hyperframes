@@ -38,7 +38,10 @@ function frameOrPlayerAddress(iframe: HTMLIFrameElement): string | null {
 const givenAddress = (iframe: HTMLIFrameElement | null) =>
   !/^(about:blank)?$/.test((iframe && frameOrPlayerAddress(iframe)) ?? "");
 const frameAddedAt = new WeakMap<HTMLIFrameElement, number>();
-export const noteFrameAdded = (iframe: HTMLIFrameElement) => frameAddedAt.set(iframe, Date.now());
+// An inline ref hands over the same frame on every render: only the first time counts.
+export function noteFrameAdded(iframe: HTMLIFrameElement) {
+  if (!frameAddedAt.has(iframe)) frameAddedAt.set(iframe, Date.now());
+}
 
 export type PreviewPageAwaited = (frameSrc: string, frameAddedAt: number) => boolean;
 let pageAwaited: PreviewPageAwaited | null = null;
