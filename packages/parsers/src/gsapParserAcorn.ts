@@ -1980,11 +1980,7 @@ export interface ParsedGsapAcornForWrite {
  */
 export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornForWrite | null {
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
     const identifierBindings = collectIdentifierBindingIndex(ast);
     const targetBindings = collectTargetBindings(ast, scope, identifierBindings);
@@ -2336,11 +2332,7 @@ export interface GsapLabelEntry {
 export function extractGsapLabels(script: string): GsapLabelEntry[] {
   if (!script.includes("addLabel")) return [];
   try {
-    const ast = acorn.parse(script, {
-      ecmaVersion: "latest",
-      sourceType: "script",
-      locations: true,
-    });
+    const ast = parseProgram(script);
     const scope = collectScopeBindings(ast);
     const detection = findTimelineVar(ast, scope);
     const ref: TimelineRef = detection.ref ?? { kind: "identifier", name: "tl" };
