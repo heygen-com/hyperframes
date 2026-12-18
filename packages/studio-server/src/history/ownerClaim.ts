@@ -48,8 +48,8 @@ async function removeEmpty(dir: string) {
 
 async function publish(source: string, file: string) {
   try {
-    await fs.link(source, file).catch((error: unknown) => {
-      if (!cannotHardLink(error)) throw error;
+    await fs.link(source, file).catch(async (error: unknown) => {
+      if (!cannotHardLink(error) || !(await fs.lstat(source)).isFile()) throw error;
       return fs.copyFile(source, file, constants.COPYFILE_EXCL);
     });
     return true;
@@ -92,10 +92,9 @@ async function releasePid(path: string, file: string, owner: Owner) {
   const pid = await owner.pid(file);
   if (pid === process.pid) return pid;
   if (pid === null && (await publish(join(path, "pid"), file))) return process.pid;
-  if (!(await fs.lstat(file)).isFile()) return null;
   const check = join(path, randomUUID());
   if (!(await publish(file, check))) return null;
-  return owner.pid(check);
+  return (await fs.lstat(check)).isFile() ? owner.pid(check) : Number.NaN;
 }
 
 async function releaseRecords(path: string, owner: Owner, published: Published) {

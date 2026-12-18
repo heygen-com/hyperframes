@@ -1,7 +1,7 @@
 import { reserve, type OwnerClaim } from "./ownerClaim.js";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
-import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { uptime } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -120,8 +120,8 @@ async function ownerOf(file: string): Promise<number | null> {
 /** An empty lock younger than TAKING_MS is a claim between create and write, not a dead owner's. */
 async function beingTaken(file: string): Promise<boolean> {
   try {
-    const { size, mtimeMs } = await stat(file);
-    return size === 0 && Date.now() - mtimeMs < TAKING_MS;
+    const entry = await lstat(file);
+    return entry.isFile() && entry.size === 0 && Date.now() - entry.mtimeMs < TAKING_MS;
   } catch {
     return false;
   }
