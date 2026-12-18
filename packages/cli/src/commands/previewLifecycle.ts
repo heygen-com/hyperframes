@@ -359,13 +359,15 @@ function startedServer(
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
 }
 
+const kebabFlag = (flag: string) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
 export function withProjectFolder(
   rawArgs: readonly string[],
   projectDir: string,
   valueFlags: ReadonlySet<string>,
 ): string[] {
   const typed = rawArgs.findIndex(
-    (arg, at) => !arg.startsWith("-") && !valueFlags.has(rawArgs[at - 1] ?? ""),
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(kebabFlag(rawArgs[at - 1] ?? "")),
   );
   return typed < 0
     ? [projectDir, ...rawArgs]

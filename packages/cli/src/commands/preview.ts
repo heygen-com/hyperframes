@@ -43,7 +43,7 @@ import {
   symlinkSync,
   unlinkSync,
 } from "node:fs";
-import { resolve, dirname, basename, join } from "node:path";
+import { resolve, dirname, basename, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import * as clack from "../ui/prompts.js";
@@ -153,6 +153,17 @@ export function backgroundStartFailureCode(error: unknown): string {
   if (error instanceof PreviewServerPortMismatchError) return PREVIEW_PORT_MISMATCH_CODE;
   if (error instanceof PreviewPortUnavailableError) return "preview-port-unavailable";
   return "preview-start-failed";
+}
+
+/** The shell's own path to `dir` (its `PWD`), only when it is that folder: an inherited `PWD` can name another. */
+function shellPathOf(dir: string): string | null {
+  const shell = process.env.PWD;
+  if (!shell || !isAbsolute(shell)) return null;
+  try {
+    return realpathSync(shell) === realpathSync(dir) ? shell : null;
+  } catch {
+    return null;
+  }
 }
 
 const valueFlags = (args: object | undefined): ReadonlySet<string> =>
@@ -461,8 +472,8 @@ export default defineCommand({
       return;
     }
     const dir = project.dir;
-    const projectName = isImplicitCwd ? basename(process.env.PWD ?? dir) : project.name;
-    const namedByTheShell = projectName !== project.name;
+    const shellPath = isImplicitCwd ? shellPathOf(dir) : null;
+    const projectName = shellPath ? basename(shellPath) : project.name;
 
     // Validation: --user-data-dir requires --browser-path
     if (args["user-data-dir"] && !args["browser-path"]) {
@@ -555,13 +566,11 @@ export default defineCommand({
           // --browser-gpu/--no-browser-gpu request authorizes replacement.
           browserGpuMode: args["browser-gpu"] === undefined ? undefined : browserGpuMode,
           preferredPort: explicitPort,
-          ...(!namedByTheShell && {
-            argv: [
-              ...process.argv.slice(1, 2),
-              "preview",
-              ...withProjectFolder(rawArgs, dir, valueFlags(cmd.args)),
-            ],
-          }),
+          argv: [
+            ...process.argv.slice(1, 2),
+            "preview",
+            ...withProjectFolder(rawArgs, shellPath ?? dir, valueFlags(cmd.args)),
+          ],
         });
       } catch (error) {
         reportPreviewFailure(
