@@ -982,20 +982,29 @@ it("reports unexpected claim entries without removing them", async () => {
 });
 
 describe.skipIf(process.platform === "win32")("replacement during ownership", () => {
-  it.each(["symlink", "FIFO"])("reopens after a %s replaces a held PID", async (kind) => {
-    const home = newHome();
-    const file = join(home, "owner.pid");
-    const sentinel = join(newHome(), "sentinel");
-    writeFileSync(sentinel, String(process.ppid));
-    const release = await takeHistoryOwnership(home, 0);
-    rmSync(file);
-    if (kind === "symlink") symlinkSync(sentinel, file);
-    else execFileSync("mkfifo", [file]);
-    await release();
-    expect(lstatSync(file).isFile()).toBe(false);
-    const next = await takeHistoryOwnership(home, 0);
-    expect(lstatSync(file).isFile()).toBe(true);
-    await next();
-    expect(readFileSync(sentinel, "utf8")).toBe(String(process.ppid));
-  });
+  it.each([
+    ["symlink", true],
+    ["symlink", false],
+    ["FIFO", true],
+    ["FIFO", false],
+  ] as const)(
+    "reopens after a %s replaces a held PID (hard links available %s)",
+    async (kind, links) => {
+      if (!links) withoutHardLinks();
+      const home = newHome();
+      const file = join(home, "owner.pid");
+      const sentinel = join(newHome(), "sentinel");
+      writeFileSync(sentinel, String(process.ppid));
+      const release = await takeHistoryOwnership(home, 0);
+      rmSync(file);
+      if (kind === "symlink") symlinkSync(sentinel, file);
+      else execFileSync("mkfifo", [file]);
+      await release();
+      expect(lstatSync(file).isFile()).toBe(false);
+      const next = await takeHistoryOwnership(home, 0);
+      expect(lstatSync(file).isFile()).toBe(true);
+      await next();
+      expect(readFileSync(sentinel, "utf8")).toBe(String(process.ppid));
+    },
+  );
 });

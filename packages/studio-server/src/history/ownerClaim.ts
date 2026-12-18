@@ -87,11 +87,12 @@ async function discard(released: string, token: string) {
   await fs.rmdir(released);
 }
 
-// Inspect the record through this token so a transient replacement cannot supply the PID.
 async function releasePid(path: string, file: string, owner: Owner) {
   const pid = await owner.pid(file);
   if (pid === process.pid) return pid;
   if (pid === null && (await publish(join(path, "pid"), file))) return process.pid;
+  // POSIX resolves each component during open. Keep .. literal so the token must exist.
+  if (process.platform !== "win32") return owner.pid(`${path}/../../${basename(file)}`);
   const check = join(path, randomUUID());
   if (!(await publish(file, check))) return null;
   return (await fs.lstat(check)).isFile() ? owner.pid(check) : Number.NaN;
