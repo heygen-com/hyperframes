@@ -17,7 +17,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
@@ -2764,6 +2764,26 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
         new FakeProxyTranscodeError("ffmpeg exited with code 187: Disc quota exceeded", 187, ""),
         "ffmpeg exited with code 187: Disc quota exceeded",
         "disk_full",
+      ],
+      [
+        "the clip's own copy ran past a quota",
+        Object.assign(new Error("Unknown system error -122, write"), {
+          code: "Unknown system error -122",
+          errno: -constants.errno.EDQUOT,
+          syscall: "write",
+        }),
+        "proxy transcode failed: EDQUOT (write)",
+        "disk_full",
+      ],
+      [
+        "a program that did not start",
+        Object.assign(new Error("spawn /Users/me/bin/tool ENOENT"), {
+          code: "ENOENT",
+          errno: -2,
+          syscall: "spawn /Users/me/bin/tool",
+        }),
+        "proxy transcode failed: ENOENT (spawn)",
+        null,
       ],
       [
         "a folder that can't be written",

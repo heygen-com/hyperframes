@@ -41,9 +41,10 @@ function reportProgress(res: Response | null, onProgress?: (fraction: number) =>
 
 const REASON_WORD = /^[a-z][a-z_]{0,39}$/;
 
-function reportFailure(res: Response | null, onFailure?: (reason: string) => void): void {
-  const reason = res?.status === 502 ? res.headers.get(PREVIEW_PROXY_ERROR_HEADER) : null;
-  if (reason !== null && REASON_WORD.test(reason)) onFailure?.(reason);
+/** Every answer sets the reason again, so a wait ends with its last answer's word, or none. */
+function reportReason(res: Response | null, onReason?: (reason?: string) => void): void {
+  const word = res?.status === 502 ? (res.headers.get(PREVIEW_PROXY_ERROR_HEADER) ?? "") : "";
+  onReason?.(REASON_WORD.test(word) ? word : undefined);
 }
 
 /** Waits for a `?hf-proxy=` URL to be served (`waitForServedCopy`), on the browser's clock and for as long as the
@@ -56,7 +57,7 @@ export async function waitForServedProxy(
   background = false,
   onAsk?: () => void,
   playing: () => boolean = () => false,
-  onFailure?: (reason: string) => void,
+  onReason?: (reason?: string) => void,
 ): Promise<boolean> {
   const onUnwatchedCapturePage = capturePageIn(document);
   try {
@@ -73,7 +74,7 @@ export async function waitForServedProxy(
         ),
       onAnswer: (answer) => {
         reportProgress(answer, onProgress);
-        reportFailure(answer, onFailure);
+        reportReason(answer, onReason);
       },
       addressAfterFirstAsk: withoutRetryFlag,
     });

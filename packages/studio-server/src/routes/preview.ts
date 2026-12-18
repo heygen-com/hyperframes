@@ -5,6 +5,7 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { Readable } from "node:stream";
+import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -795,9 +796,13 @@ const OUT_OF_SPACE = /\b(?:ENOSPC|EDQUOT)\b|No space left on device|Dis[ck] quot
 /** A failed copy in one line. A system error gives its code and call only: its message names the file's path. */
 function copyFailureText(err: unknown): string {
   if (err instanceof ProxyTranscodeError) return err.message;
-  const { code, syscall } = (err ?? {}) as NodeJS.ErrnoException;
+  const { code, errno, syscall } = (err ?? {}) as NodeJS.ErrnoException;
   if (typeof code !== "string") return "proxy transcode failed";
-  return `proxy transcode failed: ${code}${syscall ? ` (${syscall})` : ""}`;
+  // Node has no name for a full quota: its code reads "Unknown system error -122".
+  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
+  // A failed spawn's syscall is "spawn <full path>".
+  const call = syscall?.split(" ")[0];
+  return `proxy transcode failed: ${name}${call ? ` (${call})` : ""}`;
 }
 
 export function registerPreviewRoutes(
