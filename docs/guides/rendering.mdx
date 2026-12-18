@@ -243,7 +243,7 @@ Docker adds startup and infrastructure overhead. It is useful for CI and repeata
 
 ## Render another composition
 
-The root `index.html` is rendered by default. To target another standalone composition:
+The root `index.html` is rendered by default. Use `--composition` with a project-relative path to render a standalone composition or a single mounted scene:
 
 ```bash
 npx hyperframes render \
@@ -251,7 +251,7 @@ npx hyperframes render \
   --output intro.mp4
 ```
 
-Nested compositions that use `<template>` wrappers should be rendered through the root composition that includes them.
+For a `<template>` scene, `index.html` must mount the file with `data-composition-src`. The command above reuses the root page’s setup, including its scripts and styles, and renders only the selected scene. The output starts at zero and uses the scene’s duration, even if the scene starts later in the root timeline.
 
 ## Batch and cloud work
 
