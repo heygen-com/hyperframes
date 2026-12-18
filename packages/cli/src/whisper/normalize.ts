@@ -202,10 +202,8 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
 }
 
 function parseSrt(content: string): Word[] {
-  // SRT doesn't have word-level timestamps — parse as phrase-level entries.
-  // Each cue becomes one "word" entry (the full phrase).
-  // A space or tab on a separator line otherwise folds the next cue's timing
-  // into the text. Require a cue header after padding to keep multiline payloads.
+  // With spaces or tabs between cues the next timestamp can leak into the text.
+  // Only split on padding before a cue header, keeping multiline phrases intact.
   const blocks = content
     .replace(/\r\n?/g, "\n")
     .trim()
