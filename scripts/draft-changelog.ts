@@ -145,9 +145,10 @@ function outputDraft(options: Options, draft: DraftOutput) {
     return;
   }
 
+  // Resolve the backfill before writing new files in case the registry is unavailable.
+  backfillRelease(draft.base);
   writeReleaseNotes(options.version, draft.releaseNotes, options.force);
   prependDocsUpdate(options.version, draft.docsUpdate);
-  backfillRelease(draft.base);
 }
 
 /** The commits in the release at `releaseRef` that `notes` does not link: merged after its notes were cut. */
@@ -302,11 +303,13 @@ function tagExists(tag: string) {
 
 function resolvePreviousTag(versionTag: string, to: string, version: string): Baseline {
   const ref = tagExists(versionTag) ? `${versionTag}^` : to;
+  // compareSemver compares numeric triples. A stable release with the same triple follows a prerelease.
+  const target = version.replace(/-.*/, "");
   const published = publishedVersions();
-  const earlier = new Set([...published].filter((v) => compareSemver(v, version) < 0));
+  const earlier = new Set([...published].filter((v) => compareSemver(v, target) < 0));
   const release = lastPublishedRelease(ref, earlier);
   const base = { ref: release.ref, label: "v" + release.version };
-  assertNoSkippedTags(base, version, ref, earlier);
+  assertNoSkippedTags(base, target, ref, earlier);
   return base;
 }
 
@@ -349,7 +352,21 @@ function listReleasedVersions(from: string, ref: string): string[] {
 function assertNoSkippedTags(base: Baseline, version: string, ref: string, published: Set<string>) {
   // A local tag off this history (an abandoned cut) was never released here.
   const tags = listStableTags().filter((tag) => tagReachableFrom(tag, ref));
-  const known = [...new Set([...tags, ...listReleasedVersions(base.ref, ref)])];
+  const merged = listReleasedVersions(base.ref, ref);
+  const pending = findSkippedReleaseTags(
+    merged.filter((v) => !published.has(v)),
+    base.label,
+    version,
+  );
+  if (pending.length) {
+    const names = pending.map((v) => "v" + v).join(", ");
+    console.warn(
+      "Including changes from merged releases missing on npm (" +
+        names +
+        "). If any are still publishing, wait for publication and regenerate this draft.",
+    );
+  }
+  const known = [...new Set([...tags, ...merged])];
   const skipped = findSkippedReleaseTags(
     known.filter((v) => published.has(v)),
     base.label,

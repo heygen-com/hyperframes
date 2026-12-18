@@ -131,13 +131,17 @@ test("draft, verification and bundle cover both tagged but unpublished releases"
   assert.deepEqual(notes.match(/Change \d+/g), ["Change 49", "Change 48", "Change 47"]);
 
   cpSync(import.meta.dirname, join(root, "scripts"), { recursive: true });
-  const draft = execFileSync("bun", ["scripts/draft-changelog.ts", "0.10.49", "--to", "HEAD"], {
-    cwd: root,
-    env,
-    encoding: "utf8",
-  });
-  assert.ok(draft.includes("compare/v0.10.46...v0.10.49"));
-  for (const patch of [47, 48, 49]) assert.ok(draft.includes("Change " + patch));
+  const draft = (version: string) =>
+    spawnSync("bun", ["scripts/draft-changelog.ts", version, "--to", "HEAD"], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+    });
+  const stable = draft("0.10.49");
+  assert.ok(stable.stdout.includes("compare/v0.10.46...v0.10.49"));
+  for (const patch of [47, 48, 49]) assert.ok(stable.stdout.includes("Change " + patch));
+  assert.match(stable.stderr, /v0.10.47, v0.10.48.*still publishing/);
+  assert.ok(draft("0.10.49-beta.1").stdout.includes("compare/v0.10.46...v0.10.49-beta.1"));
 
   const unavailable = spawnSync(
     "node",
