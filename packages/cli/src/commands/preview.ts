@@ -462,6 +462,7 @@ export default defineCommand({
     }
     const dir = project.dir;
     const projectName = isImplicitCwd ? basename(process.env.PWD ?? dir) : project.name;
+    const namedByTheShell = projectName !== project.name;
 
     // Validation: --user-data-dir requires --browser-path
     if (args["user-data-dir"] && !args["browser-path"]) {
@@ -554,8 +555,7 @@ export default defineCommand({
           // --browser-gpu/--no-browser-gpu request authorizes replacement.
           browserGpuMode: args["browser-gpu"] === undefined ? undefined : browserGpuMode,
           preferredPort: explicitPort,
-          // A shell's linked folder name is known only while the folder is left out, so it stays as typed.
-          ...(projectName === project.name && {
+          ...(!namedByTheShell && {
             argv: [
               ...process.argv.slice(1, 2),
               "preview",

@@ -1,4 +1,3 @@
-/** A host's answer for a project whose history another live process keeps for now. */
 export const HISTORY_HELD_ELSEWHERE = "held-elsewhere";
 
 export type HistoryHeldElsewhere = typeof HISTORY_HELD_ELSEWHERE;

@@ -359,7 +359,6 @@ function startedServer(
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
 }
 
-/** `rawArgs` with the project folder it names, or leaves out, given as `projectDir`. */
 export function withProjectFolder(
   rawArgs: readonly string[],
   projectDir: string,
