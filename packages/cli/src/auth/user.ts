@@ -10,13 +10,19 @@
  *
  * This file is SHARED with the Go `heygen` CLI, which writes the same
  * `user` block (see `heygen-cli/internal/auth/user_store.go`). Persisting
- * here goes through `readStore` / `updateStore`, which round-trip every
+ * here goes through `readStore` / `writeStore`, which round-trip every
  * unrecognized key — so saving our user block never clobbers a key the
  * other CLI wrote.
  */
 
 import { credentialPath } from "./paths.js";
-import { readStore, updateStore, hasPreservedUnknownData, type StoredUserInfo } from "./store.js";
+import {
+  readStore,
+  writeStore,
+  deleteStore,
+  hasPreservedUnknownData,
+  type StoredUserInfo,
+} from "./store.js";
 
 export type { StoredUserInfo } from "./store.js";
 
@@ -70,11 +76,9 @@ export async function saveUserInfo(info: StoredUserInfo, path = credentialPath()
   // unknown/foreign keys (captured on a hidden slot), so writing back
   // only attaches the user block. A legacy single-line plaintext file
   // parses into { api_key }, so this upgrades it to JSON in passing.
-  await updateStore(async (read) => {
-    const { credentials } = await read();
-    credentials.user = { ...info };
-    return credentials;
-  }, path);
+  const { credentials } = await readStore(path);
+  credentials.user = { ...info };
+  await writeStore(credentials, path);
 }
 
 /**
@@ -100,11 +104,12 @@ export async function loadUserInfo(path = credentialPath()): Promise<StoredUserI
  * no-op when there is nothing to clear.
  */
 export async function clearUserInfo(path = credentialPath()): Promise<void> {
-  await updateStore(async (read) => {
-    const { credentials, source } = await read();
-    if (source === "absent" || !credentials.user) return undefined;
-    delete credentials.user;
-    const keep = credentials.api_key || credentials.oauth || hasPreservedUnknownData(credentials);
-    return keep ? credentials : null;
-  }, path);
+  const { credentials, source } = await readStore(path);
+  if (source === "absent" || !credentials.user) return;
+  delete credentials.user;
+  if (!credentials.api_key && !credentials.oauth && !hasPreservedUnknownData(credentials)) {
+    await deleteStore(path);
+    return;
+  }
+  await writeStore(credentials, path);
 }

@@ -7,10 +7,11 @@ export { isAuthError } from "./errors.js";
 
 export {
   clearOAuth,
+  deleteStore,
   hasPreservedUnknownData,
   isHeaderSafe,
   readStore,
-  updateStore,
+  writeStore,
 } from "./store.js";
 export type { Credentials, StoredUserInfo } from "./store.js";
 
