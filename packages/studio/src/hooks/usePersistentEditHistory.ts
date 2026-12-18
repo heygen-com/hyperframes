@@ -138,6 +138,13 @@ const saysHeldElsewhere = (reply: unknown) =>
   "heldElsewhere" in reply &&
   reply.heldElsewhere === true;
 
+const viewOf = ({ entries, back, forward }: HistoryView): HistoryView => ({
+  entries,
+  back,
+  forward,
+});
+const sameView = (a: HistoryView, b: HistoryView) => JSON.stringify(a) === JSON.stringify(b);
+
 const isHistoryState = (reply: unknown): reply is HistoryState =>
   typeof reply === "object" &&
   reply !== null &&
@@ -257,7 +264,7 @@ function redoneAt(view: HistoryView): number | null {
 function closeHeldClaimWithAClaimOfNothing(
   projectId: string,
   heldClaimRef: { current: { paths: string[]; at: number } | null },
-  refresh: () => Promise<void>,
+  refresh: () => Promise<unknown>,
 ): Promise<void> {
   if (!heldClaimRef.current) return Promise.resolve();
   heldClaimRef.current = null;
@@ -284,28 +291,29 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   const [pageKeyScope] = useState(generateId);
   const claimKey = useCallback((key: string) => `${pageKeyScope}:${key}`, [pageKeyScope]);
 
-  const refresh = useCallback(async () => {
-    if (!projectId) return;
+  const refresh = useCallback(async (): Promise<HistoryState["state"] | null> => {
+    if (!projectId) return null;
     const seen = own.changes();
     const response = await studioApiFetch(historyUrl(projectId, "/state")).catch(() => null);
     const reply: unknown = await response?.json().catch(() => null);
-    if (projectIdRef.current !== projectId) return;
-    if (!response) return;
+    if (projectIdRef.current !== projectId || !response) return null;
     if (response.status === APP_KEEPS_NO_HISTORY) {
       setHeldElsewhere(false);
       setUnopened(false);
       setView(EMPTY);
       own.offered(seen, EMPTY);
-      return;
+      return null;
     }
-    if (!response.ok || !isHistoryState(reply))
-      return console.error("The history's reply was unreadable.");
+    if (!response.ok || !isHistoryState(reply)) {
+      console.error("The history's reply was unreadable.");
+      return null;
+    }
     setHeldElsewhere(reply.state === "held");
     setUnopened(reply.state === "free");
-    if (reply.state === "held") return setView(EMPTY);
-    const next = { entries: reply.entries, back: reply.back, forward: reply.forward };
-    setView(next);
-    if (reply.state === "open") own.offered(seen, next);
+    const next = reply.state === "held" ? EMPTY : viewOf(reply);
+    setView((shown) => (sameView(shown, next) ? shown : next));
+    if (reply.state !== "free") own.offered(seen, next);
+    return reply.state;
   }, [projectId, own]);
 
   useEffect(() => {
@@ -315,8 +323,14 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     setUnopened(false);
     heldClaimRef.current = null;
     own.clear();
-    void refresh().finally(() => setLoaded(true));
-  }, [refresh, own]);
+    const opening = projectId;
+    const load = async () => {
+      if ((await refresh()) !== "free" || !opening) return;
+      await studioApiFetch(historyUrl(opening)).catch(() => null);
+      await refresh();
+    };
+    void load().finally(() => setLoaded(true));
+  }, [refresh, own, projectId]);
 
   useEffect(() => {
     if (!heldElsewhere && !unopened) return;
@@ -452,8 +466,8 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     loaded,
     canUndo: Boolean(view.back),
     canRedo: Boolean(view.forward),
-    undoLabel: view.back?.label,
-    redoLabel: view.forward?.label,
+    undoLabel: unopened ? undefined : view.back?.label,
+    redoLabel: unopened ? undefined : view.forward?.label,
     undoPaths: view.back?.paths ?? [],
     redoPaths: view.forward?.paths ?? [],
     state,

@@ -109,3 +109,56 @@ it("tells a refusal from another copy of the engine by its name, and opens once 
   expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
   expect(await held.get()).toMatchObject({ list: expect.any(Function) });
 });
+
+it("answers null, not free, when the history failed to open for a reason other than another app", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const held = createHeldHistory({
+    projectDir,
+    historyRoot,
+    openHistory: () => Promise.reject(new Error("disk full")),
+  });
+  expect(await held.get()).toBeNull();
+  expect(await held.state()).toBeNull();
+});
+
+it("reads the saved log again only when the log changed", async () => {
+  const held = createHeldHistory({ projectDir, historyRoot });
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  writeFileSync(join(projectDir, "index.html"), "B");
+  await other.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+  await other.close();
+
+  const first = await held.state();
+  expect(await held.state()).toEqual(first);
+  expect(first).toMatchObject({ state: "free" });
+  const view = first?.state === "free" ? first.view : null;
+  const again = await held.state();
+  expect(again?.state === "free" && again.view).toBe(view);
+
+  const writer = await openProjectHistory({ projectDir, historyRoot });
+  writeFileSync(join(projectDir, "index.html"), "C");
+  await writer.claim({ kind: "person", name: "You" }, "Moved Again", ["index.html"]);
+  await writer.close();
+  const changed = await held.state();
+  expect(changed?.state === "free" && changed.view).not.toBe(view);
+});
+
+it("opens without waiting for a holder it has just seen", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const waits: Array<number | undefined> = [];
+  const held = createHeldHistory({
+    projectDir,
+    historyRoot,
+    openHistory: (options) => {
+      waits.push(options.ownerWaitMs);
+      return openProjectHistory(options);
+    },
+  });
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  expect(await held.state()).toEqual({ state: "held" });
+  vi.advanceTimersByTime(60_000);
+  expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
+  expect(waits).toEqual([0]);
+});

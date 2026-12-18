@@ -22,6 +22,7 @@ import {
   type HistoryHeldElsewhere,
 } from "../history/heldElsewhere";
 import { START } from "../history/historyLog";
+import { HistoryBusyError } from "../history/ownerLock";
 import { createHeldHistory } from "../history/heldHistory";
 import { historyCache } from "../history/historyCache";
 import { createProjectSignature, resolveProjectSignature } from "../helpers/projectSignature";
@@ -632,6 +633,40 @@ describe("history routes", () => {
       back: null,
       forward: { label: "Undid: Moved Title" },
     });
+  });
+
+  it("answers held from the state route when the host's history is busy and its owner cannot be reached", async () => {
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) =>
+        id === "demo" ? { id, dir: tempDir("hf-state-busy-") } : null,
+      history: () => Promise.reject(new HistoryBusyError(process.pid)),
+    } as unknown as StudioApiAdapter);
+    const reply = await api.request("/projects/demo/history/state");
+    expect([reply.status, await reply.json()]).toEqual([200, { state: "held" }]);
+  });
+
+  it("does not open the history for the selection an idle tab publishes, but does for a write", async () => {
+    const history = vi.fn(() => null);
+    const projectDir = tempDir("hf-state-selection-");
+    writeFileSync(join(projectDir, "index.html"), "A");
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history,
+    } as unknown as StudioApiAdapter);
+
+    await api.request("/projects/demo/selection", {
+      method: "PUT",
+      body: JSON.stringify({ selection: null }),
+    });
+    expect(history).not.toHaveBeenCalled();
+
+    await api.request("/projects/demo/files/index.html", {
+      method: "PUT",
+      body: JSON.stringify({ content: "B" }),
+    });
+    expect(history).toHaveBeenCalled();
   });
 
   it("say why when the project's history cannot open, on every route", async () => {

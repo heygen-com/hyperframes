@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import { basename } from "node:path";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { HISTORY_HELD_ELSEWHERE, type HistoryHeldElsewhere } from "./heldElsewhere.js";
@@ -5,6 +6,7 @@ import { historyCache } from "./historyCache.js";
 import { recordedHistoryDir } from "./historyId.js";
 import { liveHolder, lockBusyOnWindows, namesLiveOwner } from "./ownerLock.js";
 import {
+  logFileIn,
   openProjectHistory,
   readProjectHistory,
   type ProjectHistory,
@@ -43,12 +45,18 @@ const holderPid = (error: unknown): number | null => {
 const namesLockFile = (error: unknown) =>
   String((error as { path?: unknown }).path ?? "").endsWith("owner.pid");
 
+const logStamp = async (home: string | null) => {
+  const log = home ? await stat(logFileIn(home)).catch(() => null) : null;
+  return `${home}:${log?.mtimeMs}:${log?.size}`;
+};
+
 /** A failed open stays off for this run; one another process was holding is tried again on the next request. */
 export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
   const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory } = options;
   let heldElsewhere = false;
   let holder: { pid: number; judgedAt: number } | null = null;
   let lastHeldAt = Number.NEGATIVE_INFINITY;
+  let saved: { stamp: string; view: ProjectHistoryView } | null = null;
 
   const stillReleasing = (error: unknown) =>
     heldElsewhere &&
@@ -100,24 +108,37 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     return home !== null && namesLiveOwner(home, pid);
   };
 
+  const noteHolderIn = async (home: string | null) => {
+    const pid = home ? await liveHolder(home).catch(() => null) : null;
+    if (pid === null) return false;
+    holder = { pid, judgedAt: performance.now() };
+    lastHeldAt = performance.now();
+    heldElsewhere = true;
+    return true;
+  };
+  const freeStateOf = async (home: string | null): Promise<HistoryState | null> => {
+    const stamp = await logStamp(home);
+    if (saved?.stamp === stamp) return { state: "free", view: saved.view };
+    const view = await readProjectHistory({ projectDir, historyRoot }).catch(() => null);
+    saved = view && { stamp, view };
+    return view ? { state: "free", view } : null;
+  };
+
   return {
     get: async () => {
       if (await sameHolder()) return HISTORY_HELD_ELSEWHERE;
       return (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
     },
     state: async () => {
-      const opened = await histories.peek(projectDir)?.catch(() => null);
-      if (opened && !(await opened.replacedNow())) return { state: "open", history: opened };
+      const cached = histories.peek(projectDir);
+      if (cached) {
+        const opened = await cached.catch(() => null);
+        if (!opened) return null;
+        if (!(await opened.replacedNow())) return { state: "open", history: opened };
+      }
       if (await sameHolder()) return { state: "held" };
       const home = await recordedHistoryDir(projectDir, historyRoot).catch(() => null);
-      const pid = home ? await liveHolder(home).catch(() => null) : null;
-      if (pid !== null) {
-        holder = { pid, judgedAt: performance.now() };
-        lastHeldAt = performance.now();
-        return { state: "held" };
-      }
-      const view = await readProjectHistory({ projectDir, historyRoot }).catch(() => null);
-      return view ? { state: "free", view } : null;
+      return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
     },
     noteChange: (path) => {
       void histories.peek(projectDir)?.then((history) => history?.noteChange(path));

@@ -3,12 +3,14 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { ActiveServer } from "../server/portUtils.js";
 
@@ -26,6 +28,7 @@ import {
   PreviewPortUnavailableError,
   buildBackgroundPreviewArgs,
   listBackgroundPreviewStatuses,
+  PREVIEW_PROJECT_NAME_ENV,
   previewSessionPath,
   readBackgroundPreviewStatus,
   recordPreviewPort,
@@ -564,6 +567,33 @@ describe("background preview lifecycle", () => {
 
     expect(result).toMatchObject({ type: "started", port: 3211, pid: 5432 });
     expect(spawn).toHaveBeenCalledOnce();
+  });
+
+  it("sees a child started on the real path of a linked folder as the one it launched, and hands it the shell's name", async () => {
+    const real = realpathSync(tempDir("hf-preview-real-"));
+    const link = join(tempDir("hf-preview-link-"), "film");
+    symlinkSync(real, link);
+    let reported: string | null = null;
+    const spawn = vi.fn((_exec: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      reported = args[args.indexOf("preview") + 1] ?? null;
+      expect(options.env[PREVIEW_PROJECT_NAME_ENV]).toBe("film");
+      return { pid: 5432, unref: vi.fn() };
+    });
+    const scan = vi.fn(async () =>
+      reported ? [{ ...server, port: 3211, pid: "5432", projectDir: reported }] : [],
+    );
+
+    const result = await startBackgroundPreview(real, 3002, {
+      projectName: basename(link),
+      argv: ["/opt/hyperframes/cli.js", "preview", real, "--background"],
+      execPath: "/usr/bin/node",
+      scan,
+      spawn,
+      sleep: async () => {},
+      stateHome: tempDir("hf-preview-state-"),
+    });
+
+    expect(result).toMatchObject({ type: "started", port: 3211, pid: 5432 });
   });
 
   it.each([

@@ -29,6 +29,8 @@ import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js"
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
 
+export const PREVIEW_PROJECT_NAME_ENV = "HYPERFRAMES_PREVIEW_PROJECT_NAME";
+
 export class PreviewPortUnavailableError extends Error {
   readonly requestedPort: number;
   readonly boundPort: number;
@@ -74,6 +76,7 @@ type SpawnPreview = (
 
 interface LifecycleDependencies {
   argv?: string[];
+  projectName?: string;
   execPath?: string;
   scan?: (startPort?: number) => Promise<ActiveServer[]>;
   spawn?: SpawnPreview;
@@ -323,7 +326,10 @@ function spawnDetachedPreview(
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: projectEnvForChild(),
+        env: {
+          ...projectEnvForChild(),
+          ...(dependencies.projectName && { [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName }),
+        },
       },
     );
   } finally {

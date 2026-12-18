@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as clack from "@clack/prompts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -725,7 +725,10 @@ describe("startup lint", () => {
       vi.stubEnv("PWD", pwd);
       try {
         await runCommand(previewCommand, { rawArgs: ["--background"] });
-        return start.mock.calls[0]?.[2]?.argv?.slice(1);
+        return {
+          argv: start.mock.calls[0]?.[2]?.argv?.slice(1),
+          name: start.mock.calls[0]?.[2]?.projectName,
+        };
       } finally {
         lint.worker.mockReset();
         killOrphanedProcesses.mockClear();
@@ -738,16 +741,22 @@ describe("startup lint", () => {
       writeFileSync(join(dir, "index.html"), "<html></html>");
       const other = realpathSync(tempProject());
 
-      expect(await startedFrom(dir, other)).toEqual(["preview", dir, "--background"]);
+      expect(await startedFrom(dir, other)).toEqual({
+        argv: ["preview", dir, "--background"],
+        name: basename(dir),
+      });
     });
 
-    it("passes the shell's own path when PWD is a link to the folder", async () => {
+    it("starts the child on the real path and hands it the shell's name when PWD is a link", async () => {
       const dir = realpathSync(tempProject());
       writeFileSync(join(dir, "index.html"), "<html></html>");
       const link = join(realpathSync(tempProject()), "linked");
       symlinkSync(dir, link);
 
-      expect(await startedFrom(dir, link)).toEqual(["preview", link, "--background"]);
+      expect(await startedFrom(dir, link)).toEqual({
+        argv: ["preview", dir, "--background"],
+        name: "linked",
+      });
     });
 
     it("does not take a flag's value for the folder however the flag is spelled", async () => {

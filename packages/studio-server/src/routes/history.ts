@@ -1,5 +1,5 @@
 import type { Context, Hono } from "hono";
-import type { StudioApiAdapter } from "../types.js";
+import type { ResolvedProject, StudioApiAdapter } from "../types.js";
 import { createWriteToken } from "../helpers/fileVersion.js";
 import {
   MAX_WINDOW_IDLE_MS,
@@ -126,6 +126,42 @@ function stateOfHistory(
   return history === HISTORY_HELD_ELSEWHERE ? { state: "held" } : { state: "open", history };
 }
 
+async function stateReply(adapter: StudioApiAdapter, c: Context): Promise<Response> {
+  const project = await adapter.resolveProject(c.req.param("id") ?? "");
+  const found = project ? await stateOf(adapter, c, project) : null;
+  if (found instanceof Response) return found;
+  if (!found) return c.json({ error: "This project has no history here." }, 404);
+  if (found.state === "held") return c.json({ state: "held" });
+  if (found.state === "open")
+    return c.json({
+      state: "open",
+      entries: found.history.list(),
+      back: nextStep(found.history, "back"),
+      forward: nextStep(found.history, "forward"),
+    });
+  return c.json({
+    state: "free",
+    entries: found.view.list(),
+    back: plainStep(found.view.next("back", YOU)),
+    forward: plainStep(found.view.next("forward", YOU)),
+  });
+}
+
+async function stateOf(
+  adapter: StudioApiAdapter,
+  c: Context,
+  project: ResolvedProject,
+): Promise<HistoryState | Response | null> {
+  try {
+    return adapter.historyState
+      ? await adapter.historyState(project)
+      : stateOfHistory(await adapter.history?.(project));
+  } catch (error) {
+    const target = ownerRoute(c, error);
+    return (target && (await forward(c, target).catch(() => null))) || { state: "held" };
+  }
+}
+
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const FORWARD_DEADLINE_MS = 5_000;
 
@@ -196,28 +232,7 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
     }),
   );
   // Held, free or open, answered without opening the history: an idle tab asking must not take it from another app.
-  api.get(`${base}/state`, async (c) => {
-    const project = await adapter.resolveProject(c.req.param("id") ?? "");
-    if (!project) return c.json({ error: "This project has no history here." }, 404);
-    const found = adapter.historyState
-      ? await adapter.historyState(project)
-      : await stateOfHistory(await adapter.history?.(project));
-    if (!found) return c.json({ error: "This project has no history here." }, 404);
-    if (found.state === "held") return c.json({ state: "held" });
-    if (found.state === "open")
-      return c.json({
-        state: "open",
-        entries: found.history.list(),
-        back: nextStep(found.history, "back"),
-        forward: nextStep(found.history, "forward"),
-      });
-    return c.json({
-      state: "free",
-      entries: found.view.list(),
-      back: plainStep(found.view.next("back", YOU)),
-      forward: plainStep(found.view.next("forward", YOU)),
-    });
-  });
+  api.get(`${base}/state`, (c) => stateReply(adapter, c));
   api.post(`${base}/checkpoint`, (c) =>
     withHistory(adapter, c, async (history) => {
       await history.checkpoint();

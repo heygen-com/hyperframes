@@ -379,7 +379,7 @@ function isHistoryPath(path: string, ignores?: (path: string) => boolean): boole
   return !path.split("/").some((segment) => segment.startsWith("."));
 }
 
-const logFileIn = (home: string) => join(home, "log.jsonl");
+export const logFileIn = (home: string) => join(home, "log.jsonl");
 
 function listOf(log: HistoryLog): HistoryListItem[] {
   const undone = undoneIds(log.entries);
@@ -2496,7 +2496,9 @@ export async function readProjectHistory(
       stepTarget(
         log.entries,
         direction,
-        (entry) => sameWho(entry.who, who) || sameWho(entry.who, OUTSIDE),
+        (entry) =>
+          stepPaths(entry).some((path) => isWritableInProject(dir, path)) &&
+          (sameWho(entry.who, who) || sameWho(entry.who, OUTSIDE)),
       ),
     readBlob: async (hash) => {
       if (!home || !namesBlob(log, hash)) throw new Error("That is not a history blob.");

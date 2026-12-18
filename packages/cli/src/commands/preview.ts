@@ -81,6 +81,7 @@ import {
   readBackgroundPreviewStatus,
   recordPreviewPort,
   recordedPreviewPorts,
+  PREVIEW_PROJECT_NAME_ENV,
   startBackgroundPreview,
   stopBackgroundPreview,
   withProjectFolder,
@@ -473,7 +474,12 @@ export default defineCommand({
     }
     const dir = project.dir;
     const shellPath = isImplicitCwd ? shellPathOf(dir) : null;
-    const projectName = shellPath ? basename(shellPath) : project.name;
+    const handedName = process.env[PREVIEW_PROJECT_NAME_ENV];
+    const projectName = shellPath
+      ? basename(shellPath)
+      : handedName
+        ? basename(handedName)
+        : project.name;
 
     // Validation: --user-data-dir requires --browser-path
     if (args["user-data-dir"] && !args["browser-path"]) {
@@ -566,10 +572,11 @@ export default defineCommand({
           // --browser-gpu/--no-browser-gpu request authorizes replacement.
           browserGpuMode: args["browser-gpu"] === undefined ? undefined : browserGpuMode,
           preferredPort: explicitPort,
+          projectName,
           argv: [
             ...process.argv.slice(1, 2),
             "preview",
-            ...withProjectFolder(rawArgs, shellPath ?? dir, valueFlags(cmd.args)),
+            ...withProjectFolder(rawArgs, dir, valueFlags(cmd.args)),
           ],
         });
       } catch (error) {

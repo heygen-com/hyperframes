@@ -95,7 +95,7 @@ async function idleStudio() {
   cleanup.push(() => kept.close());
   const startHost = () =>
     render(dir, { history: () => kept.get(), historyState: () => kept.state() });
-  return { options, startHost };
+  return { options, kept, startHost };
 }
 
 it("an edit Studio saved is undone and redone by the project's history, with the preview's before and after", async () => {
@@ -586,7 +586,8 @@ it("an idle tab gets Undo back from the saved log without taking the history, an
   await other.close();
   await act(() => vi.advanceTimersByTimeAsync(3_000));
   await vi.waitFor(() => expect(hook().canUndo).toBe(true));
-  expect(hook().undoLabel).toBe("Undo");
+  expect(hook().undoLabel).toBeUndefined();
+  expect(hook().redoLabel).toBeUndefined();
 
   for (const round of [1, 2]) {
     const again = await openProjectHistory(options);
@@ -606,20 +607,25 @@ it("lets another app open the history, move the folder and open it again while a
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   cleanup.push(() => vi.useRealTimers());
   const { options, startHost } = await idleStudio();
-  const { hook } = await startHost();
-  await act(() => vi.advanceTimersByTimeAsync(3_000));
-
   const first = await openProjectHistory(options);
+  const { hook } = await startHost();
   await act(() => vi.advanceTimersByTimeAsync(3_000));
   expect(hook().canUndo).toBe(false);
   await first.close();
 
+  await act(() => vi.advanceTimersByTimeAsync(3_000));
   const moved = `${options.projectDir}-moved`;
   renameSync(options.projectDir, moved);
   cleanup.push(() => rmSync(moved, { recursive: true, force: true }));
   await act(() => vi.advanceTimersByTimeAsync(3_000));
   const second = await openProjectHistory({ ...options, projectDir: moved });
   await second.close();
+});
+
+it("opens the history when the page loads while it is free, so outside edits are recorded after", async () => {
+  const { kept, startHost } = await idleStudio();
+  await startHost();
+  await vi.waitFor(async () => expect(await kept.state()).toMatchObject({ state: "open" }));
 });
 
 /** Counts the reads of the history the hook sends from here on. */
