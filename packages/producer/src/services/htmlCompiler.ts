@@ -1418,8 +1418,7 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    // A single page can repeat a video id too. Keep author ids intact for CSS and scripts,
-    // and leave the original HTML untouched when the plan already has unique keys.
+    // Two videos named v1 need distinct render keys without changing the IDs used by CSS or scripts.
     const videoIds = Array.from(
       document.querySelectorAll("video"),
       (video) => video.getAttribute(MEDIA_RENDER_ID_ATTR) || video.id,
