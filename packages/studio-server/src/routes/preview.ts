@@ -521,8 +521,6 @@ export function scriptJson(value: unknown): string {
 }
 
 // Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
-// An error whose filename is a browser extension URL is the extension's, not the
-// composition's, so it never enters the fatal path; unknown sources still do.
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
