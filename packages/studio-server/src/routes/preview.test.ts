@@ -534,11 +534,21 @@ describe("registerPreviewRoutes", () => {
       listen({ message, filename, error, stopImmediatePropagation: () => (stopped = true) });
       return stopped;
     };
+    const stoppedThrowing = (error: unknown) => {
+      let stopped = false;
+      const stopImmediatePropagation = () => (stopped = true);
+      listen({ message, filename: script, error, stopImmediatePropagation });
+      return stopped;
+    };
 
     const extensionFrames = [`    at read (${script}:2:9221)`, `    at ${script}:2:9300`];
     expect(stoppedWith(script, ...extensionFrames)).toBe(true);
     expect(stoppedWith("moz-extension://1234-abcd/frame.js")).toBe(true);
     expect(stoppedWith("safari-web-extension://1234-abcd/frame.js")).toBe(true);
+    const unthrown = Object.defineProperty(new DOMException(message), "stack", {
+      value: undefined,
+    });
+    expect(stoppedThrowing(unthrown)).toBe(true);
     expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual([]);
     expect(previewWindow[STUDIO_PREVIEW_ERROR_KINDS]).toEqual([]);
     expect(posted).toEqual([]);
@@ -547,8 +557,22 @@ describe("registerPreviewRoutes", () => {
     expect(stoppedWith(script, `    at wrapped (${script}:2:1)`, `    at ${page}:1:1`)).toBe(false);
     expect(stoppedWith("")).toBe(false);
     expect(stoppedWith(`${page}?from=${script}`)).toBe(false);
-    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual([message, message, message, message]);
-    expect(posted).toHaveLength(4);
+    // A page may throw these through an extension's wrapper, and no stack says so.
+    const unreadable = Object.defineProperty({}, "stack", {
+      get: () => {
+        throw new Error("unreadable");
+      },
+    });
+    const unplaced = [
+      "no data",
+      "",
+      { message: "no data" },
+      { stack: [`${script}:1:1`] },
+      unreadable,
+    ];
+    for (const thrown of unplaced) expect(stoppedThrowing(thrown)).toBe(false);
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(Array(9).fill(message));
+    expect(posted).toHaveLength(9);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {

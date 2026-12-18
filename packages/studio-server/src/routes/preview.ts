@@ -526,8 +526,9 @@ export function scriptJson(value: unknown): string {
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
-function fromExtension(e){try{var extension=${EXTENSION_URL},stack=e.error&&e.error.stack;
-return String(e.filename).search(extension)===0&&(typeof stack==="string"?stack:"").split("\\n").every(function(line){return !${STACK_FRAME}.test(line)||extension.test(line)})}catch(_){return false}}
+function fromExtension(e){try{var extension=${EXTENSION_URL},thrown=e.error,stack=thrown==null?"":thrown.stack;
+if(typeof stack!=="string"&&thrown instanceof DOMException)stack="";
+return String(e.filename).search(extension)===0&&typeof stack==="string"&&stack.split("\\n").every(function(line){return !${STACK_FRAME}.test(line)||extension.test(line)})}catch(_){return false}}
 addEventListener("error",function(e){if(fromExtension(e)){e.stopImmediatePropagation();return}
 var message=e.message||String(e);seen.push(message);
 var name,path="";
