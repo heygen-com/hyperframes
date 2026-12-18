@@ -448,7 +448,6 @@ export async function withOwner<T>(
 
 const CANNOT_WRITE = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"]);
 const WRITE_CALLS = new Set([
-  "mkdtemp",
   "mkdir",
   "write",
   "rename",

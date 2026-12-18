@@ -204,7 +204,8 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
     try {
       await fs.rename(draft, dir);
     } catch (error) {
-      if (code(error) === "ENOTEMPTY" || code(error) === "EEXIST") return NaN;
+      if (code(error) === "ENOTEMPTY" || code(error) === "EEXIST")
+        return Number((await readClaim(dir))?.split("-")[0]);
       throw error;
     }
     published = true;

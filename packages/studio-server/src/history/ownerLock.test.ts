@@ -1008,3 +1008,38 @@ describe.skipIf(process.platform === "win32")("replacement during ownership", ()
     },
   );
 });
+
+it.skipIf(process.platform === "win32")(
+  "publishes a claim with normal project directory permissions",
+  async () => {
+    const home = newHome();
+    const sibling = join(home, "sibling");
+    mkdirSync(sibling);
+    const release = await takeHistoryOwnership(home, 0);
+    try {
+      expect(lstatSync(join(home, "owner.claim")).mode & 0o777).toBe(
+        lstatSync(sibling).mode & 0o777,
+      );
+    } finally {
+      await release();
+    }
+  },
+);
+
+it.each(["EEXIST", "ENOTEMPTY"])(
+  "reports the advertised winner on a zero-wait %s collision",
+  async (code) => {
+    const home = newHome();
+    const url = "http://localhost:5378";
+    let release: (() => Promise<void>) | undefined;
+    vi.mocked(rename).mockImplementationOnce(async () => {
+      release = await takeHistoryOwnership(home, 0, url);
+      throw Object.assign(new Error(code), { code });
+    });
+    try {
+      await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.pid, url });
+    } finally {
+      await release?.();
+    }
+  },
+);
