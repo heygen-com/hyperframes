@@ -317,11 +317,10 @@ export function mountShareRoutes(
       current.result = presented;
       current.state = "done";
     } catch (error) {
-      await endFailedJob(current, error, token, switched);
+      await endFailedJobUnlessSwitched(current, error, token, switched);
     }
   }
-  // A switch that saved and still holds is done, even when a later read failed.
-  async function endFailedJob(
+  async function endFailedJobUnlessSwitched(
     current: LocalShareJob,
     error: unknown,
     token: string,

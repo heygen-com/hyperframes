@@ -18,7 +18,6 @@ export function createShareSessions(create: () => Promise<ShareService>) {
       get: () => {
         if (service) return service;
         const started = create();
-        // A failed start is not kept, so the next request tries again.
         started.catch(() => {
           if (service === started) service = null;
         });
