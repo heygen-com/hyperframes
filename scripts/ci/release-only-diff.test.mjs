@@ -1,3 +1,4 @@
+import { registryEnv } from "../test-published-versions.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -31,7 +32,7 @@ function repo(change, between) {
   write("packages/core/src/index.ts", "export const a = 1;\n");
   write("docs/changelog.mdx", CHANGELOG("0.8.1"));
   git("add", "-A");
-  git("commit", "-qm", "base");
+  git("commit", "-qm", "chore: release v0.8.1");
   if (between) between(write, git);
   change(write);
   git("add", "-A");
@@ -46,7 +47,7 @@ const run = (root, ...args) => {
     const stdout = execFileSync("node", [SCRIPT, ...args], {
       cwd: root,
       encoding: "utf8",
-      env: { ...process.env, GITHUB_OUTPUT: out },
+      env: { ...registryEnv(root, ["0.8.1"]), GITHUB_OUTPUT: out },
       stdio: ["ignore", "pipe", "pipe"],
     });
     return { code: 0, stdout, output: readFileSync(out, "utf8") };
@@ -405,4 +406,14 @@ test("every heavy workflow asks the release-only action, and the decision is use
       new RegExp(`${key}: \\$\\{\\{[^\\n]*release_only == 'true' && 'false' \\|\\|`),
       name,
     );
+});
+
+test("a failed minor cut does not require another minor bump for the same breaking change", () => {
+  const root = repo(bump("0.9.1"), (write, git) => {
+    git("commit", "-q", "--allow-empty", "-m", "fix(cli)!: needs Node 22");
+    bump("0.9.0")(write);
+    git("add", "-A");
+    git("commit", "-qm", "chore: release v0.9.0");
+  });
+  assert.equal(run(root, "--verify", "--queue").code, 0);
 });
