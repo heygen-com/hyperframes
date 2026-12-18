@@ -101,10 +101,16 @@ it("answers held and then free from the state route without opening the history"
     (await server.app.request("http://localhost/api/projects/p/history/state")).json();
   const other = await openProjectHistory({ projectDir: root, historyRoot: `${root}-history` });
   expect(await state()).toEqual({ state: "held" });
+  expect(lock.opens).toBe(0);
   await other.close();
   expect(await state()).toMatchObject({ state: "free" });
   expect(lock.opens).toBe(0);
 
   expect((await undo()).status).toBe(200);
+  expect(lock.opens).toBe(1);
+}, 15_000);
+
+it("still opens the history on the plain history read, which other apps rely on", async () => {
+  expect((await list()).status).toBe(200);
   expect(lock.opens).toBe(1);
 }, 15_000);
