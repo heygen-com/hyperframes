@@ -204,7 +204,12 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
 function parseSrt(content: string): Word[] {
   // SRT doesn't have word-level timestamps — parse as phrase-level entries.
   // Each cue becomes one "word" entry (the full phrase).
-  const blocks = content.replace(/\r\n?/g, "\n").trim().split(/\n\n+/);
+  // A space or tab on a separator line otherwise folds the next cue's timing
+  // into the text. Require a cue header after padding to keep multiline payloads.
+  const blocks = content
+    .replace(/\r\n?/g, "\n")
+    .trim()
+    .split(/\n\n+|\n[ \t]+\n(?=(?:\d+\n)?\d+:\d+:\d+[,.]\d+[ \t]*-->)/);
   const words: Word[] = [];
 
   for (const block of blocks) {
