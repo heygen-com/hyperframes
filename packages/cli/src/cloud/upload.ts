@@ -143,7 +143,7 @@ async function putBytesToPresignedUrl(
   contentType: string,
   signal?: AbortSignal,
   onProgress?: (event: UploadProgressEvent) => void,
-): Promise<void> {
+): Promise<number> {
   const total = body instanceof Uint8Array ? body.byteLength : body.size;
   const report = progressReporter(total, onProgress);
   const headers: Record<string, string> = {
@@ -166,6 +166,7 @@ async function putBytesToPresignedUrl(
             tried.sent = written;
             report(tried);
           }));
+      return tried.attempt;
     },
     total,
     signal,
@@ -316,7 +317,7 @@ async function sendInParts(
   asset_id: string,
   plan: MultipartUploadPlan,
   saved: string | undefined,
-): Promise<{ asset_id: string; inParts: CompleteParts; forget?: () => void }> {
+): Promise<{ asset_id: string; inParts: CompleteParts; attempt: number; forget?: () => void }> {
   if (saved) saveUpload(saved, { asset_id, plan });
   const parts = await uploadParts({
     client: opts.client,
@@ -330,6 +331,7 @@ async function sendInParts(
   return {
     asset_id,
     inParts: { multipart_upload_id: plan.multipart_upload_id, parts },
+    attempt: 1,
     forget: saved ? () => forgetSaved(saved) : undefined,
   };
 }
@@ -340,7 +342,7 @@ async function sendFile(
   size_bytes: number,
   checksum_sha256: string,
   saved: string | undefined,
-): Promise<{ asset_id: string; inParts: CompleteParts; forget?: () => void }> {
+): Promise<{ asset_id: string; inParts: CompleteParts; attempt: number; forget?: () => void }> {
   const wantParts = size_bytes > PARTS_ABOVE_BYTES;
   const resumed = saved ? await resumable(opts.client, saved) : undefined;
   if (resumed) {
@@ -360,7 +362,7 @@ async function sendFile(
   if (created.multipart) {
     return sendInParts(opts, body, size_bytes, created.asset_id, created.multipart, saved);
   }
-  await putBytesToPresignedUrl(
+  const attempt = await putBytesToPresignedUrl(
     opts.fetchImpl,
     created.upload_url,
     created.upload_headers,
@@ -369,7 +371,7 @@ async function sendFile(
     opts.signal,
     opts.onProgress,
   );
-  return { asset_id: created.asset_id, inParts: {} };
+  return { asset_id: created.asset_id, inParts: {}, attempt };
 }
 
 export async function uploadAssetViaDirectUpload(
@@ -387,7 +389,13 @@ export async function uploadAssetViaDirectUpload(
   const release = file ? claimSaved(file) : undefined;
   try {
     const sent = await sendFile(opts, body, size_bytes, checksum_sha256, release && file);
-    opts.onProgress?.({ phase: "upload", percent: 100 });
+    opts.onProgress?.({
+      phase: "upload",
+      percent: 100,
+      sentBytes: size_bytes,
+      totalBytes: size_bytes,
+      attempt: sent.attempt,
+    });
 
     opts.onProgress?.({ phase: "complete" });
     const completed = await completeWithRetry(

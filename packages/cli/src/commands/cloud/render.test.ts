@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   assertArchiveFits,
+  refusedSize,
   logsTick,
   resolveCloudFpsArg,
   parseAspectRatioFlag,
@@ -266,15 +267,49 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     expect(archive.exceeds_upload_limit).toBe(true);
     expect(archive.largest_files[0]).toEqual({ path: "raw/take.mov", size_bytes: 2 ** 32 + 1 });
   });
+
+  it("refuses the upload with a code and the exact sizes in the --json failure", () => {
+    const dir = writeComposition(1920, 1080);
+    writeFileSync(
+      join(dir, "index.html"),
+      `<!-- raw/take.mov -->${readFileSync(join(dir, "index.html"), "utf-8")}`,
+    );
+    mkdirSync(join(dir, "raw"));
+    writeFileSync(join(dir, "raw", "take.mov"), "");
+    truncateSync(join(dir, "raw", "take.mov"), 2 ** 32 + 1);
+    const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
+      encoding: "utf-8",
+      timeout: 60_000,
+      env: {
+        ...process.env,
+        CI: "1",
+        HEYGEN_API_URL: "http://127.0.0.1:1",
+        HEYGEN_API_KEY: "test",
+        HYPERFRAMES_NO_UPDATE_CHECK: "1",
+        HOME: dir,
+      },
+    });
+
+    expect(result.status).toBe(1);
+    const { error } = JSON.parse(result.stdout) as {
+      error: { code: string; details: Record<string, number | string> };
+    };
+    expect(error.code).toBe("archive_too_large");
+    expect(error.details.upload_limit_bytes).toBe(200 * 1024 * 1024);
+    expect(error.details.size_basis).toBe("staged_media");
+    expect(error.details.size_bytes).toBeGreaterThanOrEqual(2 ** 32 + 1);
+  });
 });
 
 describe("assertArchiveFits", () => {
   it("passes an archive at the limit and fails one over it, naming its largest files", () => {
-    expect(() => assertArchiveFits(200 * 1024 * 1024, [])).not.toThrow();
+    expect(() =>
+      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024, basis: "zip" }, []),
+    ).not.toThrow();
     const errors = vi.mocked(console.error);
     const logs = vi.mocked(console.log);
     expect(() =>
-      assertArchiveFits(200 * 1024 * 1024 + 1, [
+      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, [
         { path: "data/scan.tiff", size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);
@@ -283,12 +318,38 @@ describe("assertArchiveFits", () => {
     );
   });
 
+  it("refuses a zip one byte over the limit with its exact size and what it was measured on", () => {
+    const refused = (() => {
+      try {
+        assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, []);
+      } catch (error) {
+        return error;
+      }
+    })();
+    expect(refused).toMatchObject({
+      code: "archive_too_large",
+      details: {
+        size_bytes: 200 * 1024 * 1024 + 1,
+        size_basis: "zip",
+        upload_limit_bytes: 200 * 1024 * 1024,
+      },
+    });
+  });
+
+  it("says a size is the media on disk when no zip was built", () => {
+    expect(refusedSize({ archive: { buffer: Buffer.alloc(1) }, sizeBytes: 1 }, "zip").basis).toBe(
+      "zip",
+    );
+    expect(refusedSize({ archive: {}, sizeBytes: 1 }, "projected_zip").basis).toBe("projected_zip");
+    expect(refusedSize({ sizeBytes: 1 }, "zip").basis).toBe("staged_media");
+  });
+
   it("names the largest files with control characters, line feeds included, as visible escapes", () => {
     const esc = String.fromCharCode(27);
     const errors = vi.mocked(console.error);
     errors.mockClear();
     expect(() =>
-      assertArchiveFits(200 * 1024 * 1024 + 1, [
+      assertArchiveFits({ sizeBytes: 200 * 1024 * 1024 + 1, basis: "zip" }, [
         { path: `a${esc}[2J\n  190.0 MB  b.tiff`, size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);

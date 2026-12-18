@@ -150,9 +150,14 @@ const parsedElementsOf = (html: string): { standard: Built[]; linkedom: Built[] 
   return { standard: standardElements(whole), linkedom: linkedomElements(whole) };
 };
 
+const FOREIGN_HOSTS = ["svg", "math"];
+
 const elementsOf = (html: string): Built[] => {
   const { standard, linkedom } = parsedElementsOf(html);
-  return [...standard, ...linkedom];
+  const foreign = FOREIGN_HOSTS.flatMap((tag) =>
+    standardElements(wholePage(`<${tag}>${html}</${tag}>`)),
+  );
+  return [...standard, ...linkedom, ...foreign];
 };
 
 const JS_TYPES = new Set(
@@ -292,6 +297,10 @@ const outsideComments = (html: string) =>
 /** The addresses off its own origin that a page writes, as the browser resolves them; read as text where the parser
  * refuses the page. */
 export function pageAddresses(page: string): Set<string> {
+  return new Set([...writtenOffsite(page)].filter((one) => URL.canParse(one)));
+}
+
+function writtenOffsite(page: string): Set<string> {
   try {
     return reachOf(page).offsite;
   } catch {

@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // store on disk.
 vi.mock("./auth.js", () => ({
   forceRefreshCredentials: vi.fn(),
-  resolveCloudAuthHeaders: vi.fn(),
+  resolveCloudCredential: vi.fn(),
   resolveCloudBaseUrl: vi.fn(() => "https://cloud.test"),
 }));
 
-import { forceRefreshCredentials, resolveCloudAuthHeaders } from "./auth.js";
+import { forceRefreshCredentials, resolveCloudCredential } from "./auth.js";
 import { createCloudClient } from "./index.js";
 import { HyperframesApiError } from "./_gen/client.js";
 
@@ -46,12 +46,25 @@ describe("createCloudClient 401-retry decorator", () => {
     token = "tok-old";
     fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
-    vi.mocked(resolveCloudAuthHeaders).mockImplementation(async () => ({
-      authorization: `Bearer ${token}`,
+    vi.mocked(resolveCloudCredential).mockImplementation(async () => ({
+      type: "oauth",
+      access_token: token,
+      refresh_token: "rt-old",
+      source: "file_json",
+      refreshable: false,
+      loginId: "login-1",
     }));
     vi.mocked(forceRefreshCredentials).mockReset();
     vi.mocked(forceRefreshCredentials).mockImplementation(async () => {
       token = "tok-new";
+      return {
+        type: "oauth",
+        access_token: token,
+        refresh_token: "rt-new",
+        source: "file_json",
+        refreshable: false,
+        loginId: "login-1",
+      };
     });
   });
 

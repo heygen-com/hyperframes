@@ -25,7 +25,6 @@
  * structured manifest rather than silently shipping an unplayable asset.
  */
 
-import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
@@ -33,7 +32,9 @@ import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
+  resolveExistingLocalAsset,
   resolveLocalAssetCandidates,
+  projectAssetExists,
 } from "@hyperframes/parsers/asset-resolution";
 import {
   proxyVariantFor,
@@ -146,18 +147,19 @@ export async function bakeMediaProxies(
       (rawValue) => {
         const cleaned = cleanAssetUrl(rawValue);
         if (!cleaned || isRemoteOrInlineUrl(cleaned)) return null;
-        // Resolve the raw attribute value the same way the scan did
-        // (rewriteAssetPath to root-relative, then decodeUrlPathVariants via
-        // resolveLocalAssetCandidates) so percent-encoded and root-absolute
-        // srcs match the map keys the scan produced.
-        const rootRelativeSrc = rewriteAssetPath(entryPath, cleaned, (path) =>
-          existsSync(resolve(absProjectDir, path)),
+        // Resolve the raw attribute value the same way the scan did (rewriteAssetPath to root-relative, then its
+        // candidates, else the file on disk) so percent-encoded, root-absolute and NFD/NFC srcs match its keys.
+        const rootRelativeSrc = rewriteAssetPath(
+          entryPath,
+          cleaned,
+          projectAssetExists(absProjectDir),
         );
         for (const candidate of resolveLocalAssetCandidates(absProjectDir, rootRelativeSrc)) {
           const archivePath = proxyByAbsolutePath.get(candidate);
           if (archivePath) return archivePath;
         }
-        return null;
+        const resolved = resolveExistingLocalAsset(absProjectDir, rootRelativeSrc)?.resolved;
+        return (resolved && proxyByAbsolutePath.get(resolved)) || null;
       },
       { selector: "video[src]", attrs: ["src"] },
     );

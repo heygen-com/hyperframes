@@ -33,6 +33,19 @@ export type SeekHold =
 let _pendingCompletions = new Map<Promise<SeekCompletionResult>, SeekHold>();
 let _pendingFailure: { reason: unknown } | undefined;
 let _activeCompletionBarriers = 0;
+const releaseOnDrop = new Set<() => void>();
+
+/** `work`'s result, or "dropped" once the waits are dropped first; the release is forgotten either way. */
+async function untilDropped<T>(work: Promise<T>): Promise<T | "dropped"> {
+  let release = () => {};
+  const dropped = new Promise<"dropped">((resolve) => (release = () => resolve("dropped")));
+  releaseOnDrop.add(release);
+  try {
+    return await Promise.race([work, dropped]);
+  } finally {
+    releaseOnDrop.delete(release);
+  }
+}
 
 export interface HfSeekEventDetail {
   time: number;
@@ -120,7 +133,7 @@ export async function seekCompletionsSettled(): Promise<void> {
     pending.length > 0;
     pending = [..._pendingCompletions.keys()]
   ) {
-    await Promise.all(pending);
+    if ((await untilDropped(Promise.all(pending))) === "dropped") return;
   }
 }
 
@@ -128,18 +141,18 @@ export function hasPendingSeekCompletion(): boolean {
   return _pendingCompletions.size > 0;
 }
 
-/** All of `pending` settled, or null once `deadline` (epoch ms) passes first. */
+/** All of `pending` settled, null once `deadline` (epoch ms) passes first, or "dropped" once the waits are dropped. */
 async function settledBy(
   pending: Promise<SeekCompletionResult>[],
   deadline: number | undefined,
-): Promise<SeekCompletionResult[] | null> {
-  if (deadline === undefined) return Promise.all(pending);
+): Promise<SeekCompletionResult[] | "dropped" | null> {
+  if (deadline === undefined) return untilDropped(Promise.all(pending));
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<null>((resolve) => {
     timer = wallSetTimeout(() => resolve(null), Math.max(0, deadline - Date.now()));
   });
   try {
-    return await Promise.race([Promise.all(pending), late]);
+    return await untilDropped(Promise.race([Promise.all(pending), late]));
   } finally {
     wallClearTimeout(timer);
   }
@@ -171,6 +184,7 @@ export async function waitForSeekCompletion(options?: {
               deadline,
             )
           : null;
+      if (results === "dropped") return;
       if (!results) {
         const holds = [...new Set(awaited().map(([, hold]) => hold))].join(", ");
         throw Object.assign(
@@ -196,10 +210,15 @@ export async function waitForSeekCompletion(options?: {
   }
 }
 
-/** Reset internal state — used in tests to prevent cross-test contamination. */
-export function resetSeekDispatchState(): void {
+/** Forgets a torn-down composition's seek waits and releases whoever awaits them. */
+export function dropPendingSeeks(): void {
   _lastDispatchedTime = -1;
   _pendingCompletions = new Map();
   _pendingFailure = undefined;
-  _activeCompletionBarriers = 0;
+  for (const release of releaseOnDrop) release();
+}
+
+/** Reset internal state — used in tests to prevent cross-test contamination. */
+export function resetSeekDispatchState(): void {
+  dropPendingSeeks();
 }

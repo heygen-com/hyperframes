@@ -137,21 +137,34 @@ jobs:
           echo "::error::changes=${{ needs.changes.result }}; this required check cannot pass."
           exit 1
 
-      - name: Disable Windows Defender real-time monitoring and update its signatures now
+      - name: Disable Windows Defender real-time monitoring and start updating its signatures
         shell: pwsh
         continue-on-error: true
         timeout-minutes: 3
         # The image's signatures are days old, so Defender updates them on its own 5-10 min into the job and takes the
-        # CPU for ~20 s, stalling tests past their timeouts. Updating first (15-40 s) moves that work before the tests.
+        # CPU for ~20 s, stalling tests past their timeouts. The update (15-40 s) runs during checkout and install.
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $true
-          try { Update-MpSignature -ErrorAction Stop } catch { "::warning::Defender signatures were not updated before the tests: $_" }
+          $script = "$env:RUNNER_TEMP\defender-update.ps1"
+          $result = "$env:RUNNER_TEMP\defender-update.txt"
+          # Off the critical path, so a failed download gets one more try before the warning.
+          @'
+          foreach ($attempt in 1..2) {
+            try { Update-MpSignature -ErrorAction Stop; $said = 'ok'; break } catch { $said = "$_" }
+          }
+          Set-Content $args[0] $said
+          '@ > $script
+          # The runner ends a step's own child processes with the step; one WMI starts outlives it.
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`" `"$result`""
+          }
+          if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
+          else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          lfs: true
 
       - name: Show platform info
         shell: pwsh
@@ -237,6 +250,16 @@ jobs:
         # Hoisted avoids Windows junction bugs (oven-sh/bun#23615); caching on RUNNER_TEMP (D:)
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
+
+      - name: Wait for Defender's signature update before the tests
+        if: env.DEFENDER_UPDATE_PID
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          Wait-Process -Id $env:DEFENDER_UPDATE_PID -Timeout 150 -ErrorAction SilentlyContinue
+          $said = Get-Content "$env:RUNNER_TEMP\defender-update.txt" -Raw -ErrorAction SilentlyContinue
+          if ("$said".Trim() -ne "ok") { "::warning::Defender signatures were not updated before the tests: $said" }
 
       # The lanes start beside the preflight instead of after it: their setup outlasts it, so this rarely waits.
       - name: Wait for the preflight's shared test prerequisites
@@ -475,7 +498,7 @@ jobs:
           - lane: studio-4
             studio_shard: 4/4
           - lane: core
-            packages: --filter @hyperframes/core --filter @hyperframes/player --filter @hyperframes/shader-transitions
+            packages: --filter @hyperframes/core
           - lane: runtime-contract
             once_checks: true
             runtime_contract: true
@@ -483,6 +506,7 @@ jobs:
           # setup and every lane lands near the ~7 min render/runtime-contract floor.
           - lane: engine-1
             packages: --filter @hyperframes/engine
+            extra_packages: --filter @hyperframes/player --filter @hyperframes/shader-transitions
             test_shard: 1/2
             process_tests: true
           - lane: engine-2
@@ -511,22 +535,39 @@ jobs:
             process_tests: true
 
     steps:
-      - name: Disable Windows Defender real-time monitoring and update its signatures now
+      - name: Disable Windows Defender real-time monitoring and start updating its signatures
         shell: pwsh
         continue-on-error: true
         timeout-minutes: 3
         # The image's signatures are days old, so Defender updates them on its own 5-10 min into the job and takes the
-        # CPU for ~20 s, stalling tests past their timeouts. Updating first (15-40 s) moves that work before the tests.
+        # CPU for ~20 s, stalling tests past their timeouts. The update (15-40 s) runs during checkout and install.
         run: |
           Set-MpPreference -DisableRealtimeMonitoring $true
-          try { Update-MpSignature -ErrorAction Stop } catch { "::warning::Defender signatures were not updated before the tests: $_" }
+          $script = "$env:RUNNER_TEMP\defender-update.ps1"
+          $result = "$env:RUNNER_TEMP\defender-update.txt"
+          # Off the critical path, so a failed download gets one more try before the warning.
+          @'
+          foreach ($attempt in 1..2) {
+            try { Update-MpSignature -ErrorAction Stop; $said = 'ok'; break } catch { $said = "$_" }
+          }
+          Set-Content $args[0] $said
+          '@ > $script
+          # The runner ends a step's own child processes with the step; one WMI starts outlives it.
+          $started = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{
+            CommandLine = "`"$((Get-Command pwsh).Source)`" -NoProfile -File `"$script`" `"$result`""
+          }
+          if ($started.ReturnValue -ne 0) { "::warning::Defender's signature update did not start: $($started.ReturnValue)" }
+          else { "DEFENDER_UPDATE_PID=$($started.ProcessId)" >> $env:GITHUB_ENV }
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.sha }}
-          # Only the engine and cli lanes read LFS files (producer HDR PNG and test fixtures).
-          lfs: ${{ matrix.process_tests == true }}
+
+      - name: Pull Engine HDR LFS fixture
+        if: contains(matrix.packages, '@hyperframes/engine')
+        shell: pwsh
+        run: git lfs pull --include="packages/producer/tests/hdr-regression/src/hdr-photo-pq.png"
 
       # -----------------------------------------------------------------
       # Install FFmpeg so vitest suites that gate on `HAS_FFMPEG`
@@ -557,6 +598,16 @@ jobs:
         # Hoisted avoids Windows junction bugs (oven-sh/bun#23615); caching on RUNNER_TEMP (D:)
         # enables same-drive hardlinks and skips 54-113s MSYS2 tar.exe Actions cache extraction.
         run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted --cache-dir "$env:RUNNER_TEMP\bun-cache"
+
+      - name: Wait for Defender's signature update before the tests
+        if: env.DEFENDER_UPDATE_PID
+        shell: pwsh
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          Wait-Process -Id $env:DEFENDER_UPDATE_PID -Timeout 150 -ErrorAction SilentlyContinue
+          $said = Get-Content "$env:RUNNER_TEMP\defender-update.txt" -Raw -ErrorAction SilentlyContinue
+          if ("$said".Trim() -ne "ok") { "::warning::Defender signatures were not updated before the tests: $said" }
 
       # The lanes start beside the preflight instead of after it: their setup outlasts it, so this rarely waits.
       - name: Wait for the preflight's shared test prerequisites
@@ -600,6 +651,12 @@ jobs:
         # package scripts cannot oversubscribe the hosted Windows runner.
         # timeout-minutes did not fire on a hung run, so the script enforces the 16 minutes itself.
         run: ./scripts/ci/run-with-deadline.ps1 -Minutes 16 -Command 'bun run ${{ matrix.packages }} test -- --maxWorkers=2 --reporter=verbose ${{ matrix.test_shard && format('--shard={0}', matrix.test_shard) || '' }}'
+
+      - name: Run ${{ matrix.lane }} extra package tests
+        if: matrix.extra_packages
+        shell: pwsh
+        timeout-minutes: 15
+        run: ./scripts/ci/run-with-deadline.ps1 -Minutes 10 -Command 'bun run ${{ matrix.extra_packages }} test -- --maxWorkers=2 --reporter=verbose'
 
       - name: Verify waveform cache writes on Windows
         if: matrix.once_checks

@@ -8,6 +8,7 @@ import {
   reportEncodeProgress,
   reportExtractProgress,
   reportFrameProgress,
+  reportStageFramesProgress,
   reportWorkerStartup,
   resolveBrowserMediaEnd,
   streamingCaptureProgress,
@@ -140,6 +141,25 @@ describe("stage progress for machines", () => {
         total: 40,
       },
     ]);
+  });
+
+  it("reports frame staging copy progress under extract_video without moving the bar backward", () => {
+    setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    try {
+      const j = job();
+      const { seen, onProgress } = heard(j);
+      reportStageFramesProgress(j, 1, 3, onProgress);
+      setSystemTime(new Date("2026-01-01T00:00:00.300Z"));
+      reportStageFramesProgress(j, 2, 3, onProgress);
+      reportStageFramesProgress(j, 3, 3, onProgress);
+      expect(seen).toEqual([
+        { stage: "Copying extracted frames 1/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 2/3", progress: 20, code: "extract_video" },
+        { stage: "Copying extracted frames 3/3", progress: 20, code: "extract_video" },
+      ]);
+    } finally {
+      setSystemTime();
+    }
   });
 
   it("moves encode from where capture left the bar to 90, never back", () => {

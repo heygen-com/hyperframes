@@ -7,9 +7,14 @@
  * we only re-check the entrypoint composition here.
  */
 
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildRenderConfig,
+  cloudBuildConfigYaml,
   isMissingCloudRunAdapterError,
   missingCloudRunAdapterMessage,
 } from "./cloudrun.js";
@@ -93,4 +98,81 @@ describe("Cloud Run adapter preflight", () => {
     expect(message).toContain("npm install -g @hyperframes/gcp-cloud-run");
     expect(message).toContain("npm install @hyperframes/gcp-cloud-run");
   });
+});
+
+describe("Cloud Build image configuration and Dockerfile TARGETARCH resolution", () => {
+  const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..");
+
+  function extractArchCaseBlocks(content: string): string[] {
+    const joined = content.replace(/\\\r?\n\s*/g, " ");
+    return [
+      ...joined.matchAll(
+        /ARCH="\$\{TARGETARCH:-\$\(uname -m\)\}";\s*case "\$ARCH" in[\s\S]*?esac/g,
+      ),
+    ].map((match) => match[0]);
+  }
+
+  function runArchBlock(block: string, targetArch: string, hostUname: string) {
+    return spawnSync("/bin/sh", ["-c", `uname() { echo "${hostUname}"; }; ${block}`], {
+      env: { ...process.env, TARGETARCH: targetArch },
+      encoding: "utf8",
+    });
+  }
+
+  it("passes TARGETARCH=amd64 explicitly in the Cloud Build docker step", () => {
+    const yaml = cloudBuildConfigYaml(
+      "us-central1-docker.pkg.dev/demo/hyperframes/hyperframes-render:20261214",
+    );
+    expect(yaml).toContain('"--build-arg","TARGETARCH=amd64"');
+    expect(yaml).toContain('"-f","packages/gcp-cloud-run/Dockerfile"');
+  });
+
+  it("passes TARGETARCH=amd64 in the Cloud Run smoke script Cloud Build step", () => {
+    const smoke = readFileSync(
+      resolve(repoRoot, "examples/gcp-cloud-run/scripts/smoke.sh"),
+      "utf8",
+    );
+    expect(smoke).toContain(
+      '"--build-arg", "TARGETARCH=amd64", "-f", "packages/gcp-cloud-run/Dockerfile"',
+    );
+  });
+
+  it.each([
+    { relPath: "packages/gcp-cloud-run/Dockerfile", expectedBlocks: 3 },
+    { relPath: "examples/k8s-jobs/Dockerfile.example", expectedBlocks: 1 },
+    { relPath: "Dockerfile.test", expectedBlocks: 1 },
+  ])(
+    "$relPath keeps bare ARG TARGETARCH for BuildKit and falls back to uname -m",
+    ({ relPath, expectedBlocks }) => {
+      const content = readFileSync(resolve(repoRoot, relPath), "utf8");
+      expect(content).toMatch(/^ARG TARGETARCH\s*$/m);
+      expect(content).not.toMatch(/case "\$TARGETARCH" in/);
+      expect(extractArchCaseBlocks(content)).toHaveLength(expectedBlocks);
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each([
+    { relPath: "packages/gcp-cloud-run/Dockerfile", supportsArm64Count: 2 },
+    { relPath: "examples/k8s-jobs/Dockerfile.example", supportsArm64Count: 1 },
+    { relPath: "Dockerfile.test", supportsArm64Count: 1 },
+  ])(
+    "$relPath resolves empty TARGETARCH via uname -m and rejects unknown arches",
+    ({ relPath, supportsArm64Count }) => {
+      const content = readFileSync(resolve(repoRoot, relPath), "utf8");
+      const blocks = extractArchCaseBlocks(content);
+      expect(blocks.length).toBeGreaterThan(0);
+
+      let arm64Supported = 0;
+      for (const block of blocks) {
+        expect(runArchBlock(block, "", "x86_64").status).toBe(0);
+        expect(runArchBlock(block, "amd64", "aarch64").status).toBe(0);
+        expect(runArchBlock(block, "mips", "x86_64").status).toBe(1);
+        if (runArchBlock(block, "", "aarch64").status === 0) {
+          expect(runArchBlock(block, "arm64", "x86_64").status).toBe(0);
+          arm64Supported += 1;
+        }
+      }
+      expect(arm64Supported).toBe(supportsArm64Count);
+    },
+  );
 });

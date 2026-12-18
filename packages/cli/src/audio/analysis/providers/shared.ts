@@ -90,7 +90,9 @@ const NO_HEYGEN_CREDENTIAL =
 async function heygenHeaders(): Promise<Record<string, string> | string> {
   try {
     const credential = await tryResolveCredential();
-    return credential ? buildAuthHeaders(await refreshIfNeeded(credential)) : NO_HEYGEN_CREDENTIAL;
+    return credential
+      ? buildAuthHeaders(await refreshIfNeeded(credential, { envFallback: true }))
+      : NO_HEYGEN_CREDENTIAL;
   } catch (error) {
     return error instanceof Error ? error.message : String(error);
   }

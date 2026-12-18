@@ -45,6 +45,7 @@ describe("stampProjectHfIdsAsync", () => {
       readdirSync(dir)
         .sort()
         .map((f) => f);
+    expect(stamped(async)).toBe(5);
     expect(read(async)).toEqual(read(sync));
     expect(readFileSync(join(async, "p3.html"), "utf-8")).toBe(
       readFileSync(join(sync, "p3.html"), "utf-8"),

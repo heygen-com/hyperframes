@@ -3133,6 +3133,25 @@ describe("what the preview loaded", () => {
     expect(affectsPreview(projectDir, path)).toBe(false);
   });
 
+  // fails without the fix: /preview/comp/* dropped missing paths before recording preview reads, so creating a missing
+  // sub-composition never triggered a preview reload.
+  it("counts creating a missing sub-composition after /preview/comp/* returned 404", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "index.html"), "<html><body></body></html>");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir, { bundle: async () => null }));
+    expect((await app.request("http://localhost/projects/demo/preview")).status).toBe(200);
+    expect(
+      (await app.request("http://localhost/projects/demo/preview/comp/later.html")).status,
+    ).toBe(404);
+
+    writeFileSync(
+      join(projectDir, "later.html"),
+      '<template><section data-composition-id="later"></section></template>',
+    );
+    expect(affectsPreview(projectDir, "later.html")).toBe(true);
+  });
+
   it.skipIf(process.platform === "win32")(
     "counts an edit to the file a symlinked asset points at",
     async () => {

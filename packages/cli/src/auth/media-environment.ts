@@ -6,11 +6,12 @@ import { refreshTokens } from "./oauth.js";
 import { AuthError, isAuthError } from "./errors.js";
 import {
   afterRefreshFailure,
-  resolveCredential,
+  applyRefreshedOAuth,
+  recoveryPriorOf,
   tryResolveCredential,
   type ResolvedCredential,
 } from "./resolver.js";
-import { writeStore } from "./store.js";
+import { updateStore } from "./store.js";
 
 // Avatar helpers can poll for five minutes after submitting paid work.
 const MIN_HELPER_TOKEN_LIFETIME_MS = 10 * 60 * 1000;
@@ -34,9 +35,20 @@ export async function withMediaAuthEnvironment<T>(run: (env: NodeJS.ProcessEnv) 
     (credential.refreshable || expiresDuringHelper)
   ) {
     const refreshToken = credential.refresh_token;
-    credential = await refreshTokens(refreshToken).then(
-      () => resolveCredential(),
-      (error: unknown) => afterRefreshFailure(error, refreshToken),
+    const prior = credential;
+    let nextGeneration = prior.storeGeneration;
+    const refreshed = prior.storeGeneration
+      ? refreshTokens(refreshToken, {
+          expectedGeneration: prior.storeGeneration,
+          expectedGrant: prior.grant,
+          onPersisted: (gen) => {
+            nextGeneration = gen;
+          },
+        })
+      : refreshTokens(refreshToken);
+    credential = await refreshed.then(
+      (fresh) => applyRefreshedOAuth(prior, fresh, nextGeneration),
+      (error: unknown) => afterRefreshFailure(error, recoveryPriorOf(prior), { envFallback: true }),
     );
   }
 
@@ -70,14 +82,15 @@ async function passChosenCredential(
     delete env.HEYGEN_API_KEY;
     delete env.HYPERFRAMES_API_KEY;
     env.HEYGEN_ACCESS_TOKEN = credential.access_token;
-    await writeStore(
-      {
+    await updateStore(
+      "absent",
+      async () => ({
         oauth: {
           access_token: credential.access_token,
           expires_at: credential.expires_at?.toISOString(),
           token_type: "Bearer",
         },
-      },
+      }),
       join(dir, "credentials"),
     );
   } else if (credential?.type === "api_key") {

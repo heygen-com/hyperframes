@@ -387,6 +387,7 @@ export interface SegmentResumeCheck {
   segmentFrames: number;
   key: Buffer | null;
   probeFrames: (path: string) => Promise<number | null>;
+  signal?: AbortSignal;
 }
 
 function plannedSlice(
@@ -444,10 +445,12 @@ export async function validateCompletedSegments(
   if (!isUsableManifest(manifest, check)) return ok;
   const plan = planSegments(check.totalFrames, check.segmentFrames);
   for (const entry of manifest.completed) {
+    if (check.signal?.aborted) return ok;
     const slice = plannedSlice(entry, plan);
     if (!slice) continue;
     const path = segmentOutputPath(check.segmentDir, slice.index, check.containerExtension);
     if (entry.path !== path || !(await matchesSegmentFile(path, entry))) continue;
+    if (check.signal?.aborted) return ok;
     const frames = await check.probeFrames(path);
     if (frames !== slice.endFrame - slice.startFrame) continue;
     ok.add(slice.index);

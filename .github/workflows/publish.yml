@@ -189,9 +189,31 @@ jobs:
             echo "ref=$ref"
           } >> "$GITHUB_OUTPUT"
 
+  # Before any build: the CLI publishes only once its credential-store rework is on main in full.
+  cli-auth-stack:
+    name: Check the CLI sign-in rework is complete
+    needs: [release-source]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      EXPECTED_RELEASE_SHA: ${{ needs.release-source.outputs.sha }}
+    if: needs.release-source.outputs.sha != ''
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          ref: ${{ env.EXPECTED_RELEASE_SHA }}
+          persist-credentials: false
+      - name: Verify the CLI credential-store stack history
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/gate/main
+          node scripts/verify-cli-auth-stack-rollout.mjs
+
   lambda-arm64-ffmpeg:
     name: Lambda arm64 ffmpeg
-    needs: [release-source]
+    needs: [release-source, cli-auth-stack]
     runs-on: ubuntu-24.04-arm
     # Compiles ffmpeg natively every release, 15-20 minutes: a cached copy is one any run on main could have saved.
     timeout-minutes: 60
@@ -220,7 +242,7 @@ jobs:
 
   lambda-handler-zip:
     name: Lambda handler zip
-    needs: [release-source]
+    needs: [release-source, cli-auth-stack]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Runs apart from the publish job: read-only token, no secrets, no stored git credentials.
@@ -396,6 +418,29 @@ jobs:
       - run: corepack prepare pnpm@10.17.1 --activate
       - run: bun install --frozen-lockfile
       - run: bun run build
+
+      - name: Run the CLI credential-store suites
+        run: |
+          SUITES=(
+            src/auth/store.test.ts
+            src/auth/oauth.test.ts
+            src/auth/resolver.test.ts
+            src/auth/devicePending.test.ts
+            src/commands/auth/login.test.ts
+            src/commands/auth/logout.test.ts
+            src/cloud/auth.test.ts
+            src/cloud/index.continuity.test.ts
+            src/auto/ask.continuity.test.ts
+            src/share/auth.test.ts
+            src/heygen/plan.signIn.test.ts
+            src/heygen/plan.ownSpace.test.ts
+            src/heygen/plan.test.ts
+            src/commands/billing.test.ts
+            src/commands/auth/refresh.test.ts
+          )
+          REPORT="${RUNNER_TEMP:?}/cli-auth-suites.json"
+          (cd packages/cli && ./node_modules/.bin/vitest run --reporter=default --reporter=json --outputFile.json="$REPORT" "${SUITES[@]}")
+          node scripts/check-cli-auth-suites.mjs "$REPORT" "${SUITES[@]}"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:

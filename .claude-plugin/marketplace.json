@@ -8,7 +8,7 @@
   "plugins": [
     {
       "name": "hyperframes",
-      "source": "./",
+      "source": "./skills",
       "description": "Recommended: every bundled HyperFrames skill in one versioned bundle; community skills install on demand. Create and render videos from HTML: the contract, film, captions, overlays, motion and look references, the CLI, the registry, media, Figma, slideshows and Remotion ports.",
       "homepage": "https://hyperframes.heygen.com",
       "category": "development",
@@ -23,32 +23,32 @@
       ],
       "license": "Apache-2.0",
       "skills": [
-        "./skills/hyperframes",
-        "./skills/hyperframes-cli",
-        "./skills/hyperframes-registry",
-        "./skills/media-use",
-        "./skills/reverse-any-video",
-        "./skills/style-sampling",
-        "./skills/figma",
-        "./skills/slideshow",
-        "./skills/remotion-to-hyperframes"
+        "./hyperframes",
+        "./hyperframes-cli",
+        "./hyperframes-registry",
+        "./media-use",
+        "./reverse-any-video",
+        "./style-sampling",
+        "./figma",
+        "./slideshow",
+        "./remotion-to-hyperframes"
       ]
     },
     {
       "name": "core-skills",
-      "source": "./",
+      "source": "./skills",
       "description": "Legacy core-only installation. For the release-managed bundle of every skill, install hyperframes@hyperframes and then uninstall core-skills@hyperframes.",
       "homepage": "https://hyperframes.heygen.com",
       "category": "development",
       "license": "Apache-2.0",
       "strict": true,
       "skills": [
-        "./skills/hyperframes",
-        "./skills/hyperframes-cli",
-        "./skills/hyperframes-registry",
-        "./skills/media-use",
-        "./skills/reverse-any-video",
-        "./skills/style-sampling"
+        "./hyperframes",
+        "./hyperframes-cli",
+        "./hyperframes-registry",
+        "./media-use",
+        "./reverse-any-video",
+        "./style-sampling"
       ]
     }
   ],

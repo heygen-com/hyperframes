@@ -5,7 +5,10 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   user: vi.fn(),
 }));
-vi.mock("../auth/resolver.js", () => ({ resolveCredential: mocks.resolve }));
+vi.mock("../auth/resolver.js", async (orig) => ({
+  ...(await orig<typeof import("../auth/resolver.js")>()),
+  resolveCredential: mocks.resolve,
+}));
 vi.mock("../auth/oauth.js", () => ({ refreshTokens: mocks.refresh }));
 vi.mock("../auth/client.js", () => ({
   apiBaseUrl: () => "https://api.heygen.com",
@@ -14,7 +17,7 @@ vi.mock("../auth/client.js", () => ({
   },
 }));
 import { createShareAccess } from "./auth.js";
-const oauth = (token: string): ResolvedCredential => ({
+const oauth = (token: string): Extract<ResolvedCredential, { type: "oauth" }> => ({
   type: "oauth",
   access_token: token,
   source: "file_json",
@@ -24,37 +27,115 @@ beforeEach(() => {
   vi.resetAllMocks();
   mocks.user.mockResolvedValue({ username: "owner", email: "owner@example.com" });
 });
+type OAuthCred = Extract<ResolvedCredential, { type: "oauth" }>;
+/** The saved credential every read returns until the next change. */
+const fileHolds = (credential: ResolvedCredential) => mocks.resolve.mockResolvedValue(credential);
+const login = (id: string, token: string, gen = "epoch-1/write-3:bbbb"): OAuthCred => ({
+  ...oauth(token),
+  loginId: id,
+  storeGeneration: gen,
+  grant: `grant-${id}-${token}`,
+});
+/** The next refresh commits `token` for `loginId` and the file then holds it. */
+const refreshCommits = (loginId: string, token: string, gen = "epoch-1/write-3:bbbb") =>
+  mocks.refresh.mockImplementationOnce(
+    async (_rt: string, opts?: { onPersisted?: (gen: string) => void }) => {
+      opts?.onPersisted?.(gen);
+      fileHolds(login(loginId, token, gen));
+      return { access_token: token, refresh_token: "rt-2", login_id: loginId };
+    },
+  );
+
 describe("share OAuth identity", () => {
   it("rejects API keys before any account request", async () => {
-    mocks.resolve.mockResolvedValue({ type: "api_key", key: "secret", source: "env" });
+    fileHolds({ type: "api_key", key: "secret", source: "env" });
     await expect(createShareAccess().access()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(mocks.user).not.toHaveBeenCalled();
   });
+
   it("never falls back to an API key after refresh", async () => {
-    mocks.resolve
-      .mockResolvedValueOnce({
-        ...oauth("old"),
-        type: "oauth",
-        access_token: "old",
-        refresh_token: "refresh",
-        refreshable: true,
-      })
-      .mockResolvedValueOnce({ type: "api_key", key: "key", source: "env" });
+    fileHolds({ ...oauth("old"), refresh_token: "refresh", refreshable: true });
     await expect(createShareAccess().access()).rejects.toMatchObject({ code: "UNAUTHENTICATED" });
     expect(mocks.refresh).toHaveBeenCalledWith("refresh");
     expect(mocks.user).not.toHaveBeenCalled();
   });
+
   it("rejects a different actor when the credential changes", async () => {
-    mocks.resolve.mockResolvedValueOnce(oauth("a")).mockResolvedValueOnce(oauth("b"));
     mocks.user
       .mockResolvedValueOnce({ username: "first" })
       .mockResolvedValueOnce({ username: "second" });
     const auth = createShareAccess();
+    fileHolds(oauth("a"));
     expect((await auth.access()).owner).toBe("first");
+    fileHolds(oauth("b"));
     await expect(auth.access()).rejects.toMatchObject({ code: "LOGIN_CHANGED" });
   });
+
+  it("uses the tokens its fenced refresh committed", async () => {
+    fileHolds({
+      ...login("login-1", "old", "epoch-1/write-1:aaaa"),
+      refresh_token: "rt-1",
+      refreshable: true,
+    });
+    refreshCommits("login-1", "fresh-1", "epoch-1/write-2:cccc");
+    await expect(createShareAccess().access()).resolves.toMatchObject({ token: "fresh-1" });
+    expect(mocks.refresh).toHaveBeenCalledWith(
+      "rt-1",
+      expect.objectContaining({
+        expectedGeneration: "epoch-1/write-1:aaaa",
+        expectedGrant: "grant-login-1-old",
+      }),
+    );
+  });
+
+  // fails without the fix: a refreshed bearer was handed back after its login changed during the account lookup.
+  it.each([
+    [
+      "a logout",
+      () => mocks.resolve.mockRejectedValue(new Error("not signed in")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "another sign-in",
+      () => fileHolds(login("login-2", "other", "epoch-1/write-9:eeee")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "a second refresh",
+      () => fileHolds(login("login-1", "fresh-2", "epoch-1/write-4:dddd")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "a new logout epoch",
+      () => fileHolds(login("login-1", "fresh-1", "epoch-2/write-1:ffff")),
+      "LOGIN_CHANGED",
+    ],
+    [
+      "an unrelated API-key write",
+      () => fileHolds(login("login-1", "fresh-1", "epoch-1/write-5:bbbb")),
+      null,
+    ],
+  ])(
+    "after a refresh, checks the saved login once more when %s lands during the account lookup",
+    async (_label, change, code) => {
+      fileHolds({
+        ...login("login-1", "old", "epoch-1/write-1:aaaa"),
+        refresh_token: "rt-1",
+        refreshable: true,
+      });
+      refreshCommits("login-1", "fresh-1", "epoch-1/write-2:cccc");
+      mocks.user.mockImplementationOnce(async () => {
+        change();
+        return { username: "owner", email: "owner@example.com" };
+      });
+      const access = createShareAccess().access();
+      if (code) await expect(access).rejects.toMatchObject({ code });
+      else await expect(access).resolves.toMatchObject({ token: "fresh-1" });
+    },
+  );
+
   it("does not retry a refused environment token", async () => {
-    mocks.resolve.mockResolvedValue(oauth("refused"));
+    fileHolds(oauth("refused"));
     await expect(createShareAccess().access("refused")).rejects.toMatchObject({
       code: "UNAUTHENTICATED",
     });

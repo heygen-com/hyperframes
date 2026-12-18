@@ -648,9 +648,29 @@ describe("downloadToTemp atomic publication and bounded retry", () => {
     expect(temporaryDownloadEntries(dir)).toEqual([]);
   });
 
+  // A 200 is the whole object: its Content-Range positions carry no meaning (RFC 9110, 14.4).
+  it.each([
+    ["the first byte only, as one CDN sends", "bytes 0-0/8"],
+    ["a later span", "bytes 1-7/8"],
+  ])("downloads a full 200 whose Content-Range names %s", async (_case, range) => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response("complete", {
+        status: 200,
+        headers: { "content-range": range, "content-length": "8" },
+      }),
+    );
+    stubFetch(fetchMock);
+    const dir = makeTempDir();
+
+    const path = await downloadToTemp("https://cdn.example/range-label-on-200.mp4", dir, 1_000);
+
+    expect(readFileSync(path, "utf8")).toBe("complete");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["partial object", "bytes 0-3/8", "4", undefined],
-    ["nonzero start", "bytes 1-7/8", "8", undefined],
+    ["backwards range", "bytes 7-1/8", "8", undefined],
     ["wildcard total", "bytes 0-7/*", "8", undefined],
     ["mismatched length", "bytes 0-7/8", "7", undefined],
     ["unsafe integer", "bytes 0-9007199254740991/9007199254740992", "8", undefined],

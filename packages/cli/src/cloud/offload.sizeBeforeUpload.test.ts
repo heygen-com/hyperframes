@@ -1,5 +1,16 @@
-import { mkdtempSync, mkdirSync, rmSync, truncateSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  closeSync,
+  mkdtempSync,
+  mkdirSync,
+  openSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -103,33 +114,74 @@ describe("cloud render size check before upload", () => {
   });
 
   it("refuses an over-limit project before making any upload HTTP call", async () => {
-    const dir = makeOverLimitProject();
-    const requests: string[] = [];
-    const server = createServer((req, res) => {
-      requests.push(`${req.method} ${req.url}`);
-      res.writeHead(500).end("should not be called");
-    });
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    onTestFinished(() => void server.close());
-    const { port } = server.address() as { port: number };
-
-    const result = spawnSync("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
-      encoding: "utf-8",
-      timeout: 30_000,
-      env: {
-        ...process.env,
-        CI: "1",
-        HEYGEN_API_KEY: "test_key",
-        HEYGEN_API_URL: `http://127.0.0.1:${port}`,
-        HYPERFRAMES_NO_UPDATE_CHECK: "1",
-        HOME: dir,
-      },
-    });
+    const { result, requests } = await renderJson(makeOverLimitProject());
 
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("Project too large for cloud render");
     expect(result.stderr).toContain("raw/stay.mov");
     expect(result.stderr).not.toContain("Media upload failed");
     expect(requests).toEqual([]);
-  });
+    const { error } = JSON.parse(result.stdout);
+    expect(error.details.size_basis).toBe("staged_media");
+    expect(error.hint).toContain("The large files kept on disk alone come to");
+  }, 60_000);
+
+  it.each([
+    ["projected_zip", "media to move, checked before moving it", "The zip would be"],
+    ["zip", "nothing to move, checked on the final zip", "The zip is"],
+  ])(
+    "labels a built zip over the limit %s (%s)",
+    async (basis, _checked, words) => {
+      const dir = makeOverLimitProject();
+      if (basis === "zip") {
+        rmSync(join(dir, "hero.png"));
+        writeFileSync(join(dir, "index.html"), "<!doctype html><!-- raw/stay.mov --><html></html>");
+      }
+      const stay = openSync(join(dir, "raw", "stay.mov"), "w");
+      for (let written = 0; written < 200 * MiB; written += 8 * MiB)
+        writeSync(stay, randomBytes(8 * MiB));
+      closeSync(stay);
+
+      const { result, requests } = await renderJson(dir);
+
+      expect(requests).toEqual([]);
+      const { error } = JSON.parse(result.stdout);
+      expect(error.code).toBe("archive_too_large");
+      expect(error.details.size_basis).toBe(basis);
+      expect(error.details.size_bytes).toBeGreaterThan(200 * MiB);
+      expect(error.hint).toContain(words);
+      expect(error.hint).toContain("Largest files left to upload:");
+    },
+    60_000,
+  );
 });
+
+/** `cloud render --json` of `dir` against a local API that records every request it gets. */
+async function renderJson(dir: string) {
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.writeHead(500).end("should not be called");
+  });
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  onTestFinished(() => void server.close());
+  const { port } = server.address() as { port: number };
+
+  // Run without blocking this process, so the recorder above can take a request while the CLI runs.
+  const child = spawn("bun", ["run", cliEntry, "cloud", "render", dir, "--json"], {
+    timeout: 30_000,
+    env: {
+      ...process.env,
+      CI: "1",
+      HEYGEN_API_KEY: "test_key",
+      HEYGEN_API_URL: `http://127.0.0.1:${port}`,
+      HYPERFRAMES_NO_UPDATE_CHECK: "1",
+      HOME: dir,
+    },
+  });
+  const out = { stdout: "", stderr: "" };
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => (out.stdout += chunk));
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => (out.stderr += chunk));
+  const [status] = (await once(child, "close")) as [number | null];
+  return { result: { status, ...out }, requests };
+}

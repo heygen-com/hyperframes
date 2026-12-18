@@ -109,6 +109,7 @@ export async function renderSpan(
       const part = join(partsDir, `part-${String(parts.length).padStart(4, "0")}.mp4`);
       const { captureMode, launchCaptureMode } = await renderChunk(planDir, slice.index, part, {
         frameRange: range,
+        ...(config.abortSignal && { signal: config.abortSignal }),
       });
       parts.push(part);
       partModes.push(captureMode);
@@ -116,16 +117,16 @@ export async function renderSpan(
     }
     throwIfAborted(config.abortSignal);
     assertChunksShareCaptureMode(partModes, parts.length, { launchModes: partLaunchModes });
-    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal).catch((error) => {
-      throwIfAborted(config.abortSignal);
-      throw error;
-    });
+    await writeStitchedMp4(parts, outputPath, undefined, config.abortSignal);
     return {
       ...referenceBackgroundResult(planned[REFERENCE_BACKGROUND_FIELD]),
       startFrame,
       endFrame,
       framesEncoded: endFrame - startFrame,
     };
+  } catch (error) {
+    throwIfAborted(config.abortSignal);
+    throw error;
   } finally {
     removeWorkDir(workDir);
   }

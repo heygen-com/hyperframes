@@ -77,7 +77,9 @@ interface Sender {
 
 /** Fixed when a job starts: a sign-in during it must not send the job or own its failure. */
 async function jobSender(): Promise<Sender> {
-  const credential = await resolveCredential().then(refreshIfNeeded).catch(noSignIn);
+  const credential = await resolveCredential()
+    .then((c) => refreshIfNeeded(c, { envFallback: true }))
+    .catch(noSignIn);
   const who =
     credential.type === "api_key"
       ? credential.key

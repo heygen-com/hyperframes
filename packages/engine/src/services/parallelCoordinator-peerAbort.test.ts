@@ -1,10 +1,18 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 
 describe("executeParallelCapture peer abort", () => {
+  // The pool's cold first load takes seconds on a busy runner: pay it here, not in a test's budget.
+  beforeAll(async () => {
+    vi.doMock("./frameCapture.js", () => ({}));
+    await import("./parallelCoordinator.js");
+    vi.doUnmock("./frameCapture.js");
+    vi.resetModules();
+  }, 60_000);
+
   afterEach(() => {
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");
@@ -14,6 +22,7 @@ describe("executeParallelCapture peer abort", () => {
     const root = mkdtempSync(join(tmpdir(), "hf-peer-abort-"));
     const captureFrame = vi.fn().mockResolvedValue(undefined);
     const closeCaptureSession = vi.fn().mockResolvedValue(undefined);
+    const toHook: unknown[] = [];
     // Keep this regression isolated from frameCapture's very large module graph.
     // Importing the real module here made the test exceed Vitest's 5s budget
     // only when every workspace suite competed for CPU during the CI matrix.
@@ -49,6 +58,11 @@ describe("executeParallelCapture peer abort", () => {
         ],
         { width: 320, height: 180, fps: { num: 30, den: 1 } },
         () => null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { onWorkerFailure: (handed) => toHook.push(handed) },
       );
 
       const failure = await result.then(
@@ -56,6 +70,9 @@ describe("executeParallelCapture peer abort", () => {
         (error: unknown) => error,
       );
       expect(failure).toMatchObject({ name: "CaptureFailure", kind: "authoring" });
+      // A streaming caller matches its recorded failure to the pool's verdict by this identity.
+      expect(toHook).toHaveLength(1);
+      expect((failure as Error).cause).toBe(toHook[0]);
       const message = (failure as Error).message;
       expect(message).toContain("Worker 0: Composition has zero duration");
       expect(message).toContain("(1 other worker was stopped after this failure)");

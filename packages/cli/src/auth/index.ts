@@ -3,25 +3,31 @@
  * commands consume today. Internal types stay in their source files.
  */
 
-export { isAuthError } from "./errors.js";
+export { ErrInvalidStore, isAuthError } from "./errors.js";
 
 export {
   clearOAuth,
-  deleteStore,
+  clearUnreadableStore,
   hasPreservedUnknownData,
   isHeaderSafe,
-  readStore,
-  writeStore,
+  pinOAuthLoginId,
+  grantIdentity,
+  readStoreSnapshot,
+  sameLogoutEpoch,
+  sameOAuthSession,
+  storeGeneration,
+  updateStore,
 } from "./store.js";
-export type { Credentials, StoredUserInfo } from "./store.js";
+export type {
+  Credentials,
+  LogoutSnapshot,
+  OAuthTokens,
+  ReadResult,
+  StoreFence,
+  StoredUserInfo,
+} from "./store.js";
 
-export {
-  clearUserInfo,
-  isUserInfoEmpty,
-  loadUserInfo,
-  saveUserInfo,
-  userDisplayName,
-} from "./user.js";
+export { userDisplayName, withUserInfo } from "./user.js";
 
 export { configDir, credentialPath } from "./paths.js";
 
@@ -38,13 +44,26 @@ export {
   pollIssuedDeviceAuthorization,
   refreshTokens,
   revokeTokens,
+  discardIssuedGrant,
+  assertAccountSwitchAllowed,
+  captureIssuer,
+  type OAuthIssuer,
   startAuthorizationCodeFlow,
   startDeviceAuthorizationFlow,
   toStoredUserInfo,
 } from "./oauth.js";
 export type { IssuedDeviceAuthorization } from "./oauth.js";
 export {
+  assertPendingCommitWindow,
+  claimPendingDeviceLogin,
   clearPendingDeviceLogin,
-  readPendingDeviceLogin,
+  markPollIdle,
+  showable,
+  issuerOf,
+  priorOAuthOf,
+  ownsPendingClaimUnlocked,
+  releasePendingClaim,
   savePendingDeviceLogin,
+  unlinkPendingIfClaimedUnlocked,
+  type PendingDeviceLogin,
 } from "./devicePending.js";

@@ -5,9 +5,12 @@ const ESC = String.fromCharCode(27);
 const ODD = `od${ESC}[2Jd\x07`;
 const SHOWN = "od\\x1b[2Jd\\x07";
 
-const openState = vi.hoisted(() => ({ fail: "" }));
+const openState = vi.hoisted(() => ({ fail: "", calls: 0 }));
+const lateStop = vi.hoisted(() => ({ controller: undefined as AbortController | undefined }));
 vi.mock("open", () => ({
   default: async () => {
+    openState.calls++;
+    lateStop.controller?.abort();
     if (openState.fail) throw new Error(openState.fail);
   },
 }));
@@ -30,6 +33,30 @@ describe("openBrowser when the page has to be opened by hand", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+  });
+
+  // fails without the fix: the opener used a link whose login was no longer the saved one.
+  it("opens nothing and prints no link once the caller's check fails", async () => {
+    const calls = openState.calls;
+    expect(await openBrowser("https://example.com/pay", undefined, async () => false)).toEqual({
+      opened: false,
+    });
+    openState.fail = "spawn failed";
+    await openBrowser("https://example.com/pay", undefined, async () => false);
+    expect(openState.calls).toBe(calls);
+    expect(printed()).toBe("");
+  });
+
+  // fails without the fix: a stopped command still told the person to open the page by hand.
+  it("prints no manual instructions when the opener fails after the stop", async () => {
+    openState.fail = "spawn failed";
+    lateStop.controller = new AbortController();
+    try {
+      await openBrowser("https://example.com/page", lateStop.controller.signal);
+    } finally {
+      lateStop.controller = undefined;
+    }
+    expect(printed()).toBe("");
   });
 
   // fails without the fix: the address is printed as it arrived.

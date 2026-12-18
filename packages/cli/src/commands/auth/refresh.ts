@@ -12,8 +12,9 @@ import { terminalLines } from "@hyperframes/core";
 import { defineCommand } from "../../utils/defineCommand.js";
 import {
   assertOAuthConfiguredOrExit,
+  grantIdentity,
   isAuthError,
-  readStore,
+  readStoreSnapshot,
   refreshTokens,
 } from "../../auth/index.js";
 import { c } from "../../ui/colors.js";
@@ -25,7 +26,8 @@ export default defineCommand({
   async run() {
     assertOAuthConfiguredOrExit();
 
-    const { credentials, source } = await readStore();
+    const { generation, store } = await readStoreSnapshot();
+    const { credentials, source } = store;
     if (source === "absent" || !credentials.oauth?.refresh_token) {
       console.error(c.warn("No OAuth refresh token to use. Run `hyperframes auth login` first."));
       failCommand();
@@ -36,10 +38,13 @@ export default defineCommand({
       // into a freshly-read store (preserving api_key + any
       // refresh_token the server didn't rotate). Re-writing here would
       // use a stale snapshot and risks clobbering concurrent writes.
-      await refreshTokens(credentials.oauth.refresh_token);
+      await refreshTokens(credentials.oauth.refresh_token, {
+        expectedGeneration: generation,
+        expectedGrant: grantIdentity(credentials.oauth),
+      });
       console.log(c.success("✓ Refreshed OAuth access token."));
     } catch (err) {
-      if (isAuthError(err) && err.code === "REFRESH_FAILED") {
+      if (isAuthError(err) && (err.code === "REFRESH_FAILED" || err.code === "LOGIN_CHANGED")) {
         console.error(c.error(terminalLines(err.message)));
         if (err.hint) console.error(c.dim(terminalLines(err.hint)));
         failCommand();

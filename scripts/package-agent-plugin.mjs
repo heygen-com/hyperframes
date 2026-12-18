@@ -15,6 +15,8 @@ const MANIFESTS = [
   ".codex-plugin/plugin.json",
 ];
 
+const VALIDATED_MANIFESTS = [...MANIFESTS, "skills/.claude-plugin/plugin.json"];
+
 function validateManifests(read) {
   const portable = read("plugin.json");
   assert.equal(
@@ -28,7 +30,7 @@ function validateManifests(read) {
     /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/,
     "Invalid plugin release version",
   );
-  for (const path of MANIFESTS) {
+  for (const path of VALIDATED_MANIFESTS) {
     const manifest = read(path);
     assert.equal(manifest.name, portable.name, `Plugin identity mismatch: ${path}`);
     assert.equal(manifest.version, portable.version, `Plugin version mismatch: ${path}`);
@@ -56,8 +58,8 @@ function payloadPaths(read) {
   return [...MANIFESTS, ...assets, "LICENSE", "skills", "skills-manifest.json"];
 }
 
-// Community skills install on demand by name, so the bundle leaves them out.
-const COMMUNITY_PATHSPEC = ":(exclude)skills/community";
+// Community skills install on demand by name, and the root .claude-plugin/plugin.json already ships.
+const ARCHIVE_EXCLUDES = [":(exclude)skills/community", ":(exclude)skills/.claude-plugin"];
 
 // Package committed files only, including metadata. Dirty manifests must not
 // describe a different release from the files git archive actually exports.
@@ -95,7 +97,7 @@ export function packagePlugin(root = ROOT) {
     "HEAD",
     "--",
     ...paths,
-    COMMUNITY_PATHSPEC,
+    ...ARCHIVE_EXCLUDES,
   );
   const bytes = readFileSync(archive);
   const sha256 = createHash("sha256").update(bytes).digest("hex");

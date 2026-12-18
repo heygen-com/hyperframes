@@ -1,6 +1,6 @@
 // What a page's scripts put into it while Chrome plays it: handler attributes, loader elements, the addresses in
-// address attributes and style text, script code and meta directives, noted as they appear. A page may hold only what
-// the pages it is made from write themselves, and run only the code it was served with.
+// address attributes, style attributes and style text, script code and meta directives, noted as they appear. A page
+// may hold only what the pages it is made from write themselves, and run only the code it was served with.
 import { type DefaultTreeAdapterMap, parse } from "parse5";
 import type { Page } from "puppeteer-core";
 import { ADDRESS_ATTRS, cssValues, decodedCss, LIST_ATTRS, LOADERS } from "./editAddress.js";
@@ -49,7 +49,7 @@ export function noteAdded(
     characterData: true,
     characterDataOldValue: true,
   };
-  const watched = (key: string) => key.startsWith("on") || one.has(key) || many.has(key);
+  const watched = (key: string) => key.startsWith("on") || readerOf(key) !== undefined;
   const at = (value: string, address = true) => {
     const read = value.replace(/[\t\n\r]/g, "").replace(/^[\p{Cc} ]+/u, "");
     try {
@@ -59,12 +59,17 @@ export function noteAdded(
       if (address) noted.add(`at ${read}`);
     }
   };
+  const listed = (value: string) => {
+    for (const part of value.split(/[\s,]+/)) if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
+  };
+  const readerOf = (key: string) => {
+    if (key === "style") return style;
+    if (one.has(key)) return at;
+    return many.has(key) ? listed : undefined;
+  };
   const attr = (key: string, value: string | null) => {
     if (key.startsWith("on")) noted.add(`on ${key}`);
-    else if (value && one.has(key)) at(value);
-    else if (value && many.has(key))
-      for (const part of value.split(/[\s,]+/))
-        if (part && !/^\d*\.?\d+[wxh]$/i.test(part)) at(part);
+    else if (value) readerOf(key)?.(value);
   };
   const isTag = (node: Node | null, tag: string) =>
     node?.nodeType === 1 && (node as Element).localName === tag;

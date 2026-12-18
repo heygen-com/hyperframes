@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -1687,8 +1688,9 @@ test("both tarball checks pass before the release tag or anything else is writte
 test("a tag publishes only a commit already on main, next or alpha, before any job builds it", () => {
   const source = config.jobs["release-source"];
   assert.ok(source, "missing the release-source job");
+  assert.deepEqual(config.jobs["cli-auth-stack"].needs, ["release-source"]);
   for (const name of ["lambda-arm64-ffmpeg", "lambda-handler-zip"]) {
-    assert.deepEqual(config.jobs[name].needs, ["release-source"], name);
+    assert.deepEqual(config.jobs[name].needs, ["release-source", "cli-auth-stack"], name);
   }
   assert.deepEqual([...config.jobs["lambda-video-image"].needs].sort(), [
     "lambda-arm64-ffmpeg",
@@ -1734,5 +1736,378 @@ test("a tag publishes only a commit already on main, next or alpha, before any j
     assert.equal(status({}), 1, "no branch answers");
   } finally {
     rmSync(bin, { recursive: true, force: true });
+  }
+});
+
+const STACK_FILES = {
+  "packages/cli/src/auth/store.ts":
+    "export const api_key_id = 1; export function classifyLockOwner() {} export const beforeRename = 1;\n",
+  "packages/cli/src/commands/auth/logout.ts": "export function isNewOrAmbiguousApiKey() {}\n",
+  "packages/cli/src/cloud/index.continuity.test.ts": "// ok\n",
+  "packages/cli/src/auto/ask.continuity.test.ts": "// ok\n",
+  "packages/cli/src/share/auth.ts": "export function refreshShareOAuth() {}\n",
+  "packages/cli/src/auth/user.ts": "export function profileFor() {}\n",
+  "packages/cli/src/commands/auth/status.ts": "export const expectedLoginId = true;\n",
+  "packages/cli/src/heygen/plan.ts": "export function buildAuthHeaders() {}\n",
+  "packages/cli/src/auth/devicePending.ts":
+    "export const CLAIM_VERIFY_GRACE_MS = 1; function readPendingRawUnlocked() {} function isConsumedForCurrentSession() {}\n",
+  "packages/cli/src/auth/devicePending.test.ts": "// ok\n",
+};
+
+// A manifest shaped like the stack's; main has none until the parts land.
+const FIXTURE_MANIFEST = {
+  parts: {
+    "store-cas": {
+      checks: [
+        { file: "packages/cli/src/auth/store.ts", contains: "api_key_id" },
+        { file: "packages/cli/src/commands/auth/logout.ts", contains: "isNewOrAmbiguousApiKey" },
+      ],
+    },
+    "oauth-flows": {
+      checks: [
+        { file: "packages/cli/src/share/auth.ts", contains: "refreshShareOAuth" },
+        { file: "packages/cli/src/auth/user.ts", contains: "profileFor" },
+      ],
+    },
+    "device-handoff": {
+      checks: [
+        { file: "packages/cli/src/auth/devicePending.ts", contains: "isConsumedForCurrentSession" },
+        { file: "packages/cli/src/auth/devicePending.test.ts" },
+      ],
+    },
+  },
+};
+const HISTORY_STEP = "Verify the CLI credential-store stack history";
+const SUITES_STEP = "Run the CLI credential-store suites";
+const ci = parse(readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8"));
+
+/** A repo that is its own origin, with this publish workflow, the stack's files and a recording Vitest. */
+function rolloutRepo() {
+  const root = mkdtempSync(join(tmpdir(), "hyperframes-auth-rollout-"));
+  const repo = join(root, "work");
+  const bin = join(root, "bin");
+  const vitestLog = join(root, "vitest.log");
+  mkdirSync(repo);
+  mkdirSync(bin);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "config", "user.email", "test@example.com");
+  git(repo, "config", "user.name", "Test");
+  git(repo, "remote", "add", "origin", repo);
+  writeFileSync(join(bin, "bunx"), "#!/bin/sh\necho 'bunx must not be called' >&2\nexit 99\n");
+  chmodSync(join(bin, "bunx"), 0o755);
+  mkdirSync(join(repo, "scripts"));
+  mkdirSync(join(repo, ".github/workflows"), { recursive: true });
+  writeFileSync(join(repo, ".github/workflows/publish.yml"), workflow);
+  copyFileSync(
+    new URL("./verify-cli-auth-stack-rollout.mjs", import.meta.url),
+    join(repo, "scripts/verify-cli-auth-stack-rollout.mjs"),
+  );
+  copyFileSync(
+    new URL("./check-cli-auth-suites.mjs", import.meta.url),
+    join(repo, "scripts/check-cli-auth-suites.mjs"),
+  );
+  for (const [file, text] of Object.entries(STACK_FILES)) {
+    mkdirSync(join(repo, file, ".."), { recursive: true });
+    writeFileSync(join(repo, file), text);
+  }
+  mkdirSync(join(repo, "packages/cli/node_modules/.bin"), { recursive: true });
+  // Records its cwd and arguments, and reports one passing test per suite unless told to drop or skip one.
+  writeFileSync(
+    join(repo, "packages/cli/node_modules/.bin/vitest"),
+    `#!/usr/bin/env node
+const { writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+writeFileSync(${JSON.stringify(vitestLog)}, [process.cwd(), ...args].join("\\n"));
+const report = args.find((a) => a.startsWith("--outputFile.json="))?.split("=")[1];
+const suites = args.filter((a) => a.endsWith(".test.ts") && a !== process.env.STUB_DROP_SUITE);
+const status = (s) => (s === process.env.STUB_SKIP_SUITE ? "skipped" : "passed");
+const testResults = suites.map((s) => ({ name: process.cwd() + "/" + s, assertionResults: [{ status: status(s) }] }));
+if (report) writeFileSync(report, JSON.stringify({ testResults }));
+`,
+  );
+  chmodSync(join(repo, "packages/cli/node_modules/.bin/vitest"), 0o755);
+  const base = FIXTURE_MANIFEST;
+  let n = 0;
+  /** Commit on the current branch; `seal` lists sealed parts, `landed` fills landedAs; null drops the manifest. */
+  const commit = (seal, landed = {}) => {
+    const path = join(repo, "scripts/cli-auth-stack-rollout.json");
+    if (seal === null) {
+      rmSync(path, { force: true });
+    } else {
+      const manifest = structuredClone(base);
+      for (const [name, part] of Object.entries(manifest.parts)) {
+        part.sealed = seal.includes(name);
+        delete part.landedAs;
+        if (landed[name]) part.landedAs = landed[name];
+      }
+      writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+    }
+    writeFileSync(join(repo, `commit-${++n}.txt`), "");
+    git(repo, "add", "-A");
+    git(repo, "commit", "-q", "-m", `commit ${n}`);
+    return git(repo, "rev-parse", "HEAD");
+  };
+  /** Run the gate steps of the workflow `head` itself carries, as a tag on `head` would, with main at `mainTip`. */
+  const gate = (head, mainTip, expected = head, env = {}) => {
+    rmSync(vitestLog, { force: true });
+    git(repo, "checkout", "-q", "--detach", head);
+    git(repo, "update-ref", "refs/heads/main", mainTip);
+    const tagged = parse(git(repo, "show", `${head}:.github/workflows/publish.yml`));
+    const run = (step) =>
+      runStep(step, {
+        cwd: repo,
+        env: { EXPECTED_RELEASE_SHA: expected, RUNNER_TEMP: root, ...env },
+        path: `${bin}:${process.env.PATH}`,
+      });
+    const history = run(stepOf(tagged.jobs["cli-auth-stack"], HISTORY_STEP));
+    const res = history.status === 0 ? run(stepOf(tagged.jobs.pack, SUITES_STEP)) : history;
+    return { ...res, vitest: existsSync(vitestLog) ? readFileSync(vitestLog, "utf8") : null };
+  };
+  return { root, repo, commit, gate, git: (...args) => git(repo, ...args) };
+}
+
+const STORE = "store-cas";
+const OAUTH = "oauth-flows";
+const FINAL = "device-handoff";
+const ALL = [STORE, OAUTH, FINAL];
+
+function assertRefused(res, rule, why) {
+  assert.notEqual(res.status, 0, `${why}: must refuse`);
+  assert.match(
+    res.stderr,
+    new RegExp(`::error::${rule}:`),
+    `${why}: refused by ${rule}\n${res.stderr}`,
+  );
+  assert.equal(res.vitest, null, `${why}: Vitest must not start`);
+}
+
+const needsOf = (name, jobs = config.jobs) =>
+  new Set((jobs[name].needs ?? []).flatMap((need) => [need, ...needsOf(need, jobs)]));
+
+// fails without the fix: the history check ran after the arm64 build and the workspace build had spent their time.
+test("the CLI credential-store history check runs before any release build, fetching trusted main first", () => {
+  const job = config.jobs["cli-auth-stack"];
+  assert.equal(job.if, "needs.release-source.outputs.sha != ''");
+  assert.equal(job.steps[0].with["fetch-depth"], 0, "landings need the full history");
+  const step = stepOf(job, HISTORY_STEP);
+  assert.equal(step.if, undefined, "the history check must not be conditionally disabled");
+  const lines = step.run.split("\n").map((line) => line.trim());
+  const fetch = lines.indexOf("git fetch --no-tags origin +refs/heads/main:refs/gate/main");
+  assert.ok(fetch >= 0, "trusted main comes from origin's refs/heads/main");
+  assert.ok(fetch < lines.indexOf("node scripts/verify-cli-auth-stack-rollout.mjs"));
+  for (const name of Object.keys(config.jobs)) {
+    if (name === "release-source" || name === "cli-auth-stack") continue;
+    assert.ok(needsOf(name).has("cli-auth-stack"), `${name} waits for the history check`);
+  }
+  assert.ok(stepIndex(pack, SUITES_STEP) < stepIndex(pack, "Pin Lambda handler zip"));
+  assert.doesNotMatch(
+    stepOf(pack, SUITES_STEP).run,
+    /bunx\s+--cwd/,
+    "bunx --cwd fails before Vitest starts",
+  );
+});
+
+// fails without the fix: a release branch whose diff also carried a fix skipped the check, as did a queue release
+// ahead of an ordinary pull request.
+test("every release commit, in review and in the queue, is refused at its own revision while the rework is incomplete", () => {
+  const changes = ci.jobs.changes;
+  const classify = stepOf(changes, "Find the commits that would publish as releases");
+  assert.equal(classify.run, "node scripts/ci/release-candidate.mjs");
+  assert.equal(classify.if, undefined);
+  assert.equal(
+    changes.outputs.release_candidate,
+    "${{ steps.candidate.outputs.release_candidate }}",
+  );
+
+  const job = ci.jobs["cli-auth-rollout"];
+  assert.equal(job.if, "needs.changes.outputs.release_candidate == 'true'");
+  assert.equal(job.steps[0].with["fetch-depth"], 0);
+  const step = stepOf(job, "Refuse a release while the CLI sign-in rework is incomplete");
+  assert.equal(step.env.CANDIDATES, "${{ needs.changes.outputs.release_candidates }}");
+  const lines = step.run.split("\n").map((line) => line.trim());
+  assert.deepEqual(lines.slice(0, 5), [
+    "git fetch --no-tags origin +refs/heads/main:refs/gate/main",
+    "for sha in $CANDIDATES; do",
+    'git checkout -q --detach "$sha"',
+    'EXPECTED_RELEASE_SHA="$sha" node scripts/verify-cli-auth-stack-rollout.mjs',
+    "done",
+  ]);
+  assert.equal(
+    ci.jobs["release-checks"].steps.some((s) => /verify-cli-auth-stack-rollout/.test(s.run ?? "")),
+    false,
+    "the diff classifier no longer decides the rollout check",
+  );
+
+  const build = ci.jobs.build;
+  assert.ok(build.needs.includes("cli-auth-rollout"));
+  assert.match(build.if, /needs\.changes\.outputs\.release_candidate == 'true'/);
+  const require = stepOf(build, "Require the CLI sign-in rework check");
+  assert.equal(
+    require.if,
+    "needs.changes.outputs.release_candidate == 'true' && needs.cli-auth-rollout.result != 'success'",
+  );
+  assert.match(require.run, /exit 1/);
+});
+
+test("release review owns the CLI credential-store gate and its manifest", () => {
+  const owners = readFileSync(new URL("../.github/CODEOWNERS", import.meta.url), "utf8");
+  for (const path of [
+    "/scripts/verify-cli-auth-stack-rollout.mjs",
+    "/scripts/cli-auth-stack-rollout.json",
+    "/scripts/check-cli-auth-suites.mjs",
+    "/scripts/ci/release-candidate.mjs",
+  ]) {
+    assert.match(
+      owners,
+      new RegExp(`^${path.replaceAll(".", "\\.")} @miguel-heygen @jrusso1020$`, "m"),
+    );
+  }
+});
+
+// fails without the fix: any non-empty ancestor list passed, including one commit with two parts unsealed.
+test("the CLI credential-store gate accepts only each part's own landing on main's first-parent line", () => {
+  const { root, commit, gate, git: g } = rolloutRepo();
+  try {
+    const G = commit(null);
+    const A = commit([STORE]);
+    const X = commit([STORE]);
+    const B = commit([STORE, OAUTH]);
+    const D = commit(ALL);
+    const C = commit(ALL, { [STORE]: A, [OAUTH]: B, [FINAL]: D });
+    const probe = (landed) => {
+      g("checkout", "-q", "-B", "probe", D);
+      return commit(ALL, landed);
+    };
+
+    assertRefused(gate(G, G), "R1", "F0 the gate alone, before any part");
+    g("-c", "tag.gpgSign=false", "tag", "v9.9.9-alpha.1", A);
+    assertRefused(gate("v9.9.9-alpha.1", C, A), "R1", "F1 a tag on a partial stack");
+    assertRefused(gate(probe({}), C), "R2", "F2 no landing evidence");
+    assertRefused(gate(probe({ [STORE]: A, [OAUTH]: B }), C), "R2", "F3 a part's evidence omitted");
+    assertRefused(
+      gate(probe({ [OAUTH]: B, [FINAL]: D }), C),
+      "R2",
+      "F4 store-cas evidence omitted",
+    );
+    assertRefused(
+      gate(probe({ [STORE]: B, [OAUTH]: B, [FINAL]: D }), C),
+      "R2",
+      "F5 one commit twice",
+    );
+
+    g("checkout", "-q", "-B", "side", A);
+    const offRelease = commit([STORE, OAUTH]);
+    assertRefused(
+      gate(probe({ [STORE]: A, [OAUTH]: offRelease, [FINAL]: D }), C),
+      "R3",
+      "F6 not in release",
+    );
+    assertRefused(
+      gate(probe({ [STORE]: A, [OAUTH]: X, [FINAL]: D }), C),
+      "R4",
+      "F7 part unsealed there",
+    );
+    assertRefused(
+      gate(probe({ [STORE]: X, [OAUTH]: B, [FINAL]: D }), C),
+      "R4",
+      "F8 not the sealing commit",
+    );
+    assertRefused(
+      gate(probe({ [STORE]: A, [OAUTH]: B, [FINAL]: X }), C),
+      "R4",
+      "F10 last part unsealed there",
+    );
+    assertRefused(gate(C, C, "2".repeat(40)), "R0", "F11 wrong checkout");
+
+    const pass = gate(C, C);
+    assert.equal(pass.status, 0, `F12 integrated stack passes:\n${pass.stdout}\n${pass.stderr}`);
+    const [cwd, ...args] = pass.vitest.trim().split("\n");
+    assert.equal(cwd, join(root, "work/packages/cli"), "Vitest runs from packages/cli");
+    assert.equal(args[0], "run");
+    for (const file of [
+      "src/auth/store.test.ts",
+      "src/auth/devicePending.test.ts",
+      "src/share/auth.test.ts",
+      "src/heygen/plan.signIn.test.ts",
+      "src/heygen/plan.ownSpace.test.ts",
+    ]) {
+      assert.ok(args.includes(file), `Vitest runs ${file}`);
+    }
+    assert.match(pass.stdout, /All 15 required CLI suites ran\./);
+
+    // A release merged right after the pinning commit, in the same push, publishes.
+    g("checkout", "-q", "-B", "release", C);
+    const R = commit(ALL, { [STORE]: A, [OAUTH]: B, [FINAL]: D });
+    assert.equal(gate(R, R).status, 0, "F13 a release right after the pinning commit passes");
+
+    // fails without the fix: Vitest exited green while a required suite never ran.
+    for (const [env, why] of [
+      [{ STUB_DROP_SUITE: "src/share/auth.test.ts" }, "a required suite missing from the run"],
+      [{ STUB_SKIP_SUITE: "src/auth/store.test.ts" }, "a required suite with no passing test"],
+    ]) {
+      const res = gate(C, C, C, env);
+      assert.notEqual(res.status, 0, `${why}: must refuse`);
+      const suite = Object.values(env)[0];
+      assert.match(
+        res.stderr,
+        new RegExp(`required CLI suite ran no passing tests: ${suite}`),
+        why,
+      );
+    }
+
+    g("checkout", "-q", "--detach", C);
+    g("update-ref", "-d", "refs/heads/main");
+    assert.notEqual(
+      runStep(stepOf(config.jobs["cli-auth-stack"], HISTORY_STEP), {
+        cwd: join(root, "work"),
+        env: { EXPECTED_RELEASE_SHA: C },
+      }).status,
+      0,
+      "F14 no main on origin: the fetch fails",
+    );
+    g("update-ref", "-d", "refs/gate/main");
+    const noMain = spawnSync("node", ["scripts/verify-cli-auth-stack-rollout.mjs"], {
+      cwd: join(root, "work"),
+      encoding: "utf8",
+      env: { ...process.env, EXPECTED_RELEASE_SHA: C },
+    });
+    assert.notEqual(noMain.status, 0);
+    assert.match(noMain.stderr, /::error::R3a: refs\/gate\/main is missing/, "F14 no trusted main");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// fails without the fix: a seal flipped on a side branch and merged in passed ancestry and the parent check.
+test("the CLI credential-store gate refuses a landing that is only on a merged side branch", () => {
+  const { root, commit, gate, git: g } = rolloutRepo();
+  try {
+    const M0 = commit(null);
+    g("checkout", "-q", "-b", "side");
+    const S1 = commit([STORE]);
+    g("checkout", "-q", "main");
+    commit(null);
+    g("merge", "-q", "--no-ff", "-m", "merge side", "side");
+    const B = commit([STORE, OAUTH]);
+    const D = commit(ALL);
+    const C = commit(ALL, { [STORE]: S1, [OAUTH]: B, [FINAL]: D });
+    assert.equal(g("rev-parse", `${S1}^1`), M0);
+    assertRefused(gate(C, C), "R3a", "F6b side-branch seal flip");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the CLI credential-store gate refuses parts that landed out of order", () => {
+  const { root, commit, gate } = rolloutRepo();
+  try {
+    commit(null);
+    const O1 = commit([OAUTH]);
+    const S2 = commit([STORE, OAUTH]);
+    const D = commit(ALL);
+    const C = commit(ALL, { [STORE]: S2, [OAUTH]: O1, [FINAL]: D });
+    assertRefused(gate(C, C), "R5", "F9 oauth-flows before store-cas");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
