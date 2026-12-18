@@ -1070,12 +1070,34 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.each(["missing", "truncated"])("reports a %s marker for a dead claimant", async (kind) => {
+it.each([
+  ["2147483646", undefined],
+  ["2147483646", ""],
+  ["2147483646", "partial"],
+  ["", ""],
+  ["unknown", undefined],
+] as const)("reclaims an incomplete claim with PID %s and marker %s", async (pid, marker) => {
   const home = newHome();
-  const path = join(home, "owner.claim", "2147483646-00000000-0000-0000-0000-000000000000");
+  const name = pid + "-00000000-0000-0000-0000-000000000000";
+  const path = join(home, "owner.claim", name);
   mkdirSync(path, { recursive: true });
-  if (kind === "truncated") writeFileSync(join(path, "token"), "");
-  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/Damaged history claim/);
+  if (marker !== undefined) {
+    writeFileSync(join(path, "token"), marker);
+    writeFileSync(join(path, "pid"), "");
+  }
+  const release = await takeHistoryOwnership(home, 0);
+  expect(readFileSync(join(home, "owner.pid"), "utf8")).toBe(String(process.pid));
+  expect(existsSync(path)).toBe(false);
+  await release();
+  const next = await takeHistoryOwnership(home, 0);
+  await next();
+});
+
+it("keeps an incomplete claim when its PID is live", async () => {
+  const home = newHome();
+  const path = join(home, "owner.claim", process.ppid + "-00000000-0000-0000-0000-000000000000");
+  mkdirSync(path, { recursive: true });
+  await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.ppid });
   expect(existsSync(path)).toBe(true);
 });
 

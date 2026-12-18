@@ -117,13 +117,14 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       published.pid = evicting ? "evictor" : "owner";
       return true;
     },
-    async close() {
+    async close(dead = false) {
       retired.delete(token);
       let finished = false;
       try {
-        if (!(await owns())) return;
+        // A dead claimant may have lost its marker. Detach only its unique path and verify before deletion.
+        if (!dead && !(await owns())) return;
         if (!(await releaseRecords(path, owner, published))) return;
-        const released = dir + "-" + token + ".released";
+        const released = dir + "-" + randomUUID() + ".released";
         await fs.rename(path, released);
         finished = true;
         await discard(released, token, owner);
@@ -131,7 +132,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       } catch (error) {
         if (!missing(error)) throw error;
       } finally {
-        if (!finished) retired.set(token, published);
+        if (!finished && !dead) retired.set(token, published);
       }
     },
   };
@@ -157,7 +158,7 @@ async function readClaim(dir: string) {
     await removeEmpty(dir);
     return;
   }
-  if (entries.length !== 1 || !/^\d+-[\da-f-]{36}$/.test(name))
+  if (entries.length !== 1 || !/^[^-]*-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(name))
     throw new Error("Unexpected entries in " + dir);
   return name;
 }
@@ -172,10 +173,7 @@ async function existingOwner(dir: string, owner: Owner) {
     return remaining === undefined ? undefined : Number(remaining.split("-")[0]);
   }
   if (await owner.live(join(dir, name, "token"), pid)) return pid;
-  const claim = holder(dir, name, owner);
-  if (!(await claim.owns()) && (await readClaim(dir)) === name)
-    throw new Error("Damaged history claim. Close all writers and inspect " + join(dir, name));
-  await claim.close();
+  await holder(dir, name, owner).close(true);
 }
 
 export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | number> {
