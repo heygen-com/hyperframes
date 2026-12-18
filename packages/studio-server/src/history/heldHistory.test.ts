@@ -198,3 +198,19 @@ it("opens the history for an outside edit a free tab sees, and records each edit
     timeout: 5_000,
   });
 });
+
+it("answers held, not no history, while an open is still waiting on another app's lock", async () => {
+  vi.spyOn(console, "warn").mockImplementation(() => {});
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  const held = createHeldHistory({
+    projectDir,
+    historyRoot,
+    openHistory: (options) => openProjectHistory({ ...options, ownerWaitMs: 400 }),
+  });
+  const opening = held.get();
+  await new Promise((settle) => setTimeout(settle, 100));
+
+  expect(await held.state()).toEqual({ state: "held" });
+  expect(await opening).toBe(HISTORY_HELD_ELSEWHERE);
+});
