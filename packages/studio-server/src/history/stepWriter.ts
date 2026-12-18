@@ -194,7 +194,7 @@ const sameFile = (a: Stats | undefined, b: Stats | undefined) =>
 
 interface Written {
   change: HistoryFileChange;
-  left: Stats | undefined;
+  left: Stats | undefined | null;
 }
 
 /** Writes every change, or puts back what it wrote: a file someone else changed meanwhile keeps their version. */
@@ -222,7 +222,7 @@ async function assertStillWritten(history: StepHost, written: readonly Written[]
   for (const { change, left } of last.values()) {
     const { path, after } = change;
     const found = fileAt(history.dir, path);
-    if (sameFile(found, left)) continue;
+    if (left !== null && sameFile(found, left)) continue;
     const hash = found && (await hashFile(join(history.dir, path)).catch(missingAsUndefined));
     if (hash !== after) throw new ChangedMeanwhileError(path);
   }
@@ -250,7 +250,7 @@ function leaveReceipt({ dir, writeToken }: StepHost, path: string, after: string
 async function writeChange(
   history: StepHost,
   { path, before, after }: HistoryFileChange,
-): Promise<Stats | undefined> {
+): Promise<Stats | undefined | null> {
   history.assertWritable();
   leaveReceipt(history, path, after);
   const folder = folderWithin(history.dir, path, after !== null);

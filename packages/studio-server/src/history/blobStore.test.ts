@@ -22,6 +22,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     copyFile: vi.fn(actual.copyFile),
     open: vi.fn(actual.open),
     rm: vi.fn(actual.rm),
+    lstat: vi.fn(actual.lstat),
   };
 });
 
@@ -35,6 +36,7 @@ const {
   copyFile: realCopyFile,
   open: realOpen,
   rm: realRm,
+  lstat: realLstat,
 } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const busy = () => Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
 const platform = process.platform;
@@ -51,6 +53,7 @@ describe("the history store on Windows, while another process briefly holds a fi
     vi.mocked(fsp.rename).mockImplementation(realRename);
     vi.mocked(fsp.rename).mockImplementation(realRename);
     vi.mocked(fsp.copyFile).mockImplementation(realCopyFile);
+    vi.mocked(fsp.lstat).mockImplementation(realLstat);
     rmSync(root, { recursive: true, force: true });
   });
 
@@ -79,6 +82,34 @@ describe("the history store on Windows, while another process briefly holds a fi
 
     expect(readFileSync(target, "utf8")).toBe("<p>before</p>");
     expect(heard).toEqual([`${target} restored`]);
+  });
+
+  it("does not name the file it wrote in place, so the caller must check its bytes", async () => {
+    const { store, hash, stop } = await heldRestore();
+    try {
+      expect(await store.writeTo(hash, root, "index.html")).toBeNull();
+    } finally {
+      stop();
+    }
+  });
+
+  it("asks whether it may replace the file only after it has looked at what it will put there", async () => {
+    const { store, hash, stop } = await heldRestore();
+    const steps: string[] = [];
+    vi.mocked(fsp.rename).mockImplementation(realRename);
+    vi.mocked(fsp.lstat).mockImplementation((async (path: string) => {
+      const found = await realLstat(path);
+      if (String(path).includes(".tmp")) steps.push("looked");
+      return found;
+    }) as typeof fsp.lstat);
+    try {
+      const placed = await store.writeTo(hash, root, "index.html", () => steps.push("asked"));
+      expect(placed?.size).toBe(Buffer.byteLength("<p>before</p>"));
+    } finally {
+      stop();
+    }
+
+    expect(steps).toEqual(["looked", "asked"]);
   });
 
   it("asks once more whether it may replace the file before writing it in place", async () => {

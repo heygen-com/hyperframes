@@ -184,29 +184,34 @@ describe.each(["undo", "redo", "restore"] as const)("another program at work dur
   });
 });
 
-describe.each(["undo", "redo", "restore"] as const)("another program right after %s replaced a file", (name) => {
-  it.each([["edits it to a longer text"], ["deletes it"]] as const)(
-    "stops and puts the others back when it %s",
-    async (what) => {
-      const { projectDir, history, write, expectStopped } = await ready(name);
-      let path = "";
-      let seen = 0;
-      hooks.afterWrite = (written) => {
-        if (++seen !== 2) return;
-        hooks.afterWrite = null;
-        path = written;
-        if (what === "deletes it") rmSync(join(projectDir, written));
-        else write(written, THEIRS);
-      };
+describe.each(["undo", "redo", "restore"] as const)(
+  "another program right after %s replaced a file",
+  (name) => {
+    it.each([["edits it to a longer text"], ["deletes it"]] as const)(
+      "stops and puts the others back when it %s",
+      async (what) => {
+        const { projectDir, history, write, expectStopped } = await ready(name);
+        let path = "";
+        let seen = 0;
+        hooks.afterWrite = (written) => {
+          if (++seen !== 2) return;
+          hooks.afterWrite = null;
+          path = written;
+          if (what === "deletes it") rmSync(join(projectDir, written));
+          else write(written, THEIRS);
+        };
 
-      await expectStopped(() => path);
+        await expectStopped(() => path);
 
-      const standing = pagesOf(projectDir);
-      expect(path in standing ? standing[path] : null).toBe(what === "deletes it" ? null : THEIRS);
-      expect(replayed(history)).toEqual(hashes(standing));
-    },
-  );
-});
+        const standing = pagesOf(projectDir);
+        expect(path in standing ? standing[path] : null).toBe(
+          what === "deletes it" ? null : THEIRS,
+        );
+        expect(replayed(history)).toEqual(hashes(standing));
+      },
+    );
+  },
+);
 
 describe("another program at work on the very file an undo is writing", () => {
   it("refuses when the file changes between its check and its replacement", async () => {

@@ -29,13 +29,13 @@ export interface BlobStore {
   reference(absPath: string): Promise<string>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
-  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. Returns the file as it was when it took its place. */
+  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. Returns the file as it was when it took its place, or null where that is not known. */
   writeTo(
     hash: string,
     root: string,
     path: string,
     beforeReplace?: () => void,
-  ): Promise<Stats | undefined>;
+  ): Promise<Stats | null>;
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
@@ -126,7 +126,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<Stats | undefined> {
+): Promise<Stats | null> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -137,21 +137,21 @@ async function cloneOrCopy(
     assertLandedIn(folder, temp);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
-    let placed: Stats | undefined;
+    let placed: Stats | null = null;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
+          placed = await lstat(from);
           beforeReplace?.();
           assertStillWithin(folder);
-          placed = await lstat(from);
           await rename(from, to);
         },
       });
     } catch (error) {
       if (!isWindowsHold(error)) throw error;
       beforeReplace?.();
+      placed = null;
       await writeInPlace(temp, folder, to, servedAs, hash);
-      placed = await lstat(to).catch(() => undefined);
     }
     return placed;
   } finally {
