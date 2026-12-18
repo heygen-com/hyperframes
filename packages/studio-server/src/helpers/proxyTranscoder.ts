@@ -34,7 +34,7 @@ import {
   probeMediaMetadata,
 } from "./mediaMetadata.js";
 import { cleanupProxyCache } from "./proxyCache.js";
-import { isServing } from "./servedFiles.js";
+import { isServing, stopServingFolder } from "./servedFiles.js";
 import {
   type BoundInput,
   contentCopyKey,
@@ -480,11 +480,11 @@ function prioritize(job: ProxyJob): void {
 
 function leave(job: ProxyJob): void {
   job.callers--;
-  if (job.callers > 0) return;
-  if (job.queued) {
-    job.queued.drop();
-    return;
-  }
+  if (job.callers <= 0) endJob(job);
+}
+
+function endJob(job: ProxyJob): void {
+  if (job.queued) return job.queued.drop();
   forget(job);
   job.abandoned.abort();
 }
@@ -1741,6 +1741,23 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
   const cacheDir = join(real, CACHE_DIR_NAME) + sep;
   for (const cachePath of inFlight.keys()) if (cachePath.startsWith(cacheDir)) return null;
   return String(proxyActivity);
+}
+
+export async function releaseProjectFiles(projectDir: string): Promise<void> {
+  const real = await realpathOff(projectDir).catch(() => null);
+  if (real === null) return;
+  const copies = [...inFlight].filter(([path]) => path.startsWith(real + sep));
+  const stills = [...stillsInFlight].filter(([path]) => path.startsWith(real + sep));
+  for (const [, { job }] of copies) endJob(job);
+  for (const [path, job] of stills) {
+    forgetStill(path, job);
+    job.abandoned.abort();
+  }
+  await Promise.allSettled([
+    ...copies.map(([, { promise }]) => promise),
+    ...stills.map(([, { made }]) => made),
+    stopServingFolder(real),
+  ]);
 }
 
 async function lookUpCopy(

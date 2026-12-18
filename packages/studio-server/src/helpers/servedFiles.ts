@@ -1,5 +1,5 @@
 import type { ReadStream } from "node:fs";
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 
 const serving = new Map<string, Set<ReadStream>>();
 const keyOf = (path: string) =>
@@ -19,8 +19,15 @@ export function serveWhileOpen(path: string, stream: ReadStream): ReadStream {
 export const isServing = (path: string): boolean => serving.has(keyOf(path));
 
 // Windows refuses to replace a file while a read of it is open, and a loaded <video> keeps its read open.
-export async function stopServingAndClose(path: string): Promise<void> {
-  const reads = [...(serving.get(keyOf(path)) ?? [])];
+export const stopServingAndClose = (path: string): Promise<void> =>
+  closeReads([...(serving.get(keyOf(path)) ?? [])]);
+
+export const stopServingFolder = (dir: string): Promise<void> =>
+  closeReads(
+    [...serving].flatMap(([key, reads]) => (key.startsWith(keyOf(dir) + sep) ? [...reads] : [])),
+  );
+
+async function closeReads(reads: ReadStream[]): Promise<void> {
   await Promise.all(
     reads.map(
       (stream) =>
