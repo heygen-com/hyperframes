@@ -67,6 +67,7 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
@@ -1417,7 +1418,18 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
+    // A single page can repeat a video id too. Keep author ids intact for CSS and scripts,
+    // and leave the original HTML untouched when the plan already has unique keys.
+    const videoIds = Array.from(
+      document.querySelectorAll("video"),
+      (video) => video.getAttribute(MEDIA_RENDER_ID_ATTR) || video.id,
+    );
+    const collision = new Set(videoIds).size !== videoIds.length;
+    if (collision) assignMediaRenderIds(document as unknown as Document);
+    return {
+      html: emitted || dropped || collision ? document.toString() : html,
+      variablesByComp: {},
+    };
   }
 
   const readOnce = new Map<string, string | null>();

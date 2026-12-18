@@ -3905,6 +3905,30 @@ describe("duplicate media ids across nested compositions", () => {
     return { projectDir, indexPath: join(projectDir, "index.html") };
   }
 
+  it("gives repeated video ids on a single page distinct render keys before planning", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-duplicate-video-"));
+    try {
+      const indexPath = join(projectDir, "index.html");
+      writeFileSync(
+        indexPath,
+        `<!doctype html><html><head></head><body>
+          <div data-composition-id="root" data-start="0" data-duration="6" data-width="640" data-height="360">
+            <video id="v1" src="a.mp4" data-start="0" data-duration="3"></video>
+            <video id="v1" src="b.mp4" data-start="3" data-duration="3"></video>
+          </div></body></html>`,
+      );
+      const compiled = await compileForRender(projectDir, indexPath, projectDir);
+      const ids = compiled.videos.map((video) => video.id);
+      expect(new Set(ids).size).toBe(2);
+      const { document } = parseHTML(compiled.html);
+      const clips = Array.from(document.querySelectorAll("video"));
+      expect(clips.map((el) => el.id)).toEqual(["v1", "v1"]);
+      expect(clips.map((el) => el.getAttribute("data-hf-render-id"))).toEqual(ids);
+    } finally {
+      rmSync(projectDir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps both clips when two scenes declare the same video id", async () => {
     const { projectDir, indexPath } = writeTwoSceneProject("scene-a.html", "scene-b.html");
 
