@@ -294,6 +294,10 @@ type LutCacheEntry =
   | { state: "error"; message: string };
 
 const LUT_CACHE = new Map<string, LutCacheEntry>();
+
+export function resetColorGradingLutCacheForTests(): void {
+  LUT_CACHE.clear();
+}
 const COLOR_GRADING_CANVAS_ATTR = "data-hf-color-grading-canvas";
 const COLOR_GRADING_CANVAS_CLASS = "__hf_color_grading_canvas__";
 const MAX_GRADING_CANVAS_PIXELS = 1 << 24;

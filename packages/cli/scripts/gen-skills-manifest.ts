@@ -19,11 +19,11 @@ const skillsRoot = join(repoRoot, "skills");
 const outPath = join(repoRoot, MANIFEST_FILE);
 const isCheck = process.argv.includes("--check");
 
-/** Stable signature of the content hashes (order-independent). */
+/** Stable signature of the content hashes and community marks (order-independent). */
 function signature(skills: SkillsManifest["skills"]): string {
   return Object.keys(skills)
     .sort()
-    .map((name) => `${name}:${skills[name]!.hash}`)
+    .map((name) => `${name}:${skills[name]!.hash}${skills[name]!.community ? ":community" : ""}`)
     .join("\n");
 }
 

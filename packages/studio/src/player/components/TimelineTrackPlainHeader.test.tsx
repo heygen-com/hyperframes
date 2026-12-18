@@ -19,6 +19,7 @@ afterEach(() => {
 function renderButton(props: {
   hidden: boolean;
   asMute?: boolean;
+  addressable?: boolean;
   trackDisplayNumber: number | null;
 }): { host: HTMLElement; unmount: () => void; onToggle: ReturnType<typeof vi.fn> } {
   const host = document.createElement("div");
@@ -31,6 +32,7 @@ function renderButton(props: {
         hidden: props.hidden,
         trackNumber: 7,
         trackDisplayNumber: props.trackDisplayNumber,
+        addressable: props.addressable ?? true,
         asMute: props.asMute ?? false,
         onToggle,
       }),
@@ -71,6 +73,27 @@ describe("VisibilityButton", () => {
     view.unmount();
   });
 
+  // fails without the fix: the eye stayed live on a track holding a clip Studio can't write to, and every press failed.
+  it("is off on a track it can't change, and says who can", () => {
+    const hide = renderButton({ hidden: false, addressable: false, trackDisplayNumber: 2 });
+    const eye = hide.host.querySelector("button")!;
+    expect([eye.disabled, eye.title]).toEqual([true, "Ask the agent to hide this track."]);
+    eye.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(hide.onToggle).not.toHaveBeenCalled();
+    hide.unmount();
+    const mute = renderButton({
+      hidden: false,
+      asMute: true,
+      addressable: false,
+      trackDisplayNumber: 2,
+    });
+    expect(mute.host.querySelector("button")?.title).toBe("Ask the agent to mute this track.");
+    mute.unmount();
+    const shown = renderButton({ hidden: true, addressable: false, trackDisplayNumber: 2 });
+    expect(shown.host.querySelector("button")?.title).toBe("Ask the agent to show this track.");
+    shown.unmount();
+  });
+
   it("names a mute on an audio-only track", () => {
     const audible = renderButton({ hidden: false, asMute: true, trackDisplayNumber: 2 });
     expect(labelOf(audible.host)).toBe("Mute track 2");
@@ -96,6 +119,7 @@ describe("PlainTrackHeader", () => {
           isTrackHidden: false,
           isAudioTrack: true,
           isAudioOnly: true,
+          addressable: true,
           onToggleTrackHidden: vi.fn(),
           showTrackLabel: true,
           ...overrides,

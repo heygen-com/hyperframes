@@ -133,6 +133,7 @@ export interface CaptureStageInput {
   prepareSession?: ParallelCaptureHooks["prepareSession"];
   onSessionUnprepared?: ParallelCaptureHooks["onSessionUnprepared"];
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 export interface CaptureStageResult {
@@ -418,6 +419,7 @@ export async function runCaptureStage(input: CaptureStageInput): Promise<Capture
       prepareSession: input.prepareSession,
       onSessionUnprepared: input.onSessionUnprepared,
       knownBrowserRssMb: input.knownBrowserRssMb,
+      knownSoftwareGpuVerified: input.knownSoftwareGpuVerified,
       onProgress: (progress) => {
         if (progress.latestWorkerPhase) {
           if (progress.capturedFrames === 0) reportWorkerStartup(job, progress, onProgress);
@@ -599,7 +601,8 @@ function planTransientResume(
     retriesUsed: number;
   },
 ): number | null {
-  const failure = classifyCaptureFailure(error, { signal: ctx.abortSignal });
+  if (ctx.abortSignal?.aborted) return null;
+  const failure = classifyCaptureFailure(error);
   const missing = findMissingFrameRanges(ctx.rangeFrames, ctx.framesDir, ctx.frameExt);
   const [firstMissing] = missing;
   if (!firstMissing) return null;

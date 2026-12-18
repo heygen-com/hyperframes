@@ -1,6 +1,14 @@
-import { execFileSync, type ChildProcess, type ExecFileSyncOptions } from "node:child_process";
+import {
+  execFile,
+  execFileSync,
+  type ChildProcess,
+  type ExecFileSyncOptions,
+} from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
+import { promisify } from "node:util";
 import { processReadArgs } from "./windowsProcesses.js";
+
+const execFileAsync = promisify(execFile);
 
 export function testProcessIsAlive(pid: number): boolean {
   if (process.platform === "linux") {
@@ -28,9 +36,12 @@ export function warmTestExecutable(
   execFileSync(file, args, { windowsHide: true, timeout: 120_000, ...options });
 }
 
-export async function waitForTestCondition(check: () => boolean, timeoutMs: number): Promise<void> {
+export async function waitForTestCondition(
+  check: () => boolean | Promise<boolean>,
+  timeoutMs: number,
+): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  while (!check()) {
+  while (!(await check())) {
     if (Date.now() >= deadline) throw new Error(`Condition not met within ${timeoutMs} ms`);
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
@@ -50,13 +61,13 @@ export interface OwnedTestProcess {
 type OwnedTestTarget = number | OwnedTestProcess;
 
 interface StopTestProcessDeps {
-  readTable?: () => Map<number, TableEntry> | null;
+  readTable?: () => Promise<Map<number, TableEntry> | null>;
   isAlive?: (pid: number) => boolean;
   kill?: (pid: number, signal: NodeJS.Signals) => void;
   timeoutMs?: number;
 }
 
-function processTable(): Map<number, TableEntry> | null {
+async function processTable(): Promise<Map<number, TableEntry> | null> {
   const table = new Map<number, TableEntry>();
   if (process.platform === "linux") {
     for (const name of readdirSync("/proc")) {
@@ -74,18 +85,18 @@ function processTable(): Map<number, TableEntry> | null {
     return table;
   }
   try {
-    const listing =
+    const { stdout } =
       process.platform === "win32"
-        ? execFileSync("powershell.exe", processReadArgs("table"), {
+        ? await execFileAsync("powershell.exe", processReadArgs("table"), {
             encoding: "utf8",
             timeout: 10_000,
             windowsHide: true,
           })
-        : execFileSync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
+        : await execFileAsync("ps", ["-A", "-o", "pid=,ppid=,comm="], {
             encoding: "utf8",
             timeout: 10_000,
           });
-    return parseProcessListing(listing, process.platform === "win32");
+    return parseProcessListing(stdout, process.platform === "win32");
   } catch {
     return null;
   }
@@ -118,20 +129,23 @@ export function ownedDescendants(table: Map<number, TableEntry>, parentPid: numb
   return [...owned];
 }
 
-export function testOwnedDescendants(parentPid: number, named?: RegExp): OwnedTestProcess[] {
-  const table = processTable();
+export async function testOwnedDescendants(
+  parentPid: number,
+  named?: RegExp,
+): Promise<OwnedTestProcess[]> {
+  const table = await processTable();
   if (!table) return [];
   return ownedDescendants(table, parentPid)
     .filter((pid) => !named || named.test(table.get(pid)?.name ?? ""))
     .map((pid) => ({ pid, started: table.get(pid)?.started }));
 }
 
-export function testOwnedProcess(pid: number): OwnedTestProcess {
-  return { pid, started: processTable()?.get(pid)?.started };
+export async function testOwnedProcess(pid: number): Promise<OwnedTestProcess> {
+  return { pid, started: (await processTable())?.get(pid)?.started };
 }
 
-export function testProcessDescendants(parentPid: number, named?: RegExp): number[] {
-  return testOwnedDescendants(parentPid, named).map((entry) => entry.pid);
+export async function testProcessDescendants(parentPid: number, named?: RegExp): Promise<number[]> {
+  return (await testOwnedDescendants(parentPid, named)).map((entry) => entry.pid);
 }
 
 export function liveOwnedPids(
@@ -157,11 +171,13 @@ export function liveOwnedPids(
   return [...live];
 }
 
-export function testOwnedProcessesGone(targets: readonly OwnedTestTarget[]): boolean {
+export async function testOwnedProcessesGone(
+  targets: readonly OwnedTestTarget[],
+): Promise<boolean> {
   const needsTable = targets.some(
     (target) => typeof target !== "number" && target.started !== undefined,
   );
-  const table = needsTable ? processTable() : null;
+  const table = needsTable ? await processTable() : null;
   if (needsTable && table === null) return false;
   return liveOwnedPids(table, targets).length === 0;
 }
@@ -186,8 +202,8 @@ export async function stopTestProcesses(
   try {
     if (ownedPids.length > 0) {
       let signaled = false;
-      await waitForTestCondition(() => {
-        const current = needsTable ? readTable() : null;
+      await waitForTestCondition(async () => {
+        const current = needsTable ? await readTable() : null;
         if (needsTable && current === null) return false;
         const live = liveOwnedPids(current, ownedPids, isAlive);
         if (!signaled) {

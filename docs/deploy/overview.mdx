@@ -17,6 +17,7 @@ pipeline your application needs to control.
 | Run distributed renders in your AWS account | **AWS Lambda** | The deployed AWS stack |
 | Run distributed renders in your Google Cloud account | **Cloud Run** | The deployed GCP resources |
 | Deploy a preview and render API from a template | **Hosted templates** | The selected hosting account |
+| Render an occasional MP4 on your own Linux VM | **CLI** | One VM with Chrome, FFmpeg, and persistent storage |
 
 ## Local or CI: use the CLI
 
@@ -79,6 +80,9 @@ cloud storage.
 Use the [hosted templates](/guides/deploy) when the desired result is a small
 preview application plus a render API on Vercel, Cloudflare, or Modal—not a
 general distributed-rendering platform.
+
+For a private preview and occasional renders on one Linux VM, run Chrome and
+FFmpeg on the VM and put the resulting MP4 on persistent storage.
 
 ## The decision
 

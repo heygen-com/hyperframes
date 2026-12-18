@@ -46,6 +46,7 @@ export async function measurePlanSecondsPerFrame(input: {
   variables?: Record<string, unknown>;
   cfg: EngineConfig;
   log: ProducerLogger;
+  signal?: AbortSignal;
 }): Promise<number> {
   const { planDir, workDir, planVideos, fps, log } = input;
   const fpsRatio = { num: fps, den: 1 };
@@ -62,6 +63,7 @@ export async function measurePlanSecondsPerFrame(input: {
       fps: fpsRatio,
       outputRoot: join(workDir, "frame-cost-video-frames"),
       cfg: input.cfg,
+      ...(input.signal && { signal: input.signal }),
     })),
   ];
   const lookup =

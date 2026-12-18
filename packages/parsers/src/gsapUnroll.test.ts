@@ -235,6 +235,88 @@ for (let i = 0; i < 2; i++) { tl.to("#x", { duration: 1, keyframes: [{ x: 0 }, {
     expect(unrollComputedTimeline(script)).toBe(script);
   });
 
+  it.each([
+    [
+      "a helper's local repeat",
+      `function pulse(sel, at, n) {
+  const repeat = n - 1;
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat, yoyo: true }, at);
+}
+pulse("#a", 0, 3);`,
+    ],
+    [
+      "a forEach callback's local repeat",
+      `["#a", "#b"].forEach((sel, i) => {
+  const repeat = i + 1;
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat, yoyo: true }, i);
+});`,
+    ],
+    [
+      "a helper's local property value",
+      `function slide(sel, at, n) {
+  const dx = n * 2;
+  tl.to(sel, { x: dx, duration: 0.5 }, at);
+}
+slide("#a", 0, 3);`,
+    ],
+    [
+      "a helper's local ease",
+      `function f(sel, at, n) {
+  const e = n > 1 ? "power2.out" : "none";
+  tl.to(sel, { x: 100, duration: 1, ease: e }, at);
+}
+f("#a", 0, 2);`,
+    ],
+    [
+      "a helper's arguments",
+      `function f(sel, at) {
+  tl.to(sel, { x: arguments.length * 10, duration: 1 }, at);
+}
+f("#a", 0);`,
+    ],
+  ])("leaves the call as authored when a tween keeps %s as source", (_label, body) => {
+    const script = `const tl = gsap.timeline({ paused: true });\n${body}`;
+    expect(unrollComputedTimeline(script)).toBe(script);
+  });
+
+  it("still unrolls a tween whose value reads a top-level variable", () => {
+    const script = `const tl = gsap.timeline({ paused: true });
+const base = 2;
+function pulse(sel, at) {
+  tl.to(sel, { scale: 1.2, duration: 0.5, repeat: base - 1 }, at);
+}
+pulse("#a", 0);`;
+    const unrolled = unrollComputedTimeline(script);
+    expect(unrolled).not.toContain("function pulse");
+    expect(unrolled).toContain("const base = 2;");
+    expect(unrolled).toContain('tl.to("#a", { scale: 1.2, duration: 0.5, repeat: 1 }, 0);');
+  });
+
+  it.each([
+    ["a function value", "x: (i) => i * 10, duration: 0.5", "x: (i) => i * 10"],
+    [
+      "a stagger function",
+      "x: 10, duration: 0.5, stagger: (i) => i * 0.1",
+      "stagger: (i) => i * 0.1",
+    ],
+    [
+      "a top-level variable another function takes as a parameter",
+      "x: () => base * 10, duration: 0.5",
+      "x: () => base * 10",
+    ],
+  ])("still unrolls a helper whose tween keeps %s as source", (_label, vars, kept) => {
+    const script = `const tl = gsap.timeline({ paused: true });
+const base = 2;
+function other(base) { return base; }
+function slide(sel, at) {
+  tl.to(sel, { ${vars} }, at);
+}
+slide("#a", 0);`;
+    const unrolled = unrollComputedTimeline(script);
+    expect(unrolled).not.toContain("function slide");
+    expect(unrolled).toContain(kept);
+  });
+
   it("leaves a loop as authored when its body sets state outside the timeline", () => {
     const script = `const tl = gsap.timeline();
 for (let i = 0; i < 2; i++) { gsap.set("#x", { opacity: 0 }); tl.to("#x", { opacity: 1, duration: 1 }, i); }`;

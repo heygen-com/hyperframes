@@ -648,3 +648,19 @@ test("skill paths: every allow= marker exempts its paths and /name references", 
   ].join("\n");
   assert.deepEqual(lintSkillPaths(skill, doc, index), []);
 });
+
+test("doc refs: a community skill's links resolve from where it installs", () => {
+  const skills = join(mkdtempSync(join(tmpdir(), "lint-community-")), "skills");
+  mkdirSync(join(skills, "hyperframes", "references"), { recursive: true });
+  mkdirSync(join(skills, "community", "extra"), { recursive: true });
+  writeFileSync(join(skills, "hyperframes", "references", "rules.md"), "# Rules\n");
+  writeFileSync(join(skills, "community", "extra", "SKILL.md"), "x\n");
+  const file = join(skills, "community", "extra", "SKILL.md");
+  assert.deepEqual(
+    lintDocRefs(file, "See [rules](../hyperframes/references/rules.md).\n", skills),
+    [],
+  );
+  assert.deepEqual(lintDocRefs(file, "Read [me](../extra/SKILL.md).\n", skills), []);
+  const missing = lintDocRefs(file, "See [rules](../community/hyperframes/SKILL.md).\n", skills);
+  assert.equal(missing.length, 1);
+});

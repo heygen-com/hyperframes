@@ -297,6 +297,61 @@ describe("uploadZipViaDirectUpload", () => {
     });
     expect(events.map((e) => e.phase)).toEqual(["initialize", "upload", "upload", "complete"]);
   });
+
+  // fails without the fix: upload.ts:390 emits { phase: "upload", percent: 100 } without sentBytes/totalBytes/attempt.
+  it("emits terminal 100% progress with full sentBytes, totalBytes, and the succeeding attempt", async () => {
+    const bytes = new TextEncoder().encode("terminal-progress-payload");
+    const events: UploadProgressEvent[] = [];
+    await uploadZipViaDirectUpload({
+      client: makeClient(),
+      bytes,
+      filename: "x.zip",
+      fetchImpl: makeFetchOk(),
+      onProgress: (e) => events.push(e),
+    });
+
+    const uploadEvents = events.filter((e) => e.phase === "upload");
+    expect(uploadEvents.at(-1)).toEqual({
+      phase: "upload",
+      percent: 100,
+      sentBytes: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+      attempt: 1,
+    });
+  });
+
+  it("carries the succeeding retry attempt on the terminal 100% progress event", async () => {
+    const bytes = new TextEncoder().encode("retry-terminal-payload");
+    let calls = 0;
+    const fetchImpl = vi.fn(async () =>
+      ++calls === 1
+        ? new Response("try again", { status: 503 })
+        : new Response("", { status: 200 }),
+    ) as unknown as typeof fetch;
+    const savedBackoff = putTimings.backoffMs;
+    putTimings.backoffMs = 1;
+    onTestFinished(() => {
+      putTimings.backoffMs = savedBackoff;
+    });
+    const events: UploadProgressEvent[] = [];
+
+    await uploadZipViaDirectUpload({
+      client: makeClient(),
+      bytes,
+      filename: "x.zip",
+      fetchImpl,
+      onProgress: (e) => events.push(e),
+    });
+
+    const uploadEvents = events.filter((e) => e.phase === "upload");
+    expect(uploadEvents.at(-1)).toEqual({
+      phase: "upload",
+      percent: 100,
+      sentBytes: bytes.byteLength,
+      totalBytes: bytes.byteLength,
+      attempt: 2,
+    });
+  });
 });
 
 describe("uploadAssetViaDirectUpload from a file on disk", () => {

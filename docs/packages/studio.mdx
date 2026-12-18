@@ -43,6 +43,20 @@ When you run Studio from the monorepo, its dev server listens on `http://localho
 | `@hyperframes/studio/ui`              | UI primitives (buttons, menus, popovers, fields) without the editor |
 | `@hyperframes/studio/player`          | The `Player` component alone, without the timeline                  |
 | `@hyperframes/studio/tailwind-preset` | Tailwind preset used by Studio                                      |
+| `@hyperframes/studio/timeline-model`  | Timeline data types and the readers that build them from a document |
+| `@hyperframes/studio/captions-model`  | Caption model, caption HTML generator, and transcript helpers       |
+
+`timeline-model` and `captions-model` load no React and none of the editor. Use them when your
+app draws its own timeline or captions over a HyperFrames preview.
+
+- `timeline-model` exports the `TimelineElement` and `TimelineText` types with
+  `parseTimelineFromDOM` and `createTimelineElementFromManifestClip`. Both readers take a live
+  `Document`, so use this entry in the browser.
+- `captions-model` exports `buildCaptionModel`, `extractTranscript`, `generateCaptionHtml`, the
+  caption types and defaults, and `projectTranscript(words, windows)`. `projectTranscript` moves
+  words timed in a source's own seconds to where that source plays in the composition. Each
+  window gives a composition `start`, a `duration`, a `mediaStart`, and a playback `rate`. Words
+  that no window plays are dropped.
 
 Peer dependencies are React 19, React DOM 19, and Zustand 4 or 5.
 

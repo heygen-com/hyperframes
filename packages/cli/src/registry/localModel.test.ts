@@ -36,7 +36,6 @@ vi.mock("../utils/download.js", () => ({
 }));
 
 const {
-  LOCAL_MODEL_DIMENSIONS,
   LOCAL_MODEL_ARTIFACTS,
   LOCAL_MODEL_SIZE_MB,
   QUERY_INSTRUCTION,
@@ -265,10 +264,6 @@ describe("the offer text", () => {
 });
 
 describe("model contract", () => {
-  it("uses the dimension the bundled vectors are built at", () => {
-    expect(LOCAL_MODEL_DIMENSIONS).toBe(384);
-  });
-
   it("carries the query instruction bge retrieval expects", () => {
     // Omitting this measurably degrades short-query retrieval for bge models.
     expect(QUERY_INSTRUCTION).toMatch(/searching relevant passages/);

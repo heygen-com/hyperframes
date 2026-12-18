@@ -1,0 +1,6 @@
+Agent Wrapped • original enamel cursor, props, procedural glass ribbons and animation.
+Type uses locally installed ABC Solar Display Bold and TT Norms Pro Medium and Bold. These commercial fonts are not redistributed. Without them the project uses the bundled DM Sans under the SIL Open Font License.
+Music is an excerpt from Funky Disco Beats to Boogie/Woogie to by Fupi (CC0), trimmed, faded and normalized. https://opengameart.org/content/funky-disco-beats-to-boogiewoogie-to
+GSAP 3.15.0 (loaded from its CDN, not bundled), GreenSock standard license: https://gsap.com/standard-license/
+The optional themes use Source Serif 4, IBM Plex Mono and DM Sans under the SIL Open Font License. See fonts/ for licenses. Independent fan-made recaps. The themes are visual interpretations.
+The Codex application icon and Claude spark belong to OpenAI and Anthropic respectively. Their use identifies each application. This project is independent. The local Claude and ChatGPT film masters use Anthropic Sans, Anthropic Serif and OpenAI Sans. Portable files use installed faces when available and open fallbacks otherwise.
