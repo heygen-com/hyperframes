@@ -52,7 +52,7 @@ function signInForThisTerminal() {
   if (isRemoteOrHeadless()) {
     return {
       login_command: "npx hyperframes auth login --device",
-      next: `Not signed in, and no browser can open here. Start \`auth login --device\` through the same launcher in the background now, then send the person one message: first why, in their language, for example: ${WHY} Then the link and code it printed. It returns once they approve; then run reverse start again. ${PLAIN}`,
+      next: `Not signed in, and no browser can open here. Start \`auth login --device\` through the same launcher in the background now, then send the person one message: first why, in their language, for example: ${WHY} Then the link and code it printed. It returns once they approve; in a sandbox where it returns at once, run \`auth login\` again after they approve. Then run reverse start again. ${PLAIN}`,
     };
   }
   return {

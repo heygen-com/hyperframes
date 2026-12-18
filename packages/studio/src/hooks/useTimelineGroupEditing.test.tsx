@@ -227,7 +227,9 @@ it("a drag refused for landing on a restored clip shows the refused-drop notice,
       await expect(earlier).rejects.toThrow("delete refused");
       await expect(drag).rejects.toThrow(LANE_OVERLAP_NOTICE);
     });
-    expect(showToast.mock.calls).toEqual([[LANE_OVERLAP_NOTICE, "info"]]);
+    expect(showToast.mock.calls).toEqual([
+      [LANE_OVERLAP_NOTICE, "info", expect.objectContaining({ operation: "move" })],
+    ]);
   } finally {
     unmount();
     usePlayerStore.getState().setElements([]);

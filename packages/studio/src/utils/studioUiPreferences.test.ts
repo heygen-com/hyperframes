@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { readStudioUiPreferences, writeStudioUiPreferences } from "./studioUiPreferences";
+import {
+  isAudibleVolume,
+  readStudioUiPreferences,
+  writeStudioUiPreferences,
+} from "./studioUiPreferences";
 
 function createStorage(): Storage {
   const entries = new Map<string, string>();
@@ -21,15 +25,45 @@ describe("studio UI preferences", () => {
 
     writeStudioUiPreferences({ timelineVisible: false }, storage);
     writeStudioUiPreferences({ playbackRate: 1.5 }, storage);
-    writeStudioUiPreferences({ audioMuted: true }, storage);
     writeStudioUiPreferences({ audioVolume: 0.4 }, storage);
 
     expect(readStudioUiPreferences(storage)).toEqual({
       timelineVisible: false,
       playbackRate: 1.5,
-      audioMuted: true,
       audioVolume: 0.4,
     });
+  });
+
+  it("never reads back a mute an older version saved, and drops it on the next write", () => {
+    const storage = createStorage();
+    storage.setItem(
+      "hf-studio-ui-preferences",
+      JSON.stringify({ audioMuted: true, audioVolume: 0.4 }),
+    );
+
+    expect(readStudioUiPreferences(storage)).toEqual({ audioVolume: 0.4 });
+    writeStudioUiPreferences({ playbackRate: 2 }, storage);
+    expect(JSON.parse(storage.getItem("hf-studio-ui-preferences") ?? "{}")).toEqual({
+      audioVolume: 0.4,
+      playbackRate: 2,
+    });
+  });
+
+  it("never reads back a silent volume", () => {
+    const storage = createStorage();
+    storage.setItem("hf-studio-ui-preferences", JSON.stringify({ audioVolume: 0 }));
+    expect(readStudioUiPreferences(storage)).toEqual({});
+  });
+
+  it("counts a level as audible from where the volume control shows 1%", () => {
+    expect(isAudibleVolume(0.0049)).toBe(false);
+    expect(isAudibleVolume(0.005)).toBe(true);
+  });
+
+  it("never reads back a level the volume control shows as 0%", () => {
+    const storage = createStorage();
+    storage.setItem("hf-studio-ui-preferences", JSON.stringify({ audioVolume: 0.002 }));
+    expect(readStudioUiPreferences(storage)).toEqual({});
   });
 
   it("remembers the preview quality, and drops a level that is not one of the four", () => {

@@ -2,7 +2,7 @@ import { terminalLines, terminalText } from "@hyperframes/core";
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 import { AskError, HttpAsker } from "../../auto/ask.js";
-import { Refused } from "../../auto/refused.js";
+import { Refused, type RefusalKind, refusalOf } from "../../auto/refused.js";
 import { type Event, run } from "../../auto/run.js";
 import { Work } from "../../auto/work.js";
 import { failCommand } from "../../utils/commandResult.js";
@@ -59,7 +59,9 @@ export default defineCommand({
     const json = Boolean(args.json);
     const project = resolve(String(args.project ?? "."));
     const library = resolve(String(args.library));
-    const tell = (event: Event | { type: "error"; code: string; message: string }) => {
+    const tell = (
+      event: Event | { type: "error"; code: string; message: string; refusal?: RefusalKind },
+    ) => {
       if (json) console.log(JSON.stringify(event));
       else if (event.type === "step") console.error(terminalText(event.message));
       else if (event.type === "done")
@@ -103,6 +105,7 @@ export default defineCommand({
         code:
           err instanceof AskError ? err.code : err instanceof Refused ? "refused" : "runtime_error",
         message: normalizeErrorMessage(err),
+        ...refusalOf(err),
       });
       failCommand(1, err);
     } finally {

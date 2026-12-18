@@ -129,6 +129,46 @@ describe("ClipContextMenu host items", () => {
   });
 });
 
+describe("ClipContextMenu Delete", () => {
+  function deleteItem(clip: TimelineElement) {
+    const onDelete = vi.fn();
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    act(() =>
+      root.render(
+        <ClipContextMenu
+          anchor={pointAnchor(10, 10)}
+          element={clip}
+          currentTime={1}
+          onClose={vi.fn()}
+          onSplit={vi.fn()}
+          onDelete={onDelete}
+          onCopy={() => true}
+        />,
+      ),
+    );
+    const item = Array.from(
+      document.body.querySelectorAll<HTMLButtonElement>("[role=menuitem]"),
+    ).find((button) => button.textContent?.startsWith("Delete"))!;
+    act(() => item.click());
+    act(() => root.unmount());
+    return { item, onDelete };
+  }
+
+  // fails without the fix: Delete was offered on a clip with nothing to find it by, and every press failed.
+  it("is off on a clip Studio can't write to, and says who can", () => {
+    const { item, onDelete } = deleteItem(element);
+    expect([item.disabled, item.title]).toEqual([true, "Ask the agent to change this clip."]);
+    expect(onDelete).not.toHaveBeenCalled();
+  });
+
+  it("deletes a clip it can find", () => {
+    const { item, onDelete } = deleteItem({ ...element, domId: "title" });
+    expect(item.disabled).toBe(false);
+    expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("ClipContextMenu tools", () => {
   const video = {
     id: "talk",

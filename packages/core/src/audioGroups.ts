@@ -119,13 +119,19 @@ export function isMemberGroupHidden(
   doc: Pick<Document, "getElementById"> | null | undefined,
   el: Element | null | undefined,
 ): boolean {
+  return resolveMemberGroupElement(doc, el)?.hasAttribute("data-hidden") ?? false;
+}
+
+export function resolveMemberGroupElement(
+  doc: Pick<Document, "getElementById"> | null | undefined,
+  el: Element | null | undefined,
+): Element | null {
   // A compiler stamp identifies the bus INSTANCE. The author id is only unique
   // within one composition file, so resolving by it in an inlined document made
   // every repeated sub-composition consult the first instance's mute state.
   const groupId =
     el?.getAttribute?.(AUDIO_GROUP_RENDER_ID_ATTR) ?? el?.getAttribute?.(HF_AUDIO_GROUP_ATTR);
-  if (!groupId) return false;
-  return resolveGroupElement(doc, groupId)?.hasAttribute("data-hidden") ?? false;
+  return groupId ? (resolveGroupElement(doc, groupId) ?? null) : null;
 }
 
 /**

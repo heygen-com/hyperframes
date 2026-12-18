@@ -17,8 +17,10 @@ const slow = vi.hoisted(() => ({
   reads: 0,
   /** Holds the sweep's read of the copy locks, its last wait on the disk before it removes anything. */
   holdLocks: null as { until: Promise<void>; reached: boolean } | null,
-  /** The removal of this path fails as a locked file's does. */
+  /** The removal of this path fails with a disk error. */
   unremovable: null as string | null,
+  /** The removal of this path is refused as a file open elsewhere on Windows is. */
+  held: null as string | null,
   /** Another process removes this path just as the sweep unlinks it. */
   goneAtUnlink: null as string | null,
   /** Each removal takes this long; `firedAt`: removals done when a timer queued at the first one ran. */
@@ -41,8 +43,9 @@ const slow = vi.hoisted(() => ({
 
 /** What a slow or contended disk does to one blocking removal of `path`. */
 function slowUnlink(path: string, rmSync: typeof import("node:fs").rmSync): void {
-  if (path === slow.unremovable)
-    throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+  if (path === slow.unremovable) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+  if (path === slow.held)
+    throw Object.assign(new Error("EBUSY: resource busy or locked"), { code: "EBUSY" });
   if (path === slow.goneAtUnlink) rmSync(path, { force: true });
   if (!slow.unlinkMs) return;
   if (slow.unlinks++ === 0) setTimeout(() => (slow.firedAt = slow.unlinks), 0);
@@ -165,6 +168,7 @@ afterEach(() => {
   slow.holdLocks = null;
   slow.goneAtUnlink = null;
   slow.unremovable = null;
+  slow.held = null;
   slow.unlinkMs = 0;
   slow.unlinks = 0;
   slow.firedAt = -1;
@@ -346,7 +350,7 @@ describe("cleanupProxyCache on a slow disk", () => {
       const { cache, old } = cacheWithOldProxy();
       slow.unremovable = old;
 
-      await expect(cleanupProxyCache(cache, idleSweep)).rejects.toThrow(/EPERM/);
+      await expect(cleanupProxyCache(cache, idleSweep)).rejects.toThrow(/EIO/);
       await new Promise((resolve) => setTimeout(resolve, 10));
 
       expect(existsSync(old)).toBe(true);
@@ -354,6 +358,19 @@ describe("cleanupProxyCache on a slow disk", () => {
     } finally {
       process.off("unhandledRejection", note);
     }
+  });
+
+  // fails without the fix: the copy the system would not let go of rejected the sweep, so the next one stayed too.
+  it("keeps a copy that is held open and still removes the next one", async () => {
+    const { cache, old } = cacheWithOldProxy();
+    const next = oldFile(cache, `${hex("next")}.mp4`);
+    slow.held = old;
+
+    const swept = await cleanupProxyCache(cache, idleSweep);
+
+    expect(existsSync(old)).toBe(true);
+    expect(existsSync(next)).toBe(false);
+    expect(swept.removed).toEqual([next]);
   });
 
   // fails without the fix: the sweep removes files by path, from whatever folder now sits at the cache path.

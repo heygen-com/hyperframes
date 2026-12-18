@@ -92,4 +92,36 @@ describe("CLI command registration", () => {
     expect(cliSource).not.toContain("trackCommandFailures(load,");
     expect(cliSource.match(/reportCommandFailure\(command, error\)/g)).toHaveLength(1);
   });
+
+  it("does not statically import heavy render, engine, or core barrel modules on startup", () => {
+    const cliDir = dirname(fileURLToPath(import.meta.url));
+    const visited = new Set<string>();
+    const forbidden: string[] = [];
+    const heavy = new Set(["@hyperframes/core", "@hyperframes/engine", "@hyperframes/producer"]);
+    const walk = (file: string) => {
+      if (visited.has(file)) return;
+      visited.add(file);
+      const text = readFileSync(file, "utf8");
+      for (const [, spec] of text.matchAll(
+        /^\s*import\s+(?!type\b)(?:[^"']*\sfrom\s+)?["']([^"']+)["']/gm,
+      )) {
+        if (!spec) continue;
+        if (heavy.has(spec)) {
+          forbidden.push(`${file.slice(cliDir.length + 1)} -> ${spec}`);
+        } else if (spec.startsWith(".")) {
+          walk(join(dirname(file), spec.replace(/\.js$/, ".ts")));
+        }
+      }
+    };
+    walk(join(cliDir, "cli.ts"));
+    walk(join(cliDir, "utils", "dotEnv.ts"));
+    expect(forbidden).toEqual([]);
+
+    const describeText = readFileSync(join(cliDir, "timeline", "describeProject.ts"), "utf8");
+    const describeImports = [
+      ...describeText.matchAll(/^\s*import\s+(?!type\b)(?:[^"']*\sfrom\s+)?["']([^"']+)["']/gm),
+    ].map((match) => match[1]);
+    expect(describeImports).not.toContain("@hyperframes/engine");
+    expect(describeImports).not.toContain("@hyperframes/parsers");
+  });
 });

@@ -77,12 +77,31 @@ const TOKENIZER_OPTIONS = {
   allowImportExportEverywhere: true,
 };
 
+function lastLineStartIndex(source: string): number {
+  for (let i = source.length - 1; i >= 0; i--) {
+    const code = source.charCodeAt(i);
+    if (code === 10 || code === 13 || code === 0x2028 || code === 0x2029) {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
 /**
  * Whether `source` ends with an unterminated single-line comment (so appending `;`
  * on the same line would be swallowed by the comment).
  */
 export function endsWithLineComment(source: string): boolean {
   if (!source) return false;
+  const lineStart = lastLineStartIndex(source);
+  if (
+    source.indexOf("//", lineStart) === -1 &&
+    source.indexOf("<!--", lineStart) === -1 &&
+    source.indexOf("-->", lineStart) === -1 &&
+    !(lineStart === 0 && source.startsWith("#!"))
+  ) {
+    return false;
+  }
   let lastLineCommentEnd = -1;
   try {
     const stream = tokenizer(source, {
@@ -106,6 +125,16 @@ export function stripJsCommentsInProcess(
   provenance?: (script: StrippedScriptProvenance) => void,
 ): string {
   if (!source) return source;
+  if (
+    !provenance &&
+    !source.includes("//") &&
+    !source.includes("/*") &&
+    !source.includes("<!--") &&
+    !source.includes("-->") &&
+    !source.startsWith("#!")
+  ) {
+    return source.trimEnd();
+  }
   const comments: [number, number][] = [];
   const tokens: TokenPosition[] = [];
   try {

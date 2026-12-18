@@ -1,6 +1,6 @@
 #!/usr/bin/env tsx
 // Loads every generated docs-catalog payload in headless Chrome; fails on a 404 or page error.
-// Usage: npx tsx scripts/verify-catalog-payloads.ts [--only <item>] [--changed <git-ref>]
+// Usage: npx tsx scripts/verify-catalog-payloads.ts [--only <item>] [--changed <git-ref>] [--concurrency <n>]
 // --changed checks only payloads that differ from <git-ref>, which is what CI runs.
 
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -21,13 +21,42 @@ const siteRoot = join(scriptDir, "..", "docs");
 const docsPublic = join(siteRoot, "public");
 const payloadRoot = join(docsPublic, "catalog");
 
-function parseArgs(): { only: string | null; changed: string | null } {
-  const argv = process.argv.slice(2);
+export const DEFAULT_CONCURRENCY = 4;
+
+export function parseArgs(argv = process.argv.slice(2)): {
+  only: string | null;
+  changed: string | null;
+  concurrency: number;
+} {
   const valueOf = (flag: string) => {
     const at = argv.indexOf(flag);
     return at !== -1 ? (argv[at + 1] ?? null) : null;
   };
-  return { only: valueOf("--only"), changed: valueOf("--changed") };
+  const rawConcurrency = valueOf("--concurrency");
+  const concurrency = rawConcurrency === null ? DEFAULT_CONCURRENCY : Number(rawConcurrency);
+  if (!Number.isInteger(concurrency) || concurrency < 1) {
+    throw new Error(`Invalid --concurrency value "${rawConcurrency}": expected a positive integer`);
+  }
+  return { only: valueOf("--only"), changed: valueOf("--changed"), concurrency };
+}
+
+export async function runPool<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const limit = Math.max(1, Math.min(Math.floor(concurrency), items.length));
+  const results = new Array<R>(items.length);
+  const queue = items.entries();
+  await Promise.all(
+    Array.from({ length: limit }, async () => {
+      for (const [index, item] of queue) {
+        results[index] = await worker(item, index);
+      }
+    }),
+  );
+  return results;
 }
 
 const PAYLOAD_PATH = /^docs\/public\/catalog\/(?:blocks|components)\/([^/]+)\.json$/;
@@ -220,12 +249,12 @@ async function checkAll(
   browser: VerifyBrowser,
   origin: string,
   items: { item: string; path: string }[],
+  concurrency = DEFAULT_CONCURRENCY,
 ): Promise<number> {
-  let failed = 0;
-  for (const { item, path } of items) {
-    if (await checkOne(browser, origin, item, path)) failed += 1;
-  }
-  return failed;
+  const outcomes = await runPool(items, concurrency, ({ item, path }) =>
+    checkOne(browser, origin, item, path),
+  );
+  return outcomes.filter(Boolean).length;
 }
 
 function reportNoPayloads(only: string | null, changed: string | null): void {
@@ -238,16 +267,18 @@ function reportNoPayloads(only: string | null, changed: string | null): void {
 }
 
 async function main(): Promise<void> {
-  const { only, changed } = parseArgs();
+  const { only, changed, concurrency } = parseArgs();
   const items = payloadFiles(only, changed ? changedItems(changed) : null);
   if (items.length === 0) return reportNoPayloads(only, changed);
 
   const { origin, close } = await startServer();
-  console.log(`Checking ${items.length} catalog payload(s) in headless Chrome...\n`);
+  console.log(
+    `Checking ${items.length} catalog payload(s) in headless Chrome (concurrency=${concurrency})...\n`,
+  );
   const browser = await launchVerifyBrowser();
   let failed = 0;
   try {
-    failed = await checkAll(browser, origin, items);
+    failed = await checkAll(browser, origin, items, concurrency);
   } finally {
     await browser.close();
     close();

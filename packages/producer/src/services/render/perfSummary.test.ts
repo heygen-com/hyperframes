@@ -218,21 +218,27 @@ describe("ObservedCaptureModes", () => {
   it("reads a pool's modes from its results and from the failure it threw", () => {
     const modes = new ObservedCaptureModes();
     modes.addPool([
-      { captureMode: "screenshot" },
-      { captureMode: "beginframe", frameCaptureMode: "beginframe" },
+      { captureMode: "screenshot", launchCaptureMode: "screenshot" },
+      {
+        captureMode: "drawelement",
+        frameCaptureMode: "drawelement",
+        launchCaptureMode: "beginframe",
+      },
     ]);
-    expect([...modes.frames]).toEqual(["beginframe"]);
+    expect([...modes.frames]).toEqual(["drawelement"]);
+    expect([...modes.launches]).toEqual(["beginframe"]);
     const failed = new ObservedCaptureModes();
     failed.addPool(
       new CaptureFailure({
         kind: "io",
         message: "pool failed",
-        sessionModes: ["screenshot"],
-        frameModes: [],
+        sessionModes: ["drawelement"],
+        frameModes: ["drawelement"],
+        launchModes: ["beginframe"],
       }),
     );
-    expect([...failed.sessions]).toEqual(["screenshot"]);
-    expect([...failed.frames]).toEqual([]);
+    expect([...failed.sessions]).toEqual(["drawelement"]);
+    expect([...failed.launches]).toEqual(["beginframe"]);
   });
 });
 

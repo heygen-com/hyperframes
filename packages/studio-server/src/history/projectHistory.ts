@@ -37,7 +37,9 @@ import { isWritableInProject, realFilePath } from "../helpers/safePath.js";
 import {
   STUDIO_SIGNATURE_MANIFEST_PATHS,
   affectsProjectSignature,
+  affectsProjectSignatureByName,
   listProjectFilesAsync,
+  listProjectFilesAtAsync,
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
@@ -53,6 +55,7 @@ import { HistoryRefusedError, inTheWay, notKept } from "./historyRefused.js";
 import {
   ID_PATH,
   isRecordedFolder,
+  mountPointOffThread,
   sameFolder,
   projectHistoryId,
   readId,
@@ -104,6 +107,7 @@ export interface ProjectHistoryOptions {
   budgetBytes?: number;
   /** A sweep or commit that a watcher or timer started failed. */
   onError?: (error: unknown) => void;
+  onHashProgress?: (bytesHashedSinceOpen: number) => void;
   /** How long an open waits for another process to close the same history (default 5 s). */
   ownerWaitMs?: number;
   /** How long the first copy waits on one file before leaving it owed (default 10 s), or that wait per file. */
@@ -111,10 +115,13 @@ export interface ProjectHistoryOptions {
   ownerUrl?: string;
   /** A CLI turn's window from an earlier open: writes since, within its idle limit, become the entry with its id. */
   closedWindow?: ClosedWindow;
-  closedWindowAfterOwnership?: () => ClosedWindow | undefined;
+  closedWindowAfterOwnership?: () => ClosedWindow | undefined | Promise<ClosedWindow | undefined>;
   undoScope?: "own" | "everyone";
   pruneGoneProjectsBudgetMs?: number;
   ignores?: (path: string) => boolean;
+  /** Host names changes (noteChange) and misses (noteUnseen: once watching, on restart, on a folder move); sweeps read
+   * those alone. Deliver pending events before a claim: one arriving later is filed after it, so undone first. */
+  watchesChanges?: boolean;
 }
 
 interface ClaimOptions {
@@ -184,6 +191,8 @@ export interface ProjectHistory {
   ): Promise<{ id: string } | null>;
   /** A watcher saw `path` change (project-relative or absolute). */
   noteChange(path: string): void;
+  /** The host's watcher may have missed a change (an error, overflow or nameless event): the next sweep reads all. */
+  noteUnseen(): void;
   list(): HistoryListItem[];
   /** Cmd+Z (back) and Cmd+Shift+Z (forward) over `who`'s own and outside changes, or all (undoScope everyone). */
   step(direction: "back" | "forward", who: HistoryWho, options?: Writing): Promise<HistoryResult>;
@@ -235,6 +244,7 @@ interface Group {
 
 /** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
 const RACY_MS = 2000;
+const NAMED_SWEEP_MAX = 512;
 const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
   `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
 const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
@@ -291,8 +301,34 @@ interface Adoption {
 const FIRST_COPY_SLOTS_IN_PROCESS = 4;
 let firstCopiesRunning = 0;
 const firstCopiesWaiting: (() => void)[] = [];
+let lastFirstCopyAt = 0;
+/** Copies waiting for a slot, by wait length, oldest first with when each queued: one timer per wait length. */
+const queuedFirstCopies = new Map<
+  number,
+  { timer: NodeJS.Timeout; owes: Map<() => void, number> }
+>();
 
-const firstCopyProgress = new Set<() => void>();
+function oweQueuedPastWait(ms: number): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued) return;
+  for (const [owe, queuedAt] of queued.owes) {
+    const left = Math.max(queuedAt, lastFirstCopyAt) + ms - performance.now();
+    if (left > 0) {
+      queued.timer = setTimeout(oweQueuedPastWait, left, ms);
+      return;
+    }
+    queued.owes.delete(owe);
+    owe();
+  }
+  queuedFirstCopies.delete(ms);
+}
+
+function leaveFirstCopyQueue(ms: number, owe: () => void): void {
+  const queued = queuedFirstCopies.get(ms);
+  if (!queued?.owes.delete(owe) || queued.owes.size) return;
+  clearTimeout(queued.timer);
+  queuedFirstCopies.delete(ms);
+}
 
 async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
   if (firstCopiesRunning < FIRST_COPY_SLOTS_IN_PROCESS) firstCopiesRunning += 1;
@@ -303,31 +339,31 @@ async function inFirstCopySlot<T>(copy: () => Promise<T>): Promise<T> {
     const next = firstCopiesWaiting.shift();
     if (next) next();
     else firstCopiesRunning -= 1;
-    for (const restart of firstCopyProgress) restart();
+    lastFirstCopyAt = performance.now();
   }
 }
 
-/** Owed `ms` after its read starts; while queued, `ms` after the last first copy that finished. */
+/** Owed `ms` after its read starts; while queued, `ms` after it queued or the last first copy finished. */
 function firstCopyOrOwed(copy: () => Promise<Copied>, ms: number) {
   let timer: NodeJS.Timeout | undefined;
   let settled = false;
   let owe = () => {};
   const owed = new Promise<"changing">((resolve) => (owe = () => resolve("changing")));
-  const restart = () => {
-    clearTimeout(timer);
-    if (!settled) timer = setTimeout(owe, ms);
-  };
-  firstCopyProgress.add(restart);
-  restart();
+  const queued = queuedFirstCopies.get(ms);
+  if (queued) queued.owes.set(owe, performance.now());
+  else
+    queuedFirstCopies.set(ms, {
+      timer: setTimeout(oweQueuedPastWait, ms, ms),
+      owes: new Map([[owe, performance.now()]]),
+    });
   const work = inFirstCopySlot(() => {
-    firstCopyProgress.delete(restart);
-    restart();
+    leaveFirstCopyQueue(ms, owe);
+    if (!settled) timer = setTimeout(owe, ms);
     return copy();
   });
   const result = Promise.race([work, owed]).finally(() => {
     settled = true;
     clearTimeout(timer);
-    firstCopyProgress.delete(restart);
   });
   return { work, result };
 }
@@ -403,6 +439,12 @@ function dropUnrecordedPaths(log: HistoryLog, ignores?: (path: string) => boolea
 
 const historyFiles = async (dir: string, ignores?: (path: string) => boolean) =>
   (await listProjectFilesAsync(dir)).filter((file) => isHistoryPath(file.path, ignores));
+const historyFilesAt = async (
+  dir: string,
+  paths: Iterable<string>,
+  ignores?: (path: string) => boolean,
+) =>
+  (await listProjectFilesAtAsync(dir, paths)).filter((file) => isHistoryPath(file.path, ignores));
 type ListedFile = ListedProjectFile;
 const COPY_LATER_ABOVE_BYTES = 1024 ** 2;
 const ADOPTION_SAVE_MS = 2000;
@@ -469,6 +511,7 @@ interface OpenedFolder {
   id: string | null;
   foldsCase: boolean;
   recorded: boolean;
+  mount: string | undefined;
 }
 
 async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder> {
@@ -477,8 +520,11 @@ async function readOpenedFolder(dir: string, home: string): Promise<OpenedFolder
     readIdOffThread(dir),
     ignoresCase(dir),
   ]);
-  const recorded = folder !== undefined && (await isRecordedFolder(home, folder));
-  return { folder, id, foldsCase, recorded };
+  const [recorded, mount] =
+    folder !== undefined
+      ? await Promise.all([isRecordedFolder(home, folder), mountPointOffThread(dir, folder)])
+      : [false, undefined];
+  return { folder, id, foldsCase, recorded, mount };
 }
 
 const blocks = (removed: string, added: string) =>
@@ -572,7 +618,7 @@ class TrackedFiles extends Map<string, Tracked> {
 class Engine {
   readonly dir: string;
   readonly foldsCase: boolean;
-  readonly folder: FolderIdentity & { dev: number };
+  readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
   readonly home: string;
   log: HistoryLog = { baseline: new Map(), entries: [], pins: new Set() };
@@ -600,6 +646,8 @@ class Engine {
   quietTimer: NodeJS.Timeout | undefined;
   maxTimer: NodeJS.Timeout | undefined;
   notedTimer: NodeJS.Timeout | null = null;
+  namedSinceLastSweep = new Set<string>();
+  nextSweepReadsAll = true;
   adoptionSaveTimer: NodeJS.Timeout | null = null;
   owesAdoptionSave = false;
   listeners = new Set<(entry: HistoryEntry) => void>();
@@ -609,6 +657,37 @@ class Engine {
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
+  readonly historyFilesAt = async (paths: Iterable<string>) => {
+    const listed = await historyFilesAt(this.dir, paths, this.options.ignores);
+    return this.foldsCase ? this.spelledOnDisk(listed) : listed;
+  };
+
+  /** On a disk where `A` and `a` are one name, each listed path as its folder spells it, once. */
+  async spelledOnDisk(listed: readonly ListedFile[]): Promise<ListedFile[]> {
+    const folders = new Map<string, Promise<Map<string, string>>>();
+    const spellingsIn = (folder: string) => {
+      let names = folders.get(folder);
+      if (!names) {
+        const read = readdir(join(this.dir, folder)).catch((error: unknown) => {
+          if (isMissingFolder(error)) return [] as string[];
+          throw error;
+        });
+        names = read.then((all) => new Map(all.map((name) => [this.nameKey(name), name])));
+        folders.set(folder, names);
+      }
+      return names;
+    };
+    const spelled = new Map<string, ListedFile>();
+    for (const file of listed) {
+      let path = "";
+      for (const segment of file.path.split("/")) {
+        const onDisk = (await spellingsIn(path)).get(this.nameKey(segment)) ?? segment;
+        path = path ? `${path}/${onDisk}` : onDisk;
+      }
+      spelled.set(this.nameKey(path), { ...file, path });
+    }
+    return [...spelled.values()];
+  }
   readonly recordsOnDisk = async (path: string) => {
     const { ignores } = this.options;
     if (!this.records(path)) return false;
@@ -625,14 +704,14 @@ class Engine {
     readonly options: ProjectHistoryOptions,
     readonly projectId: string,
     readonly blobs: BlobStore,
-    { folder, id, foldsCase, recorded }: OpenedFolder,
+    { folder, id, foldsCase, recorded, mount }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
     if (!folder || id !== projectId || !recorded) throw this.replaced();
-    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs };
+    this.folder = { dev: folder.dev, ino: folder.ino, birthtimeMs: folder.birthtimeMs, mount };
   }
 
   /** A path as the project's disk compares names: folded where `A` and `a` are one name. */
@@ -793,8 +872,10 @@ class Engine {
     await this.blobs.drop(uncopiedOnlyHashes(this.log, (hash) => this.blobs.size(hash)));
   }
 
+  realDir = "";
   hearWrites(): void {
     const realDir = realFilePath(this.dir);
+    this.realDir = realDir;
     this.stopHearing = onFileOverwritten((absPath, version, bytes) => {
       const after = hashOfVersion(version);
       if (!after || !affectsProjectSignature(realDir, absPath)) return;
@@ -842,7 +923,11 @@ class Engine {
   reopenClosedWindow(wentAheadOf: WentAhead["windows"]): void {
     const closed = this.options.closedWindow;
     if (!closed || this.log.entries.some((entry) => entry.id === closed.id)) return;
-    const { id, who, label, startedAt, lastWriteAt, idleMs } = closed;
+    const { id, who, label, idleMs } = closed;
+    if (who.kind !== "agent") return;
+    const notAheadOfNow = (time: number) => Math.min(time, this.now());
+    const startedAt = notAheadOfNow(closed.startedAt);
+    const lastWriteAt = notAheadOfNow(closed.lastWriteAt);
     const lastFileTime = closed.lastWriteFileTime;
     this.windows.push({
       id,
@@ -872,6 +957,7 @@ class Engine {
 
   async firstOpen(): Promise<void> {
     const sweptAt = this.now();
+    this.takeScope();
     const files = await this.historyFiles();
     const copied = files.filter((file) => file.size <= COPY_LATER_ABOVE_BYTES);
     const copies = copied.map((file) =>
@@ -898,6 +984,7 @@ class Engine {
     this.log.keepsLedger = true;
     this.persistLog();
     this.saveStatCache();
+    this.keepUntrusted(files, false);
     this.adoptMediaInBackground(
       [...owed, ...files.filter((file) => file.size > COPY_LATER_ABOVE_BYTES)],
       sweptAt,
@@ -1086,8 +1173,11 @@ class Engine {
         this.wentAhead.delete(file.path);
         this.oweAdoptionSave();
         if (!this.adopting.size) this.saveAdoption(true);
-        // The sweeps since open passed this file by: one more takes in any edit since the bytes were read.
-        if (fromOpen) this.sweepIn(0);
+        // The sweeps since the copy began passed this file by: one more takes in any change since its bytes were read.
+        if (fromOpen || this.options.watchesChanges) {
+          this.namedSinceLastSweep.add(file.path);
+          this.sweepIn(0);
+        }
         return "over";
       });
       return await record.finally(() => typeof copied === "object" && copied.release?.());
@@ -1128,6 +1218,7 @@ class Engine {
     this.tracked.set(path, { hash: start, stat: "" });
     this.log.baseline.set(path, start);
     this.oweAdoptionSave();
+    this.namedSinceLastSweep.add(path);
     this.sweepIn(0);
   }
 
@@ -1191,22 +1282,44 @@ class Engine {
   }
 
   /**
-   * Takes in every write since the last sweep and files each change to its writer. ponytail: always the whole
-   * project (a stat per file, a hash only when the stat moved); per-path sweeps if projects reach tens of thousands.
+   * Takes in every write since the last sweep and files each change to its writer: a stat per file, a hash only when
+   * the stat moved; the named paths alone when the host watches the folder and nothing may have been missed.
    */
   async sweep(
     asItStands: "every" | ReadonlySet<string> = new Set(),
     foundBy = Infinity,
+    reads: "named" | "all" = "all",
   ): Promise<void> {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
-    if ((await this.folderAnswer()) !== "here") return;
+    if ((await this.folderAnswer()) !== "here") {
+      this.nextSweepReadsAll = true;
+      return;
+    }
     const sweptAt = this.now();
-    const seen = (await this.historyFiles()).filter((file) => !this.adopting.has(file.path));
+    const { scope, listed } = await this.sweepListing(asItStands, reads);
+    try {
+      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt);
+      this.keepUntrusted(listed, waiting);
+    } catch (error) {
+      this.nextSweepReadsAll = true;
+      throw error;
+    }
+  }
+
+  async takeIn(
+    scope: Set<string> | null,
+    listed: ListedFile[],
+    asItStands: "every" | ReadonlySet<string>,
+    foundBy: number,
+    sweptAt: number,
+  ): Promise<boolean> {
+    const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
+    const inScope = scope && this.goneIfUnlisted(scope, seen);
     const removed = [...this.tracked.keys()]
-      .filter((path) => !present.has(path))
+      .filter((path) => !present.has(path) && (!inScope || inScope(path)))
       .map((path) => {
         const standing = this.standingAt(path);
         return { fileTime: standing ? fileTimeOf(standing.stat) : undefined, path, file: null };
@@ -1252,7 +1365,20 @@ class Engine {
       changed = true;
     }
     if (changed) this.saveStatCache();
+    return waiting;
+  }
+
+  /** A listed file whose stat history does not trust yet (mid-copy, emptied, still changing, racy) stays named. */
+  keepUntrusted(listed: readonly ListedFile[], waiting: boolean): void {
+    let racy = false;
+    if (this.options.watchesChanges)
+      for (const file of listed) {
+        if (this.tracked.get(file.path)?.stat === statOf(file)) continue;
+        this.namedSinceLastSweep.add(file.path);
+        racy ||= !this.adopting.has(file.path);
+      }
     if (waiting) this.sweepIn(SETTLE_MS);
+    else if (racy) this.sweepIn(RACY_MS);
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
@@ -1325,7 +1451,7 @@ class Engine {
     { coalesceKey, idleMs, overwrote = {}, targets = [] }: ClaimOptions,
     pending: string[] = [],
   ): Promise<{ id: string } | null> {
-    await this.sweep(new Set(paths.map((path) => this.logPath(path))));
+    await this.sweep(new Set(paths.map((path) => this.logPath(path))), Infinity, "named");
     const taken = await this.takeClaimed(who, paths, overwrote);
     this.markWentAhead(pending);
     if (!taken.length && pending.length) return this.claimUnseen(who, label, pending);
@@ -1577,7 +1703,10 @@ class Engine {
     this.holdUnseen(group);
     if (!group.changes.size && !this.keepsEmpty(extra)) return null;
     const pending = this.pendingEntry(group);
-    const endedAt = Math.max(pending.endedAt, this.log.entries.at(-1)?.endedAt ?? 0);
+    const endedAt = Math.max(
+      pending.endedAt,
+      Math.min(this.log.entries.at(-1)?.endedAt ?? 0, this.now()),
+    );
     const entry = keepTargetsOfItsFiles({ ...pending, endedAt, ...extra });
     this.log.entries.push(entry);
     try {
@@ -1649,17 +1778,84 @@ class Engine {
 
   /** A watcher saw a write: one sweep per burst takes it in (a deleted folder is reported by its name alone). */
   noteChange(path: string): void {
-    const absolute = resolve(this.dir, path);
-    if (this.notedTimer || !affectsProjectSignature(this.dir, absolute)) return;
-    if (!this.records(relative(this.dir, absolute).split(sep).join("/"))) return;
+    const named = this.projectPathOf(path);
+    if (named === "") return this.noteUnseen();
+    if (named === null) return;
+    const names = [...KEPT_HIDDEN_PATHS].filter((kept) => kept.startsWith(`${named}/`));
+    if (affectsProjectSignatureByName(this.dir, join(this.dir, named)) && this.records(named))
+      names.push(named);
+    if (!names.length) return;
+    for (const name of names) this.namedSinceLastSweep.add(name);
     this.sweepIn(20);
   }
 
+  /** `path` relative to the project ("" for the folder), as its own path or its real one names it; null outside. */
+  projectPathOf(path: string): string | null {
+    for (const root of [this.dir, this.realDir].filter(Boolean)) {
+      const inside = relative(root, resolve(root, path));
+      if (!inside.startsWith("..") && !isAbsolute(inside)) return inside.split(sep).join("/");
+    }
+    return null;
+  }
+
+  noteUnseen(): void {
+    this.nextSweepReadsAll = true;
+    this.sweepIn(20);
+  }
+
+  async sweepListing(
+    asItStands: "every" | ReadonlySet<string>,
+    reads: "named" | "all",
+  ): Promise<{ scope: Set<string> | null; listed: ListedFile[] }> {
+    if (reads === "all") this.nextSweepReadsAll = true;
+    const scope = this.takeScope();
+    if (scope && asItStands !== "every") for (const path of asItStands) scope.add(path);
+    const namedRead = scope && (await this.historyFilesAt(scope).catch(() => null));
+    if (namedRead) return { scope, listed: namedRead };
+    try {
+      return { scope: null, listed: await this.historyFiles() };
+    } catch (error) {
+      this.nextSweepReadsAll = true;
+      throw error;
+    }
+  }
+
+  takeScope(): Set<string> | null {
+    // ponytail: past this many names one walk of the folder costs less than a stat per name.
+    const many = this.namedSinceLastSweep.size > NAMED_SWEEP_MAX;
+    const scope = this.nextSweepReadsAll || many ? null : this.namedSinceLastSweep;
+    this.namedSinceLastSweep = new Set();
+    if (!scope) this.nextSweepReadsAll = !this.options.watchesChanges;
+    return scope;
+  }
+
+  goneIfUnlisted(
+    scope: ReadonlySet<string>,
+    listed: readonly ListedFile[],
+  ): (path: string) => boolean {
+    const named = new Set([...scope].map((path) => this.nameKey(path)));
+    const foldersOfListed = new Set<string>();
+    for (const file of listed)
+      for (let key = this.nameKey(file.path); key.includes("/"); )
+        foldersOfListed.add((key = key.slice(0, key.lastIndexOf("/"))));
+    return (path) => {
+      if (foldersOfListed.has(this.nameKey(path))) return true;
+      for (let key = this.nameKey(path); key; key = key.slice(0, Math.max(0, key.lastIndexOf("/"))))
+        if (named.has(key)) return true;
+      return false;
+    };
+  }
+
+  notedDue = 0;
   sweepIn(ms: number): void {
-    if (this.notedTimer || this.closed) return;
+    if (this.closed) return;
+    const due = Date.now() + ms;
+    if (this.notedTimer && this.notedDue <= due) return;
+    clearTimeout(this.notedTimer ?? undefined);
+    this.notedDue = due;
     this.notedTimer = setTimeout(() => {
       this.notedTimer = null;
-      this.background(() => this.sweep());
+      this.background(() => this.sweep(new Set(), Infinity, "named"));
     }, ms);
     this.notedTimer.unref?.();
   }
@@ -2106,6 +2302,9 @@ class Engine {
           if (!queued) this.countAsked(named, -1);
         }
       },
+      noteUnseen: () => {
+        if (!this.closed) this.noteUnseen();
+      },
       noteChange: (path) => {
         if (!this.closed) this.noteChange(path);
       },
@@ -2218,14 +2417,30 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
   if (!(await statOffThread(options.projectDir)))
     throw new HistoryClosedError(`${options.projectDir} is gone or now another project.`);
   const projectId = await projectHistoryId(options.projectDir, options.historyRoot);
+  let report = options.onHashProgress;
+  let bytesHashed = 0;
+  const onBytes = (count: number) => {
+    if (!report || !count) return;
+    bytesHashed += count;
+    try {
+      const result: unknown = report(bytesHashed);
+      if (result !== undefined) void Promise.resolve(result).catch(() => {});
+    } catch {}
+  };
+  const stopReporting = () => {
+    report = undefined;
+  };
   const release = await takeHistoryOwnership(
     join(options.historyRoot, projectId),
     options.ownerWaitMs ?? 5000,
     options.ownerUrl,
   );
   try {
-    const blobs = await openBlobStore(join(options.historyRoot, projectId, "blobs"));
-    const closedWindow = options.closedWindowAfterOwnership?.() ?? options.closedWindow;
+    const blobs = await openBlobStore(
+      join(options.historyRoot, projectId, "blobs"),
+      report && onBytes,
+    );
+    const closedWindow = (await options.closedWindowAfterOwnership?.()) ?? options.closedWindow;
     const opened = await readOpenedFolder(
       resolve(options.projectDir),
       join(options.historyRoot, projectId),
@@ -2242,9 +2457,10 @@ export async function openProjectHistory(options: ProjectHistoryOptions): Promis
     const api = engine.api();
     return {
       ...api,
-      close: () => api.close().finally(endPrune).finally(release),
+      close: () => api.close().finally(stopReporting).finally(endPrune).finally(release),
     };
   } catch (error) {
+    stopReporting();
     await release();
     throw error;
   }

@@ -599,7 +599,7 @@ describe("registerThumbnailRoutes", () => {
     expect(adapter.generateThumbnail).toHaveBeenCalledTimes(2);
   });
 
-  it("prunes expired and over-budget files without touching protected work", () => {
+  it("prunes expired and over-budget files without touching protected work", async () => {
     const cacheDir = mkdtempSync(join(tmpdir(), "hf-thumbnail-cache-test-"));
     tempProjectDirs.push(cacheDir);
     const expiredPath = join(cacheDir, "expired.jpg");
@@ -614,7 +614,7 @@ describe("registerThumbnailRoutes", () => {
     truncateSync(protectedPath, 400 * 1024 * 1024);
     truncateSync(overflowPath, 200 * 1024 * 1024);
 
-    pruneThumbnailCache(cacheDir, new Set([protectedPath]), now);
+    await pruneThumbnailCache(cacheDir, new Set([protectedPath]), now);
 
     expect(existsSync(expiredPath)).toBe(false);
     expect(existsSync(protectedPath)).toBe(true);

@@ -24,7 +24,7 @@ import { isObject, listOf, objectOf, round } from "./json.js";
 import { lightGrid } from "./fit.js";
 import { loadTranscript } from "../whisper/normalize.js";
 import { copyOver, folderIn, freshFolder, isOwnFile, makeFile } from "./output.js";
-import { Refused } from "./refused.js";
+import { Refused, type RefusalKind } from "./refused.js";
 import type { Word } from "./words.js";
 
 const execFileAsync = promisify(execFile);
@@ -32,8 +32,8 @@ const MAX_SECONDS = 300;
 const FPS = 30;
 const RUN_LIMIT_MS = { ffmpeg: 10 * 60_000, ffprobe: 30_000 };
 
-export const refuse = (text: string): never => {
-  throw new Refused(text);
+export const refuse = (text: string, kind?: RefusalKind): never => {
+  throw new Refused(text, kind);
 };
 
 export async function exec(
@@ -42,7 +42,7 @@ export async function exec(
   cwd?: string,
 ): Promise<{ stdout: Buffer; stderr: string }> {
   const path = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
-  if (!path) throw new Refused(`${bin} is not installed: Auto needs it`);
+  if (!path) throw new Refused(`${bin} is not installed: Auto needs it`, "no_tool");
   const { stdout, stderr } = await execFileAsync(path, args, {
     cwd,
     timeout: RUN_LIMIT_MS[bin],
@@ -55,7 +55,7 @@ export async function exec(
 
 export function clipReadArgs(bin: "ffmpeg" | "ffprobe", path: string): string[] {
   const tool = bin === "ffmpeg" ? findFFmpeg() : findFFprobe();
-  if (!tool) return refuse(`${bin} is not installed: Auto needs it`);
+  if (!tool) return refuse(`${bin} is not installed: Auto needs it`, "no_tool");
   return mediaInputArgs(tool, path, { playlists: true });
 }
 
@@ -109,7 +109,7 @@ export interface Clip {
 /** The person's clip in the project's index.html: the one Desktop marked, else the first video; `want` names it. */
 export async function clipOf(project: string, want?: string): Promise<Clip> {
   const page = await readFile(join(project, "index.html"), "utf8").catch(() =>
-    refuse(`${project} has no index.html: Auto needs a project with the clip in it.`),
+    refuse(`${project} has no index.html: Auto needs a project with the clip in it.`, "no_page"),
   );
   const videos = [...page.matchAll(/<video\b[^>]*>/g)].map((m) => m[0]);
   const rawSrcOf = (tag: string) => /\ssrc="([^"]+)"/.exec(tag)?.[1] ?? "";
@@ -125,6 +125,7 @@ export async function clipOf(project: string, want?: string): Promise<Clip> {
       wanted
         ? `index.html does not play ${want}: Auto needs the clip on the timeline.`
         : "index.html has no video: Auto needs the person's clip on the timeline.",
+      "no_clip_on_page",
     );
   const src = srcOf(tag);
   return { tag, ...(await probed(await clipFile(project, rawSrcOf(tag), src), src)) };
@@ -142,17 +143,22 @@ async function holdsFile(project: string, file: string): Promise<boolean> {
 async function clipFile(project: string, rawSrc: string, src: string): Promise<string> {
   const path = REMOTE_OR_INLINE_SRC.test(rawSrc) ? null : projectLocalFile(project, rawSrc);
   if (!path || !(await holdsFile(project, path)) || !(await stat(path)).isFile())
-    return refuse(`${src} is not a file in the project: Auto takes a clip that sits inside it.`);
+    return refuse(
+      `${src} is not a file in the project: Auto takes a clip that sits inside it.`,
+      "clip_outside",
+    );
   try {
     assertLiteralMediaInput(path);
   } catch (error) {
     return refuse(
       `${src} cannot be read as a clip: ${error instanceof Error ? error.message : String(error)}`,
+      "unreadable_clip",
     );
   }
   if (!(await readableAsMediaWithinProbeLimit(path)))
     return refuse(
       `${src} is not a video file: a document, or a playlist naming files outside its folder.`,
+      "not_video",
     );
   return path;
 }
@@ -172,7 +178,7 @@ async function probed(path: string, src: string): Promise<Omit<Clip, "tag">> {
   const told = objectOf(JSON.parse(stdout.toString()));
   const streams = listOf(told.streams).filter(isObject);
   const video = streams.find((s) => s.codec_type === "video");
-  if (!video) return refuse(`${src} has no picture.`);
+  if (!video) return refuse(`${src} has no picture.`, "no_picture");
   const turned = listOf(video.side_data_list).some(
     (d) => Math.abs(Number(objectOf(d).rotation ?? 0)) % 180 === 90,
   );
@@ -181,7 +187,10 @@ async function probed(path: string, src: string): Promise<Omit<Clip, "tag">> {
     : [Number(video.width), Number(video.height)];
   const seconds = round(Number(objectOf(told.format).duration));
   if (seconds > MAX_SECONDS)
-    refuse(`Auto takes a clip of up to ${MAX_SECONDS / 60} minutes; this is ${seconds} s.`);
+    refuse(
+      `Auto takes a clip of up to ${MAX_SECONDS / 60} minutes; this is ${seconds} s.`,
+      "too_long",
+    );
   return {
     src,
     path,
@@ -208,11 +217,15 @@ export async function wordsOf(
     await transcribe(clip.path, awayFromCompositions).catch((error: unknown) =>
       refuse(
         `The clip could not be transcribed: ${String(error instanceof Error ? error.message : error).slice(-400)}`,
+        "no_transcript",
       ),
     );
     const written = join(awayFromCompositions, "transcript.json");
     if (!isOwnFile(written))
-      return refuse("The clip could not be transcribed: no transcript was written.");
+      return refuse(
+        "The clip could not be transcribed: no transcript was written.",
+        "no_transcript",
+      );
     await copyOver(written, kept);
   } finally {
     await rm(awayFromCompositions, { recursive: true, force: true });
@@ -525,7 +538,7 @@ let hardware = process.platform === "darwin";
 
 const SENT_TAIL = 0.5;
 
-/** `start` to a little past `end` at 720 px short side for HeyGen's cut-out; its first frame is `start`, so no trim. */
+/** `start` to a little past `end` at 720 px short side, on cutOf's 30 fps grid: cut-out frame n is footage frame n. */
 export async function storedCut(
   p: { start: number; end: number },
   clip: Clip,
@@ -537,7 +550,7 @@ export async function storedCut(
         ...["-v", "error", "-y", ...(decode ?? []), "-ss", String(round(p.start, 3))],
         ...["-t", String(round(p.end + SENT_TAIL - p.start, 3))],
         ...[...clipReadArgs("ffmpeg", clip.path), "-i", clip.path],
-        ...["-map", "0:v:0", "-vf", SENT_SIZE, ...(codec ?? [])],
+        ...["-map", "0:v:0", "-vf", SENT_SIZE, "-r", String(FPS), ...(codec ?? [])],
         ...["-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", part],
       ]),
     );

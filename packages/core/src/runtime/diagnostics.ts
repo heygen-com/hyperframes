@@ -109,6 +109,22 @@ function isCompositionFrame(frame: string): boolean {
   );
 }
 
+export function hasFrameLocation(frame: string): boolean {
+  if (frame.includes("://")) return true;
+  const end = frame.endsWith(")") ? frame.length - 1 : frame.length;
+  let i = end - 1;
+  while (i >= 0 && frame.charCodeAt(i) >= 48 && frame.charCodeAt(i) <= 57) i--;
+  return i < end - 1 && i >= 0 && frame.charCodeAt(i) === 58;
+}
+
+function selectStartupErrorFrames(frames: string[]): string[] {
+  const selected = frames.slice(0, 3);
+  for (const extra of [frames.find(hasFrameLocation), frames.find(isCompositionFrame)]) {
+    if (extra && !selected.includes(extra)) selected.push(extra);
+  }
+  return selected;
+}
+
 function startupErrorStack(error: Error, header: string): string {
   try {
     const stack = error.stack;
@@ -120,9 +136,7 @@ function startupErrorStack(error: Error, header: string): string {
       .split(/[\r\n]+/)
       .map((line) => line.trim().replace(/\s+/g, " "))
       .filter((line) => /^at\s+\S/.test(line) || /^[^@]*@.+:\d+(?::\d+)?$/.test(line));
-    const selected = frames.slice(0, 3);
-    const composition = frames.find(isCompositionFrame);
-    if (composition && !selected.includes(composition)) selected.push(composition);
+    const selected = selectStartupErrorFrames(frames);
     return selected.length ? ` [thrown at: ${selected.join(" <- ")}]` : "";
   } catch (err) {
     swallow("runtime.startupError.stack", err);

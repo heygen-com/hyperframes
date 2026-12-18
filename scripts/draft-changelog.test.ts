@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -341,6 +341,120 @@ describe("drafting from a checkout that is behind", () => {
       assert.match(run, /merged before the cut/i);
       assert.match(run, /merged after the cut was dropped/i);
       assert.match(run, /compare\/v0\.0\.1\.\.\.v0\.0\.3/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  // fails without the fix: a commit merged after a release's cut shipped in it but was never in its notes.
+  it("adds the commits merged after the last release's cut to that release's notes and changelog entry", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const repo = join(dir, "repo");
+      git(dir, "init", "-b", "main", repo);
+      land(repo, "chore: release v0.0.1 (#0)");
+      git(repo, "tag", "v0.0.1");
+      land(repo, "feat: listed in the notes (#1)");
+      const listed = git(repo, "rev-parse", "HEAD");
+      land(repo, "fix(core): merged after the cut (#2)");
+      const late = git(repo, "rev-parse", "HEAD");
+      const notes = `# HyperFrames v0.0.2\n\nSummary.\n\n## Features\n\n- listed ([x](/commit/${listed}))\n`;
+      const entry = (body: string) =>
+        `<Update\n  label="HyperFrames v0.0.2"\n>\n${body}\n\n[View the full commit range](https://x/compare/v0.0.1...v0.0.2).\n</Update>\n`;
+      const marker =
+        "{/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}";
+      mkdirSync(join(repo, "releases"));
+      mkdirSync(join(repo, "docs"));
+      writeFileSync(join(repo, "releases", "v0.0.2.md"), notes);
+      writeFileSync(join(repo, "docs", "changelog.mdx"), `${marker}\n\n${entry("Summary.")}`);
+      git(repo, "add", ".");
+      git(repo, "commit", "-m", "chore: release v0.0.2 (#3)");
+      git(repo, "tag", "v0.0.2");
+      land(repo, "feat: for the next release (#4)");
+      cpSync(join(import.meta.dirname, "."), join(repo, "scripts"), { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+      const draft = () =>
+        execFileSync(
+          process.execPath,
+          [
+            "--import",
+            import.meta.resolve("tsx"),
+            "scripts/draft-changelog.ts",
+            "0.0.3",
+            "--to",
+            "HEAD",
+            "--write",
+            "--date",
+            "2026-12-08",
+          ],
+          { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+        );
+
+      draft();
+      const previous = readFileSync(join(repo, "releases", "v0.0.2.md"), "utf-8");
+      assert.ok(previous.startsWith(notes.trimEnd()), "the reviewed notes stay as written");
+      assert.match(
+        previous,
+        /\n## Also in this release\n\n- \*\*Core:\*\* Merged after the cut \(/,
+      );
+      assert.ok(previous.includes(`/commit/${late})`));
+      const changelog = readFileSync(join(repo, "docs", "changelog.mdx"), "utf-8");
+      const old = changelog.slice(changelog.indexOf('label="HyperFrames v0.0.2"'));
+      assert.match(
+        old,
+        /## Also in this release\n\n- \*\*Core:\*\* Merged after the cut[^\n]*\n\n\[View the full commit range\]/,
+      );
+      const next = readFileSync(join(repo, "releases", "v0.0.3.md"), "utf-8");
+      assert.match(next, /For the next release/);
+      assert.ok(!next.includes(late), "the late commit is credited to the release it shipped in");
+
+      draft();
+      assert.equal(
+        readFileSync(join(repo, "releases", "v0.0.2.md"), "utf-8"),
+        previous,
+        "once only",
+      );
+      assert.equal(readFileSync(join(repo, "docs", "changelog.mdx"), "utf-8"), changelog);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("drafts as before when the last release has no notes file to add to", () => {
+    const dir = mkdtempSync(join(tmpdir(), "draft-changelog-"));
+    try {
+      const repo = join(dir, "repo");
+      git(dir, "init", "-b", "main", repo);
+      land(repo, "chore: release v0.0.1 (#0)");
+      git(repo, "tag", "v0.0.1");
+      land(repo, "fix: merged after the cut (#1)");
+      land(repo, "chore: release v0.0.2 (#2)");
+      git(repo, "tag", "v0.0.2");
+      land(repo, "feat: for the next release (#3)");
+      mkdirSync(join(repo, "docs"));
+      writeFileSync(
+        join(repo, "docs", "changelog.mdx"),
+        "{/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}\n",
+      );
+      cpSync(join(import.meta.dirname, "."), join(repo, "scripts"), { recursive: true });
+      writeFileSync(join(repo, "package.json"), '{"type":"module"}');
+
+      execFileSync(
+        process.execPath,
+        [
+          "--import",
+          import.meta.resolve("tsx"),
+          "scripts/draft-changelog.ts",
+          "0.0.3",
+          "--to",
+          "HEAD",
+          "--write",
+        ],
+        { cwd: repo, encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"] },
+      );
+      assert.match(
+        readFileSync(join(repo, "releases", "v0.0.3.md"), "utf-8"),
+        /For the next release/,
+      );
+      assert.throws(() => readFileSync(join(repo, "releases", "v0.0.2.md")), { code: "ENOENT" });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

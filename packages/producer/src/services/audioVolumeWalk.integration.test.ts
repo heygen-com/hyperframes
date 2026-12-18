@@ -338,6 +338,93 @@ describe("audio volume sampling with clips that share a walk", () => {
     }
   }, 60_000);
 
+  const SAME_WINDOW: Clip[] = ["a", "b", "c"].map((id) => ({ id, start: 0, end: 4 }));
+  const stillShadowed = (page: Page) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("audio")]
+        .filter((el) => Object.getOwnPropertyDescriptor(el, "volume"))
+        .map((el) => el.id),
+    );
+
+  // Fails without the fix: the first clip's restore throws and the clips after it stay shadowed.
+  it("puts every clip's volume back when a page writes a non-number volume", async () => {
+    const timeline = `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const wordBelowFull = (v) => (Number(v) > 0.9 ? v : "loud");
+      tl.to("#a", { volume: 0.5, duration: 1, modifiers: { volume: wordBelowFull } }, 1);
+      return tl;
+    })()`;
+    const page = await openFixture(browser, timeline, SAME_WINDOW, {});
+    try {
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+      ).rejects.toThrow(/non-finite/);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // Fails without the fix: one restore that throws stops the loop, and the last clip stays shadowed.
+  // Only #a is tweened, so the walk never writes b and the refusal is first met when b is put back.
+  it("puts every clip's volume back when one restore throws", async () => {
+    const timeline = `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const thenRefuseB = (v) => { window.__refuseB = true; return v; };
+      tl.to("#a", { volume: 0.5, duration: 1, modifiers: { volume: thenRefuseB } }, 1);
+      return tl;
+    })()`;
+    const page = await openFixture(browser, timeline, SAME_WINDOW, {});
+    try {
+      await page.evaluate(() => {
+        const native = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")!;
+        Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+          ...native,
+          set(this: HTMLMediaElement, value: number) {
+            const refuse = (window as unknown as { __refuseB?: boolean }).__refuseB;
+            if (refuse && this.id === "b") throw new Error("b refuses its volume");
+            native.set!.call(this, value);
+          },
+        });
+      });
+      await expect(
+        discoverAudioVolumeAutomationFromTimeline(page, ["a", "b", "c"], DURATION, FPS),
+      ).rejects.toThrow(/b refuses its volume/);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  }, 60_000);
+
+  // Fails without the fix: the stand-in keeps the refused value, and the probe throws at the end.
+  it("keeps a clip's volume when the page catches its own refused write", async () => {
+    const timeline = (badWrite: string) => `(() => {
+      const tl = gsap.timeline({ paused: true });
+      const withABadWrite = (v) => { try { ${badWrite} } catch {} return v; };
+      tl.to("#a", { volume: 0.4, duration: 1, modifiers: { volume: withABadWrite } }, 0);
+      return tl;
+    })()`;
+    const page = await openFixture(
+      browser,
+      timeline('document.getElementById("b").volume = "loud";'),
+      SAME_WINDOW,
+      {},
+    );
+    const withoutTheWrite = await openFixture(browser, timeline(""), SAME_WINDOW, {});
+    try {
+      const ids = ["a", "b", "c"];
+      const actual = await discoverAudioVolumeAutomationFromTimeline(page, ids, DURATION, FPS);
+      expect(actual).toEqual(
+        await discoverAudioVolumeAutomationFromTimeline(withoutTheWrite, ids, DURATION, FPS),
+      );
+      expect(actual.map((clip) => clip.id)).toEqual(["a"]);
+      expect(await stillShadowed(page)).toEqual([]);
+    } finally {
+      await withoutTheWrite.close();
+      await page.close();
+    }
+  }, 60_000);
+
   it("gives the per-clip walk's keyframes on generated pages the per-clip walk can finish", async () => {
     const random = seededRandom(20261207);
     let sharedWalks = 0;

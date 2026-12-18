@@ -1,7 +1,7 @@
 // A run's work folder: what each step reads of the steps before it. Every step is a command of its own (the server runs
 // them one at a time, with the model calls in between), so what they share is written here, never held in memory.
 import { execFile } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, readFile } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
@@ -21,12 +21,14 @@ import {
   writeOver,
 } from "./output.js";
 import { Refused } from "./refused.js";
+import { fileBelow } from "./fileBelow.js";
 import { type Json, type JsonObject, listOf, objectOf, readJson, round } from "./json.js";
 import { type Effect, type LibraryVersion, libraryVersion, pool } from "./library.js";
 import { isMotion, type Motion, readHeads, readMotion } from "./motion.js";
 import { BRAND_FILE, type Brand, brandOf, ownStyle } from "./brand.js";
 import { type Placed, type Style, stylesFrom } from "./plan.js";
 import { isCaption, type Preset, presetAt } from "./preset.js";
+import { useTemplates } from "./sameOrigin.js";
 import type { Word } from "./words.js";
 
 // Stages that wait on a model's answer: a round whose only stages going are these can move no further on its own.
@@ -61,6 +63,9 @@ export class Work {
     readonly onStatus: (message: string) => void = () => {},
   ) {
     useProjectFolders(state.project, dir);
+    useTemplates(state.project, async () =>
+      [...(await this.effects()).values()].map((one) => one.template),
+    );
   }
 
   static async create(
@@ -85,7 +90,10 @@ export class Work {
     const at = resolve(workFolder(project ?? process.cwd(), dir, { byCurrentFolder: !project }));
     const stateFile = ownOrMissing(join(at, "state.json"));
     const given = await readJson(stateFile).catch(() =>
-      refuse(`${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`),
+      refuse(
+        `${dir} is not an Auto work folder: run \`hyperframes auto read\` first.`,
+        "work_folder",
+      ),
     );
     const state = objectOf(given);
     const root = project === undefined ? keptProject(at, state.project) : resolve(project);
@@ -107,6 +115,10 @@ export class Work {
   }
 
   file(name: string): string {
+    if (!fileBelow(this.dir, name))
+      throw new Refused(
+        `${JSON.stringify(name)} is not a file inside the work folder ${this.dir}.`,
+      );
     return join(this.dir, name);
   }
 
@@ -216,6 +228,7 @@ export class Work {
       if (style && !this.presetKept)
         throw new Refused(
           `There is no style ${style} in the library: ${join(this.state.library, "presets", style, "preset.json")} is not there.`,
+          "no_style",
         );
     }
     return this.presetKept;
@@ -319,6 +332,10 @@ function keptLibrary(project: string, named: Json | undefined): string {
     );
   const library = resolve(project, named);
   refuseLinksBelow(project, library);
+  if (!statSync(library, { throwIfNoEntry: false })?.isDirectory())
+    throw new Error(
+      "the library in the work folder's state.json is not a folder; give the library with --library",
+    );
   return library;
 }
 

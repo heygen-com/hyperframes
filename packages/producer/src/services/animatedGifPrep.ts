@@ -11,7 +11,12 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { parseAnimatedGifMetadata, type AnimatedGifMetadata } from "@hyperframes/core";
+import {
+  GIF_VIDEO_ATTR,
+  markAuthoredGifs,
+  parseAnimatedGifMetadata,
+  type AnimatedGifMetadata,
+} from "@hyperframes/core";
 import {
   DEFAULT_VP9_CPU_USED,
   isPrivateUnderAssetRoots,
@@ -19,7 +24,10 @@ import {
   renameWithRetry,
   urlInputArgs,
 } from "@hyperframes/engine";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  existingInAnyUnicodeForm,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 import { isHttpUrl } from "../utils/urlDownloader.js";
 import { escapesAssetRoot, outsideAssetRefusal } from "../utils/paths.js";
 import { encoderFailureError } from "./render/encoderInterruption.js";
@@ -131,7 +139,15 @@ export function resolveLocalImageSourcePath(
     ((!escapesAssetRoot(candidate, assetRoot) &&
       outsideAssetRefusal(options.projectDir, candidate) !== "blocklisted") ||
       !escapesAssetRoot(candidate, options.downloadDir));
-  return candidates.find((candidate) => allowed(candidate) && existsSync(candidate)) ?? null;
+  const asWritten = candidates.find((candidate) => allowed(candidate) && existsSync(candidate));
+  if (asWritten) return asWritten;
+  const roots = [options.projectDir, options.downloadDir];
+  for (const [at, candidate] of candidates.entries()) {
+    if (!allowed(candidate)) continue;
+    const found = existingInAnyUnicodeForm(roots[at]!, candidate);
+    if (found && allowed(found)) return found;
+  }
+  return null;
 }
 
 function isUsableFile(path: string): boolean {
@@ -411,6 +427,7 @@ function replaceImageWithVideo(input: {
   video.setAttribute("preload", "auto");
   video.setAttribute("data-has-audio", "false");
   video.setAttribute("data-hf-prepared-gif", "true");
+  video.setAttribute(GIF_VIDEO_ATTR, input.outputSrc);
   if (input.loop) {
     video.setAttribute("loop", "");
   } else {
@@ -429,6 +446,7 @@ export async function prepareAnimatedGifInputs(
   const outputSrcPrefix = normalizeRelPath(options.outputSrcPrefix ?? PREPARED_GIF_SUBDIR);
   const cacheDir = options.cacheDir ?? outputDir;
   const { document } = parseHTML(html);
+  const marked = markAuthoredGifs(document);
   const preparedAssets = new Map<string, string>();
   const preparedGifs: PreparedAnimatedGif[] = [];
   const images = Array.from(document.querySelectorAll("img[src]"));
@@ -486,7 +504,7 @@ export async function prepareAnimatedGifInputs(
   }
 
   return {
-    html: preparedGifs.length > 0 ? document.toString() : html,
+    html: marked ? document.toString() : html,
     preparedAssets,
     preparedGifs,
   };

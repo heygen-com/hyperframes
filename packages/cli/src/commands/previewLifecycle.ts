@@ -24,6 +24,7 @@ import { terminalText } from "@hyperframes/core";
 import { namedCacheDir } from "@hyperframes/core/cache-dir";
 import type { BrowserGpuMode } from "../browser/gpuPolicy.js";
 import { windowsLocalAppData } from "../utils/windowsAppData.js";
+import { projectEnvForChild } from "../utils/dotEnv.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
@@ -322,7 +323,7 @@ function spawnDetachedPreview(
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: process.env,
+        env: projectEnvForChild(),
       },
     );
   } finally {

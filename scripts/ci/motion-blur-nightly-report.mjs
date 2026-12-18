@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// motion-blur-nightly-report.mjs --failures <dir> --generated-result <result> --date <YYYY-MM-DD> ...
+// motion-blur-nightly-report.mjs --failures <dir> --generated-result <result> --date <YYYY-MM-DD> [--gh <path>] ...
 // Reads the nightly's per-job failure files and opens the issues, warnings and summary they call for.
 import { spawnSync } from "node:child_process";
 import {
@@ -285,10 +285,10 @@ export function report(options) {
   fileIssues({ ...options, failing });
 }
 
-function gh(args) {
-  const result = spawnSync("gh", args, { encoding: "utf8", maxBuffer: 1 << 26 });
+const ghAt = (bin) => (args) => {
+  const result = spawnSync(bin, args, { encoding: "utf8", maxBuffer: 1 << 26 });
   return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
-}
+};
 
 function readFlags(argv) {
   const values = {};
@@ -308,6 +308,7 @@ function parseArgs(argv) {
     "run-url": "",
     "max-issues": DEFAULTS.maxIssues,
     "systemic-above": DEFAULTS.systemicAbove,
+    gh: "gh",
     date: new Date().toISOString().slice(0, 10),
     ...readFlags(argv),
   };
@@ -320,7 +321,7 @@ function parseArgs(argv) {
     summaryFile: flags.summary,
     maxIssues: Number(flags["max-issues"]),
     systemicAbove: Number(flags["systemic-above"]),
-    gh,
+    gh: ghAt(flags.gh),
     log: (line) => console.log(line),
   };
 }

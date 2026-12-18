@@ -227,6 +227,20 @@ describe("useRenderClipContent", () => {
     expect(audioUrlOf(remote())).toEqual(["", undefined]);
   });
 
+  it("builds no waveform URL for a src on another origin that imitates the preview route", () => {
+    const content = renderClipContent({
+      id: "talk",
+      tag: "audio",
+      start: 0,
+      duration: 4,
+      track: 1,
+      src: "http://other.test/api/projects/my-project/preview/x%2F..%2F..%2F..%2Fapi%2Fother.mp3",
+    });
+    expect(isValidElement<{ waveformUrl?: string }>(content) && content.props.waveformUrl).toBe(
+      undefined,
+    );
+  });
+
   it("routes root-relative iframe media back through the active project", () => {
     usePlayerStore.setState({ thumbnailMode: "adaptive" });
     const resolvedRootMedia = `${window.location.origin}/assets/clip.mp4`;

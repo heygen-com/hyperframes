@@ -1,11 +1,16 @@
 import {
+  closeSync,
+  constants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   rmSync,
   writeFileSync,
+  type Stats,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { ownerRecordState, processOwnerRecord, type OwnerRecord } from "@hyperframes/engine";
@@ -13,6 +18,7 @@ import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
 import { createStagingDir, toWin32LongPath } from "@hyperframes/core/atomic-file";
 
 const OWNER_FILE = "owner.json";
+const OWNER_RECORD_MAX_BYTES = 64 * 1024;
 /** Where a staging dir parks the previous output while swapping in the new one. */
 export const TRANSACTION_BACKUP = "backup";
 /** A `--debug` render's work dir, named by its job id. */
@@ -25,15 +31,32 @@ export function createOwnedRenderDir(prefix: string): string {
   return dir;
 }
 
-/** "gone" only for an owner in this pid scope that has exited; "none" when there is no owner file, else "unknown". */
+/** "gone" only for an owner in this pid scope that has exited; "none" when there is no owner file, else "unknown". A
+ * pipe, device or link at the owner file's name is never read: it reads as "unknown" without waiting on it. */
 function ownerState(dir: string): "gone" | "live" | "unknown" | "none" {
-  let owner: OwnerRecord;
+  let fd: number;
   try {
-    owner = JSON.parse(readFileSync(join(dir, OWNER_FILE), "utf-8"));
+    const flags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+    fd = openSync(join(dir, OWNER_FILE), flags);
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? "none" : "unknown";
   }
-  return ownerRecordState(owner);
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile() || opened.size > OWNER_RECORD_MAX_BYTES) return "unknown";
+    return ownerRecordState(JSON.parse(readFileSync(fd, "utf-8")) as OwnerRecord);
+  } catch {
+    return "unknown";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** A folder this account made and no other can write; another account's folder in a shared temp folder is left alone. */
+function isOwnFolder(stat: Stats): boolean {
+  if (!stat.isDirectory()) return false;
+  const uid = process.getuid?.();
+  return uid === undefined || (stat.uid === uid && (stat.mode & 0o022) === 0);
 }
 
 function newestWriteMs(path: string): number {
@@ -47,7 +70,7 @@ function newestWriteMs(path: string): number {
 
 function isAbandoned(dir: string, ownerlessIdleMs: number | undefined, now: number): boolean {
   try {
-    if (!lstatSync(dir).isDirectory() || existsSync(join(dir, TRANSACTION_BACKUP))) return false;
+    if (!isOwnFolder(lstatSync(dir)) || existsSync(join(dir, TRANSACTION_BACKUP))) return false;
     const owner = ownerState(dir);
     if (owner === "gone") return true;
     return (

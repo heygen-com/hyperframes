@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { redactKnownPaths, redactTelemetryString } from "./telemetryRedaction.js";
+import {
+  redactKnownPaths,
+  redactTelemetryString,
+  redactUrlQueryStrings,
+} from "./telemetryRedaction.js";
 
 describe("redactTelemetryString", () => {
   it("redacts macOS, Linux, Windows, file URLs, and URL query strings", () => {
@@ -232,4 +236,41 @@ describe("redactKnownPaths", () => {
   it.each([undefined, null, 42, {}])("returns a string for the non-string input %s", (value) => {
     expect(() => redactKnownPaths(value as unknown as string, ["/tmp/x.mp4"])).not.toThrow();
   });
+});
+
+describe("redactUrlQueryStrings", () => {
+  it.each([
+    ["https://b.example/k?X-Amz-Signature=abc&X-Amz-Credential=def", "https://b.example/k?…"],
+    ["X-Amz-Credential=AKIA/2026 x", "X-Amz-Credential=… x"],
+    ["&X-Goog-Signature=zz&next=1", "&X-Goog-Signature=…&next=1"],
+    ["'X-Amz-Date=20261209'", "'X-Amz-Date=…"],
+    ["(x-goog-expires=600)", "(x-goog-expires=…"],
+    ["token Signature=abc123", "token Signature=…"],
+    ["fooX-Amz-Signature=abc", "fooX-Amz-Signature=…"],
+    ["http://a/http://b?x y", "http://a/http://b?… y"],
+    ["see (https://a.b/c?d=e) and https://f.g/h?i", "see (https://a.b/c?… and https://f.g/h?…"],
+  ])("strips signing values from %s", (input, output) => {
+    expect(redactUrlQueryStrings(input)).toBe(output);
+  });
+
+  it("leaves a signing parameter name glued to the word before it", () => {
+    expect(redactUrlQueryStrings("fooX-Amz-Credential=v")).toBe("fooX-Amz-Credential=v");
+  });
+
+  it.each(["X-Amz-", "http://", "https://a.b/"])(
+    "reads a megabyte of %s with no spaces in time proportional to its length",
+    (unit) => {
+      const run = unit.repeat(Math.ceil(1_000_000 / unit.length));
+      expect(redactUrlQueryStrings(run)).toBe(run);
+    },
+    2_000,
+  );
+
+  it("still strips what follows a megabyte run", () => {
+    const run = "X-Amz-".repeat(170_000);
+    expect(redactUrlQueryStrings(`${run}=v`)).toBe(`${run}=…`);
+    expect(redactUrlQueryStrings(`${"http://".repeat(140_000)}?q`)).toBe(
+      `${"http://".repeat(140_000)}?…`,
+    );
+  }, 2_000);
 });

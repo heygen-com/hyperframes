@@ -558,7 +558,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const histories = historyCache(() =>
     openProjectHistory({
       projectDir,
-      historyRoot: options.historyRoot ?? DEFAULT_HISTORY_ROOT,
+      historyRoot:
+        options.historyRoot ??
+        resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
       ownerWaitMs,
       ownerUrl: historyUrl(),
     })

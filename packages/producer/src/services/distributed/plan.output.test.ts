@@ -183,13 +183,14 @@ describe("plan() — golden planDir + planHash determinism", () => {
         return realRm(...args);
       });
       try {
-        await expect(
-          plan(
-            projectDir,
-            { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
-            planDir,
-          ),
-        ).rejects.toThrow("EBUSY: folder held");
+        // Catch explicitly: Bun's expect(promise).rejects stalls Puppeteer's PipeTransport CDP calls.
+        const error = await plan(
+          projectDir,
+          { fps: 30, width: 320, height: 240, format: "mp4", chunkSize: 240 },
+          planDir,
+        ).catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toContain("EBUSY: folder held");
         expect(existsSync(join(planDir, "plan.json"))).toBe(false);
       } finally {
         remove.mockRestore();
@@ -402,6 +403,7 @@ describe("plan() — codec knob", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.encoder).toBe("libx264-software");
+      expect(encoder.preset).toBe("faster");
       expect(encoder.pixelFormat).toBe("yuv420p");
       expect(encoder).not.toHaveProperty("vp9CpuUsed");
       expect(encoder).not.toHaveProperty("windowsBeginFrame");
@@ -423,6 +425,7 @@ describe("plan() — codec knob", () => {
         readFileSync(join(planDir, "meta", "encoder.json"), "utf-8"),
       ) as Record<string, unknown>;
       expect(encoder.encoder).toBe("libx265-software");
+      expect(encoder.preset).toBe("medium");
       // SDR 8-bit yuv420p, same as h264 — distributed mode is SDR-only and
       // 10-bit / HDR pixelFormat selection is not exposed on this surface.
       expect(encoder.pixelFormat).toBe("yuv420p");

@@ -43,7 +43,9 @@ function parseLocatedCached(script: string): Array<{ id: string; selector: strin
   if (gsapLocatedCacheKey === script) return gsapLocatedCacheVal;
   const parsed = parseGsapScriptAcornForWrite(script);
   gsapLocatedCacheVal = parsed
-    ? parsed.located.map(({ id, animation }) => ({ id, selector: animation.targetSelector }))
+    ? parsed.located.flatMap(({ id, sharedIds, animation }) =>
+        (sharedIds ?? [id]).map((listed) => ({ id: listed, selector: animation.targetSelector })),
+      )
     : [];
   gsapLocatedCacheKey = script;
   return gsapLocatedCacheVal;

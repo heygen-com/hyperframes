@@ -1,7 +1,7 @@
 // Aurora liquid fill canvas for the install pill and Catalog upsell card.
 // Coordinates are normalized to pill width u (0..1) and height v (0..1) with a 3 s slosh period.
 
-import { onPreviewGestureHeld } from "../../player/lib/previewChannel";
+import { onPreviewGestureHeld } from "../../player/lib/previewGestureHold";
 import { getAuroraTables, sampleTable, smoothStep } from "./auroraTables";
 
 const PERIOD = 3;
@@ -287,6 +287,7 @@ export function buildAuroraRing(
 ): AuroraController {
   const canvas = document.createElement("canvas");
   canvas.className = "hf-aurora-fill";
+  canvas.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
   canvas.setAttribute("aria-hidden", "true");
   let ctx: CanvasRenderingContext2D | null = null;
   try {

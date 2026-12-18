@@ -66,6 +66,7 @@ import { EDIT_BASE_X_ATTR, EDIT_BASE_Y_ATTR } from "@hyperframes/core/runtime/po
 import { readClipTiming, writeClipTiming } from "@hyperframes/core/composition-contract";
 import {
   extractGsapLabels,
+  locateTween,
   parseGsapScriptAcornForWrite,
 } from "@hyperframes/core/gsap-parser-acorn";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
@@ -89,6 +90,7 @@ import {
   updateArcSegmentInScript,
   removeArcPathFromScript,
   unrollDynamicAnimations,
+  unrollTarget,
   clipQueryRoot,
   clipTweenMatcher,
   hasExplicitTime,
@@ -1357,7 +1359,11 @@ const scriptOfSelector = (parsed: ParsedDocument, selector: string) =>
 
 const scriptHolding = (parsed: ParsedDocument, animationId: string) =>
   gsapScriptWhere(parsed.document, (script) =>
-    Boolean(parseGsapScriptAcornForWrite(script)?.located.some((l) => l.id === animationId)),
+    Boolean(
+      parseGsapScriptAcornForWrite(script)?.located.some(
+        (l) => l.id === animationId || l.sharedIds?.includes(animationId),
+      ),
+    ),
   );
 
 const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
@@ -1640,7 +1646,7 @@ function resolveKeyframe(parsed: ParsedDocument, animationId: string, keyframeIn
   const script = slot.text;
   if (!script) return null;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   const kf = kfs?.[keyframeIndex];
   if (!kfs || !kf || keyframeIndex < 0) return null;
@@ -1719,7 +1725,7 @@ function handleRemoveGsapKeyframeByPercentage(
   const script = slot.text;
   if (!script) return EMPTY;
   const parsedForWrite = parseGsapScriptAcornForWrite(script);
-  const located = parsedForWrite?.located.find((l) => l.id === animationId);
+  const located = locateTween(parsedForWrite, animationId);
   const kfs = located?.animation.keyframes?.keyframes;
   if (!kfs) return EMPTY;
   // No-op on ambiguity: duplicate-percentage keyframes can't be disambiguated.
@@ -1774,7 +1780,7 @@ function gsapScriptMissing(slot: GsapScriptSlot): CanResult | null {
 function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
   const script = scriptHolding(parsed, animationId).text;
   if (!script) return undefined;
-  return parseGsapScriptAcornForWrite(script)?.located.find((l) => l.id === animationId);
+  return locateTween(parseGsapScriptAcornForWrite(script), animationId);
 }
 
 /**
@@ -1782,10 +1788,24 @@ function locateGsapAnimation(parsed: ParsedDocument, animationId: string) {
  * else null. Without this, can() returned ok for stale/positional ids that then
  * no-op'd at apply — the caller believed the edit would land.
  */
-function gsapAnimationMissing(parsed: ParsedDocument, animationId: string): CanResult | null {
+function gsapAnimationMissing(
+  parsed: ParsedDocument,
+  animationId: string,
+  { forUnroll = false }: { forUnroll?: boolean } = {},
+): CanResult | null {
   const slot = scriptHolding(parsed, animationId);
   if (slot.text === null) return gsapScriptMissing(slot);
-  return parseGsapScriptAcornForWrite(slot.text)?.located.some((l) => l.id === animationId)
+  const written = parseGsapScriptAcornForWrite(slot.text);
+  if (forUnroll && written && unrollTarget(written, animationId)) return null;
+  const located = written?.located ?? [];
+  if (
+    located.some((l) => l.sharedIds && (l.id === animationId || l.sharedIds.includes(animationId)))
+  )
+    return canErr(
+      "E_TARGET_SHARED",
+      `Animation "${animationId}" is made by code that runs more than once (a helper or a loop); edit it in the script.`,
+    );
+  return locateTween(written, animationId)
     ? null
     : canErr(
         "E_TARGET_NOT_FOUND",
@@ -2025,7 +2045,7 @@ export function validateOp(
       );
     case "unrollDynamicAnimations":
       return (
-        gsapAnimationMissing(parsed, op.animationId) ??
+        gsapAnimationMissing(parsed, op.animationId, { forUnroll: true }) ??
         (op.elements.length === 0
           ? canErr(
               "E_INVALID_ARGS",

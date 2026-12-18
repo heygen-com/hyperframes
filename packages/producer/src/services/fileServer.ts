@@ -13,6 +13,8 @@ import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import {
   answerOwnLoopbackHostOnly,
+  answerPageLoadsFromOwnOriginOnly,
+  refuseSignInReturns,
   boundedPageText,
   CAPTURE_OVERRIDE_DEFAULTS,
   settleOnBrowserSafePort,
@@ -44,6 +46,7 @@ import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tag
 import { openRangeEnd } from "@hyperframes/studio-server/media-range";
 import { getVerifiedHyperframeRuntimeSource } from "./hyperframeRuntimeLoader.js";
 import { servedPath } from "./servedPath.js";
+import { existingInAnyUnicodeForm } from "@hyperframes/parsers/asset-resolution";
 import { getHfEarlyStub } from "../generated/hf-early-stub-inline.js";
 import { defaultLogger, type ProducerLogger } from "../logger.js";
 import { refusesOutsideLink } from "../utils/paths.js";
@@ -824,10 +827,14 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   ];
 
   const app = new Hono();
+  const htmlCache = new Map<string, { key: string; html: string }>();
   const warnLeftOut = (line: string) => console.warn(`[FileServer] ${terminalText(line)}`);
   const outsidePolicy = { includeScripts: includeOutsideScripts };
   let listeningPort = -1;
 
+  const warnRefused = (line: string) => warnLeftOut(boundedPageText(line));
+  refuseSignInReturns(app, warnRefused);
+  answerPageLoadsFromOwnOriginOnly(app, warnRefused);
   app.use(async function loadEachFileOnlyAsItsNamedType(c, next) {
     await next();
     c.res.headers.set("X-Content-Type-Options", "nosniff");
@@ -849,17 +856,27 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     // compiledDir (the build's output) wins over projectDir. A candidate `..` pushes outside its root is
     // rejected: `path.join` does not enforce containment, so `GET /../etc/passwd` would be served.
     // compiledDir stays lexical: it links extracted frame directories in from the work directory.
-    let file: ReturnType<typeof openRegularFile> = null;
-    for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
-      const candidate = join(root, relativePath);
-      const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
-      if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
-      if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
-      const checksLinks = allowOutsideProjectAssets && root !== compiledDir;
-      if (checksLinks && refusesOutsideLink(root, candidate, warnLeftOut, outsidePolicy)) continue;
-      file = openRegularFile(candidate);
-      if (file) break;
-    }
+    const openUnder = (spell: (root: string, file: string) => string | null) => {
+      for (const root of compiledDir ? [compiledDir, projectDir] : [projectDir]) {
+        const candidate = spell(root, join(root, relativePath));
+        if (candidate === null) continue;
+        const resolveSymlinks = !allowOutsideProjectAssets && root !== compiledDir;
+        if (!isPathInside(candidate, root, { resolveSymlinks })) continue;
+        if (isPrivateFileUnder(root, candidate, isStudioPrivatePath)) continue;
+        const checksLinks = allowOutsideProjectAssets && root !== compiledDir;
+        if (checksLinks && refusesOutsideLink(root, candidate, warnLeftOut, outsidePolicy))
+          continue;
+        const opened = openRegularFile(candidate);
+        if (opened) return opened;
+      }
+      return null;
+    };
+    // The second pass opens only a name the disk spells in another form: the first already tried this one.
+    const otherForm = (root: string, exact: string) => {
+      const found = existingInAnyUnicodeForm(root, exact);
+      return found === exact ? null : found;
+    };
+    const file = openUnder((_root, exact) => exact) ?? openUnder(otherForm);
 
     if (!file) {
       const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
@@ -877,13 +894,13 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
       const contentType = MIME_TYPES[ext] || "application/octet-stream";
 
       if (ext === ".html") {
-        // Use the async read here so we don't block the Node event loop while
-        // reading an HTML file (typically small, but a 200KB+ AI-generated
-        // composition during a concurrent render still costs a ms of stall).
-        // The injection step is sync — it's pure string ops on the buffered
-        // HTML — but the read itself is the only step that touches the disk.
-        const rawHtml = await readFileAsync(fd, "utf-8");
         const isIndex = relativePath === "index.html";
+        const cacheKey = `${stat.mtimeMs}:${stat.size}:${preHeadScripts.length}:${isIndex ? 1 : 0}`;
+        const cached = htmlCache.get(filePath);
+        if (cached?.key === cacheKey) {
+          return c.text(cached.html, 200, { "Content-Type": contentType });
+        }
+        const rawHtml = await readFileAsync(fd, "utf-8");
         let html = rawHtml;
         if (preHeadScripts.length > 0) {
           html = injectScriptsAtHeadStart(html, preHeadScripts);
@@ -892,20 +909,47 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
           ? injectScriptsIntoHtml(html, headScripts, bodyScripts, stripEmbeddedRuntime)
           : html;
         html = markForAnotherSite(html);
+        if (htmlCache.size >= 32) {
+          const oldest = htmlCache.keys().next().value;
+          if (oldest !== undefined) htmlCache.delete(oldest);
+        }
+        htmlCache.set(filePath, { key: cacheKey, html });
         return c.text(html, 200, { "Content-Type": contentType });
       }
 
       if (ext === ".png") {
-        const untagged = stripSdrPngColourTags(await readFileAsync(fd));
-        if (untagged) {
-          const headers = {
-            "Content-Type": contentType,
-            "Content-Length": String(untagged.length),
-          };
-          return new Response(c.req.method === "HEAD" ? null : new Uint8Array(untagged), {
-            headers,
+        const rawPng = await readFileAsync(fd);
+        const body = stripSdrPngColourTags(rawPng) ?? rawPng;
+        const pngRange = parseRangeHeader(c.req.header("range"), body.length, contentType);
+        if (pngRange.kind === "unsatisfiable") {
+          return new Response(null, {
+            status: 416,
+            headers: {
+              "Content-Type": contentType,
+              "Content-Range": `bytes */${body.length}`,
+              "Accept-Ranges": "bytes",
+            },
           });
         }
+        const slice =
+          pngRange.kind === "satisfiable" ? body.subarray(pngRange.start, pngRange.end + 1) : body;
+        const headers: Record<string, string> = {
+          "Content-Type": contentType,
+          "Content-Length": String(slice.length),
+          "Accept-Ranges": "bytes",
+          ...(pngRange.kind === "satisfiable"
+            ? { "Content-Range": `bytes ${pngRange.start}-${pngRange.end}/${body.length}` }
+            : {}),
+        };
+        const view = new Uint8Array(
+          slice.buffer as ArrayBuffer,
+          slice.byteOffset,
+          slice.byteLength,
+        );
+        return new Response(c.req.method === "HEAD" ? null : view, {
+          status: pngRange.kind === "satisfiable" ? 206 : 200,
+          headers,
+        });
       }
 
       // Stream binary file content rather than buffering it with readFileSync.

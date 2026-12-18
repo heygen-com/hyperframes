@@ -161,7 +161,10 @@ describe("a clip whose codec the browser cannot decode", () => {
     const result = await decoded;
     vi.useRealTimers();
     expect(openedUrls[0]).toBe("/prores.mov");
-    expect(new URL(openedUrls.at(-1)!, "http://studio").searchParams.get("hf-proxy")).toBe("auto");
+    const copy = new URL(openedUrls.at(-1)!, "http://studio").searchParams;
+    expect(copy.get("hf-proxy")).toBe("auto");
+    // fails without the fix: asked with no size, the server made a whole-size copy only thumbnails would use.
+    expect(copy.get("hf-proxy-box")).toBe("256x256");
     expect(polls).toHaveLength(2);
     expect(result.value).toMatchObject({ kind: "image", aspect: 16 / 9 });
   });

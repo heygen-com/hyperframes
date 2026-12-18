@@ -15,7 +15,7 @@ import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js
  */
 
 import { type SpawnSyncReturns, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { defineCommand } from "../utils/defineCommand.js";
 import { type CanvasResolution, terminalLines, terminalText } from "@hyperframes/core";
@@ -475,23 +475,24 @@ function findRepoRoot(tfDir: string): string | null {
   return null;
 }
 
+export function cloudBuildConfigYaml(image: string): string {
+  return [
+    "steps:",
+    "- name: gcr.io/cloud-builders/docker",
+    `  args: ["build","--build-arg","TARGETARCH=amd64","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
+    `images: ["${image}"]`,
+    "timeout: 3600s",
+    "",
+  ].join("\n");
+}
+
 function writeCloudBuildConfig(image: string): string {
   const cfgPath = join(stateDir(), "cloudrun-cloudbuild.yaml");
   mkdirSync(stateDir(), { recursive: true });
   // The build context (passed to `gcloud builds submit` as the repo root) is
   // referenced as "." inside the config; the Dockerfile path is relative to
   // that context.
-  writeFileSync(
-    cfgPath,
-    [
-      "steps:",
-      "- name: gcr.io/cloud-builders/docker",
-      `  args: ["build","-f","packages/gcp-cloud-run/Dockerfile","-t","${image}","."]`,
-      `images: ["${image}"]`,
-      "timeout: 3600s",
-      "",
-    ].join("\n"),
-  );
+  writeFileSync(cfgPath, cloudBuildConfigYaml(image));
   return cfgPath;
 }
 
@@ -516,6 +517,7 @@ async function runSites(args: Record<string, unknown>): Promise<void> {
   const handle = await deploySite({
     projectDir: resolve(projectDir),
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     siteId: args["site-id"] as string | undefined,
     includeOutsideFiles: args["include-outside-files"] === true,
     onNotice: (message) => console.error(terminalLines(message)),
@@ -573,6 +575,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
     onNotice: (message) => console.error(terminalLines(message)),
     config: config as Parameters<typeof renderToCloudRun>[0]["config"],
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     projectId: state.projectId,
     location: state.region,
     workflowId: state.workflowId,
@@ -705,6 +708,7 @@ async function runRenderBatch(args: Record<string, unknown>): Promise<void> {
   const siteHandle = await deploySite({
     projectDir: resolve(projectDir),
     bucketName: state.bucketName,
+    bucketProjectId: state.projectId,
     siteId: args["site-id"] as string | undefined,
     includeOutsideFiles: args["include-outside-files"] === true,
     onNotice: (message) => console.error(terminalLines(message)),
@@ -790,8 +794,9 @@ function parseBatchFile(path: string): BatchEntry[] {
 async function runDestroy(args: Record<string, unknown>): Promise<void> {
   const { getTerraformModuleDir } = await cloudRunAdapter("destroy");
   const tfDir = getTerraformModuleDir();
-  const state = existsSync(statePath())
-    ? (JSON.parse(readFileSync(statePath(), "utf8")) as Partial<StackState>)
+  const stateFile = statePath();
+  const state = existsSync(stateFile)
+    ? (JSON.parse(readFileSync(stateFile, "utf8")) as Partial<StackState>)
     : {};
   const project = (args.project as string | undefined) ?? state.projectId;
   const region = (args.region as string | undefined) ?? state.region ?? "us-central1";
@@ -824,8 +829,28 @@ async function runDestroy(args: Record<string, unknown>): Promise<void> {
   } catch {
     // A failed pre-apply shouldn't block the destroy attempt below.
   }
+  const managedBucket = managedBucketName(tfDir);
   run("terraform", ["destroy", "-input=false", "-auto-approve", ...vars], { cwd: tfDir });
+  if (managedBucket && managedBucket === state.bucketName) forgetStack(stateFile);
   console.log(`${c.accent("✓ destroyed.")}`);
+}
+
+function managedBucketName(tfDir: string): string | undefined {
+  try {
+    return capture("terraform", ["output", "-raw", "render_bucket_name"], { cwd: tfDir });
+  } catch {
+    return undefined;
+  }
+}
+
+function forgetStack(stateFile: string): void {
+  try {
+    rmSync(stateFile, { force: true });
+  } catch (error) {
+    console.error(
+      `[cloudrun destroy] could not remove ${terminalText(stateFile)} (${terminalText(normalizeErrorMessage(error))}). Remove it by hand.`,
+    );
+  }
 }
 
 // ── config + variables helpers (shared by render + render-batch) ────────────

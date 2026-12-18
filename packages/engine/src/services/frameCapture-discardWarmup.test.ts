@@ -96,7 +96,9 @@ describe("discardWarmupCapture", () => {
     const before = { ...session.capturePerf, frameMs: [...session.capturePerf.frameMs] };
     const summaryBefore = getCapturePerfSummary(session);
     try {
+      let ran = false;
       await discardWarmupCapture(session, 0, 0, async (s) => {
+        ran = true;
         s.capturePerf.frames += 1;
         s.capturePerf.seekMs += 12;
         s.capturePerf.beforeCaptureMs += 5;
@@ -105,6 +107,7 @@ describe("discardWarmupCapture", () => {
         s.capturePerf.frameMs.push(50);
         return { buffer: Buffer.alloc(0), quantizedTime: 0, captureTimeMs: 50 };
       });
+      expect(ran).toBe(true);
       expect(session.capturePerf).toEqual(before);
       expect(getCapturePerfSummary(session)).toEqual(summaryBefore);
     } finally {
@@ -117,11 +120,14 @@ describe("discardWarmupCapture", () => {
     const hasBefore = session.beginFrameHasDamageCount;
     const noBefore = session.beginFrameNoDamageCount;
     try {
+      let ran = false;
       await discardWarmupCapture(session, 0, 0, async (s) => {
+        ran = true;
         s.beginFrameHasDamageCount += 10;
         s.beginFrameNoDamageCount += 1;
         return { buffer: Buffer.alloc(0), quantizedTime: 0, captureTimeMs: 0 };
       });
+      expect(ran).toBe(true);
       expect(session.beginFrameHasDamageCount).toBe(hasBefore);
       expect(session.beginFrameNoDamageCount).toBe(noBefore);
     } finally {
@@ -164,13 +170,16 @@ describe("discardWarmupCapture", () => {
       const summaryBefore = getCapturePerfSummary(session);
       const failure = new Error("discarded capture failed");
       try {
+        let ran = false;
         const capture = discardWarmupCapture(session, 240, 8, async (s) => {
+          ran = true;
           s.capturePerf.frameMs.splice(0, s.capturePerf.frameMs.length, 9000);
           if (throws) throw failure;
           return { buffer: Buffer.alloc(0), quantizedTime: 8, captureTimeMs: 0 };
         });
         if (throws) await expect(capture).rejects.toBe(failure);
         else await capture;
+        expect(ran).toBe(true);
         expect(session.capturePerf.frameMs).toEqual(samplesBefore);
         expect(getCapturePerfSummary(session)).toEqual(summaryBefore);
       } finally {
@@ -184,11 +193,16 @@ describe("discardWarmupCapture", () => {
     try {
       expect(existsSync(session.outputDir)).toBe(true);
       const before = readdirSync(session.outputDir);
-      await discardWarmupCapture(session, 0, 0, async () => ({
-        buffer: Buffer.from([0xff, 0xff, 0xff]),
-        quantizedTime: 0,
-        captureTimeMs: 0,
-      }));
+      let ran = false;
+      await discardWarmupCapture(session, 0, 0, async () => {
+        ran = true;
+        return {
+          buffer: Buffer.from([0xff, 0xff, 0xff]),
+          quantizedTime: 0,
+          captureTimeMs: 0,
+        };
+      });
+      expect(ran).toBe(true);
       const after = readdirSync(session.outputDir);
       expect(after).toEqual(before);
     } finally {
@@ -199,11 +213,16 @@ describe("discardWarmupCapture", () => {
   it("returns undefined (no result type, so the buffer can't escape)", async () => {
     const session = makeFakeSession();
     try {
-      const result = await discardWarmupCapture(session, 0, 0, async () => ({
-        buffer: Buffer.from([0x01]),
-        quantizedTime: 0,
-        captureTimeMs: 1,
-      }));
+      let ran = false;
+      const result = await discardWarmupCapture(session, 0, 0, async () => {
+        ran = true;
+        return {
+          buffer: Buffer.from([0x01]),
+          quantizedTime: 0,
+          captureTimeMs: 1,
+        };
+      });
+      expect(ran).toBe(true);
       expect(result).toBeUndefined();
     } finally {
       rmSync(session.outputDir, { recursive: true, force: true });

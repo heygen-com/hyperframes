@@ -4,6 +4,7 @@ import type { Composition } from "@hyperframes/sdk";
 import type { TimelineElement } from "../player";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import type { CanEditTimelineElement } from "./timelineEditPermission";
+import type { StudioToastFailure } from "../utils/studioSaveDiagnostics";
 
 interface RecordEditInput {
   label: string;
@@ -32,7 +33,7 @@ export interface UseTimelineEditingOptions {
   projectId: string | null;
   activeCompPath: string | null;
   timelineElements: TimelineElement[];
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   observeProjectFileVersion?: (path: string, version: string | null) => void;
   recordEdit: (input: RecordEditInput) => Promise<void>;

@@ -12,7 +12,13 @@ import {
 const FAMILY = "Bricolage Grotesque";
 const PRIVATE_FAMILY = "PRIVATE_FONT_SENTINEL_7f3a";
 const PAGE_TEXT = "quick brown fox";
-const WOFF2 = new Uint8Array([0x77, 0x4f, 0x46, 0x32, 1, 2, 3]);
+const WOFF2 = (() => {
+  const buf = Buffer.alloc(48);
+  buf.writeUInt32BE(0x774f4632, 0);
+  buf.writeUInt32BE(0x00010000, 4);
+  buf.writeUInt32BE(48, 8);
+  return new Uint8Array(buf);
+})();
 const SUMMARY = "[Compiler] font_resolution ";
 
 const face = (family: string, n: number): string =>

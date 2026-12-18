@@ -54,9 +54,10 @@ export function idempotencyKey(route: string, parts: readonly (string | Buffer)[
   return `hf-${h.digest("hex").slice(0, 40)}`;
 }
 
-class Refused extends Fix {
+export class Refused extends Fix {
   status = 0;
   code = "";
+  heygenSaid = "";
 }
 
 /** Refusals that say nothing about the job: a lost answer may have started it, so a retry keeps its key. */
@@ -235,6 +236,7 @@ async function call(
     const refused = await refusal(err.status, err.raw, estimate);
     refused.status = err.status;
     refused.code = codeOf(err.raw);
+    refused.heygenSaid = String(errorOf(err.raw).message ?? "");
     throw refused;
   }
   if (data == null) throw new Fix(`HeyGen answered ${route} with no readable answer`, resume);

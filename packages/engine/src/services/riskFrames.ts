@@ -33,6 +33,7 @@ async function scanChunk(page: Page, times: number[]): Promise<number[]> {
   return page.evaluate(async (ts: number[]): Promise<number[]> => {
     type HfWindow = Window & {
       __hf?: { seek?: (t: number) => void };
+      __HF_VIRTUAL_TIME__?: { originalSetTimeout?: typeof setTimeout };
       __hfWaitForSeekCompletion?: () => Promise<void>;
       __hfCssFxTargets?: Element[];
     };
@@ -52,10 +53,15 @@ async function scanChunk(page: Page, times: number[]): Promise<number[]> {
       return paints(el);
     };
     const out: number[] = [];
+    const realTimeout = w.__HF_VIRTUAL_TIME__?.originalSetTimeout ?? setTimeout;
+    let yieldedToPageAt = performance.now();
     for (let i = 0; i < ts.length; i++) {
       w.__hf?.seek?.(ts[i] as number);
       await w.__hfWaitForSeekCompletion?.();
       if (targets.some(shows)) out.push(i);
+      if (performance.now() - yieldedToPageAt < 1_000) continue;
+      await new Promise((resolve) => realTimeout(resolve, 0));
+      yieldedToPageAt = performance.now();
     }
     return out;
   }, times);

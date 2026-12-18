@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { firstHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
 import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
+import { projectAssetExists } from "@hyperframes/parsers/asset-resolution";
 import {
   rewriteAssetPaths,
   rewriteCssAssetUrls,
@@ -13,7 +13,11 @@ import {
   dropAuthoredCompositionFiles,
   stripEmbeddedRuntimeScripts,
 } from "@hyperframes/core/compiler";
-import { findStartTags, isFullHtmlDocument } from "@hyperframes/core/compiler/html-document";
+import {
+  findStartTags,
+  isFullHtmlDocument,
+  previewRuntimeTag,
+} from "@hyperframes/core/compiler/html-document";
 import { gsapCdnDist } from "@hyperframes/core/gsap-cdn";
 import { resolveWithinProject } from "@hyperframes/core/safe-path";
 import {
@@ -22,7 +26,6 @@ import {
 } from "@hyperframes/core/compiler/composition-size-limit";
 import { TIMELINE_REGISTRY_SCRIPT } from "./authoredCode.js";
 import { htmlHasGsapCore, insertGsapCoreBeforeHeadPlugin } from "./gsapCoreScript.js";
-import { previewRuntimeTag } from "./previewErrorPage.js";
 import { withRootPathsRelative } from "./rootPaths.js";
 import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
 
@@ -38,7 +41,7 @@ import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
  * refs at the composition's own directory; see `rewriteAssetPath`.
  */
 function rewriteRelativePaths(root: ParentNode, compPath: string, projectDir: string): void {
-  const assetExists = (path: string) => existsSync(join(projectDir, path));
+  const assetExists = projectAssetExists(projectDir);
   rewriteAssetPaths(
     root.querySelectorAll("[src], [href], [srcset]"),
     compPath,

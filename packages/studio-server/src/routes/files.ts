@@ -7,10 +7,8 @@ import { bodyLimit } from "hono/body-limit";
 import {
   closeSync,
   existsSync,
-  lstatSync,
   openSync,
   readFileSync,
-  readlinkSync,
   unlinkSync,
   rmSync,
   statSync,
@@ -20,7 +18,7 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
@@ -45,6 +43,17 @@ import {
   walkDir,
   walkDirAsync,
 } from "../helpers/safePath.js";
+import {
+  folderGoneOff,
+  isSafePathOff,
+  resolveWithinProjectOff,
+  statOrNull,
+} from "../helpers/projectDisk.js";
+import {
+  runOffThread,
+  SUB_COMPOSITION_DEADLINE_MS,
+  SubCompositionDeadlineError,
+} from "../helpers/subCompositionBuild.js";
 import { backupPathForResponse, snapshotBeforeWrite } from "../helpers/backupJournal.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import {
@@ -122,7 +131,7 @@ import {
 import { resolveGsapWriter } from "./gsapMutationCapabilities.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
 import { savesUnderItsOwnName, uploadedFileName } from "../helpers/uploadedFileName.js";
-import { canNameFiles, referenceRewriter, referenceSyntax } from "../helpers/fileReferences.js";
+import { canNameFiles, renameRewriter } from "../helpers/fileReferences.js";
 import {
   hasCompositionOutsideTemplates,
   insertBeforeCloseTag,
@@ -188,19 +197,22 @@ interface ResolvedGsapFile {
  * instead of a path-traversal-shaped "forbidden" for a case that scans as
  * broken plumbing, not an attack.
  */
-function isDanglingSymlinkInProject(projectDir: string, lexicalPath: string): boolean {
-  if (!isSafePath(projectDir, dirname(lexicalPath))) return false;
+async function isDanglingSymlinkInProjectOff(
+  projectDir: string,
+  lexicalPath: string,
+): Promise<boolean> {
+  if (!(await isSafePathOff(projectDir, dirname(lexicalPath)))) return false;
   let stats;
   try {
-    stats = lstatSync(lexicalPath);
+    stats = await lstat(lexicalPath);
   } catch {
     return false;
   }
   if (!stats.isSymbolicLink()) return false;
-  const target = resolve(dirname(lexicalPath), readlinkSync(lexicalPath));
-  if (!isSafePath(projectDir, target)) return false;
+  const target = resolve(dirname(lexicalPath), await readlink(lexicalPath));
+  if (!(await isSafePathOff(projectDir, target))) return false;
   try {
-    statSync(lexicalPath);
+    await stat(lexicalPath);
     return false;
   } catch {
     return true;
@@ -228,7 +240,7 @@ async function resolveProjectPath(
   // `realpathSync(base)` throws when the base itself is gone) and reported as
   // `403 forbidden` — indistinguishable from a real path-traversal attempt.
   // Checked here, once, so every route built on this shares the fix.
-  if (folderGone(project.dir)) {
+  if (await folderGoneOff(project.dir)) {
     return { error: projectDirMissing(c) } as const;
   }
 
@@ -239,9 +251,11 @@ async function resolveProjectPath(
   }
 
   // An edit pins its target; create-only writes use `wx`, and a delete or rename acts on a link itself.
-  const absPath = (opts?.pin ? pinWithinProject : resolveWithinProject)(project.dir, filePath);
+  const absPath = opts?.pin
+    ? pinWithinProject(project.dir, filePath)
+    : await resolveWithinProjectOff(project.dir, filePath);
   if (!absPath) {
-    if (isDanglingSymlinkInProject(project.dir, resolve(project.dir, filePath))) {
+    if (await isDanglingSymlinkInProjectOff(project.dir, resolve(project.dir, filePath))) {
       return { error: c.json({ error: "not found", why: "dangling_symlink" }, 404) } as const;
     }
     return { error: c.json({ error: "forbidden", why: "outside_project" }, 403) } as const;
@@ -253,7 +267,7 @@ async function resolveProjectPath(
     return { error: c.json({ error: "forbidden", why: "not_html" }, 403) } as const;
   }
 
-  if (opts?.mustExist && !existsSync(absPath)) {
+  if (opts?.mustExist && !(await statOrNull(absPath))) {
     return { error: c.json({ error: "not found" }, 404) } as const;
   }
 
@@ -782,7 +796,7 @@ function updateReferences(
 ): { updated: number; unchanged: string[] } {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
-  const rewrite = referenceRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
+  const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
   for (const file of textFiles) {
@@ -790,10 +804,11 @@ function updateReferences(
     const content = readableText(file);
     if (content === null) continue;
 
-    const updated = rewrite(content, referenceSyntax(file));
+    const at = projectRelativePath(projectDir, file);
+    const updated = rewrite(content, at);
     if (updated === content) continue;
     if (!isWritableProjectFile(projectDir, file)) {
-      unchanged.push(projectRelativePath(projectDir, file));
+      unchanged.push(at);
       continue;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
@@ -2582,9 +2597,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     // Opened once and checked/read through the same descriptor, not the path,
     // so a directory-for-file swap (or anything else) between the check below
     // and the read can't land a stale answer — both act on the identical inode.
-    let fd: number;
+    let file: FileHandle;
     try {
-      fd = await retryWindowsHold(() => openSync(res.absPath, "r"));
+      file = await retryWindowsHold(() => open(res.absPath, "r"));
     } catch (error) {
       const held = heldFileAnswer(c, error);
       if (held) return held;
@@ -2608,7 +2623,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       // Hono answers as a plain-text 500. The caller already handles a 404
       // with `why`; this reports the same shape instead of an opaque server
       // error for something that is not one.
-      const stat = fstatSync(fd);
+      const stat = await file.stat();
       if (!stat.isFile()) {
         return c.json({ error: "not found", why: "not_a_file" }, 404);
       }
@@ -2616,7 +2631,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         return c.json({ error: "too large to read as text", why: "too_large" }, 413);
       }
 
-      const content = readFileSync(fd);
+      const content = await file.readFile();
       const version = fileContentVersion(content);
       c.header("ETag", version);
       if (content.subarray(0, GIT_BINARY_SNIFF_BYTES).includes(0)) {
@@ -2633,7 +2648,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         missing: false,
       });
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   });
 
@@ -3614,21 +3629,32 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     // The parse is a pure function of the file and the parser, so a client that revalidates on
     // every read gets a 304 for every unchanged file; bump the `v1` salt when the parser changes.
-    const html = readFileSync(res.absPath, "utf-8");
+    let html: string;
+    try {
+      html = await readFile(res.absPath, "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        return c.json({ error: "not found" }, 404);
+      }
+      throw error;
+    }
     const etag = `${fileContentVersion(html).slice(0, -1)}:gsap-animations:v1"`;
     const headers = { ETag: etag, "Cache-Control": "no-cache" };
     if (c.req.header("If-None-Match") === etag) return new Response(null, { status: 304, headers });
 
-    const block = extractGsapScriptBlock(html);
-    if (!block) {
-      return c.json(
-        { animations: [], timelineVar: "tl", preamble: "", postamble: "" },
-        200,
-        headers,
+    try {
+      const parsed = await runOffThread(
+        { kind: "gsap", html },
+        performance.now() + SUB_COMPOSITION_DEADLINE_MS,
+        res.filePath,
       );
+      return c.json(parsed, 200, headers);
+    } catch (error) {
+      if (error instanceof SubCompositionDeadlineError) {
+        return c.text(error.message, 503, error.queued ? { "Retry-After": "5" } : undefined);
+      }
+      throw error;
     }
-
-    return c.json(parseGsapScriptAcorn(block.scriptText), 200, headers);
   });
 
   // ── GSAP Mutations ──

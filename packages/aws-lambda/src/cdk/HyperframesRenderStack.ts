@@ -387,20 +387,26 @@ export class HyperframesRenderStack extends Construct {
       sfn.Condition.isPresent("$.Payload.ChunkRecordVersion"),
       sfn.Condition.numberEquals("$.Payload.ChunkRecordVersion", CHUNK_RECORD_VERSION_READ),
     );
+    const recordFields = {
+      "ChunkIndex.$": "$.Payload.ChunkIndex",
+      "Attempt.$": "$.Payload.Attempt",
+      "CaptureMode.$": "$.Payload.CaptureMode",
+      "FramesEncoded.$": "$.Payload.FramesEncoded",
+      "DurationMs.$": "$.Payload.DurationMs",
+      "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
+    };
+    const recordHasMode = sfn.Condition.and(
+      recordIsCurrent,
+      sfn.Condition.isPresent("$.Payload.CaptureMode"),
+    );
     const chunkRecordCurrent = new sfn.Choice(this, "ChunkRecordCurrent")
       .when(
-        sfn.Condition.and(recordIsCurrent, sfn.Condition.isPresent("$.Payload.CaptureMode")),
-        new sfn.Pass(this, "ChunkRecord", {
-          parameters: {
-            "ChunkIndex.$": "$.Payload.ChunkIndex",
-            "Attempt.$": "$.Payload.Attempt",
-            "CaptureMode.$": "$.Payload.CaptureMode",
-            "FramesEncoded.$": "$.Payload.FramesEncoded",
-            "DurationMs.$": "$.Payload.DurationMs",
-            "ChunkRecordVersion.$": "$.Payload.ChunkRecordVersion",
-          },
+        sfn.Condition.and(recordHasMode, sfn.Condition.isPresent("$.Payload.LaunchCaptureMode")),
+        new sfn.Pass(this, "ChunkRecordWithLaunchMode", {
+          parameters: { ...recordFields, "LaunchCaptureMode.$": "$.Payload.LaunchCaptureMode" },
         }),
       )
+      .when(recordHasMode, new sfn.Pass(this, "ChunkRecord", { parameters: recordFields }))
       .when(
         recordIsCurrent,
         new sfn.Fail(this, "ChunkRecordWithoutMode", {

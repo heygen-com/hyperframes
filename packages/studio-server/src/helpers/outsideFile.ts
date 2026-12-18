@@ -13,8 +13,9 @@ import {
   VIDEO_EXTS,
 } from "./mediaExtensions.js";
 import { realFilePath } from "./safePath.js";
-import { realFilePathOff } from "./projectDisk.js";
+import { isPrivateProjectFileOff, realFilePathOff } from "./projectDisk.js";
 import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import { inCredentialFolder } from "@hyperframes/parsers/private-path";
 import type { StudioApiAdapter } from "../types.js";
 
 export {
@@ -171,7 +172,7 @@ function inHomeAppData(projectDir: string, path: string): boolean {
   );
 }
 
-/** An existing file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
+/** A file outside the project that publish leaves out: env files, Git data, hidden, system and app-data folders. */
 export const isPrivateOutsideFile = (projectDir: string, absPath: string): boolean =>
   privateOutside(projectDir, absPath, {
     realProjectDir: realFilePath(projectDir),
@@ -187,6 +188,8 @@ function privateOutside(projectDir: string, absPath: string, real: RealPaths): b
   return (
     isEnvOrGitPath(absPath) ||
     isEnvOrGitPath(real.realPath) ||
+    inCredentialFolder(absPath) ||
+    inCredentialFolder(real.realPath) ||
     inPrivateLocation(projectDir, absPath) ||
     inPrivateLocation(real.realProjectDir, real.realPath)
   );
@@ -318,10 +321,45 @@ export async function servesProjectPath(
   projectDir: string,
   path: string,
 ): Promise<boolean> {
-  if (!isWithinProjectRoot(projectDir, path)) return false;
+  return (
+    isWithinProjectRoot(projectDir, path) &&
+    outsideLinkAllowedOff(
+      projectDir,
+      path,
+      async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true,
+    )
+  );
+}
+
+async function outsideLinkAllowedOff(
+  projectDir: string,
+  path: string,
+  outsideAllowed: () => boolean | Promise<boolean>,
+): Promise<boolean> {
   const real = await linkedOutsideOff(projectDir, path).catch(() => "unresolvable" as const);
   if (real === null) return true;
   if (real === "unresolvable" || (await outsideLinkRefusalOff(projectDir, path, real)))
     return false;
-  return (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true;
+  return outsideAllowed();
 }
+
+export async function readsProjectMediaOff(
+  projectDir: string,
+  path: string,
+  outsideAllowed: () => boolean | Promise<boolean> = () => true,
+): Promise<boolean> {
+  if (!isWithinProjectRoot(projectDir, path) || (await isPrivateProjectFileOff(projectDir, path)))
+    return false;
+  return outsideLinkAllowedOff(projectDir, path, outsideAllowed);
+}
+
+export const servesProjectMedia = (
+  adapter: Pick<StudioApiAdapter, "outsideAssetsAllowed">,
+  projectDir: string,
+  path: string,
+): Promise<boolean> =>
+  readsProjectMediaOff(
+    projectDir,
+    path,
+    async () => (await adapter.outsideAssetsAllowed?.(projectDir)) ?? true,
+  );

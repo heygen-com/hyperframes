@@ -44,6 +44,26 @@ describe("ArtifactTransaction", () => {
     expect(transactionDirectories(dir)).toEqual([]);
   });
 
+  it("creates missing parent directories for the sibling transaction directory", async () => {
+    const root = tempDir();
+    try {
+      const destination = join(root, "nested", "missing", "render.mp4");
+      expect(existsSync(dirname(destination))).toBe(false);
+
+      const transaction = new ArtifactTransaction(destination, "file");
+      expect(existsSync(dirname(destination))).toBe(true);
+      expect(existsSync(dirname(transaction.stagingPath))).toBe(true);
+
+      writeFileSync(transaction.stagingPath, "recovered-bytes");
+      await transaction.commit();
+
+      expect(readFileSync(destination, "utf8")).toBe("recovered-bytes");
+      expect(transactionDirectories(dirname(destination))).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("caps the staging directory stem so a long output name stays under 259 characters", async () => {
     const root = tempDir();
     const stem = "deliverable-".repeat(6).slice(0, 65);

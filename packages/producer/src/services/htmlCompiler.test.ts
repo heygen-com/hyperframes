@@ -1,4 +1,3 @@
-// fallow-ignore-file code-duplication
 import { afterEach, beforeAll, beforeEach, describe, expect, it, mock } from "bun:test";
 import { createHash } from "node:crypto";
 import {
@@ -4013,6 +4012,56 @@ describe("duplicate media ids across nested compositions", () => {
         el.getAttribute("data-hf-render-id"),
       ),
     ).toEqual(["clip", "clip__hf2"]);
+  });
+
+  function writeSinglePageProject(body: string): { projectDir: string; indexPath: string } {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-single-page-ids-"));
+    const indexPath = join(projectDir, "index.html");
+    writeFileSync(
+      indexPath,
+      `<!doctype html><html><head></head><body><div id="stage" data-composition-id="main" data-width="640" data-height="360" data-duration="6">${body}</div></body></html>`,
+    );
+    return { projectDir, indexPath };
+  }
+
+  function renderIdsOf(html: string): (string | null)[] {
+    const { document } = parseHTML(html);
+    return Array.from(document.querySelectorAll("video")).map((el) =>
+      el.getAttribute("data-hf-render-id"),
+    );
+  }
+
+  it("keeps two same-id videos distinct on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>` +
+        `<video id="clip" src="" data-start="3" data-duration="3" data-track-index="1"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+    expect(compiled.html.match(/ id="clip"/g)).toHaveLength(2);
+  });
+
+  it("repairs colliding stamps on a page with no sub-composition hosts", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" data-hf-render-id="clip" src="" data-start="0" data-duration="3"></video>` +
+        `<video id="clip" data-hf-render-id="clip" src="" data-start="3" data-duration="3"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip", "clip__hf2"]);
+  });
+
+  it("stamps a lone video on a hostless page with its own id", async () => {
+    const { projectDir, indexPath } = writeSinglePageProject(
+      `<video id="clip" src="" data-start="0" data-duration="3" data-track-index="0"></video>`,
+    );
+
+    const compiled = await compileForRender(projectDir, indexPath, projectDir);
+
+    expect(renderIdsOf(compiled.html)).toEqual(["clip"]);
   });
 });
 

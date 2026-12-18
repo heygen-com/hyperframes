@@ -6,6 +6,7 @@ export default defineConfig({
   resolve: { conditions: ["bun", "module", "browser", "development|production"] },
   ssr: { resolve: { conditions: ["bun", "module", "node", "development|production"] } },
   test: {
+    setupFiles: ["../../scripts/vitest-file-tmp.mjs"],
     include: ["src/**/*.test.ts"],
     environment: "node",
     environmentOptions: {

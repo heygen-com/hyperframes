@@ -5,6 +5,8 @@ import type {
   PlaybackHealthReport,
   PlaybackMotionBlurReport,
   PreviewFrameShape,
+  PreviewSizeBuckets,
+  PreviewTrouble,
 } from "@hyperframes/core";
 import type { MediaLoadFailure } from "@hyperframes/core/runtime/protocol";
 import { readStudioUiPreferences, writeStudioUiPreferences } from "../../utils/studioUiPreferences";
@@ -55,6 +57,9 @@ export interface PreviewQualitySlice {
   setPreviewFacts: (facts: PreviewFacts | null) => void;
   mediaLoadFailure: MediaLoadFailure | null;
   setMediaLoadFailure: (failure: MediaLoadFailure | null) => void;
+  /** What went wrong while the preview played, counted since its page loaded; null before the first report. */
+  previewTrouble: PreviewTrouble | null;
+  setPreviewTrouble: (trouble: PreviewTrouble | null) => void;
   /** Bumped by requestPreviewFacts; the preview owner forwards each bump and the answer lands in previewFacts. */
   previewFactsRequests: number;
   requestPreviewFacts: () => void;
@@ -91,6 +96,8 @@ export function createPreviewQualitySlice(
     setPreviewFacts: (previewFacts) => set({ previewFacts }),
     mediaLoadFailure: null,
     setMediaLoadFailure: (mediaLoadFailure) => set({ mediaLoadFailure }),
+    previewTrouble: null,
+    setPreviewTrouble: (previewTrouble) => set({ previewTrouble }),
     previewFactsRequests: 0,
     requestPreviewFacts: () =>
       set((state) => ({ previewFactsRequests: state.previewFactsRequests + 1 })),
@@ -199,6 +206,59 @@ export function parsePlaybackHealth(value: unknown): PlaybackHealth | null {
     motionBlur: parseMotionBlur(extra.motionBlur),
     mode: "play",
   };
+}
+
+function countsOf<K extends string>(
+  value: unknown,
+  keys: readonly K[],
+): Record<K, number> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const raw = value as Record<string, unknown>;
+  const out = {} as Record<K, number>;
+  for (const key of keys) {
+    const n = boundedNonNegInt(raw[key], MAX_TROUBLE);
+    if (n === undefined) return undefined;
+    out[key] = n;
+  }
+  return out;
+}
+
+const MAX_TROUBLE = 1_000_000_000;
+const TROUBLE_COUNTS = [
+  "blankMs",
+  "blankClips",
+  "silentMs",
+  "silentClips",
+  "stuckEpisodes",
+  "stuckMs",
+  "driftEpisodes",
+  "driftMaxMs",
+] as const;
+const STUCK_CAUSES = ["copy", "buffering", "seeking", "no_src", "other"] as const;
+const ERROR_NAMES = ["aborted", "network", "decode", "unsupported"] as const;
+const SIZES = ["under_100mb", "to_1gb", "to_4gb", "over_4gb", "unknown"] as const;
+const UNHEARD_CAUSES = ["suspended", "interrupted", "closed", "stalled", "unrouted"] as const;
+
+/** The runtime's trouble report: null on a missing or non-count field, bar the unheard ones old runtimes omit. */
+export function parsePreviewTrouble(value: unknown): PreviewTrouble | null {
+  const counts = countsOf(value, TROUBLE_COUNTS);
+  if (!counts) return null;
+  const raw = value as Record<string, unknown>;
+  const stuckOn = countsOf(raw.stuckOn, STUCK_CAUSES);
+  const mediaErrors = countsOf(raw.mediaErrors, ERROR_NAMES);
+  const sizes = (key: string): PreviewSizeBuckets | undefined => countsOf(raw[key], SIZES);
+  const [copiesFailed, copiesAbandoned, copiesLate] = [
+    sizes("copiesFailed"),
+    sizes("copiesAbandoned"),
+    sizes("copiesLate"),
+  ];
+  if (!stuckOn || !mediaErrors || !copiesFailed || !copiesAbandoned || !copiesLate) return null;
+  const parsed = { ...counts, stuckOn, mediaErrors, copiesFailed, copiesAbandoned, copiesLate };
+  const unheardOn = raw.unheardOn === undefined ? null : countsOf(raw.unheardOn, UNHEARD_CAUSES);
+  const audioRate =
+    raw.audioRate === undefined ? null : boundedNonNegInt(raw.audioRate, MAX_TROUBLE);
+  if (unheardOn === undefined || audioRate === undefined) return null;
+  return { ...parsed, ...(unheardOn && { unheardOn }), ...(audioRate !== null && { audioRate }) };
 }
 
 export function parsePreviewFacts(value: unknown): PreviewFacts | null {

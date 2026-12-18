@@ -23,6 +23,13 @@ describe("parseHTML", () => {
     "<noframes><!-- </noframes><img src=x onerror=f()> --></noframes>",
     "<p><!-- --!><img src=x onerror=f()> --></p>",
     "<template><p><!-- --!><img src=x onerror=f()> --></p></template>",
+    // fails without the fix: outside svg and math a browser ends <![CDATA[ at its first >, linkedom at ]]>.
+    "<select><![CDATA[ a ><img src=x onerror=f()> ]]></select>",
+    "<select><option>a<![CDATA[<![CDATA[ ><img src=x onerror=f()> ]]></option></select>",
+    "<select><![CDATA[ --> ><img src=x onerror=f()> ]]></select>",
+    "<p><![CDATA[ a ><img src=x onerror=f()> ]]></p>",
+    "<template><select><![CDATA[ a ><img src=x onerror=f()> ]]></select></template>",
+    "<svg><foreignObject><![CDATA[ a ><img src=x onerror=f()> ]]></foreignObject></svg>",
   ])("refuses %s, which a browser reads differently", (body) => {
     expect(() => parseHTML(page(body))).toThrow(READ_UNLIKE_BROWSER);
     expect(() => new DOMParser().parseFromString(page(body), "text/html")).toThrow(
@@ -38,6 +45,9 @@ describe("parseHTML", () => {
     "<template></template>",
     "<svg><foreignObject><title>a <b> c</title></foreignObject></svg>",
     '<svg><style><![CDATA[ a::after { content: "<b>" } ]]></style></svg>',
+    "<svg><![CDATA[ a < b ]]><text>x</text></svg>",
+    "<math><mi><![CDATA[x]]></mi></math>",
+    "<script>//<![CDATA[\nconst a = 1;\n//]]></script>",
     "<noscript><p>Turn on JavaScript</p><!-- a note --></noscript>",
     '<iframe title="frame"></iframe><noscript>&lt;/noscript&gt;</noscript>',
     "<noscript><!-- </noscripts> --></noscript>",

@@ -11,3 +11,7 @@ function studioApiCredentials(): RequestCredentials {
 export function studioApiFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   return globalThis.fetch(input, { ...init, credentials: studioApiCredentials() });
 }
+
+export function fetchWithoutCredentials(input: RequestInfo | URL): Promise<Response> {
+  return globalThis.fetch(input, { credentials: "omit" });
+}

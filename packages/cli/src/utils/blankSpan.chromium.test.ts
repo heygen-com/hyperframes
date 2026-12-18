@@ -47,7 +47,7 @@ function film(body: string, draw: string, { stage = STAGE, rootAttributes = "" }
 // Title A until `from`, title B from `to`: a hard cut out and a hard cut in.
 const CUTS = (from: number, to: number) => `show("a", t < ${from}); show("b", t >= ${to});`;
 
-describe.skipIf(!RUNS_CHROMIUM)("blank_span in Chromium", () => {
+describe.skipIf(!RUNS_CHROMIUM).concurrent("blank_span in Chromium", () => {
   let browser: Browser;
 
   beforeAll(async () => {
@@ -55,7 +55,13 @@ describe.skipIf(!RUNS_CHROMIUM)("blank_span in Chromium", () => {
     browser = await puppeteer.default.launch({
       headless: true,
       executablePath,
-      args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"],
+      args: [
+        "--no-sandbox",
+        "--disable-dev-shm-usage",
+        "--disable-gpu",
+        "--disable-gpu-vsync",
+        "--disable-frame-rate-limit",
+      ],
     });
   }, BROWSER_LAUNCH_TIMEOUT_MS);
 
@@ -64,7 +70,7 @@ describe.skipIf(!RUNS_CHROMIUM)("blank_span in Chromium", () => {
   });
 
   async function blankSpans(html: string): Promise<CraftFinding[]> {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ type: "window" });
     try {
       await page.setViewport({ width: 640, height: 360 });
       await page.setContent(html);

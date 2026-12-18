@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readStore, writeStore } from "../../auth/store.js";
 import { setupTempAuthEnv, type EnvFixture } from "../../auth/_test-utils.js";
@@ -53,6 +54,19 @@ const deviceAuth = vi.hoisted(() => ({
       token_type: "Bearer",
     };
   }),
+  issue: vi.fn(async () => ({
+    deviceCode: "device-code",
+    userCode: "WXYZ-6789",
+    verificationUri: "https://app.heygen.com/oauth/device",
+    verificationUriComplete: "https://app.heygen.com/oauth/device?user_code=WXYZ-6789",
+    interval: 5,
+    expiresAt: Date.now() + 600_000,
+  })),
+  poll: vi.fn(async (_issued: { deviceCode: string }) => ({
+    access_token: "device-at",
+    refresh_token: "device-rt",
+    token_type: "Bearer",
+  })),
   persist: vi.fn(async () => {}),
   revoke: vi.fn(async () => {}),
 }));
@@ -93,6 +107,8 @@ vi.mock("../../auth/index.js", async (orig) => {
     assertOAuthConfiguredOrExit: () => {},
     startAuthorizationCodeFlow: browserAuth.start,
     startDeviceAuthorizationFlow: deviceAuth.start,
+    issueDeviceAuthorization: deviceAuth.issue,
+    pollIssuedDeviceAuthorization: deviceAuth.poll,
     persistVerifiedOAuthSession: deviceAuth.persist,
     revokeTokens: deviceAuth.revoke,
   };
@@ -119,6 +135,8 @@ describe("auth login", () => {
         "REMOTE_CONTAINERS",
         "GITPOD_WORKSPACE_ID",
         "container",
+        "CODEX_EXEC_SERVER_REMOTE_BASE_URL",
+        "SITES_MANAGED_LINUX_CONTAINER",
         "CLAUDECODE",
         "CLAUDE_CODE_CHILD_SESSION",
         "CLAUDE_CODE_ENTRYPOINT",
@@ -312,13 +330,11 @@ describe("auth login", () => {
     expect(onDisk.future_field).toEqual({ x: 1 });
   });
 
-  it("requires the explicit --device flag in a remote terminal", async () => {
+  it("uses a device code in a remote terminal, where no browser callback can arrive", async () => {
     process.env["SSH_CONNECTION"] = "192.0.2.1 1234 192.0.2.2 22";
-    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
-    expect(deviceAuth.start).not.toHaveBeenCalled();
-    expect(console.error).toHaveBeenCalledWith(
-      expect.stringContaining("hyperframes auth login --device"),
-    );
+    await runCommand({});
+    expect(deviceAuth.start).toHaveBeenCalledOnce();
+    expect(browserAuth.start).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -327,10 +343,78 @@ describe("auth login", () => {
     "REMOTE_CONTAINERS",
     "GITPOD_WORKSPACE_ID",
     "container",
-  ])("requires --device in the %s remote environment", async (name) => {
+  ])("uses a device code in the %s remote environment", async (name) => {
     process.env[name] = "true";
-    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
-    expect(deviceAuth.start).not.toHaveBeenCalled();
+    await runCommand({});
+    expect(deviceAuth.start).toHaveBeenCalledOnce();
+    expect(browserAuth.start).not.toHaveBeenCalled();
+  });
+
+  it.each(["CODEX_EXEC_SERVER_REMOTE_BASE_URL", "SITES_MANAGED_LINUX_CONTAINER"])(
+    "in a managed cloud sandbox (%s), hands the code off and finishes on the next run",
+    async (name) => {
+      process.env[name] =
+        name === "SITES_MANAGED_LINUX_CONTAINER" ? "1" : "https://example.test/api";
+      Object.defineProperty(process.stdout, "isTTY", { configurable: true, value: undefined });
+
+      await runCommand({});
+      expect(deviceAuth.start).not.toHaveBeenCalled();
+      expect(deviceAuth.poll).not.toHaveBeenCalled();
+      expect(deviceAuth.persist).not.toHaveBeenCalled();
+      const printed = vi.mocked(console.log).mock.calls.flat().join("\n");
+      expect(printed).toContain("WXYZ-6789");
+      expect(printed).toContain("run `npx hyperframes auth login` again");
+      await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+
+      await runCommand({});
+      expect(deviceAuth.issue).toHaveBeenCalledOnce();
+      expect(deviceAuth.poll).toHaveBeenCalledWith(
+        expect.objectContaining({ deviceCode: "device-code" }),
+      );
+      expect(deviceAuth.persist).toHaveBeenCalledOnce();
+      await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
+    },
+  );
+
+  it("drops a handed-off code that expired and asks for a new one", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await fs.writeFile(
+      join(dir, "device-login.json"),
+      JSON.stringify({
+        deviceCode: "old",
+        userCode: "OLD-0000",
+        verificationUri: "https://app.heygen.com/oauth/device",
+        interval: 5,
+        expiresAt: Date.now() - 1,
+      }),
+    );
+    await runCommand({});
+    expect(deviceAuth.poll).not.toHaveBeenCalled();
+    expect(deviceAuth.issue).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a handed-off code after a dropped request, and shows its link again", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    vi.mocked(console.log).mockClear();
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: authorization server request timed out"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    const printed = stripVTControlCharacters(vi.mocked(console.log).mock.calls.flat().join("\n"));
+    expect(printed).toContain("Finishing sign-in with code WXYZ-6789");
+    expect(printed).toContain("oauth/device?user_code=WXYZ-6789");
+    await expect(fs.stat(join(dir, "device-login.json"))).resolves.toBeTruthy();
+  });
+
+  it("drops a handed-off code that was denied", async () => {
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await runCommand({});
+    deviceAuth.poll.mockRejectedValueOnce(
+      new Error("Device authorization failed: access was denied"),
+    );
+    await expect(runCommand({})).rejects.toThrow();
+    await expect(fs.stat(join(dir, "device-login.json"))).rejects.toThrow();
   });
 
   it("lets a coding agent on this machine open the browser sign-in without a terminal", async () => {
@@ -503,6 +587,15 @@ describe("auth login", () => {
     expect(telemetry.trackAuthLoginFailed).toHaveBeenCalledWith("oauth", "aborted");
     expect(exit).toHaveBeenCalledWith(130);
     expect(process.listeners("SIGINT")).toEqual(before);
+  });
+
+  it("names sign-in, not a flag nobody passed, when CI refuses a remote device login", async () => {
+    process.env["CI"] = "true";
+    process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
+    await expect(runCommand({})).rejects.toThrow(/Invalid command usage/);
+    const said = vi.mocked(console.error).mock.calls.flat().join("\n");
+    expect(said).toContain("Sign-in needs a person");
+    expect(said).not.toContain("--device");
   });
 
   it("refuses device authorization in CI", async () => {
