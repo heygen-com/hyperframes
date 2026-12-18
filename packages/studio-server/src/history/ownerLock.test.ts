@@ -1043,3 +1043,48 @@ it.each(["EEXIST", "ENOTEMPTY"])(
     }
   },
 );
+
+it.skipIf(process.platform === "win32")(
+  "keeps a shared project claim writable by its group under umask 022",
+  () => {
+    const home = newHome();
+    chmodSync(home, 0o2770);
+    const moduleUrl = new URL("./ownerLock.ts", import.meta.url).href;
+    execFileSync(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "--input-type=module",
+        "-e",
+        `import { takeHistoryOwnership } from ${JSON.stringify(moduleUrl)};
+     process.umask(0o022);
+     await takeHistoryOwnership(process.argv[1], 0);`,
+        home,
+      ],
+      { stdio: "pipe" },
+    );
+    const dir = join(home, "owner.claim");
+    const path = join(dir, readdirSync(dir)[0]!);
+    for (const entry of [dir, path]) expect(lstatSync(entry).mode & 0o070).toBe(0o070);
+  },
+);
+
+it.each(["missing", "truncated"])("reports a %s marker for a dead claimant", async (kind) => {
+  const home = newHome();
+  const path = join(home, "owner.claim", "2147483646-00000000-0000-0000-0000-000000000000");
+  mkdirSync(path, { recursive: true });
+  if (kind === "truncated") writeFileSync(join(path, "token"), "");
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(/Damaged history claim/);
+  expect(existsSync(path)).toBe(true);
+});
+
+it("omits an unknown PID when the collision winner has closed", async () => {
+  const home = newHome();
+  vi.mocked(rename).mockRejectedValueOnce(
+    Object.assign(new Error("collision"), { code: "EEXIST" }),
+  );
+  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(
+    /^This project's history is open in another process\.$/,
+  );
+});

@@ -8,30 +8,16 @@ import {
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
 
-type Published = {
-  pid?: "owner" | "evictor";
-  start?: boolean;
-  url?: boolean;
-};
+type Published = { pid?: "owner" | "evictor"; start?: boolean; url?: boolean };
 const retired = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
 
-async function matches(path: string, token: string) {
+async function matches(path: string, token: string, owner: Owner) {
   try {
     if (!(await fs.lstat(path)).isDirectory()) return false;
-    const handle = await fs.open(
-      join(path, "token"),
-      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
-    );
-    try {
-      const info = await handle.stat();
-      return (
-        info.isFile() && info.size === token.length && (await handle.readFile("utf8")) === token
-      );
-    } finally {
-      await handle.close();
-    }
+    const marker = join(path, "token");
+    return (await fs.lstat(marker)).size === token.length && (await owner.read(marker)) === token;
   } catch (error) {
     if (missing(error)) return false;
     throw error;
@@ -73,15 +59,16 @@ async function withdraw(path: string, file: string) {
 }
 
 type Owner = {
+  read: (file: string) => Promise<string | null>;
   start: string | null;
-  dead: (file: string, pid: number) => Promise<boolean>;
+  live: (file: string, pid: number) => Promise<boolean>;
   file: string;
   urlFile: string;
   pid: (file: string) => Promise<number | null>;
 };
 
-async function discard(released: string, token: string) {
-  if (!(await matches(released, token))) return;
+async function discard(released: string, token: string, owner: Owner) {
+  if (!(await matches(released, token, owner))) return;
   for (const entry of await fs.readdir(released))
     await fs.rm(join(released, entry), { force: true });
   await fs.rmdir(released);
@@ -112,7 +99,7 @@ async function releaseRecords(path: string, owner: Owner, published: Published) 
 
 function holder(dir: string, token: string, owner: Owner, published: Published = {}) {
   const path = join(dir, token);
-  const owns = () => matches(path, token);
+  const owns = () => matches(path, token, owner);
   return {
     owns,
     start: owner.start,
@@ -139,7 +126,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
         const released = dir + "-" + token + ".released";
         await fs.rename(path, released);
         finished = true;
-        await discard(released, token);
+        await discard(released, token, owner);
         await removeEmpty(dir);
       } catch (error) {
         if (!missing(error)) throw error;
@@ -184,8 +171,11 @@ async function existingOwner(dir: string, owner: Owner) {
     const remaining = await readClaim(dir);
     return remaining === undefined ? undefined : Number(remaining.split("-")[0]);
   }
-  if (!(await owner.dead(join(dir, name, "token"), pid))) return pid;
-  await holder(dir, name, owner).close();
+  if (await owner.live(join(dir, name, "token"), pid)) return pid;
+  const claim = holder(dir, name, owner);
+  if (!(await claim.owns()) && (await readClaim(dir)) === name)
+    throw new Error("Damaged history claim. Close all writers and inspect " + join(dir, name));
+  await claim.close();
 }
 
 export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | number> {
@@ -196,6 +186,13 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
   let published = false;
   try {
     await fs.mkdir(path);
+    if (process.platform !== "win32") {
+      const parent = await fs.stat(home);
+      if ((parent.mode & 0o070) === 0o070 && parent.gid === (await fs.stat(draft)).gid) {
+        await fs.chmod(draft, 0o770);
+        await fs.chmod(path, 0o770);
+      }
+    }
     await fs.writeFile(join(path, "token"), token, { flag: "wx" });
     await fs.writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
     if (owner.start) await fs.writeFile(join(path, "token.start"), owner.start, { flag: "wx" });

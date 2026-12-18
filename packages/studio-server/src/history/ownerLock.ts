@@ -14,7 +14,8 @@ export class HistoryBusyError extends Error {
     readonly pid: number,
     readonly url?: string,
   ) {
-    super(`This project's history is open in another process (pid ${pid}).`);
+    const detail = Number.isFinite(pid) ? ` (pid ${pid})` : "";
+    super(`This project's history is open in another process${detail}.`);
     this.name = "HistoryBusyError";
   }
 }
@@ -217,7 +218,8 @@ async function reserveOrBusy(
   try {
     const time = await processStart(process.pid);
     const start = time && `${process.pid}\n${time}`;
-    const claim = await reserve(home, { file, urlFile, pid: ownerOf, start, dead: deadHolder });
+    const owner = { file, urlFile, start, pid: ownerOf, read: readPlainFile, live: holdsLock };
+    const claim = await reserve(home, owner);
     if (typeof claim !== "number") return await takeReserved(claim, file, urlFile, deadline, url);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
