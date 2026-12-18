@@ -61,6 +61,8 @@ interface RegistryItemBase {
   title: string;
   /** One-line description. */
   description: string;
+  seoTitle?: string;
+  seoDescription?: string;
   /** Filter tags (e.g. `["social", "portrait", "card"]`). */
   tags?: string[];
   /** Item author / maintainer. */
