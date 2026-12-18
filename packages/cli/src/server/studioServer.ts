@@ -54,6 +54,7 @@ import {
   previewAllowedHostsFromEnv,
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
+import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
 import {
@@ -90,12 +91,6 @@ import {
   type RenderJobState,
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
-  openProjectHistory,
-  HistoryBusyError,
-  HistoryClosedError,
-  HISTORY_HELD_ELSEWHERE,
-  lockBusyOnWindows,
-  historyCache,
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
@@ -550,42 +545,17 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return cachedProjectSignature;
   };
 
-  // Opened on first use, so a server that never serves Studio's history never writes one. A failed open stays off
-  // for this run; one another process was holding is tried again on the next request, which no write waits for.
-  let heldElsewhere = false;
-  const historyUrl = () => {
-    const origin = options.origin?.();
-    return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
-  };
-  const histories = historyCache(() =>
-    openProjectHistory({
-      projectDir,
-      historyRoot:
-        options.historyRoot ??
-        resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
-      ownerWaitMs: heldElsewhere ? 0 : undefined,
-      ownerUrl: historyUrl(),
-    })
-      .then((history) => {
-        heldElsewhere = false;
-        return history;
-      })
-      .catch((error: unknown) => {
-        const busy =
-          error instanceof HistoryBusyError || (heldElsewhere && lockBusyOnWindows(error));
-        if (!busy || !heldElsewhere)
-          console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-        heldElsewhere = busy;
-        if (busy || error instanceof HistoryClosedError) histories.forget(projectDir);
-        return null;
-      }),
-  );
-  const projectHistory = async () =>
-    (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
-  const hostAppOwnsHistory = insideHostApp();
-  watcher.addListener((changedPath) => {
-    void histories.peek(projectDir)?.then((opened) => opened?.noteChange(changedPath));
+  const history = createPreviewHistory({
+    projectDir,
+    historyRoot:
+      options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
+    ownerUrl: () => {
+      const origin = options.origin?.();
+      return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
+    },
   });
+  const hostAppOwnsHistory = insideHostApp();
+  watcher.addListener(history.noteChange);
 
   const inFlightRenders = new Map<AbortController, Promise<void>>();
   // Set synchronously by shutdown() before any await, so a render or
@@ -616,7 +586,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   };
 
   const adapter: PreviewApiAdapter = {
-    history: () => (hostAppOwnsHistory ? null : projectHistory()),
+    history: () => (hostAppOwnsHistory ? null : history.get()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
     // otherwise honor the project's hyperframes.json media.autoProxy so every
@@ -1394,7 +1364,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const shutdown = async (): Promise<void> => {
     shuttingDown = true;
     // Commits any open edit window; bounded with the renders below, so a history still opening cannot hold exit.
-    const closeHistory = histories.closeAll().catch(() => {});
+    const closeHistory = history.close().catch(() => {});
     const renders = [...inFlightRenders];
     for (const [abortController] of renders) abortController.abort();
     const { killTrackedProcesses, closeBrowserPool } = await import("@hyperframes/engine");

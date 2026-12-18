@@ -172,6 +172,10 @@ async function beingTaken(file: string): Promise<boolean> {
   }
 }
 
+export async function namesLiveOwner(home: string, pid: number): Promise<boolean> {
+  return alive(pid) && (await ownerOf(join(home, "owner.pid")).catch(() => null)) === pid;
+}
+
 async function deadHolder(file: string, pid: number): Promise<boolean> {
   return !(await holdsLock(file, pid)) && !(await beingTaken(file));
 }
