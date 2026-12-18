@@ -4,7 +4,7 @@ import { basename, dirname, join } from "node:path";
 import { atomicTempPath } from "@hyperframes/core/atomic-file";
 import { realpath, realProjectRoot } from "@hyperframes/core/safe-path";
 import { missingAsUndefined } from "../helpers/safePath.js";
-import { inTheWay, stoppedWriting } from "./historyRefused.js";
+import { ChangedMeanwhileError, inTheWay, stoppedWriting } from "./historyRefused.js";
 
 const DRIVE = /^[a-z]:/i;
 
@@ -85,14 +85,14 @@ export async function removeWithin(
 ): Promise<void> {
   const at = join(folder, basename(path));
   const standing = lstatSync(at, { throwIfNoEntry: false });
-  if (!standing) return;
+  if (!standing) throw new ChangedMeanwhileError(path);
   if (standing.isDirectory()) throw inTheWay(path);
   const aside = atomicTempPath(at);
   assertStillWithin(folder);
   try {
     renameSync(at, aside);
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new ChangedMeanwhileError(path);
     throw error;
   }
   try {

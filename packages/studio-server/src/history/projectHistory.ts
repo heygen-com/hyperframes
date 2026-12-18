@@ -1892,7 +1892,9 @@ class Engine {
       if (error instanceof ChangedMeanwhileError) await this.settle();
       throw error;
     }
-    for (const { path, before, after } of await this.asSpelledOnDisk(changes)) {
+    const spelled = await this.asSpelledOnDisk(changes);
+    const trackedBefore = new Map(spelled.map(({ path }) => [path, this.tracked.get(path)]));
+    for (const { path, before, after } of spelled) {
       if (after !== null) this.tracked.set(path, { hash: after, stat: "" });
       else {
         this.tracked.delete(path);
@@ -1902,10 +1904,19 @@ class Engine {
     }
     const leftInPlace = [...named].map((path) => [path, this.tracked.get(path)!.hash]);
     const kept = { ...extra.keptInPlace, ...Object.fromEntries(leftInPlace) };
-    const entry = await this.commit(group, {
-      ...extra,
-      ...(Object.keys(kept).length && { keptInPlace: kept }),
-    });
+    let entry: HistoryEntry | null;
+    try {
+      entry = await this.commit(group, {
+        ...extra,
+        ...(Object.keys(kept).length && { keptInPlace: kept }),
+      });
+    } catch (error) {
+      for (const [path, file] of trackedBefore) {
+        if (file) this.tracked.set(path, file);
+        else this.tracked.delete(path);
+      }
+      throw error;
+    }
     await this.sweep();
     return entry;
   }

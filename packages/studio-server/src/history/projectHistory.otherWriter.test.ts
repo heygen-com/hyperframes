@@ -16,7 +16,20 @@ import {
 const hooks = vi.hoisted(() => ({
   atFile: null as null | ((path: string) => void),
   setAside: null as null | ((path: string) => void),
+  beforeRename: null as null | (() => void),
 }));
+vi.mock("@hyperframes/core/atomic-file", async (importOriginal) => {
+  const original = await importOriginal<typeof import("@hyperframes/core/atomic-file")>();
+  return {
+    ...original,
+    atomicTempPath: (...args: Parameters<typeof original.atomicTempPath>) => {
+      const act = hooks.beforeRename;
+      hooks.beforeRename = null;
+      act?.();
+      return original.atomicTempPath(...args);
+    },
+  };
+});
 vi.mock("./containedPath", async (importOriginal) => {
   const original = await importOriginal<typeof import("./containedPath")>();
   return {
@@ -37,6 +50,7 @@ const { project, reset } = createHistoryHarness();
 afterEach(async () => {
   hooks.atFile = null;
   hooks.setAside = null;
+  hooks.beforeRename = null;
   await reset();
 });
 
@@ -183,6 +197,32 @@ describe("another program at work on the very file an undo is writing", () => {
 
     expect(PAGES.map(read)).toEqual(["2", "2", "2", "2", THEIRS]);
     expect(readdirSync(projectDir)).toEqual(names);
+  });
+
+  it("leaves a file deleted by another program just before the set-aside deleted", async () => {
+    const { projectDir, has, expectStopped } = await ready("undo");
+    hooks.atFile = (path) => {
+      if (path !== "made.html") return;
+      hooks.atFile = null;
+      hooks.beforeRename = () => rmSync(join(projectDir, "made.html"));
+    };
+
+    await expectStopped(() => "made.html");
+
+    expect(has("made.html")).toBe(false);
+  });
+
+  it("does not hide a step from later sweeps when its log write fails", async () => {
+    const { projectDir, history, run } = await ready("undo");
+    const persist = vi.spyOn(history, "persistLog").mockImplementationOnce(() => {
+      throw new Error("disk full");
+    });
+
+    await expect(run()).rejects.toThrow("disk full");
+    persist.mockRestore();
+    await history.flush();
+
+    expect(replayed(history)).toEqual(hashes(pagesOf(projectDir)));
   });
 
   it("goes through when a file it wrote only has a new date", async () => {
