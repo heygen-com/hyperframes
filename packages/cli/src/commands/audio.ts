@@ -20,6 +20,7 @@ import { CliUsageError } from "../utils/commandResult.js";
 import { ensureDOMParser } from "../utils/dom.js";
 import { resolveProject } from "../utils/project.js";
 import { outsideAssetsAllowed } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { assertKnownFlags } from "../utils/reject-unknown-flags.js";
 import { withMeta } from "../utils/updateCheck.js";
 
@@ -258,10 +259,9 @@ async function exportMix(files: string[], flags: AudioFlags, output: string) {
   ensureDOMParser();
   await exportAudioMix(project.dir, path, {
     fps: rate.value,
-    allowOutsideProjectAssets: outsideAssetsAllowed(
+    allowOutsideProjectAssets: outsideAssetsAllowedOrWarn(
       project.dir,
       relative(project.dir, project.indexPath),
-      (line) => console.warn(terminalText(line)),
     ),
   });
   console.log(
