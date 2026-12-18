@@ -959,6 +959,12 @@
     return Array.from(element.children).some(isNowrapTextChild);
   }
 
+  // An absolute child is sized by its own text, so a shrink-to-fit container is not an edge it can overflow.
+  function isAbsoluteOrFixed(element) {
+    const position = getComputedStyle(element).position;
+    return position === "absolute" || position === "fixed";
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -979,6 +985,7 @@
       for (const child of Array.from(container.children)) {
         if (!isVisibleElement(child) || hasAllowOverflowFlag(child)) continue;
         if (!checksEveryChild && !isNowrapTextChild(child)) continue;
+        if (!checksEveryChild && isAbsoluteOrFixed(child)) continue;
         const childRect = toRect(child.getBoundingClientRect());
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
