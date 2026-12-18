@@ -28,13 +28,17 @@ import {
   beginStudioPendingEdit,
   paintBackNewestStudioPendingEdit,
 } from "../utils/studioPendingEdits";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 import { usePersistentEditHistory } from "./usePersistentEditHistory";
+
+vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
 
 const cleanup: Array<() => unknown> = [];
 
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
   vi.unstubAllGlobals();
+  vi.mocked(trackStudioEvent).mockClear();
 });
 
 function tempDir(prefix: string): string {
@@ -570,6 +574,99 @@ it("undo says why while another app holds the history, and comes back by itself 
     expect(await act(() => hook().undo({ readFile }))).toMatchObject({ ok: true });
     expect(file()).toBe("A");
   }
+});
+
+it("turns undo off as soon as the server says another app took the history over", async () => {
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+});
+
+it("does not let a read begun before the history went away turn undo back on", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let deliver = () => {};
+  let delayed = true;
+  const reads: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    const reply = await real(url, init);
+    if (!url.endsWith("/history/state")) return reply;
+    reads.push(((await reply.clone().json()) as { state: string }).state);
+    if (!delayed) return reply;
+    delayed = false;
+    await new Promise<void>((done) => (deliver = done));
+    return reply;
+  });
+  act(() => hook().noteOutsideChange());
+  await vi.waitFor(() => expect(reads).toEqual(["open"]));
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toEqual(["open", "held"]));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(false));
+
+  await act(async () => deliver());
+  expect(hook().canUndo).toBe(false);
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  expect(reads.length).toBeGreaterThan(2);
+  expect(hook().canUndo).toBe(false);
+});
+
+it("keeps checking after the first read following a hand-over fails, and gets undo back without a reload", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  cleanup.push(() => vi.useRealTimers());
+  let held = false;
+  const { hook, save } = await studio({ isHeldElsewhere: () => held });
+  save("B");
+  await act(() =>
+    hook().recordEdit({ label: "Edit", files: { "index.html": { before: "A", after: "B" } } }),
+  );
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+
+  const real = globalThis.fetch;
+  let failNext = true;
+  let reads = 0;
+  vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    if (!url.endsWith("/history/state")) return real(url, init);
+    reads += 1;
+    if (!failNext) return real(url, init);
+    failNext = false;
+    return Promise.reject(new Error("network"));
+  });
+  held = true;
+  act(() => void dispatchEvent(new Event("history-away")));
+  await vi.waitFor(() => expect(reads).toBe(1));
+  expect(hook().canUndo).toBe(false);
+
+  held = false;
+  await act(() => vi.advanceTimersByTimeAsync(3_300));
+  await vi.waitFor(() => expect(hook().canUndo).toBe(true));
+});
+
+it("counts a step refused because another app holds the history, and no other refusal", async () => {
+  const { hook, readFile } = await studio({ isHeldElsewhere: () => true });
+  await act(() => hook().undo({ readFile }));
+  expect(vi.mocked(trackStudioEvent).mock.calls).toEqual([
+    ["undo_refused", { reason: "held_elsewhere", direction: "undo" }],
+  ]);
+  answer("/history/step", 500, { error: "disk full" });
+  await act(() => hook().undo({ readFile }));
+  expect(trackStudioEvent).toHaveBeenCalledTimes(1);
 });
 
 it("an idle tab gets Undo back from the saved log without taking the history, and its first Undo opens it", async () => {

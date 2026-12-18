@@ -132,6 +132,8 @@ export interface StudioApiAdapter {
    */
   history?: (project: ResolvedProject) => Promise<HostHistory> | HostHistory;
 
+  beginWrite?: (kind: "write" | "claim") => Promise<() => void>;
+
   /** Optional: whether the history is held by another app, free or open, found without opening it. Else routes use `history`. */
   historyState?: (project: ResolvedProject) => Promise<HistoryState | null> | HistoryState | null;
 
