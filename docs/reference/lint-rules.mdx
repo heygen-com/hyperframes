@@ -571,6 +571,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Define the variable in CSS, declare it in `data-composition-variables`, or add a `var(--x, #fff)` fallback.
 
+### `gsap_vars_array`
+
+**Error.** A `set`, `to`, `from` or `fromTo` call on `gsap` or a timeline gets its settings as an array, for example `gsap.set(el, [{ opacity: 0 }])`. GSAP reads the array index as a CSS property named `"0"`. While the element has no inline style this only logs a warning, but once it has any inline style the write throws, the script stops before the timeline is registered, and the composition cannot render. Array targets such as `gsap.set([a, b], { opacity: 0 })` and arrays inside the settings object such as `keyframes: [...]` are fine. The rule checks calls on `gsap`, `window.gsap` and on names that the script only ever binds to a timeline; calls on a property such as `this.tl` or `scene.tl` are not checked.
+
+**Fix:** Pass one settings object: write `{ opacity: 0 }`, not `[{ opacity: 0 }]`. Don't just drop the brackets around anything other than an object: GSAP reads a bare number such as `0.5` as a duration. For steps in sequence, use `keyframes: [...]` inside one settings object, or write one tween per step.
+
 ### `missing_gsap_plugin`
 
 **Error.** A tween uses a plugin-specific property such as `motionPath`, but the plugin is not loaded and registered, so core GSAP ignores the property.
@@ -616,6 +622,34 @@ Or keep the element `visibility: hidden` until its draw tween starts.
 **Error / warning.** `getTotalLength()` is called on a path with no static `d` attribute, so it returns 0 and the dash animation dies. Error when no `d` assignment exists anywhere, warning when `d` is only assigned inside a function body.
 
 **Fix:** Assign the path's `d` synchronously at build time (top level, before measuring), or author a static `d` attribute in the HTML.
+
+## Animation performance
+
+Source: `packages/lint/src/rules/performance.ts`. `slow_scene_start` is the exception: `hyperframes check` measures it in a browser, and `hyperframes lint` never reports it.
+
+### `slow_scene_start`
+
+**Error from 1 second, warning over 300 ms.** Reported only by `hyperframes check`. During browser playback checks, a scene's own scripts blocked the page for this long in the first two seconds after entering it. Move expensive setup to load time, register readiness with `window.__hf.buildReady`, and reuse the result. The check skips WebGL compositions on software graphics and excludes framework work.
+
+### `perf_svg_sampling`
+
+**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them, and so does `if (stale) { points = sample(path); stale = false; }`. One sample per path per frame, such as the moving tip of each pen, is fine.
+
+### `perf_svg_stroke_setup`
+
+**Error.** A composition with at least 1,000 paths sets up individual `fromTo` stroke offsets in a path loop. On the first long seek, GSAP may read thousands of computed styles. For normalized paths with a known start, set `path.style.strokeDashoffset = "1"` and use `tl.to(path.style, { strokeDashoffset: 0, duration }, start)`. Compare a cold seek, a backward seek and a frame partway through a stroke.
+
+### `perf_layout_loop`
+
+**Error.** An animation loop writes a style that affects geometry before reading layout in the same iteration. Read the rectangles together, calculate the next positions, then write the styles together. Writing `transform` does not count.
+
+### `perf_reparse_loop`
+
+**Error.** A frame loop uses `innerHTML +=`, which rebuilds the subtree on each pass. Create nodes once and update their text or transforms.
+
+### `perf_canvas_readback`
+
+**Error.** A frame loop calls `getImageData(0, 0, canvas.width, canvas.height)` for each item. Share one buffer per frame or read only the needed region.
 
 ## Media elements
 

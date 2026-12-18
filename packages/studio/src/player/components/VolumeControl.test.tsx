@@ -73,6 +73,17 @@ describe("VolumeControl", () => {
     expect(props.setAudioMuted).toHaveBeenCalledWith(false);
   });
 
+  it("shows a level that rounds to 0% as silent, and unmuting it restores an audible level", () => {
+    const { host, props } = renderVolumeControl({ audioVolume: 0.002 });
+    const button = host.querySelector<HTMLButtonElement>('button[aria-label="Unmute audio"]');
+    if (!button) throw new Error("a 0% level did not read as silent");
+    expect(button.querySelectorAll("path")).toHaveLength(3);
+
+    act(() => button.click());
+
+    expect(props.setAudioVolume).toHaveBeenCalledWith(1);
+  });
+
   it("restores an audible level when unmuting from zero", () => {
     const { host, props } = renderVolumeControl({ audioVolume: 0 });
     const button = host.querySelector<HTMLButtonElement>('button[aria-label="Unmute audio"]');

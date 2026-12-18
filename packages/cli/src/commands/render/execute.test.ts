@@ -145,6 +145,56 @@ describe("a render on a nearly full disk", () => {
   );
 });
 
+describe("a batch render of a project that is not the person's own", () => {
+  it("leaves outside files out of every row until --include-outside-files lists the project", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-render-batch-unlisted-"));
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(root, "config"));
+    const projectDir = join(root, "scene");
+    mkdirSync(projectDir);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "photo.png"), "x");
+    writeFileSync(
+      join(projectDir, "index.html"),
+      '<main data-composition-id="main"><img src="../outside/photo.png"></main>',
+    );
+    const rowsPath = join(root, "rows.json");
+    writeFileSync(rowsPath, "[{}, {}]");
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const renderLocal = vi.fn(async (_dir: string, _out: string, _options: RenderOptions) => ({
+      renderTimeMs: 1,
+    }));
+    const batch = (extra: Record<string, unknown>) =>
+      executeRenderPlan(
+        createRenderPlan({
+          dir: projectDir,
+          quiet: true,
+          batch: rowsPath,
+          output: join(root, "renders", "{index}.mp4"),
+          ...extra,
+        }),
+        { renderDocker: vi.fn(), renderLocal, checkResolution: async () => undefined },
+      );
+    try {
+      await batch({});
+      await batch({ "include-outside-files": true });
+      await batch({});
+      expect(renderLocal.mock.calls.map(([, , options]) => options.refuseOutsideFiles)).toEqual([
+        true,
+        true,
+        false,
+        false,
+        false,
+        false,
+      ]);
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("a Docker batch render of a received project", () => {
   it("decides the received-files rule once and refuses outside files on every row", async () => {
     const root = mkdtempSync(join(tmpdir(), "hf-render-batch-received-"));

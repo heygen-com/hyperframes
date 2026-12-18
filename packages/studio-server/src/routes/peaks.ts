@@ -1,3 +1,4 @@
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { stat } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { servesProjectMedia } from "../helpers/outsideFile.js";
@@ -24,7 +25,7 @@ export function registerPeakRoutes(
     if (!project) return c.json({ error: "not found" }, 404);
     const assetPath = requestSubPath(c.req.url, "projects/:id/peaks");
     if (assetPath === null) return c.json({ error: "file not found" }, 404);
-    const mediaPath = resolve(project.dir, assetPath);
+    const mediaPath = await fileInAnyUnicodeFormOff(project.dir, resolve(project.dir, assetPath));
     if (!(await servesProjectMedia(adapter, project.dir, mediaPath)))
       return c.json({ error: "file not found" }, 404);
     const stats = await stat(mediaPath).catch(() => undefined);

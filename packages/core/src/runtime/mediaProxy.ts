@@ -1415,17 +1415,70 @@ export function handleMetadataForProxy(el: HTMLMediaElement): void {
 }
 
 /**
- * Tertiary trigger: the `error` event, for the rarer zero-decodable-stream
- * file (video-only hostile codec) where the demuxer has nothing to satisfy
- * it and `loadedmetadata` never fires. Same guards and once-per-element
- * behavior as the reactive path, plus one extra skip: an entry the scan
- * mapped as browser-SAFE that still errors is a corrupt-but-safe file — an
- * proxy of a broken source can't help, so only diagnose.
+ * Tertiary trigger: the `error` event. A clip on its copy waits for that copy again (bounded); past that, a video is
+ * diagnosed once and an `<audio>` goes back to its own file. A clip on its file swaps or is diagnosed as the reactive
+ * path does, for a file with no decodable stream whose `loadedmetadata` never fires; a browser-SAFE entry is only
+ * diagnosed, since a copy of a corrupt file can't help.
  */
 export function handleErrorForProxy(el: HTMLMediaElement): void {
   if (isRenderMode(el)) return;
-  if (!isVideoElement(el)) return;
-  swapOrDiagnose(el, "tertiary");
+  if (swappedElements.has(el) && rewaitForCopy(el)) return;
+  diagnoseError(el);
+}
+
+function diagnoseError(el: HTMLMediaElement): void {
+  if (isVideoElement(el)) swapOrDiagnose(el, "tertiary");
+  else if (swappedElements.has(el) && isCopyAddress(el.getAttribute("src"))) restoreOriginalNow(el);
+}
+
+// Studio answers an old-revision copy 202 after a restart or sweep; 3 per 10 min so a dead copy still gets reported.
+const MAX_COPY_REWAITS = 3;
+const COPY_REWAIT_WINDOW_MS = 10 * 60_000;
+type CopyRewait = { href: string; count: number; since: number; waiting: boolean };
+const copyRewaits = new WeakMap<HTMLMediaElement, CopyRewait>();
+
+/** Waits for the clip's copy again and reloads it once served; false past the bound or off a copy. */
+function rewaitForCopy(el: HTMLMediaElement): boolean {
+  const href = el.getAttribute("src");
+  if (href === null || !isCopyAddress(href)) return false;
+  const rewait = nextCopyRewait(el, href);
+  if (rewait === "waiting") return true;
+  if (rewait === null) return false;
+  const live = () => el.isConnected && el.getAttribute("src") === href;
+  void waitForServedProxy(
+    href,
+    live,
+    undefined,
+    () => isActiveAtPlayhead(el),
+    false,
+    undefined,
+    isPreviewPlaying,
+  ).then((served) => {
+    rewait.waiting = false;
+    if (live()) reloadServedCopy(el, served);
+  });
+  return true;
+}
+
+function nextCopyRewait(el: HTMLMediaElement, href: string): CopyRewait | "waiting" | null {
+  const now = Date.now();
+  const past = copyRewaits.get(el);
+  const same = past?.href === href ? past : undefined;
+  if (same?.waiting) return "waiting";
+  const recent = same && now - same.since < COPY_REWAIT_WINDOW_MS;
+  const rewait = recent ? same : { href, count: 0, since: now, waiting: false };
+  if (rewait.count >= MAX_COPY_REWAITS) return null;
+  rewait.count += 1;
+  rewait.waiting = true;
+  copyRewaits.set(el, rewait);
+  return rewait;
+}
+
+function reloadServedCopy(el: HTMLMediaElement, served: boolean): void {
+  if (!served) return diagnoseError(el);
+  evictMediaSyncState(el);
+  restartPlaybackHealth();
+  runtimeLoad(el);
 }
 
 function swapOrDiagnose(el: HTMLMediaElement, trigger: ProxyTrigger): void {
