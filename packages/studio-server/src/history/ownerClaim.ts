@@ -68,7 +68,7 @@ type Owner = {
 };
 
 async function discard(released: string, token: string, owner: Owner) {
-  if (!(await matches(released, token, owner))) return;
+  if (!(await matches(released, token, owner))) return removeEmpty(released);
   for (const entry of await fs.readdir(released))
     await fs.rm(join(released, entry), { force: true });
   await fs.rmdir(released);

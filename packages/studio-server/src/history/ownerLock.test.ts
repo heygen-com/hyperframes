@@ -1138,3 +1138,22 @@ it("sweeps dead drafts and released claims without touching live or unrelated si
       .sort(),
   ).toEqual(keep.sort());
 });
+
+it("removes a dead draft interrupted before its token marker was written", async () => {
+  const home = newHome();
+  const draft = (pid: string, suffix: string) => {
+    const root = join(home, `owner.pid-${pid}-${suffix.repeat(24)}`);
+    const path = join(root, `${pid}-00000000-0000-0000-0000-000000000000`);
+    mkdirSync(path, { recursive: true });
+    return { root, path };
+  };
+  const dead = draft("2147483646", "a");
+  const live = draft(String(process.pid), "b");
+  const unknown = draft("2147483646", "c");
+  writeFileSync(join(unknown.path, "keep.txt"), "keep");
+  const release = await takeHistoryOwnership(home, 0);
+  await release();
+  expect(existsSync(dead.root)).toBe(false);
+  expect(existsSync(live.path)).toBe(true);
+  expect(readFileSync(join(unknown.path, "keep.txt"), "utf8")).toBe("keep");
+});
