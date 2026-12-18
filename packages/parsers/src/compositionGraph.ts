@@ -18,6 +18,26 @@ export function templateContent(el: SceneTemplateLike): DocumentFragment | null 
   return isHtmlTemplate(el) ? ((el as { content?: DocumentFragment }).content ?? null) : null;
 }
 
+function writableTemplateRoot(template: Element): ParentNode | null {
+  const linkedomKeepsMarkupAsChildren = template.children.length > 0;
+  return linkedomKeepsMarkupAsChildren ? template : templateContent(template);
+}
+
+function rootsIncludingTemplates(root: ParentNode): ParentNode[] {
+  const roots: ParentNode[] = [root];
+  for (const current of roots) {
+    for (const template of current.querySelectorAll("template")) {
+      const inner = writableTemplateRoot(template);
+      if (inner) roots.push(inner);
+    }
+  }
+  return roots;
+}
+
+export function queryIncludingTemplates(root: ParentNode, selector: string): Element[] {
+  return rootsIncludingTemplates(root).flatMap((each) => [...each.querySelectorAll(selector)]);
+}
+
 function normalizeProjectPath(raw: string): string {
   const parts = raw.replace(/\\/g, "/").split("/");
   const out: string[] = [];

@@ -31,6 +31,7 @@ function appendExternalHost(source: string, compositionId: string): HTMLDivEleme
 const nativeQuerySelector = Element.prototype.querySelector;
 const nativeQuerySelectorAll = Element.prototype.querySelectorAll;
 afterEach(() => {
+  vi.restoreAllMocks();
   Element.prototype.querySelector = nativeQuerySelector;
   Element.prototype.querySelectorAll = nativeQuerySelectorAll;
   delete window.__hfSvgSelectorAliases;
@@ -67,7 +68,6 @@ describe("loadCompositions external hosts", () => {
     delete (window as Window & { __timelines?: unknown }).__timelines;
     delete (window as WindowWithScopedVars).__hfVariablesByComp;
     delete (document as { fonts?: unknown }).fonts;
-    vi.restoreAllMocks();
   });
 
   it("does nothing when no composition-src elements exist", async () => {
@@ -1513,7 +1513,6 @@ describe("loadCompositions inline templates", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.querySelectorAll("style").forEach((s) => s.remove());
-    vi.restoreAllMocks();
   });
 
   it("mounts template content into matching empty host", async () => {
@@ -1953,7 +1952,6 @@ describe("namespaceMountedSvgIds", () => {
   afterEach(() => {
     document.body.innerHTML = "";
     document.head.querySelectorAll("style").forEach((s) => s.remove());
-    vi.restoreAllMocks();
   });
 
   const CLIPPED = (id: string) =>

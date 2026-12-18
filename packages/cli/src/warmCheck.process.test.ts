@@ -146,9 +146,12 @@ function forgedRequest(env: Record<string, string>, dir: string): Promise<Frame[
   });
 }
 
+/** `hungUp` turns true once a client's connection has closed and every frame it sent has been read. */
 function impostor(onCleanup: Cleanup, address: string, reply?: Buffer) {
   const frames: Frame[] = [];
+  const seen = { frames, hungUp: false };
   const server = createServer((socket) => {
+    socket.on("close", () => (seen.hungUp = true));
     socket.on(
       "data",
       frameReader((type) => {
@@ -159,9 +162,7 @@ function impostor(onCleanup: Cleanup, address: string, reply?: Buffer) {
     socket.on("error", () => {});
   });
   onCleanup(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  return new Promise<{ frames: Frame[] }>((resolve) =>
-    server.listen(address, () => resolve({ frames })),
-  );
+  return new Promise<typeof seen>((resolve) => server.listen(address, () => resolve(seen)));
 }
 
 it.concurrent("serves a check that prints what a cold check prints, then exits with its Chrome", async ({
@@ -319,6 +320,8 @@ it.concurrent("sends an impostor that cannot prove the token nothing but its non
   const cold = client(onTestFinished, project(onTestFinished), env);
   expect(await cold.done).toBe(0);
   expect(cold.stdout()).toContain("NOT SERVED");
+  // The client can give up and exit before this process reads its nonce: wait for the hang-up, not the exit.
+  await waitForTestCondition(() => seen.hungUp, 10_000);
   expect(seen.frames).toEqual([Frame.Hello]);
 }, 120_000);
 
@@ -330,5 +333,7 @@ it.concurrent("gives up on a silent impostor and runs cold, having sent only its
   const cold = client(onTestFinished, project(onTestFinished), env);
   expect(await cold.done).toBe(0);
   expect(cold.stdout()).toContain("NOT SERVED");
+  // The client can give up and exit before this process reads its nonce: wait for the hang-up, not the exit.
+  await waitForTestCondition(() => seen.hungUp, 10_000);
   expect(seen.frames).toEqual([Frame.Hello]);
 }, 120_000);
