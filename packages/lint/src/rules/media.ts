@@ -508,6 +508,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         existing.push(tag);
         mediaById.set(elementId, existing);
       }
+      const timedByEnclosingScene = !readAttr(tag.raw, "data-start");
+      if (timedByEnclosingScene) continue;
       const fingerprint = [
         tag.name,
         readAttr(tag.raw, "src") || "",

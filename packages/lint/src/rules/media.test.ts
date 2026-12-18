@@ -1619,6 +1619,26 @@ describe("duplicate_media_discovery_risk", () => {
     );
     expect(result.findings.some((f) => f.code === "duplicate_media_discovery_risk")).toBe(false);
   });
+
+  it("stays quiet on one image reused in two scenes, timed by the scenes", async () => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <div id="s1" class="clip" data-start="0" data-duration="3" data-track-index="1"><img src="shot.jpg" alt=""></div>
+      <div id="s2" class="clip" data-start="5" data-duration="3" data-track-index="1"><img src="shot.jpg" alt=""></div>`),
+    );
+    expect(result.findings.some((f) => f.code === "duplicate_media_discovery_risk")).toBe(false);
+  });
+
+  it("still warns on two images that repeat their own source, start and duration", async () => {
+    const result = await lintHyperframeHtml(
+      page(`
+      <img id="i1" src="shot.jpg" data-start="0" data-duration="3" alt="">
+      <img id="i2" src="shot.jpg" data-start="0" data-duration="3" alt="">`),
+    );
+    const findings = result.findings.filter((f) => f.code === "duplicate_media_discovery_risk");
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("2 matching img entries");
+  });
 });
 
 describe("self_closing_media_tag", () => {
