@@ -75,7 +75,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   beforeAll(() => {
     clip = join(tmp(), "clip.mp4");
     const source = ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=14"];
-    const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12"];
+    const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "999"];
     execFileSync(ffmpeg!, ["-v", "error", ...source, ...encode, "--", clip]);
   }, 60_000);
 
@@ -117,6 +117,17 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
 
     expect(await asked).toBe("ended");
     expect(openIn(dir)).toEqual([]);
+  }, 30_000);
+
+  it("ends a still being made, and closes its clip", async () => {
+    const { dir, video } = project();
+    const asked = outcome(resolveStill(dir, video, 13.5)); // one keyframe: every frame before it is decoded first
+    await vi.waitFor(() => expect(openIn(dir)).toContain(video), { timeout: 15_000, interval: 5 });
+
+    await releaseProjectFiles(dir);
+
+    expect(openIn(dir)).toEqual([]);
+    expect(await asked).toBe("ended");
   }, 30_000);
 
   it("does not wait for a still that has no slot yet, which then opens nothing", async () => {
