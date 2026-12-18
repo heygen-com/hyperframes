@@ -1478,10 +1478,10 @@ function spawnFfmpeg(
     proc.stderr?.on("data", (chunk: Buffer) => {
       stderrTail = (stderrTail + chunk.toString()).slice(-STDERR_TAIL_MAX_CHARS);
     });
-    proc.on("error", (err) => {
+    proc.on("error", (err: NodeJS.ErrnoException) => {
       clearTimeout(timer);
       if (signal.aborted) return;
-      reject(new FfmpegUnavailableError(`failed to spawn ffmpeg: ${err.message}`, stderrTail));
+      reject(new FfmpegUnavailableError(`failed to spawn ffmpeg: ${err.code}`, stderrTail));
     });
     proc.on("close", (code, killedBy) => {
       clearTimeout(timer);

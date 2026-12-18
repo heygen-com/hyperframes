@@ -5,6 +5,7 @@ import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
 import { Readable } from "node:stream";
+import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -17,6 +18,8 @@ import {
 } from "@hyperframes/core/compiler";
 import {
   CAPTURE_STILLS,
+  EXTENSION_URL,
+  STACK_FRAME,
   STUDIO_PREVIEW_CAPTURE_MODE,
   STUDIO_PREVIEW_MARK_META,
   STUDIO_PREVIEW_ERROR_KINDS,
@@ -26,6 +29,7 @@ import {
 } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
@@ -520,11 +524,15 @@ export function scriptJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-// Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
+// First on the window: keeps errors raised before Studio's console capture, and stops an extension's own for all.
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
-addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
+function fromExtension(e){try{var extension=${EXTENSION_URL},thrown=e.error,stack=thrown==null?"":thrown.stack;
+if(typeof stack!=="string"&&thrown instanceof DOMException)stack="";
+return String(e.filename).search(extension)===0&&typeof stack==="string"&&stack.split("\\n").every(function(line){return !${STACK_FRAME}.test(line)||extension.test(line)})}catch(_){return false}}
+addEventListener("error",function(e){if(fromExtension(e)){e.stopImmediatePropagation();return}
+var message=e.message||String(e);seen.push(message);
 var name,path="";
 try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
 var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
@@ -787,6 +795,17 @@ async function signatureMatchesWithinDeadline(
 function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined {
   if (!timings?.length) return undefined;
   return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
+}
+
+const OUT_OF_SPACE = /ENOSPC|EDQUOT|No space left|Dis[ck] quota/i;
+
+function copyFailureWithoutPaths(err: unknown): string {
+  if (err instanceof ProxyTranscodeError) return err.message;
+  const { code, errno, syscall = "" } = (err ?? {}) as NodeJS.ErrnoException;
+  if (!code) return "proxy transcode failed";
+  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
+  const call = syscall && ` (${syscall.split(" ")[0]})`;
+  return `proxy transcode failed: ${name}${call}`;
 }
 
 export function registerPreviewRoutes(
@@ -1430,7 +1449,8 @@ export function registerPreviewRoutes(
           return c.text(err.message, 503, { "Retry-After": "5" });
         }
         if (isProjectRootMissing(err)) throw err;
-        const message = err instanceof ProxyTranscodeError ? err.message : "proxy transcode failed";
+        const message = copyFailureWithoutPaths(err);
+        if (OUT_OF_SPACE.test(message)) c.header(PREVIEW_PROXY_ERROR_HEADER, "disk_full");
         return c.text(message, 502);
       }
       // After the wait, not at the eligibility gate: one count per served proxy shares
