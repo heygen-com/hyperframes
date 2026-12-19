@@ -14,7 +14,25 @@ const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
 
-/** Keep a displayed video in its layout slot while its decoder moves independently of the page. */
+const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
+const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
+const HELD_VIDEO_CSS = `@layer ${LAYER_OUTRANKING_THE_FILM_WHEN_FIRST} { ${HELD_VIDEO_RULES} } ${HELD_VIDEO_RULES}`;
+
+function stopItsTransition(video: HTMLVideoElement): () => void {
+  const { style } = video;
+  const longhands = Array.from(style).filter((name) => name.startsWith("transition"));
+  const names = style.getPropertyValue("transition") ? ["transition"] : longhands;
+  const authored = names.map(
+    (name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)] as const,
+  );
+  style.setProperty("transition", "none", "important");
+  return () => {
+    style.removeProperty("transition");
+    for (const [name, value, priority] of authored) style.setProperty(name, value, priority);
+  };
+}
+
+/** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
 function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   const css = nativeSnapshotStyle(video);
   if (!css) return;
@@ -28,23 +46,33 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   canvas.setAttribute("data-layout-ignore", "");
   canvas.setAttribute("aria-hidden", "true");
   video.before(canvas);
+  const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return () => {
     video.removeAttribute(HELD_VIDEO_ATTR);
+    void getComputedStyle(video).visibility;
+    giveTransitionBack();
     canvas.remove();
     canvas.width = canvas.height = 0;
   };
 }
 
+let holdSheet: HTMLStyleElement | null = null;
+
+function keepHoldSheetFirstInHead(): void {
+  if (!holdSheet) {
+    holdSheet = document.createElement("style");
+    holdSheet.textContent = HELD_VIDEO_CSS;
+  }
+  if (document.head.firstElementChild !== holdSheet) document.head.prepend(holdSheet);
+}
+
 function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
   const restore = videos.map(holdVideoFrame);
-  const style = document.createElement("style");
-  style.textContent = `[${HELD_VIDEO_ATTR}] { display: none !important; }`;
-  if (restore.some(Boolean)) document.head.appendChild(style);
+  if (restore.some(Boolean)) keepHoldSheetFirstInHead();
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
     for (const putBack of restore) putBack?.();
-    style.remove();
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);
   };
 }
