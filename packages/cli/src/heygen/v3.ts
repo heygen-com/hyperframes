@@ -260,25 +260,31 @@ export interface JobLog {
 
 const JOB_LOG = "heygen-jobs.jsonl";
 
-function appendJobLog(projectDir: string, line: Record<string, unknown>): void {
-  if (
-    !appendRecord(
-      projectDir,
-      JOB_LOG,
-      `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`,
-    )
-  )
-    throw new Fix(
-      `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to; a link or anything but a plain file there, or in place of .hyperframes, is never written through`,
-      "remove that link or file and run the same command again",
-    );
+/** Why the line could not be added, naming the file and the check that refused; undefined when added. */
+function appendJobLog(projectDir: string, line: Record<string, unknown>): string | undefined {
+  const text = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
+  const refused = appendRecord(projectDir, JOB_LOG, text);
+  return (
+    refused && `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to: ${refused}`
+  );
 }
 
+function refuseUnlogged(problem: string | undefined): void {
+  if (problem) throw new Fix(problem, "remove that link or file and run the same command again");
+}
+
+/** Once HeyGen holds the job, a log line that cannot be written must not stop its result from being saved. */
+const paid = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
+  const problem = log(entry, record, at);
+  if (problem) process.stderr.write(`warning: ${problem}; the job's result is still saved\n`);
+};
+
 function log(entry: JobLog, record: Record<string, unknown>, at: string | null) {
-  if (!entry.projectDir) return;
-  appendJobLog(entry.projectDir, { what: entry.what, ...record });
+  if (!entry.projectDir) return undefined;
+  const problem = appendJobLog(entry.projectDir, { what: entry.what, ...record });
   if (typeof record.key === "string" && typeof record.credits === "number")
     noteOwn(at, record.key, record.credits);
+  return problem;
 }
 
 export interface RunOptions {
@@ -321,7 +327,7 @@ function withinLimit(
       `this call is ${about} and the run's credit limit of ${limit} leaves ${Math.max(0, left)}; nothing was made or charged${goneNote(spent)}`,
       fix,
     );
-  log(limitLog, { key: sent, status: "reserved", credits: checked }, at);
+  refuseUnlogged(log(limitLog, { key: sent, status: "reserved", credits: checked }, at));
   return true;
 }
 
@@ -359,13 +365,13 @@ export async function runJob<Body>(
   } catch (err) {
     if (err instanceof Refused && !KEEPS_KEY.has(err.status)) {
       markFailed(sent, scope);
-      if (reserved && opts.log) log(opts.log, { key: sent, status: "refused", credits: 0 }, at);
+      if (reserved && opts.log) paid(opts.log, { key: sent, status: "refused", credits: 0 }, at);
     }
     throw err;
   }
   const waits = RUNNING.has(job.status.toLowerCase());
   if (opts.log && waits)
-    log(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
+    paid(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
   const status = jobRoute.status;
   while (status && RUNNING.has(job.status.toLowerCase())) {
     if (Date.now() - started > (opts.timeoutMs ?? 15 * 60_000))
@@ -385,7 +391,7 @@ export async function runJob<Body>(
     });
   }
   if (opts.log)
-    log(
+    paid(
       opts.log,
       {
         route,
@@ -517,7 +523,7 @@ export function keptVoice(projectDir: string | null, request: string): Voice | u
 }
 
 export function keepVoice(projectDir: string | null, request: string, voice: Voice): void {
-  if (projectDir) appendJobLog(projectDir, { voice_pick: request, voice });
+  if (projectDir) refuseUnlogged(appendJobLog(projectDir, { voice_pick: request, voice }));
   const row = {
     at: new Date().toISOString(),
     voice_pick: pickPerProjectFolder(projectDir, request),
