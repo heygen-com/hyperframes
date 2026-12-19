@@ -3457,6 +3457,7 @@ export function initSandboxRuntimeModular(): void {
       attributes: true,
       attributeFilter: [
         ...DURATION_FLOOR_INPUT_ATTRIBUTES,
+        "data-hidden",
         "src",
         "preload",
         "muted",
