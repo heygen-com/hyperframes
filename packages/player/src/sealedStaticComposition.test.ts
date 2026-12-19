@@ -234,6 +234,20 @@ describe("a sealed film whose runtime boots late", () => {
     expect(player.duration).toBe(6);
   });
 
+  it("waits for that answer too when the script breaks after the load, as its runtime had already reported", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.setAttribute("src-carries-runtime", "");
+    player.setAttribute("src", FILM);
+    postStatic();
+    postTimeline(ANNOUNCES);
+    player._onIframeLoad();
+    postError(THROWN);
+    vi.advanceTimersByTime(2000);
+    postTimeline(ANNOUNCES);
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]);
+  });
+
   it("fails that film at the load limit when the runtime it asks again never answers", () => {
     const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
     player.setAttribute("src-carries-runtime", "");
