@@ -280,6 +280,43 @@ describe("ParentMediaManager following its clips", () => {
 
   const copy = "https://example.test/clip.mov?hf-proxy=h264";
 
+  it("drops and restores a parent copy as a clip joins and leaves a hidden group", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = '<hf-audio-group id="vo" data-hidden></hf-audio-group>';
+    const clip = adoptedClip(mgr, copy);
+    const proxy = mgr.entries[0]!.el;
+
+    clip.setAttribute("data-audio-group", "vo");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+
+    clip.removeAttribute("data-audio-group");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([copy]);
+  });
+
+  it("stops and restores a copied track when its group outside the composition is hidden and shown", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = `
+      <hf-audio-group id="vo"></hf-audio-group>
+      <div data-composition-id="root">
+        <audio src="voice.m4a" data-audio-group="vo" data-start="0" preload="auto"></audio>
+      </div>`;
+    const group = document.getElementById("vo")!;
+    mgr.setupFromIframe(document);
+    const proxy = mgr.entries[0]!.el;
+    group.setAttribute("data-hidden", "true");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+    group.removeAttribute("data-hidden");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([
+      new URL("voice.m4a", document.baseURI).href,
+    ]);
+  });
+
   it("drops a clip's proxy when the runtime stops preloading the clip, and adopts it again when due", async () => {
     const mgr = makeManager();
     const clip = adoptedClip(mgr, "https://example.test/clip.mp4");
