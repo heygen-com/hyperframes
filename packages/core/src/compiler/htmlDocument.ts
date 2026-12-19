@@ -79,7 +79,7 @@ const COMMENT_NODE = 8;
 const DOCUMENT_TYPE_NODE = 10;
 
 const isBlankText = (node: ChildNode): boolean =>
-  node.nodeType === TEXT_NODE && !node.textContent?.trim();
+  node.nodeType === TEXT_NODE && /^[\t\n\f\r ]*$/.test(node.textContent ?? "");
 
 const goesInHead = (node: ChildNode): boolean =>
   node.nodeType === COMMENT_NODE ||
@@ -91,7 +91,7 @@ export function addMissingDocumentTags(document: Document): void {
   if (root?.localName !== "html") {
     const loose = [...document.childNodes].filter((node) => node.nodeType !== DOCUMENT_TYPE_NODE);
     root = document.createElement("html");
-    root.append(...loose.filter((node) => !isBlankText(node)));
+    root.append(...loose);
     document.appendChild(root);
   }
   const headsABrowserIgnores = [...root.children].filter((el) => el.localName === "head").slice(1);

@@ -329,15 +329,25 @@ export async function installPageFunctionGuard(page: {
 
 export function reportPlayerThatNeverRan(playerScriptAttribute: string): void {
   if (window !== window.top) return;
+  const playerScript = `script[${playerScriptAttribute}]`;
   let firstError = "";
-  window.addEventListener("error", (event) => {
-    firstError ||= event.message;
-  });
+  let playerScriptMissing = false;
+  window.addEventListener(
+    "error",
+    (event) => {
+      if (event.target instanceof Element)
+        playerScriptMissing ||= event.target.matches(playerScript);
+      else firstError ||= event.message.replace(/\s+/g, " ").slice(0, 300);
+    },
+    true,
+  );
   window.addEventListener("load", () => {
-    if (!document.querySelector(`script[${playerScriptAttribute}]`)) return;
+    if (!document.querySelector(playerScript)) return;
     const playerScriptRan = Boolean(Reflect.get(window, "__hyperframes"));
-    if (playerScriptRan || Reflect.get(window, "__hfStartupError")) return;
-    const why = firstError || "its script did not load";
+    const answered =
+      Reflect.get(window, "__renderReady") || Reflect.get(window, "__hfStartupError");
+    if (playerScriptRan || answered) return;
+    const why = playerScriptMissing || !firstError ? "its script did not load" : firstError;
     Reflect.set(
       window,
       "__hfStartupError",

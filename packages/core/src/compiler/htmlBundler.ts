@@ -1185,7 +1185,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
   noteRead(indexPath);
   assertCompositionFileSize(indexPath, entryFile);
-  const entryHtml = readTextFile(indexPath);
+  const entryHtml = readTextFile(indexPath).replace(/^\uFEFF/, "");
   const mountedShell = readMountedSceneShell(projectDir, entryFile, entryHtml);
   const sourceDirRel = resolveBundleSourceDir(entryFile, mountedShell !== null);
   const sourceDir = sourceDirRel ? resolve(projectDir, sourceDirRel) : projectDir;

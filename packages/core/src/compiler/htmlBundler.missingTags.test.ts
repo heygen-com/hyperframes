@@ -67,4 +67,14 @@ describe("a page written without all its document tags", () => {
     expect(document.head.querySelector("title")?.textContent).toBe("Board");
     expect(document.body.children[0]?.id).toBe("r");
   });
+
+  it.each([
+    ["between words", `${STYLE}<span>Big</span> <b>sale</b>`, "Big sale"],
+    ["around a lone body", `<i>One</i> <body><b>two</b></body> <u>three</u>`, "One two three"],
+    ["after a template", `<template><p>later</p></template><!-- note --><b>Now</b>`, "Now"],
+  ])("keeps the words in order and the spaces %s", async (_, page, words) => {
+    const { document } = parseHTML(await bundle(`<!doctype html>${page}`));
+    for (const script of document.body.querySelectorAll("script")) script.remove();
+    expect(document.body.textContent.replace(/\s+/g, " ").trim()).toBe(words);
+  });
 });
