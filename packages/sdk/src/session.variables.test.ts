@@ -196,6 +196,34 @@ describe("variable text in the root style", () => {
     expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 
+  it.each(["Don't stop", "Part (one", "end\\", "a [", "a {", "a /*"])(
+    "preserves styles after the variable through reopen and undo for %j",
+    async (words) => {
+      const comp = await openComposition(
+        html.replace("--kicker: Golden Hour", "--kicker: Golden Hour; width: 640px"),
+      );
+      const before = comp.getElement("hf-stage")?.inlineStyles;
+      comp.setVariableValue("kicker", words);
+      const reopened = await openComposition(comp.serialize());
+      expect(reopened.getVariableValue("kicker")).toBe(words);
+      expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({
+        color: "red",
+        width: "640px",
+      });
+      comp.undo();
+      expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+    },
+  );
+
+  it.each(['"Open Sans", sans-serif', "rgb(10, 20, 30)"])(
+    "keeps balanced CSS values like %s",
+    async (css) => {
+      const comp = await openComposition(html);
+      comp.setVariableValue("kicker", css);
+      expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(css);
+    },
+  );
+
   it("keeps semicolons in declared and updated defaults out of the root style", async () => {
     const comp = await openComposition(BASE_HTML);
     const before = comp.getElement("hf-stage")?.inlineStyles;

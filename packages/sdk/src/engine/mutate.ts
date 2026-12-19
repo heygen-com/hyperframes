@@ -32,6 +32,7 @@ import {
   findRoot,
   declarationElement,
   getElementStyles,
+  variableCssValue,
   setElementStyles,
   toCamel,
   getOwnText,
@@ -98,7 +99,6 @@ import {
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
 import {
-  variableCssValue,
   readVariableDefault,
   writeVariableDefault,
   findVariableDeclaration,

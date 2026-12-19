@@ -15,6 +15,7 @@ import {
   findRoot,
   scopedIdForElement,
   declarationElement,
+  variableCssValue,
   setElementStyles,
   setOwnText,
   gsapScriptOfHost,
@@ -23,7 +24,6 @@ import {
 import { keyToPath, stylePath } from "./patches.js";
 import { scriptLooksUp } from "./scriptLookups.js";
 import {
-  variableCssValue,
   writeVariableDefault,
   clearVariableDefault,
   writeVariableDeclaration,
