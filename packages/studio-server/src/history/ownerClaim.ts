@@ -8,7 +8,12 @@ import {
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
 
-type Published = { pid?: "owner" | "evictor"; start?: boolean; url?: boolean };
+type Published = {
+  pid?: "owner" | "evictor";
+  start?: boolean;
+  url?: boolean;
+  taken?: number;
+};
 const retired = new Map<string, Published>();
 const held = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
@@ -98,8 +103,25 @@ async function releaseRecords(path: string, owner: Owner, published: Published) 
   return removed;
 }
 
+// A dead claimant may have lost its marker. Detach only its unique path and verify before deletion.
+async function detach(
+  dir: string,
+  token: string,
+  owner: Owner,
+  published: Published,
+  dead: boolean,
+) {
+  const path = join(dir, token);
+  if (!dead && !(await matches(path, token, owner))) return null;
+  if (!(await releaseRecords(path, owner, published))) return null;
+  const released = dir + "-" + (dead ? randomUUID() : token) + ".released";
+  await fs.rename(path, released);
+  return released;
+}
+
 function holder(dir: string, token: string, owner: Owner, published: Published = {}) {
   const path = join(dir, token);
+  const taken = published.taken;
   const owns = () => matches(path, token, owner);
   return {
     owns,
@@ -119,14 +141,12 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       return true;
     },
     async close(dead = false) {
+      if (published.taken !== taken) return;
       retired.delete(token);
       let finished = false;
       try {
-        // A dead claimant may have lost its marker. Detach only its unique path and verify before deletion.
-        if (!dead && !(await owns())) return;
-        if (!(await releaseRecords(path, owner, published))) return;
-        const released = dir + "-" + (dead ? randomUUID() : token) + ".released";
-        await fs.rename(path, released);
+        const released = await detach(dir, token, owner, published, dead);
+        if (released === null) return;
         finished = true;
         held.delete(token);
         await discard(released, token, owner);
@@ -235,8 +255,14 @@ export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | 
   const name = await readClaim(dir);
   const records = name === undefined ? undefined : (held.get(name) ?? retired.get(name));
   if (name === undefined || !records) return undefined;
-  const claim = holder(dir, name, owner, records);
-  if (!(await claim.owns())) return undefined;
+  if ((await owner.pid(owner.file)) !== process.pid) return undefined;
+  if (!(await matches(join(dir, name), name, owner))) return undefined;
   retired.delete(name);
-  return claim;
+  records.taken = (records.taken ?? 0) + 1;
+  return holder(dir, name, owner, records);
+}
+
+/** Whether `pid` has a claim on `home`, owner.pid aside. */
+export async function claimedBy(home: string, pid: number): Promise<boolean> {
+  return (await readClaim(join(home, "owner.claim")))?.startsWith(`${pid}-`) ?? false;
 }

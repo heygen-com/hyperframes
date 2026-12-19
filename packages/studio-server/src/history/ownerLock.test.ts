@@ -18,8 +18,8 @@ import {
 import { link, open, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { HistoryBusyError, processStart, takeHistoryOwnership } from "./ownerLock";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { HistoryBusyError, mayStillHold, processStart, takeHistoryOwnership } from "./ownerLock";
 
 // A disk that stops answering on an open of a start record, for `stall.ms`, through either kind of call; each span
 // is when that open began and ended.
@@ -1163,10 +1163,33 @@ describe("taking back this process's own lock", () => {
     const back = await takeHistoryOwnership(home, 0, "http://127.0.0.1:1/new", true);
     expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
     expect(readFileSync(join(home, "owner-url.json"), "utf-8")).toContain("/new");
+    await kept();
+    expect(existsSync(join(home, "owner.pid"))).toBe(true);
     await back();
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
-    await kept();
     const next = await takeHistoryOwnership(home, 0);
     await next();
   });
+
+  it.skipIf(!canRefuseRead)(
+    "still counts as holding after a release that dropped owner.pid but kept its claim, and opens again",
+    async () => {
+      const home = newHome();
+      const kept = await takeHistoryOwnership(home, 0);
+      const claims = join(home, "owner.claim");
+      chmodSync(claims, 0o555);
+      onTestFinished(() => {
+        if (existsSync(claims)) chmodSync(claims, 0o755);
+      });
+      await expect(kept()).rejects.toThrow();
+      expect(existsSync(join(home, "owner.pid"))).toBe(false);
+      expect(await mayStillHold(home, process.pid)).toBe(true);
+
+      chmodSync(claims, 0o755);
+      const back = await takeHistoryOwnership(home, 0, undefined, true);
+      expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+      await back();
+      expect(await mayStillHold(home, process.pid)).toBe(false);
+    },
+  );
 });

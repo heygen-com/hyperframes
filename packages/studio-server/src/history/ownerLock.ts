@@ -1,4 +1,4 @@
-import { reclaim, reserve, type OwnerClaim } from "./ownerClaim.js";
+import { claimedBy, reclaim, reserve, type OwnerClaim } from "./ownerClaim.js";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
@@ -181,8 +181,7 @@ export async function liveHolder(home: string): Promise<number | null> {
 
 export async function mayStillHold(home: string, pid: number): Promise<boolean> {
   try {
-    const owner = await ownerOf(join(home, "owner.pid"));
-    return owner === pid;
+    return (await ownerOf(join(home, "owner.pid"))) === pid || (await claimedBy(home, pid));
   } catch {
     return true;
   }
@@ -241,10 +240,7 @@ async function ownerRecord({ file, urlFile }: Request) {
 /** This process's own claim on `home`, kept after a release that did not finish, advertised again. */
 async function takeOwnBack(home: string, request: Request) {
   const claim = await reclaim(home, await ownerRecord(request));
-  if (!claim || (await ownerOf(request.file)) !== process.pid) return undefined;
-  const { urlFile, url } = request;
-  await claim.record(urlFile, url ? JSON.stringify({ pid: process.pid, url }) : undefined);
-  return releaser(claim);
+  return claim && keepClaimed(claim, request);
 }
 async function reserveOrBusy(home: string, request: Request) {
   const { file, urlFile, deadline } = request;
@@ -306,19 +302,29 @@ export async function takeHistoryOwnership(
 }
 
 async function takeReserved(claim: OwnerClaim, request: Request) {
-  const { file, urlFile, url } = request;
   let held = false;
   try {
     const next = await attemptClaim(claim, request);
     if (next !== "claimed") return next;
+    held = true;
+  } finally {
+    if (!held) await claim.close();
+  }
+  return keepClaimed(claim, request);
+}
+
+/** Records this process's start and url beside a claim it holds; any failure gives the claim up. */
+async function keepClaimed(claim: OwnerClaim, { file, urlFile, url }: Request) {
+  let kept = false;
+  try {
     if (claim.start) await claim.record(file + ".start", claim.start);
     if ((await ownerOf(file)) !== process.pid || !(await claim.owns()))
       throw new HistoryBusyError(process.pid);
     await claim.record(urlFile, url ? JSON.stringify({ pid: process.pid, url }) : undefined);
     if (!(await claim.owns())) throw new HistoryBusyError(process.pid);
-    held = true;
+    kept = true;
   } finally {
-    if (!held) await claim.close();
+    if (!kept) await claim.close();
   }
   return releaser(claim);
 }
