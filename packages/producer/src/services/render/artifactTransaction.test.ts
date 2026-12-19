@@ -259,8 +259,7 @@ describe("ArtifactTransaction", () => {
   // success because the file is readable and not empty — the gate the
   // reporter (miguel-heygen, #3395) named. The fix adds an expected-duration
   // probe when the caller passes an expectation; the cases below exercise
-  // the truncate path against the frame-tolerance default and the off-by-one
-  // boundaries the gate must NOT trip on.
+  // the truncate path and the boundaries the gate must NOT trip on.
 
   const neverCalled: ArtifactDurationProbe = () => {
     throw new Error("duration probe must not be called for non-file artifacts");
@@ -377,7 +376,7 @@ describe("ArtifactTransaction", () => {
     }
   });
 
-  it("retains the one-frame tolerance for long video artifacts", async () => {
+  it("rejects a long video 20 frames short", async () => {
     const dir = tempDir();
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 1000, frames: 9980 });
     const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file", undefined, probe);
