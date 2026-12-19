@@ -61,6 +61,12 @@ describe("dispatch emits patch event", () => {
   it.each([
     { color: "red; background: url(" },
     { color: "red /*" },
+    { content: "'a\n; display: none; --x: '" },
+    { color: "red {" },
+    { color: "red [" },
+    { width: "calc(1px /* ) */ " },
+    { "--size": "([)]" },
+    { "--label": "end\\ " },
     { fontFamily: "'unfinished" },
     { color: "red\\" },
     { "color: blue; display": "none" },
@@ -77,6 +83,8 @@ describe("dispatch emits patch event", () => {
       fontFamily: "'A; B'",
       color: "red /* ; */",
       maskImage: "url(/assets/*icon.svg)",
+      width: "calc(10px /* ) */ + 2px)",
+      "--theme": "{ colors: [red; blue] }",
       backgroundImage: "url(data:image/png;base64,AAAA)",
     };
     expect(comp.can({ type: "setStyle", target: "hf-title", styles }).ok).toBe(true);

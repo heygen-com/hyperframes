@@ -273,54 +273,60 @@ function toKebab(prop: string): string {
   return prop.replace(/([A-Z])/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** Parse style attribute string → camelCase map (custom props kept as-is). */
-interface StyleDeclarationScan {
-  depth: number;
-  quote: "'" | '"' | null;
-  skip: boolean;
+const blockEnd = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
+
+// An unquoted URL is a single token. In url(/assets/*icon.svg) the slash
+// and star belong to the path, even inside another function.
+function startsRawUrl(style: string, i: number): boolean {
+  if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
+  if (/[\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
+  let next = i + 1;
+  while (/[ \t\n\r\f]/.test(style[next] ?? "")) next++;
+  return style[next] !== "'" && style[next] !== '"';
 }
 
-function advanceStyleDeclarationScan(scan: StyleDeclarationScan, ch: string, next: string): void {
-  if (ch === "\\" && next) {
-    scan.skip = true;
-    return;
+// CSS strings end at an unescaped line break. Keeping the quote open there
+// would hide a following declaration from the SDK while the browser applies it.
+function tokenEnd(style: string, start: number, end: string): number {
+  for (let i = start + 1; i < style.length; i++) {
+    const ch = style[i] ?? "";
+    if (ch === end || (end !== ")" && /[\r\n\f]/.test(ch))) return i;
+    if (ch === "\\") i += style.startsWith("\r\n", i + 1) ? 2 : 1;
   }
-  if (scan.quote) {
-    if (ch === scan.quote) scan.quote = null;
-    return;
-  }
-  if (ch === "'" || ch === '"') {
-    scan.quote = ch;
-    return;
-  }
-  if (ch === "(") scan.depth++;
-  else if (ch === ")") scan.depth = Math.max(0, scan.depth - 1);
+  return style.length;
 }
 
-function topLevelCommentEnd(style: string, i: number, scan: StyleDeclarationScan): number | null {
-  if (scan.depth || scan.quote || !style.startsWith("/*", i)) return null;
+function styleTokenEnd(style: string, i: number): number {
+  const ch = style[i] ?? "";
+  if (ch === "\\") return i + 1;
+  if (ch === "'" || ch === '"') return tokenEnd(style, i, ch);
+  if (startsRawUrl(style, i)) return tokenEnd(style, i, ")");
+  if (!style.startsWith("/*", i)) return i;
   const end = style.indexOf("*/", i + 2);
   return end < 0 ? style.length : end + 1;
 }
 
 function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
-  const scan: StyleDeclarationScan = { depth: 0, quote: null, skip: false };
+  const closers: string[] = [];
   let start = 0;
   for (let i = 0; i < style.length; i++) {
-    if (scan.skip) {
-      scan.skip = false;
+    const end = styleTokenEnd(style, i);
+    if (end !== i) {
+      i = end;
       continue;
     }
     const ch = style[i] ?? "";
-    const commentEnd = topLevelCommentEnd(style, i, scan);
-    if (commentEnd !== null) {
-      i = commentEnd;
-    } else if (ch === ";" && scan.depth === 0 && scan.quote === null) {
+    const closer = blockEnd.get(ch);
+    if (closer) closers.push(closer);
+    else if (ch === closers.at(-1)) closers.pop();
+    else if (ch === ";" && closers.length === 0) {
       declarations.push(style.slice(start, i));
       start = i + 1;
-    } else {
-      advanceStyleDeclarationScan(scan, ch, style[i + 1] ?? "");
     }
   }
   declarations.push(style.slice(start));
@@ -345,6 +351,14 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
 export function isSingleStyleEntry(prop: string, value: string | null): boolean {
   if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
   if (value === null) return true;
+  if (typeof value !== "string") return false;
+  // parseStyleAttr trims before the next write. A trailing escaped space
+  // would then leave a backslash that absorbs the next separator.
+  const trimmed = value.trim();
+  return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
+}
+
+function keepsStyleSeparator(value: string): boolean {
   const parts = splitStyleDeclarations(value + ";");
   return parts.length === 2 && parts[0] === value;
 }
