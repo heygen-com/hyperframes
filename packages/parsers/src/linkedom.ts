@@ -202,7 +202,6 @@ function drawingAround(element: Element): string | null {
   return null;
 }
 
-/** An empty element outside the page whose `innerHTML` reads markup as it would stand under `parent`. */
 export function holderUnder(parent: Element): Element {
   return parent.ownerDocument.createElement(drawingAround(parent) ?? "div");
 }
