@@ -21,12 +21,11 @@
  */
 
 import { applyFaststart, muxVideoWithAudio, packageHls } from "@hyperframes/engine";
-import { toWin32LongPath } from "@hyperframes/core/atomic-file";
-import { mkdirSync, statSync } from "node:fs";
 import { dirname, extname } from "node:path";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
 import { AAC_DELIVERY_TRUE_PEAK_DBFS, padOrTrimAudioToVideoFrameCount } from "../audioPadTrim.js";
 import { encoderFailureError } from "../encoderInterruption.js";
+import { ensureOutputFolder } from "../renderDirOwner.js";
 import { DEFAULT_HLS_SEGMENT_SECONDS } from "../hlsConfig.js";
 import type { RenderOutputFormat } from "../renderFormat.js";
 import { reportAssembleProgress, updateJobStatus } from "../shared.js";
@@ -84,11 +83,6 @@ function startAssembleProgress(
   return (done) => reportAssembleProgress(job, done, seconds, onProgress);
 }
 
-function ensureOutputDirectory(outputPath: string): void {
-  const dir = toWin32LongPath(dirname(outputPath));
-  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) mkdirSync(dir, { recursive: true });
-}
-
 export async function runAssembleStage(input: AssembleStageInput): Promise<AssembleStageResult> {
   const { job, onProgress } = input;
   const seconds = job.duration ?? 0;
@@ -139,7 +133,7 @@ async function assembleOutput(
     if (isHls) {
       await runHlsPackaging(input, normalizeResult.outputPath);
     } else {
-      ensureOutputDirectory(outputPath);
+      ensureOutputFolder(dirname(outputPath));
       const muxResult = await muxVideoWithAudio(
         videoOnlyPath,
         normalizeResult.outputPath,
@@ -160,7 +154,7 @@ async function assembleOutput(
   } else if (isHls) {
     await runHlsPackaging(input, null);
   } else {
-    ensureOutputDirectory(outputPath);
+    ensureOutputFolder(dirname(outputPath));
     const faststartResult = await applyFaststart(
       videoOnlyPath,
       outputPath,
@@ -187,7 +181,7 @@ async function runHlsPackaging(
   input: AssembleStageInput,
   normalizedAudioPath: string | null,
 ): Promise<void> {
-  ensureOutputDirectory(input.outputPath);
+  ensureOutputFolder(dirname(input.outputPath));
   const packageResult = await packageHls(
     input.videoOnlyPath,
     normalizedAudioPath,

@@ -9,6 +9,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  statSync,
   writeFileSync,
   type Stats,
 } from "node:fs";
@@ -23,6 +24,13 @@ const OWNER_RECORD_MAX_BYTES = 64 * 1024;
 export const TRANSACTION_BACKUP = "backup";
 /** A `--debug` render's work dir, named by its job id. */
 export const RENDER_JOB_DIR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** Makes the folder an output goes in; one already there, such as a Windows drive root, is left alone. */
+export function ensureOutputFolder(dir: string): void {
+  const long = toWin32LongPath(dir);
+  if (!statSync(long, { throwIfNoEntry: false })?.isDirectory())
+    mkdirSync(long, { recursive: true });
+}
 
 /** A render's private temp dir, stamped with the process that owns it so a later sweep can tell it was abandoned. */
 export function createOwnedRenderDir(prefix: string): string {

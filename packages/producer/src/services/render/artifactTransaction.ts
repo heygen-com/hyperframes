@@ -1,20 +1,11 @@
-import {
-  closeSync,
-  existsSync,
-  fstatSync,
-  mkdirSync,
-  openSync,
-  readSync,
-  readdirSync,
-  rmSync,
-} from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync, readdirSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
-import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
+import { TRANSACTION_BACKUP, createOwnedRenderDir, ensureOutputFolder } from "./renderDirOwner.js";
 
 export type ArtifactKind = "file" | "directory";
 
@@ -176,7 +167,7 @@ function transactionStem(parent: string, name: string, rawStem: string): string 
 
 function createSiblingTransactionDirectory(destination: string): string {
   const parent = dirname(destination);
-  mkdirSync(toWin32LongPath(parent), { recursive: true });
+  ensureOutputFolder(parent);
   const name = basename(destination);
   const extension = extname(destination);
   const rawStem = extension ? basename(destination, extension) : name;
