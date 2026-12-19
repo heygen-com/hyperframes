@@ -6,8 +6,8 @@ import { it } from "node:test";
 
 const ROOT = resolve(import.meta.dirname, "../..");
 const GENERATED = "packages/core/src/generated/";
-const IMPORTS =
-  /^\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s*)?["']([^"']+)["']|import\(\s*["']([^"']+)["']\s*\)/gm;
+const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s*)?["']([^"']+)["']/gm;
+const DYNAMIC_IMPORT = /import\(\s*["']([^"']+)["']\s*\)/g;
 
 export function probeEntries(dockerfile) {
   const fromEval = [...dockerfile.matchAll(/RUN bun -e '[^']*?from "\.\/([^"]+)"/g)].map(
@@ -42,7 +42,9 @@ function sourceFile(path) {
 
 const importsOf = (file) =>
   existsSync(file) && /\.(m?[jt]sx?)$/.test(file)
-    ? [...readFileSync(file, "utf8").matchAll(IMPORTS)].map((match) => match[1] ?? match[2])
+    ? [STATIC_IMPORT, DYNAMIC_IMPORT].flatMap((pattern) =>
+        [...readFileSync(file, "utf8").matchAll(pattern)].map((match) => match[1]),
+      )
     : [];
 
 const resolveImport = (file, specifier) =>
