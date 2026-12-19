@@ -632,12 +632,13 @@ async function captureProject(
       log: opts.log ?? (() => {}),
       record: false,
     });
-    if (captured.paths.length !== times.length)
+    const paths = captured.frames.map((frame) => frame.path);
+    if (paths.length !== times.length)
       throw new Fix(
-        `captured ${captured.paths.length} of ${times.length} frames from ${projectDir}`,
+        `captured ${paths.length} of ${times.length} frames from ${projectDir}`,
         "run npx hyperframes check on the project, then diff again",
       );
-    captured.paths.forEach((p, i) =>
+    paths.forEach((p, i) =>
       copyFileSync(resolve(projectDir, p), join(seq, `${String(i).padStart(6, "0")}.png`)),
     );
   } catch (err) {

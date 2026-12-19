@@ -87,8 +87,10 @@ import snapshotCommand, {
   resolveSnapshotVideoClipStart,
   resolveSnapshotVideoFrameTime,
   resolveSnapshotVideoRateSpec,
+  savedSnapshot,
   tailFrameTime,
 } from "./snapshot.js";
+import { parseFrameSelection } from "./snapshotSampling.js";
 import type { PlannedFrame } from "./snapshotFrameBank.js";
 import { durationlessTimes, entryPath, resolveSnapshotTarget } from "./snapshotEntry.js";
 
@@ -103,6 +105,12 @@ describe("formatSnapshotTimestamp", () => {
   ])("formats %s without discarding useful precision", (time, expected) => {
     expect(formatSnapshotTimestamp(time)).toBe(expected);
   });
+});
+
+it("keeps the selected frame and unrounded time when zoom skips the first target", () => {
+  const selection = parseFrameSelection("0,101", "30000/1001");
+  const path = "frame-101-at-3.37s.png";
+  expect(savedSnapshot(path, selection, 1)).toEqual({ path, frame: 101, time: 101101 / 30000 });
 });
 
 // --zoom's crop-region math (selector bbox + padding + clamp, exact region

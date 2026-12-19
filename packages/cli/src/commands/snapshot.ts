@@ -1097,7 +1097,7 @@ async function captureSnapshotsFrom(
   let review: ReviewPlan | undefined;
   let reviewList: ReviewFrame[] | undefined;
   const reviewPaths = new Map<ReviewFrame, string>();
-  const savedPaths: string[] = [];
+  const savedFrames: CapturedSnapshots["frames"] = [];
   let pairSheetFailure: string | null = null;
   const elementsByPath = opts.elements ? new Map<string, SnapshotFrameElements>() : undefined;
 
@@ -1215,7 +1215,7 @@ async function captureSnapshotsFrom(
       if (stillAt) {
         log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
       } else if (duration <= 0 && !opts.at?.length) {
-        return { paths: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
+        return { frames: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
       }
 
       const readTiming = () =>
@@ -1675,9 +1675,11 @@ async function captureSnapshotsFrom(
         }
         // Only the capture itself is a "snapshot": the reference frame and the
         // pair sheet are derived artifacts, like contact-sheet.jpg, so they stay
-        // out of savedPaths (count, listing, and --describe all read it).
+        // out of savedFrames (count, listing, and --describe all read it).
         const rel = relative(projectDir, framePath);
-        savedPaths.push(rel.startsWith("..") || isAbsolute(rel) ? framePath : rel);
+        const path = rel.startsWith("..") || isAbsolute(rel) ? framePath : rel;
+        // A skipped zoom target leaves a gap in the selection. Keep the capture index here.
+        savedFrames.push(savedSnapshot(path, opts.selection, i));
       }
       const loopMs = performance.now() - loopStartedAt;
       const stageMs = {
@@ -1724,8 +1726,7 @@ async function captureSnapshotsFrom(
   }
 
   return {
-    paths: savedPaths,
-    selection: opts.selection,
+    frames: savedFrames,
     cleared: replaced,
     warnings,
     unreadVideoFrames,
@@ -1746,9 +1747,7 @@ async function captureSnapshotsFrom(
 }
 
 interface CapturedSnapshots {
-  selection?: FrameSelection;
-  /** Project-relative where possible, as printed. */
-  paths: string[];
+  frames: Array<{ path: string; time: number | null; frame?: number }>;
   /** Stills of an earlier run this one removed from the folder before capturing. */
   cleared: string[];
   /** Why a frame may differ from the composition: shown on the console and in `--json`. */
@@ -1887,10 +1886,14 @@ function envelopeFrames(projectDir: string, captured: CapturedSnapshots) {
         role: frame.role,
         label: frame.label,
       }))
-    : captured.paths.map((path, index) => ({
+    : captured.frames.map(({ path, ...sample }) => ({
         path: resolve(projectDir, path),
-        ...(captured.selection?.samples[index] ?? { time: timeFromName(path) }),
+        ...sample,
       }));
+}
+
+export function savedSnapshot(path: string, selection: FrameSelection | undefined, index: number) {
+  return { path, ...(selection?.samples[index] ?? { time: timeFromName(path) }) };
 }
 
 function timeFromName(path: string): number | null {
@@ -2179,18 +2182,19 @@ export default defineCommand({
           entryFile,
           singleFile,
         });
-        const onDisk = snapshotsOnDisk(project.dir, captured.paths);
+        const savedPaths = captured.frames.map(({ path }) => path);
+        const onDisk = snapshotsOnDisk(project.dir, savedPaths);
         const paths = onDisk.written;
         const framePaths = paths;
         reportArtifacts("snapshot", "frame", framePaths);
 
-        if (captured.paths.length === 0) {
+        if (savedPaths.length === 0) {
           fail(`\n${c.error("✗")} Could not determine composition duration — no frames captured`);
         }
 
         const short = onDisk.missing.length > 0;
         const mark = short ? c.error("✗") : c.success("◇");
-        const count = short ? `${paths.length} of ${captured.paths.length}` : String(paths.length);
+        const count = short ? `${paths.length} of ${savedPaths.length}` : String(paths.length);
         log(`\n${mark}  ${count} snapshots saved to ${terminalText(snapshotDir)}`);
         for (const p of paths) {
           log(`   ${terminalText(p)}`);
@@ -2198,7 +2202,7 @@ export default defineCommand({
         if (short) {
           const gone = onDisk.missing.map((path) => `\n   missing: ${terminalText(path)}`).join("");
           fail(
-            `${c.error("✗")} Only ${paths.length} of ${captured.paths.length} snapshots are on disk in ${terminalText(snapshotDir)}.${gone}`,
+            `${c.error("✗")} Only ${paths.length} of ${savedPaths.length} snapshots are on disk in ${terminalText(snapshotDir)}.${gone}`,
           );
         }
         if (captured.unreadVideoFrames > 0) {
