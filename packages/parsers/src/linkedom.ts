@@ -78,15 +78,22 @@ const writeComment = (comment: globalThis.Comment) =>
   `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
 /** Markup set on an element is read like a page's. outerHTML and insertAdjacentHTML set it here, on a loose element. */
+const isContent = ({ nodeType }: Node): boolean => nodeType !== 10; // a doctype, which linkedom cannot move
+
 function readMarkupSetOnElements(): void {
   const native = Object.getOwnPropertyDescriptor(LinkedomElement.prototype, "innerHTML")!;
   Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
     ...native,
     set(this: Element, html: string) {
-      const drawing = xmlDocuments.has(this.ownerDocument) ? null : drawingAround(this);
-      native.set!.call(this, drawing ? `<${drawing}>${html}</${drawing}>` : html);
-      if (xmlDocuments.has(this.ownerDocument)) return;
-      if (drawing) this.replaceChildren(...Array.from(this.firstChild!.childNodes));
+      const isXml = xmlDocuments.has(this.ownerDocument);
+      const drawing = isXml ? null : drawingAround(this);
+      if (drawing) {
+        const read = this.ownerDocument.createElement("div");
+        native.set!.call(read, `<${drawing}>${html}`);
+        const [wrapper, ...rest] = Array.from(read.childNodes).filter(isContent);
+        this.replaceChildren(...Array.from(wrapper!.childNodes), ...rest);
+      } else native.set!.call(this, html);
+      if (isXml) return;
       keepForeignText(this, String(html));
       readForeignText(this, String(html));
     },

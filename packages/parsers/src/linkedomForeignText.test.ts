@@ -211,6 +211,13 @@ describe("a page written back", () => {
     ["<svg><g></g></svg>", "g", "<circle/><rect/>", "<circle /><rect />"],
     ["<math><mrow></mrow></math>", "mrow", "<mspace/><mi>a</mi>", "<mspace></mspace><mi>a</mi>"],
     ["<svg><desc></desc></svg>", "desc", "<b/>a", "<b>a</b>"],
+    ["<svg></svg>", "svg", "<circle/><rect/>", "<circle /><rect />"],
+    ["<svg><g></g></svg>", "g", "<!DOCTYPE html><circle/><rect/>", "<circle /><rect />"],
+    ["<svg><g></g></svg>", "g", "<circle/></svg><rect/>", "<circle /><rect></rect>"],
+    ["<svg><g></g></svg>", "g", "</svg>a<circle/>", "a<circle></circle>"],
+    ["<svg><g></g></svg>", "g", "<!-- a <circle/>", "<!-- a <circle/>-->"],
+    ["<svg><g></g></svg>", "g", "<rect/><circle", "<rect />"],
+    ["<svg><g><path/></g></svg>", "g", "", ""],
   ])("reads markup set inside %s as the page would (%s)", (body, name, html, written) => {
     const { document } = parseHTML(page(body));
     const element = document.querySelector(name)!;
