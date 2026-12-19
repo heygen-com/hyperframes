@@ -908,6 +908,7 @@ export async function createVideoFrameSource(opts: {
   devicePixelsPerCssPixel?: number;
   warnings: string[];
   onFrame?: () => void;
+  onUnread?: (file: string, time: number, why: string) => void;
 }): Promise<{
   paint(page: Page, time: number, upcoming: readonly number[]): Promise<void>;
   stats: ReturnType<typeof createFrameBank>["stats"];
@@ -1125,7 +1126,10 @@ export async function createVideoFrameSource(opts: {
         );
         opts.onFrame?.();
         if (!png) {
-          if (warnings.length > warned) unreadVideoFrames += 1;
+          if (warnings.length > warned) {
+            unreadVideoFrames += 1;
+            opts.onUnread?.(ffmpegInput, time, warnings.at(-1)!);
+          }
           return null;
         }
         return { videoId: v.id, dataUri: `data:image/png;base64,${png.toString("base64")}` };

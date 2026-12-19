@@ -1,11 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
+import { createPageDriver } from "./checkBrowser.js";
 import { framePixels } from "./framePixels.js";
 import { holdUnplayableVideos } from "./checkHeldVideos.js";
 import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
@@ -71,11 +79,49 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       const shot = await held!.shoot(page, 1, () => page.screenshot({ encoding: "base64" }));
       expect([...framePixels(shot).data.subarray(0, 3)].every((value) => value > 230)).toBe(true);
       expect(await markup()).toBe(before);
-      expect(held!.problems()).toEqual([]);
+      // fails without the fix: the rule that hides all but the scope hid the drawn frame with its <video>.
+      const driver = createPageDriver(page, undefined, undefined, dir, true, held);
+      await driver.seek(1, true);
+      const scoped = framePixels(await driver.captureFrame("#clip")).data;
+      expect([...scoped.subarray(0, 4)].every((value) => value > 230)).toBe(true);
+      expect(held!.unread()).toEqual([]);
     } finally {
       await browser.close();
       await server.close();
     }
+  }, 120_000);
+
+  const checked = async (name: string, html: string, clips: Record<string, string>) => {
+    const own = mkdtempSync(join(dir, `${name}-`));
+    for (const [to, from] of Object.entries(clips)) copyFileSync(from, join(own, to));
+    writeFileSync(join(own, "index.html"), html);
+    const project = { dir: own, name, indexPath: join(own, "index.html") };
+    return runCheckPipeline(project, { ...DEFAULT_CHECK_OPTIONS, samples: 2 });
+  };
+
+  // fails without the fix: with the film's other video drawn, the page had no way to ask for this one's copy.
+  it("leaves a video only a script names to its browser copy", async () => {
+    const clip = join(dir, "clip.mp4");
+    const second = `<video id="late" data-start="0" data-duration="4" muted style="position:absolute;left:0;top:0;width:640px;height:360px"></video>`;
+    const html = film('id="clip"')
+      .replace('width:640px;height:360px"></video>', 'width:10px;height:10px"></video>' + second)
+      .replace("<script>", '<script>document.getElementById("late").src = "late.mp4";');
+    const report = await checked("late", html, { "clip.mp4": clip, "late.mp4": clip });
+    const contrast = report.contrast.findings.map(({ code, selector }) => `${code} ${selector}`);
+    expect(contrast).toContain("contrast_aa_failure #title");
+  }, 120_000);
+
+  // fails without the fix: each look at the file added two warnings, all at 0 s, naming this computer's folders.
+  it("is named once when its file cannot be read", async () => {
+    const broken = join(dir, "broken.mp4");
+    const whole = readFileSync(join(dir, "clip.mp4"));
+    const media = whole.indexOf("mdat") + 4;
+    writeFileSync(broken, whole.fill(0, media, whole.indexOf("moov") - 4));
+    const report = await checked("broken", film('id="clip"'), { "clip.mp4": broken });
+    const unread = report.runtime.findings.filter(({ code }) => code === "video_frame_unread");
+    expect(unread).toHaveLength(1);
+    expect(unread[0]!.message).toContain("A frame of clip.mp4 could not be read");
+    expect(unread[0]!.message).not.toContain(dir);
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {

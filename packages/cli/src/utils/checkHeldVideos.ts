@@ -1,3 +1,4 @@
+import { relative } from "node:path";
 import type { Page } from "puppeteer-core";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import {
@@ -20,8 +21,8 @@ export interface HeldVideos {
   onLoaded(page: Page): Promise<void>;
   /** Takes `shot` with the frames of `time` on the page, then puts the page back as the audits know it. */
   shoot<T>(page: Page, time: number, shot: () => Promise<T>): Promise<T>;
-  /** Why a frame could not be drawn, once each. */
-  problems(): string[];
+  /** The first frame of each file that could not be drawn, and why. */
+  unread(): { time: number; message: string }[];
 }
 
 /** For a film whose videos all play in Chrome, or go through browser copies. */
@@ -29,7 +30,7 @@ export const NO_HELD_VIDEOS: HeldVideos = {
   beforeNavigate: async () => {},
   onLoaded: async () => {},
   shoot: (_page, _time, shot) => shot(),
-  problems: () => [],
+  unread: () => [],
 };
 
 /** Chrome never shows these as the render does: no decoder for them anywhere, or HDR it would not tone-map. */
@@ -102,7 +103,7 @@ export async function holdUnplayableVideos(
   const videos = localVideos(html).filter(({ id }) => drawn.has(id));
   const hints = await heldVideoHints(projectDir, videos, probes);
   const sizes = Object.fromEntries(hints.map(({ id, width, height }) => [id, { width, height }]));
-  const warnings: string[] = [];
+  const unread = new Map<string, { time: number; message: string }>();
   let source: ReturnType<typeof createVideoFrameSource> | undefined;
   const sourceFor = async (page: Page) =>
     createVideoFrameSource({
@@ -112,19 +113,28 @@ export async function holdUnplayableVideos(
       heldProbes: probes,
       duration: await durationOf(page),
       fps: compositionFps(html),
-      warnings,
+      warnings: [],
       onFrame,
+      onUnread: (path, time, why) => {
+        const file = relative(projectDir, path);
+        const message = `A frame of ${file} could not be read, so check did not see that video there: ${why.replaceAll(path, file)}`;
+        if (!unread.has(path)) unread.set(path, { time, message });
+      },
     });
   return {
     async beforeNavigate(page) {
       await page.evaluateOnNewDocument(holdRenderFrameVideos, ids, MEDIA_RENDER_ID_ATTR);
       await page.evaluateOnNewDocument((held) => {
         Reflect.set(window, "__hyperframesHeldVideos", held);
+        // Present but empty: a video only a script names still asks for its copy when it fails to play.
+        Reflect.set(window, "__HF_MEDIA_CODEC_MAP__", {});
       }, sizes);
     },
     onLoaded: (page) => applyVideoMetadataHints(page, hints),
     async shoot(page, time, shot) {
-      const frames = await (source ??= sourceFor(page));
+      source ??= sourceFor(page);
+      source.catch(() => (source = undefined));
+      const frames = await source;
       await page.evaluate(rememberVideoStyles, ids);
       try {
         await frames.paint(page, time, [time]);
@@ -134,6 +144,6 @@ export async function holdUnplayableVideos(
         await page.evaluate(removeDrawnFrames).catch(() => undefined);
       }
     },
-    problems: () => [...new Set(warnings)],
+    unread: () => [...unread.values()],
   };
 }

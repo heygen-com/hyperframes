@@ -483,11 +483,13 @@ async function heldVideosFor(
   html: string,
   options: CheckOptions,
   deadline: CheckDeadline | undefined,
-): Promise<HeldVideos & { autoProxy: boolean | undefined }> {
+): Promise<HeldVideos & { copiesFirst: boolean | undefined }> {
   const held =
     resolveAutoProxy(projectDir, options.autoProxy) &&
     (await holdUnplayableVideos(projectDir, html, getCompositionDuration, deadline?.progress));
-  return held ? { ...held, autoProxy: false } : { ...NO_HELD_VIDEOS, autoProxy: options.autoProxy };
+  return held
+    ? { ...held, copiesFirst: false }
+    : { ...NO_HELD_VIDEOS, copiesFirst: options.autoProxy };
 }
 
 export async function runBrowserCheck(
@@ -510,7 +512,7 @@ export async function runBrowserCheck(
   } = await preResolveHostileMediaProxies(
     project.dir,
     html,
-    held.autoProxy,
+    held.copiesFirst,
     Math.min(COPY_BUDGET_MS, deadline?.remainingMs() ?? COPY_BUDGET_MS),
     (facts) => {
       mediaCopies = facts;
@@ -522,8 +524,9 @@ export async function runBrowserCheck(
     html,
     "Failed to bind check server",
     [],
-    held.autoProxy,
+    options.autoProxy,
     limits,
+    held.copiesFirst !== false,
   );
   const clock = createRuntimeClock();
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
@@ -609,8 +612,8 @@ export async function runBrowserCheck(
       readSceneStartsAlone(html, server.url, options, deadline, starts);
     drafts.push(...(await slowSceneStartDrafts(driver, openedHelper?.driver, readAlone)));
     helperSession?.stop();
-    for (const message of held.problems())
-      drafts.push({ code: "video_frame_unread", severity: "warning", message, time: 0 });
+    for (const unread of held.unread())
+      drafts.push({ code: "video_frame_unread", severity: "warning", ...unread });
     const helper = await helperOpen?.catch(() => undefined);
     const merged = helper ? mergeHelperDrafts(sampleLog, helper.sampleLog) : drafts;
     const broken = await abortedImagesStillBroken(page, merged);
@@ -907,8 +910,9 @@ async function withFindingCapturePage<T>(
     html,
     "Failed to bind check server",
     [],
-    held.autoProxy,
+    options.autoProxy,
     await copyWindows(project.dir, html, mediaUsedWindows(html).keys()),
+    held.copiesFirst !== false,
   );
   let chromeBrowser: import("puppeteer-core").Browser | undefined;
   let failure: { kind: "none" } | { kind: "failed"; error: unknown } = { kind: "none" };
@@ -1799,11 +1803,11 @@ function isolateScopePaint(
     return null;
   }
   if (!target) return null;
-  const visibility = getComputedStyle(target).visibility;
-  target.setAttribute("data-hf-capture-scope", "");
-  const drawnFrame = target.nextElementSibling;
-  if (target instanceof HTMLVideoElement && drawnFrame?.classList.contains("__render_frame__"))
-    drawnFrame.setAttribute("data-hf-capture-scope", "");
+  const next = target.nextElementSibling;
+  const drawn =
+    target instanceof HTMLVideoElement && next?.matches(".__render_frame__") ? next : null;
+  const visibility = getComputedStyle(drawn ?? target).visibility;
+  for (const el of [target, drawn]) el?.setAttribute("data-hf-capture-scope", "");
   const style = document.createElement("style");
   style.id = "__hf_capture_scope_style";
   style.textContent = `:not([data-hf-capture-scope], [data-hf-capture-scope] *) { visibility: hidden !important; }
