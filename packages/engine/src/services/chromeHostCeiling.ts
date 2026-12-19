@@ -143,8 +143,7 @@ function saveVerdict(folder: string, stamp: string, digest: string): void {
 const isPinnedDigest = (digest: string | undefined) =>
   digest !== undefined && Object.values(PINNED_SHELL_DIGESTS).some((list) => list.includes(digest));
 
-/** Whether `executable` is in a pinned build's untouched folder. A verdict, kept in memory and on disk, is reused only
- * while every file's name, size, inode and ctime match exactly and its digest is still pinned; otherwise it rehashes. */
+/** Whether `executable` sits in an untouched pinned build; a saved verdict needs an exact stamp. */
 export function isPinnedHeadlessShell(executable: string): boolean {
   const folder = dirname(executable);
   try {
