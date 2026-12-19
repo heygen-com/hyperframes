@@ -220,7 +220,7 @@ export function normalizeSystemFontPrimaryFamilies(
   deterministicPrimary = "Inter",
 ): string {
   const document = readPage(html);
-  if (!normalizePageFonts(document, undefined, deterministicPrimary)) return html;
+  if (!normalizePageFonts(document, undefined, [], deterministicPrimary)) return html;
   forgetPage();
   return document.toString();
 }
@@ -228,12 +228,13 @@ export function normalizeSystemFontPrimaryFamilies(
 export function normalizePageFonts(
   document: Document,
   linkedStyles?: ReadonlySet<Element>,
+  sceneStyles: { css: string }[] = [],
   deterministicPrimary = "Inter",
 ): boolean {
   const styles = Array.from(document.querySelectorAll("style")).filter(
     (el) => !linkedStyles?.has(el),
   );
-  const customProperties = pageFontProperties(document, styles);
+  const customProperties = pageFontProperties(document, styles, sceneStyles);
   const replacePrimary: PrimaryReplacer = (value) =>
     systemPrimaryReplacement(value, deterministicPrimary, customProperties);
   let changed = false;
@@ -243,6 +244,13 @@ export function normalizePageFonts(
     const next = normalizeCssFontFamilyDeclarations(current, replacePrimary);
     if (next === current) continue;
     styleEl.textContent = next;
+    changed = true;
+  }
+
+  for (const scene of sceneStyles) {
+    const next = normalizeCssFontFamilyDeclarations(scene.css, replacePrimary);
+    if (next === scene.css) continue;
+    scene.css = next;
     changed = true;
   }
 
@@ -329,12 +337,17 @@ export function collectFontFamilyCustomProperties(html: string): Map<string, str
   return pageFontProperties(document, Array.from(document.querySelectorAll("style")));
 }
 
-function pageFontProperties(document: Document, styles: Element[]): Map<string, string> {
+function pageFontProperties(
+  document: Document,
+  styles: Element[],
+  sceneStyles: { css: string }[] = [],
+): Map<string, string> {
   const customProperties = new Map<string, string>();
 
   for (const styleEl of styles) {
     collectCssCustomProperties(styleEl.textContent ?? "", customProperties);
   }
+  for (const scene of sceneStyles) collectCssCustomProperties(scene.css, customProperties);
   for (const el of Array.from(document.querySelectorAll("[style]"))) {
     collectCssCustomProperties(`*{${el.getAttribute("style") ?? ""}}`, customProperties);
   }

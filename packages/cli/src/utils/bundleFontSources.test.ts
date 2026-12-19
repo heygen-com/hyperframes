@@ -38,6 +38,11 @@ it.each(["index.html", "scene.html"])(
         `<html><body>
       <div data-composition-id="root" data-width="320" data-height="180" data-duration="6">
         <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="6"></div>
+        <div data-composition-id="card"></div>
+        <template id="card-template"><div data-composition-id="card">
+          <style>.card-title { font-family: serif; }</style>
+          <span style="font-family: monospace" data-font-family="system-ui">Card</span>
+        </div></template>
       </div></body></html>`,
       );
       writeFileSync(
@@ -53,6 +58,11 @@ it.each(["index.html", "scene.html"])(
       });
       expect(html).toContain("Inter, sans-serif");
       expect(html).toContain("Inter, system-ui");
+      if (entryFile === "index.html") {
+        expect(html).toMatch(/\.card-title\s*\{\s*font-family:\s*serif/);
+        expect(html).toMatch(/style="font-family:\s*monospace/);
+        expect(html).toContain('data-font-family="system-ui"');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

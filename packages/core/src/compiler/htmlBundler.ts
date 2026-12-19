@@ -911,7 +911,11 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
-  normalizePageFonts?: (document: Document, linkedStyles: ReadonlySet<Element>) => void;
+  normalizePageFonts?: (
+    document: Document,
+    linkedStyles: ReadonlySet<Element>,
+    sceneStyles: CompositionStyle[],
+  ) => void;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
   /**
@@ -1349,6 +1353,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     },
   });
   refuseSwapsReachedByRootScripts(document, rootScripts);
+  options?.normalizePageFonts?.(document, linkedStyles, subCompResult.styles);
   const styleRuns: PartRun<CompositionStyle>[] = [];
   subCompResult.styles.forEach((style, i) =>
     pushRun(styleRuns, subCompResult.styleScenes[i], style),
@@ -1617,7 +1622,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
-  options?.normalizePageFonts?.(document, linkedStyles);
   coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";

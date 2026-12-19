@@ -23,13 +23,13 @@ export async function bundleWithLocalizedFonts(
   const inject = await loadFontInjector();
   if (!inject) return bundleToSingleHtml(projectDir, bundleOptions);
 
-  // Match render after templates open, before linked CSS merges with authored styles.
+  // Render sees file-backed scenes here. Inline templates open later in the browser.
   const { normalizePageFonts } = await import("@hyperframes/core/fonts/embed");
   const html = await bundleToSingleHtml(projectDir, {
     ...bundleOptions,
-    normalizePageFonts(document, linkedStyles) {
+    normalizePageFonts(document, linkedStyles, sceneStyles) {
       try {
-        normalizePageFonts(document, linkedStyles);
+        normalizePageFonts(document, linkedStyles, sceneStyles);
       } catch (err) {
         warnOnce(err, undefined, "Could not normalize system fonts");
       }
