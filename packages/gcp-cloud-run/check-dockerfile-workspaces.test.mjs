@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { build } from "esbuild";
@@ -71,9 +73,14 @@ function dockerfile({
 
 // fails without the fix: the launch arguments reached core's main entry, whose generated files the image lacks.
 describe("the image's BeginFrame check", () => {
-  it("builds Chrome's arguments without core's main entry", async () => {
+  it("builds Chrome's arguments from files the image has by then", async () => {
+    const root = join(import.meta.dirname, "../..");
+    const steps = readFileSync(join(import.meta.dirname, "Dockerfile"), "utf8");
+    const before = steps.slice(0, steps.indexOf("RUN bun -e 'import { buildChromeArgs }"));
+    const copied = [...before.matchAll(/^COPY (packages\/\S+\/) \1$/gm)].map(([, dir]) => dir);
+    assert.ok(copied.includes("packages/engine/"), "the Dockerfile's check step was found");
     const { metafile } = await build({
-      absWorkingDir: join(import.meta.dirname, "../.."),
+      absWorkingDir: root,
       entryPoints: ["packages/engine/src/services/browserManager.ts"],
       bundle: true,
       write: false,
@@ -84,12 +91,19 @@ describe("the image's BeginFrame check", () => {
       external: ["puppeteer-core"],
       logLevel: "silent",
     });
-    const importers = Object.entries(metafile.inputs)
-      .filter(([, { imports }]) =>
-        imports.some(({ path }) => path === "packages/core/src/index.ts"),
-      )
-      .map(([path]) => path);
-    assert.deepEqual(importers, []);
+    const tracked = new Set(
+      execFileSync("git", ["ls-files", "packages"], { cwd: root, encoding: "utf8" }).split("\n"),
+    );
+    const missing = Object.keys(metafile.inputs)
+      .filter((path) => !path.includes("node_modules/"))
+      .filter((path) => !tracked.has(path) || !copied.some((dir) => path.startsWith(dir)))
+      .map((path) => {
+        const by = Object.entries(metafile.inputs).find(([, { imports }]) =>
+          imports.some((one) => one.path === path),
+        );
+        return `${path}, imported by ${by?.[0]}`;
+      });
+    assert.deepEqual(missing, []);
   });
 });
 
