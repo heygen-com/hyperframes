@@ -3,7 +3,7 @@ import {
   cancelAndVerifyArtifacts,
 } from "../../test-utils/renderCancellation";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,26 +25,32 @@ let server: ViteDevServer | undefined;
 afterEach(async () => {
   await server?.close();
   server = undefined;
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-const RECEIVED_RENDER = fileURLToPath(
-  new URL("../cli/src/utils/receivedRender.ts", import.meta.url),
+const RENDER_OUTSIDE_FILES = fileURLToPath(
+  new URL("../cli/src/utils/renderOutsideFiles.ts", import.meta.url),
 );
 
 type RenderOptions = Parameters<ReturnType<typeof createViteAdapter>["startRender"]>[0];
 
-async function fixture(extra: Partial<RenderOptions> = {}, setup?: (dir: string) => void) {
+async function fixture(
+  extra: Partial<RenderOptions> = {},
+  setup?: (dir: string, configDir: string) => void,
+) {
   const dir = mkdtempSync(join(tmpdir(), "hf-vite-gif-"));
-  dirs.push(dir);
-  setup?.(dir);
+  const configDir = mkdtempSync(join(tmpdir(), "hf-vite-config-"));
+  dirs.push(dir, configDir);
+  vi.stubEnv("HYPERFRAMES_CONFIG_DIR", configDir);
+  setup?.(dir, configDir);
   server = await createServer({
     configFile: false,
     server: { middlewareMode: true, watch: null, ws: false },
   });
-  // Loads the received-project rule before the render starts, so a cold load on CI isn't timed by the waits below.
-  await server.ssrLoadModule(RECEIVED_RENDER);
+  // Loads the outside-files rule before the render starts, so a cold load on CI isn't timed by the waits below.
+  await server.ssrLoadModule(RENDER_OUTSIDE_FILES);
   const adapter = createViteAdapter(
     dir,
     server,
@@ -124,13 +130,18 @@ describe("Studio dev server render jobs", { timeout: 30_000 }, () => {
   });
 
   it.each([
-    ["allows", "a project of your own", [] as string[], true],
-    ["refuses", "a project whose received files include HTML", ["index.html"], false],
-  ])("%s files outside the project for %s", async (_verb, _name, received, allowed) => {
+    ["allows", "a project of your own", [] as string[], true, true],
+    ["refuses", "a folder with no record that is not yours", [] as string[], false, false],
+    ["refuses", "a project whose received files include HTML", ["index.html"], true, false],
+  ])("%s files outside the project for %s", async (_verb, _name, received, own, allowed) => {
     producer.executeRenderJob.mockResolvedValue(undefined);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { state } = await fixture({ format: "mp4" }, (dir) => {
+    const { state } = await fixture({ format: "mp4" }, (dir, configDir) => {
       writeFileSync(join(dir, "index.html"), '<img src="../outside.png">');
+      if (own) {
+        const projects = { [realpathSync.native(dir)]: new Date().toISOString() };
+        writeFileSync(join(configDir, "own-projects.json"), JSON.stringify({ projects }));
+      }
       if (received.length === 0) return;
       mkdirSync(join(dir, ".hyperframes"));
       writeFileSync(

@@ -6,6 +6,7 @@
  * Framework-agnostic — the caller decides what scripts to inject.
  */
 
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { Hono } from "hono";
 import { serve } from "@hono/node-server";
 import { readFileSync, openSync, fstatSync, closeSync, statSync, constants } from "node:fs";
@@ -166,6 +167,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
   const bodyScripts = options.bodyScripts ?? [];
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const warnRefused = (line: string) =>
     console.warn(`[FileServer] ${terminalText(boundedPageText(line))}`);
   refuseSignInReturns(app, warnRefused);

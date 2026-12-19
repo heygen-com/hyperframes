@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isOwnProject } from "./ownProjects.js";
+import { isOwnProject, ownProjectsFile } from "./ownProjects.js";
 import { outsideAssetsAllowedOrWarn } from "./renderOutsideFiles.js";
 import { recordStudioOpened } from "./studioOpened.js";
 
@@ -44,5 +44,12 @@ describe("outsideAssetsAllowedOrWarn", () => {
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined, true)).toBe(true);
     expect(isOwnProject(projectDir)).toBe(true);
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(true);
+  });
+
+  it("names the list it could not add the project to", () => {
+    mkdirSync(join(root, "config"));
+    writeFileSync(ownProjectsFile(), "{oops");
+    expect(outsideAssetsAllowedOrWarn(projectDir, undefined, true)).toBe(true);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining(ownProjectsFile()));
   });
 });
