@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { devNull, homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import {
   activeServerOnPort,
@@ -28,6 +28,17 @@ import { projectEnvForChild } from "../utils/dotEnv.js";
 import { isProcessDescendant, processIdentity } from "../utils/orphanCleanup.js";
 import { terminateProcessTree } from "../utils/processTree.js";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
+
+export const PREVIEW_PROJECT_NAME_ENV = "HYPERFRAMES_PREVIEW_PROJECT_NAME";
+export const PREVIEW_PROJECT_DIR_ENV = "HYPERFRAMES_PREVIEW_PROJECT_DIR";
+
+export function takeHandedProjectName(dir: string): string | undefined {
+  const name = process.env[PREVIEW_PROJECT_NAME_ENV];
+  const madeFor = process.env[PREVIEW_PROJECT_DIR_ENV];
+  delete process.env[PREVIEW_PROJECT_NAME_ENV];
+  delete process.env[PREVIEW_PROJECT_DIR_ENV];
+  return name && madeFor && resolve(madeFor) === resolve(dir) ? basename(name) : undefined;
+}
 
 export class PreviewPortUnavailableError extends Error {
   readonly requestedPort: number;
@@ -74,6 +85,7 @@ type SpawnPreview = (
 
 interface LifecycleDependencies {
   argv?: string[];
+  projectName?: string;
   execPath?: string;
   scan?: (startPort?: number) => Promise<ActiveServer[]>;
   spawn?: SpawnPreview;
@@ -323,7 +335,13 @@ function spawnDetachedPreview(
         detached: true,
         windowsHide: true,
         stdio: ["ignore", logFd, logFd],
-        env: projectEnvForChild(),
+        env: {
+          ...projectEnvForChild(),
+          ...(dependencies.projectName && {
+            [PREVIEW_PROJECT_NAME_ENV]: dependencies.projectName,
+            [PREVIEW_PROJECT_DIR_ENV]: projectDir,
+          }),
+        },
       },
     );
   } finally {
@@ -357,6 +375,21 @@ function startedServer(
   };
   const candidates = servers.filter((server) => !preLaunchPorts.has(server.port) && ours(server));
   return matchingServer(candidates, projectDir, dependencies.browserGpuMode);
+}
+
+const kebabFlag = (flag: string) => flag.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`);
+
+export function withProjectFolder(
+  rawArgs: readonly string[],
+  projectDir: string,
+  valueFlags: ReadonlySet<string>,
+): string[] {
+  const typed = rawArgs.findIndex(
+    (arg, at) => !arg.startsWith("-") && !valueFlags.has(kebabFlag(rawArgs[at - 1] ?? "")),
+  );
+  return typed < 0
+    ? [projectDir, ...rawArgs]
+    : rawArgs.map((arg, at) => (at === typed ? projectDir : arg));
 }
 
 export function buildBackgroundPreviewArgs(argv: string[]): string[] {

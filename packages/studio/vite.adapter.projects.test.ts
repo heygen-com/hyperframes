@@ -13,7 +13,11 @@ import {
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { isValidProjectId } from "./src/utils/projectRouting";
-import { createStudioApi, type ProjectHistory } from "@hyperframes/studio-server";
+import {
+  createStudioApi,
+  type ProjectHistory,
+  type ResolvedProject,
+} from "@hyperframes/studio-server";
 import type { ViteDevServer } from "vite";
 import { createProjectSignatureCache, createViteAdapter } from "./vite.adapter";
 
@@ -42,13 +46,18 @@ function fixture() {
   return { root, data, sessions, adapter, app };
 }
 
+async function opened(adapter: ReturnType<typeof createViteAdapter>, project: ResolvedProject) {
+  const found = await adapter.history(project);
+  return typeof found === "object" && found !== null ? found : null;
+}
+
 describe("Studio's dev server keeps each project's history", () => {
   it("serves it, so an edit Studio claims is the next undo, and opens it once per project", async () => {
     const { data, adapter, app } = fixture();
     mkdirSync(join(data, "demo"));
     writeFileSync(join(data, "demo", "index.html"), "A");
     const project = adapter.resolveProject("demo")!;
-    const history = await adapter.history!(project);
+    const history = await opened(adapter, project);
     expect(await adapter.history!(project)).toBe(history);
     try {
       writeFileSync(join(data, "demo", "index.html"), "B");
@@ -68,7 +77,7 @@ describe("Studio's dev server keeps each project's history", () => {
     const { data, adapter, app } = fixture();
     mkdirSync(join(data, "demo"));
     writeFileSync(join(data, "demo", "index.html"), "A");
-    const old = await adapter.history!(adapter.resolveProject("demo")!);
+    const old = await opened(adapter, adapter.resolveProject("demo")!);
     await old?.flush();
     renameSync(join(data, "demo"), join(data, "demo-moved"));
     mkdirSync(join(data, "demo"));
@@ -77,7 +86,7 @@ describe("Studio's dev server keeps each project's history", () => {
     const list = await app.request("http://localhost/projects/demo/history");
     expect(list.status).toBe(200);
     expect(existsSync(join(data, "demo", ".hyperframes", "history-id"))).toBe(true);
-    const fresh = await adapter.history!(adapter.resolveProject("demo")!);
+    const fresh = await opened(adapter, adapter.resolveProject("demo")!);
     expect(fresh?.projectId).not.toBe(old?.projectId);
     await fresh?.close();
   });
