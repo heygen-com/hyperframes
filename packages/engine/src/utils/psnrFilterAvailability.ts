@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { getFfmpegBinary } from "./ffmpegBinaries.js";
-import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { isSpawnLockExhausted, retrySpawnWhileLocked } from "./spawnLockRetry.js";
 
 /**
  * Preflight for the ffmpeg `psnr` filter used by drawElement self-verify
@@ -69,7 +69,8 @@ async function listFfmpeg(flag: "-filters" | "-hwaccels"): Promise<string | null
       }),
     );
     return stdout;
-  } catch {
+  } catch (error) {
+    if (isSpawnLockExhausted(error)) cachedLists.delete(flag);
     return null;
   }
 }
