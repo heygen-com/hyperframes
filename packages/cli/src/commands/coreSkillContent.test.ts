@@ -35,6 +35,26 @@ describe("hyperframes contract docs", () => {
     expect(runtimes).toContain("`immediateRender: false`");
   });
 
+  it("tells agents what else each hand retime of a clip changes", () => {
+    const format = read("skills", "hyperframes", "references", "format.md");
+    const retiming = format.match(/\n## Retiming a clip\n[\s\S]*?(?=\n## )/)?.[0] ?? "";
+
+    expect(read("skills", "hyperframes", "SKILL.md")).toMatch(
+      /\| [^\n]*retiming[^\n]*`references\/format\.md`/,
+    );
+    expect(retiming).toMatch(/helper calls included/);
+    expect(retiming).toMatch(/everything in a scene's file already follow `data-start`/);
+    expect(retiming).toMatch(/- Move[^\n]*shift[^\n]*by the change in `data-start`, never below 0/);
+    expect(retiming).toMatch(/`"\+=0\.5"` the timeline's end[^\n]*write the absolute time/);
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*`data-media-start` on media[^\n]*`data-playback-start` on a scene host/,
+    );
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
+    );
+    expect(retiming).toMatch(/- New end, earlier or later: move the exit/);
+  });
+
   it("teaches check as the canonical quality gate", () => {
     const skill = read("skills", "hyperframes", "SKILL.md");
 

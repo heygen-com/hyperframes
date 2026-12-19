@@ -136,6 +136,17 @@ Studio's Detach audio writes a muted `<video>` and an `<audio>` of the same file
 - Every member keeps the same `data-start`, `data-duration`, `data-media-start` and `data-playback-rate`; retime them all together.
 - Unlink by removing `data-link` from every member. Leave `data-sync-origin` alone while they are still one source.
 
+## Retiming a clip
+
+Studio's timeline retimes a clip's tweens for you; a hand edit of `data-start` or `data-duration` does it in the same edit. Media playback and everything in a scene's file already follow `data-start`: don't shift them. The clip's tweens are those on it, on an untimed element inside it or on an untimed wrapper around only it, helper calls included. Split a tween shared with another clip.
+
+- Move (same length): shift the clip's tweens by the change in `data-start`, never below 0; leave a hiding `set` at 0. A timed clip inside this one, outside a scene's file, moves its own `data-start` and tweens too, and so do sounds timed to it.
+- Start trim (same end, shorter `data-duration`): move the entrance to the new start; leave tweens timed to the content. Add the trimmed seconds × `data-playback-rate` to `data-media-start` on media (and to `data-playback-start` if it has one), or to `data-playback-start` on a scene host, so the content is cut, not restarted.
+- New end, earlier or later: move the exit to finish just before it; nothing runs past it. A scene's own exit and clip lengths are in its file.
+- `"<"` follows the tween before it and `"+=0.5"` the timeline's end, as does no position at all. Where that moves a tween wrongly, this clip's or a later clip's, write the absolute time.
+- A clip timed from this one (`data-start="intro + 0.5"`) moves when this one's end does: shift its tweens by the same amount.
+- Raise the root's `data-duration` if the clip now ends past it.
+
 ## Layout audit opt-outs
 
 `check` measures boxes at sampled times; `overflow: hidden` does not silence a finding. Use the narrowest opt-out:
