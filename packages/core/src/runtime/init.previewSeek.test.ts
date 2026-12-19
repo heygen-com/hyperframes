@@ -1121,7 +1121,7 @@ it.each([
   },
 );
 
-it("holds the picture when a standalone player returns to a released video", async () => {
+function playerAtSecondClip() {
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
   vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
@@ -1129,6 +1129,11 @@ it("holds the picture when a standalone player returns to a released video", asy
   void window.__player!.seek(6);
   for (const video of next) video.land();
   for (const video of old) video.metadataAt(3);
+  return { main, old, next };
+}
+
+it("holds the picture when a standalone player returns to a released video", async () => {
+  const { main, old } = playerAtSecondClip();
   const returned = window.__player!.seek(0);
   expect(main.time?.()).toBe(6);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
@@ -1138,6 +1143,35 @@ it("holds the picture when a standalone player returns to a released video", asy
   await returned;
   expect(main.time?.()).toBe(0);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
+it("holds a returning picture when Play immediately follows seek", async () => {
+  const { main, old } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  window.__player!.play();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(true);
+  expect(main.time?.()).toBe(0);
+});
+
+it("holds the picture when reversing a pending return seek", async () => {
+  const { main, old, next } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  for (const video of next) video.metadataAt(3);
+  const reversed = window.__player!.seek(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  for (const video of next) video.land();
+  await reversed;
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(false);
+  expect(main.time?.()).toBe(6);
 });
 
 it("retains an explicit unmarked provider handoff before its first picture", async () => {

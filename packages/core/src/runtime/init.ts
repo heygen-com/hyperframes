@@ -5523,6 +5523,14 @@ export function initSandboxRuntimeModular(): void {
     },
   });
 
+  const returnsToShownVideo = (time: number) =>
+    playerFrame &&
+    previewVideoClipsAt(time).some(
+      ({ el }) =>
+        shownVideos.has(el) &&
+        (visibilityDecided.get(el) === false || previewSeek?.time !== undefined),
+    );
+
   const seekWhenReady = (
     time: number,
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
@@ -5532,20 +5540,11 @@ export function initSandboxRuntimeModular(): void {
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
     if (
-      // Seeking away can release a shown clip's decoder. On return, keep the previous
-      // picture until its replacement lands, including when replay starts with a seek.
-      !(
-        studioPreview ||
-        (playerFrame &&
-          (isWebKit() ||
-            previewVideoClipsAt(time).some(
-              ({ el }) => shownVideos.has(el) && visibilityDecided.get(el) === false,
-            )))
-      ) ||
       state.nativeMediaSyncDisabled ||
       isExportRenderDrivingFrames() ||
       window.__HF_EXPORT_RENDER_SEEK_CONFIG ||
-      (options?.keepPlaying && playingOrHeldForData())
+      (options?.keepPlaying && playingOrHeldForData()) ||
+      !(studioPreview || (playerFrame && isWebKit()) || returnsToShownVideo(time))
     ) {
       previewSeek?.cancel();
       pausedFrames.clear();
@@ -5578,7 +5577,10 @@ export function initSandboxRuntimeModular(): void {
       flushHeldSeek();
       if (
         (pausedFrames.active ||
-          ((pausedFrames.available() || studioPreview) && previewSeek?.time !== undefined)) &&
+          (previewSeek?.time !== undefined &&
+            (pausedFrames.available() ||
+              studioPreview ||
+              returnsToShownVideo(previewSeek.time)))) &&
         !clock.isPlaying()
       ) {
         wallClearTimeout(nativeWarmTimer);
