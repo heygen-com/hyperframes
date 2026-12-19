@@ -77,6 +77,10 @@ export function getPausedExternalVideoFrame(video: HTMLVideoElement): VideoFrame
 }
 
 export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
+  const verifyPixels = isWebKit();
+  if (verifyPixels && !video.hasAttribute("crossorigin") && /^https?:/.test(video.currentSrc)) {
+    if (new URL(video.currentSrc).origin !== window.origin) return null;
+  }
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
@@ -85,8 +89,18 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   const frame = videoFrameOf(video);
   try {
     context.drawImage(frame ?? video, 0, 0);
+    // During a WebKit drag even a seeked video at HAVE_ENOUGH_DATA can draw nothing.
+    // Keep the native layer if we cannot confirm a visible pixel in the still.
+    if (
+      verifyPixels &&
+      !context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3]
+    ) {
+      canvas.width = canvas.height = 0;
+      return null;
+    }
     return canvas;
   } catch {
+    canvas.width = canvas.height = 0;
     return null;
   } finally {
     frame?.close();
