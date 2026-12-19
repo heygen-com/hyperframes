@@ -193,13 +193,13 @@ function runsOnDisk(root: string) {
     .flatMap((entry) => {
       const path = join(root, entry.name);
       try {
-        const stat = lstatSync(path);
+        const stat = lstatSync(path, { bigint: true });
         return [{ path, stat }];
       } catch {
         return [];
       }
     })
-    .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs || a.path.localeCompare(b.path));
+    .sort((a, b) => Number(b.stat.mtimeNs - a.stat.mtimeNs) || a.path.localeCompare(b.path));
 }
 
 /** Called under the video-state lock; only managed, old, inactive UUID directories are disposable. */
@@ -216,10 +216,10 @@ export function planSnapshotCleanup(
   for (const run of runs.slice(0, SNAPSHOT_RUNS_TO_KEEP)) keep.add(run.path);
   const pending: SnapshotRun[] = [];
   for (const { path, stat } of runs) {
-    if (keep.has(path) || now - stat.mtimeMs < SNAPSHOT_GRACE_MS || liveOwner(path)) continue;
+    if (keep.has(path) || now - Number(stat.mtimeMs) < SNAPSHOT_GRACE_MS || liveOwner(path))
+      continue;
     try {
-      const now = lstatSync(path, { bigint: true });
-      const run = { path, id: fileId(now), mtimeNs: now.mtimeNs };
+      const run = { path, id: fileId(stat), mtimeNs: stat.mtimeNs };
       if (!unchangedRun(project, run)) continue;
       pending.push(run);
       retireReferences(records, root, path);

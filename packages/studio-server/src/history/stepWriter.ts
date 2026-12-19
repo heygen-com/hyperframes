@@ -69,11 +69,21 @@ function fileLeftIn(dir: string, at: string, deleted: ReadonlySet<string>): stri
 }
 
 /** What took a removed path's place, dating its removal: an entry at the path, or a file at a folder above it. */
-export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined {
+export function standingAt(dir: string, path: string): { at: string; stat: Stats } | undefined;
+export function standingAt(
+  dir: string,
+  path: string,
+  exact: true,
+): { at: string; stat: BigIntStats } | undefined;
+export function standingAt(
+  dir: string,
+  path: string,
+  exact = false,
+): { at: string; stat: Stats | BigIntStats } | undefined {
   const parts = path.split("/");
   for (let depth = 1; depth <= parts.length; depth += 1) {
     const at = parts.slice(0, depth).join("/");
-    const stat = lstatSync(join(dir, at), { throwIfNoEntry: false });
+    const stat = lstatSync(join(dir, at), { throwIfNoEntry: false, bigint: exact });
     if (!stat) return undefined;
     if (at === path || !stat.isDirectory()) return { at, stat };
   }
@@ -187,10 +197,8 @@ async function pageText(history: StepHost, page: string, hash: string): Promise<
 }
 
 const fileAt = (dir: string, path: string): BigIntStats | undefined => {
-  const standing = standingAt(dir, path);
-  if (standing?.at !== path || standing.stat.isDirectory()) return undefined;
-  const stat = lstatSync(join(dir, path), { bigint: true, throwIfNoEntry: false });
-  return stat && !stat.isDirectory() ? stat : undefined;
+  const standing = standingAt(dir, path, true);
+  return standing?.at === path && !standing.stat.isDirectory() ? standing.stat : undefined;
 };
 
 const unchangedFile = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
