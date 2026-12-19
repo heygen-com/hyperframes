@@ -1010,6 +1010,16 @@ describe("<hyperframes-slideshow> presenter mode", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("autoplays a video without sound when its author muted it in a script", () => {
+    const { el, video } = makeMediaSyncedEl("presenter");
+    vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+    Object.defineProperty(video, "defaultMuted", { value: true });
+    video.muted = false;
+    el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+    el.remove();
+    expect(video.muted).toBe(true);
+  });
+
   it("audience mode: keeps remote media muted during subsequent time sync", async () => {
     const presenterChannel = new BroadcastChannel(slideshowChannelName());
     const { el, video, key } = makeMediaSyncedEl("audience");

@@ -1274,7 +1274,7 @@ export class HyperframesSlideshow extends HTMLElement {
     if (!video) return false;
     if (!state.started) {
       state.started = true;
-      if (this._muted) video.muted = true;
+      if (this._muted || video.defaultMuted) video.muted = true;
       try {
         video.currentTime = 0;
       } catch {
