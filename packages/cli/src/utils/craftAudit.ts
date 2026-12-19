@@ -79,18 +79,18 @@ export type CraftProbe = (time: number) => Promise<CraftFrame>;
 export async function auditCraft(
   input: CraftAuditInput,
   probe?: CraftProbe,
-  stageIsEmpty?: StageProbe,
+  stageLook?: StageProbe,
 ): Promise<CraftResult> {
   const frames = [...input.frames].sort((a, b) => a.time - b.time);
   const step = sampleStep(frames);
   const findings: CraftFinding[] = [
-    ...detectFirstFrameEmpty(frames),
+    ...(await detectFirstFrameEmpty(frames, stageLook)),
     ...(await detectLineUnread(frames, input.duration, input.canvas, probe)),
     ...(input.stillnessJudgedElsewhere ? [] : detectDeadStretches(frames, input.duration)),
     ...detectTextBelowFloor(frames, input.duration, input.canvas),
     ...detectFilmSilent(input.duration, input.soundSources),
-    ...(probe && stageIsEmpty && !input.blankAllowed
-      ? await detectBlankSpans(frames, probe, stageIsEmpty)
+    ...(probe && stageLook && !input.blankAllowed
+      ? await detectBlankSpans(frames, probe, stageLook)
       : []),
   ].sort((a, b) => a.time - b.time);
   return { enabled: true, step, samples: frames.length, findings };
@@ -111,9 +111,14 @@ function seconds(value: number): string {
 
 // ---------- first_frame_empty ----------
 
-export function detectFirstFrameEmpty(frames: CraftFrame[]): CraftFinding[] {
+export async function detectFirstFrameEmpty(
+  frames: CraftFrame[],
+  stageLook?: StageProbe,
+): Promise<CraftFinding[]> {
   const first = frames[0];
   if (!first || first.time > 1e-3) return [];
+  if (first.painted && !first.coveredBy) return [];
+  if (stageLook && (await stageLook(0)) === "content") return [];
   if (first.coveredBy) {
     return [
       filmFinding(
@@ -123,7 +128,6 @@ export function detectFirstFrameEmpty(frames: CraftFrame[]): CraftFinding[] {
       ),
     ];
   }
-  if (first.painted) return [];
   return [
     filmFinding(
       "first_frame_empty",
