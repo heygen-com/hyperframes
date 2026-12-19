@@ -22,6 +22,9 @@ describe("pixelFormatHasAlpha", () => {
     "ya16le",
     "ayuv64le",
     "YUVA420P",
+    "pal8",
+    "vuya",
+    "uyva",
   ];
   const OPAQUE = [
     "yuv420p",
@@ -33,6 +36,7 @@ describe("pixelFormatHasAlpha", () => {
     "nv12",
     "bgr0",
     "rgb0",
+    "vuyx",
   ];
 
   it.each(ALPHA)("detects alpha in %s", (fmt) => expect(pixelFormatHasAlpha(fmt)).toBe(true));
