@@ -1,5 +1,6 @@
 // The one linkedom entry point: linkedom wrote <title>/<textarea> text raw, so "</title>" closed it on save.
 import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
+import { Parser } from "htmlparser2";
 import {
   Attr,
   Comment,
@@ -116,6 +117,26 @@ function closeEmptyOnWrite(): void {
   });
 }
 
+interface Reader {
+  htmlMode: boolean;
+  tagname: string;
+  foreignContext: boolean[];
+  onselfclosingtag(end: number): void;
+}
+
+// A browser closes "<desc />" in a drawing, and "<svg />" anywhere; htmlparser2 keeps the context each one opened.
+function closeSelfClosedOnRead(): void {
+  const reader = Parser.prototype as unknown as Reader;
+  const native = reader.onselfclosingtag;
+  reader.onselfclosingtag = function (this: Reader, end: number) {
+    const drawing = this.htmlMode && FOREIGN.has(this.tagname);
+    const leaves = this.htmlMode && HTML_TO_HTMLPARSER2.has(this.tagname);
+    if (leaves && this.foreignContext[1]) this.foreignContext.shift();
+    native.call(this, end);
+    if (drawing) this.foreignContext.shift();
+  };
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -154,6 +175,7 @@ function escapeTextOnWrite(): void {
   }
   readMarkupSetOnElements();
   closeEmptyOnWrite();
+  closeSelfClosedOnRead();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);

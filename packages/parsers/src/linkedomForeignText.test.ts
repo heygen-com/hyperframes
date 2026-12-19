@@ -187,6 +187,29 @@ describe("a page written back", () => {
     expect(saved(saved(once))).toBe(once);
   });
 
+  // fails without the fix: the reader left these open, so the shapes after them were read as their children.
+  it.each([
+    '<desc id="a"/><path/><circle/>',
+    "<title/><path/><circle/>",
+    "<g><foreignObject/></g><path/><circle/>",
+    "<foreignObject><div><svg/>a<math/></div></foreignObject><path/><circle/>",
+    "<foreignObject><math><mi/><mo>a</mo></math></foreignObject><path/><circle/>",
+  ])("reads the shapes after %s beside it, as a browser does", (inside) => {
+    const { document } = parseHTML(page(`<svg>${inside}</svg>`));
+    const names = Array.from(document.querySelector("svg")?.children ?? [], (el) => el.localName);
+    expect(names).toHaveLength(3);
+    expect(names.slice(1)).toEqual(["path", "circle"]);
+  });
+
+  it.each([
+    "<svg><foreignObject><div/>a</foreignObject></svg>",
+    "<svg/><div/>a",
+    "<svg><foreignObject><math/><div/>a</foreignObject></svg>",
+    "<svg><foreignObject><desc/>b</desc><div/>a</foreignObject></svg>",
+  ])("leaves the div in %s open, as a browser ignores its slash", (body) => {
+    expect(parseHTML(page(body)).document.querySelector("div")?.textContent).toBe("a");
+  });
+
   it("keeps the shapes after a foreignObject that lost its only child", () => {
     const { document } = parseHTML(
       page("<svg><foreignObject><style>a{}</style></foreignObject><g></g></svg>"),
