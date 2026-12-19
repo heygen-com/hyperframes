@@ -23,6 +23,7 @@ import {
   holdsCompositionRoot,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
+import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -856,6 +857,32 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   return node;
 }
 
+const CONTEXT_A_PAGE_READS_DIFFERENTLY =
+  /^(?:svg|math|foreignobject|desc|title|textarea|xmp|noscript|iframe|noembed|noframes)$/i;
+
+/** Whether a page with `html` under `parent` opens again: setting it with innerHTML never refuses. */
+function opensInAPage(html: string, parent: Element | null): boolean {
+  let page = html;
+  let wrappers = 0;
+  for (let up = parent; up; up = up.parentElement)
+    if (CONTEXT_A_PAGE_READS_DIFFERENTLY.test(up.localName)) {
+      page = `<${up.localName}>${page}</${up.localName}>`;
+      wrappers++;
+    }
+  try {
+    let at: Node | null = parseHTML(page).document;
+    for (; at && wrappers > 0; wrappers--) {
+      const leftByStrayEndTag = at.childNodes.length !== 1;
+      if (leftByStrayEndTag) return false;
+      at = at.firstChild;
+    }
+    return true;
+  } catch (error) {
+    if (error instanceof HtmlReadUnlikeBrowserError) return false;
+    throw error;
+  }
+}
+
 function handleAddElement(
   parsed: ParsedDocument,
   parent: HfId | null,
@@ -868,7 +895,7 @@ function handleAddElement(
     parent === null
       ? ((parsed.document as Document & { body?: Element | null }).body ?? null)
       : resolveEditable(parsed.document, parent);
-  if (!parentEl) return EMPTY;
+  if (!parentEl || !opensInAPage(html, parentEl)) return EMPTY;
 
   const node = parseInsertableFragment(parsed.document, html);
   if (!node) return EMPTY;
@@ -1843,7 +1870,8 @@ export function validateOp(
       return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
     }
     case "addElement": {
-      if (op.parent !== null && resolveScoped(parsed.document, op.parent) === null)
+      const parent = op.parent === null ? null : resolveScoped(parsed.document, op.parent);
+      if (op.parent !== null && parent === null)
         return canErr(
           "E_TARGET_NOT_FOUND",
           `Parent element not found: "${op.parent}".`,
@@ -1863,6 +1891,12 @@ export function validateOp(
           "E_INVALID_HTML",
           "<script> elements are not permitted in addElement html.",
           "GSAP is managed by the composition's single script block; add tweens via addGsapTween.",
+        );
+      if (!opensInAPage(op.html, parent))
+        return canErr(
+          "E_INVALID_HTML",
+          "HTML that a browser reads differently is not permitted in addElement html.",
+          `${new HtmlReadUnlikeBrowserError().message} A stray end tag is refused too.`,
         );
       return CAN_OK;
     }
