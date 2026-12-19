@@ -92,8 +92,8 @@ import {
   unrollDynamicAnimations,
   unrollTarget,
   clipQueryRoot,
-  clipTweenMatcher,
-  hasExplicitTime,
+  retimeClipTweensInScript,
+  type ClipTweenRetime,
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
 import {
@@ -597,6 +597,30 @@ function handleSetAttribute(
   return result;
 }
 
+function clipSelectors(el: Element, id: HfId): string[] {
+  const hfId = el.getAttribute("data-hf-id") ?? id;
+  const domId = el.getAttribute("id");
+  const own = [`[data-hf-id="${hfId}"]`, `[data-hf-id='${hfId}']`, `#${hfId}`];
+  return domId ? [...own, `#${domId}`] : own;
+}
+
+/** What a timing change asks of the clip's tweens: a new length scales them, a new start alone shifts them. */
+function clipRetime(
+  targetSelector: string[],
+  was: { start: number | null; duration: number | null },
+  next: { start?: number; duration?: number },
+): ClipTweenRetime | null {
+  // A clip with no readable data-start plays from 0.
+  const oldStart = Number.isFinite(was.start) ? Number(was.start) : 0;
+  const newStart = next.start ?? oldStart;
+  if (was.duration && next.duration && next.duration !== was.duration) {
+    const timing = { oldStart, oldDuration: was.duration, newStart, newDuration: next.duration };
+    return { kind: "scale", targetSelector, ...timing };
+  }
+  const delta = newStart - oldStart;
+  return delta === 0 ? null : { kind: "shift", targetSelector, delta };
+}
+
 // fallow-ignore-next-line complexity
 function handleSetTiming(
   parsed: ParsedDocument,
@@ -606,12 +630,12 @@ function handleSetTiming(
   const result: MutationResult = { forward: [], inverse: [] };
 
   const scripts = scriptEdits(parsed);
+  const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
 
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
     if (!el) continue;
     const edit = scripts.of(el);
-    const clipRoot = edit?.slot.element ? clipQueryRoot(edit.slot.element) : parsed.document;
 
     const beforeAttributes = {
       start: el.getAttribute("data-start"),
@@ -621,11 +645,6 @@ function handleSetTiming(
       layer: el.getAttribute("data-layer"),
     };
     const oldTiming = readClipTiming(el);
-    const oldStart = oldTiming.start;
-    const oldDuration = oldTiming.duration;
-
-    const newStart = timing.start ?? oldStart;
-    const newDuration = timing.duration ?? oldDuration;
 
     writeClipTiming(el, timing);
     const afterAttributes = {
@@ -688,62 +707,14 @@ function handleSetTiming(
       false,
     );
 
-    // Sync GSAP tween positions: the GSAP script is the source of truth at play time —
-    // the timeline rebuilds from it on every seek. Without this, DOM attribute edits
-    // have zero playback effect; the script's position/duration silently overrides them.
-    const hfId = el.getAttribute("data-hf-id") ?? id;
-    const domId = el.getAttribute("id");
-    const carries = clipTweenMatcher(
-      [
-        `[data-hf-id="${hfId}"]`,
-        `[data-hf-id='${hfId}']`,
-        `#${hfId}`,
-        ...(domId ? [`#${domId}`] : []),
-      ],
-      clipRoot,
-    );
-    if (edit?.parsed) {
-      // A missing data-start means an implicit start of 0 (matching the server
-      // shiftGsapPositions path); a malformed attr parses to NaN. Sanitize to a
-      // finite number so a start-less/blank clip still shifts and never feeds
-      // NaN into the tween positions.
-      const oldStartNum = oldStart !== null && Number.isFinite(oldStart) ? oldStart : 0;
-      // Per-tween shift/scale (mirrors shiftGsapPositions/scaleGsapPositions): a
-      // multi-tween stagger maps each tween's own intra-clip position by the
-      // start DELTA and scales its duration by the clip-duration RATIO. Writing
-      // the absolute newStart/newDuration onto every tween would collapse the
-      // stagger onto one point and blow each tween's duration to the full clip.
-      const startChanged = timing.start !== undefined && newStart !== null;
-      const durChanged = timing.duration !== undefined && newDuration !== null;
-      const ratio =
-        durChanged && oldDuration !== null && oldDuration > 0 && newDuration !== null
-          ? newDuration / oldDuration
-          : 1;
-      const remapStart = startChanged && newStart !== null ? newStart : oldStartNum;
-      for (const { id: animId, animation } of edit.parsed.located) {
-        if (!carries(animation)) continue;
-        // Skip tweens whose position is a label or relative string ("+=0.5",
-        // "<", ">"): relative positions already track their neighbours, and a
-        // string position can't be safely shifted by the clip delta here.
-        // ponytail: known ceiling — string positions are not re-synced on
-        // move/resize; numeric positions only.
-        if (typeof animation.position !== "number") continue;
-        const updates: Partial<GsapAnimation> = {};
-        // Don't write an absolute position onto an auto-sequenced tween (no
-        // explicit position arg → parsed as implicitPosition): the writer would
-        // APPEND a position arg, collapsing the stagger onto one point. Duration
-        // still scales below.
-        if ((startChanged || durChanged) && hasExplicitTime(animation)) {
-          const shifted = remapStart + (animation.position - oldStartNum) * ratio;
-          updates.position = Math.max(0, Math.round(shifted * 1000) / 1000);
-        }
-        if (durChanged && typeof animation.duration === "number" && animation.duration > 0) {
-          updates.duration = Math.max(0.001, Math.round(animation.duration * ratio * 1000) / 1000);
-        }
-        if (Object.keys(updates).length === 0) continue;
-        edit.after = updateAnimationInScript(edit.after, animId, updates);
-      }
-    }
+    // The timeline rebuilds from its script on every seek, so a clip's tweens have to move with its attributes.
+    const retime = edit && clipRetime(clipSelectors(el, id), oldTiming, timing);
+    if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
+  }
+
+  for (const [edit, list] of retimes) {
+    const clipRoot = edit.slot.element ? clipQueryRoot(edit.slot.element) : parsed.document;
+    edit.after = retimeClipTweensInScript(edit.before, list, clipRoot).script;
   }
 
   scripts.flush(result);
@@ -1373,24 +1344,22 @@ const scriptHoldingLabel = (parsed: ParsedDocument, name: string) =>
 
 const topLevelScript = (parsed: ParsedDocument) => gsapScriptFor(parsed.document, null);
 
+interface ScriptEdit {
+  slot: GsapScriptSlot;
+  before: string;
+  after: string;
+}
+
 /** The scripts an op edits, one per composition, each read once and written back once with its own patch pair. */
 function scriptEdits(parsed: ParsedDocument) {
-  const open = new Map<
-    string,
-    { slot: GsapScriptSlot; before: string; after: string; parsed: ParsedGsapForWrite }
-  >();
+  const open = new Map<string, ScriptEdit>();
   return {
     of(el: Element) {
       const slot = gsapScriptFor(parsed.document, el);
       if (slot.text === null) return null;
       let edit = open.get(slot.path);
       if (!edit) {
-        edit = {
-          slot,
-          before: slot.text,
-          after: slot.text,
-          parsed: parseGsapScriptAcornForWrite(slot.text),
-        };
+        edit = { slot, before: slot.text, after: slot.text };
         open.set(slot.path, edit);
       }
       return edit;
@@ -1405,8 +1374,6 @@ function scriptEdits(parsed: ParsedDocument) {
     },
   };
 }
-
-type ParsedGsapForWrite = ReturnType<typeof parseGsapScriptAcornForWrite>;
 
 // ─── Phase 3b handlers ───────────────────────────────────────────────────────
 

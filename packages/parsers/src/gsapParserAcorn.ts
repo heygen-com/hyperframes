@@ -699,7 +699,7 @@ function propKeyName(prop: any): string | undefined {
   return prop?.key?.name ?? prop?.key?.value;
 }
 
-function findPropertyNode(varsArgNode: any, key: string): any | undefined {
+export function findPropertyNode(varsArgNode: any, key: string): any | undefined {
   if (varsArgNode?.type !== "ObjectExpression") return undefined;
   const properties = varsArgNode.properties ?? [];
   for (let index = properties.length - 1; index >= 0; index--) {
@@ -1968,6 +1968,7 @@ function assignStableIds(anims: Omit<GsapAnimation, "id">[]): GsapAnimation[] {
 
 export interface ParsedGsapAcornForWrite {
   ast: any;
+  resolve: (node: any) => number | string | boolean | undefined;
   timelineVar: string;
   hasTimeline: boolean;
   timelineDeclaration?: TimelineDetection["declaration"];
@@ -2013,6 +2014,7 @@ export function parseGsapScriptAcornForWrite(script: string): ParsedGsapAcornFor
     );
     return {
       ast,
+      resolve: (node) => resolveNode(node, scope),
       timelineVar,
       hasTimeline: detection.ref !== null,
       timelineDeclaration: detection.declaration,
