@@ -3185,6 +3185,58 @@ tl.to(".title", { x: 1, duration: 1 }, 3);
     });
   });
 
+  it.each([
+    [{ type: "shift-positions", delta: 2 }, '".title", { opacity: 1, duration: 1 }, 3)'],
+    [
+      { type: "scale-positions", oldStart: 1, oldDuration: 4, newStart: 1, newDuration: 2 },
+      '".title", { opacity: 1, duration: 0.5 }, 1)',
+    ],
+  ])("retimes the animations of a clip named by its data-hf-id: $type", async (edit, tween) => {
+    const dir = createProjectDir();
+    writeHtml(
+      dir,
+      "index.html",
+      `<!DOCTYPE html><html><body><div data-hf-id="hf-one" class="clip" data-start="1" data-duration="4"><p class="title">One</p></div>
+<div data-hf-id="hf-two" class="clip" data-start="1" data-duration="4"><p class="note">Two</p></div><script data-hyperframes-gsap>
+const tl = gsap.timeline({ paused: true });
+tl.to(".title", { opacity: 1, duration: 1 }, 1);
+tl.to(".note", { opacity: 1, duration: 1 }, 1);
+</script></body></html>`,
+    );
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(dir));
+    const res = await app.request("http://localhost/projects/demo/gsap-mutations/index.html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...edit, targetSelector: '[data-hf-id="hf-one"]' }),
+    });
+    const { after } = (await res.json()) as { after: string };
+    expect(after).toContain(tween);
+    expect(after).toContain('".note", { opacity: 1, duration: 1 }, 1)');
+  });
+
+  it("retimes only the first of two clips copied with one data-hf-id, as the timing save does", async () => {
+    const dir = createProjectDir();
+    writeHtml(
+      dir,
+      "index.html",
+      `<!DOCTYPE html><html><body><div data-hf-id="hf-dup" data-start="1"><p class="one">1</p></div><div data-hf-id="hf-dup" data-start="5"><p class="two">2</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.to(".one", { opacity: 1 }, 1);
+tl.to(".two", { opacity: 1 }, 5);
+</script></body></html>`,
+    );
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(dir));
+    await postGsapMutationBatch(app, "index.html", {
+      mutations: [{ type: "shift-positions", targetSelector: '[data-hf-id="hf-dup"]', delta: 2 }],
+    });
+    expect(readFileSync(join(dir, "index.html"), "utf-8").match(/tl\.to\(.*\)/g)).toEqual([
+      'tl.to(".one", { opacity: 1 }, 3)',
+      'tl.to(".two", { opacity: 1 }, 5)',
+    ]);
+  });
+
   it("shift-positions-batch equals sequential single shifts (atomic multi-clip)", async () => {
     const TWO_TWEENS = `<!DOCTYPE html><html><body><script data-hyperframes-gsap>
 const tl = gsap.timeline({ paused: true });

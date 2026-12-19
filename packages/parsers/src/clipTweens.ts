@@ -24,7 +24,7 @@ export function clipTweenMatcher(
     if (!found) queries.set(selector, (found = queryRoot(root, selector)));
     return found;
   };
-  const clips = own.flatMap((selector) => queryAll(selector));
+  const clips = own.flatMap((selector) => queryAll(selector).slice(0, 1));
   return (tween) => {
     const { targetSelector, hasPartialSelector } = tween;
     if (hasPartialSelector) return false;

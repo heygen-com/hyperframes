@@ -626,14 +626,9 @@ describe("useTimelineEditing timeline z-index reorder", () => {
   });
 
   it("rebinds the preview in place (no blink) for a time-move of a no-domId clip", async () => {
-    // The gap-close blink path: "Close gap" issues pure TIME moves through
-    // handleTimelineGroupMove. A selector-addressed clip (no domId — e.g. a
-    // .sub caption) has no id-addressed GSAP tweens, so the mutation step has
-    // nothing to rewrite and used to fall through to a full reloadPreview().
-    // The sync must instead rebind the runtime timing in place — seek + rebind
-    // re-derive the clip windows from the already-patched DOM — WITHOUT
-    // re-executing any script (a comp's init-style scripts, e.g. a three.js
-    // setup, must never run twice) and without the full-reload blink.
+    // "Close gap" moves clips through handleTimelineGroupMove. For one that animates nothing (a .sub
+    // caption) the sync rebinds the timing from the already-patched DOM: re-running init scripts, such as
+    // a three.js setup, is unsafe, and a full reload blinks.
     const iframe = document.createElement("iframe");
     document.body.append(iframe);
     const doc = iframe.contentDocument;
@@ -679,10 +674,13 @@ describe("useTimelineEditing timeline z-index reorder", () => {
     // The move persisted (live DOM + file)...
     expect(doc.querySelector(".cap")?.getAttribute("data-start")).toBe("1");
     expect(writeProjectFile.mock.calls[0]![1]).toContain('data-start="1"');
-    // ...no GSAP mutation ran (nothing id-addressed to rewrite)...
-    expect(
-      fetchMock.mock.calls.some((call) => requestUrl(call[0]).includes("gsap-mutations")),
-    ).toBe(false);
+    // ...the server was asked about the clip's animations and found none...
+    const asked = fetchMock.mock.calls.filter((call) =>
+      requestUrl(call[0]).includes("gsap-mutations"),
+    );
+    expect(asked.map(([, init]) => String(init?.body))).toEqual([
+      expect.stringContaining('[data-hf-id=\\"hf-cap\\"]'),
+    ]);
     // ...and the preview was rebound in place, NOT full-reloaded (blink),
     // with the live script element left untouched (no re-execution).
     expect(reloadPreview).not.toHaveBeenCalled();
