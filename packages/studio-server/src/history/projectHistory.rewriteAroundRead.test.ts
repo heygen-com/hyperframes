@@ -7,13 +7,12 @@ import { createHash } from "node:crypto";
 import {
   closeSync,
   fstatSync,
+  ftruncateSync,
   futimesSync,
   openSync,
   readFileSync,
   renameSync,
   statSync,
-  truncateSync,
-  utimesSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
@@ -107,10 +106,15 @@ describe.each([
   [
     "truncated and grown back with its time put back",
     (video: string) => {
-      const old = statSync(video);
-      truncateSync(video, 0);
-      writeFileSync(video, Buffer.alloc(SIZE, 7));
-      utimesSync(video, old.atime, old.mtime);
+      const fd = openSync(video, "r+");
+      try {
+        const old = fstatSync(fd);
+        ftruncateSync(fd, 0);
+        writeSync(fd, Buffer.alloc(SIZE, 7), 0);
+        futimesSync(fd, old.atime, old.mtime);
+      } finally {
+        closeSync(fd);
+      }
     },
   ],
   [
