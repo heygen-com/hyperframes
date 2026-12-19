@@ -1181,6 +1181,29 @@ describe("commitDraggedClipMove", () => {
       expect(zKey).toBe(moveKey);
     });
 
+    it("a move down that raises several clips sends them in one call under the move's key, so one undo restores all", async () => {
+      // Page order morning, midday, caption, all at z 0; midday drops to a new row under morning.
+      const elements = [el("morning", 2, 0, 5), el("midday", 1, 3, 5), el("caption", 0, 0, 10)];
+      const onMoveElements = vi.fn();
+      const onStackingPatches = vi.fn();
+      commitDraggedClipMove(drag(elements[1], { previewStart: 3, previewTrack: 3, insertRow: 3 }), {
+        elements,
+        trackOrder: [0, 1, 2],
+        updateElement: vi.fn(),
+        onMoveElement: vi.fn(),
+        onMoveElements,
+        readZIndex: () => 0,
+        onStackingPatches,
+      });
+      await flushMicrotasks();
+      expect(onStackingPatches).toHaveBeenCalledTimes(1);
+      expect(onStackingPatches.mock.calls[0][0]).toEqual([
+        { key: "morning", zIndex: 1 },
+        { key: "caption", zIndex: 2 },
+      ]);
+      expect(onStackingPatches.mock.calls[0][1]).toBe(onMoveElements.mock.calls[0][1]);
+    });
+
     it("distinct gestures get distinct keys (independent moves never cross-merge)", async () => {
       const { onMoveElements: first } = commitLaneChange(overlapping());
       const { onMoveElements: second } = commitLaneChange(overlapping());
