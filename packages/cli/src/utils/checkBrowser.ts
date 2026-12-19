@@ -1409,12 +1409,13 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageLook: async (capture) => {
+    stageLook: async (capture, onlyStage) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
+      if (color === null && onlyStage) return "content";
       const pixels = framePixels(await capture());
       if (color !== null && isOneColor(pixels, color)) return "stage";
       return hasEdges(pixels) ? "content" : "plain";

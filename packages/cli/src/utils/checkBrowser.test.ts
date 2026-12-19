@@ -2327,7 +2327,7 @@ it("reports a GIF the page set after load, once, including one set during sampli
   delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
 });
 
-// A 2 x 1 PNG, red then blue: a captured frame with content on it.
+// A decodable 2 x 1 PNG for the fake page's screenshots.
 const CONTENT_FRAME =
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
 

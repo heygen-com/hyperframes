@@ -2,7 +2,7 @@ import type { CraftFinding, CraftFrame, StageLook } from "./checkTypes.js";
 import { filmFinding } from "./craftFinding.js";
 
 /** Seeks to `time` and says what its rendered frame shows. */
-export type StageProbe = (time: number) => Promise<StageLook>;
+export type StageProbe = (time: number, onlyStage?: boolean) => Promise<StageLook>;
 
 const BLANK_SPAN = {
   minSec: 0.5,
@@ -72,7 +72,7 @@ async function isBlankBetweenCuts(
   const after = await frameAt(stretch.end + BLANK_SPAN.edgeProbeSec);
   if (after.presence < BLANK_SPAN.cutPresence) return false;
   const verdicts: boolean[] = [];
-  for (const time of stretch.times) verdicts.push((await stageLook(time)) === "stage");
+  for (const time of stretch.times) verdicts.push((await stageLook(time, true)) === "stage");
   return verdicts.every(Boolean);
 }
 
