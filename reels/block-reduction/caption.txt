@@ -1,0 +1,16 @@
+Six blocks. Two loops. One transfer function. 🧩
+
+Four moves, always in this order of nesting:
+1. Parallel blocks add: G₃ ∥ G₄ = G₃ + G₄
+2. Inner feedback loop: G₂ with H₁ becomes G₂ / (1 + G₂H₁)
+3. Series blocks multiply: G₁ · G₂/(1 + G₂H₁) · (G₃ + G₄)
+4. Close the outer loop: T = G / (1 + G·H₂)
+
+T = C/R = G₁G₂(G₃+G₄) / (1 + G₂H₁ + G₁G₂(G₃+G₄)H₂)
+
+Rule of thumb: parallel adds, series multiplies, negative feedback divides by one plus the loop gain.
+(All feedback is negative. The result is checked against a direct solve of the signal equations.)
+
+Quiz: if H₂ = 0, what does T collapse to? 👇
+
+#controlsystems #blockdiagram #transferfunction #controlengineering #MAEAcademy

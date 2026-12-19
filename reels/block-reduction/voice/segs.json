@@ -1,0 +1,121 @@
+{
+ "take": "take.wav",
+ "len": 30.89,
+ "segs": [
+  [
+   "Six blocks.",
+   0.05,
+   0.89
+  ],
+  [
+   "Two loops.",
+   1.03,
+   1.71
+  ],
+  [
+   "Watch them become one.",
+   1.82,
+   3.04
+  ],
+  [
+   "Move one:",
+   3.61,
+   4.56
+  ],
+  [
+   "parallel blocks add.",
+   4.75,
+   6.3
+  ],
+  [
+   "G3 plus G4.",
+   6.59,
+   8.24
+  ],
+  [
+   "Move two:",
+   8.53,
+   9.49
+  ],
+  [
+   "a feedback loop becomes",
+   9.61,
+   11.02
+  ],
+  [
+   "G over 1 plus GH.",
+   11.14,
+   13.33
+  ],
+  [
+   "Here,",
+   13.62,
+   14.05
+  ],
+  [
+   "G2 with H1.",
+   14.27,
+   15.82
+  ],
+  [
+   "Move three:",
+   16.11,
+   16.75
+  ],
+  [
+   "series blocks multiply.",
+   17.04,
+   18.53
+  ],
+  [
+   "Move four:",
+   18.82,
+   19.43
+  ],
+  [
+   "close the outer loop",
+   19.72,
+   21.57
+  ],
+  [
+   "the same way,",
+   21.78,
+   22.54
+  ],
+  [
+   "with H2.",
+   22.83,
+   23.72
+  ],
+  [
+   "Six blocks,",
+   23.96,
+   25.15
+  ],
+  [
+   "one transfer function.",
+   25.44,
+   26.46
+  ],
+  [
+   "Parallel adds.",
+   26.75,
+   27.91
+  ],
+  [
+   "Series multiplies.",
+   28.2,
+   28.84
+  ],
+  [
+   "Feedback divides",
+   28.84,
+   29.34
+  ],
+  [
+   "by one plus the loop gain.",
+   29.38,
+   30.67
+  ]
+ ]
+}
