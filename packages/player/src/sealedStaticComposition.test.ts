@@ -14,6 +14,13 @@ type Player = HTMLElement & {
 const FILM = "/api/projects/p/preview/film";
 const THROWN = "Uncaught ReferenceError: missingFunction is not defined";
 
+/** What a runtime that can be asked for its timeline again sends with every message. */
+const ANNOUNCES = {
+  protocolVersion: 1,
+  fps: { numerator: 30, denominator: 1 },
+  capabilities: ["seconds-time", "announce-timeline"],
+};
+
 /** A player whose frame is sealed as the browser seals it: its window posts, its document can't be read. */
 function framedPlayer(sealed = true, loaded = true) {
   const player = document.createElement("hyperframes-player") as Player;
@@ -39,7 +46,8 @@ function framedPlayer(sealed = true, loaded = true) {
       { type: "static-composition", durationSeconds: 4, width: 1080, height: 1920, ...over },
       source,
     );
-  const postTimeline = () => post({ type: "timeline", durationInFrames: 180, durationSeconds: 6 });
+  const postTimeline = (over: Record<string, unknown> = {}) =>
+    post({ type: "timeline", durationInFrames: 180, durationSeconds: 6, ...over });
   const postError = (message: string) => post({ type: "preview-error", message });
   return { player, events, postStatic, postTimeline, postError };
 }
@@ -194,6 +202,50 @@ describe("a sealed film whose runtime boots late", () => {
       vi.advanceTimersByTime(LIMIT);
     }
     expect(events).toEqual(["ready", "ready"]);
+  });
+
+  // fails without the fix: the player set the runtime's early timeline aside to ask again at the load, and failed on
+  // the script's error if the answer took longer than one poll.
+  it("waits for the runtime it asks again at the load, however long the answer takes", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.setAttribute("src-carries-runtime", "");
+    player.setAttribute("src", FILM);
+    postStatic();
+    postError(THROWN);
+    postTimeline(ANNOUNCES);
+    player._onIframeLoad();
+    vi.advanceTimersByTime(2000);
+    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
+    postTimeline(ANNOUNCES);
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]);
+    expect(player.duration).toBe(6);
+  });
+
+  it("fails that film at the load limit when the runtime it asks again never answers", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.setAttribute("src-carries-runtime", "");
+    player.setAttribute("src", FILM);
+    postStatic();
+    postError(THROWN);
+    postTimeline(ANNOUNCES);
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT + 200);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  // fails without the fix: the error held for the load was raised at the player's own limit.
+  it("leaves a page that never finishes loading to a host that owns the deadline", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.setAttribute("no-load-timeout", "");
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    vi.advanceTimersByTime(LIMIT * 2);
+    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
+    player._onIframeLoad();
+    vi.advanceTimersByTime(200);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
   });
 
   it("ignores an error once its runtime has reported, as an unsealed player does", () => {

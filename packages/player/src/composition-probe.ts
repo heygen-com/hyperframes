@@ -134,12 +134,14 @@ export class CompositionProbe {
     if (this._frameError !== null || (!this._navigationPending && !watching)) return;
     this._frameError = firstAuthorError([value]);
     if (this._frameError === null || !watching) return;
-    if (this._awaitingRuntime && this._awaitingLoad) {
-      const left = Math.max(0, this._limitMs - (performance.now() - this._startedAt));
-      this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(), left);
-      return;
-    }
-    this._settle({ kind: "error", message: this._frameError });
+    if (this._awaitingRuntime && this._awaitingLoad) this._holdErrorUntilLoad();
+    else this._settle({ kind: "error", message: this._frameError });
+  }
+
+  private _holdErrorUntilLoad(): void {
+    if (this._callbacks.hostOwnsDeadline?.()) return;
+    const left = Math.max(0, this._limitMs - (performance.now() - this._startedAt));
+    this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(false), left);
   }
 
   showBeforeRuntimeUnlessBroken(): boolean {
@@ -149,8 +151,8 @@ export class CompositionProbe {
     return true;
   }
 
-  loadedBeforeRuntime(): void {
-    if (this._preparedDocumentUnwritten) return;
+  loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
+    if (runtimeAskedAgain || this._preparedDocumentUnwritten) return;
     this._awaitingLoad = false;
     if (this._awaitingRuntime && this._frameError !== null) this.start();
   }
