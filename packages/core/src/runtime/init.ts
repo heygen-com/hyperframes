@@ -242,7 +242,7 @@ import {
   audioGroupOf,
   ensureAudioGroupInertStyle,
   HF_AUDIO_GROUP_TAG,
-  isMemberGroupHidden,
+  isSilencedByHidden,
   readMasterFxChain,
 } from "../audioGroups";
 import { ensureColorGroupInertStyle } from "../colorGroups";
@@ -728,11 +728,6 @@ export function initSandboxRuntimeModular(): void {
     if (window.__hfRuntimeGifs === listRuntimeGifs) delete window.__hfRuntimeGifs;
   });
   holdRenderUntilRuntimeGifsAreRead(listRuntimeGifs);
-  /** Hidden by an ancestor, or by the BUS this clip belongs to. The bus is
-   *  never an ancestor — membership is on the member's `data-audio-group` — so
-   *  `closest()` alone could not see a muted group, which the render drops. */
-  const isSilencedByHidden = (el: Element): boolean =>
-    el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
   // `_auto` is a Studio-internal keyframe marker (an auto-tracked endpoint the
   // parser reads back), NOT an animatable property. Register it as a no-op GSAP
   // plugin so GSAP doesn't log "Invalid property _auto" on every tween build —
