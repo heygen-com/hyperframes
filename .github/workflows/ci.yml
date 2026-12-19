@@ -318,7 +318,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/buildkit-builder
-      - name: Build BeginFrame contract image
+      - name: Build the Cloud Run image
         # A hung bun install (Dockerfile.test, run 35468046055) would
         # otherwise eat the whole job timeout instead of failing at this step.
         timeout-minutes: 10
@@ -326,11 +326,18 @@ jobs:
         with:
           context: .
           file: packages/gcp-cloud-run/Dockerfile
-          target: beginframe-contract
-          push: false
+          load: true
+          tags: gcp-cloud-run:ci
           cache-from: type=gha,scope=gcp-beginframe-contract
-          # One writer (main): ~1 GB exports per PR run evict the bun cache, and a cold bun install can stall.
+          # Only main writes the cache so PR builds don't evict the Bun cache.
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,scope=gcp-beginframe-contract' || '' }}
+      - name: Check the Cloud Run server with production dependencies
+        run: |
+          docker run -d --network none --name renderer gcp-cloud-run:ci
+          trap 'docker logs renderer; docker rm -f renderer' EXIT
+          docker exec renderer curl -fsS --retry 10 --retry-connrefused --retry-delay 1 --max-time 5 http://127.0.0.1:8080/healthz
+          docker exec renderer test ! -e node_modules/typescript
+          docker exec renderer test ! -e /app/packages/aws-lambda/node_modules/@aws-sdk/client-ecr
 
   build:
     name: Build
