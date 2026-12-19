@@ -9,11 +9,13 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  statSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
+import { parseCompositionEntryArg } from "./compositionEntry.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
 import { addOwnProject } from "./ownProjects.js";
 import { shellArg } from "./shellArg.js";
@@ -121,14 +123,29 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
     }
   });
 
-  it("puts the composition being rendered in the command it gives", () => {
-    const dir = project();
-    const { warn } = ownOnly(dir);
-    outsideAssetsAllowed(dir, "unused.html", warn, { ownProjectsOnly: true });
-    expect(String(warn.mock.calls[0]?.[0])).toContain(
-      `hyperframes render ${shellArg(dir)} --composition unused.html --include-outside-files once`,
-    );
-  });
+  it.each([
+    "unused.html",
+    "scenes/one.html",
+    "-scene one.html",
+    "--help.html",
+    "=x.html",
+    " a.html",
+  ])(
+    "puts the composition being rendered in the command it gives, as the CLI reads it back: %j",
+    (page) => {
+      const dir = project();
+      write(join(dir, page), `<img src="../outside/pic.png"><img src="../../outside/pic.png">`);
+      const { warn } = ownOnly(dir);
+      outsideAssetsAllowed(dir, page, warn, { ownProjectsOnly: true });
+      expect(String(warn.mock.calls[0]?.[0])).toContain(
+        `hyperframes render ${shellArg(dir)} --composition ${shellArg(`./${page}`)} --include-outside-files once`,
+      );
+      expect(parseCompositionEntryArg(`./${page}`, dir, statSync)).toEqual({
+        ok: true,
+        value: page,
+      });
+    },
+  );
 
   it.skipIf(process.platform === "win32")(
     "gives no command to paste for a folder name no terminal can show",
@@ -139,7 +156,7 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
       expect(allowed()).toBe(false);
       const line = String(warn.mock.calls[0]?.[0] ?? "");
       expect(line).toContain(
-        "run your render from the project folder with --include-outside-files",
+        "run hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder once",
       );
       expect(line).toBe(terminalText(line));
     },
