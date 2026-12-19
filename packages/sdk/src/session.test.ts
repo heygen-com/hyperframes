@@ -280,6 +280,54 @@ describe("override-set replay on open", () => {
     expect(comp.getOverrides()).toEqual(overrides);
   });
 
+  // fails without the fix: the text became a comment, and the style was escaped until it matched nothing.
+  it("keeps the text and styles of a drawing it adds, also after the page is opened again", async () => {
+    const drawing = (inner: string) => `<svg viewBox="0 0 9 9">${inner}</svg>`;
+    const comp = await openComposition(BASE_HTML);
+    comp.addElement(
+      "hf-stage",
+      1,
+      drawing(
+        "<style>.a &gt; .b{}</style><title><![CDATA[a <b>]]></title><text><![CDATA[x --> <i>y</i>]]></text>",
+      ),
+    );
+    const saved = comp.serialize();
+    expect(saved).toContain("x --&gt; &lt;i&gt;y&lt;/i&gt;</text>");
+    expect(saved).toContain(".a > .b{}</style>");
+    expect((await openComposition(saved)).serialize()).toBe(saved);
+  });
+
+  // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
+  it("opens again after a group with a title is deleted and put back", async () => {
+    const titled =
+      '<svg><g data-hf-id="hf-in"><title><![CDATA[R&D <draft>]]></title><path/></g></svg>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `${titled}<p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    comp.undo();
+    expect((await openComposition(comp.serialize())).serialize()).toBe(before);
+  });
+
+  it.each([
+    ["style", `<style>.a{font-family:"&lt;![CDATA[&lt;/style>&lt;img src=x>]]&gt;"}</style>`],
+    ["title", "<title>&lt;![CDATA[&lt;![CDATA[&lt;/title>&lt;img src=x>]]&gt;]]&gt;</title>"],
+  ])(
+    "adds no element a drawing's %s only spells out, also after undo and redo",
+    async (_, inner) => {
+      const comp = await openComposition(BASE_HTML);
+      const id = comp.addElement("hf-stage", 1, `<svg viewBox="0 0 9 9">${inner}<path/></svg>`);
+      const added = comp.serialize();
+      comp.undo();
+      comp.redo();
+      expect(comp.serialize()).toBe(added);
+      comp.removeElement(id);
+      comp.undo();
+      expect(comp.serialize()).toBe(added);
+      expect((await openComposition(added)).serialize()).toBe(added);
+      expect(added.match(/<img/g)).toHaveLength(1); // the page's own logo
+    },
+  );
+
   it("restores added elements and their later edits from the stored override set", async () => {
     const comp = await openComposition(BASE_HTML, { overrides: {} });
     const id = comp.addElement("hf-stage", 1, "<p>Available today</p>");
