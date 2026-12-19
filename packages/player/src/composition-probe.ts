@@ -104,6 +104,7 @@ export class CompositionProbe {
   private _preparedDocumentUnwritten = false;
   private _frameError: string | null = null;
   private _awaitingRuntime = false;
+  private _awaitingLoad = false;
 
   get failed(): boolean {
     if (this._failure === null || this._failure.deadline) return false;
@@ -123,6 +124,7 @@ export class CompositionProbe {
     this._timedFromNavigation = true;
     this._frameError = null;
     this._awaitingRuntime = false;
+    this._awaitingLoad = true;
     this._endPreparation();
     this._beforeLoadTimer = setTimeout(() => this._reportLimitBeforeLoad(), this._limitMs);
   }
@@ -131,8 +133,20 @@ export class CompositionProbe {
     const watching = this._interval !== null || this._awaitingRuntime;
     if (this._frameError !== null || (!this._navigationPending && !watching)) return;
     this._frameError = firstAuthorError([value]);
-    if (this._frameError !== null && watching)
-      this._settle({ kind: "error", message: this._frameError });
+    if (this._frameError === null || !watching) return;
+    if (this._awaitingRuntime && this._awaitingLoad) this._holdErrorUntilLoad();
+    else this._settle({ kind: "error", message: this._frameError });
+  }
+
+  private _holdErrorUntilLoad(): void {
+    if (this._callbacks.hostOwnsDeadline?.()) return;
+    const left = Math.max(0, this._limitMs - (performance.now() - this._startedAt));
+    this._endLoadWaitIn(left);
+  }
+
+  private _endLoadWaitIn(ms: number): void {
+    if (this._beforeLoadTimer !== null) clearTimeout(this._beforeLoadTimer);
+    this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(false), ms);
   }
 
   showBeforeRuntimeUnlessBroken(): boolean {
@@ -140,6 +154,23 @@ export class CompositionProbe {
     this.stop();
     this._awaitingRuntime = true;
     return true;
+  }
+
+  loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
+    if (this._preparedDocumentUnwritten) return;
+    if (runtimeAskedAgain) return this._limitRuntimeAnswer();
+    this._awaitingLoad = false;
+    if (this._awaitingRuntime && this._frameError !== null) this.start();
+  }
+
+  private _limitRuntimeAnswer(): void {
+    const unlimited = this._beforeLoadTimer === null;
+    if (unlimited || this._callbacks.hostOwnsDeadline?.()) this._endLoadWaitIn(this._limitMs);
+  }
+
+  /** The frame still shows the page before the one being prepared. */
+  get showsLeftPage(): boolean {
+    return this._preparedDocumentUnwritten;
   }
 
   markPreparation(): void {

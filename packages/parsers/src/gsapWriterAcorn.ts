@@ -26,6 +26,7 @@ import {
   STUDIO_HOLD_MARKER,
   isStudioHoldSet,
 } from "./gsapSerialize.js";
+import { fixedValueTest } from "./gsapFixedValues.js";
 import {
   locateTween,
   parseGsapScriptAcornForWrite,
@@ -524,10 +525,10 @@ export function shiftPositionsInScript(
 }
 
 export type ClipTweenRetime =
-  | { kind: "shift"; targetSelector: string; delta: number }
+  | { kind: "shift"; targetSelector: string | readonly string[]; delta: number }
   | {
       kind: "scale";
-      targetSelector: string;
+      targetSelector: string | readonly string[];
       oldStart: number;
       oldDuration: number;
       newStart: number;
@@ -577,6 +578,7 @@ export function retimeClipTweensInScript(
   const parsed = retimes.some(isLiveRetime) ? parseGsapScriptAcornForWrite(script) : null;
   if (!parsed) return { script, changed };
   const labels = labelDefinitions(parsed.ast);
+  const isFixed = fixedValueTest(parsed.ast, parsed.resolve);
   // Matchers share one query cache: each selector is looked up in the DOM once, not once per clip.
   const queries = new Map<string, Element[]>();
   const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
@@ -584,10 +586,13 @@ export function retimeClipTweensInScript(
   let wrote = false;
   for (const entry of parsed.located) {
     const animation = { ...entry.animation };
+    const { positionArg, varsArg } = entry.call;
     let position = false;
     let duration = false;
+    const staysAsWritten = (time: Node | undefined) => time && !isFixed(time);
     retimes.forEach((retime, i) => {
-      if (!matchers[i]!(animation)) return;
+      if (!matchers[i]!(animation) || staysAsWritten(positionArg)) return;
+      if (staysAsWritten(findPropertyNode(varsArg, "duration")?.value)) delete animation.duration;
       const before = [animation.position, animation.duration];
       const touched = applyRetime(
         animation,

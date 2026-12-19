@@ -9,6 +9,56 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.50"
+  description="Released - 2026-12-19"
+  tags={["Release", "CLI", "Producer", "Studio"]}
+>
+Studio keeps the clip on the upper row in front after you move a row. Renders and previews say more clearly what went wrong.
+
+Two defaults changed. Studio's Render button leaves out files from outside the project folder unless the project is your own, as `hyperframes render` already does. The Cloud Run render service limits which network addresses a page can reach unless you set `PRODUCER_RESTRICT_PAGE_NETWORK=false`.
+
+## Features
+- A piped render that failed only because the page's script stayed busy reports `CAPTURE_PAGE_BUSY`. If the audio failed too, the render reports the audio failure ([b993a895de](https://github.com/heygen-com/hyperframes/commit/b993a895decc915181a96c38ec4c70d0f25283df)).
+- A running preview can hand a project's edit history to another app and take it back afterwards ([0e50614a21](https://github.com/heygen-com/hyperframes/commit/0e50614a2110fa849adab53f317d5e203f75adc6)).
+- Apps built on Studio Server can answer a refused preview load with the page that retries by itself ([69b2195868](https://github.com/heygen-com/hyperframes/commit/69b2195868215db8c2cccd3202e31d735ae14e34)).
+
+## Fixes
+- In Studio, the clip on the upper row shows in front right after you drag a clip to another row. A scene whose element has no `id` still keeps its old place ([2f90a17216](https://github.com/heygen-com/hyperframes/commit/2f90a17216a7192739448066a309e26d5fb9faf4)).
+- Keys pressed in an open Studio dialog no longer edit the project behind it ([90499d0a56](https://github.com/heygen-com/hyperframes/commit/90499d0a567700609bb4e7ed2d7a0530bf369e5e)).
+- While another app holds a project's history, Undo and Redo say so instead of doing nothing ([fa8c2219bc](https://github.com/heygen-com/hyperframes/commit/fa8c2219bc1348e70e4cf3d50920d64ec0f97c2f)).
+- Undo, redo and restore change only the files they wrote. Files another program changes meanwhile stay as they are ([ec707df1e4](https://github.com/heygen-com/hyperframes/commit/ec707df1e4efd9e3886669ad2b77c81d37ce5281)).
+- An error thrown by a browser extension no longer shows as a failed preview ([0f64750408](https://github.com/heygen-com/hyperframes/commit/0f647504087b4530364e1e3cf1bbd3afc4280413)).
+- When Studio cannot make a preview copy of a video, it says why and names a full disk ([eaead39bb8](https://github.com/heygen-com/hyperframes/commit/eaead39bb84ea51de092309aef1f8b5a7c573ade)).
+- Studio renders and `audio --export-mix` bring in files from outside the project folder only for your own projects. The warning gives a command that includes them, even for a page named like a flag ([fe27149ae2](https://github.com/heygen-com/hyperframes/commit/fe27149ae213a13cb1bea36cc3d3da0fe1c29072), [4be6201c70](https://github.com/heygen-com/hyperframes/commit/4be6201c707f326f8be4c7971f06419150fca56c), [75de3c44cb](https://github.com/heygen-com/hyperframes/commit/75de3c44cb81c088f7040b32279745287af5d911)).
+- The Cloud Run render service limits a page's network access when `PRODUCER_RESTRICT_PAGE_NETWORK` is not set ([5a3d165ccc](https://github.com/heygen-com/hyperframes/commit/5a3d165cccf4218177910b89e6a2dc60db2050eb)).
+- A video file that stops decoding partway fails with a message that names it ([ac6882a6f6](https://github.com/heygen-com/hyperframes/commit/ac6882a6f6a6f4ce6379279fcd5c8206ce33f547), [8825794a56](https://github.com/heygen-com/hyperframes/commit/8825794a567f819df2562b92064d9134751112ff)).
+- Drawings keep their styles and text when a page is saved again. Drawings from tools that wrap styles in CDATA no longer turn black or lose shapes ([7c212236b8](https://github.com/heygen-com/hyperframes/commit/7c212236b8787d3b00bb9795b0a83f1ec45e1b52)).
+- Two videos that share an `id` on one page each render their own frames ([08a9f3fa50](https://github.com/heygen-com/hyperframes/commit/08a9f3fa509f39db5f663b2936d4cfcf23c2a87c)).
+- Stopping a cloud render while it packs the project removes the unfinished ZIP ([0387ffb843](https://github.com/heygen-com/hyperframes/commit/0387ffb8437d49665390110b7a25843da80058a1)).
+- Project names and errors print as plain text in the terminal ([3abdb86e76](https://github.com/heygen-com/hyperframes/commit/3abdb86e76322033664d3018712661d8f3cf86b9)).
+- Website capture keeps an SVG only when a page reads it as the same plain drawing ([ab9b8658b6](https://github.com/heygen-com/hyperframes/commit/ab9b8658b6294b601f4c0da86b4b8ae0956c5ee3)).
+- An installed CLI takes `init` examples only from its own package ([e016f899da](https://github.com/heygen-com/hyperframes/commit/e016f899da3beb8c3ab10fb436b242cf1fbfaa01)).
+
+## Docs & Examples
+- The skills explain that retiming a clip by hand also means moving its tweens and media start ([14b604de7c](https://github.com/heygen-com/hyperframes/commit/14b604de7c7fe5f1531245dfbc6a0e4d81216177)).
+- The film review guide separates watching the film from checking the rendered audio ([d1902e380f](https://github.com/heygen-com/hyperframes/commit/d1902e380f70fca08234588eee31ce7f7a9dd7f4)).
+- The changelog video guide keeps scene text clear of captions and uses the caption scripts' own data ([50b68f9608](https://github.com/heygen-com/hyperframes/commit/50b68f96080420eff68e7c076d7392adad21a4b3), [936f4b12f5](https://github.com/heygen-com/hyperframes/commit/936f4b12f5c82c7e6045a9fa8aa8f2d2b45f66b2)).
+
+## Catalog
+- Catalog pages have titles that are easier to search for, and three text and speed blocks have plainer introductions ([8ade111c27](https://github.com/heygen-com/hyperframes/commit/8ade111c2737c258858289e9e1306961202f5cfb)).
+- Plugin and MCP registry listings show HyperFrames under its own name ([c2c2879416](https://github.com/heygen-com/hyperframes/commit/c2c28794160d0334d085ead940a123a3c7a7db35)).
+- Catalog publishing can replace ten fonts whose file names changed ([4402c23e42](https://github.com/heygen-com/hyperframes/commit/4402c23e427222d81b0cf03d04ae01f503bf1201)).
+
+## Internal
+- Tests clean up their temporary folders when a test file fails to load, and a slow cleanup no longer fails the file ([b414975c74](https://github.com/heygen-com/hyperframes/commit/b414975c7419bc138077b292c61cc7f6d4ee68a3), [59774df7a3](https://github.com/heygen-com/hyperframes/commit/59774df7a31abb326e2289f8c0c8924b98c1d83b)).
+- CLI tests run Studio Server from its source. Another test lists every input given to FFmpeg and FFprobe ([ff035d0f2d](https://github.com/heygen-com/hyperframes/commit/ff035d0f2d7e51f0081ba6f25ab62f468c2df802), [b4283f300f](https://github.com/heygen-com/hyperframes/commit/b4283f300ff0ac8709a07e02ead18dce8d24a081)).
+- The packed install check retries until every package that is too new is set aside ([485d75b231](https://github.com/heygen-com/hyperframes/commit/485d75b231130de28ce7b57639e9ef03c436d39c)).
+- Render logs say when a video's duration is shortened to the frames it delivered ([7fa0b9ee1f](https://github.com/heygen-com/hyperframes/commit/7fa0b9ee1fb3ed26022b7ac9c19808aa5853bbd9)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.49...v0.10.50).
+</Update>
+
+<Update
   label="HyperFrames v0.10.49"
   description="Released - 2026-12-18"
   tags={["Release", "CLI", "Studio", "Lint"]}
@@ -55,6 +105,49 @@ Cloud renders now accept ZIP uploads up to 2 GiB. Studio previews load fewer vid
 - Browser, render and history tests now account for slow startup, pending writes and platform differences ([53de54da16](https://github.com/heygen-com/hyperframes/commit/53de54da1687be447312fdbf0efaf11ea837fdc8), [ea8f427809](https://github.com/heygen-com/hyperframes/commit/ea8f42780935dd0e44185469f367baae5fd432b6), [4c3fd517fd](https://github.com/heygen-com/hyperframes/commit/4c3fd517fdddbf89507d4b527ede8c5d081bc52e), [5b9aefbc2e](https://github.com/heygen-com/hyperframes/commit/5b9aefbc2ed12401d2b15b10faf2c0f99abb70e4), [83b6c94fb7](https://github.com/heygen-com/hyperframes/commit/83b6c94fb76ebbee87f352df4d2669a1212dae1c), [6ff6a12879](https://github.com/heygen-com/hyperframes/commit/6ff6a128790c6e33d7cbefe87b8251e6bdf0a7a4), [684f4738c2](https://github.com/heygen-com/hyperframes/commit/684f4738c20d1178d68cce5dccf63eb23a5266f8), [3776eddd0e](https://github.com/heygen-com/hyperframes/commit/3776eddd0eb9603d6b2b232d74105f9d33cf2ff1), [e17e8880e6](https://github.com/heygen-com/hyperframes/commit/e17e8880e6e554ac98c16468cf133f28b4231298), [a81aca21b2](https://github.com/heygen-com/hyperframes/commit/a81aca21b25e88d5cd2ba88ab9eb04d11d36822c), [597613f0cf](https://github.com/heygen-com/hyperframes/commit/597613f0cfaff62a8a7d94f06c0d35752e599dff), [5cbd5ef030](https://github.com/heygen-com/hyperframes/commit/5cbd5ef030284ca0bcb43fbf746e8427b165b994), [30545857db](https://github.com/heygen-com/hyperframes/commit/30545857db2c7aa7f423e45d57d28b39428b9e11), [dab28373e1](https://github.com/heygen-com/hyperframes/commit/dab28373e11d4f0ceec5d9009ca32d21c765be8c), [b3d6d45ca3](https://github.com/heygen-com/hyperframes/commit/b3d6d45ca377c78c68ee0de7c2e00f8fa18719b1), [84e6b5070f](https://github.com/heygen-com/hyperframes/commit/84e6b5070f199aa749d64ac43066e260b6bd2f84), [f27187ee3a](https://github.com/heygen-com/hyperframes/commit/f27187ee3ac58d0a93dd03df119a5a61a2c934fc)).
 - Tests run with better isolation and check behavior across more packages. Lint checks cache paths and temporary directory use ([6c3188543c](https://github.com/heygen-com/hyperframes/commit/6c3188543c3baa4cb558e90515ba7a954b8ebc2f), [43ab491441](https://github.com/heygen-com/hyperframes/commit/43ab491441f65bca47fcec39e8ec0f36bad64faf), [5cdb400e52](https://github.com/heygen-com/hyperframes/commit/5cdb400e521811c51487be64e3bbda6f85c056d1), [8a9a8fb3f8](https://github.com/heygen-com/hyperframes/commit/8a9a8fb3f84407b68d294295d383e8d42eafb05d), [a8334e6ebb](https://github.com/heygen-com/hyperframes/commit/a8334e6ebb6323c42d5c026ff48f0bf09c597b17), [8f3558a8d3](https://github.com/heygen-com/hyperframes/commit/8f3558a8d3007ca95d267c2f2a8990d874444f5e), [8c215b6e02](https://github.com/heygen-com/hyperframes/commit/8c215b6e024a3914ac75fc2adafe71a921807d4d), [ff727b0e5a](https://github.com/heygen-com/hyperframes/commit/ff727b0e5a8469f48d8db92f46aa6f2f92402a72), [07e37a5e0d](https://github.com/heygen-com/hyperframes/commit/07e37a5e0dd98244f42fd2e91c1596b9611ee723)).
 - Regression jobs stream test images directly into Docker ([fad9c57a23](https://github.com/heygen-com/hyperframes/commit/fad9c57a232bcba6135209040ab1f7ec44157850)).
+
+## Also in this release
+
+- **Core:** Load the player’s first batch of clips in playback order ([fd5d136a67](https://github.com/heygen-com/hyperframes/commit/fd5d136a670d7effdf54f8a1d5b6dda30e8c5d5d), [#10215](https://github.com/heygen-com/hyperframes/pull/10215)).
+- **Core:** Skip the hidden pre-seek until the in-point is buffered ([f84e478059](https://github.com/heygen-com/hyperframes/commit/f84e478059da6e2e3194b1bf5a78b080ccc7803b), [#10231](https://github.com/heygen-com/hyperframes/pull/10231)).
+- **CLI:** Wait for the capture fixture to load in Chrome ([6a22b8c102](https://github.com/heygen-com/hyperframes/commit/6a22b8c102b96c408c0cf8e1ff4e7ef14b3ed5b0), [#10404](https://github.com/heygen-com/hyperframes/pull/10404)).
+- **Registry:** Add mascot-rig — an expressive SVG mascot cued from the host timeline ([a126cc7896](https://github.com/heygen-com/hyperframes/commit/a126cc7896f3b0c51b93257f87a1dc9071c550fe), [#10132](https://github.com/heygen-com/hyperframes/pull/10132)).
+- **Adopters:** Add FlytBase ([3fc2a0af89](https://github.com/heygen-com/hyperframes/commit/3fc2a0af89ef5cc67f991cb9701b36693709bce0), [#9179](https://github.com/heygen-com/hyperframes/pull/9179)).
+- **CLI:** Export the full audio mix without encoding video ([f771f5029d](https://github.com/heygen-com/hyperframes/commit/f771f5029d24f2824f4f1ac9b51d38bf939af482), [#10310](https://github.com/heygen-com/hyperframes/pull/10310)).
+- **Lint:** Warn when data-volume is not a number or is outside 0 to 3.98 ([ac525b1589](https://github.com/heygen-com/hyperframes/commit/ac525b15896ffe4ae76226bd87a772020719a2bd), [#9802](https://github.com/heygen-com/hyperframes/pull/9802)).
+- **Parsers:** A motion-path edit keeps a waypoint the parser cannot read ([a78895c03e](https://github.com/heygen-com/hyperframes/commit/a78895c03eefe3ca7a9623c83c27f954eb2fdfd6), [#9804](https://github.com/heygen-com/hyperframes/pull/9804)).
+- **Lint:** Flag network-dependent timeline registration ([915575af63](https://github.com/heygen-com/hyperframes/commit/915575af635688f40303de646454a59e9fe9a94c), [#9283](https://github.com/heygen-com/hyperframes/pull/9283)).
+- **CLI:** Preserve comparison signs when importing SRT captions ([85e5a72d8f](https://github.com/heygen-com/hyperframes/commit/85e5a72d8ff92cb8e58d6b9ee632316b0c75b6fc), [#9725](https://github.com/heygen-com/hyperframes/pull/9725)).
+- **Studio:** Keep a zero scale as the gesture recording base ([f5e3b61d9f](https://github.com/heygen-com/hyperframes/commit/f5e3b61d9f071c67d00301a004b3cf84b07a03c5), [#10115](https://github.com/heygen-com/hyperframes/pull/10115)).
+- **Check:** Measure a caption drawn as stacked copies by its top copy ([da7ffe2fe5](https://github.com/heygen-com/hyperframes/commit/da7ffe2fe5928786a8015f7cb02b7ec101234f36), [#10308](https://github.com/heygen-com/hyperframes/pull/10308)).
+- **CLI:** Send OpenRouter app attribution headers from capture captioning ([b0fcf3c545](https://github.com/heygen-com/hyperframes/commit/b0fcf3c54573ed78b58d3e286a56da6b8136d701), [#9938](https://github.com/heygen-com/hyperframes/pull/9938)).
+- **CLI:** Detect Linux .deb desktop app install in hyperframes open ([965b3921ba](https://github.com/heygen-com/hyperframes/commit/965b3921baeb1d258c6ea1164734c973f8b6ea1b), [#10100](https://github.com/heygen-com/hyperframes/pull/10100)).
+- Warn when Bengali/Indic text is split per letter, like Arabic ([f26b790bc8](https://github.com/heygen-com/hyperframes/commit/f26b790bc82f46a6857ec43ff71e890f5ae88197), [#10093](https://github.com/heygen-com/hyperframes/pull/10093)).
+- **Check:** Report a closing card's lines as one line_unread finding ([cb9405732a](https://github.com/heygen-com/hyperframes/commit/cb9405732a24bf3a2a71f6ace4df2107ffc66630), [#10199](https://github.com/heygen-com/hyperframes/pull/10199)).
+- Clarify 4K render presets and transparent output ([47c82edd13](https://github.com/heygen-com/hyperframes/commit/47c82edd131cd7246001c5ea91f5a235b47c03c1), [#9866](https://github.com/heygen-com/hyperframes/pull/9866)).
+- Clarify the lifecycle of preview --force-new ([a78aa0c326](https://github.com/heygen-com/hyperframes/commit/a78aa0c326d0269fc09c42351fa02fc5ef070ff8), [#9867](https://github.com/heygen-com/hyperframes/pull/9867)).
+- Clarify HLS video segment duration targets ([86ad57cc40](https://github.com/heygen-com/hyperframes/commit/86ad57cc401a2704d7b5dde37bec2d4b8199d9b9), [#9873](https://github.com/heygen-com/hyperframes/pull/9873)).
+- Correct snapshot frame count and PNG dimensions ([af26bed9d7](https://github.com/heygen-com/hyperframes/commit/af26bed9d709f1ccba041063eea827ec70833f84), [#9876](https://github.com/heygen-com/hyperframes/pull/9876)).
+- Explain how to render one mounted scene ([1b762afccc](https://github.com/heygen-com/hyperframes/commit/1b762afcccb40df599c801800cab8d60aa27614c), [#9887](https://github.com/heygen-com/hyperframes/pull/9887)).
+- Pass a project directory to the benchmark command ([8008f63630](https://github.com/heygen-com/hyperframes/commit/8008f63630421f40008af0f18f5fcc00702de6a7), [#9919](https://github.com/heygen-com/hyperframes/pull/9919)).
+- **Registry:** Caption components group a replaced transcript instead of crashing ([fb423bf082](https://github.com/heygen-com/hyperframes/commit/fb423bf082f593c73b8b8e05ccbfbd986be6da32), [#10307](https://github.com/heygen-com/hyperframes/pull/10307)).
+- Show how to normalize one clip to a LUFS target ([259c3d0653](https://github.com/heygen-com/hyperframes/commit/259c3d0653cdb5ab044fa5a14fd932749c83cfb2), [#10024](https://github.com/heygen-com/hyperframes/pull/10024)).
+- **Player:** Hold fallback sound while media loads and resume on the runtime's frame ([0be6187a09](https://github.com/heygen-com/hyperframes/commit/0be6187a09ed2b9a350eb3806c9cf819e3b57e25), [#10213](https://github.com/heygen-com/hyperframes/pull/10213)).
+- Clarify the diff JSON verdict and exit status ([d6aa3a3429](https://github.com/heygen-com/hyperframes/commit/d6aa3a34297530666d26c0c5eeff89354dbddad7), [#10025](https://github.com/heygen-com/hyperframes/pull/10025)).
+- **Engine:** Stopping a render cancels only its own ffprobe work ([5e3b84501a](https://github.com/heygen-com/hyperframes/commit/5e3b84501a9fc69027e8dda6fccf794e29207306), [#10318](https://github.com/heygen-com/hyperframes/pull/10318)).
+- Explain grade-compare JSON files and the 16-candidate limit ([625d0f9039](https://github.com/heygen-com/hyperframes/commit/625d0f90390b61fefae0fcafe38a350caa83eec2), [#10027](https://github.com/heygen-com/hyperframes/pull/10027)).
+- **Skills:** Say a later fromTo needs immediateRender: false ([426974225e](https://github.com/heygen-com/hyperframes/commit/426974225ee3625e8551923f2e62e9f7a0f49093), [#7692](https://github.com/heygen-com/hyperframes/pull/7692)).
+- Keep the caption starter visible through its final word ([b539e5b8d9](https://github.com/heygen-com/hyperframes/commit/b539e5b8d952aa6272d149a5fe745cec539e1b8d), [#9906](https://github.com/heygen-com/hyperframes/pull/9906)).
+- Clarify the Lambda batch launch concurrency limit ([bcf464b5d2](https://github.com/heygen-com/hyperframes/commit/bcf464b5d2001605d954750f3996b9060dcc9eff), [#9889](https://github.com/heygen-com/hyperframes/pull/9889)).
+- **CLI:** A render cancelled by its launcher's exit says how to detach it ([a9d01a93cb](https://github.com/heygen-com/hyperframes/commit/a9d01a93cb712d95a81a93fa0702e7cd22534242), [#9760](https://github.com/heygen-com/hyperframes/pull/9760)).
+- Use scoped IDs when editing images ([7f09e1bad4](https://github.com/heygen-com/hyperframes/commit/7f09e1bad4aade4036e50e241d0d35d83b657031), [#9843](https://github.com/heygen-com/hyperframes/pull/9843)).
+- **CLI:** Preserve whisper token timing around supplementary Han characters ([a3faa47e50](https://github.com/heygen-com/hyperframes/commit/a3faa47e50dcbb6a10c1c71f9dc4ccb4f46ea410), [#10110](https://github.com/heygen-com/hyperframes/pull/10110)).
+- Seed the editable title on first run ([f1df89ddb7](https://github.com/heygen-com/hyperframes/commit/f1df89ddb70835644e6360057b0c18cc3893c473), [#9842](https://github.com/heygen-com/hyperframes/pull/9842)).
+- **Studio:** Name unsettled snapshots in the edit accuracy report ([42d1e0a183](https://github.com/heygen-com/hyperframes/commit/42d1e0a183a56ec47e09a924f3141e29b2743b09), [#10046](https://github.com/heygen-com/hyperframes/pull/10046)).
+- Put the scratch install after its registry prerequisite ([3c8112a66b](https://github.com/heygen-com/hyperframes/commit/3c8112a66baaaf34ba370a07398def104d1810a1), [#9841](https://github.com/heygen-com/hyperframes/pull/9841)).
+- **Engine:** Keep the first frames of an HDR gravitational-lens transition undarkened ([eb67f57f2a](https://github.com/heygen-com/hyperframes/commit/eb67f57f2a9bf9547f292e4ea7afa70b0079c227), [#10116](https://github.com/heygen-com/hyperframes/pull/10116)).
+- **Core:** Wait for an opening video seek before reporting assets ready ([92b3c1c6db](https://github.com/heygen-com/hyperframes/commit/92b3c1c6dbec6cad5bd7150ec8d32ec578cda4cf), [#10223](https://github.com/heygen-com/hyperframes/pull/10223)).
+- **Check:** Quote a reading block's text in reading order ([ea389848a8](https://github.com/heygen-com/hyperframes/commit/ea389848a81a01c0aac70e6cb8ac86a683c333d1), [#10127](https://github.com/heygen-com/hyperframes/pull/10127)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.46...v0.10.49).
 </Update>

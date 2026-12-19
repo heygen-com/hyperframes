@@ -76,14 +76,17 @@ import {
   initializeSession,
   prepareCaptureSessionForReuse,
   PageScriptBusyError,
-  sessionFailure,
   createStallClock,
-  isPageScriptBusyError,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
 import type { FileServerHandle } from "../../fileServer.js";
 import type { ProducerLogger } from "../../../logger.js";
 import type { ProgressCallback, RenderJob } from "../../renderOrchestrator.js";
-import { CaptureStageError, wrapCaptureStageError } from "../captureStageError.js";
+import {
+  CaptureStageError,
+  captureFailureBeforeClose,
+  wrapCaptureStageError,
+} from "../captureStageError.js";
 import {
   type ObservedCaptureModes,
   pushWorkerDedupPerfs,
@@ -1185,8 +1188,24 @@ export async function runCaptureStreamingStage(
           const poolChoseDrainError =
             parallelDrainError === null ||
             (err instanceof Error && err.cause === parallelDrainError);
-          if (abortSignal?.aborted !== true && poolChoseDrainError && isPageScriptBusyError(err))
-            throw poolFailure(err, lastBrowserConsole);
+          if (
+            !stageOwnError &&
+            abortSignal?.aborted !== true &&
+            poolChoseDrainError &&
+            isPageBusyOnly(err)
+          ) {
+            if (!segmentPool && parallelQueue.isWriting())
+              await parallelQueue.waitForInFlightWrite();
+            throw poolFailure(
+              captureFailureBeforeClose(
+                stageOwnError ?? err,
+                segmentPool?.failedEncoder() ?? streamingEncoder,
+              ),
+              lastBrowserConsole,
+            );
+          }
+          const drainFailure =
+            poolChoseDrainError && isPageBusyOnly(parallelDrainError) ? err : parallelDrainError;
           // A wedged worker loses nothing already written: fresh workers continue from the first
           // unwritten frame. A stall before any new frame landed or while FFmpeg itself is blocked
           // writing falls through.
@@ -1246,8 +1265,8 @@ export async function runCaptureStreamingStage(
           // orchestrator's verify-retry handler recognizes it — the worker pool
           // flattens worker errors into a plain message string.
           if (stageOwnError) throw poolFailure(stageOwnError, lastBrowserConsole);
-          if (parallelDrainError && !poolFailureAfterStall)
-            throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure && !poolFailureAfterStall)
+            throw poolFailure(drainFailure, lastBrowserConsole);
           // A watchdog trip rejects the pool with a generic string; replace it with the typed stall error.
           if (stalled && abortSignal?.aborted !== true) {
             throw new ParallelCaptureStallError({
@@ -1259,7 +1278,7 @@ export async function runCaptureStreamingStage(
               phaseSummary: phaseSummary(),
             });
           }
-          if (parallelDrainError) throw poolFailure(parallelDrainError, lastBrowserConsole);
+          if (drainFailure) throw poolFailure(drainFailure, lastBrowserConsole);
           throw poolFailure(err, lastBrowserConsole);
         } finally {
           clearInterval(stallTimer);
@@ -1437,7 +1456,7 @@ export async function runCaptureStreamingStage(
           // browser diagnostics, finally only handles cleanup.
           // fallow-ignore-next-line code-duplication
         } catch (caught) {
-          const error = sessionFailure(session, caught);
+          const error = captureFailureBeforeClose(caught, streamingEncoder, session);
           lastBrowserConsole = session.browserConsoleBuffer;
           if (!resumesAfterStall(error, abortSignal, resume, resumes)) {
             throw wrapCaptureStageError(error, lastBrowserConsole);
