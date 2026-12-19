@@ -102,7 +102,6 @@ async function writeArchive(
   }
 }
 
-/** Removed by `cleanup` or a stop signal; a CLI killed outright runs neither, so the next upload removes its folder. */
 async function openZipDir() {
   const [{ registerBrowserSessionCleanup }, { createOwnedRenderDir, reclaimAbandonedRenderDirs }] =
     await Promise.all([import("../browser/launch.js"), loadProducer()]);
