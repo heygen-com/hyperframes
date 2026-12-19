@@ -279,12 +279,13 @@ it.skipIf(process.platform === "win32")(
     const dir = join(data, "film\u001b[2J\u009b31m\u202egnp");
     mkdirSync(join(dir, ".hyperframes"), { recursive: true });
     writeFileSync(join(dir, ".hyperframes", "history-id"), "not an id");
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const printed: unknown[][] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...line) => void printed.push(line));
 
-    expect(await adapter.history({ id: "demo", dir })).toBeNull();
+    const found = await adapter.history({ id: "demo", dir }).finally(() => warn.mockRestore());
 
-    const line = String(warn.mock.calls[0]);
-    warn.mockRestore();
+    expect(found).toBeNull();
+    const line = String(printed[0]);
     expect(line).toContain("history is off for film\\x1b[2J\\x9b31m\\u202egnp: ");
     expect(line).not.toMatch(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u);
   },

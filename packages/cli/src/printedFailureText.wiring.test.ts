@@ -22,7 +22,7 @@ const WRITES_TO_A_PIPE_ITS_PARENT_READS: Record<string, string> = {
   "utils/cancellableProcess.ts": "passes on its own worker's stderr, as an inherited stream would",
   "whisper/sherpaWorker.ts": "`whisper/sherpa.ts` reads the prefixed line and builds the failure",
 };
-const CONSOLE_PRINTS = new Set(["log", "error", "warn", "info", "debug"]);
+const CONSOLE_PRINTS = new Set(["log", "error", "warn", "info", "debug", "dir", "table", "trace"]);
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -249,9 +249,9 @@ it("finds a value printed as it came in a file that runs before a command", () =
   expect(found).toEqual(["sample.ts:1", "sample.ts:5", "sample.ts:7"]);
 });
 
-// The CLI's print calls, counted per file: `console` prints, `clack.log` lines, `clack.intro`,
-// `outro`, `note` and `cancel`, the lines of a spinner (a name that says so: `s`, `spin`, `spinner`,
-// `…Spinner`), and writes to the process's own stdout and stderr (as `process.stdout` or a bare
+// The print calls of the CLI and of the packages it runs, counted per file: `console` prints, `clack.log` lines,
+// `clack.intro`, `outro`, `note` and `cancel`, the lines of a spinner (a name that says so: `s`, `spin`,
+// `spinner`, `…Spinner`), and writes to the process's own stdout and stderr (as `process.stdout` or a bare
 // `stdout`). A print made any other way is not seen here.
 //
 // A print call is "plain" when all it prints is text the CLI wrote, by shape: literals, counts,
@@ -455,10 +455,31 @@ function movedCounts(counted: Counts, baseline: Counts, forAnotherProgram: Count
   });
 }
 
+const PACKAGES = join(SRC, "..", "..");
+const RUN_BY_THE_CLI = ["core", "engine", "lint", "parsers", "producer", "studio-server"];
+const slashed = (path: string) => path.split(sep).join("/");
+const RUNS_IN_THE_PAGE = /^core\/src\/runtime\//;
+
+/** Every checked file by the name its count is kept under: from `src` for the CLI, from `packages` for the others. */
+function checkedFiles(): [string, string][] {
+  const studio = join(PACKAGES, "studio");
+  const others = [
+    ...RUN_BY_THE_CLI.flatMap((name) => sources(join(PACKAGES, name, "src"))),
+    ...readdirSync(studio)
+      .filter((name) => /^vite\..*(?<!\.test)\.ts$/.test(name))
+      .map((name) => join(studio, name)),
+  ];
+  return [
+    ...sources(SRC).map((path): [string, string] => [slashed(relative(SRC, path)), path]),
+    ...others
+      .map((path): [string, string] => [slashed(relative(PACKAGES, path)), path])
+      .filter(([name]) => !RUNS_IN_THE_PAGE.test(name)),
+  ];
+}
+
 function countsOfEveryFile(): Counts {
   const counts: Counts = {};
-  for (const path of sources(SRC)) {
-    const name = relative(SRC, path).split(sep).join("/");
+  for (const [name, path] of checkedFiles()) {
     const count = countedPrints(name, readFileSync(path, "utf8"));
     if (count > 0) counts[name] = count;
   }
@@ -555,27 +576,13 @@ it("says what to do when a file's count moves, and counts output meant for anoth
   ]);
 });
 
-const PACKAGES = join(SRC, "..", "..");
-
-/** Prints of their own counts only: JSON text inside a line, which the shape rule above counts. */
-const OWN_WORDS_ONLY: Record<string, number> = {
-  "studio-server/src/helpers/mediaCodecMap.ts": 1,
-  "studio-server/src/routes/gsapMutationCapabilities.report.ts": 1,
-};
-
-it("prints a project's text from the Studio server and the dev Studio only through the text helpers", () => {
-  const devStudio = readdirSync(join(PACKAGES, "studio"))
-    .filter((name) => /^vite\..*\.ts$/.test(name) && !name.endsWith(".test.ts"))
-    .map((name) => join(PACKAGES, "studio", name));
-  const studioServer = sources(join(PACKAGES, "studio-server", "src"));
-  expect(studioServer.length).toBeGreaterThan(100);
-  expect(devStudio.map((path) => relative(PACKAGES, path).split(sep).join("/"))).toContain(
-    "studio/vite.adapter.ts",
-  );
-  const counts = [...studioServer, ...devStudio].flatMap((path) => {
-    const name = relative(PACKAGES, path).split(sep).join("/");
-    const count = countedPrints(name, readFileSync(path, "utf8"));
-    return count > 0 ? [[name, count] as const] : [];
+it("answers a failed route and a failed file read through core's failedResponse, on every local server", () => {
+  const missing = checkedFiles().flatMap(([name, path]) => {
+    const text = readFileSync(path, "utf8");
+    const raw = /\bReadable\.toWeb\(/.test(text) && name !== "core/src/failedResponse.ts";
+    const apps = text.match(/= new Hono\(\);/g)?.length ?? 0;
+    const answered = text.match(/\.onError\(answerFailedRoute\);/g)?.length ?? 0;
+    return raw || apps !== answered ? [name] : [];
   });
-  expect(Object.fromEntries(counts)).toEqual(OWN_WORDS_ONLY);
+  expect(missing).toEqual([]);
 });

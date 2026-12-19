@@ -5,6 +5,7 @@
  * providing a CLI-specific adapter for single-project, in-process rendering.
  */
 
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -1003,6 +1004,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // ── Build the Hono app ─────────────────────────────────────────────────
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
   const allowedHosts = previewAllowedHostsFromEnv();
 

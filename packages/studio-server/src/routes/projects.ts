@@ -32,7 +32,7 @@ async function scan(projectDir: string): OneReadingOfAProject {
       ),
     );
   } catch (error) {
-    console.warn(terminalText(`${listing} the scan did not end:`), terminalFailure(error));
+    console.warn(`${terminalText(listing)} the scan did not end: ${terminalFailure(error)}`);
   }
   return { files, compositions: undefined };
 }
