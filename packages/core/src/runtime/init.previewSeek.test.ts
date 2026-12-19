@@ -175,6 +175,17 @@ it("keeps a held video rendered, out of the flow its still stands in", () => {
   expect(getComputedStyle(video).display).not.toBe("none");
 });
 
+it("hides a held video above a film's own !important transition", () => {
+  film();
+  void window.__player!.seek(5.5);
+  const css = [...document.querySelectorAll("style")]
+    .map((style) => style.textContent!)
+    .find((text) => text.includes("data-hf-seek-video"))!;
+  const [plain, layered] = css.split(/@layer [\w-]+ \{/);
+  expect(plain).toContain("opacity: 0 !important");
+  expect(layered!.trim()).toBe(`${plain!.trim()} }`);
+});
+
 it("shows a held video again before its own transition can fade it in", async () => {
   const { old } = film();
   const { video } = old[0]!;

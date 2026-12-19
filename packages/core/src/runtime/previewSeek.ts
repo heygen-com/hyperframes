@@ -14,8 +14,10 @@ const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
 
-const HELD_VIDEO_CSS = `[${HELD_VIDEO_ATTR}] { transition: none !important; }
-[${HELD_VIDEO_ATTR}="hidden"] { position: absolute !important; top: 0 !important; left: 0 !important; opacity: 0 !important; }`;
+const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { transition: none !important; }
+[${HELD_VIDEO_ATTR}="hidden"] { position: absolute !important; top: 0 !important; left: 0 !important; opacity: 0 !important; pointer-events: none !important; }`;
+const LAYER_OUTRANKING_UNLAYERED_IMPORTANT = "hf-seek-hold";
+const HELD_VIDEO_CSS = `${HELD_VIDEO_RULES} @layer ${LAYER_OUTRANKING_UNLAYERED_IMPORTANT} { ${HELD_VIDEO_RULES} }`;
 
 /** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
 function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
