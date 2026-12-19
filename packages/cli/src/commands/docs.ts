@@ -68,17 +68,27 @@ function docsDir(): string {
   return existsSync(devPath) ? devPath : builtPath;
 }
 
-function formatInlineCode(line: string): string {
+function formatInlineCode(line: string, stripBold: boolean): string {
   // Replace inline backtick spans with accented text
-  return line.replace(/`([^`]+)`/g, (_match, code: string) => c.accent(code));
+  const spans: string[] = [];
+  const text = line.replace(
+    /`([^`]+)`/g,
+    (_match, code: string) => `\uE000${spans.push(code) - 1}\uE000`,
+  );
+  const plain = stripBold ? text.replace(/\*\*(.+?)\*\*/g, "$1") : text;
+  return plain.replace(/\uE000(\d+)\uE000/g, (_match, index: string) =>
+    c.accent(spans[Number(index)] ?? ""),
+  );
 }
 
-function renderMarkdown(content: string): void {
+export function renderMarkdown(content: string): void {
   const lines = content.split("\n");
+  let inFence = false;
 
   for (const line of lines) {
     // Skip code fences
     if (line.trim().startsWith("```")) {
+      inFence = !inFence;
       continue;
     }
 
@@ -96,13 +106,13 @@ function renderMarkdown(content: string): void {
 
     // List items
     if (line.startsWith("- ")) {
-      const rest = formatInlineCode(line.slice(2));
+      const rest = formatInlineCode(line.slice(2), !inFence);
       console.log(`${c.dim("  \u2022")} ${rest}`);
       continue;
     }
 
     // Everything else
-    console.log(formatInlineCode(line));
+    console.log(formatInlineCode(line, !inFence));
   }
 }
 
