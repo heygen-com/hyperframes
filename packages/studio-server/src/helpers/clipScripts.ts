@@ -21,7 +21,7 @@ const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
 
-const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*=(?!=)/g;
+const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*(?:\?\?|\|\|)?=(?!=)/g;
 const registeredIds = (script: Element) =>
   new Set(Array.from((script.textContent ?? "").matchAll(REGISTERS), ([, dot, key]) => dot ?? key));
 
@@ -91,8 +91,10 @@ export function clipRetimesByScript(document: Document) {
 
   const factsOf = cached((script: Element) => {
     const scene = scriptScene(script) ?? film;
-    // With several timelines registered, which one an animation is on is not known here.
-    const countsFrom = registeredIds(script).size > 1 ? null : scene;
+    const ids = registeredIds(script).size;
+    const keyIsUnread = ids === 0 && scene === film && script.textContent?.includes("__timelines");
+    // With an unread key or several timelines, which one an animation is on is not known here.
+    const countsFrom = keyIsUnread || ids > 1 ? null : scene;
     return { scene, countsFrom, root: [scriptQueryRoot(script)] };
   });
 

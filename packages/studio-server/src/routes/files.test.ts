@@ -3195,6 +3195,20 @@ window.__timelines["main"] = tl;
         },
       );
 
+      it.each([
+        ["a key in a variable", own("[ID]")],
+        ["a key set only once", own(".intro").replace(" = tB;</script>", " ??= tB;</script>")],
+        ["an object", own("").replace("= tB;</script>", "= { intro: tB };</script>")],
+      ])(
+        "keeps the scene's times in a script beside it, registered with %s",
+        async (_how, script) => {
+          expect((await retimeIn(page(scene + script + film), trimCard))?.sort()).toEqual([
+            'tA.to("#card", { duration: 0.5 }, 22.5)',
+            'tB.to("#card", { duration: 0.5 }, 2.25)',
+          ]);
+        },
+      );
+
       it("keeps a trim's own times in a script that registers the film and the scene", async () => {
         const both = own('["intro"]').replace(
           "</script>",
