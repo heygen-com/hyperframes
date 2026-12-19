@@ -297,6 +297,17 @@ describe("override-set replay on open", () => {
     expect((await openComposition(saved)).serialize()).toBe(saved);
   });
 
+  // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
+  it("opens again after a group with a title is deleted and put back", async () => {
+    const titled =
+      '<svg><g data-hf-id="hf-in"><title><![CDATA[R&D <draft>]]></title><path/></g></svg>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `${titled}<p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    comp.undo();
+    expect((await openComposition(comp.serialize())).serialize()).toBe(before);
+  });
+
   it.each([
     ["style", `<style>.a{font-family:"&lt;![CDATA[&lt;/style>&lt;img src=x>]]&gt;"}</style>`],
     ["title", "<title>&lt;![CDATA[&lt;![CDATA[&lt;/title>&lt;img src=x>]]&gt;]]&gt;</title>"],

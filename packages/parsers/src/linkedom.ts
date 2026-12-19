@@ -32,33 +32,28 @@ const CDATA_SECTION = /(<!\[CDATA\[[\s\S]*?\]\]>)/;
 const aroundCdata = (
   text: string,
   outside: (part: string) => string,
-  section = (marked: string) => marked,
+  section: (marked: string) => string,
 ) =>
   text
     .split(CDATA_SECTION)
     .map((part, i) => (i % 2 ? section(part) : outside(part)))
     .join("");
 
-const inSection = (write: (held: string) => string) => (marked: string) =>
-  write(marked.slice(9, -3));
+const unmarked = (marked: string) => marked.slice(9, -3);
+const withoutMarks = (text: string) => aroundCdata(text, asRead, unmarked);
 
-// Written so that linkedom, which decodes neither, and a browser read the same text back.
-// What a section holds is written again too: copied, a "</style>" in it ends the style when linkedom reads it.
-const markCode = (text: string) => text.replace(/[<&]/g, "<![CDATA[$&]]>");
-const writeForeignCode = (text: string) =>
-  aroundCdata(
-    text,
-    (part) => (decodeHTML(part) === part ? part.replace(/</g, "<![CDATA[<]]>") : markCode(part)),
-    inSection(markCode),
-  );
+// Written so that linkedom, which decodes neither, and a browser read the same text back, "</style>" in a section too.
+const writeForeignCode = (held: string) => {
+  const text = withoutMarks(held);
+  return text.replace(decodeHTML(text) === text ? /</g : /[<&]/g, "<![CDATA[$&]]>");
+};
 // linkedom decodes a title, so an escaped "<b" would look like the markup this module refuses.
-const markTitle = (text: string) =>
-  text
+const writeForeignTitle = (held: string) =>
+  withoutMarks(held)
     .replace(/&/g, "&amp;")
     .replace(/>/g, "&gt;")
     .replace(/<(?!<*[A-Za-z!/?])/g, "&lt;")
     .replace(/</g, "<![CDATA[<]]>");
-const writeForeignTitle = (text: string) => aroundCdata(text, markTitle, inSection(markTitle));
 
 function writeText(text: globalThis.Text, written: string): string {
   const parent = text.parentElement;
@@ -207,7 +202,7 @@ function holdAsRead(element: Element): void {
   if (!FOREIGN_TEXT.has(name) || !insideForeign(element)) return;
   const text = element.textContent ?? "";
   const outside = CODE.has(name) ? decodeHTML : (part: string) => part;
-  const read = aroundCdata(text, outside, inSection(asRead));
+  const read = aroundCdata(text, outside, unmarked);
   if (read !== text) element.textContent = read;
 }
 
