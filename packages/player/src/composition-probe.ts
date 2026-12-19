@@ -141,7 +141,12 @@ export class CompositionProbe {
   private _holdErrorUntilLoad(): void {
     if (this._callbacks.hostOwnsDeadline?.()) return;
     const left = Math.max(0, this._limitMs - (performance.now() - this._startedAt));
-    this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(false), left);
+    this._endLoadWaitIn(left);
+  }
+
+  private _endLoadWaitIn(ms: number): void {
+    if (this._beforeLoadTimer !== null) clearTimeout(this._beforeLoadTimer);
+    this._beforeLoadTimer = setTimeout(() => this.loadedBeforeRuntime(false), ms);
   }
 
   showBeforeRuntimeUnlessBroken(): boolean {
@@ -152,7 +157,12 @@ export class CompositionProbe {
   }
 
   loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
-    if (runtimeAskedAgain || this._preparedDocumentUnwritten) return;
+    if (this._preparedDocumentUnwritten) return;
+    if (runtimeAskedAgain) {
+      // The load has met the host's deadline, so the limit on the runtime's answer is the player's.
+      if (this._callbacks.hostOwnsDeadline?.()) this._endLoadWaitIn(this._limitMs);
+      return;
+    }
     this._awaitingLoad = false;
     if (this._awaitingRuntime && this._frameError !== null) this.start();
   }

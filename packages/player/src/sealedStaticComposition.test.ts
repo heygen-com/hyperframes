@@ -7,7 +7,7 @@ type Player = HTMLElement & {
   ready: boolean;
   duration: number;
   iframeElement: HTMLIFrameElement;
-  probe: { markNavigation(): void };
+  probe: { markNavigation(): void; loadedBeforeRuntime(runtimeAskedAgain: boolean): void };
   _onIframeLoad(): void;
 };
 
@@ -255,8 +255,9 @@ describe("a sealed film whose runtime boots late", () => {
     postStatic();
     postError(THROWN);
     postTimeline(ANNOUNCES);
+    vi.advanceTimersByTime(LIMIT / 2);
     player._onIframeLoad();
-    vi.advanceTimersByTime(LIMIT + 200);
+    vi.advanceTimersByTime(LIMIT / 2 + 200);
     expect(events).toEqual(["ready", `error ${THROWN}`]);
   });
 
@@ -271,6 +272,56 @@ describe("a sealed film whose runtime boots late", () => {
     expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
     player._onIframeLoad();
     vi.advanceTimersByTime(200);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  // fails without the fix: the host's deadline was met by the load, so nothing ever raised the held error.
+  it.each(["before", "after"])(
+    "fails a host-timed film broken %s its slow load when the runtime asked again never answers",
+    (when) => {
+      const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+      for (const name of ["no-load-timeout", "src-carries-runtime"]) player.setAttribute(name, "");
+      player.setAttribute("src", FILM);
+      postStatic();
+      postTimeline(ANNOUNCES);
+      if (when === "before") postError(THROWN);
+      vi.advanceTimersByTime(LIMIT * 2);
+      player._onIframeLoad();
+      if (when === "after") postError(THROWN);
+      vi.advanceTimersByTime(LIMIT - 200);
+      expect(events).toEqual(["ready"]); // the answer still has time
+      vi.advanceTimersByTime(400);
+      expect(events).toEqual(["ready", `error ${THROWN}`]);
+    },
+  );
+
+  it("keeps a host-timed film whose runtime answers after a slow load", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    for (const name of ["no-load-timeout", "src-carries-runtime"]) player.setAttribute(name, "");
+    player.setAttribute("src", FILM);
+    postStatic();
+    postTimeline(ANNOUNCES);
+    postError(THROWN);
+    vi.advanceTimersByTime(LIMIT * 2);
+    player._onIframeLoad();
+    vi.advanceTimersByTime(2000);
+    postTimeline(ANNOUNCES);
+    vi.advanceTimersByTime(LIMIT * 2);
+    expect(events).toEqual(["ready"]);
+  });
+
+  it("gives a host-timed film's runtime the whole limit again when the page loads again", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.setAttribute("no-load-timeout", "");
+    player.probe.markNavigation();
+    postStatic();
+    postError(THROWN);
+    player.probe.loadedBeforeRuntime(true);
+    vi.advanceTimersByTime(LIMIT / 2);
+    player.probe.loadedBeforeRuntime(true);
+    vi.advanceTimersByTime(LIMIT - 200);
+    expect(events).toEqual(["ready"]);
+    vi.advanceTimersByTime(400);
     expect(events).toEqual(["ready", `error ${THROWN}`]);
   });
 
