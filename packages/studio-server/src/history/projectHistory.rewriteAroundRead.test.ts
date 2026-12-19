@@ -11,7 +11,10 @@ import {
   futimesSync,
   openSync,
   readFileSync,
+  mkdirSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   statSync,
   writeFileSync,
   writeSync,
@@ -25,9 +28,16 @@ import { createHistoryHarness, statCacheOf, you } from "./__fixtures__/projectHi
 
 const drive = vi.hoisted(() => ({
   stepMs: 0,
-  coarse<T>(stats: T): T {
-    if (!drive.stepMs || !stats || typeof stats !== "object") return stats;
+  as: "plain" as "plain" | "ctimeCopiesMtime" | "probeTimesFrozen" | "probeChangeTimeFrozen",
+  coarse<T>(stats: T, path: string): T {
+    if (!stats || typeof stats !== "object") return stats;
     const times = stats as { mtimeMs: number; ctimeMs: number };
+    if (drive.as === "ctimeCopiesMtime") times.ctimeMs = times.mtimeMs;
+    if (path.endsWith("history-clock-probe")) {
+      if (drive.as === "probeTimesFrozen") times.mtimeMs = times.ctimeMs = 1_000_000;
+      if (drive.as === "probeChangeTimeFrozen") times.ctimeMs = 1_000_000;
+    }
+    if (!drive.stepMs) return stats;
     times.mtimeMs = Math.floor(times.mtimeMs / drive.stepMs) * drive.stepMs;
     times.ctimeMs = Math.floor(times.ctimeMs / drive.stepMs) * drive.stepMs;
     return stats;
@@ -37,9 +47,10 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...real,
-    stat: async (...args: Parameters<typeof real.stat>) => drive.coarse(await real.stat(...args)),
+    stat: async (...args: Parameters<typeof real.stat>) =>
+      drive.coarse(await real.stat(...args), String(args[0])),
     lstat: async (...args: Parameters<typeof real.lstat>) =>
-      drive.coarse(await real.lstat(...args)),
+      drive.coarse(await real.lstat(...args), String(args[0])),
   };
 });
 vi.mock("node:fs", async (importOriginal) => {
@@ -47,17 +58,20 @@ vi.mock("node:fs", async (importOriginal) => {
   return {
     ...real,
     statSync: ((...args: Parameters<typeof real.statSync>) =>
-      drive.coarse(real.statSync(...args))) as typeof real.statSync,
+      drive.coarse(real.statSync(...args), String(args[0]))) as typeof real.statSync,
     lstatSync: ((...args: Parameters<typeof real.lstatSync>) =>
-      drive.coarse(real.lstatSync(...args))) as typeof real.lstatSync,
+      drive.coarse(real.lstatSync(...args), String(args[0]))) as typeof real.lstatSync,
     fstatSync: ((...args: Parameters<typeof real.fstatSync>) =>
-      drive.coarse(real.fstatSync(...args))) as typeof real.fstatSync,
+      drive.coarse(real.fstatSync(...args), "")) as typeof real.fstatSync,
   };
 });
 
-const { project, open, reset, cleanup } = createHistoryHarness();
+const { project, open, reset, cleanup, tempDir } = createHistoryHarness();
 afterEach(reset);
-beforeEach(() => void (drive.stepMs = 0));
+beforeEach(() => {
+  drive.stepMs = 0;
+  drive.as = "plain";
+});
 
 const TRIALS = Number(process.env.HF_REWRITE_TRIALS ?? 20);
 const SEED = Number(process.env.HF_REWRITE_SEED ?? Math.floor(Math.random() * 2 ** 32));
@@ -205,17 +219,27 @@ it("an undo does not take a small video's arrival back when it is rewritten whil
 });
 
 describe.each([
-  ["as it dates them", 0, !process.env.HF_TEST_TMP_BASE],
-  ["rounded to 2 s steps, as exFAT writes through an open file", 2000, false],
-])("the proof of a read on file times %s", (_, stepMs, mustBeMade) => {
-  beforeEach(() => void (drive.stepMs = stepMs));
+  ["as it dates them", "plain", !process.env.HF_TEST_TMP_BASE],
+  [
+    "with a change time copied from the modification time, as macOS exFAT",
+    "ctimeCopiesMtime",
+    false,
+  ],
+  ["that do not move on a write through an open file", "probeTimesFrozen", false],
+  [
+    "whose change time does not move on a write through an open file",
+    "probeChangeTimeFrozen",
+    false,
+  ],
+] as const)("the proof of a read on file times %s", (_, as, mustBeMade) => {
+  beforeEach(() => void (drive.as = as));
 
   it(
     mustBeMade
       ? "is handed to the next process"
-      : stepMs
-        ? "is not made"
-        : "is handed on only if the drive's own times earn it",
+      : as === "plain"
+        ? "is handed on only if the drive's own times earn it"
+        : "is not made",
     async () => {
       const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
       const video = join(first.projectDir, "take.mp4");
@@ -226,11 +250,42 @@ describe.each([
       });
       const handedOn = readOf(first.historyRoot, "take.mp4");
       if (mustBeMade) expect(handedOn).toBeDefined();
-      if (!stepMs && handedOn) expect(handedOn).toBe(statOf(statSync(video)));
-      if (stepMs) expect(handedOn).toBeUndefined();
+      if (as === "plain" && handedOn) expect(handedOn).toBe(statOf(statSync(video)));
+      if (as !== "plain") expect(handedOn).toBeUndefined();
     },
   );
 });
+
+it.each([
+  ["probe", "outside"],
+  ["probe", "inside"],
+  ["clock", "outside"],
+  ["clock", "inside"],
+] as const)(
+  "a link at the drive check's %s file to a file %s the project is not followed",
+  async (which, where) => {
+    const outside = tempDir("hf-history-outside-");
+    const first = await project(
+      { "index.html": "page", "take.mp4": Buffer.alloc(SIZE, 1) },
+      OPTIONS,
+    );
+    const target =
+      where === "outside" ? join(outside, "kept.txt") : join(first.projectDir, "index.html");
+    writeFileSync(target, "kept");
+    await first.history.close();
+    const name = which === "probe" ? "history-clock-probe" : "history-clock";
+    mkdirSync(join(first.projectDir, ".hyperframes"), { recursive: true });
+    rmSync(join(first.projectDir, ".hyperframes", name), { force: true });
+    symlinkSync(target, join(first.projectDir, ".hyperframes", name));
+
+    writeFileSync(join(first.projectDir, "take.mp4"), Buffer.alloc(SIZE, 6));
+    const next = await open(first.projectDir, first.historyRoot, OPTIONS);
+    await next.checkpoint();
+    await next.close();
+
+    expect(readFileSync(target, "utf-8")).toBe("kept");
+  },
+);
 
 it("a rewrite right after the read, with the old modification time put back, is read again", async () => {
   const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
