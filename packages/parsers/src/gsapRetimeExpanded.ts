@@ -72,10 +72,14 @@ function countByStart(nodes: readonly Node[], counts = new Map<number, number>()
  * Says whether a written time may change: everything it feeds in the expanded script is the time of a wanted tween,
  * and it sits in the statement that was expanded, since a helper's own body may also run from a call left as written.
  */
-function editableTimes(program: Node, tweens: readonly ExpandedTween[]) {
+function editableTimes(
+  program: Node,
+  tweens: readonly ExpandedTween[],
+  isFixed: (node: Node) => boolean,
+) {
   const uses = countByStart([program]);
   const timed = countByStart(
-    tweens.filter(({ want }) => want).flatMap(({ call }) => timingNodes(call)),
+    tweens.filter(({ want }) => want).flatMap(({ call }) => timingNodes(call).filter(isFixed)),
   );
   return (source: Node, { __hfSiteStart: start, __hfSiteEnd: end }: Node) =>
     isInside(source, { start, end }) && uses.get(source.start) === timed.get(source.start);
@@ -84,8 +88,9 @@ function editableTimes(program: Node, tweens: readonly ExpandedTween[]) {
 function proposeEdits(
   { program, resolve }: ExpandedRead,
   tweens: readonly ExpandedTween[],
+  isFixed: (node: Node) => boolean,
 ): Map<number, ProposedEdit> {
-  const editable = editableTimes(program, tweens);
+  const editable = editableTimes(program, tweens, isFixed);
   const exact = new Map<number, ProposedEdit>();
   const derived = new Map<number, ProposedEdit>();
   const propose = (
@@ -156,7 +161,7 @@ function splice(script: string, edits: Iterable<TimeEdit>): string {
     .reduce((text, e) => text.slice(0, e.start) + e.value + text.slice(e.end), script);
 }
 
-/** Drops the edits that put a tween somewhere else, and says which tweens the kept ones moved. */
+/** Drops the edits that put a tween elsewhere; returns the tweens the others moved, without a length that stays. */
 function keepLandedEdits(
   script: string,
   tweens: readonly ExpandedTween[],
@@ -168,8 +173,10 @@ function keepLandedEdits(
     const strayed = tweens.filter((tween, i) => !landed(tween, after[i]!.animation, edits));
     if (strayed.length === 0)
       return tweens
-        .map((tween) => tween.animation)
-        .filter((was, i) => !sameTiming(was, after[i]!.animation));
+        .filter((tween, i) => !sameTiming(tween.animation, after[i]!.animation))
+        .map(({ animation, want }) =>
+          want?.duration === animation.duration ? { ...animation, duration: undefined } : animation,
+        );
     const causes = strayed.flatMap((tween) => editsReaching(tween, edits));
     if (causes.length === 0) break;
     for (const { start } of causes) edits.delete(start);
@@ -200,7 +207,9 @@ export function retimeExpandedTweens(
     call,
     want: wantIfReadable(animation, call),
   }));
-  const edits = tweens.some((tween) => tween.want) ? proposeEdits(read, tweens) : new Map();
+  const edits = tweens.some((tween) => tween.want)
+    ? proposeEdits(read, tweens, isFixed)
+    : new Map();
   const moved = keepLandedEdits(script, tweens, edits);
   return { edits: [...edits.values()].filter((edit) => edit.value !== edit.was), moved };
 }

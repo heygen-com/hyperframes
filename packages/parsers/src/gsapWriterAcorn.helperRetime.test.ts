@@ -322,10 +322,37 @@ f("#terminal", 17, 8);`,
     expect(changed).toEqual([true]);
   });
 
-  it("leaves a tween whole when only its length could be written", () => {
-    const script = `${EXPLODE}let t = 11;\nexplode("#terminal", t, 1);\nt += 4;\nexplode("#terminal", t, 1);`;
-    expect(retime(script, trim).script).toBe(tl + script);
+  it.each([
+    ["moved", move("#terminal", 2)],
+    ["trimmed", trim],
+  ])(
+    "leaves a call %s with its clip when its start also sets a length nobody can read",
+    (_, edit) => {
+      const script = `const speed = () => 0.5;
+function f(sel, t) {
+  tl.to(sel, { x: 1, duration: t * speed() }, t);
+}
+f("#terminal", 12);`;
+      expect(retime(script, edit)).toEqual({ script: tl + script, changed: [false] });
+    },
+  );
+
+  it("flags no batched trim that only met a length the script counts", () => {
+    const { changed } = retime(
+      `${EXPLODE}let d = 1;\nexplode("#terminal", 12, d);\nd += 1;`,
+      move("#terminal", 2),
+      { ...trim, oldStart: 14, newStart: 14 },
+    );
+    expect(changed).toEqual([true, false]);
   });
+
+  it.each([11, 10])(
+    "leaves a tween whole when only its length could be written: from %s",
+    (from) => {
+      const script = `${EXPLODE}let t = ${from};\nexplode("#terminal", t, 1);\nt += 4;\nexplode("#terminal", t, 1);`;
+      expect(retime(script, trim).script).toBe(tl + script);
+    },
+  );
 
   it("moves the times a loop lists when the tween names the clip itself", () => {
     const { script } = retime(
