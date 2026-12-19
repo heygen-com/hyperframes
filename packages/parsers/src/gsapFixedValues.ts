@@ -114,8 +114,8 @@ const isCompared = (parent: Node) =>
   parent.type === "BinaryExpression" || parent.type === "UnaryExpression";
 
 const noteRead: NoteNames = (node, names, parent) => {
-  const path = pathOf(node);
-  if (!path || parent.object === node || isCompared(parent)) return;
+  const path = parent.object === node || isCompared(parent) ? undefined : pathOf(node);
+  if (!path) return;
   const method = path.keys.at(-1) ?? "";
   const given = givenPath(path, node, parent, method);
   const entry = entryName(node, parent, method);
@@ -160,13 +160,23 @@ function readNames(program: Node): ScriptNames {
 }
 
 /** Whether other code may change what sits at `keys` under a name. A change to a loop's entry is one to its list. */
-const mayChange = (names: ScriptNames, name: string, keys: Keys): boolean =>
-  (names.handedOut.get(name) ?? []).some((given) => isInside(keys, given)) ||
-  (names.loops.get(name) ?? []).some(
+function mayChange(
+  names: ScriptNames,
+  name: string,
+  keys: Keys,
+  asked = new Set<string>(),
+): boolean {
+  const place = JSON.stringify([name, keys]);
+  if (asked.has(place)) return false;
+  asked.add(place);
+  const isGiven = (names.handedOut.get(name) ?? []).some((given) => isInside(keys, given));
+  if (isGiven) return true;
+  return (names.loops.get(name) ?? []).some(
     ({ entry, keys: list }) =>
       isInside(keys, list) &&
-      (names.changed.has(entry) || mayChange(names, entry, keys.slice(list.length))),
+      (names.changed.has(entry) || mayChange(names, entry, keys.slice(list.length), asked)),
   );
+}
 
 /** The part of a literal object or list at `key`; none when a spread or a computed key may hold or hide it. */
 function partAt(holder: Node | undefined, key: unknown): Node | undefined {
