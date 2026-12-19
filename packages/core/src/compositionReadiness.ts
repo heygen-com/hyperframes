@@ -28,9 +28,8 @@ export interface CompositionReadinessOptions {
   scope?: CompositionReadinessScope;
 }
 
-// HTMLMediaElement's own constants per spec, used as literals because not
-// every DOM implementation defines the named statics (e.g. happy-dom leaves
-// them undefined).
+// HTMLMediaElement's own constants as literals: not every DOM implementation
+// defines the named statics (happy-dom leaves them undefined).
 const HAVE_METADATA = 1;
 const HAVE_FUTURE_DATA = 3;
 const NETWORK_IDLE = 1;
