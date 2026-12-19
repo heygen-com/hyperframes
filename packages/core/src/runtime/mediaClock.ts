@@ -18,24 +18,27 @@ export function isWebKit(): boolean {
   return /AppleWebKit/.test(userAgent) && !/Chrom(e|ium)\/|Edg\/|Android/.test(userAgent);
 }
 
-const heldSeeks = new WeakMap<HTMLMediaElement, number>();
+const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
 
-/** Moves `el` to a source time; false when the move waits for its data. iOS never lands a video seek asked for
- * before the video has a picture, and the picture stays frozen even once it plays. */
-export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): boolean {
-  if (el.tagName !== "VIDEO" || el.readyState >= 2 || !startsSoundOnlyInsideATap()) {
-    heldSeeks.delete(el);
-    el.currentTime = mediaElementTime(sourceSeconds);
-    return true;
-  }
-  if (!heldSeeks.has(el)) el.addEventListener("loadeddata", landHeldSeek, { once: true });
-  heldSeeks.set(el, sourceSeconds);
-  return false;
+function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
+  return el.tagName === "VIDEO" && el.readyState < 2 && startsSoundOnlyInsideATap();
 }
 
-function landHeldSeek({ currentTarget }: Event): void {
+export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): boolean {
+  if (freezesIfSoughtBeforeFirstPicture(el)) {
+    if (!seeksKeptForFirstPicture.has(el))
+      el.addEventListener("loadeddata", makeKeptSeek, { once: true });
+    seeksKeptForFirstPicture.set(el, sourceSeconds);
+    return false;
+  }
+  seeksKeptForFirstPicture.delete(el);
+  el.currentTime = mediaElementTime(sourceSeconds);
+  return true;
+}
+
+function makeKeptSeek({ currentTarget }: Event): void {
   const el = currentTarget as HTMLMediaElement;
-  const sourceSeconds = heldSeeks.get(el);
-  heldSeeks.delete(el);
+  const sourceSeconds = seeksKeptForFirstPicture.get(el);
+  seeksKeptForFirstPicture.delete(el);
   if (sourceSeconds !== undefined) el.currentTime = mediaElementTime(sourceSeconds);
 }
