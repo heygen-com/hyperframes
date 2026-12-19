@@ -21,9 +21,40 @@ it("promotes system primaries in HTML but preserves linked CSS like render", asy
     const html = await bundleWithLocalizedFonts(dir, undefined, { staticGuard: false });
     expect(html).toMatch(/body\s*\{\s*font-family:\s*Inter, sans-serif/);
     expect(html).toContain("Inter, system-ui");
-    expect(html).toContain("Custom, sans-serif");
+    expect(html).toMatch(/h1\s*\{\s*font-family:\s*Custom, sans-serif/);
     expect(html).toMatch(/\.linked\s*\{\s*font-family:\s*sans-serif/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+it.each(["index.html", "scene.html"])(
+  "promotes fonts in mounted templates from %s",
+  async (entryFile) => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-scene-fonts-"));
+    try {
+      writeFileSync(
+        join(dir, "index.html"),
+        `<html><body>
+      <div data-composition-id="root" data-width="320" data-height="180" data-duration="6">
+        <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="6"></div>
+      </div></body></html>`,
+      );
+      writeFileSync(
+        join(dir, "scene.html"),
+        `<template>
+      <div data-composition-id="scene" data-duration="6">
+      <style>.cap { font-family: sans-serif; }</style>
+      <p class="cap" style="font-family: system-ui">Scene</p></div></template>`,
+      );
+      const html = await bundleWithLocalizedFonts(dir, undefined, {
+        staticGuard: false,
+        entryFile,
+      });
+      expect(html).toContain("Inter, sans-serif");
+      expect(html).toContain("Inter, system-ui");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);

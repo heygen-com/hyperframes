@@ -911,7 +911,7 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
-  normalizeSourceFonts?: (html: string) => string;
+  normalizePageFonts?: (document: Document, linkedStyles: ReadonlySet<Element>) => void;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
   /**
@@ -1217,10 +1217,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const resolveEntryUrl = (url: string): string | null => resolveEntryPath(decodedUrlPath(url));
 
-  const readSource = (html: string) => {
-    const source = options?.stampHfIds ? ensureHfIds(html) : html;
-    return options?.normalizeSourceFonts?.(source) ?? source;
-  };
+  const readSource = options?.stampHfIds ? ensureHfIds : (html: string) => html;
   const rawHtml = readSource(mountedShell ?? entryHtml);
   const compiled = await compileHtml(rawHtml, sourceDir, options?.probeMediaDuration);
 
@@ -1248,6 +1245,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
 
   const budget = new CompositionExpansionBudget();
+  const linkedStyles = new Set<Element>();
   for (const el of [...document.querySelectorAll('link[rel="stylesheet"]')]) {
     const href = el.getAttribute("href");
     if (!href || !isRelativeUrl(href) || cssStyleMergeKey(el) === undefined) continue;
@@ -1268,6 +1266,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       new Set([cssPath]),
       budget,
     );
+    linkedStyles.add(style);
     el.replaceWith(style);
   }
 
@@ -1618,6 +1617,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
+  options?.normalizePageFonts?.(document, linkedStyles);
   coalesceHeadStylesAndBodyScripts(document, options?.scriptProvenance);
   for (const el of document.querySelectorAll(`script[${INLINED_FILE_ATTR}]`)) {
     const js = el.textContent ?? "";

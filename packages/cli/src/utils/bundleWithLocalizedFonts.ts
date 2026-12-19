@@ -23,16 +23,15 @@ export async function bundleWithLocalizedFonts(
   const inject = await loadFontInjector();
   if (!inject) return bundleToSingleHtml(projectDir, bundleOptions);
 
-  // Render leaves linked CSS alone. Promote system fonts while HTML and CSS are still separate.
-  const { normalizeSystemFontPrimaryFamilies } = await import("@hyperframes/core/fonts/embed");
+  // Match render after templates open, before linked CSS merges with authored styles.
+  const { normalizePageFonts } = await import("@hyperframes/core/fonts/embed");
   const html = await bundleToSingleHtml(projectDir, {
     ...bundleOptions,
-    normalizeSourceFonts(source) {
+    normalizePageFonts(document, linkedStyles) {
       try {
-        return normalizeSystemFontPrimaryFamilies(source);
+        normalizePageFonts(document, linkedStyles);
       } catch (err) {
-        warnOnce(err);
-        return source;
+        warnOnce(err, undefined, "Could not normalize system fonts");
       }
     },
   });
@@ -69,8 +68,9 @@ const warnedFontLocalizationFailures = new Set<string>();
 function warnOnce(
   err: unknown,
   warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
+  prefix = "Font localization failed; capturing with remote/fallback fonts instead",
 ): void {
-  const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
+  const message = `${prefix}: ${normalizeErrorMessage(err)}`;
   if (!warnedFontLocalizationFailures.has(message)) {
     warnedFontLocalizationFailures.add(message);
     warn(message);

@@ -220,12 +220,25 @@ export function normalizeSystemFontPrimaryFamilies(
   deterministicPrimary = "Inter",
 ): string {
   const document = readPage(html);
-  const customProperties = collectFontFamilyCustomProperties(html);
+  if (!normalizePageFonts(document, undefined, deterministicPrimary)) return html;
+  forgetPage();
+  return document.toString();
+}
+
+export function normalizePageFonts(
+  document: Document,
+  linkedStyles?: ReadonlySet<Element>,
+  deterministicPrimary = "Inter",
+): boolean {
+  const styles = Array.from(document.querySelectorAll("style")).filter(
+    (el) => !linkedStyles?.has(el),
+  );
+  const customProperties = pageFontProperties(document, styles);
   const replacePrimary: PrimaryReplacer = (value) =>
     systemPrimaryReplacement(value, deterministicPrimary, customProperties);
   let changed = false;
 
-  for (const styleEl of Array.from(document.querySelectorAll("style"))) {
+  for (const styleEl of styles) {
     const current = styleEl.textContent ?? "";
     const next = normalizeCssFontFamilyDeclarations(current, replacePrimary);
     if (next === current) continue;
@@ -249,9 +262,7 @@ export function normalizeSystemFontPrimaryFamilies(
     changed = true;
   }
 
-  if (!changed) return html;
-  forgetPage();
-  return document.toString();
+  return changed;
 }
 
 /** Surfaces font-family is declared on in served HTML. */
@@ -315,9 +326,13 @@ function* iterateInlineStyleFontFamilyDeclarations(
  */
 export function collectFontFamilyCustomProperties(html: string): Map<string, string> {
   const document = readPage(html);
+  return pageFontProperties(document, Array.from(document.querySelectorAll("style")));
+}
+
+function pageFontProperties(document: Document, styles: Element[]): Map<string, string> {
   const customProperties = new Map<string, string>();
 
-  for (const styleEl of Array.from(document.querySelectorAll("style"))) {
+  for (const styleEl of styles) {
     collectCssCustomProperties(styleEl.textContent ?? "", customProperties);
   }
   for (const el of Array.from(document.querySelectorAll("[style]"))) {
