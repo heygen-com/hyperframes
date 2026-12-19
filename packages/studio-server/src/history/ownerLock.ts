@@ -1,4 +1,4 @@
-import { reserve, type OwnerClaim } from "./ownerClaim.js";
+import { reclaim, reserve, type OwnerClaim } from "./ownerClaim.js";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
@@ -32,14 +32,16 @@ const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 const LINKED = new Set(["ELOOP", "EMLINK"]);
 const WRITE_REFUSED = new Set(["EPERM", "EACCES", "EROFS"]);
 
-function busyOnWindows(error: unknown): boolean {
+export function lockBusyOnWindows(error: unknown): boolean {
   return (
     process.platform === "win32" && WINDOWS_BUSY.has((error as NodeJS.ErrnoException).code ?? "")
   );
 }
 
 function mayOnlyRead(error: unknown): boolean {
-  return !busyOnWindows(error) && WRITE_REFUSED.has((error as NodeJS.ErrnoException).code ?? "");
+  return (
+    !lockBusyOnWindows(error) && WRITE_REFUSED.has((error as NodeJS.ErrnoException).code ?? "")
+  );
 }
 
 function alive(pid: number): boolean {
@@ -166,6 +168,26 @@ async function beingTaken(file: string): Promise<boolean> {
   }
 }
 
+export async function namesLiveOwner(home: string, pid: number): Promise<boolean> {
+  return alive(pid) && (await ownerOf(join(home, "owner.pid")).catch(() => null)) === pid;
+}
+
+export async function liveHolder(home: string): Promise<number | null> {
+  const file = join(home, "owner.pid");
+  const pid = await ownerOf(file);
+  if (pid === null || Number.isNaN(pid)) return null;
+  return (await holdsLock(file, pid)) ? pid : null;
+}
+
+export async function mayStillHold(home: string, pid: number): Promise<boolean> {
+  try {
+    const owner = await ownerOf(join(home, "owner.pid"));
+    return owner === pid;
+  } catch {
+    return true;
+  }
+}
+
 async function deadHolder(file: string, pid: number): Promise<boolean> {
   return !(await holdsLock(file, pid)) && !(await beingTaken(file));
 }
@@ -209,13 +231,25 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
 type Attempt = "claimed" | "retry" | "wait";
 
 type Request = { file: string; urlFile: string; deadline: number; judgeFrom: number; url?: string };
+
+async function ownerRecord({ file, urlFile }: Request) {
+  const time = await processStart(process.pid);
+  const start = time && `${recordHead(process.pid)}\n${time}`;
+  return { file, urlFile, start, pid: ownerOf, read: readPlainFile, live: holdsLock };
+}
+
+/** This process's own claim on `home`, kept after a release that did not finish, advertised again. */
+async function takeOwnBack(home: string, request: Request) {
+  const claim = await reclaim(home, await ownerRecord(request));
+  if (!claim || (await ownerOf(request.file)) !== process.pid) return undefined;
+  const { urlFile, url } = request;
+  await claim.record(urlFile, url ? JSON.stringify({ pid: process.pid, url }) : undefined);
+  return releaser(claim);
+}
 async function reserveOrBusy(home: string, request: Request) {
   const { file, urlFile, deadline } = request;
   try {
-    const time = await processStart(process.pid);
-    const start = time && `${recordHead(process.pid)}\n${time}`;
-    const owner = { file, urlFile, start, pid: ownerOf, read: readPlainFile, live: holdsLock };
-    const claim = await reserve(home, owner);
+    const claim = await reserve(home, await ownerRecord(request));
     if (typeof claim !== "number") return await takeReserved(claim, request);
     if (Date.now() >= deadline)
       throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
@@ -247,6 +281,7 @@ export async function takeHistoryOwnership(
   home: string,
   waitMs: number,
   url?: string,
+  reclaimOwn = false,
 ): Promise<() => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
@@ -255,13 +290,16 @@ export async function takeHistoryOwnership(
   const judgeFrom =
     process.platform === "win32" ? asked + Math.min(waitMs, LET_GO_FIRST_MS) : asked;
   await mkdir(home, { recursive: true });
+  const request: Request = { file, urlFile, deadline, judgeFrom, url };
+  const own = reclaimOwn ? await takeOwnBack(home, request) : undefined;
+  if (own) return own;
   for (;;) {
     let next: Attempt | (() => Promise<void>) = "wait";
     try {
-      next = await reserveOrBusy(home, { file, urlFile, deadline, judgeFrom, url });
+      next = await reserveOrBusy(home, request);
       if (typeof next === "function") return next;
     } catch (error) {
-      if (!busyOnWindows(error) || Date.now() >= deadline) throw error;
+      if (!lockBusyOnWindows(error) || Date.now() >= deadline) throw error;
     }
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
@@ -282,6 +320,10 @@ async function takeReserved(claim: OwnerClaim, request: Request) {
   } finally {
     if (!held) await claim.close();
   }
+  return releaser(claim);
+}
+
+function releaser(claim: OwnerClaim) {
   let released: Promise<void> | undefined;
   return () =>
     (released ??= claim.close().catch((error: unknown) => {

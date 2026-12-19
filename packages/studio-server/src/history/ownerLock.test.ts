@@ -1153,3 +1153,20 @@ it("removes a dead draft interrupted before its token marker was written", async
   expect(existsSync(live.path)).toBe(true);
   expect(readFileSync(join(unknown.path, "keep.txt"), "utf8")).toBe("keep");
 });
+
+describe("taking back this process's own lock", () => {
+  it("is refused unless asked, and when asked keeps the claim and serves the new url", async () => {
+    const home = newHome();
+    const kept = await takeHistoryOwnership(home, 0, "http://127.0.0.1:1/old");
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+
+    const back = await takeHistoryOwnership(home, 0, "http://127.0.0.1:1/new", true);
+    expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+    expect(readFileSync(join(home, "owner-url.json"), "utf-8")).toContain("/new");
+    await back();
+    expect(existsSync(join(home, "owner.pid"))).toBe(false);
+    await kept();
+    const next = await takeHistoryOwnership(home, 0);
+    await next();
+  });
+});

@@ -10,6 +10,7 @@ import {
 
 type Published = { pid?: "owner" | "evictor"; start?: boolean; url?: boolean };
 const retired = new Map<string, Published>();
+const held = new Map<string, Published>();
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
 
@@ -127,6 +128,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
         const released = dir + "-" + (dead ? randomUUID() : token) + ".released";
         await fs.rename(path, released);
         finished = true;
+        held.delete(token);
         await discard(released, token, owner);
         await removeEmpty(dir);
       } catch (error) {
@@ -219,8 +221,22 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
       throw error;
     }
     published = true;
-    return holder(dir, token, owner);
+    const records: Published = {};
+    held.set(token, records);
+    return holder(dir, token, owner, records);
   } finally {
     if (!published) await fs.rm(draft, { force: true, recursive: true });
   }
+}
+
+/** The claim on `home` this process still holds, for taking it back; undefined when it holds none. */
+export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | undefined> {
+  const dir = join(home, "owner.claim");
+  const name = await readClaim(dir);
+  const records = name === undefined ? undefined : (held.get(name) ?? retired.get(name));
+  if (name === undefined || !records) return undefined;
+  const claim = holder(dir, name, owner, records);
+  if (!(await claim.owns())) return undefined;
+  retired.delete(name);
+  return claim;
 }

@@ -2,6 +2,7 @@
 // executeGsapMutationRecast and executeGsapMutationAcorn are intentionally
 // parallel — two writers, same switch-case interface. Structural duplication
 // is load-bearing (both paths must remain testable in isolation).
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
@@ -3468,7 +3469,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return writeIfChanged(c, ctx.project.dir, ctx.filePath, ctx.absPath, originalContent, cleaned);
   });
 
-  api.post("/projects/:id/file-mutations/probe-element/*", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/file-mutations/probe-element/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "probe-element");
     if ("error" in ctx) return ctx.error;
 
@@ -3486,7 +3487,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return c.json({ exists });
   });
 
-  api.post("/projects/:id/file-mutations/probe-elements/*", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/file-mutations/probe-elements/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "probe-elements");
     if ("error" in ctx) return ctx.error;
 

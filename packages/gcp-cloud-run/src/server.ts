@@ -107,6 +107,7 @@ export interface HandlerDeps {
  */
 // fallow-ignore-next-line complexity
 export async function dispatch(event: CloudRunEvent, deps?: HandlerDeps): Promise<CloudRunResult> {
+  restrictPageNetworkByDefault();
   const request = unwrapEvent(event);
   validatePlanProtocolShape(request);
   const unwrapped = withChunkUris(request);
@@ -314,6 +315,21 @@ function primeChrome(deps?: HandlerDeps): void {
   if (deps?.skipChromeResolution) return;
   if (process.env.PRODUCER_HEADLESS_SHELL_PATH) return;
   process.env.PRODUCER_HEADLESS_SHELL_PATH = resolveChromeExecutablePath();
+}
+
+const PAGE_NETWORK_OFF_VALUES = new Set(["false", "0", "no", "off"]);
+let saidPageNetworkIsUnrestricted = false;
+
+/** An image or deploy that never set the variable still renders restricted; only an explicit off value turns it off, and the service says so once. */
+function restrictPageNetworkByDefault(env: NodeJS.ProcessEnv = process.env): void {
+  const value = env.PRODUCER_RESTRICT_PAGE_NETWORK?.trim().toLowerCase();
+  if (!value) {
+    env.PRODUCER_RESTRICT_PAGE_NETWORK = "true";
+    return;
+  }
+  if (saidPageNetworkIsUnrestricted || !PAGE_NETWORK_OFF_VALUES.has(value)) return;
+  saidPageNetworkIsUnrestricted = true;
+  logEvent({ event: "page_network_unrestricted", PRODUCER_RESTRICT_PAGE_NETWORK: value });
 }
 
 // ── Plan ────────────────────────────────────────────────────────────────────

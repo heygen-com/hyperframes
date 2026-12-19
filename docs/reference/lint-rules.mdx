@@ -547,6 +547,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Move the `window.__timelines[id] = tl` assignment to the end of the async build callback, after the tweens are added.
 
+### `gsap_timeline_registered_behind_network_fetch`
+
+**Warning.** A GSAP timeline is first registered after an awaited `fetch()` or D3 data request, in its promise callback, or in a local helper called from those paths. A slow or failed request can leave the timeline unavailable during preview or render.
+
+**Fix.** Prepare the data before rendering. Build and register the paused timeline synchronously.
+
 ### `gsap_timeline_return_used_as_tween`
 
 **Error.** Code captures the return of `tl.to()`/`tl.from()`/`tl.set()` expecting the tween, but those methods return the timeline itself — so a later `kill()` or overwrite hits the whole timeline.
@@ -732,7 +738,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `duplicate_media_discovery_risk`
 
-**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice.
+**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice. Media without its own `data-start` is not compared: it plays when the scene around it does, so one image can appear in several scenes.
 
 **Fix:** Remove the duplicated media nodes so discovery sees one.
 
@@ -753,6 +759,12 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 **Error.** The element has `crossorigin`, which forces a CORS-checked fetch; if the host omits CORS headers, the load fails silently in the browser editor preview (blank media) while renders still work.
 
 **Fix:** Remove `crossorigin` unless you read the media back through canvas, WebGL or WebAudio from a host known to send CORS headers.
+
+### `media_invalid_data_volume`
+
+**Warning.** A `<video>`, `<audio>` or `<hf-audio-group>` has a `data-volume` that is not a number, or is outside 0 to 3.98 (+12 dB). The runtime clamps an out-of-range value to the nearest end of that range and plays a non-number at the number it starts with, or at `1` if it does not start with one, so `data-volume="80"` (meant as 80%) plays at +12 dB and `data-volume="loud"` plays at the source level. The message says what the element plays at.
+
+**Fix:** Write a linear gain from `0` (silence) to `3.98` (+12 dB), where `1` is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.
 
 ### `media_missing_data_start`
 
