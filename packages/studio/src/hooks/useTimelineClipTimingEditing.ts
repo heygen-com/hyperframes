@@ -10,6 +10,8 @@ import {
   buildTimelineResizeTimingPatch,
   type PersistTimelineEditInput,
 } from "./timelineEditingHelpers";
+import { HF_AUDIO_AUTOMATION_ATTR } from "@hyperframes/core/audio-automation";
+import { trimmedAutomation } from "../player/components/timelineGroupEditing";
 import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
@@ -266,6 +268,8 @@ export function useTimelineClipTimingEditing({
         const liveAttr = playbackStartAttributeForElement(element);
         liveAttrs.push([liveAttr, formatTimelineMediaOffset(updates.playbackStart)]);
       }
+      const automation = trimmedAutomation(element, updates.start);
+      if (automation) liveAttrs.push([HF_AUDIO_AUTOMATION_ATTR, automation]);
       patchIframeDomTiming(previewIframeRef.current, element, liveAttrs, activeCompPath);
       // Snapshot the duration BEFORE the optimistic updates below so a failed
       // persist can roll the readout + live root back (see captureDurationRollback).

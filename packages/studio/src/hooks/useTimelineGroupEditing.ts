@@ -19,6 +19,8 @@ import {
   type PersistTimelineBatchChange,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
+import { HF_AUDIO_AUTOMATION_ATTR } from "@hyperframes/core/audio-automation";
+import { trimmedAutomation } from "../player/components/timelineGroupEditing";
 import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
@@ -414,6 +416,8 @@ export function useTimelineGroupEditing({
           const liveAttr = playbackStartAttributeForElement(change.element);
           liveAttrs.push([liveAttr, formatTimelineMediaOffset(change.playbackStart)]);
         }
+        const automation = trimmedAutomation(change.element, change.start);
+        if (automation) liveAttrs.push([HF_AUDIO_AUTOMATION_ATTR, automation]);
         patchIframeDomTiming(previewIframeRef.current, change.element, liveAttrs, activeCompPath);
       }
 

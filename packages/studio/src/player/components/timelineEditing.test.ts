@@ -1,3 +1,4 @@
+import { sourceTimeAt, speedPresetLane } from "@hyperframes/core/speed-ramp";
 import { describe, expect, it } from "vitest";
 import {
   buildPromptCopyText,
@@ -737,6 +738,38 @@ describe("resolveTimelineResize", () => {
         150,
       ),
     ).toEqual({ start: 1.5, duration: 2.5, playbackStart: 1 });
+  });
+
+  describe("on a clip with a speed ramp", () => {
+    const lane = speedPresetLane("bullet", 10);
+    const ramped = {
+      start: 4,
+      duration: 10,
+      playbackStart: 5,
+      automation: JSON.stringify({ version: 1, lanes: [lane] }),
+    };
+    const drag = { originClientX: 0, pixelsPerSecond: 100, minStart: 0, maxEnd: 20 };
+
+    it("starts the media where the ramp had taken it", () => {
+      const trimmed = resolveTimelineResize({ ...ramped, ...drag }, "start", 300);
+      expect(trimmed).toMatchObject({ start: 7, duration: 7 });
+      expect(trimmed.playbackStart).toBeCloseTo(5 + sourceTimeAt(lane, 3), 6);
+    });
+
+    it("stops extending where the media begins, at the ramp's first speed", () => {
+      const extended = resolveTimelineResize({ ...ramped, ...drag }, "start", -400);
+      expect(extended.start).toBeCloseTo(4 - 5 / 3, 1);
+      expect(extended.playbackStart).toBeCloseTo(0, 1);
+    });
+
+    it("trims a group the same way", () => {
+      const { members } = resolveTimelineGroupResize(
+        [ramped, { start: 4, duration: 10 }],
+        "start",
+        3,
+      );
+      expect(members[0]!.playbackStart).toBeCloseTo(5 + sourceTimeAt(lane, 3), 6);
+    });
   });
 
   it("can seed front trim from an implicit zero playback start", () => {

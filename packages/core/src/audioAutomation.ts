@@ -11,7 +11,7 @@
  * curve, three consumers, or the picture and the sound disagree.
  */
 
-import { getAudioFxDef, type HfAudioFxChain } from "./audioFx.js";
+import { getAudioFxDef, parseAudioFxChain, type HfAudioFxChain } from "./audioFx.js";
 import { clampAudioGain, gainTimesLane, MAX_AUDIO_GAIN } from "./audioGain.js";
 import { MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE } from "./playbackRateBounds.js";
 
@@ -637,6 +637,58 @@ export function sampleAutomationLane(
   const span = b.t - a.t;
   if (span <= 0) return b.v;
   return lerpValue(a.v, b.v, shapeProgress((t - a.t) / span, a), scale);
+}
+
+const SHIFT_RESAMPLES = 16;
+
+/**
+ * The lane as seen from `dt` seconds into the clip; below 0 the first value holds over the added time.
+ * A shaped segment (`curve`, `viaX`) cut in the middle is resampled, since its shape belongs to its left point.
+ */
+export function shiftAutomationLane(
+  lane: HfAutomationLane,
+  dt: number,
+  scale: "linear" | "log" = "linear",
+): HfAutomationLane {
+  if (dt === 0 || lane.points.length === 0) return lane;
+  const next = lane.points.findIndex((p) => p.t > dt);
+  const later = next < 0 ? [] : lane.points.slice(next).map((p) => ({ ...p, t: p.t - dt }));
+  const left = next > 0 ? lane.points[next - 1] : undefined;
+  if (left?.t === dt) return { ...lane, points: [{ ...left, t: 0 }, ...later] };
+  const shaped = left !== undefined && (left.curve || left.viaX !== undefined);
+  const cut = shaped ? later[0]!.t : 0;
+  const samples = Array.from({ length: shaped ? SHIFT_RESAMPLES - 1 : 0 }, (_, k) => {
+    const t = ((k + 1) * cut) / SHIFT_RESAMPLES;
+    return { t, v: sampleAutomationLane(lane, dt + t, scale) };
+  });
+  const first = { t: 0, v: sampleAutomationLane(lane, dt, scale) };
+  return { ...lane, points: [first, ...samples, ...later] };
+}
+
+const roundMicro = (n: number) => Math.round(n * 1e6) / 1e6;
+
+/** `data-automation` for a clip whose start moved `dt` seconds later. Unreadable text stays as written. */
+export function shiftAutomationAttr(
+  automation: string,
+  fxChain: string | null | undefined,
+  dt: number,
+): string {
+  if (dt === 0) return automation;
+  try {
+    const { version, lanes } = parseAutomation(automation);
+    const chain = fxChain ? parseAudioFxChain(fxChain) : undefined;
+    const shifted = lanes.map((lane) => {
+      const scale = resolveAutomationRange(lane.target, chain)?.scale;
+      const { points } = shiftAutomationLane(lane, dt, scale);
+      return {
+        ...lane,
+        points: points.map((p) => ({ ...p, t: roundMicro(p.t), v: roundMicro(p.v) })),
+      };
+    });
+    return serializeAutomation({ version, lanes: shifted });
+  } catch {
+    return automation;
+  }
 }
 
 /** True when the lane is a single value, i.e. worth setting once and not scheduling. */
