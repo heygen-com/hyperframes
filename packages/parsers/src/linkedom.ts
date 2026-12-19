@@ -11,6 +11,7 @@ import {
   HTMLTextAreaElement,
   HTMLTitleElement,
   parseHTML as linkedomParseHTML,
+  SVGElement,
   Text,
 } from "linkedom";
 
@@ -90,6 +91,23 @@ function readMarkupSetOnElements(): void {
   });
 }
 
+// linkedom writes an empty one as "<desc />" but reads that as left open, and the shapes after it as its children.
+const CLOSED_BY_END_TAG = new Set(["desc", "foreignobject", "title"]);
+
+function closeEmptyOnWrite(): void {
+  const toString = SVGElement.prototype.toString;
+  function withEndTag(this: Element): string {
+    return toString.call(this).replace(/ \/>$/, `></${this.localName}>`);
+  }
+  Object.defineProperty(SVGElement.prototype, "toString", {
+    configurable: true,
+    get(this: Element) {
+      const empty = CLOSED_BY_END_TAG.has(this.localName?.toLowerCase()) && !this.firstChild;
+      return empty ? withEndTag : toString;
+    },
+  });
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -127,6 +145,7 @@ function escapeTextOnWrite(): void {
     });
   }
   readMarkupSetOnElements();
+  closeEmptyOnWrite();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
