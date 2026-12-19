@@ -39,6 +39,9 @@ describe("hyperframes contract docs", () => {
     const format = read("skills", "hyperframes", "references", "format.md");
     const retiming = format.match(/\n## Retiming a clip\n[\s\S]*?(?=\n## )/)?.[0] ?? "";
 
+    expect(format).toMatch(
+      /- Every member keeps the same [^\n]*`data-playback-rate` and `rate` lane/,
+    );
     expect(read("skills", "hyperframes", "SKILL.md")).toMatch(
       /\| [^\n]*retiming[^\n]*`references\/format\.md`/,
     );
@@ -53,7 +56,7 @@ describe("hyperframes contract docs", () => {
       /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
     );
     expect(retiming).toMatch(
-      /- Start trim with the clip's own `data-automation`[^\n]*subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0` at the lane's value there/,
+      /- Start trim with the clip's own `data-automation`, never its group's: subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0` at the lane's value there/,
     );
     expect(retiming).toMatch(/`rate`[^\n]*lanes ease by ratio[^\n]*halfway from 1 to 4 is 2/);
     expect(retiming).toMatch(
