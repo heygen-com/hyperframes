@@ -27,7 +27,7 @@ interface PlaybackMirror {
   timelinePosted: boolean;
   loaded: boolean;
   furthestStep: number;
-  firstErrorFrom: string | null;
+  firstErrorFrom: PreviewErrorOrigin | null;
   refused: PreviewRefusal | null;
 }
 
@@ -38,7 +38,12 @@ export interface PreviewRefusal {
 
 // The words Studio reads from the flags of a page it can open (`shadowPagePhase`); "player" ends start-up.
 const PAGE_STEPS = ["scripts-waiting", "no-player", "startup-error", "player"] as const;
-const ERROR_ORIGINS = new Set(["runtime", "project", "studio", "unknown"]);
+const ERROR_ORIGINS = ["runtime", "project", "studio", "unknown"] as const;
+export type PreviewErrorOrigin = (typeof ERROR_ORIGINS)[number];
+
+export function previewErrorOrigin(named: unknown): PreviewErrorOrigin | null {
+  return ERROR_ORIGINS.find((origin) => origin === named) ?? null;
+}
 
 const SEEK_CONFIRM_MS = 500;
 // A post without fps metadata is matched within half a frame of the lowest frame rate a film may use.
@@ -127,7 +132,7 @@ function mirrorRefusal(mirror: PlaybackMirror, message: Record<string, unknown>)
   for (const listener of refusedListeners) listener(mirror.iframe, mirror.refused);
 }
 
-export function previewFirstErrorFrom(iframe: HTMLIFrameElement): string | null {
+export function previewFirstErrorFrom(iframe: HTMLIFrameElement): PreviewErrorOrigin | null {
   const frame = iframe.contentWindow;
   return (frame && mirrors.get(frame)?.firstErrorFrom) ?? null;
 }
@@ -297,8 +302,7 @@ function mirrorStartup(mirror: PlaybackMirror, message: Record<string, unknown>)
   if (message.type === "page-step") reachStep(mirror, message.step as (typeof PAGE_STEPS)[number]);
   else if (message.type === "ready") reachStep(mirror, "player");
   else if (message.type === STUDIO_PREVIEW_ERROR_MESSAGE) {
-    if (ERROR_ORIGINS.has(message.origin as string))
-      mirror.firstErrorFrom ??= message.origin as string;
+    mirror.firstErrorFrom ??= previewErrorOrigin(message.origin);
     mirrorRefusal(mirror, message);
   }
 }
