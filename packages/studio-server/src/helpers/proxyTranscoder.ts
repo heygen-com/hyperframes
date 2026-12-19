@@ -1753,9 +1753,8 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
   return String(proxyActivity);
 }
 
-/** Ends what reads this project's files and settles once they are closed, so its folder can be moved. First hold new
- * requests, stop your own `resolveProxies` and close the project's history. Pass the path, link or real, you serve it
- * by. A small cache write can outlast this by a moment: try a refused move again after a pause. */
+/** Settles once this project's files are closed, so its folder can be moved. First hold new requests, stop your own
+ * `resolveProxies` and close the project's history; pass the path you serve it by, and retry a refused move. */
 export async function releaseProjectFiles(projectDir: string): Promise<void> {
   const real = await realpathOff(projectDir).catch(() => projectDir);
   const spellings = [...new Set([projectDir, real])];

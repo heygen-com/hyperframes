@@ -39,7 +39,6 @@ function endsWithFfmpeg(proc: ChildProcess, stdout: Readable): PassThrough {
   return body;
 }
 
-/** Answers as soon as ffmpeg starts; the file counts as being read until ffmpeg has closed. */
 function startDecode(
   audioPath: string,
   { rate, all }: { rate: number; all: boolean },

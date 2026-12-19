@@ -3,7 +3,6 @@ import type { ReadStream } from "node:fs";
 import { resolve, sep } from "node:path";
 
 const serving = new Map<string, Set<ReadStream>>();
-/** One key for a file or folder however its path is spelled; a link keeps its own. */
 export const pathKey = (path: string) =>
   process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 
@@ -36,8 +35,7 @@ export async function stopServingFolder(dir: string): Promise<void> {
 
 const processReads = new Set<{ key: string; stop: AbortController; closed: Promise<unknown> }>();
 
-/** Runs `read`, whose ffmpeg reads the file at `path`. It must settle only once that ffmpeg has closed: letting go of
- * the folder aborts its signal and waits for it. */
+/** `read` settles only once its ffmpeg has closed (endOnAbort; spawn's own `signal` reports an abort before that). */
 export async function readWhileOpen<T>(
   path: string,
   read: (signal: AbortSignal) => Promise<T>,
@@ -54,7 +52,6 @@ export async function readWhileOpen<T>(
   }
 }
 
-/** For a `readWhileOpen` child: spawn's own `signal` option reports the abort before the child has closed its files. */
 export function endOnAbort(child: ChildProcess, signal: AbortSignal | undefined): void {
   const end = () => child.kill("SIGKILL");
   if (signal?.aborted) end();
