@@ -14,14 +14,29 @@ import { fontTraceLogger, type FontTraceLogger } from "./traceLogs.js";
  */
 export async function bundleWithLocalizedFonts(
   projectDir: string,
-  // Injectable for tests. Production callers omit it and get the producer
-  // font-localization pass (see localizeWithProducer).
-  localizeFonts: (html: string) => Promise<string> = localizeWithProducer,
+  // Cloud preflight supplies its own pass over the unmodified bundle.
+  localizeFonts?: (html: string) => Promise<string>,
   bundleOptions?: BundleOptions,
 ): Promise<string> {
   const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-  const html = await bundleToSingleHtml(projectDir, bundleOptions);
-  return localizeFonts(html);
+  if (localizeFonts) return localizeFonts(await bundleToSingleHtml(projectDir, bundleOptions));
+  const inject = await loadFontInjector();
+  if (!inject) return bundleToSingleHtml(projectDir, bundleOptions);
+
+  // Render leaves linked CSS alone. Promote system fonts while HTML and CSS are still separate.
+  const { normalizeSystemFontPrimaryFamilies } = await import("@hyperframes/core/fonts/embed");
+  const html = await bundleToSingleHtml(projectDir, {
+    ...bundleOptions,
+    normalizeSourceFonts(source) {
+      try {
+        return normalizeSystemFontPrimaryFamilies(source);
+      } catch (err) {
+        warnOnce(err);
+        return source;
+      }
+    },
+  });
+  return localizeWithProducer(html, async () => inject);
 }
 
 type FontInjector = (html: string, options?: { logger?: FontTraceLogger }) => Promise<string>;
@@ -51,6 +66,17 @@ async function loadFontInjector(): Promise<FontInjector | null> {
 
 const warnedFontLocalizationFailures = new Set<string>();
 
+function warnOnce(
+  err: unknown,
+  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
+): void {
+  const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
+  if (!warnedFontLocalizationFailures.has(message)) {
+    warnedFontLocalizationFailures.add(message);
+    warn(message);
+  }
+}
+
 /** Reset the dedup latch — tests only. */
 export function __resetFontLocalizationWarningsForTests(): void {
   warnedFontLocalizationFailures.clear();
@@ -74,21 +100,14 @@ export function __resetFontLocalizationWarningsForTests(): void {
 export async function localizeWithProducer(
   html: string,
   loadInjector: () => Promise<FontInjector | null> = loadFontInjector,
-  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
+  warn?: (message: string) => void,
 ): Promise<string> {
   const inject = await loadInjector();
   if (!inject) return html;
   try {
-    // Match the render compiler before collecting faces. Otherwise a caption set in
-    // sans-serif uses the host font in a snapshot and Inter in the rendered frame.
-    const { normalizeSystemFontPrimaryFamilies } = await import("@hyperframes/core/fonts/embed");
-    return await inject(normalizeSystemFontPrimaryFamilies(html), { logger: fontTraceLogger() });
+    return await inject(html, { logger: fontTraceLogger() });
   } catch (err) {
-    const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
-    if (!warnedFontLocalizationFailures.has(message)) {
-      warnedFontLocalizationFailures.add(message);
-      warn(message);
-    }
+    warnOnce(err, warn);
     return html;
   }
 }

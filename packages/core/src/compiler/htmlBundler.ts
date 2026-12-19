@@ -911,6 +911,8 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
+  /** Apply the render font rule to each HTML source before local stylesheets are inlined. */
+  normalizeSourceFonts?: (html: string) => string;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
   /**
@@ -1216,7 +1218,10 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
 
   const resolveEntryUrl = (url: string): string | null => resolveEntryPath(decodedUrlPath(url));
 
-  const readSource = options?.stampHfIds ? ensureHfIds : (html: string) => html;
+  const readSource = (html: string) => {
+    const source = options?.stampHfIds ? ensureHfIds(html) : html;
+    return options?.normalizeSourceFonts?.(source) ?? source;
+  };
   const rawHtml = readSource(mountedShell ?? entryHtml);
   const compiled = await compileHtml(rawHtml, sourceDir, options?.probeMediaDuration);
 

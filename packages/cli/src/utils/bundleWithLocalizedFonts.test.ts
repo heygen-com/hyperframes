@@ -47,16 +47,6 @@ describe("localizeWithProducer", () => {
     expect(out).toBe("<html></html><!--bundled-producer-->");
   });
 
-  it("promotes a generic primary before embedding fonts, just as render does", async () => {
-    const html = `<style>body { font-family: sans-serif; } h1 { font-family: Custom, sans-serif; }</style>`;
-    const inject = vi.fn(async (page: string) => page);
-    await localizeWithProducer(html, async () => inject);
-    expect(inject).toHaveBeenCalledWith(
-      html.replace("font-family: sans-serif", "font-family: Inter, sans-serif"),
-      expect.anything(),
-    );
-  });
-
   it("embeds fonts when the injector is available", async () => {
     const inject = vi.fn(async (html: string) => `${html}<!--fonts-->`);
     const warn = vi.fn();
