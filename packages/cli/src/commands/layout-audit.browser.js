@@ -1152,8 +1152,15 @@
   // Two solid text blocks whose boxes overlap by more than a fifth of the
   // smaller block read as a collision — unreadable, and invisible to the
   // overflow checks, which only compare an element against its container.
+  function isCopyStackedOnSameText(a, b) {
+    if (textContentFor(a.element) !== textContentFor(b.element)) return false;
+    const larger = Math.max(rectsArea(a.rects), rectsArea(b.rects));
+    return fragmentIntersectionArea(a.rects, b.rects) >= larger * 0.8;
+  }
+
   function overlapIssue(a, b, time) {
     if (isNested(a.element, b.element)) return null;
+    if (isCopyStackedOnSameText(a, b)) return null;
     if (isManagedFlowOverlap(a.element, b.element)) return null;
     if (!overlapsByAFifth(a.rects, b.rects)) return null;
     if (!overlapsByAFifth(glyphRects(a), glyphRects(b))) return null;
