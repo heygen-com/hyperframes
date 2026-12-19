@@ -226,6 +226,7 @@ async function readPage<T>(
 }
 
 async function runFilm(base: string, browser: Browser, origin: string, fixture: string) {
+  const startedAt = performance.now();
   const session = await wd(base, "POST", "/session", {
     capabilities: { alwaysMatch: DRIVERS[browser].caps },
   });
@@ -233,9 +234,11 @@ async function runFilm(base: string, browser: Browser, origin: string, fixture: 
   let peakRssMb = 0;
   try {
     await wd(base, "POST", `${s}/window/rect`, { x: 0, y: 0, width: 1024, height: 768 });
+    const launchedAt = performance.now();
     await wd(base, "POST", `${s}/url`, {
       url: `${origin}/host.html?fixture=${fixture}&width=960&height=540`,
     });
+    const openedAt = performance.now();
     await wd(base, "POST", `${s}/execute/sync`, {
       script: `window.__hfBench = ${bench.toString()};
         window.__bench = null;
@@ -252,7 +255,17 @@ async function runFilm(base: string, browser: Browser, origin: string, fixture: 
         args: [],
       });
       if (r?.error) throw new Error(r.error);
-      if (r?.ok) return { page: r.ok as PageResult, peakRssMb: Math.round(peakRssMb) };
+      if (r?.ok) {
+        const page = r.ok as PageResult;
+        // The idle frames come first, so the earliest one says when the film was ready, from its navigation.
+        const secs = [launchedAt - startedAt, openedAt - launchedAt, page.idle[0]!].map((ms) =>
+          (ms / 1000).toFixed(1),
+        );
+        console.log(
+          `[browsers] ${browser} ${fixture}: launched in ${secs[0]} s, opened in ${secs[1]} s, ready at ${secs[2]} s`,
+        );
+        return { page, peakRssMb: Math.round(peakRssMb) };
+      }
       await Bun.sleep(500);
     }
     throw new Error("bench did not finish within 180 s");
