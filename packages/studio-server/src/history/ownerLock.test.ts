@@ -1172,7 +1172,7 @@ describe("taking back this process's own lock", () => {
   });
 
   it.skipIf(!canRefuseRead)(
-    "still counts as holding after a release that dropped owner.pid but kept its claim, and opens again",
+    "still counts as holding after a release that dropped owner.pid but kept its claim, and takes it back",
     async () => {
       const home = newHome();
       const kept = await takeHistoryOwnership(home, 0);
@@ -1185,9 +1185,10 @@ describe("taking back this process's own lock", () => {
       expect(existsSync(join(home, "owner.pid"))).toBe(false);
       expect(await mayStillHold(home, process.pid)).toBe(true);
 
-      chmodSync(claims, 0o755);
       const back = await takeHistoryOwnership(home, 0, undefined, true);
       expect(readFileSync(join(home, "owner.pid"), "utf-8")).toBe(String(process.pid));
+      expect(readFileSync(join(home, "owner.pid.start"), "utf-8")).toContain(String(process.pid));
+      chmodSync(claims, 0o755);
       await back();
       expect(await mayStillHold(home, process.pid)).toBe(false);
     },

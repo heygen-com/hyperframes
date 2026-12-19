@@ -56,6 +56,8 @@ async function withdraw(path: string, file: string) {
   try {
     if ((await fs.lstat(file)).isDirectory())
       throw Object.assign(new Error("EISDIR: " + file), { code: "EISDIR" });
+    // A rename onto another link of the same file does nothing, so drop an earlier withdrawn copy first.
+    await fs.rm(join(path, basename(file)), { force: true });
     await fs.rename(file, join(path, basename(file)));
     return true;
   } catch (error) {
@@ -255,8 +257,10 @@ export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | 
   const name = await readClaim(dir);
   const records = name === undefined ? undefined : (held.get(name) ?? retired.get(name));
   if (name === undefined || !records) return undefined;
-  if ((await owner.pid(owner.file)) !== process.pid) return undefined;
+  const pid = await owner.pid(owner.file);
+  if (pid !== process.pid && pid !== null) return undefined;
   if (!(await matches(join(dir, name), name, owner))) return undefined;
+  if (pid === null && !(await holder(dir, name, owner, records).publish())) return undefined;
   retired.delete(name);
   records.taken = (records.taken ?? 0) + 1;
   return holder(dir, name, owner, records);
