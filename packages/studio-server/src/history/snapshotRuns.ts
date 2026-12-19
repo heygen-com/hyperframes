@@ -14,6 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { fileId } from "@hyperframes/core/file-id";
 import type { ArtifactRecord, VideoState } from "./videoState.js";
 
 const SNAPSHOT_RUNS_TO_KEEP = 10;
@@ -217,7 +218,8 @@ export function planSnapshotCleanup(
   for (const { path, stat } of runs) {
     if (keep.has(path) || now - stat.mtimeMs < SNAPSHOT_GRACE_MS || liveOwner(path)) continue;
     try {
-      const run = { path, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs };
+      const now = lstatSync(path, { bigint: true });
+      const run = { path, id: fileId(now), mtimeNs: now.mtimeNs };
       if (!unchangedRun(project, run)) continue;
       pending.push(run);
       retireReferences(records, root, path);
@@ -238,20 +240,20 @@ function retireReferences(records: ArtifactRecord[], root: string, path: string)
 
 function unchangedRun(project: string, run: SnapshotRun): boolean {
   if (!ordinaryPath(project, run.path)) return false;
-  const current = lstatSync(run.path);
+  const current = lstatSync(run.path, { bigint: true });
   return (
     current.isDirectory() &&
-    current.dev === run.dev &&
-    current.ino === run.ino &&
-    current.mtimeMs === run.mtimeMs
+    run.id !== null &&
+    fileId(current) === run.id &&
+    current.mtimeNs === run.mtimeNs
   );
 }
 
 export interface SnapshotRun {
   path: string;
-  dev: number;
-  ino: number;
-  mtimeMs: number;
+  /** null on a disk with no file ids: such a run is never removed. */
+  id: string | null;
+  mtimeNs: bigint;
 }
 
 /** Retire references durably before calling this. Failed removals are selected again next time. */
