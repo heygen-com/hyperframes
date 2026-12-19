@@ -387,18 +387,15 @@ async function laidPlanned(
   );
   return {
     count: groups.length,
-    rows: [captionHost("auto-auto-captions", "Captions", "auto-captions", src, clip)],
+    rows: [styleCaptionHost(src, clip)],
   };
 }
 
-export function captionHost(
-  id: string,
-  label: string,
-  compositionId: string,
+export function styleCaptionHost(
   src: string,
   clip: Pick<Clip, "seconds" | "width" | "height">,
 ): string {
-  return `      <div id="${id}" data-label="${escapeHtml(label)}" data-composition-id="${compositionId}" data-composition-src="${src}" data-track-kind="captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`;
+  return `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-track-kind="captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`;
 }
 
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
@@ -454,7 +451,9 @@ async function laidCaptions(
     const label = String(
       objectOf(await readJson(join(preset.folder, id, "effect.json"))).name ?? id,
     );
-    rows.push(captionHost(`auto-${id}`, label, id, src, clip));
+    rows.push(
+      `      <div id="auto-${id}" data-label="${escapeHtml(label)}" data-composition-id="${id}" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="${2 + rows.length}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
+    );
     count += new Set(said.map((w) => String(w.cue ?? w.start))).size;
   }
   return { rows, count };
