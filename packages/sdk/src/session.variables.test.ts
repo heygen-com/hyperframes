@@ -196,7 +196,7 @@ describe("variable text in the root style", () => {
     expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 
-  it.each(["Don't stop", "Part (one", "end\\", "a [", "a {", "a /*"])(
+  it.each(["Don't stop", "Part (one", "end\\", "a [", "a {", "a /*", 'url(a"b)c")'])(
     "preserves styles after the variable through reopen and undo for %j",
     async (words) => {
       const comp = await openComposition(
@@ -234,6 +234,16 @@ describe("variable text in the root style", () => {
     expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(kicker.default);
     comp.updateVariableDeclaration("kicker", { ...kicker, default: text });
     expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+  });
+
+  it("does not restore an old style copy after another text edit", async () => {
+    const comp = await openComposition(html, {
+      overrides: { "var.kicker": text, "hf-stage.style.--kicker": text },
+    });
+    comp.setVariableValue("kicker", "Don't stop");
+    const reopened = await openComposition(html, { overrides: comp.getOverrides() });
+    expect(reopened.getVariableValue("kicker")).toBe("Don't stop");
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 
   it.each<OverrideSet>([

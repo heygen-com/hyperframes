@@ -122,8 +122,8 @@ function applyVariableDefault(declEl: Element | null, id: string, newDefault: un
 
 // ─── Patch application ───────────────────────────────────────────────────────
 
-// A save can carry the same text in a paired style override. Filter that
-// copy before applying it so replay order cannot turn words into styles.
+// An omitted mirror can outlive its text in a saved override set. Match
+// the variable by id because a later text edit may emit no style patch.
 function isOmittedVariableMirror(
   rootId: string | null,
   key: string,
@@ -134,11 +134,7 @@ function isOmittedVariableMirror(
   const prefix = `${rootId}.style.--`;
   if (!key.startsWith(prefix)) return false;
   const id = key.slice(prefix.length);
-  const declaration = overrides[`varDecl.${id}`];
-  return (
-    overrides[`var.${id}`] === value ||
-    (isRawDeclarationEntry(declaration) && declaration.default === value)
-  );
+  return Object.hasOwn(overrides, `var.${id}`) || Object.hasOwn(overrides, `varDecl.${id}`);
 }
 
 // Some saves only carry the variable override. Rebuild its CSS mirror
