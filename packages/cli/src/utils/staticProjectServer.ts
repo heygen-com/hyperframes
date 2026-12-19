@@ -22,6 +22,7 @@ import { isPrivateFileUnder, isStudioPrivatePath } from "@hyperframes/core/safe-
 import { isAbsolute, relative, resolve } from "node:path";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_LIGHT_PARAM,
   parsePreviewProxyBox,
   type PreviewProxyBox,
 } from "@hyperframes/core";
@@ -325,6 +326,7 @@ async function serveProxyRequest(
   checkedSource: BigIntStats,
   request: ProxyVariantRequest,
   box: PreviewProxyBox | undefined,
+  light: boolean,
   autoProxy: boolean,
   rangeHeader: string | undefined,
   res: ServerResponse,
@@ -339,7 +341,7 @@ async function serveProxyRequest(
   }
   try {
     const facts = await probeAssetCodec(filePath, undefined, undefined, checkedSource);
-    const eligibility = decideMediaProxyEligibility(facts, undefined, request);
+    const eligibility = decideMediaProxyEligibility(facts, light ? box : undefined, request);
     if (!eligibility.eligible) {
       res.writeHead(422, { "Content-Type": "text/plain" });
       res.end(`media proxy unavailable: ${eligibility.reason}`);
@@ -484,7 +486,8 @@ export async function serveStaticProjectHtml(
       proxyParam !== null && isProxyVariantRequest(proxyParam) ? proxyParam : null;
     const boxParam = query.get(PREVIEW_PROXY_BOX_PARAM);
     const proxyBox = boxParam === null ? undefined : parsePreviewProxyBox(boxParam);
-    if (proxyBox === null || (proxyBox && !proxyRequest)) {
+    const lightRequested = query.has(PREVIEW_PROXY_LIGHT_PARAM);
+    if (proxyBox === null || (proxyBox && !proxyRequest) || (lightRequested && !proxyBox)) {
       res.writeHead(404);
       res.end();
       return;
@@ -511,6 +514,7 @@ export async function serveStaticProjectHtml(
               fstatSync(file, { bigint: true }),
               proxyRequest,
               proxyBox,
+              lightRequested,
               autoProxy,
               req.headers.range,
               res,
