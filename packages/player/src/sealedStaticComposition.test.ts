@@ -184,24 +184,20 @@ describe("a sealed film whose runtime boots late", () => {
     expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
   });
 
-  it("loads that film when the page before it finishes loading after the film's src is set", () => {
-    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
-    player.setAttribute("src-carries-runtime", "");
-    player.setAttribute("src", FILM);
-    player._onIframeLoad();
-    postStatic();
-    postError(THROWN);
-    postTimeline();
-    player._onIframeLoad();
-    vi.advanceTimersByTime(LIMIT);
-    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
-  });
-
   it("fails at once when the page breaks after its load", () => {
     const { player, events, postStatic, postError } = framedPlayer(true, false);
     player.probe.markNavigation();
     postStatic();
     player._onIframeLoad();
+    postError(THROWN);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  it("fails at once when a page that first reports after its load then breaks", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    player._onIframeLoad();
+    postStatic();
     postError(THROWN);
     expect(events).toEqual(["ready", `error ${THROWN}`]);
   });

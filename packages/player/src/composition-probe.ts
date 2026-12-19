@@ -152,8 +152,7 @@ export class CompositionProbe {
   }
 
   loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
-    const heardFromPage = this._awaitingRuntime || this._frameError !== null;
-    if (runtimeAskedAgain || !heardFromPage) return;
+    if (runtimeAskedAgain || this._preparedDocumentUnwritten) return;
     this._awaitingLoad = false;
     if (this._awaitingRuntime && this._frameError !== null) this.start();
   }
