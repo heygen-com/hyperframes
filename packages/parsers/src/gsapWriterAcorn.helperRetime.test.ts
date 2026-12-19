@@ -337,6 +337,19 @@ f("#terminal", 12);`;
     },
   );
 
+  it("flags no batched trim that only met a length written inside the helper", () => {
+    const { script, changed } = retime(
+      `function f(sel, t) {
+  tl.to(sel, { x: 1, duration: 1 }, t);
+}
+f("#terminal", 12);`,
+      move("#terminal", 2),
+      { ...trim, oldStart: 14, newStart: 14 },
+    );
+    expect(script).toContain('f("#terminal", 14);');
+    expect(changed).toEqual([true, false]);
+  });
+
   it("flags no batched trim that only met a length the script counts", () => {
     const { changed } = retime(
       `${EXPLODE}let d = 1;\nexplode("#terminal", 12, d);\nd += 1;`,

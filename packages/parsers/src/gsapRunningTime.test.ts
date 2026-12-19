@@ -172,6 +172,11 @@ describe("a time that is one number still follows its clip", () => {
     ],
     ["a list copied into another", "const CUTS = [3, 12];\nconst all = [...CUTS, 20];", "CUTS[1]"],
     [
+      "a list beside one whose loop changes its entries",
+      "const S = { cuts: [{ at: 12 }], words: [{ at: 1 }] };\nS.words.forEach((w) => {\n  w.at += 1;\n});",
+      "S.cuts[0].at",
+    ],
+    [
       "a list whose loop reuses its name",
       "const S = [{ at: 12, text: 'a' }];\nS.forEach((S) => show(S.text));",
       "S[0].at",
@@ -196,5 +201,34 @@ describe("a time that is one number still follows its clip", () => {
     expect(trimmed).toContain("duration: d }, 11);");
     expect(trimmed).toContain("duration: 0.5 }, 11);");
     expect(changed).toEqual([true]);
+  });
+
+  it.each([
+    [
+      "every loop reuses one name",
+      "const e = { at: 12 };",
+      (i: number) => `e.k${i}.forEach((e) => show(e.v${i}));`,
+      24,
+      "e.at",
+    ],
+    [
+      "loops over one name reach a deep table",
+      "const S = { a: { b: { c: { d: { at: 12 } } } } };\nfor (const e of S) show(1);",
+      () => "for (const e of e) show(1);",
+      200,
+      "S.a.b.c.d.at",
+    ],
+  ])("judges a time quickly where %s, as in minified code", (_name, table, loop, count, time) => {
+    const script = [table, ...Array.from({ length: count }, (_, i) => loop(i)), at(time)].join(
+      "\n",
+    );
+    const before = process.cpuUsage().user;
+    expect(retime(script, moveBy2).script).toContain(at("14"));
+    expect(process.cpuUsage().user - before).toBeLessThan(1_000_000);
+  });
+
+  it("ends on a loop that names its entries like the list and also takes the list", () => {
+    const script = `const S = { a: { at: 12 } };\nS.forEach((S) => show(1), (a, b, c) => 0);\n${at("S.a.at")}`;
+    expect(retime(script, moveBy2).script).toContain(at("14"));
   });
 });

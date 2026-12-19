@@ -172,11 +172,11 @@ function keepLandedEdits(
     if (after?.length !== tweens.length) break;
     const strayed = tweens.filter((tween, i) => !landed(tween, after[i]!.animation, edits));
     if (strayed.length === 0)
-      return tweens
-        .filter((tween, i) => !sameTiming(tween.animation, after[i]!.animation))
-        .map(({ animation, want }) =>
-          want?.duration === animation.duration ? { ...animation, duration: undefined } : animation,
-        );
+      return tweens.flatMap(({ animation: was }, i) => {
+        const now = after[i]!.animation;
+        if (sameTiming(was, now)) return [];
+        return same(was.duration, now.duration) ? { ...was, duration: undefined } : was;
+      });
     const causes = strayed.flatMap((tween) => editsReaching(tween, edits));
     if (causes.length === 0) break;
     for (const { start } of causes) edits.delete(start);
@@ -197,10 +197,8 @@ export function retimeExpandedTweens(
   const read = /\bfunction\b|=>|\bfor\b/.test(script) ? readExpandedTweens(script) : null;
   if (!read) return { edits: [], moved: [] };
   const wantIfReadable = (animation: GsapAnimation, call: TweenCallInfo) => {
-    const wanted = readProvenance(call.node) ? want(animation) : null;
-    if (!wanted || (call.positionArg && !isFixed(call.positionArg))) return null;
-    const length = durationNode(call.varsArg);
-    return length && !isFixed(length) ? { ...wanted, duration: animation.duration } : wanted;
+    const startsFixed = !call.positionArg || isFixed(call.positionArg);
+    return startsFixed && readProvenance(call.node) ? want(animation) : null;
   };
   const tweens = read.tweens.map(({ animation, call }) => ({
     animation,
