@@ -121,6 +121,30 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
     }
   });
 
+  it("puts the composition being rendered in the command it gives", () => {
+    const dir = project();
+    const { warn } = ownOnly(dir);
+    outsideAssetsAllowed(dir, "unused.html", warn, { ownProjectsOnly: true });
+    expect(String(warn.mock.calls[0]?.[0])).toContain(
+      `hyperframes render ${shellArg(dir)} --composition unused.html --include-outside-files once`,
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "gives no command to paste for a folder name no terminal can show",
+    () => {
+      const dir = join(project(), "..", "pro\u001bject");
+      write(join(dir, "index.html"), `<img src="../outside/pic.png">`);
+      const { allowed, warn } = ownOnly(dir);
+      expect(allowed()).toBe(false);
+      const line = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(line).toContain(
+        "run your render from the project folder with --include-outside-files",
+      );
+      expect(line).toBe(terminalText(line));
+    },
+  );
+
   it("keeps outside files for a project on the list", () => {
     const dir = project();
     const { allowed, warn } = ownOnly(dir);

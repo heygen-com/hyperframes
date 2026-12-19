@@ -283,15 +283,18 @@ interface Refusal {
 
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
 
-function notOwnProject(projectDir: string): Refusal {
-  const shown = shellArg(projectDir);
-  const command =
-    shown === null
-      ? "hyperframes render --include-outside-files from the project folder"
-      : `hyperframes render ${shown} --include-outside-files`;
+function renderWithOutsideFiles(projectDir: string, entryFile: string | undefined): string {
+  const folder = shellArg(projectDir);
+  const page = entryFile === undefined ? "" : shellArg(entryFile);
+  if (folder === null || page === null)
+    return "your render from the project folder with --include-outside-files";
+  return `hyperframes render ${folder}${page && ` --composition ${page}`} --include-outside-files`;
+}
+
+function notOwnProject(projectDir: string, entryFile: string | undefined): Refusal {
   const reason =
     "This project has no received-files record and is not one you made on this machine, " +
-    `${READS_NOTHING_OUTSIDE} To add it to your own projects if you trust it, run once: ${command}.`;
+    `${READS_NOTHING_OUTSIDE} If you trust it, run ${renderWithOutsideFiles(projectDir, entryFile)} once to add it to your own projects.`;
   return { reason, alwaysWarn: false };
 }
 
@@ -410,7 +413,9 @@ export function outsideAssetsAllowed(
   rule: OutsideAssetsRule = {},
 ): boolean {
   const absProjectDir = resolve(projectDir);
-  const refusal = runSteps(outsideAssetsRefusal(absProjectDir, rule.ownProjectsOnly === true));
+  const refusal = runSteps(
+    outsideAssetsRefusal(absProjectDir, rule.ownProjectsOnly === true, entryFile),
+  );
   if (refusal === null) return true;
   const refused = refusedReferences(outsideReferences(absProjectDir, entryFile ?? "index.html"));
   if (refusal.alwaysWarn || refused !== "") warn(terminalText(`${refusal.reason}${refused}`));
@@ -420,10 +425,13 @@ export function outsideAssetsAllowed(
 function* outsideAssetsRefusal(
   absProjectDir: string,
   ownProjectsOnly = false,
+  entryFile?: string,
 ): Steps<Refusal | null> {
   const record = yield* receivedRecordStatusSteps(absProjectDir);
   if (record !== null) return yield* receivedRefusal(absProjectDir, record);
-  return ownProjectsOnly && !isOwnProject(absProjectDir) ? notOwnProject(absProjectDir) : null;
+  return ownProjectsOnly && !isOwnProject(absProjectDir)
+    ? notOwnProject(absProjectDir, entryFile)
+    : null;
 }
 
 export async function outsideAssetsAllowedOff(
