@@ -44,6 +44,25 @@ function expectGsapScriptPatch(id: string, events: PatchEvent[]): void {
 // ─── patch event emission ─────────────────────────────────────────────────────
 
 describe("dispatch emits patch event", () => {
+  it.each([
+    "--label: end\\\\; color: red",
+    "--label: end\\",
+    "font-family: My\\ Font\\ ; color: red",
+  ])("keeps a saved escape in %s separate from a later style edit", async (style) => {
+    const comp = await openComposition(BASE_HTML.replace("opacity: 0.5", style));
+    const beforeStyles = comp.getElement("hf-sub")?.inlineStyles;
+    const before = comp.serialize();
+    comp.setStyle("hf-sub", { opacity: "1" });
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getElement("hf-sub")?.inlineStyles).toEqual({
+      ...beforeStyles,
+      opacity: "1",
+    });
+    expect(comp.serialize()).toContain(style);
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+  });
+
   it("refuses a second declaration before it can survive undo", async () => {
     const { comp, events } = await withPatch(BASE_HTML);
     const before = comp.serialize();

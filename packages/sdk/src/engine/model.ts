@@ -344,13 +344,21 @@ export function variableCssValue(value: string | number | boolean | null): strin
   return keepsVariableStyleBoundary(value) ? value : null;
 }
 
+function endsInEscape(value: string): boolean {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === "\\") end--;
+  return (value.length - end) % 2 === 1;
+}
+
 function parseStyleAttr(styleAttr: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const decl of splitStyleDeclarations(styleAttr)) {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
     const rawProp = decl.slice(0, idx).trim();
-    const value = decl.slice(idx + 1).trim();
+    const raw = decl.slice(idx + 1).trimStart();
+    const trimmed = raw.trimEnd();
+    const value = endsInEscape(trimmed) ? raw.slice(0, trimmed.length + 1) : trimmed;
     if (!rawProp) continue;
     result[toCamel(rawProp)] = value;
   }
@@ -375,9 +383,10 @@ function keepsStyleSeparator(value: string): boolean {
 
 /** Serialize camelCase style map → style attribute string. */
 function serializeStyleAttr(styles: Record<string, string>): string {
-  return Object.entries(styles)
-    .map(([k, v]) => `${toKebab(k)}: ${v}`)
-    .join("; ");
+  const entries = Object.entries(styles);
+  const trailing = entries.findIndex(([, value]) => endsInEscape(value));
+  if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
+  return entries.map(([k, v]) => `${toKebab(k)}: ${v}`).join("; ");
 }
 
 export function getElementStyles(el: Element): Record<string, string> {
