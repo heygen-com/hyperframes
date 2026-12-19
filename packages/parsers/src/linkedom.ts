@@ -1,5 +1,6 @@
 // The one linkedom entry point: linkedom wrote <title>/<textarea> text raw, so "</title>" closed it on save.
 import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
+import { Parser } from "htmlparser2";
 import {
   Attr,
   Comment,
@@ -116,6 +117,29 @@ function closeEmptyOnWrite(): void {
   });
 }
 
+interface Reader {
+  htmlMode: boolean;
+  tagname: string;
+  stack: string[];
+  foreignContext: boolean[];
+  onselfclosingtag(end: number): void;
+}
+
+// htmlparser2 loses count of open drawings at "<desc />" and stray end tags, so the open elements answer for it.
+function closeSelfClosedOnRead(): void {
+  const reader = Parser.prototype as unknown as Reader;
+  const native = reader.onselfclosingtag;
+  reader.onselfclosingtag = function (this: Reader, end) {
+    if (this.htmlMode) {
+      const around = this.stack
+        .slice(1)
+        .find((name) => FOREIGN.has(name) || HTML_TO_HTMLPARSER2.has(name));
+      this.foreignContext = [FOREIGN.has(this.tagname) || FOREIGN.has(around ?? "")];
+    }
+    native.call(this, end);
+  };
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -154,6 +178,7 @@ function escapeTextOnWrite(): void {
   }
   readMarkupSetOnElements();
   closeEmptyOnWrite();
+  closeSelfClosedOnRead();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
