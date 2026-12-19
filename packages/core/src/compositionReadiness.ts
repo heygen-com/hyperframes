@@ -1,3 +1,4 @@
+import { isIOS } from "./runtime/mediaClock.js";
 import { createRuntimeStartTimeResolver } from "./runtime/startResolver.js";
 import { isRuntimeElementVisibleAt } from "./runtime/timeline.js";
 import type { RuntimeTimelineLike } from "./runtime/types.js";
@@ -27,10 +28,22 @@ export interface CompositionReadinessOptions {
   scope?: CompositionReadinessScope;
 }
 
-// HTMLMediaElement.HAVE_FUTURE_DATA per spec, used as a literal because not
-// every DOM implementation defines the named static (e.g. happy-dom leaves
-// it undefined).
+// HTMLMediaElement's own constants per spec, used as literals because not
+// every DOM implementation defines the named statics (e.g. happy-dom leaves
+// them undefined).
+const HAVE_METADATA = 1;
 const HAVE_FUTURE_DATA = 3;
+const NETWORK_IDLE = 1;
+
+/** iOS loads a clip only to its metadata until the first play, and a seek asked for before that does not land: once
+ * loading stops there, only the timeout would end the wait. */
+function isMediaPending(el: HTMLMediaElement): boolean {
+  const stopped = el.paused && el.readyState >= HAVE_METADATA && el.networkState === NETWORK_IDLE;
+  if (stopped && isIOS()) return false;
+  return el.seeking || el.readyState < HAVE_FUTURE_DATA;
+}
+
+const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "suspend", "loadedmetadata", "error"];
 
 // `doc` is a foreign (same-origin) iframe document, so its elements belong to
 // that iframe's own realm — instanceof checks against this window's globals
@@ -115,7 +128,7 @@ export function scanPendingCompositionAssets(
         runtimeWindow?.__timelines ?? {},
       ),
     )
-    .filter((el) => el.seeking || el.readyState < HAVE_FUTURE_DATA);
+    .filter(isMediaPending);
   // A lazy image off the first frame loads only once shown, so no scope can wait on it.
   const pendingImages = Array.from(doc.querySelectorAll("img"))
     .filter((img) =>
@@ -147,17 +160,13 @@ function collectPendingCompositionAssets(
           return;
         }
         const onSettled = (event: Event) => {
-          if ((event.type === "canplay" || event.type === "seeked") && el.seeking) return;
-          if (event.type === "seeked" && el.readyState < HAVE_FUTURE_DATA) return;
-          el.removeEventListener("seeked", onSettled);
-          el.removeEventListener("canplay", onSettled);
-          el.removeEventListener("error", onSettled);
+          const ended = event.type === "error" || event.type === "abort";
+          if (!ended && (event.type === "canplay" ? el.seeking : isMediaPending(el))) return;
+          for (const type of MEDIA_SETTLE_EVENTS) el.removeEventListener(type, onSettled);
           signal.removeEventListener("abort", onSettled);
           resolve();
         };
-        el.addEventListener("seeked", onSettled);
-        el.addEventListener("canplay", onSettled);
-        el.addEventListener("error", onSettled);
+        for (const type of MEDIA_SETTLE_EVENTS) el.addEventListener(type, onSettled);
         signal.addEventListener("abort", onSettled, { once: true });
       }),
   );
