@@ -125,6 +125,12 @@ function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
   textarea.setSelectionRange(value.length, value.length);
 }
 
+function pressDelete(target: HTMLElement): KeyboardEvent {
+  const event = new KeyboardEvent("keydown", { key: "Delete", bubbles: true, cancelable: true });
+  target.dispatchEvent(event);
+  return event;
+}
+
 function pressBackspace(target: HTMLElement): KeyboardEvent {
   const event = new KeyboardEvent("keydown", {
     key: "Backspace",
@@ -160,6 +166,25 @@ afterEach(() => {
   document.body.innerHTML = "";
   usePlayerStore.getState().reset();
   vi.useRealTimers();
+});
+
+describe("useAppHotkeys with a dialog open", () => {
+  it("leaves the selection alone when focus has dropped to the page behind the dialog", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root?.render(<Harness />));
+    const deletes = () => domDelete.mock.calls.length + timelineDeleteMany.mock.calls.length;
+    const dialog = document.body.appendChild(document.createElement("div"));
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
+
+    act(() => void pressDelete(document.body));
+    expect(deletes()).toBe(0);
+    dialog.remove();
+    act(() => void pressDelete(document.body));
+    expect(deletes()).toBe(1);
+  });
 });
 
 describe("useAppHotkeys text-field ownership", () => {
