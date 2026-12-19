@@ -121,6 +121,26 @@ describe("groupIntoLayers", () => {
     }
   });
 
+  it("gives an element that blends with HDR pixels a layer of its own, carrying its effect", () => {
+    const overHdr = { blendMode: "difference" };
+    const layers = groupIntoLayers([
+      makeEl("bg", 0, false),
+      makeEl("v-hdr", 1, true),
+      makeEl("caption", 2, false),
+      makeEl("blend", 2, false, { overHdr }),
+      makeEl("title", 2, false),
+      makeEl("logo", 2, false),
+    ]);
+    expect(layers.map((l) => (l.type === "dom" ? l.elementIds : l.element.id))).toEqual([
+      ["bg"],
+      "v-hdr",
+      ["caption"],
+      ["blend"],
+      ["title", "logo"],
+    ]);
+    expect(layers[3]).toEqual({ type: "dom", elementIds: ["blend"], overHdr });
+  });
+
   it("returns an empty array for empty input", () => {
     expect(groupIntoLayers([])).toEqual([]);
   });
