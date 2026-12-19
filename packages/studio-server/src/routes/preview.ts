@@ -1,10 +1,11 @@
+import { responseBody } from "@hyperframes/core/failed-response";
+import { terminalFailure, terminalText } from "@hyperframes/core/terminal-text";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { Readable } from "node:stream";
 import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
@@ -619,7 +620,7 @@ async function transformPreviewHtml(
       activeCompositionPath,
     });
   } catch (err) {
-    console.warn("[Studio] preview transform failed, using original HTML:", err);
+    console.warn("[Studio] preview transform failed, using original HTML:", terminalFailure(err));
     return html;
   }
 }
@@ -733,7 +734,10 @@ async function runPreviewStep<T>(
       return await trace(step, bytes ? bytes() : null, runOnce);
     } catch (error) {
       if (runFailed) throw error;
-      console.warn(`[Studio] preview tracePreviewStep(${step}) failed:`, error);
+      console.warn(
+        `[Studio] preview tracePreviewStep(${terminalText(step)}) failed:`,
+        terminalFailure(error),
+      );
       return resolved ? result : await run();
     }
   } finally {
@@ -1027,7 +1031,10 @@ export function registerPreviewRoutes(
           timings,
           cacheable: false,
         };
-      console.warn("[Studio] preview build failed, building from the saved file:", error);
+      console.warn(
+        "[Studio] preview build failed, building from the saved file:",
+        terminalFailure(error),
+      );
       // Re-read disk on bundle failure so we serve the latest file content,
       // not the pre-request snapshot that may have been saved over.
       const fallback = await resolveProjectMainHtmlOff(project.dir, project.id);
@@ -1475,11 +1482,7 @@ export function registerPreviewRoutes(
     const bodyFor = (start: number, end: number): BodyInit =>
       heldBuffer
         ? new Uint8Array(heldBuffer.subarray(start, end + 1))
-        : // Node's web stream type and the DOM one do not overlap for tsc on
-          // every platform's lib set; the double cast is the documented bridge.
-          (Readable.toWeb(
-            serveWhileOpen(servedPath, createReadStream(servedPath, { start, end })),
-          ) as unknown as ReadableStream);
+        : responseBody(serveWhileOpen(servedPath, createReadStream(servedPath, { start, end })));
 
     // Support byte-range requests so browsers can seek audio/video elements.
     const rangeHeader = c.req.header("Range");
