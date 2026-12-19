@@ -49,8 +49,7 @@ const openIn = (dir: string): string[] =>
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "release-files-")));
 let clip = "";
-function project(): { dir: string; video: string } {
-  const dir = tmp();
+function project(dir = tmp()): { dir: string; video: string } {
   const video = join(dir, "video.mp4");
   cpSync(clip, video);
   return { dir, video };
@@ -80,7 +79,8 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   }, 60_000);
 
   it("ends a project's copy and closes its files, and leaves another project's running", async () => {
-    const [moving, staying] = [project(), project()];
+    const moving = project();
+    const staying = project(`${moving.dir}-2`);
     const ended = outcome(resolveProxy(moving.dir, moving.video));
     const other = outcome(resolveProxy(staying.dir, staying.video));
     await Promise.all([copying(moving.dir), copying(staying.dir)]);
@@ -112,6 +112,16 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   it("ends a copy asked for just before, still being looked up", async () => {
     const { dir, video } = project();
     const asked = outcome(resolveProxy(dir, video));
+
+    await releaseProjectFiles(dir);
+
+    expect(await asked).toBe("ended");
+    expect(openIn(dir)).toEqual([]);
+  }, 30_000);
+
+  it("ends a still asked for just before, still being looked up", async () => {
+    const { dir, video } = project();
+    const asked = outcome(resolveStill(dir, video, 13.5));
 
     await releaseProjectFiles(dir);
 

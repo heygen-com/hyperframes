@@ -1756,7 +1756,11 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
 export async function releaseProjectFiles(projectDir: string): Promise<void> {
   const real = await realpathOff(projectDir).catch(() => projectDir);
   const spellings = [...new Set([projectDir, real])];
-  await Promise.all(spellings.map((dir) => askOrder.get(dir)));
+  const stillsLookedUp = [...stillLookups].filter(([, dir]) => spellings.includes(dir));
+  await Promise.all([
+    ...spellings.map((dir) => askOrder.get(dir)),
+    ...stillsLookedUp.map(([looked]) => looked),
+  ]);
   for (const [path, { job }] of inFlight) if (path.startsWith(real + sep)) endJob(job);
   for (const [path, still] of stillsInFlight) {
     if (!path.startsWith(real + sep)) continue;
@@ -2016,14 +2020,32 @@ const stillsInFlight = new Map<string, StillJob>();
 export const resolveStill = (...args: Parameters<typeof findStill>): Promise<string> =>
   findStill(...args).then(handOut);
 
-async function findStill(
+const stillLookups = new Map<Promise<void>, string>();
+
+function beginStillLookup(projectDir: string): () => void {
+  let end = () => {};
+  const looked = new Promise<void>((done) => (end = done));
+  stillLookups.set(looked, projectDir);
+  return () => {
+    stillLookups.delete(looked);
+    end();
+  };
+}
+
+async function findStill(...args: Parameters<typeof lookUpStill>): Promise<string> {
+  const endLookup = beginStillLookup(args[0]);
+  const found = await lookUpStill(...args).finally(endLookup);
+  return found.still;
+}
+
+async function lookUpStill(
   projectDir: string,
   absoluteSourcePath: string,
   atSeconds: number,
   box?: PreviewProxyBox,
   startUncachedStill: (make: () => Promise<string>) => Promise<string> = (make) => make(),
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ still: string | Promise<string> }> {
   signal?.throwIfAborted();
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const at = Math.max(0, Math.floor(atSeconds * 10 + 1e-6) / 10);
@@ -2036,7 +2058,7 @@ async function findStill(
   );
   const cachePath = join(source.projectDir, CACHE_DIR_NAME, `${key}${PROXY_STILL_EXTENSION}`);
   const served = servedIfCached(await claimIfMade(source.projectDir, cachePath), cachePath, signal);
-  if (served) return served;
+  if (served) return { still: served };
   let job = stillsInFlight.get(cachePath);
   if (!job) {
     const abandoned = new AbortController();
@@ -2047,7 +2069,7 @@ async function findStill(
     stillsInFlight.set(cachePath, started);
     job = started;
   }
-  return waitForStill(job, cachePath, signal);
+  return { still: waitForStill(job, cachePath, signal) };
 }
 
 function forgetStill(cachePath: string, job: StillJob): void {
