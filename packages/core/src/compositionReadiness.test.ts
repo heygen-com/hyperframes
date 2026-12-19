@@ -278,6 +278,19 @@ describe("media iOS loads no further than its metadata", () => {
   });
 
   it.each([
+    ["Safari on a Mac", mac],
+    ["Chromium", chrome],
+  ])("%s settles at canplay, not at metadata that comes with data", async (_, userAgent) => {
+    const { wait, turns } = clip(userAgent, { readyState: 0, networkState: 2 });
+    const done = wait();
+    await turns("loadedmetadata", { readyState: 4 });
+    await turns("suspend", { networkState: 1 });
+    expect(done).not.toHaveBeenCalled();
+    await turns("canplay");
+    expect(done).toHaveBeenCalledOnce();
+  });
+
+  it.each([
     ["suspend", "loadedmetadata"],
     ["loadedmetadata", "suspend"],
   ])("settles on iPhone when %s comes before %s", async (first, last) => {

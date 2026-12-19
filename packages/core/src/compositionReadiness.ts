@@ -42,7 +42,8 @@ function isMediaPending(el: HTMLMediaElement): boolean {
   return el.seeking || el.readyState < HAVE_FUTURE_DATA;
 }
 
-const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "suspend", "loadedmetadata", "error"];
+const MEDIA_SETTLE_EVENTS = ["canplay", "seeked", "error"];
+const IOS_MEDIA_SETTLE_EVENTS = [...MEDIA_SETTLE_EVENTS, "suspend", "loadedmetadata"];
 
 // `doc` is a foreign (same-origin) iframe document, so its elements belong to
 // that iframe's own realm — instanceof checks against this window's globals
@@ -158,14 +159,15 @@ function collectPendingCompositionAssets(
           resolve();
           return;
         }
+        const settleEvents = isIOS() ? IOS_MEDIA_SETTLE_EVENTS : MEDIA_SETTLE_EVENTS;
         const onSettled = (event: Event) => {
           const ended = event.type === "error" || event.type === "abort";
           if (!ended && (event.type === "canplay" ? el.seeking : isMediaPending(el))) return;
-          for (const type of MEDIA_SETTLE_EVENTS) el.removeEventListener(type, onSettled);
+          for (const type of settleEvents) el.removeEventListener(type, onSettled);
           signal.removeEventListener("abort", onSettled);
           resolve();
         };
-        for (const type of MEDIA_SETTLE_EVENTS) el.addEventListener(type, onSettled);
+        for (const type of settleEvents) el.addEventListener(type, onSettled);
         signal.addEventListener("abort", onSettled, { once: true });
       }),
   );
