@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { playsItsFileUntilCopy } from "./mediaProxy";
 import { heldPosters } from "./proxySrc";
@@ -53,7 +53,13 @@ function audio(id: string, duration: number, readyState: { value: number; buffer
   return el;
 }
 
-function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDuration = 4) {
+function playPodcast(
+  voiceStart = 0,
+  voiceTag = "audio",
+  extraHtml = "",
+  voiceDuration = 4,
+  prepareVoice?: (voice: HTMLMediaElement) => void,
+) {
   resetRuntimeFixtureDom();
   document.body.innerHTML =
     '<div data-composition-id="main" data-root="true" data-duration="10">' +
@@ -65,6 +71,7 @@ function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDu
   const musicReady = { value: 4 };
   const music = audio("music", 10, musicReady);
   const voice = audio("voice", voiceDuration, voiceReady);
+  prepareVoice?.(voice);
   window.__timelines = { main: createMockTimeline(10) };
 
   let now = 0;
@@ -477,6 +484,26 @@ it("a clip that gets no new data stays given up, even when it can play a moment 
 
   expect(holds()).toBe(holdsAfterGivingUp);
   expect(window.__player!.getTime()).toBeGreaterThan(gaveUpAt + 2.9);
+});
+
+it("on iPhone a held film sends a trimmed video to its in-point, not to its start, once it has a picture", () => {
+  vi.stubGlobal("navigator", {
+    userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15",
+    maxTouchPoints: 0,
+  });
+  onTestFinished(() => void vi.unstubAllGlobals());
+  const seeks: number[] = [];
+  const { voice, voiceReady, playFor } = playPodcast(0, "video", "", 4, (el) => {
+    el.setAttribute("data-media-start", "3");
+    Object.defineProperty(el, "currentTime", { get: () => 0, set: (t: number) => seeks.push(t) });
+  });
+  voiceReady.bufferedTo = 2;
+  playFor(1);
+  expect(seeks).toEqual([]);
+  voiceReady.value = 2;
+  voice.dispatchEvent(new Event("loadeddata"));
+  expect(seeks).toHaveLength(1);
+  expect(seeks[0]).toBeCloseTo(3, 1);
 });
 
 it("a hold for data does not reload a later clip", () => {

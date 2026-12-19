@@ -82,6 +82,15 @@ describe("seekMediaElement", () => {
     expect(seeks).toEqual([mediaElementTime(5)]);
   });
 
+  it("on iPhone keeps the seek again when the video is loaded again as its data arrives", () => {
+    const { el, seeks, getsData } = clip(IPHONE, 1);
+    seekMediaElement(el, 3);
+    el.dispatchEvent(new Event("loadeddata"));
+    expect(seeks).toEqual([]);
+    getsData();
+    expect(seeks).toEqual([mediaElementTime(3)]);
+  });
+
   it.each([
     ["a video in Safari on a Mac", MAC_SAFARI, "video"],
     ["a sound on iPhone", IPHONE, "audio"],
@@ -100,6 +109,22 @@ describe("media currentTime writers", () => {
       if (statSync(path).isDirectory()) return sources(path);
       return /\.tsx?$/.test(name) && !/\.test\.tsx?$/.test(name) ? [path] : [];
     });
+
+  it("seek the film's videos through seekMediaElement", () => {
+    const soundOnlyOrAlreadyPlayed = [
+      "mediaClock.ts",
+      "scrubAudio.ts",
+      "webAudioTransport.ts",
+      "colorGrading.ts",
+      "sealedMediaCors.ts",
+    ];
+    const direct = sources(join(packages, "core/src/runtime")).filter(
+      (file) =>
+        /\.currentTime\s*=\s*mediaElementTime\(/.test(readFileSync(file, "utf8")) &&
+        !soundOnlyOrAlreadyPlayed.some((name) => file.endsWith(`/${name}`)),
+    );
+    expect(direct).toEqual([]);
+  });
 
   it("seek media elements through mediaElementTime", () => {
     const raw = [

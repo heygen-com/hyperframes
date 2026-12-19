@@ -5,6 +5,7 @@ import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
 import {
+  hasKeptSeek,
   isWebKit,
   mediaElementTime,
   seekMediaElement,
@@ -448,7 +449,7 @@ function prepareUpcomingMedia(
   try {
     // A trimmed clip seeked as it opens shows no frame and plays late, then is seeked again while it sounds.
     // Hidden preparation must not hold the visible-frame seek barrier.
-    el.currentTime = mediaElementTime(target);
+    seekMediaElement(el, target);
   } catch (err) {
     swallow("runtime.media.preseek", err);
   }
@@ -662,6 +663,7 @@ export function syncRuntimeMedia(params: {
       (!el.ended || clip.loop || isHeldVideoTail || canSeekEndedMediaBackward);
     if (isActive) {
       lastRelativeTime.set(el, relTime);
+      if (hasKeptSeek(el)) seekMediaElement(el, relTime);
       const userVol = clampVolume(params.userVolume ?? 1);
       const fallbackAuthorVolume = clampAudioGain(clip.volume ?? 1);
       const previousRuntimeVolume = lastRuntimeAppliedVolume.get(el);
@@ -932,7 +934,7 @@ export function syncRuntimeMedia(params: {
             seekLoadRetried.add(el);
             runtimeLoad(el);
             try {
-              el.currentTime = mediaElementTime(relTime);
+              seekMediaElement(el, relTime);
             } catch (err) {
               swallow("runtime.media.site3", err);
             }

@@ -59,7 +59,7 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime, seekMediaElement } from "./mediaClock";
+import { freezesIfSoughtBeforeFirstPicture, isWebKit, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -6499,7 +6499,7 @@ export function initSandboxRuntimeModular(): void {
             () => {
               const sameHold =
                 bufferingFor.includes(el) && Math.abs(state.currentTime - time) < 1e-3;
-              if (sameHold) el.currentTime = mediaElementTime(mediaSourceTimeAt(clip, time));
+              if (sameHold) seekMediaElement(el, mediaSourceTimeAt(clip, time));
             },
             { once: true },
           );
@@ -6654,12 +6654,13 @@ export function initSandboxRuntimeModular(): void {
     if (
       !hold ||
       hold.wokenBySeek ||
+      freezesIfSoughtBeforeFirstPicture(el) ||
       performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS ||
       !buffersAhead(el)
     )
       return;
     hold.wokenBySeek = true;
-    el.currentTime = mediaElementTime(el.currentTime);
+    seekMediaElement(el, el.currentTime);
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>

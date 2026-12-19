@@ -20,15 +20,16 @@ export function isWebKit(): boolean {
 
 const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
 
-function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
+export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
   return el.tagName === "VIDEO" && el.readyState < 2 && startsSoundOnlyInsideATap();
 }
 
+export const hasKeptSeek = (el: HTMLMediaElement): boolean => seeksKeptForFirstPicture.has(el);
+
 export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): boolean {
   if (freezesIfSoughtBeforeFirstPicture(el)) {
-    if (!seeksKeptForFirstPicture.has(el))
-      el.addEventListener("loadeddata", makeKeptSeek, { once: true });
     seeksKeptForFirstPicture.set(el, sourceSeconds);
+    el.addEventListener("loadeddata", makeKeptSeek);
     return false;
   }
   seeksKeptForFirstPicture.delete(el);
@@ -38,7 +39,8 @@ export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): b
 
 function makeKeptSeek({ currentTarget }: Event): void {
   const el = currentTarget as HTMLMediaElement;
+  if (freezesIfSoughtBeforeFirstPicture(el)) return;
+  el.removeEventListener("loadeddata", makeKeptSeek);
   const sourceSeconds = seeksKeptForFirstPicture.get(el);
-  seeksKeptForFirstPicture.delete(el);
-  if (sourceSeconds !== undefined) el.currentTime = mediaElementTime(sourceSeconds);
+  if (sourceSeconds !== undefined) seekMediaElement(el, sourceSeconds);
 }
