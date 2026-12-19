@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -127,6 +128,21 @@ describe("the own-projects list", () => {
     expect(addOwnProject(made)).toBe(false);
     expect(readFileSync(ownProjectsFile(), "utf-8")).toBe("{oops");
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps a list it may not read instead of starting a new one over it",
+    () => {
+      const made = folder("made");
+      const other = folder("other");
+      expect(addOwnProject(made)).toBe(true);
+      const saved = readFileSync(ownProjectsFile(), "utf-8");
+      chmodSync(ownProjectsFile(), 0o000);
+      expect(isOwnProject(made)).toBe(false);
+      expect(addOwnProject(other)).toBe(false);
+      chmodSync(ownProjectsFile(), 0o600);
+      expect(readFileSync(ownProjectsFile(), "utf-8")).toBe(saved);
+    },
+  );
 
   it("does not list a folder by a record inside a project", () => {
     const downloaded = folder("downloaded");
