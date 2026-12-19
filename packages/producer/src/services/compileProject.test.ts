@@ -38,11 +38,12 @@ it("compiles the entry and returns static metadata without a render plan", async
 
 it("returns the media list after filtering out sources outside the project", async () => {
   const { root, workDir } = fixture(
-    '<video id="outside" src="../outside.mp4" data-start="0" data-duration="2"></video>',
+    '<video id="inside" src="inside.mp4" data-start="0" data-duration="2"></video>' +
+      '<video id="outside" src="../outside.mp4" data-start="0" data-duration="2"></video>',
   );
   const result = await compileProject(root, { workDir });
   expect(result.html).toContain("../outside.mp4");
-  expect(result.videos).toEqual([]);
+  expect(result.videos.map((video) => video.id)).toEqual(["inside"]);
 });
 
 it("honors cancellation before creating scratch files", async () => {
