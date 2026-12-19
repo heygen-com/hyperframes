@@ -22,6 +22,7 @@
 
 import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
+import { pathToFileURL } from "node:url";
 
 const BASE_FLAG = "--base";
 
@@ -2408,4 +2409,4 @@ function main() {
   process.exit(1);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main();

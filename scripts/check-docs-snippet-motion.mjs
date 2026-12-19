@@ -28,7 +28,7 @@
 
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SNIPPETS_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "docs", "snippets");
 
@@ -133,7 +133,7 @@ export function auditSnippets(dir = SNIPPETS_DIR) {
     .filter((finding) => finding.problems.length > 0);
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const failures = auditSnippets();
   if (failures.length > 0) {
     console.error("Docs snippets that autoplay must honour prefers-reduced-motion:\n");
