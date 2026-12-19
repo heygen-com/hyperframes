@@ -6,6 +6,7 @@
  */
 
 import { describe, it, expect } from "vitest";
+import type { OverrideSet } from "./types.js";
 import { openComposition } from "./session.js";
 
 const DECLS = [
@@ -169,5 +170,51 @@ describe("getVariableValue base defaults", () => {
     const comp = await openComposition(BASE_HTML);
     comp.declareVariable({ id: "brand-title", type: "string", label: "Title", default: "Hi" });
     expect(comp.getVariableValue("brand-title", { base: true })).toBe("Hi");
+  });
+});
+
+describe("variable text in the root style", () => {
+  const kicker = { id: "kicker", type: "string", label: "Kicker", default: "Golden Hour" } as const;
+  const text = "one; display: none";
+  const html = htmlWithVariables(JSON.stringify([kicker])).replace(
+    "width: 1280px; height: 720px",
+    "color: red; --kicker: Golden Hour",
+  );
+
+  it("saves the words, clears the previous CSS value and restores it on undo", async () => {
+    const comp = await openComposition(html);
+    comp.setVariableValue("kicker", text);
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("kicker")).toBe(text);
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+    comp.undo();
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({
+      color: "red",
+      "--kicker": "Golden Hour",
+    });
+    comp.redo();
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+  });
+
+  it("keeps semicolons in declared and updated defaults out of the root style", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const before = comp.getElement("hf-stage")?.inlineStyles;
+    comp.declareVariable({ ...kicker, default: text });
+    expect(comp.getVariableValue("kicker")).toBe(text);
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+    comp.updateVariableDeclaration("kicker", kicker);
+    expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(kicker.default);
+    comp.updateVariableDeclaration("kicker", { ...kicker, default: text });
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual(before);
+  });
+
+  it.each<OverrideSet>([
+    { "var.kicker": text },
+    { "var.kicker": text, "hf-stage.style.--kicker": text },
+    { "hf-stage.style.--kicker": text, "varDecl.kicker": { ...kicker, default: text } },
+  ])("reopens variable overrides without changing unrelated styles (%#)", async (overrides) => {
+    const comp = await openComposition(html, { overrides });
+    expect(comp.getVariableValue("kicker")).toBe(text);
+    expect(comp.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 });

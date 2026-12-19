@@ -14,6 +14,13 @@
 import { parseCompositionVariables } from "@hyperframes/core/variables";
 import type { CompositionVariable } from "@hyperframes/core/variables";
 
+// Keep "one; display: none" in the variable. Mirroring it verbatim adds a
+// second declaration to the root style and hides the composition.
+export function variableCssValue(value: string | number | boolean | null): string | null {
+  if (value === null || (typeof value === "string" && value.includes(";"))) return null;
+  return String(value);
+}
+
 // Exported so the SDK index can re-export it (kept from #2098's surface).
 export type VariableDecl = { id: string; default?: unknown; [key: string]: unknown };
 

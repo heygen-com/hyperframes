@@ -23,6 +23,7 @@ import {
 import { keyToPath, stylePath } from "./patches.js";
 import { scriptLooksUp } from "./scriptLookups.js";
 import {
+  variableCssValue,
   writeVariableDefault,
   clearVariableDefault,
   writeVariableDeclaration,
@@ -121,6 +122,39 @@ function applyVariableDefault(declEl: Element | null, id: string, newDefault: un
 
 // ─── Patch application ───────────────────────────────────────────────────────
 
+// A save can carry the same text in a paired style override. Filter that
+// copy before applying it so replay order cannot turn words into styles.
+function isOmittedVariableMirror(
+  rootId: string | null,
+  key: string,
+  value: OverrideSet[string],
+  overrides: OverrideSet,
+): boolean {
+  if (!rootId || typeof value !== "string" || variableCssValue(value) !== null) return false;
+  const prefix = `${rootId}.style.--`;
+  if (!key.startsWith(prefix)) return false;
+  const id = key.slice(prefix.length);
+  const declaration = overrides[`varDecl.${id}`];
+  return (
+    overrides[`var.${id}`] === value ||
+    (isRawDeclarationEntry(declaration) && declaration.default === value)
+  );
+}
+
+// Some saves only carry the variable override. Rebuild its CSS mirror
+// using the same rule as direct edits so CSS bindings survive reopening.
+function variableMirrorPatch(
+  rootId: string | null,
+  key: string,
+  value: OverrideSet[string],
+): JsonPatchOp | null {
+  if (!rootId || !key.startsWith("var.") || (value !== null && typeof value === "object"))
+    return null;
+  const path = stylePath(rootId, `--${key.slice("var.".length)}`);
+  const css = variableCssValue(value);
+  return css === null ? { op: "remove", path } : { op: "replace", path, value: css };
+}
+
 /**
  * Replay a stored override-set onto a freshly-parsed base document (T3 init).
  * A null value means the property was explicitly deleted — emit a remove patch
@@ -152,22 +186,13 @@ export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet)
       !isElementSnapshotOverride(key, value)
     )
       continue;
-    if (value === null) {
+    if (value === null || isOmittedVariableMirror(rootId, key, value, overrides)) {
       patches.push({ op: "remove", path });
     } else {
       patches.push({ op: "replace", path, value });
     }
-    // A scalar `var.{id}` override must also restore the `--{id}` CSS custom
-    // prop on the root. Current sessions persist a paired style override, but
-    // sets written before the model/CSS split only carry `var.{id}`; derive the
-    // CSS here so `var(--{id})` bindings rehydrate. Object (font/image) values
-    // are never CSS, so they are skipped.
-    if (rootId && key.startsWith("var.") && value !== null && typeof value !== "object") {
-      const cssPath = stylePath(rootId, `--${key.slice("var.".length)}`);
-      patches.push({ op: "replace", path: cssPath, value: String(value) });
-    } else if (rootId && key.startsWith("var.") && value === null) {
-      patches.push({ op: "remove", path: stylePath(rootId, `--${key.slice("var.".length)}`) });
-    }
+    const mirror = variableMirrorPatch(rootId, key, value);
+    if (mirror) patches.push(mirror);
   }
   applyPatchesToDocument(parsed, patches, { keepScriptTargets: true });
   restoreOverridePositions(parsed, overrides);

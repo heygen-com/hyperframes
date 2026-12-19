@@ -104,6 +104,10 @@ setVariableValue(id: string, value: string | number | boolean | FontValue | Imag
 
 Update a composition variable. Font variables require a `FontValue` object `{ name, source }`; image variables require an `ImageValue` object `{ url, alt?, fit? }`. Scalar variables accept `string | number | boolean`.
 
+The SDK mirrors scalar values to a CSS custom property on the composition root.
+If text contains a semicolon, the SDK saves the full text in the variable and
+removes its CSS mirror so the words cannot change other root styles.
+
 ```typescript
 comp.setVariableValue("brandColor", "#6C5CE7");
 comp.setVariableValue("brandFont", { name: "Inter", source: "https://fonts.googleapis.com/css2?family=Inter" });
