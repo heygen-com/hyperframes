@@ -90,6 +90,31 @@ describe.each([
     expect((await window.close())?.id).toBe(window.id);
   });
 
+  // fails without the fix: a timer late from sleep filed the edit as the turn's, so undoing the turn undid the edit.
+  it("keeps a person's edit out of an idle turn whose timer fires late", async () => {
+    let slept = 0;
+    const { history, write, read } = await project(
+      { "index.html": "a", "notes.html": "n" },
+      { now: () => now() + slept },
+    );
+    await history.beginWindow(agent, "Never closed", { idleMs: 40 });
+    write("index.html", "b");
+    await history.claim(you, "scan", []);
+    slept = MINUTE;
+    write("notes.html", "mine");
+    await vi.waitFor(() => expect(history.list()).not.toHaveLength(0));
+    await history.flush();
+    expect(
+      history.list().map((entry) => [entry.who.kind, entry.files.map((file) => file.path)]),
+    ).toEqual([
+      ["agent", ["index.html"]],
+      ["outside", ["notes.html"]],
+    ]);
+    const turn = history.list().find((entry) => entry.who.kind === "agent")!;
+    expect(await history.undo(turn.id, { who: you })).toMatchObject({ ok: true });
+    expect([read("index.html"), read("notes.html")]).toEqual(["a", "mine"]);
+  });
+
   it("files what changed while closed to an earlier turn by file times alone", async () => {
     const { history, write, projectDir, historyRoot } = await project(
       { "a.html": "a1", "b.html": "b1" },

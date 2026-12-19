@@ -1847,9 +1847,10 @@ class Engine {
     window.idleTimer = setTimeout(
       () => {
         const left = window.idleMs! - (this.now() - (window.lastWriteAt ?? this.now()));
-        if (left > 0) this.endWhenIdle(window, left);
-        // It fires at the deadline, so what its sweep finds was written by then.
-        else this.background(() => this.sweepAndEnd(window, window.lastWriteAt! + window.idleMs!));
+        if (left > 0) return this.endWhenIdle(window, left);
+        // On time, what its sweep finds was written by the deadline. Late (the machine slept), it may be a later edit.
+        const foundBy = left < -RACY_MS ? undefined : window.lastWriteAt! + window.idleMs!;
+        this.background(() => this.sweepAndEnd(window, foundBy));
       },
       Math.min(delay, MAX_TIMER_MS),
     );
