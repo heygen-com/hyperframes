@@ -33,6 +33,7 @@ import {
   declarationElement,
   variableCssValue,
   getElementStyles,
+  isSingleStyleEntry,
   setElementStyles,
   toCamel,
   getOwnText,
@@ -427,7 +428,7 @@ export function applyOp(
   if (gsap !== undefined) return gsap;
   switch (op.type) {
     case "setStyle":
-      return handleSetStyle(parsed, targets(op.target), op.styles);
+      return handleSetStyle(parsed, targets(op.target), { ...op.styles });
     case "setText":
       return handleSetText(parsed, targets(op.target), op.value);
     case "setAttribute":
@@ -471,11 +472,24 @@ export function applyOp(
 
 // ─── Op handlers ────────────────────────────────────────────────────────────
 
+function validateStyles(styles: Record<string, string | null>): CanResult {
+  for (const [prop, value] of Object.entries(styles)) {
+    if (!isSingleStyleEntry(prop, value))
+      return canErr(
+        "E_INVALID_ARGS",
+        `setStyle: expected one CSS property and value for "${prop}".`,
+      );
+  }
+  return CAN_OK;
+}
+
 function handleSetStyle(
   parsed: ParsedDocument,
   ids: HfId[],
   styles: Record<string, string | null>,
 ): MutationResult {
+  const check = validateStyles(styles);
+  if (!check.ok) throw new Error(check.message);
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
@@ -1859,6 +1873,7 @@ export function validateOp(
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "setStyle") return validateStyles(op.styles);
       if (op.type === "removeElement") {
         const protectedIds = ids.filter(
           (id) => resolveRemovable(parsed.document, id, externalRefs) === null,
