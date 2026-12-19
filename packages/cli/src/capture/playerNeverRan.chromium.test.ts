@@ -75,6 +75,20 @@ describe.runIf(executablePath)("a page whose player script never ran", () => {
     ).rejects.toThrow("its script did not load");
   });
 
+  it("throws nothing of its own at a page that sends a bare error event", async () => {
+    const page = await browser.newPage();
+    const thrown: string[] = [];
+    page.on("pageerror", (error) => thrown.push(String(error)));
+    try {
+      await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
+      const bare = `<script>for (const to of [window, document]) to.dispatchEvent(new Event("error"))</script>`;
+      await page.goto(`data:text/html,${encodeURIComponent(bare)}`);
+      expect(thrown).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it("keeps a page's long error to one short line", async () => {
     const broken = `<script ${RUNTIME_BOOTSTRAP_ATTR}="1">throw new Error("a\\n".repeat(9000))</script>`;
     const error = await wait(broken, 30_000).catch((caught: Error) => caught);

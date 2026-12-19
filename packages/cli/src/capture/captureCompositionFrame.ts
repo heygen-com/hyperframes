@@ -337,7 +337,8 @@ export function reportPlayerThatNeverRan(playerScriptAttribute: string): void {
     (event) => {
       if (event.target instanceof Element)
         playerScriptMissing ||= event.target.matches(playerScript);
-      else firstError ||= event.message.replace(/\s+/g, " ").slice(0, 300);
+      else if (typeof event.message === "string")
+        firstError ||= event.message.replace(/\s+/g, " ").slice(0, 300);
     },
     true,
   );
