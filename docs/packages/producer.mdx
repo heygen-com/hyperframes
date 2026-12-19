@@ -54,6 +54,26 @@ const job = createRenderJob({
 });
 ```
 
+## Compile a project
+
+Use `compileProject` to inspect the static HTML, dimensions and media before capture.
+
+```ts
+import { compileProject } from "@hyperframes/producer";
+
+const result = await compileProject("./project", { workDir: "./scratch" });
+console.log(result.width, result.height, result.staticDuration);
+```
+
+Choose a fresh directory under an existing parent for each call. The producer writes
+compiled files and downloads there. Remove it after you finish using its assets,
+including after a failed compile. Pass `entryFile` to change the default `index.html`,
+`variables` for composition overrides and `abortSignal` to cancel.
+
+This runs the static stage with system font capture disabled and fails on font
+fetch errors. It skips browser probing, frame capture and encoding. Dynamic timing
+may still need resolution. Treat the returned HTML as executable project content.
+
 ## Choose an output
 
 | Format | Best for | Audio |

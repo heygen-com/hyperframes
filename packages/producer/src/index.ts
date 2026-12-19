@@ -70,6 +70,9 @@ export {
   type RenderObservationStatus,
 } from "./services/render/observability.js";
 
+export { compileProject, type CompileProjectOptions } from "./services/compileProject.js";
+export type { CompiledComposition } from "./services/htmlCompiler.js";
+
 // ── HTML asset localization ─────────────────────────────────────────────────
 // Rewrite remote <img>/<video>/<audio>/@font-face to same-origin local paths
 // before capture. Shared by render and `validate` so both resolve assets alike.
