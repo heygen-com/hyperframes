@@ -171,26 +171,37 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     30_000,
   );
 
-  it("ends the probe a still starts with, and settles once it has closed", async () => {
-    const { dir, video } = project();
+  /** Runs `ask` with an ffprobe that holds `file` open until it is ended, and waits until it holds it. */
+  async function whileProbing<T>(
+    file: string,
+    dir: string,
+    ask: () => Promise<T>,
+  ): Promise<{ asked: Promise<T> }> {
     const slow = join(tmp(), "ffprobe");
-    writeFileSync(slow, `#!/bin/sh\nexec 3<"${video}"\nexec sleep 25\n`, { mode: 0o755 });
+    writeFileSync(slow, `#!/bin/sh\nexec 3<"${file}"\nexec sleep 25\n`, { mode: 0o755 });
     vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", slow);
     clearFfBinaryLookupCache();
+    const asked = ask();
+    void asked.catch(() => undefined);
+    await vi.waitFor(() => expect(openIn(dir)).toContain(file), { timeout: 10_000, interval: 5 });
+    return { asked };
+  }
+
+  const unstubProbe = () => (vi.unstubAllEnvs(), clearFfBinaryLookupCache());
+
+  it("ends the probe a still starts with, and settles once it has closed", async () => {
+    const { dir, video } = project();
     try {
-      const asked = outcome(resolveStill(dir, video, 13.5));
-      await vi.waitFor(() => expect(openIn(dir)).toContain(video), {
-        timeout: 15_000,
-        interval: 5,
-      });
+      const { asked } = await whileProbing(video, dir, () =>
+        outcome(resolveStill(dir, video, 13.5)),
+      );
 
       await releaseProjectFiles(dir);
 
       expect(openIn(dir)).toEqual([]);
       expect(await asked).toBe("ended");
     } finally {
-      vi.unstubAllEnvs();
-      clearFfBinaryLookupCache();
+      unstubProbe();
     }
   }, 15_000);
 
@@ -347,6 +358,20 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     expect(openIn(dir)).toEqual([]);
     expect(await drawn).toBe("ended");
   }, 30_000);
+
+  it("ends the probe a sound stream starts with, and answers that it ended", async () => {
+    const { dir, bed, ask } = soundProject();
+    try {
+      const { asked } = await whileProbing(bed, dir, () => ask("pcm/bed.wav?rate=48000"));
+
+      await releaseProjectFiles(dir);
+
+      expect(openIn(dir)).toEqual([]);
+      expect((await asked).status).toBe(499);
+    } finally {
+      unstubProbe();
+    }
+  }, 15_000);
 
   it("ends the sound reads still waiting for a slot", async () => {
     const { dir, bed, ask } = soundProject();
