@@ -19,6 +19,9 @@ import { waitForTestCondition } from "../utils/processTestUtils.js";
 import { stagePublishFiles, type StagedFile } from "../utils/publishProject.js";
 import { ZIP_BUDGET_BYTES, zipWithinUploadLimit } from "./cloudArchive.js";
 
+const LOADS_THE_PRODUCER_MS = 90_000;
+vi.setConfig({ testTimeout: LOADS_THE_PRODUCER_MS });
+
 function project(size = ZIP_BUDGET_BYTES) {
   const dir = mkdtempSync(join(tmpdir(), "hf-large-zip-"));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -102,7 +105,14 @@ async function zippingCli(phase: "writing" | "zipped") {
   }, 60_000);
   expect(existsSync(done)).toBe(phase === "zipped");
   expect(uploads()).toHaveLength(1);
-  return { child, ended, temp, uploads, finished: () => existsSync(done) };
+  return {
+    child,
+    ended,
+    temp,
+    uploads,
+    finished: () => existsSync(done),
+    failure: () => existsSync(`${done}.failed`),
+  };
 }
 
 // Windows has no stop signal to send: its process.kill ends a process outright, the case after this one.
@@ -111,17 +121,14 @@ describe.skipIf(process.platform === "win32")("a CLI stopped with its zip on dis
     ["SIGTERM", "writing", 143],
     ["SIGINT", "writing", 130],
     ["SIGTERM", "zipped", 143],
-  ] as const)(
-    "%s while %s removes the folder",
-    async (signal, phase, code) => {
-      const { child, ended, uploads, finished } = await zippingCli(phase);
-      child.kill(signal);
-      expect(await ended).toEqual([code, null]);
-      expect(uploads()).toEqual([]);
-      expect(finished(), "a stopped zip is not finished first").toBe(phase === "zipped");
-    },
-    90_000,
-  );
+  ] as const)("%s while %s removes the folder", async (signal, phase, code) => {
+    const { child, ended, uploads, finished, failure } = await zippingCli(phase);
+    child.kill(signal);
+    expect(await ended).toEqual([code, null]);
+    expect(uploads()).toEqual([]);
+    expect(failure(), "a stop is not reported as a failure").toBe(false);
+    expect(finished(), "a stopped zip is not finished first").toBe(phase === "zipped");
+  });
 });
 
 it("removes the folder of a killed CLI before the next zip, and leaves a running one's", async () => {
@@ -140,4 +147,4 @@ it("removes the folder of a killed CLI before the next zip, and leaves a running
   await ended;
   await zipAgain();
   expect(uploads()).toEqual([]);
-}, 90_000);
+});

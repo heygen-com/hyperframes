@@ -106,6 +106,7 @@ describe("cleanLeftovers", () => {
     const oldDebug = plant(join(scratch, "debug"), JOB, undefined, true);
     const windowsLeftover = plant(join(scratch, "tmp"), "hf-render-Qw12Er", dead);
     const cloudUpload = plant(join(scratch, "tmp"), "hf-cloud-Qw12Er", dead);
+    const ownCloudFolder = plant(join(scratch, "tmp"), "hf-cloud-backup", undefined, true);
     const live = plant(renders, `work-${JOB}-Ll0000`, liveRender.pid);
     const freshOwnerless = plant(renders, `work-${JOB}-Ff0000`);
     const userFolder = plant(renders, "work-in-progress", undefined, true);
@@ -121,6 +122,7 @@ describe("cleanLeftovers", () => {
     expect(existsSync(abandoned)).toBe(true);
 
     await run({ global: true });
+    expect(existsSync(ownCloudFolder)).toBe(true);
     expect(readdirSync(renders).sort()).toEqual(
       ["final.mp4", live, freshOwnerless, userFolder].map((path) => basename(path)).sort(),
     );

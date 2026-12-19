@@ -106,25 +106,28 @@ async function openZipDir() {
   const [{ registerBrowserSessionCleanup }, { createOwnedRenderDir, reclaimAbandonedRenderDirs }] =
     await Promise.all([import("../browser/launch.js"), loadProducer()]);
   reclaimAbandonedRenderDirs(tmpdir(), { names: CLOUD_ZIP_DIR });
-  const dir = createOwnedRenderDir(join(tmpdir(), "hf-cloud-"));
-  const path = join(dir, "project.zip");
   const stop = new AbortController();
+  let dir: string | undefined;
   let writing: Promise<void> | undefined;
+  const cleanup = () => {
+    forget();
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  };
   const forget = registerBrowserSessionCleanup(async () => {
     stop.abort();
     await Promise.allSettled([writing]);
     cleanup();
   });
-  const cleanup = () => {
-    forget();
-    rmSync(dir, { recursive: true, force: true });
+  dir = createOwnedRenderDir(join(tmpdir(), "hf-cloud-"));
+  const path = join(dir, "project.zip");
+  const write = async (files: Map<string, StagedFile>, limit: number) => {
+    writing = writeArchive(files, path, limit, stop.signal);
+    await Promise.allSettled([writing]);
+    // A stopped CLI is on its way out: its own abort is not a failure to report.
+    if (stop.signal.aborted) await new Promise<never>(() => {});
+    await writing;
   };
-  return {
-    path,
-    cleanup,
-    write: (files: Map<string, StagedFile>, limit: number) =>
-      (writing = writeArchive(files, path, limit, stop.signal)),
-  };
+  return { path, cleanup, write };
 }
 
 export async function zipWithinUploadLimit(

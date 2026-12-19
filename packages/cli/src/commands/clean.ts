@@ -243,12 +243,13 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
     dryRun: options.dryRun,
     result: { removed: [], alsoReclaimable: [], errors: [] },
   };
-  const dropAbandoned = (what: string, parent: string, scope: CleanScope, names?: RegExp) => {
-    for (const dir of listAbandonedRenderDirs(parent, {
-      ownerlessIdleMs: OWNERLESS_IDLE_MS,
-      names,
-    }))
-      drop(sweep, what, dir, scope);
+  const dropAbandoned = (
+    what: string,
+    parent: string,
+    scope: CleanScope,
+    options: { names?: RegExp; ownerlessIdleMs?: number } = { ownerlessIdleMs: OWNERLESS_IDLE_MS },
+  ) => {
+    for (const dir of listAbandonedRenderDirs(parent, options)) drop(sweep, what, dir, scope);
   };
 
   const project = realDir(options.projectDir);
@@ -277,13 +278,11 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   const temp = realDir(tempDir);
   if (temp !== project && !otherProjects.has(temp))
     dropAbandoned("Render leftovers", temp, "global");
-  dropAbandoned("Cloud upload leftovers", temp, "global", CLOUD_ZIP_DIR);
-  dropAbandoned(
-    "Debug renders",
-    options.debugDir ?? resolveRenderDebugDir(),
-    "global",
-    RENDER_JOB_DIR,
-  );
+  dropAbandoned("Cloud upload leftovers", temp, "global", { names: CLOUD_ZIP_DIR });
+  dropAbandoned("Debug renders", options.debugDir ?? resolveRenderDebugDir(), "global", {
+    names: RENDER_JOB_DIR,
+    ownerlessIdleMs: OWNERLESS_IDLE_MS,
+  });
   await attempt(sweep, () => sweepGoneHistories(sweep, historyRoot, tempDir));
   await attempt(sweep, () => sweepExtractCache(sweep));
   return sweep.result;
