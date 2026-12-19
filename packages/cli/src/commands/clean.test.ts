@@ -105,6 +105,7 @@ describe("cleanLeftovers", () => {
     const beforeOwners = plant(renders, `work-${JOB}-Oo0000`, undefined, true);
     const oldDebug = plant(join(scratch, "debug"), JOB, undefined, true);
     const windowsLeftover = plant(join(scratch, "tmp"), "hf-render-Qw12Er", dead);
+    const cloudUpload = plant(join(scratch, "tmp"), "hf-cloud-Qw12Er", dead);
     const live = plant(renders, `work-${JOB}-Ll0000`, liveRender.pid);
     const freshOwnerless = plant(renders, `work-${JOB}-Ff0000`);
     const userFolder = plant(renders, "work-in-progress", undefined, true);
@@ -114,7 +115,7 @@ describe("cleanLeftovers", () => {
 
     const listed = await run({ dryRun: true, global: true });
     expect(listed.removed.map((item) => item.path).sort()).toEqual(
-      [abandoned, staging, beforeOwners, oldDebug, windowsLeftover].sort(),
+      [abandoned, staging, beforeOwners, oldDebug, windowsLeftover, cloudUpload].sort(),
     );
     expect(listed.removed.every((item) => item.bytes >= 1000)).toBe(true);
     expect(existsSync(abandoned)).toBe(true);

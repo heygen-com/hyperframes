@@ -18,6 +18,7 @@ import {
   reclaimUncopiedBlobs,
   type ProjectHistoryRecord,
 } from "@hyperframes/studio-server";
+import { CLOUD_ZIP_DIR } from "../cloud/cloudArchive.js";
 import type { Example } from "./_examples.js";
 import { c } from "../ui/colors.js";
 import { formatBytes } from "../ui/format.js";
@@ -276,6 +277,7 @@ export async function cleanLeftovers(options: CleanOptions): Promise<CleanResult
   const temp = realDir(tempDir);
   if (temp !== project && !otherProjects.has(temp))
     dropAbandoned("Render leftovers", temp, "global");
+  dropAbandoned("Cloud upload leftovers", temp, "global", CLOUD_ZIP_DIR);
   dropAbandoned(
     "Debug renders",
     options.debugDir ?? resolveRenderDebugDir(),
