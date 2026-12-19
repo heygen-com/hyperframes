@@ -980,6 +980,19 @@ describe("<hyperframes-slideshow> presenter mode", () => {
     });
   });
 
+  it("finds a slide's video inside the film's frame, whose elements have their own classes", () => {
+    const { el, video } = makeMediaSyncedEl("presenter");
+    const scene = video.ownerDocument.createElement("div");
+    scene.setAttribute("data-composition-id", "intro");
+    video.replaceWith(scene);
+    scene.append(video);
+    vi.stubGlobal("HTMLVideoElement", class {});
+    const found = el.findSceneVideo("intro");
+    vi.unstubAllGlobals();
+    el.remove();
+    expect(found).toBe(video);
+  });
+
   it("audience mode: keeps remote media muted during subsequent time sync", async () => {
     const presenterChannel = new BroadcastChannel(slideshowChannelName());
     const { el, video, key } = makeMediaSyncedEl("audience");

@@ -1262,8 +1262,8 @@ export class HyperframesSlideshow extends HTMLElement {
   private findSceneVideo(safeId: string): HTMLVideoElement | null {
     for (const player of this.mediaPlayerElements()) {
       const doc = this.playerFrameDocument(player);
-      const video = doc?.querySelector(`[data-composition-id="${safeId}"] video`) ?? null;
-      if (video instanceof HTMLVideoElement) return video;
+      const video = doc?.querySelector<HTMLVideoElement>(`[data-composition-id="${safeId}"] video`);
+      if (video) return video;
     }
     return null;
   }
