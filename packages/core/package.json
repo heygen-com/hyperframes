@@ -152,6 +152,12 @@
       "import": "./src/failedResponse.ts",
       "types": "./src/failedResponse.ts"
     },
+    "./page-progress": {
+      "bun": "./src/pageProgress.ts",
+      "node": "./dist/pageProgress.js",
+      "import": "./src/pageProgress.ts",
+      "types": "./src/pageProgress.ts"
+    },
     "./terminal-text": {
       "bun": "./src/terminalText.ts",
       "node": "./dist/terminalText.js",
@@ -930,6 +936,11 @@
         "import": "./dist/failedResponse.js",
         "types": "./dist/failedResponse.d.ts",
         "default": "./dist/failedResponse.js"
+      },
+      "./page-progress": {
+        "import": "./dist/pageProgress.js",
+        "types": "./dist/pageProgress.d.ts",
+        "default": "./dist/pageProgress.js"
       },
       "./terminal-text": {
         "import": "./dist/terminalText.js",

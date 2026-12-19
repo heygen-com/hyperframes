@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { describe, it } from "node:test";
+import { build } from "esbuild";
 import {
   checkDockerfileWorkspaces,
   findRuntimeWorkspaceDirectories,
@@ -66,6 +68,30 @@ function dockerfile({
     ...builds.map((directory) => `RUN bun run --cwd packages/${directory} build`),
   ].join("\n");
 }
+
+// fails without the fix: the launch arguments reached core's main entry, whose generated files the image lacks.
+describe("the image's BeginFrame check", () => {
+  it("builds Chrome's arguments without core's main entry", async () => {
+    const { metafile } = await build({
+      absWorkingDir: join(import.meta.dirname, "../.."),
+      entryPoints: ["packages/engine/src/services/browserManager.ts"],
+      bundle: true,
+      write: false,
+      metafile: true,
+      platform: "node",
+      format: "esm",
+      conditions: ["bun"],
+      external: ["puppeteer-core"],
+      logLevel: "silent",
+    });
+    const importers = Object.entries(metafile.inputs)
+      .filter(([, { imports }]) =>
+        imports.some(({ path }) => path === "packages/core/src/index.ts"),
+      )
+      .map(([path]) => path);
+    assert.deepEqual(importers, []);
+  });
+});
 
 describe("GCP Cloud Run Dockerfile workspace checker", () => {
   it("accepts the repository Dockerfile", () => {
