@@ -1,5 +1,6 @@
+import { sameFile as sameFileId } from "@hyperframes/core/file-id";
 import { lstat, readdir, stat } from "node:fs/promises";
-import { lstatSync, statSync, unlinkSync, type Stats } from "node:fs";
+import { lstatSync, statSync, unlinkSync, type BigIntStats, type Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
 import { copyLockOwners, processIsAlive } from "./proxyLock.js";
@@ -164,11 +165,11 @@ const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
     : !ownership.protectedPaths.has(entry.path);
 
 type Outcome = "removed" | "kept" | "gone" | "moved";
-type Folder = { path: string; dev: number; ino: number };
+type Folder = { path: string; found: BigIntStats };
 
-const isSameFolder = ({ path, dev, ino }: Folder): boolean => {
-  const now = lstatSync(path, { throwIfNoEntry: false });
-  return !!now?.isDirectory() && now.dev === dev && now.ino === ino;
+const isSameFolder = ({ path, found }: Folder): boolean => {
+  const now = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+  return !!now?.isDirectory() && sameFileId(now, found);
 };
 
 /** The last checks and the removal run as one synchronous step, so nothing can change between them. */
@@ -256,12 +257,12 @@ export async function cleanupProxyCache(
   }
   sweeping = true;
   try {
-    const found = await lstat(cacheDir).catch(missingAsUndefined);
+    const found = await lstat(cacheDir, { bigint: true }).catch(missingAsUndefined);
     if (!found?.isDirectory()) {
       return { removed: [], bytesBefore: 0, bytesAfter: 0, skipped: false };
     }
     const staleTempMs = options.staleTempMs ?? defaults.staleTempMs;
-    const folder = { path: cacheDir, dev: found.dev, ino: found.ino };
+    const folder = { path: cacheDir, found };
     const files = await readCacheFiles(cacheDir).catch((error: unknown) => {
       if (isSameFolder(folder)) throw error;
       return null;

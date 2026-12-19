@@ -251,7 +251,6 @@ function unchangedRun(project: string, run: SnapshotRun): boolean {
 
 export interface SnapshotRun {
   path: string;
-  /** null on a disk with no file ids: such a run is never removed. */
   id: string | null;
   mtimeNs: bigint;
 }

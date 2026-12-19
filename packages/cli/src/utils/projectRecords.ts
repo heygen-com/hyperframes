@@ -1,3 +1,4 @@
+import { sameFile } from "@hyperframes/core/file-id";
 import {
   closeSync,
   constants,
@@ -59,11 +60,9 @@ function recordsDir(projectDir: string, name: string, create = false): string | 
 const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 
 function plainFileAt(fd: number, path: string) {
-  const stats = fstatSync(fd);
-  const named = lstatSync(path);
-  return stats.isFile() && named.isFile() && named.ino === stats.ino && named.dev === stats.dev
-    ? stats
-    : null;
+  const stats = fstatSync(fd, { bigint: true });
+  const named = lstatSync(path, { bigint: true });
+  return stats.isFile() && named.isFile() && sameFile(named, stats) ? stats : null;
 }
 
 const readPlainTail = plainTailSync;
@@ -129,7 +128,7 @@ export function appendRecord(projectDir: string, name: string, data: string): bo
     return false;
   }
   try {
-    if ((plainFileAt(fd, path)?.nlink ?? 2) > 1) return false;
+    if ((plainFileAt(fd, path)?.nlink ?? 2n) > 1n) return false;
     writeSync(fd, data);
     return true;
   } catch {
