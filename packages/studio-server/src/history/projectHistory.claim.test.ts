@@ -10,6 +10,7 @@ import {
   createHistoryHarness,
   dragDuringTurn,
   inside,
+  pause,
   undoNewest,
   you,
 } from "./__fixtures__/projectHistoryHarness";
@@ -626,6 +627,198 @@ describe("claim: a writer that records after writing", () => {
       entry: { label: "Undid: Changed outside the app" },
     });
     expect([read("index.html"), read("r.js")]).toEqual(["B", "1"]);
+  });
+
+  describe("a step held open until its own close", () => {
+    async function dropping(options = {}) {
+      const held = await project({ "index.html": "A", "r.js": "1" }, options);
+      const { history, write } = held;
+      const claim = (path: string, before?: string, whole?: true) =>
+        history.claim(you, "Dropped", [path], {
+          coalesceKey: "drop",
+          ...(whole && { whole }),
+          ...(before && { overwrote: { [path]: fileContentVersion(before) } }),
+        });
+      write("clip.mp4", "media");
+      await claim("clip.mp4", undefined, true);
+      const close = () => history.claim(you, "Dropped", [], { coalesceKey: "drop" });
+      const save = async (before: string, after: string) => {
+        write("index.html", after);
+        await claim("index.html", before);
+      };
+      return { ...held, close, save, claim };
+    }
+    const labels = (history: { list(): { label: string }[] }) =>
+      history.list().map((entry) => entry.label);
+
+    it("stays whole, and is the newest, when another file changes meanwhile", async () => {
+      const { history, write, read, has, close, save } = await dropping();
+      write("r.js", "2");
+      await save("A", "B");
+      write("r.js", "3");
+      await close();
+
+      expect(await history.step("back", you)).toMatchObject({ entry: { label: "Undid: Dropped" } });
+      expect([read("index.html"), has("clip.mp4")]).toEqual(["A", false]);
+      expect(labels(history).filter((label) => label === "Dropped")).toHaveLength(1);
+    });
+
+    it("stays whole when the other change is filed on its own in the middle", async () => {
+      const { history, write, close, save } = await dropping({ maxGroupMs: 20 });
+      write("r.js", "2");
+      history.noteChange("r.js");
+      await vi.waitFor(() => expect(labels(history)).toEqual(["Changed outside the app"]));
+      await save("A", "B");
+      await close();
+      expect(labels(history)).toEqual(["Changed outside the app", "Dropped"]);
+    });
+
+    it("stays whole past the quiet time and a claim of nothing that does not name it", async () => {
+      const { history, close, save } = await dropping({ quietMs: 20 });
+      await save("A", "B");
+      await history.claim(you, "Edited in Studio", []);
+      await pause(60);
+      await save("B", "C");
+      await close();
+      expect(labels(history)).toEqual(["Dropped"]);
+    });
+
+    it("takes its own save however late the claim of it comes", async () => {
+      const { history, write, read, has, close, claim } = await dropping({ quietMs: 20 });
+      write("index.html", "B");
+      write("r.js", "2");
+      for (const path of ["index.html", "r.js"]) history.noteChange(path);
+      await pause(100);
+      await claim("index.html", "A");
+      await close();
+      expect(labels(history)).toEqual(["Changed outside the app", "Dropped"]);
+      expect(await history.step("back", you)).toMatchObject({ ok: true });
+      expect([read("index.html"), has("clip.mp4"), read("r.js")]).toEqual(["A", false, "2"]);
+    });
+
+    it("leaves nothing unfiled when it ends at a write to its own file", async () => {
+      const { history, write, save } = await dropping({ quietMs: 20 });
+      await save("A", "B");
+      write("index.html", "C");
+      history.noteChange("index.html");
+      await pause(60);
+      await history.claim(you, "Edited in Studio", [], { coalesceKey: "drop" });
+      await vi.waitFor(() =>
+        expect(labels(history)).toEqual(["Dropped", "Changed outside the app"]),
+      );
+    });
+
+    it("stays whole when an agent's turn opens and writes other files", async () => {
+      const { history, write, read, close, save } = await dropping();
+      const turn = await history.beginWindow(agent, "Agent turn");
+      write("r.js", "2");
+      await save("A", "B");
+      await close();
+      await turn.close();
+      expect(labels(history).filter((label) => label === "Dropped")).toHaveLength(1);
+      expect(await history.step("back", you)).toMatchObject({ entry: { label: "Undid: Dropped" } });
+      expect([read("index.html"), read("r.js")]).toEqual(["A", "2"]);
+    });
+
+    it("takes its own save when an agent's turn opens before the claim of it", async () => {
+      const { history, write, read, has, close, claim } = await dropping();
+      write("index.html", "B");
+      const turn = await history.beginWindow(agent, "Agent turn");
+      await claim("index.html", "A");
+      await close();
+      await turn.close();
+      expect(labels(history)).toEqual(["Dropped"]);
+      expect(await history.step("back", you)).toMatchObject({ ok: true });
+      expect([read("index.html"), has("clip.mp4")]).toEqual(["A", false]);
+    });
+
+    it("keeps write order when that turn changes a file an unclaimed write left", async () => {
+      const { history, write, read, close } = await dropping();
+      write("r.js", "2");
+      const turn = await history.beginWindow(agent, "Agent turn");
+      write("r.js", "3");
+      await turn.close();
+      await close();
+      expect(labels(history)).toEqual(["Changed outside the app", "Agent turn", "Dropped"]);
+      for (const expected of ["3", "2", "1"]) {
+        expect(await undoNewest(history)).toMatchObject({ ok: true });
+        expect(read("r.js")).toBe(expected);
+      }
+    });
+
+    it("keeps write order when a second turn cuts the first", async () => {
+      const { history, write, read, close } = await dropping();
+      write("r.js", "2");
+      const first = await history.beginWindow(agent, "First turn");
+      write("r.js", "3");
+      const second = await history.beginWindow(agent, "Second turn");
+      await second.close();
+      await first.close();
+      await close();
+      expect(labels(history)).toEqual(["Changed outside the app", "First turn", "Dropped"]);
+      expect(await undoNewest(history)).toMatchObject({ ok: true });
+      for (const expected of ["2", "1"]) {
+        expect(await undoNewest(history)).toMatchObject({ ok: true });
+        expect(read("r.js")).toBe(expected);
+      }
+    });
+
+    it("stays whole when an agent's turn ends meanwhile", async () => {
+      const { history, write, close, save } = await dropping();
+      const turn = await history.beginWindow(agent, "Agent turn");
+      write("r.js", "2");
+      await turn.close();
+      await save("A", "B");
+      await close();
+      expect(labels(history)).toEqual(["Agent turn", "Dropped"]);
+    });
+
+    it("Cmd+Z before its close takes it, not the other file's change", async () => {
+      const { history, write, read, save } = await dropping();
+      await save("A", "B");
+      write("r.js", "2");
+      history.noteChange("r.js");
+      await history.claim(you, "look", []);
+      expect(history.next("back", you)?.label).toBe("Dropped");
+      expect(await history.step("back", you)).toMatchObject({ entry: { label: "Undid: Dropped" } });
+      expect([read("index.html"), read("r.js")]).toEqual(["A", "2"]);
+    });
+
+    it("ends where someone else changed a file it holds, so undoing walks back in order", async () => {
+      const { history, write, read, close, save } = await dropping();
+      await save("A", "B");
+      write("index.html", "C");
+      await history.claim(you, "look", []);
+      await save("C", "D");
+      await close();
+      await history.flush();
+      for (const expected of ["C", "B", "A"]) {
+        expect(await undoNewest(history)).toMatchObject({ ok: true });
+        expect(read("index.html")).toBe(expected);
+      }
+    });
+
+    it("is only what asks for it: a gesture with no idle time ends at a claim of nothing", async () => {
+      const { history, write } = await project({ "index.html": "A" });
+      write("index.html", "B");
+      await history.claim(you, "Dragged Title", ["index.html"], {
+        coalesceKey: "drag",
+        idleMs: Infinity,
+        overwrote: { "index.html": fileContentVersion("A") },
+      });
+      await history.claim(you, "Edited in Studio", []);
+      expect(labels(history)).toEqual(["Dragged Title"]);
+    });
+
+    it("ends when the person makes another edit", async () => {
+      const { history, write, save } = await dropping();
+      await save("A", "B");
+      write("r.js", "2");
+      await history.claim(you, "Moved Title", ["r.js"], {
+        overwrote: { "r.js": fileContentVersion("1") },
+      });
+      expect(labels(history)).toEqual(["Dropped", "Moved Title"]);
+    });
   });
 
   it("Cmd+Z names a window the person has open and reverts its writes", async () => {
