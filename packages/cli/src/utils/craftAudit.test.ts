@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   auditCraft,
   detectDeadStretches,
@@ -650,8 +650,10 @@ describe("text_below_floor", () => {
 });
 
 describe("first_frame_empty", () => {
-  it("warns when frame 0 paints nothing but the background", () => {
-    const findings = detectFirstFrameEmpty([
+  const sees = (look: "stage" | "plain" | "content") => vi.fn(async () => look);
+
+  it("warns when frame 0 paints nothing but the background", async () => {
+    const findings = await detectFirstFrameEmpty([
       frameAt(0, [], { painted: false }),
       frameAt(0.125, []),
     ]);
@@ -660,15 +662,40 @@ describe("first_frame_empty", () => {
     expect(findings[0]?.message).toContain("references/review.md");
   });
 
-  it("names the element covering frame 0, even when content is painted beneath it", () => {
-    const findings = detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
+  it("names the element covering frame 0, even when content is painted beneath it", async () => {
+    const findings = await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.message).toContain("covered by #bg-rect");
   });
 
-  it("does not warn when the title is already on screen at 0 s", () => {
-    expect(detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
-    expect(detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  it("does not warn when the title is already on screen at 0 s", async () => {
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  });
+
+  it("lets the rendered frame 0 overrule the page sample when it shows content", async () => {
+    const look = sees("content");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], look)).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#shade" })], look)).toEqual(
+      [],
+    );
+    expect(look).toHaveBeenCalledWith(0);
+  });
+
+  it("still warns when the rendered frame 0 is the bare stage or a plain backdrop", async () => {
+    const bare = await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], sees("stage"));
+    expect(bare[0]?.message).toContain("only the background");
+    const flat = await detectFirstFrameEmpty(
+      [frameAt(0, [], { coveredBy: "#card" })],
+      sees("plain"),
+    );
+    expect(flat[0]?.message).toContain("covered by #card");
+  });
+
+  it("reads no frame when the page sample already shows content", async () => {
+    const look = sees("stage");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })], look)).toEqual([]);
+    expect(look).not.toHaveBeenCalled();
   });
 });
 

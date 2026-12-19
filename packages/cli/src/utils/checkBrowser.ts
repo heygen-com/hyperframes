@@ -43,6 +43,7 @@ import {
   createFrameComparer,
   cropFrame,
   framePixels,
+  hasEdges,
   isOneColor,
   type FramePixels,
 } from "./framePixels.js";
@@ -1466,13 +1467,16 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion, held),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageIsEmpty: async (capture) => {
+    stageLook: async (capture, onlyStage) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
-      return color !== null && isOneColor(framePixels(await capture()), color);
+      if (color === null && onlyStage) return "content";
+      const pixels = framePixels(await capture());
+      if (color !== null && isOneColor(pixels, color)) return "stage";
+      return hasEdges(pixels) ? "content" : "plain";
     },
   });
 }
