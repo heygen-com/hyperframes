@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime, seekMediaElement } from "./mediaClock";
 
@@ -111,7 +111,7 @@ describe("media currentTime writers", () => {
     });
 
   it("seek the film's videos through seekMediaElement", () => {
-    const soundOnlyOrAlreadyPlayed = [
+    const mayWriteDirectly = [
       "mediaClock.ts",
       "scrubAudio.ts",
       "webAudioTransport.ts",
@@ -121,7 +121,7 @@ describe("media currentTime writers", () => {
     const direct = sources(join(packages, "core/src/runtime")).filter(
       (file) =>
         /\.currentTime\s*=\s*mediaElementTime\(/.test(readFileSync(file, "utf8")) &&
-        !soundOnlyOrAlreadyPlayed.some((name) => file.endsWith(`/${name}`)),
+        !mayWriteDirectly.includes(basename(file)),
     );
     expect(direct).toEqual([]);
   });
