@@ -2,6 +2,7 @@ import type { ExpectedOutputDimensions } from "./render/outputDimensions.js";
 import {
   DISABLE_FRAME_RATE_LIMIT_FLAG,
   audioFailureDiagnostics,
+  CaptureFailure,
   cpuBudget,
   type VideoEncoderSettings,
   isPageBusyOnly,
@@ -1436,6 +1437,22 @@ function countFrameRanges(ranges: FrameRange[]): number {
   return ranges.reduce((sum, range) => sum + (range.endFrame - range.startFrame), 0);
 }
 
+/** Puts the frames of the worker that stopped the pool first: a page stuck there fails before the rest is redone. */
+function stoppedWorkerFirst(ranges: FrameRange[], error: unknown, rangeStart: number) {
+  const cause = error instanceof Error ? error.cause : undefined;
+  const worker = cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
+  if (!worker) return ranges;
+  const clip = (from: number, to: number) =>
+    ranges
+      .map((range) => ({
+        startFrame: Math.max(range.startFrame, from),
+        endFrame: Math.min(range.endFrame, to),
+      }))
+      .filter((range) => range.startFrame < range.endFrame);
+  const [from, to] = [worker.startFrame - rangeStart, worker.endFrame - rangeStart];
+  return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
+}
+
 /** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
 let nextCaptureAttemptDir = 0;
 
@@ -1729,14 +1746,14 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         options.log.warn(
           "[Render] The composition's script kept the page busy beside other browsers; retrying missing frames with one worker.",
           {
-            fromWorkers: currentWorkers,
+            fromWorkers: poolTasks.length,
             toWorkers: 1,
             missingFrames: remainingCount,
             error: failure.message,
           },
         );
         currentWorkers = 1;
-        missingRanges = remaining;
+        missingRanges = stoppedWorkerFirst(remaining, error, rangeStart);
         attempt++;
         continue;
       }

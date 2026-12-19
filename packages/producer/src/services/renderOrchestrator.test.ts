@@ -519,10 +519,12 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
   async function capture(
     firstStop: Error,
     secondStop?: Error,
-    pool: { workers: number; allowRetry: boolean; runs?: number } = {
-      workers: 4,
-      allowRetry: true,
-    },
+    pool: {
+      workers: number;
+      allowRetry: boolean;
+      rangeStart?: number;
+      onCall?: (call: number, tasks: unknown[]) => void;
+    } = { workers: 4, allowRetry: true },
   ) {
     const workDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-frames-"));
@@ -531,11 +533,12 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
       const call = vi.mocked(executeParallelCapture).mock.calls.length;
       if (call === 2 && secondStop) throw secondStop;
-      if (pool.runs) tasks.splice(pool.runs);
+      pool.onCall?.(call, tasks);
       for (const task of tasks) {
         const end = call === 1 ? task.startFrame + 3 : task.endFrame;
         for (let frame = task.startFrame; frame < end; frame++) {
-          writeFileSync(join(framesDir, formatCaptureFrameName(frame, "jpg")), "captured-frame");
+          const name = formatCaptureFrameName(frame - (pool.rangeStart ?? 0), "jpg");
+          writeFileSync(join(framesDir, name), "captured-frame");
         }
       }
       if (call === 1) throw firstStop;
@@ -549,6 +552,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
         totalFrames: 24,
         initialWorkerCount: pool.workers,
         allowRetry: pool.allowRetry,
+        frameRangeStart: pool.rangeStart,
         frameExt: "jpg",
         captureOptions: {} as CaptureOptions,
         createBeforeCaptureHook: () => null,
@@ -674,6 +678,57 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     );
   });
 
+  // Guards: a page stuck for good redoing every other missing frame before it fails again.
+  it("starts the one-browser retry at the busy worker's frames", async () => {
+    const worker = new CaptureFailure({
+      kind: "authoring",
+      message: "busy",
+      cause: new PageScriptBusyError(45_000),
+      workerDiagnostics: [
+        { workerId: 1, framesCaptured: 0, startFrame: 110, endFrame: 112, lines: [] },
+      ],
+    });
+    const busy = new CaptureFailure({
+      kind: "authoring",
+      message: "[Parallel] Capture failed: Worker 1: busy",
+      cause: worker,
+    });
+    const { outcome, retryBatches } = await capture(busy, undefined, {
+      workers: 4,
+      allowRetry: true,
+      rangeStart: 100,
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.flat()).toEqual([
+      [110, 112],
+      [103, 106],
+      [109, 110],
+      [115, 118],
+      [121, 124],
+    ]);
+  });
+
+  it("does not retry a page busy alone in a later batch of a retry", async () => {
+    const timeout = new CaptureFailure({
+      kind: "protocol_timeout",
+      message: "[Parallel] Capture failed: Worker 0: timed out",
+    });
+    const busy = busyPool();
+    const { outcome, retryBatches } = await capture(timeout, undefined, {
+      workers: 4,
+      allowRetry: true,
+      onCall: (call, tasks) => {
+        if (call !== 3) return;
+        tasks.splice(1);
+        throw busy;
+      },
+    });
+
+    expect(outcome).toBe(busy);
+    expect(retryBatches).toHaveLength(2);
+  });
+
   it("fails when the page is still busy with one browser", async () => {
     const alone = busyPool();
     const { outcome, retryBatches } = await capture(busyPool(), alone);
@@ -686,7 +741,15 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     ["another worker failed of something else", false, { workers: 4, allowRetry: true }],
     ["one browser was busy on its own", true, { workers: 1, allowRetry: true }],
     ["retries are not allowed", true, { workers: 4, allowRetry: false }],
-    ["the engine ran one browser of four", true, { workers: 4, allowRetry: true, runs: 1 }],
+    [
+      "the engine ran one browser of four",
+      true,
+      {
+        workers: 4,
+        allowRetry: true,
+        onCall: (_call: number, tasks: unknown[]) => tasks.splice(1),
+      },
+    ],
   ])("does not retry a busy page when %s", async (_name, pageBusy, pool) => {
     const busy = busyPool(pageBusy);
     const { outcome, retryBatches } = await capture(busy, undefined, pool);

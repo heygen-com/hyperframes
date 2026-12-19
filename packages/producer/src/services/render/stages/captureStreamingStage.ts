@@ -1118,7 +1118,7 @@ export async function runCaptureStreamingStage(
             ? "restarting from frame 0"
             : "resuming from the first unwritten frame";
           log.warn(`[Render] ${why}; ${from} with fewer workers.`, {
-            fromWorkers: workerCount,
+            fromWorkers: tasks.length,
             toWorkers: nextWorkers,
             resumeFrom: writtenFrames,
           });
