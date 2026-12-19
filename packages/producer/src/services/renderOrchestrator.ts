@@ -5011,6 +5011,7 @@ async function executeRenderPipeline(input: {
       deParallelRouter: deParallelRouter ?? "none",
     });
 
+    assertNotAborted();
     // No calibration estimate (explicit workers, short or forced-screenshot renders) skips the
     // pre-capture check; the measured-rate guard below still covers capture.
     tooSlowError = checkCalibratedRenderEta({
@@ -5020,7 +5021,10 @@ async function executeRenderPipeline(input: {
       estimate: captureCalibration?.estimate,
       workerCount,
     });
-    if (tooSlowError) throw tooSlowError;
+    if (tooSlowError) {
+      tooSlow.abort(tooSlowError);
+      throw tooSlowError;
+    }
     execution.defer(
       "stop render ETA guard",
       startRenderEtaGuard({

@@ -3,7 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPageBusyOnly, PageScriptBusyError, resolveConfig } from "@hyperframes/engine";
-import { createRenderJob, executeRenderJob, RenderQualityError } from "./renderOrchestrator.js";
+import {
+  createRenderJob,
+  executeRenderJob,
+  RenderCancelledError,
+  RenderQualityError,
+} from "./renderOrchestrator.js";
 import { checkRenderEta, type RenderTooSlowError } from "./render/renderEtaGuard.js";
 import { AUDIO_STAGE } from "./render/shared.js";
 
@@ -16,6 +21,7 @@ const trace = vi.hoisted(() => ({
   finishCapture: (_error?: Error): void => {},
   assertCaptureActive: (): void => {},
   cpus: 8,
+  workersResolved: (): void => {},
   calibratedTooSlow: undefined as RenderTooSlowError | undefined,
 }));
 
@@ -102,7 +108,10 @@ vi.mock("./render/stages/audioStage.js", () => ({
 }));
 vi.mock("./render/captureCost.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/captureCost.js")>()),
-  resolveRenderWorkerCount: () => 1,
+  resolveRenderWorkerCount: () => {
+    trace.workersResolved();
+    return 1;
+  },
 }));
 
 /** Started, then held until the test finishes it (it then stops the render) or the render's signal aborts it. */
@@ -141,6 +150,7 @@ afterEach(() => {
   trace.events.length = 0;
   trace.cpus = 8;
   trace.calibratedTooSlow = undefined;
+  trace.workersResolved = () => {};
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -151,7 +161,7 @@ async function until(condition: () => boolean): Promise<boolean> {
   return condition();
 }
 
-function startRender() {
+function startRender(maxRenderMs?: number, signal?: AbortSignal) {
   const root = mkdtempSync(join(tmpdir(), "hf-capture-during-audio-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -160,10 +170,11 @@ function startRender() {
     quality: "draft",
     format: "mp4",
     hdrMode: "force-sdr",
+    maxRenderMs,
     producerConfig: resolveConfig({ enablePageSideCompositing: false }),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
-  const failure = executeRenderJob(job, root, join(root, "out.mp4")).then(
+  const failure = executeRenderJob(job, root, join(root, "out.mp4"), undefined, signal).then(
     () => undefined,
     (error: unknown) => error,
   );
@@ -243,16 +254,21 @@ it("a mix that fails after a busy page stopped the capture is still the render's
   expect(job.failedStage).toBe(AUDIO_STAGE);
 });
 
-it("a render that calibration called too slow says so even when its mix fails afterwards", async () => {
-  const tooSlow = checkRenderEta("capture_calibration", {
-    maxRenderMs: 1,
+const MAX_RENDER_MS = 600_000;
+function calledTooSlow() {
+  trace.calibratedTooSlow = checkRenderEta("capture_calibration", {
+    maxRenderMs: MAX_RENDER_MS,
     elapsedMs: 0,
     framesCompleted: 0,
     totalFrames: 40,
-    msPerFrame: 1_000,
+    msPerFrame: MAX_RENDER_MS,
   });
-  trace.calibratedTooSlow = tooSlow;
-  const { failure } = startRender();
+  return trace.calibratedTooSlow;
+}
+
+it("a render that calibration called too slow says so even when its mix fails afterwards", async () => {
+  const tooSlow = calledTooSlow();
+  const { job, failure } = startRender(MAX_RENDER_MS);
   let settled = false;
   void failure.then(() => (settled = true));
   expect(await until(() => settled)).toBe(false);
@@ -261,6 +277,20 @@ it("a render that calibration called too slow says so even when its mix fails af
   expect(tooSlow).toBeDefined();
   expect(await failure).toBe(tooSlow);
   expect(trace.events).toEqual(["audio started"]);
+  expect(job.failedStage).not.toBe(AUDIO_STAGE);
+});
+
+it("a render cancelled before calibration calls it too slow is cancelled", async () => {
+  calledTooSlow();
+  const cancel = new AbortController();
+  trace.workersResolved = () => {
+    cancel.abort();
+    trace.failAudio(new Error("stopped"));
+  };
+  const { job, failure } = startRender(MAX_RENDER_MS, cancel.signal);
+
+  expect(await failure).toBeInstanceOf(RenderCancelledError);
+  expect(job.status).toBe("cancelled");
 });
 
 it("on fewer than 4 CPUs draws frames only after the mix", async () => {
