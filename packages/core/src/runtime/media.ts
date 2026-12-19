@@ -274,15 +274,23 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
   }
 }
 
-// iOS loads no more of a clip it refused to start, so waiting for its data would hold the film for nothing.
-const refusedUnloaded = new WeakSet<HTMLMediaElement>();
-export const isRefusedUnloaded = (el: HTMLMediaElement): boolean => refusedUnloaded.has(el);
+const fileOf = (el: HTMLMediaElement): string => el.src || el.currentSrc;
+const refusals = new WeakMap<HTMLMediaElement, { file: string; stopped: boolean }>();
 
 function noteRefusal(el: HTMLMediaElement): void {
   firstPlayAskedAt.delete(el);
-  if (el.readyState > MEDIA_HAVE_METADATA || el.networkState !== MEDIA_NETWORK_IDLE) return;
-  refusedUnloaded.add(el);
-  el.addEventListener("playing", () => refusedUnloaded.delete(el), { once: true });
+  if (!startsSoundOnlyInsideATap() || refusals.get(el)?.file === fileOf(el)) return;
+  if (!refusals.has(el)) el.addEventListener("playing", () => refusals.delete(el), { once: true });
+  refusals.set(el, { file: fileOf(el), stopped: false });
+}
+
+// iOS loads no more of a clip it refused to start, so a film held for its data waits for nothing. Once true it
+// stays true until the clip plays: holding again as it loads would pause the player's copy, and iOS refuses again.
+export function stoppedByRefusal(el: HTMLMediaElement): boolean {
+  const refusal = refusals.get(el);
+  if (!refusal || refusal.file !== fileOf(el)) return false;
+  refusal.stopped ||= el.networkState === MEDIA_NETWORK_IDLE;
+  return refusal.stopped;
 }
 
 type Stall = "after its header" | "never started";
