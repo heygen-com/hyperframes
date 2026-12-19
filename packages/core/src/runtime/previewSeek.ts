@@ -57,15 +57,22 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   };
 }
 
+let holdSheet: HTMLStyleElement | null = null;
+
+function keepHoldSheetFirstInHead(): void {
+  if (!holdSheet) {
+    holdSheet = document.createElement("style");
+    holdSheet.textContent = HELD_VIDEO_CSS;
+  }
+  if (document.head.firstElementChild !== holdSheet) document.head.prepend(holdSheet);
+}
+
 function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
   const restore = videos.map(holdVideoFrame);
-  const style = document.createElement("style");
-  style.textContent = HELD_VIDEO_CSS;
-  if (restore.some(Boolean)) document.head.prepend(style);
+  if (restore.some(Boolean)) keepHoldSheetFirstInHead();
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
     for (const putBack of restore) putBack?.();
-    style.remove();
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);
   };
 }

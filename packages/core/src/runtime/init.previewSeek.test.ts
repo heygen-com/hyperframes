@@ -189,6 +189,23 @@ it("puts its hiding rule first in head, in a layer and plain for browsers withou
   films.remove();
 });
 
+it("leaves head alone from the second hold on, since a new sheet restyles the whole page", async () => {
+  const { old } = film();
+  const hold = async (time: number) => {
+    const landed = window.__player!.seek(time);
+    expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
+    for (const { land } of old) land();
+    await landed;
+  };
+  await hold(1);
+  const changes = vi.fn();
+  const observer = new MutationObserver(changes);
+  observer.observe(document.head, { childList: true });
+  await hold(1.5);
+  observer.disconnect();
+  expect(changes).not.toHaveBeenCalled();
+});
+
 it("counts a held video as not on show, also once color grading takes its picture over", () => {
   const { video } = film().old[0]!;
   expect(isElementVisibleThroughAncestors(video)).toBe(true);
