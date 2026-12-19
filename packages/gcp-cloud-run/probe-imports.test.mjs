@@ -84,8 +84,11 @@ it("every file the image's probes load is tracked and copied in before the probe
     execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n"),
   );
   const found = probes(readFileSync(join(ROOT, "packages/gcp-cloud-run/Dockerfile"), "utf8"));
-  assert.ok(
-    found.some((probe) => probe.entry === "packages/engine/src/services/browserManager.ts"),
-  );
+  const entries = found.map((probe) => probe.entry);
+  for (const probe of [
+    "engine/src/services/browserManager.ts",
+    "aws-lambda/scripts/probe-beginframe.ts",
+  ])
+    assert.ok(entries.includes(`packages/${probe}`), entries.join(", "));
   for (const probe of found) assert.deepEqual(missingInImage(probe, tracked), [], probe.entry);
 });
