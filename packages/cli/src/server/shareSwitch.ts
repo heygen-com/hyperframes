@@ -7,7 +7,7 @@ import { shareSessionKey } from "./shareSessions.js";
 
 const WHY = {
   environment:
-    "Sharing still uses another workspace: a token or gateway set for this Studio comes before a sign-in here.",
+    "Sharing still uses another workspace: a token, a gateway key or a fallback key set for this Studio comes before a sign-in here.",
   other: "That sign-in was for another workspace, so nothing changed.",
   moved:
     "Another sign-in changed the workspace during the switch. Check the workspace and try again.",
@@ -26,8 +26,7 @@ export type Switched = {
 /** Signs in to `space` and saves the login only if it is bound there and no other sign-in or sign-out came first. */
 export async function signInToWorkspace(space: string, timeoutMs = 300_000): Promise<Switched> {
   const { outranksSignIn, resolveCredential } = await import("../auth/resolver.js");
-  const used = await resolveCredential().catch(() => null);
-  if (used && outranksSignIn(used)) throw switchRefused("environment");
+  if (outranksSignIn()) throw switchRefused("environment");
   const { readStoreSnapshotOrCorrupt } = await import("../auth/store.js");
   const oauth = await import("../auth/oauth.js");
   const { generation: started, store } = await readStoreSnapshotOrCorrupt();
