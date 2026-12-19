@@ -3168,28 +3168,42 @@ window.__timelines["main"] = tl;
 
     describe("a scene whose script sits beside it, as the docs write one", () => {
       const scene = `<div id="intro" data-composition-id="intro" data-start="20" data-duration="9">${card}</div>`;
-      const own = `<script>const tB = gsap.timeline(); tB.to("#card", { duration: 1 }, 2.5); window.__timelines["intro"] = tB;</script>`;
+      const own = (key: string) =>
+        `<script>const tB = gsap.timeline(); tB.to("#card", { duration: 1 }, 2.5); window.__timelines${key} = tB;</script>`;
       const film = `<script>const tA = gsap.timeline(); tA.to("#card", { duration: 1 }, 23); window.__timelines["main"] = tA;</script>`;
       const page = (body: string) =>
         `<body><div data-composition-id="main" data-start="0">${body}</div></body>`;
+      const after = (a: string, z: string) => a + z;
+      const before = (a: string, z: string) => z + a;
       it.each([
-        ["after", (a: string, b: string) => a + b, (t: string[]) => t],
-        ["before", (a: string, b: string) => b + a, (t: string[]) => [...t].reverse()],
+        ["after", '["intro"]', after],
+        ["before", '["intro"]', before],
+        ["after", ".intro", after],
+        ["before", ".intro", before],
       ])(
-        "is timed from the scene's start, the film's script %s it",
-        async (_where, join, order) => {
-          const html = page(scene + join(own, film));
-          expect(await retimeIn(html, trimCard)).toEqual(
-            order([
-              'tB.to("#card", { duration: 0.5 }, 2.25)',
-              'tA.to("#card", { duration: 0.5 }, 22.5)',
-            ]),
-          );
-          expect(await retimeIn(html, shift("#intro", 2))).toEqual(
-            order(['tB.to("#card", { duration: 1 }, 2.5)', 'tA.to("#card", { duration: 1 }, 23)']),
-          );
+        "is timed from the scene's start, the film's script %s it, as %s",
+        async (_at, key, join) => {
+          const html = page(scene + join(own(key), film));
+          expect((await retimeIn(html, trimCard))?.sort()).toEqual([
+            'tA.to("#card", { duration: 0.5 }, 22.5)',
+            'tB.to("#card", { duration: 0.5 }, 2.25)',
+          ]);
+          expect((await retimeIn(html, shift("#intro", 2)))?.sort()).toEqual([
+            'tA.to("#card", { duration: 1 }, 23)',
+            'tB.to("#card", { duration: 1 }, 2.5)',
+          ]);
         },
       );
+
+      it("keeps a trim's own times in a script that registers the film and the scene", async () => {
+        const both = own('["intro"]').replace(
+          "</script>",
+          ' window.__timelines["main"] = tl;</script>',
+        );
+        expect(await retimeIn(page(scene + both + other), trimCard)).toEqual([
+          'tB.to("#card", { duration: 0.5 }, 2.25)',
+        ]);
+      });
     });
 
     it("moves one copy of a scene pasted with its ids, the one the timing save edits", async () => {

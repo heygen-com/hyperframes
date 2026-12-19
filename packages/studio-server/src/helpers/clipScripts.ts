@@ -1,6 +1,5 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
-import { timelineKeys } from "@hyperframes/core/runtime/soft-reload";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
 
@@ -22,9 +21,13 @@ const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
 
+const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*=(?!=)/g;
+const registeredIds = (script: Element) =>
+  new Set(Array.from((script.textContent ?? "").matchAll(REGISTERS), ([, dot, key]) => dot ?? key));
+
 /** The scene a script's timeline is registered for, wherever its tag sits, else the one around the tag. */
 function scriptScene(script: Element): Element | null {
-  const [key, ...more] = new Set(timelineKeys(script.textContent ?? ""));
+  const [key, ...more] = registeredIds(script);
   if (!key || more.length > 0) return sceneOf(script);
   const named = matchesIn(rootsOf(script.ownerDocument), COMPOSITION).filter(
     (el) => el.getAttribute("data-composition-id") === key,
@@ -78,6 +81,10 @@ export function clipRetimesByScript(document: Document) {
     return { ...retime, oldStart: oldStart + by, newStart: newStart + by };
   };
 
+  /** Null where a script registers several timelines: which one an animation is on is not known here. */
+  const countsFrom = (script: Element): Element | null =>
+    registeredIds(script).size > 1 ? null : (scriptScene(script) ?? film);
+
   const clipOf = ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
     (hfId && matchesIn(roots, byHfId(hfId))[0]) || matchesIn(roots, targetSelector)[0];
 
@@ -100,6 +107,8 @@ export function clipRetimesByScript(document: Document) {
     if (!clip) return retime;
     if (scene && clip.contains(scene)) return null;
     const targetSelector = nameFor(script, scene, name, clip);
-    return targetSelector ? inTimeOf(scene, { ...retime, targetSelector }, clip) : null;
+    return targetSelector
+      ? inTimeOf(countsFrom(script), { ...retime, targetSelector }, clip)
+      : null;
   };
 }
