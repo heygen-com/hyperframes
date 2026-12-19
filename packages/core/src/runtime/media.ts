@@ -5,6 +5,7 @@ import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
 import {
+  playInPage,
   hasKeptSeek,
   isWebKit,
   mediaElementTime,
@@ -249,7 +250,7 @@ export function primeMediaForLaterStarts(els: Iterable<HTMLMediaElement>): void 
   if (!startsSoundOnlyInsideATap()) return;
   for (const el of els) {
     if (el.defaultMuted || !el.paused || playRequested.has(el) || isUnplayable(el)) continue;
-    el.play().catch(() => {});
+    playInPage(el).catch(() => {});
     el.pause();
   }
 }
@@ -998,7 +999,7 @@ export function syncRuntimeMedia(params: {
             lead: Math.max(0, clip.start - params.timeSeconds) / params.playbackRate,
             at: Math.max(params.timeSeconds, clip.start) + 0.25 * params.playbackRate,
           });
-        void el.play().catch((err: unknown) => {
+        void playInPage(el).catch((err: unknown) => {
           // If play() rejects — e.g. autoplay blocked, element removed
           // mid-flight — drop the in-flight flag so a future sync tick can
           // retry rather than getting stuck waiting for `playing`/`pause`.

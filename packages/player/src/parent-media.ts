@@ -66,6 +66,12 @@ export interface ProxyEntry {
   mastered?: boolean;
 }
 
+function videoPlayedInPage(): HTMLVideoElement {
+  const video = document.createElement("video");
+  video.setAttribute("playsinline", "");
+  return video;
+}
+
 export class ParentMediaManager {
   private _entries: ProxyEntry[] = [];
   private _mediaObserver?: MutationObserver;
@@ -462,7 +468,7 @@ export class ParentMediaManager {
     source?: HTMLMediaElement | null,
     crossOrigin = source?.getAttribute("crossorigin") ?? null,
   ): ProxyEntry {
-    const el = copy.kind === "video" ? document.createElement("video") : new Audio();
+    const el = copy.kind === "video" ? videoPlayedInPage() : new Audio();
     el.preload = "auto";
     if (crossOrigin != null) el.setAttribute("crossorigin", crossOrigin);
     el.src = copy.src;

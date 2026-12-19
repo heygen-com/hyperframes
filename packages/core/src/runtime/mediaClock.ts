@@ -1,3 +1,5 @@
+import { recordRuntimeAttribute } from "./runtimeAttributes";
+
 export const MEDIA_ELEMENT_LEAD_SECONDS = 1e-5;
 
 export function mediaElementTime(sourceSeconds: number): number {
@@ -10,6 +12,14 @@ export function isIOS(): boolean {
 }
 
 export const startsSoundOnlyInsideATap = isIOS;
+
+export function playInPage(el: HTMLMediaElement): Promise<void> {
+  if (isIOS() && el.tagName === "VIDEO" && !el.hasAttribute("playsinline")) {
+    recordRuntimeAttribute(el, "playsinline");
+    el.setAttribute("playsinline", "");
+  }
+  return el.play();
+}
 
 export function isChromium(): boolean {
   return /Chrom(e|ium)\/\d/.test(navigator.userAgent);
