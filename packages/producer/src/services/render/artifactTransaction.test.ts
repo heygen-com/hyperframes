@@ -497,7 +497,7 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        // The staged file is not a real video, so which frame is gone cannot be told.
+        // The staged file is not a real video, so how the frame was lost cannot be told.
         if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
         else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
         expect(debug).not.toHaveBeenCalled();

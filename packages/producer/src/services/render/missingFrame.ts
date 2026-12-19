@@ -1,8 +1,8 @@
 import { runFfprobe } from "@hyperframes/engine";
 
 /**
- * How a video lost its one frame. `short_timeline`: it ends one frame early, so either any frame was lost before
- * it got a time, or the final one after. `timestamp_gap`: an earlier frame was lost after it got its time.
+ * How a video lost its one frame. `short_timeline`: it ends one frame early. Any frame was lost before it got a time,
+ * or the final one of the video or of a joined segment after. `timestamp_gap`: another was lost after it got its time.
  */
 export type MissingFrame = "short_timeline" | "timestamp_gap" | "unknown";
 
