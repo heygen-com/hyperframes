@@ -17,7 +17,6 @@ import { loadProducer } from "../utils/producer.js";
 const STORE_AS_IS = /\.(mp4|m4v|mov|webm|mp3|png|jpe?g|webp|zip)$/i;
 export const DIRECT_UPLOAD_LIMIT_BYTES = 2 ** 31;
 export const ZIP_BUDGET_BYTES = 190 * 1024 * 1024;
-/** A cloud upload's folder in the temp folder, holding its ZIP. */
 export const CLOUD_ZIP_DIR = /^hf-cloud-[A-Za-z0-9]{6}$/;
 export type CloudArchive = { bytes: Buffer } | { path: string; size: number; cleanup: () => void };
 
@@ -103,8 +102,7 @@ async function writeArchive(
   }
 }
 
-/** The ZIP's temp folder, removed by `cleanup` or when the CLI is stopped. One whose CLI was killed outright, which
- * runs no cleanup, is removed by the next upload. */
+/** Removed by `cleanup` or a stop signal; a CLI killed outright runs neither, so the next upload removes its folder. */
 async function openZipDir() {
   const [{ registerBrowserSessionCleanup }, { createOwnedRenderDir, reclaimAbandonedRenderDirs }] =
     await Promise.all([import("../browser/launch.js"), loadProducer()]);

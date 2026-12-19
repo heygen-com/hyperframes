@@ -123,7 +123,6 @@ export function reclaimAbandonedRenderDirs(
   }
 }
 
-/** Creates a render's work dir after reclaiming the dirs of dead renders. */
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
   mkdirSync(toWin32LongPath(workParent), { recursive: true });
