@@ -1637,11 +1637,11 @@ async function craftFilmFacts(
 }
 
 function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
-  const { stageIsEmpty } = driver;
-  if (!stageIsEmpty) return undefined;
-  return async (time) => {
+  const { stageLook } = driver;
+  if (!stageLook) return undefined;
+  return async (time, onlyStage) => {
     await driver.seek(time, true);
-    return stageIsEmpty(() => driver.captureFrame());
+    return stageLook(() => driver.captureFrame(), onlyStage);
   };
 }
 

@@ -70,7 +70,7 @@ leaves a paused film paused.
 | `low-power-idle` | boolean | false | While paused, check in once a second, not every 80 ms (many-player pages) |
 | `disable-click-to-play` | boolean | false | A click on the player no longer plays or pauses, so the page can handle it |
 | `disable-fullscreen` | boolean | false | Hide the fullscreen button in the controls (`disableFullscreen`) |
-| `no-load-timeout` | boolean | false | A slow load never fails at the load limit, so the page owns the deadline; script and runtime errors still fail at once |
+| `no-load-timeout` | boolean | false | A slow load never fails at the load limit, so the page owns the deadline; script and runtime errors still fail, but one raised before the page's load waits for that load, and a runtime asked again at the load has at most the load limit to answer first |
 | `range-start` | number | — | Film second where playback starts, loops back to and parks when paused (`rangeStart`) |
 | `range-end` | number | — | Film second the range ends before: it stops or loops on the frame before it (`rangeEnd`) |
 
@@ -123,6 +123,8 @@ clip supersedes an earlier pending seek; failed sources do not hold up the previ
 If you hide a cover when a composition opens, wait for `painted` rather than
 `ready`. The timeline can be ready while a video is still seeking to its first
 frame. A media error or the eight-second timeout can also end the wait.
+iPhone and iPad load no picture before the first play, so there `painted` can come
+while the video is still empty.
 
 ```js
 const player = document.querySelector("hyperframes-player");
