@@ -617,10 +617,7 @@ export function retimeClipTweensInScript(
         (timing, retime) => (applyRetime(timing, retime, null), timing),
         { ...tween },
       );
-      const trims = own.flatMap((retime) => (retime.kind === "scale" ? [retime] : []));
-      const last = trims.at(-1);
-      const trimmedTo = last && { start: last.newStart, end: last.newStart + last.newDuration };
-      return { position, duration, trimmedTo };
+      return { position, duration };
     },
     isFixed,
   );

@@ -11,17 +11,15 @@ export interface TimeEdit {
   value: number;
 }
 
-/** An edit, the number it replaces, and how far it moves the tweens placed by it; null for a duration. */
+/** An edit and the number it replaces. */
 interface ProposedEdit extends TimeEdit {
   was: number;
-  by: number | null;
 }
 
-/** A clip's tween as the retime wants it. On a trim, a helper may keep its own spacing inside the trimmed clip. */
+/** A clip's tween as the retime wants it. */
 export interface WantedTiming {
   position: GsapAnimation["position"];
   duration: GsapAnimation["duration"];
-  trimmedTo?: { start: number; end: number };
 }
 
 interface ExpandedTween {
@@ -91,37 +89,29 @@ function proposeEdits(
   isFixed: (node: Node) => boolean,
 ): Map<number, ProposedEdit> {
   const editable = editableTimes(program, tweens, isFixed);
-  const exact = new Map<number, ProposedEdit>();
-  const derived = new Map<number, ProposedEdit>();
-  const propose = (
-    node: Node,
-    call: Node,
-    by: number | null,
-    next: (written: number) => number,
-  ) => {
+  const edits = new Map<number, ProposedEdit>();
+  const propose = (node: Node, call: Node, next: (written: number) => number) => {
     const source = node && writtenTime(node, call);
     if (!source || !editable(source, call)) return;
     const written = resolve(source);
-    const edits = source === node ? exact : derived;
     if (typeof written !== "number" || edits.has(source.start)) return;
     const { start, end } = source;
     const moved = next(written);
     const value = moved === written ? written : round(moved);
-    edits.set(start, { start, end, value, was: written, by });
+    edits.set(start, { start, end, value, was: written });
   };
   for (const { animation: was, call, want } of tweens) {
     if (!want) continue;
     if (typeof was.position === "number" && typeof want.position === "number") {
       const by = want.position - was.position;
-      propose(call.positionArg, call.node, by, (written) => written + by);
+      propose(call.positionArg, call.node, (written) => written + by);
     }
     if (was.duration && want.duration) {
       const ratio = want.duration / was.duration;
-      propose(durationNode(call.varsArg), call.node, null, (written) => written * ratio);
+      propose(durationNode(call.varsArg), call.node, (written) => written * ratio);
     }
   }
-  // A time passed straight through is exact, even when it stays, so it wins over one worked back from an offset.
-  return new Map([...derived, ...exact]);
+  return edits;
 }
 
 const sameTiming = (a: GsapAnimation, b: GsapAnimation) =>
@@ -132,27 +122,12 @@ const editsReaching = (tween: ExpandedTween, edits: ReadonlyMap<number, Proposed
   return [...edits.values()].filter((edit) => read.has(edit.start));
 };
 
-/** On a trim, whether a tween moved by just what the time that places it moved, and still starts in the clip. */
-function keepsSpacing(
-  tween: ExpandedTween,
-  { position }: GsapAnimation,
-  edits: ReadonlyMap<number, ProposedEdit>,
-) {
-  const was = tween.animation.position;
-  const clip = tween.want?.trimmedTo;
-  if (!clip || typeof position !== "number" || typeof was !== "number") return false;
-  const isInClip = position >= clip.start && position < clip.end;
-  const moved = position - was;
-  return isInClip && editsReaching(tween, edits).some(({ by }) => by !== null && same(by, moved));
-}
-
-/** A tween must stay as it was, start where the retime wants it, or keep its helper's spacing. */
-function landed(tween: ExpandedTween, now: GsapAnimation, edits: Map<number, ProposedEdit>) {
-  const { animation: was, want } = tween;
+/** A tween must stay as it was, or start where the retime wants it. */
+function landed({ animation: was, want }: ExpandedTween, now: GsapAnimation) {
   if (sameTiming(was, now)) return true;
   if (!want || ![was.duration, want.duration].some((length) => same(length, now.duration)))
     return false;
-  return same(want.position, now.position) || keepsSpacing(tween, now, edits);
+  return same(want.position, now.position);
 }
 
 function splice(script: string, edits: Iterable<TimeEdit>): string {
@@ -170,7 +145,7 @@ function keepLandedEdits(
   while (edits.size > 0) {
     const after = readExpandedTweens(splice(script, edits.values()))?.tweens;
     if (after?.length !== tweens.length) break;
-    const strayed = tweens.filter((tween, i) => !landed(tween, after[i]!.animation, edits));
+    const strayed = tweens.filter((tween, i) => !landed(tween, after[i]!.animation));
     if (strayed.length === 0)
       return tweens.flatMap(({ animation: was }, i) => {
         const now = after[i]!.animation;

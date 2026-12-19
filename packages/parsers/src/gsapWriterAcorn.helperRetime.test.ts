@@ -388,15 +388,24 @@ f("#terminal", 12);`,
     expect(changed).toEqual([true, false]);
   });
 
-  it("keeps a helper's own spacing when its tweens hang off one time", () => {
-    const { script } = retime(
-      `function leave(sel, t) {
-  tl.to(sel, { y: 9, duration: 0.4 }, t);
-  tl.to(sel, { opacity: 0, duration: 0.4 }, t + 0.2);
+  it.each([
+    ["end", { newStart: 10, newDuration: 4 }],
+    ["start", { newStart: 14, newDuration: 4 }],
+  ])("is as it was once a trimmed %s is back, where one time places two tweens", (_edge, to) => {
+    const script = `${tl}function scene(sel, t) {
+  tl.to(sel, { opacity: 1, duration: 0.5 }, t);
+  tl.to(sel, { opacity: 0, duration: 0.5 }, t + 5);
 }
-leave("#terminal", 16);`,
-      trim,
-    );
-    expect(script).toContain('leave("#terminal", 13);');
+scene("#terminal", 11);`;
+    const out = { ...trim, oldStart: 10, oldDuration: 8, ...to };
+    const back = {
+      ...trim,
+      oldStart: to.newStart,
+      oldDuration: to.newDuration,
+      newStart: 10,
+      newDuration: 8,
+    };
+    const trimmed = retimeClipTweensInScript(script, [out], document).script;
+    expect(retimeClipTweensInScript(trimmed, [back], document).script).toBe(script);
   });
 });
