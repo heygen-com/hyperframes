@@ -301,7 +301,7 @@ Sources: `packages/lint/src/rules/core.ts`, `packages/lint/src/rules/rootPaths.t
 
 ### `sandboxed_preview_read`
 
-**Warning.** A script reads `localStorage`, `sessionStorage`, `document.cookie`, or a property of the page around the film, such as `window.parent.document`. Studio's preview keeps the film apart from that page, so the read throws a `SecurityError` and stops the script. Render still works. A read inside `try` with a `catch` is not reported, nor is one in a function that is only called from inside such a `try`.
+**Warning.** A script reads `localStorage`, `sessionStorage`, `document.cookie`, or a property of the page around the film, such as `window.parent.document`. Studio's preview keeps the film apart from that page, so the read throws a `SecurityError` and stops the script. Render still works. A read inside `try` with a `catch` is not reported, nor is one in a function that is only called from inside such a `try`, or in a promise chain that ends in `.catch()`.
 
 **Fix:** Keep the value in a JavaScript variable, because a film starts fresh each time it plays. For a setting or a value from outside, declare it in `data-composition-variables` and read it with `window.__hyperframes.getVariables()`. To send a message to the page around the film, use `window.parent.postMessage()`, which is allowed. If the film can do without the value, wrap the read in `try`/`catch` with a fallback.
 

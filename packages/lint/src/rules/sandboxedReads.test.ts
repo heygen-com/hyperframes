@@ -47,6 +47,9 @@ describe("sandboxed_preview_read", () => {
     ["top.document", "top.document"],
     ["window.parent.location.search", "window.parent.location.search"],
     ["x = top.location.href", "top.location.href"],
+    ["window.parent.window.document", "window.parent.window.document"],
+    ["const { localStorage: store } = window", "localStorage"],
+    ["const { document: outside } = window.parent", "document"],
   ])("warns on %s", async (code, read) => {
     expect(await reads(`${code};`)).toEqual([read]);
     expect(await reads(`export const x = 1; ${code};`, ' type="module"')).toEqual([read]);
@@ -76,6 +79,31 @@ describe("sandboxed_preview_read", () => {
       "a helper's helper",
       "const a = () => document.cookie; const b = () => a(); try { b() } catch {}",
     ],
+    [
+      "a helper that calls itself",
+      "function walk(n) { localStorage[n]; if (n) walk(n - 1) } try { walk(3) } catch {}",
+    ],
+    [
+      "an object's method",
+      "const api = { load() { return localStorage.a } }; try { api.load() } catch {}",
+    ],
+    [
+      "a class's method",
+      "class S { load() { return localStorage.a } } try { new S().load() } catch {}",
+    ],
+    [
+      "an assigned method",
+      "const api = {}; api.load = () => localStorage.a; try { api.load() } catch {}",
+    ],
+    [
+      "a helper that runs a callback in a try",
+      "function safe(fn) { try { return fn() } catch { return null } } safe(() => localStorage.a)",
+    ],
+    ["a promise with a catch", "fetch('/x').then(() => localStorage.a).catch(() => {})"],
+    [
+      "an async helper with a catch",
+      "async function load() { return localStorage.a } load().catch(() => {})",
+    ],
     ["our own frost block's guard", "try { new URL(window.parent.location.search) } catch {}"],
     ["a comment", "// localStorage.getItem('a')\n/* window.parent.document */"],
     ["a string", "const s = 'localStorage and document.cookie and window.parent.document'"],
@@ -96,10 +124,31 @@ describe("sandboxed_preview_read", () => {
       "a helper also called outside the try",
       "function load() { return localStorage.a } try { load() } catch {} load()",
     ],
+    ["a callback a helper runs unguarded", "function run(fn) { fn() } run(() => localStorage.a)"],
+    [
+      "a value passed to a guarding helper",
+      "function safe(fn) { try { return fn() } catch {} } safe(localStorage.a)",
+    ],
+    ["a load handler", "window.onload = () => localStorage.a"],
+    ["a promise with no catch", "fetch('/x').then(() => localStorage.a)"],
     ["a helper no script is seen to call", "function onTap() { return localStorage.a }"],
     ["a helper that only calls itself", "function load() { localStorage.a; load() }"],
   ])("still warns on %s", async (_why, script) => {
     expect(await reads(script)).toEqual(["localStorage"]);
+  });
+
+  it("follows each helper once, however many ways lead to it", async () => {
+    const steps = Array.from(
+      { length: 40 },
+      (_, i) => `const f${i + 1} = () => f${i}() + f${i}();`,
+    );
+    const script = `const f0 = () => localStorage.a; ${steps.join(" ")} try { f40() } catch {}`;
+    expect(await reads(script)).toEqual([]);
+  });
+
+  it("leaves a script the browser never runs alone", async () => {
+    expect(await reads("localStorage.getItem('a')", ' type="text/template"')).toEqual([]);
+    expect(await reads("localStorage.getItem('a')", ' type="Text/JavaScript"')).toHaveLength(1);
   });
 
   it("knows a name another script declares, and reports one read once", async () => {
