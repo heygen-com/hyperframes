@@ -2179,6 +2179,10 @@ jobs:
   semantic-pr-title:
     name: Semantic PR title
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    concurrency:
+      group: queue-probe-${{ github.ref }}
+      cancel-in-progress: false
+      queue: max
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
