@@ -1,7 +1,7 @@
 {
   "auth/oauth.ts": 3,
   "auth/resolver.ts": 1,
-  "browser/manager.ts": 2,
+  "browser/manager.ts": 1,
   "capture/captureAttempt.ts": 1,
   "capture/captureCompositionFrame.ts": 2,
   "cli.ts": 4,

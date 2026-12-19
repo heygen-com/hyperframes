@@ -287,6 +287,7 @@ jobs:
               - "scripts/ci/edit-accuracy-shard.sh"
               - "scripts/ci/install-workspace-dependencies.sh"
               - ".github/actions/prepare-ffmpeg-bin/**"
+              - ".github/actions/prepare-chrome/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -426,6 +427,11 @@ jobs:
           path: packages/cli/dist
           if-no-files-found: error
           retention-days: 1
+      # Fetched once per run, before any shard starts; every shard takes it from this artifact.
+      - uses: ./.github/actions/prepare-chrome
+        if: matrix.preview == 'unsealed'
+        with:
+          seed: "true"
 
   # The merge queue's base, sealed: a sealed case that misses is measured on it as often as on the head.
   # Outside the queue it does nothing; a failed build leaves the sealed gate judging the head alone, as before.
@@ -1683,7 +1689,7 @@ jobs:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
       # Studio and the producer both run in the engine's pinned headless shell.
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
@@ -1710,8 +1716,9 @@ jobs:
 
   studio-edit-accuracy-retry-plan:
     name: "Studio: edit accuracy retry plan"
-    needs: [changes, studio-edit-accuracy]
-    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.studio-edit-accuracy.result != 'success' }}
+    needs: [changes, edit-accuracy-cli, studio-edit-accuracy]
+    # Without the CLI and its Chrome no shard ran, and a re-run would fail the same way: the gate reports it instead.
+    if: ${{ !cancelled() && needs.changes.outputs.edit_accuracy == 'true' && needs.edit-accuracy-cli.result == 'success' && needs.studio-edit-accuracy.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -1779,7 +1786,7 @@ jobs:
         with:
           name: edit-accuracy-cli-sealed-base
           path: packages/cli/dist-base
-      - run: node packages/cli/dist/cli.js browser ensure
+      - uses: ./.github/actions/prepare-chrome
       - name: Read the base branch's edit accuracy baseline
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json

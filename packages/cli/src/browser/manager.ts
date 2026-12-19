@@ -742,21 +742,39 @@ function wrapDownloadFailureWithBrowserPathHint(
 
 const DOWNLOAD_STALL_MS = 60_000;
 const DOWNLOAD_ATTEMPTS = 3;
+const RATE_LIMIT_RETRIES = 2;
+const RATE_LIMIT_FIRST_WAIT_MS = 5_000;
+
+function isRateLimited(err: unknown): boolean {
+  return /\bcode 429\b/.test(normalizeErrorMessage(err));
+}
+
+function retryKind(err: unknown): "limited" | "stalled" | undefined {
+  if (isRateLimited(err)) return "limited";
+  return err instanceof BrowserDownloadStalledError ? "stalled" : undefined;
+}
 
 export async function retryOnStall<T>(
   run: () => Promise<T>,
   clear: () => void,
   attempts = DOWNLOAD_ATTEMPTS,
+  wait: (ms: number) => Promise<void> = sleep,
 ): Promise<T> {
-  for (let attempt = 1; ; attempt++) {
+  const budget = { limited: RATE_LIMIT_RETRIES, stalled: attempts - 1 };
+  const tried = { limited: 0, stalled: 0 };
+  for (;;) {
     try {
       return await run();
     } catch (err) {
-      if (!(err instanceof BrowserDownloadStalledError) || attempt >= attempts) throw err;
+      const kind = retryKind(err);
+      if (!kind || ++tried[kind] > budget[kind]) throw err;
       console.warn(
-        `[hyperframes] ${terminalLines(err.message)} Retrying (${attempt}/${attempts - 1}).`,
+        terminalLines(
+          `[hyperframes] ${normalizeErrorMessage(err)} Retrying (${tried[kind]}/${budget[kind]}).`,
+        ),
       );
       clear();
+      if (kind === "limited") await wait(RATE_LIMIT_FIRST_WAIT_MS * 2 ** (tried.limited - 1));
     }
   }
 }
