@@ -104,6 +104,27 @@ describe("sandboxed_preview_read", () => {
       "an async helper with a catch",
       "async function load() { return localStorage.a } load().catch(() => {})",
     ],
+    [
+      "a helper handed by name to one that guards it",
+      "function load() { return localStorage.a } const safe = (fn) => { try { fn() } catch {} }; safe(load)",
+    ],
+    [
+      "a method called through this",
+      "const app = { load() { return localStorage.a }, start() { try { this.load() } catch {} } }; app.start()",
+    ],
+    [
+      "a method another object has too",
+      "const prefs = { load() { return localStorage.a } }; try { prefs.load() } catch {} audio.load()",
+    ],
+    ["a new promise with a catch", "new Promise((ok) => ok(localStorage.a)).catch(() => {})"],
+    [
+      "a class's method on a named instance",
+      "class S { load() { return localStorage.a } } const s = new S(); try { s.load() } catch {}",
+    ],
+    [
+      "a method its constructor adds",
+      "class S { constructor() { this.load = () => localStorage.a } } const s = new S(); try { s.load() } catch {}",
+    ],
     ["our own frost block's guard", "try { new URL(window.parent.location.search) } catch {}"],
     ["a comment", "// localStorage.getItem('a')\n/* window.parent.document */"],
     ["a string", "const s = 'localStorage and document.cookie and window.parent.document'"],
@@ -129,8 +150,33 @@ describe("sandboxed_preview_read", () => {
       "a value passed to a guarding helper",
       "function safe(fn) { try { return fn() } catch {} } safe(localStorage.a)",
     ],
+    [
+      "a value read before the promise with a catch exists",
+      "fetch(localStorage.getItem('url')).then((r) => r.json()).catch(() => {})",
+    ],
+    [
+      "a plain helper's promise with a catch",
+      "function load() { return fetch(localStorage.a) } load().catch(() => {})",
+    ],
+    [
+      "a callback run outside its helper's try",
+      "function setup(fn) { try { JSON.parse('{') } catch {} fn() } setup(() => localStorage.a)",
+    ],
+    [
+      "a callback beside the one its helper guards",
+      "function both(a, b) { try { a() } catch {} b() } both(() => 1, () => localStorage.a)",
+    ],
+    [
+      "a helper named like another object's guard",
+      "const api = { safe(fn) { try { fn() } catch {} } }; function safe(fn) { fn() } safe(() => localStorage.a)",
+    ],
+    [
+      "a method named like another object's, called in a try",
+      "const prefs = { get: (k) => localStorage[k] }; try { cache.get('a') } catch {} use(prefs)",
+    ],
     ["a load handler", "window.onload = () => localStorage.a"],
     ["a promise with no catch", "fetch('/x').then(() => localStorage.a)"],
+    ["a longer promise with no catch", "fetch('/x').then(() => localStorage.a).then(draw)"],
     ["a helper no script is seen to call", "function onTap() { return localStorage.a }"],
     ["a helper that only calls itself", "function load() { localStorage.a; load() }"],
   ])("still warns on %s", async (_why, script) => {
