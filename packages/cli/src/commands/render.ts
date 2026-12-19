@@ -237,6 +237,13 @@ export default defineCommand({
         "hls writes a VOD playlist directory — H.264/AAC, SDR only, no GPU encoding)",
       default: "mp4",
     },
+    opaque: {
+      type: "boolean",
+      description:
+        "Declare output opaque for alpha-capable formats (such as png-sequence) " +
+        "so frame capture skips transparent-background setup and uses Chrome's fast PNG encoder",
+      default: false,
+    },
     "gif-loop": {
       type: "string",
       description: "GIF loop count, 0 = infinite. Range: 0-65535. Only used with --format gif.",
@@ -585,6 +592,7 @@ export interface RenderOptions {
   browserInstall?: BrowserInstallFacts;
   /** HLS target segment length in seconds; ignored unless `format` is `"hls"`. */
   hlsSegmentSeconds?: number;
+  opaque?: boolean;
   workers?: number;
   gpu: boolean;
   /**
@@ -904,6 +912,7 @@ export function dockerRenderOptions(options: RenderOptions): DockerRenderOptions
     fps: options.fps,
     quality: options.quality,
     format: options.format,
+    opaque: options.opaque,
     gifLoop: options.gifLoop,
     hlsSegmentSeconds: options.hlsSegmentSeconds,
     workers: options.workers,
@@ -1264,6 +1273,7 @@ async function executeLocalRender(
       fps: options.fps,
       quality: options.quality,
       format: options.format,
+      opaque: options.opaque,
       gifLoop: options.gifLoop,
       hlsSegmentSeconds: options.hlsSegmentSeconds,
       workers: options.workers,

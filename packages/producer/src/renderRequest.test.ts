@@ -564,4 +564,20 @@ describe("segmented resume flags", () => {
     expect(config.resumeSegments).toBe(true);
     expect(config.keepSegments).toBe(true);
   });
+
+  it("carries opaque from the request into the render config", () => {
+    const req = createRenderRequest({
+      projectDir: "/project",
+      outputPath: "/output/frames",
+      engineConfig: { ...DEFAULT_CONFIG },
+      options: {
+        fps: { num: 30, den: 1 },
+        quality: "high",
+        format: "png-sequence",
+        opaque: true,
+        strictness: "best-effort",
+      },
+    });
+    expect(renderConfigFromRequest(req).opaque).toBe(true);
+  });
 });

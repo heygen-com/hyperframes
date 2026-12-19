@@ -18,8 +18,14 @@ export function resolveCaptureImageFormat(input: {
   needsAlpha: boolean;
   motionBlur: MotionBlurOptions | undefined;
   chromaSubsampling?: ChromaSubsampling;
+  isPngSequence?: boolean;
 }): "jpeg" | "png" {
-  return input.needsAlpha || input.motionBlur || input.chromaSubsampling === "444" ? "png" : "jpeg";
+  return input.needsAlpha ||
+    input.isPngSequence ||
+    input.motionBlur ||
+    input.chromaSubsampling === "444"
+    ? "png"
+    : "jpeg";
 }
 
 /**

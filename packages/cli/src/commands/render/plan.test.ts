@@ -292,6 +292,13 @@ describe("createRenderPlan", () => {
     ).toBe("10M");
   });
 
+  it("defaults opaque to false and carries --opaque into the plan", () => {
+    expect(createRenderPlan({ dir: projectDir, format: "png-sequence" }).opaque).toBe(false);
+    expect(createRenderPlan({ dir: projectDir, format: "png-sequence", opaque: true }).opaque).toBe(
+      true,
+    );
+  });
+
   it("carries the delivery options into the plan for MP4 and refuses them for other formats", () => {
     const flags = { "keyframe-interval": "2", "max-bitrate": "8M", "buffer-size": "12M" };
     expect(createRenderPlan({ dir: projectDir, format: "mp4", ...flags })).toMatchObject({
