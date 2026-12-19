@@ -940,6 +940,27 @@ describe("resolveDomEditSelection", () => {
     ).toBe("hf-b");
   });
 
+  it("finds a clip in the second use of a scene by its index, though both uses share its hf-id", () => {
+    const document = createDocument(`
+      <div data-composition-file="compositions/card.html"><p class="t" data-hf-id="hf-t">one</p></div>
+      <div data-composition-file="compositions/card.html"><p class="t" data-hf-id="hf-t">two</p></div>
+    `);
+
+    expect(
+      findElementForTimelineElement(
+        document,
+        {
+          id: "t",
+          hfId: "hf-t",
+          selector: ".t",
+          selectorIndex: 1,
+          sourceFile: "compositions/card.html",
+        },
+        { activeCompositionPath: null, isMasterView: true },
+      )?.textContent,
+    ).toBe("two");
+  });
+
   it("resolves generated timeline ids without throwing", () => {
     const document = createDocument(`
       <div data-composition-id="hook">

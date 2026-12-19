@@ -359,6 +359,24 @@ describe("computeStackingPatches — moved down under a clip it cannot get below
     expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
   });
 
+  it("a clip in another stacking context does not rise", () => {
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      { ...el("card", 0, 0, 10, 0, false, 1), stackingContextId: "card" },
+      el("midday", 1, 3, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a clip clear of the moved scene's time still rises with a scene it painted over", () => {
+    const elements = [
+      el("morning", 0, 0, 10, 0, false, 0),
+      el("tail", 2, 7, 3, 0, false, 1),
+      el("midday", 1, 3, 2, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1, tail: 2 });
+  });
+
   it("a clip the moved scene must stay over does not rise, so it goes under the risen scene", () => {
     // It painted over Morning and under Midday; Morning now paints over Midday, so it cannot keep both.
     const elements = [

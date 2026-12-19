@@ -168,9 +168,9 @@ function mustRise(
   return paintsAbove(before.get(c.key)!, before.get(under.key)!) && !staysUnder(c, moved);
 }
 
-/** The moved clip paints over `c` where they overlap, and must keep doing so. */
+/** The moved clip paints over `c` where they overlap, and must keep doing so (every risen clip shares its scope). */
 function staysUnder(c: StackingElement, moved: StackingElement): boolean {
-  return overlapsInTime(c, moved) && samePaintScope(c, moved) && paintsAbove(moved, c);
+  return overlapsInTime(c, moved) && paintsAbove(moved, c);
 }
 
 /** Moved down but still painting over clips now above it (it cannot go under z 0): each of those rises to one above
