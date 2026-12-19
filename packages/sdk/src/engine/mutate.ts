@@ -31,6 +31,7 @@ import {
   escapeHfId,
   findRoot,
   declarationElement,
+  variableCssValue,
   getElementStyles,
   setElementStyles,
   toCamel,
@@ -1033,7 +1034,7 @@ function handleSetVariableValue(
   const forward: JsonPatchOp[] = [modelP.forward];
   const inverse: JsonPatchOp[] = [modelP.inverse];
 
-  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : String(value));
+  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : value);
   if (css) {
     forward.push(css.forward);
     inverse.push(css.inverse);
@@ -1051,8 +1052,9 @@ function handleSetVariableValue(
 function cssCompatChange(
   parsed: ParsedDocument,
   id: string,
-  newVal: string | null,
+  value: string | number | boolean | null,
 ): { forward: JsonPatchOp; inverse: JsonPatchOp } | null {
+  const newVal = variableCssValue(value);
   const root = findRoot(parsed.document);
   const rootId = root?.getAttribute("data-hf-id");
   if (!root || !rootId) return null;
@@ -1063,7 +1065,11 @@ function cssCompatChange(
     setElementStyles(root, { [cssVar]: newVal });
     return scalarChange(stylePath(rootId, cssVar), oldCssValue, newVal);
   }
-  if (oldCssValue === null) return null;
+  if (oldCssValue === null) {
+    if (typeof value !== "string") return null;
+    const clearHostCopy = patchRemove(stylePath(rootId, cssVar));
+    return { forward: clearHostCopy, inverse: clearHostCopy };
+  }
   setElementStyles(root, { [cssVar]: null });
   return scalarDelete(stylePath(rootId, cssVar), oldCssValue);
 }
@@ -1151,7 +1157,7 @@ function handleDeclareVariable(
   // Same CSS compat channel every other variable op maintains — a composition
   // CSS-bound to var(--id) must resolve regardless of which op set the value.
   if (isScalar(declaration.default)) {
-    const css = cssCompatChange(parsed, declaration.id, String(declaration.default));
+    const css = cssCompatChange(parsed, declaration.id, declaration.default);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
@@ -1184,7 +1190,7 @@ function handleUpdateVariableDeclaration(
     const valueP = valueChange(variablePath(id), oldDefault ?? null, newDefault);
     result.forward.push(valueP.forward);
     result.inverse.push(valueP.inverse);
-    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? String(newDefault) : null);
+    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? newDefault : null);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
