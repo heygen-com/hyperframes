@@ -175,7 +175,7 @@ it("keeps a held video rendered, out of the flow its still stands in", () => {
   expect(getComputedStyle(video).display).not.toBe("none");
 });
 
-it("hides a held video above a film's own !important transition", () => {
+it("hides a held video above a film's own !important opacity", () => {
   film();
   void window.__player!.seek(5.5);
   const css = [...document.querySelectorAll("style")]
@@ -205,6 +205,40 @@ it("shows a held video again before its own transition can fade it in", async ()
   expect(video.style.transition).toBe("opacity 1s");
   expect(video.style.getPropertyPriority("transition")).toBe("");
   expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+/** As in a browser, and unlike jsdom: writing or removing `transition` drops the parts written on their own. */
+function clearsLonghandsWithTheirShorthand(style: CSSStyleDeclaration) {
+  const { setProperty, removeProperty } = style;
+  const clear = (name: string) => {
+    if (name !== "transition") return;
+    for (const part of Array.from(style))
+      if (part.startsWith("transition-")) removeProperty.call(style, part);
+  };
+  style.setProperty = (name, ...rest) => (clear(name), setProperty.call(style, name, ...rest));
+  style.removeProperty = (name) => (clear(name), removeProperty.call(style, name));
+}
+
+it.each([
+  "transition-duration: 2s;",
+  "transition-property: opacity; transition-duration: 2s !important;",
+  "transition: opacity 1s ease 0.5s;",
+  "",
+])("gives a held video its authored inline transition back: %s", async (authored) => {
+  const { old } = film();
+  const { style } = old[0]!.video;
+  const written = () =>
+    Array.from(style)
+      .filter((name) => name.startsWith("transition"))
+      .map((name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+  style.cssText += authored;
+  const before = written();
+  clearsLonghandsWithTheirShorthand(style);
+  const landed = window.__player!.seek(1);
+  expect(style.getPropertyPriority("transition")).toBe("important");
+  for (const { land } of old) land();
+  await landed;
+  expect(written()).toEqual(before);
 });
 
 it("coalesces same-clip requests and publishes complete intermediate pictures", async () => {

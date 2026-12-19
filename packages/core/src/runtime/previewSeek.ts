@@ -20,12 +20,15 @@ const HELD_VIDEO_CSS = `${HELD_VIDEO_RULES} @layer ${LAYER_OUTRANKING_UNLAYERED_
 
 function stopItsTransition(video: HTMLVideoElement): () => void {
   const { style } = video;
-  const authored = style.getPropertyValue("transition");
-  const priority = style.getPropertyPriority("transition");
+  const longhands = Array.from(style).filter((name) => name.startsWith("transition"));
+  const names = style.getPropertyValue("transition") ? ["transition"] : longhands;
+  const authored = names.map(
+    (name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)] as const,
+  );
   style.setProperty("transition", "none", "important");
   return () => {
-    if (authored) style.setProperty("transition", authored, priority);
-    else style.removeProperty("transition");
+    style.removeProperty("transition");
+    for (const [name, value, priority] of authored) style.setProperty(name, value, priority);
   };
 }
 
