@@ -283,6 +283,25 @@ it("a sealed drag the frame answers after the overlay unmounts stores no style",
   expect(styleOf(segmentId)?.x).toBeUndefined();
 });
 
+it("leaves a caption's selection and position to an open dialog", async () => {
+  const { boxes, unmount } = await openEditor();
+  act(() => boxes()[0]!.click());
+  const selected = () => useCaptionStore.getState().selectedSegmentIds.size;
+  const press = (key: string) =>
+    act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key })));
+  const dialog = document.body.appendChild(document.createElement("dialog"));
+  dialog.showModal();
+  try {
+    press("Escape");
+    expect(selected()).toBe(1);
+  } finally {
+    dialog.remove();
+  }
+  press("Escape");
+  expect(selected()).toBe(0);
+  unmount();
+});
+
 it("a sealed nudge the frame answers after the overlay unmounts stores no style", async () => {
   const { iframe, hold, held, boxes, unmount } = await openEditor();
   act(() => boxes()[0]!.click());

@@ -547,6 +547,12 @@ Source: `packages/lint/src/rules/gsap.ts`.
 
 **Fix:** Move the `window.__timelines[id] = tl` assignment to the end of the async build callback, after the tweens are added.
 
+### `gsap_timeline_registered_behind_network_fetch`
+
+**Warning.** A GSAP timeline is first registered after an awaited `fetch()` or D3 data request, in its promise callback, or in a local helper called from those paths. A slow or failed request can leave the timeline unavailable during preview or render.
+
+**Fix.** Prepare the data before rendering. Build and register the paused timeline synchronously.
+
 ### `gsap_timeline_return_used_as_tween`
 
 **Error.** Code captures the return of `tl.to()`/`tl.from()`/`tl.set()` expecting the tween, but those methods return the timeline itself — so a later `kill()` or overwrite hits the whole timeline.
@@ -622,6 +628,34 @@ Or keep the element `visibility: hidden` until its draw tween starts.
 **Error / warning.** `getTotalLength()` is called on a path with no static `d` attribute, so it returns 0 and the dash animation dies. Error when no `d` assignment exists anywhere, warning when `d` is only assigned inside a function body.
 
 **Fix:** Assign the path's `d` synchronously at build time (top level, before measuring), or author a static `d` attribute in the HTML.
+
+## Animation performance
+
+Source: `packages/lint/src/rules/performance.ts`. `slow_scene_start` is the exception: `hyperframes check` measures it in a browser, and `hyperframes lint` never reports it.
+
+### `slow_scene_start`
+
+**Error from 1 second, warning over 300 ms.** Reported only by `hyperframes check`. During browser playback checks, a scene's own scripts blocked the page for this long in the first two seconds after entering it. Move expensive setup to load time, register readiness with `window.__hf.buildReady`, and reuse the result. The check skips WebGL compositions on software graphics and excludes framework work.
+
+### `perf_svg_sampling`
+
+**Error.** An animation callback samples many points along the same SVG path on every frame. Store the points in local coordinates once and recompute when the path changes. Filling a variable only while it is empty, such as `if (!points) points = sample(path)`, counts as storing them, and so does `if (stale) { points = sample(path); stale = false; }`. One sample per path per frame, such as the moving tip of each pen, is fine.
+
+### `perf_svg_stroke_setup`
+
+**Error.** A composition with at least 1,000 paths sets up individual `fromTo` stroke offsets in a path loop. On the first long seek, GSAP may read thousands of computed styles. For normalized paths with a known start, set `path.style.strokeDashoffset = "1"` and use `tl.to(path.style, { strokeDashoffset: 0, duration }, start)`. Compare a cold seek, a backward seek and a frame partway through a stroke.
+
+### `perf_layout_loop`
+
+**Error.** An animation loop writes a style that affects geometry before reading layout in the same iteration. Read the rectangles together, calculate the next positions, then write the styles together. Writing `transform` does not count.
+
+### `perf_reparse_loop`
+
+**Error.** A frame loop uses `innerHTML +=`, which rebuilds the subtree on each pass. Create nodes once and update their text or transforms.
+
+### `perf_canvas_readback`
+
+**Error.** A frame loop calls `getImageData(0, 0, canvas.width, canvas.height)` for each item. Share one buffer per frame or read only the needed region.
 
 ## Media elements
 
@@ -704,7 +738,7 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 
 ### `duplicate_media_discovery_risk`
 
-**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice.
+**Warning.** Several matching media entries share the same source, start and duration, so the compiler can discover the same media twice. Media without its own `data-start` is not compared: it plays when the scene around it does, so one image can appear in several scenes.
 
 **Fix:** Remove the duplicated media nodes so discovery sees one.
 
@@ -725,6 +759,12 @@ real `<video>`, `<img>` and `<canvas>` elements, plus the members of a
 **Error.** The element has `crossorigin`, which forces a CORS-checked fetch; if the host omits CORS headers, the load fails silently in the browser editor preview (blank media) while renders still work.
 
 **Fix:** Remove `crossorigin` unless you read the media back through canvas, WebGL or WebAudio from a host known to send CORS headers.
+
+### `media_invalid_data_volume`
+
+**Warning.** A `<video>`, `<audio>` or `<hf-audio-group>` has a `data-volume` that is not a number, or is outside 0 to 3.98 (+12 dB). The runtime clamps an out-of-range value to the nearest end of that range and plays a non-number at the number it starts with, or at `1` if it does not start with one, so `data-volume="80"` (meant as 80%) plays at +12 dB and `data-volume="loud"` plays at the source level. The message says what the element plays at.
+
+**Fix:** Write a linear gain from `0` (silence) to `3.98` (+12 dB), where `1` is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.
 
 ### `media_missing_data_start`
 

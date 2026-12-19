@@ -29,6 +29,7 @@ import {
   type PlanV2Manifest,
   publishPlanV2FromExecutionPlan,
 } from "@hyperframes/producer/distributed";
+import { resolveRestrictPageNetwork } from "../../engine/src/config.js";
 import { recomputePlanHashFromPlanDir } from "../../producer/src/services/render/stages/freezePlan.js";
 import { asStorage, FakeGcs } from "./__fixtures__/fakeGcs.js";
 import type { CloudRunEvent, PlanEvent, RenderChunkEvent } from "./events.js";
@@ -675,6 +676,45 @@ describe("bucket allowlist guard", () => {
     } finally {
       if (prev === undefined) delete process.env.HYPERFRAMES_RENDER_BUCKET;
       else process.env.HYPERFRAMES_RENDER_BUCKET = prev;
+    }
+  });
+});
+
+describe("render page address rules", () => {
+  const unknownAction = { Action: "nope" } as unknown as CloudRunEvent;
+  const before = process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+  afterEach(() => {
+    if (before === undefined) delete process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+    else process.env.PRODUCER_RESTRICT_PAGE_NETWORK = before;
+  });
+
+  // Guards: a service whose image or deploy never set the variable rendering with the rules off.
+  it("are on for a direct dispatch call and for an HTTP request when the variable is unset or blank", async () => {
+    delete process.env.PRODUCER_RESTRICT_PAGE_NETWORK;
+    await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+    expect(process.env.PRODUCER_RESTRICT_PAGE_NETWORK).toBe("true");
+    expect(resolveRestrictPageNetwork()).toBe(true);
+
+    process.env.PRODUCER_RESTRICT_PAGE_NETWORK = " ";
+    const app = createApp(depsWith(new FakeGcs()));
+    await app.request("/", { method: "POST", body: JSON.stringify(unknownAction) });
+    expect(resolveRestrictPageNetwork()).toBe(true);
+  });
+
+  // Guards: the opt-out being overridden, or a service running with the rules off and no line saying so.
+  it("stay off when the variable says off, and the service says so once", async () => {
+    const logged = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      process.env.PRODUCER_RESTRICT_PAGE_NETWORK = "false";
+      await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+      await dispatch(unknownAction, depsWith(new FakeGcs())).catch(() => undefined);
+      expect(resolveRestrictPageNetwork()).toBe(false);
+      const said = logged.mock.calls.filter(([line]) =>
+        String(line).includes('"event":"page_network_unrestricted"'),
+      );
+      expect(said).toHaveLength(1);
+    } finally {
+      logged.mockRestore();
     }
   });
 });
