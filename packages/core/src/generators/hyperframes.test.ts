@@ -404,6 +404,42 @@ describe("generateGsapTimelineScript", () => {
     expect(script).toContain(`media.currentTime = mediaTime + ${MEDIA_ELEMENT_LEAD_SECONDS};`);
   });
 
+  it.each(["default", "keyframe"])(
+    "pauses generated media at data-duration on the %s timeline path",
+    (path) => {
+      const element = makeVideoElement({ startTime: 1, duration: 1 });
+      const keyframes =
+        path === "keyframe"
+          ? { "vid-1": [{ id: "kf1", time: 0, properties: { opacity: 1 } }] }
+          : undefined;
+      const html = generateHyperframesHtml([element], 3, { includeScripts: true, keyframes });
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const video = doc.querySelector("video")!;
+      Object.defineProperty(video, "paused", { value: false, configurable: true });
+      let pauses = 0;
+      video.pause = () => {
+        pauses += 1;
+      };
+      let onUpdate: (() => void) | undefined;
+      const timeline = {
+        set: () => timeline,
+        to: () => timeline,
+        eventCallback: (_name: string, callback: () => void) => {
+          onUpdate = callback;
+          return timeline;
+        },
+        time: () => 2,
+        paused: () => false,
+      };
+      const script = doc.querySelector("script:not([src])")?.textContent ?? "";
+
+      new Function("gsap", "document", script)({ timeline: () => timeline }, doc);
+      onUpdate?.();
+
+      expect(pauses).toBe(1);
+    },
+  );
+
   it("leads media seeks by the same literal on the keyframes branch", () => {
     const elements = [makeVideoElement({ id: "vid-kf" })];
     const keyframes = { "vid-kf": [{ id: "kf1", time: 0, properties: { opacity: 1 } }] };
