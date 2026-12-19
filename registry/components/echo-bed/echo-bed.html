@@ -1,0 +1,319 @@
+<!doctype html>
+<!--
+  echo-bed: HyperFrames video primitive (media-stage / holdable / elevate)
+
+  Concept: one piece of footage appears twice — blown up, blurred and dimmed
+  it fills the frame as a bed; the sharp original sits in a rounded card on
+  top. Zero extra assets, one clip, and the frame gains depth.
+
+  Beat values (card lands at 0.3s, caption rows staggered at 0.11s) follow the
+  bed-echo-blur template in Kanvis Studio's MIT motion templates:
+  https://kanvis-chen.github.io/kanvis-site/motion-templates/ — parameters and
+  pacing only; the markup, CSS and timeline here are original.
+
+  Variables:
+    - bedBlur (number 0-40px, default 18): blur on the blown-up bed copy.
+    - bedScale (number 1.1-1.6, default 1.3): how far the bed copy is enlarged
+      past the frame.
+    - bedBrightness (number 0.4-1, default 0.85): bed copy brightness, so the
+      bed never competes with the sharp card.
+
+  Envelope (holdable):
+    IN = 1.5s at the standard duration: the card lands at 0.3s, caption rows
+    stagger up from 0.8s.
+    HOLD = elastic: card and bed drift on a slow push that lasts the whole
+    host duration.
+    OUT = none; the host composition owns the cut or exit.
+
+  Sync point: copy-in at 1.5s into IN at the standard duration.
+
+  Mount contract: this is a template-wrapped sub-composition. The runtime
+  clones only template contents. #root has no data-width or data-height and
+  fills the host-owned box with position:absolute, inset:0, and
+  container-type:size. The paused GSAP timeline is registered under the
+  hardcoded composition id "echo-bed".
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "bedBlur", "type": "number", "role": "style", "label": "Bed blur", "description": "Blur on the blown-up bed copy.", "default": 18, "min": 0, "max": 40, "step": 1, "unit": "px" },
+    { "id": "bedScale", "type": "number", "role": "motion", "label": "Bed scale", "description": "How far the bed copy is enlarged past the foreground card.", "default": 1.3, "min": 1.1, "max": 1.6, "step": 0.01 },
+    { "id": "bedBrightness", "type": "number", "role": "style", "label": "Bed brightness", "description": "Brightness of the bed copy, so the bed never competes with the card.", "default": 0.85, "min": 0.4, "max": 1, "step": 0.05 }
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Echo Bed</title>
+  </head>
+  <body>
+    <template>
+      <div id="root" data-composition-id="echo-bed" data-duration="8" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+
+          #root {
+            position: absolute;
+            inset: 0;
+            container-type: size;
+            isolation: isolate;
+            overflow: hidden;
+            background: var(--bg, #070a12);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
+          }
+
+          .eb-stage {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+          }
+
+          /* The bed holds one copy of the media at full bleed; the card holds
+             the sharp original. Two copies of one source is the whole trick. */
+          .eb-bed {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+          }
+
+          .eb-bed-media {
+            position: absolute;
+            inset: -6%;
+            transform-origin: center;
+          }
+
+          .eb-card {
+            position: absolute;
+            right: 11cqw;
+            top: 12cqh;
+            height: 76cqh;
+            aspect-ratio: 9 / 16;
+            border: 0.18cqw solid color-mix(in srgb, var(--fg, #f8fafc) 82%, transparent);
+            border-radius: var(--radius, 22px);
+            overflow: hidden;
+            box-shadow: 0 2.6cqh 7cqh rgba(0, 0, 0, 0.18);
+            opacity: 0;
+          }
+
+          /* EDIT ZONE: replace the placeholder plate inside .eb-card with the
+             author's own <img> or <video>, and drop the same source into the
+             .eb-bed copy — the echo is the effect, so edit both in step. The
+             placeholder plate is the "video footage" signature: hairline
+             frame, scanline texture, horizon glyph, play ring. */
+          .eb-media {
+            position: absolute;
+            inset: 0;
+            overflow: hidden;
+            background:
+              repeating-linear-gradient(
+                0deg,
+                color-mix(in srgb, var(--fg, #f8fafc) 8%, transparent) 0 1px,
+                transparent 1px 4px
+              ),
+              color-mix(in srgb, var(--fg, #f8fafc) 8%, transparent);
+            transform-origin: center;
+          }
+
+          .eb-horizon {
+            position: absolute;
+            left: 14%;
+            top: 16%;
+            width: 30%;
+            height: 34%;
+            background: color-mix(in srgb, var(--fg, #f8fafc) 18%, transparent);
+            clip-path: polygon(0 78%, 36% 30%, 60% 58%, 78% 50%, 100% 70%, 100% 100%, 0 100%);
+          }
+
+          .eb-vignette {
+            position: absolute;
+            inset: 0;
+            background: radial-gradient(ellipse at center, transparent 56%, rgba(0, 0, 0, 0.24));
+          }
+
+          .eb-play-ring {
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: 7cqw;
+            aspect-ratio: 1;
+            transform: translate(-50%, -50%);
+            border: 0.22cqw solid color-mix(in srgb, var(--fg, #f8fafc) 72%, transparent);
+            border-radius: 50%;
+          }
+
+          .eb-play-ring::after {
+            content: "";
+            position: absolute;
+            left: 56%;
+            top: 50%;
+            transform: translate(-50%, -50%);
+            border-style: solid;
+            border-width: 1.2cqh 0 1.2cqh 2cqw;
+            border-color: transparent transparent transparent
+              color-mix(in srgb, var(--fg, #f8fafc) 72%, transparent);
+          }
+
+          /* Captions live left of the card; the bed stays behind them. */
+          .eb-copy {
+            position: absolute;
+            left: 8cqw;
+            top: 50%;
+            width: 36cqw;
+            transform: translateY(-50%);
+            display: grid;
+            gap: 1.1cqh;
+          }
+
+          .eb-title {
+            margin: 0;
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
+            font-size: 3.6cqw;
+            font-weight: 680;
+            line-height: 1.12;
+            letter-spacing: -0.02em;
+            opacity: 0;
+          }
+
+          .eb-source {
+            margin-top: 0.8cqh;
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.2cqw;
+            letter-spacing: 0.14em;
+            text-transform: uppercase;
+            opacity: 0;
+          }
+        </style>
+
+        <div
+          class="eb-stage clip"
+          id="eb-stage"
+          data-start="0"
+          data-duration="8"
+          data-track-index="0"
+        >
+          <div class="eb-bed">
+            <div class="eb-media" id="eb-bed-media" aria-hidden="true">
+              <span class="eb-horizon" aria-hidden="true"></span>
+              <span class="eb-play-ring" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <div class="eb-card" id="eb-card">
+            <div class="eb-media" id="eb-card-media">
+              <span class="eb-horizon" aria-hidden="true"></span>
+              <span class="eb-play-ring" aria-hidden="true"></span>
+            </div>
+          </div>
+
+          <div class="eb-copy" id="eb-copy">
+            <h2 class="eb-title" data-eb-row>One vertical clip,</h2>
+            <h2 class="eb-title" data-eb-row>framed like film</h2>
+            <p class="eb-source" data-eb-row>Source · Viewer submission</p>
+            <p class="eb-source" data-eb-row>Shot on a phone · 9:16</p>
+          </div>
+        </div>
+
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+        <script>
+          (function () {
+            "use strict";
+
+            var root = document.getElementById("root");
+            var bedMedia = document.getElementById("eb-bed-media");
+            var card = document.getElementById("eb-card");
+            var rows = Array.prototype.slice.call(root.querySelectorAll("[data-eb-row]"));
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+
+            var rawBlur = Number(vars.bedBlur);
+            var bedBlur = Number.isFinite(rawBlur) ? Math.max(0, Math.min(40, rawBlur)) : 18;
+            var rawScale = Number(vars.bedScale);
+            var bedScale = Number.isFinite(rawScale) ? Math.max(1.1, Math.min(1.6, rawScale)) : 1.3;
+            var rawBright = Number(vars.bedBrightness);
+            var bedBrightness = Number.isFinite(rawBright)
+              ? Math.max(0.4, Math.min(1, rawBright))
+              : 0.85;
+
+            // RETIME RANGE: card land and caption stagger compress only when
+            // the host duration is too short to afford them; the slow push
+            // always fills whatever time is left.
+            var duration = Math.max(0.001, parseFloat(root.dataset.duration || "8"));
+            var LAND = Math.min(0.3, duration * 0.06);
+            var COPY_LEAD = Math.min(0.8, duration * 0.12);
+            var STAG = Math.min(0.11, duration * 0.02);
+
+            var tl = gsap.timeline({ paused: true });
+
+            // The bed is present from frame one; only the sharp card arrives.
+            gsap.set(bedMedia, {
+              filter: "blur(" + bedBlur + "px) brightness(" + bedBrightness + ") saturate(0.8)",
+            });
+            tl.fromTo(
+              bedMedia,
+              { scale: bedScale },
+              {
+                scale: bedScale + 0.03,
+                duration: Math.max(0.001, duration),
+                ease: "sine.inOut",
+              },
+              0,
+            );
+
+            tl.fromTo(
+              card,
+              { opacity: 0, scale: 0.965 },
+              { opacity: 1, scale: 1, duration: LAND, ease: "power2.out" },
+              LAND * 0.2,
+            );
+
+            rows.forEach(function (row, i) {
+              tl.fromTo(
+                row,
+                { y: 18, opacity: 0 },
+                { y: 0, opacity: 1, duration: 0.45, ease: "power2.out" },
+                COPY_LEAD + i * STAG,
+              );
+            });
+
+            // HOLD: slow push on the card's media — the bed drifts with it at
+            // a slightly higher scale, which is the parallax that reads as
+            // depth.
+            tl.fromTo(
+              card.querySelector(".eb-media"),
+              { scale: 1 },
+              {
+                scale: 1.03,
+                duration: Math.max(0.001, duration - LAND),
+                ease: "sine.inOut",
+              },
+              LAND,
+            );
+            tl.fromTo(
+              bedMedia,
+              { scale: bedScale },
+              {
+                scale: bedScale + 0.03,
+                duration: Math.max(0.001, duration - LAND),
+                ease: "sine.inOut",
+              },
+              LAND,
+            );
+
+            tl.seek(0);
+
+            window.__timelines = window.__timelines || {};
+            window.__timelines["echo-bed"] = tl;
+          })();
+        </script>
+      </div>
+    </template>
+  </body>
+</html>

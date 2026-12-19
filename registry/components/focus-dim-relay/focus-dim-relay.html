@@ -1,0 +1,286 @@
+<!doctype html>
+<!--
+  focus-dim-relay: HyperFrames video primitive (ui-props / holdable / demonstrate)
+
+  Concept: the frame dims while a glowing accent ring marks the one row being
+  narrated, then slides to the next row on each beat — "the eye follows the
+  voice". Rows outside the ring stay visible under the dim layer; the row
+  under the ring is lifted above it.
+
+  Beat values (dim window, 0.3s establish, 0.2s hop, 0.4s recovery) reference
+  the focus-dim-spotlight template in Kanvis Studio's MIT motion templates:
+  https://kanvis-chen.github.io/kanvis-site/motion-templates/ — parameters and
+  pacing only; the markup, CSS and timeline here are original.
+
+  Variables:
+    - dimOpacity (number 0-1, default 0.4): how far the frame outside the ring
+      dims.
+    - glowPx (number 0-40, default 16): radius of the ring's glow halo.
+
+  Envelope (holdable):
+    IN = 0.75s at the standard duration: 0.45s readable lead, then dim and
+    ring establish together on the first row (0.3s).
+    HOLD = the relay: the ring slides row to row on 0.2s hops and rests on
+    each row for the remaining host duration.
+    OUT = 0.4s: the dim lifts and the ring fades as the host composition
+    moves on.
+
+  Sync point: first-focus at 0.75s into IN at the standard duration.
+
+  Mount contract: this is a template-wrapped sub-composition. The runtime
+  clones only template contents. #root has no data-width or data-height and
+  fills the host-owned box with position:absolute, inset:0, and
+  container-type:size. The paused GSAP timeline is registered under the
+  hardcoded composition id "focus-dim-relay".
+-->
+<html
+  lang="en"
+  data-composition-variables='[
+    { "id": "dimOpacity", "type": "number", "role": "motion", "label": "Dim strength", "description": "How far the frame outside the ring is dimmed.", "default": 0.4, "min": 0, "max": 1, "step": 0.05 },
+    { "id": "glowPx", "type": "number", "role": "style", "label": "Glow radius", "description": "Radius of the ring glow halo around the focused row.", "default": 16, "min": 0, "max": 40, "step": 1, "unit": "px" }
+  ]'
+>
+  <head>
+    <meta charset="UTF-8" />
+    <title>Focus Dim Relay</title>
+  </head>
+  <body>
+    <template>
+      <div id="root" data-composition-id="focus-dim-relay" data-duration="8" data-fps="30">
+        <style>
+          *,
+          *::before,
+          *::after {
+            box-sizing: border-box;
+          }
+
+          #root {
+            position: absolute;
+            inset: 0;
+            container-type: size;
+            isolation: isolate;
+            overflow: hidden;
+            background: var(--bg, #070a12);
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-body, Inter, system-ui, sans-serif);
+          }
+
+          .fdr-stage {
+            position: absolute;
+            inset: 0;
+            display: grid;
+            place-items: center;
+            padding: 8cqh 7cqw;
+          }
+
+          .fdr-panel {
+            position: relative;
+            width: 100%;
+            max-width: 62cqw;
+            border: 0.12cqw solid var(--border, #34405a);
+            border-radius: var(--radius, 20px);
+            background: var(--surface, #151c2c);
+          }
+
+          .fdr-kicker {
+            padding: 2.6cqh 2.4cqw 1.6cqh;
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.15cqw;
+            letter-spacing: 0.18em;
+            text-transform: uppercase;
+          }
+
+          /* EDIT ZONE: the rows are the author's content. Replace the sample
+             labels and values; keep one [data-fdr-row] element per beat so the
+             ring has something to rest on. Rows sit below the dim layer until
+             the timeline lifts the focused one above it. */
+          .fdr-row {
+            position: relative;
+            z-index: 1;
+            display: flex;
+            align-items: baseline;
+            gap: 1.6cqw;
+            padding: 2.1cqh 2.4cqw;
+            border-top: 1px solid color-mix(in srgb, var(--border, #34405a) 55%, transparent);
+          }
+
+          .fdr-row:first-of-type {
+            border-top: 0;
+          }
+
+          .fdr-index {
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.2cqw;
+          }
+
+          .fdr-name {
+            flex: 1;
+            color: var(--fg, #f8fafc);
+            font-family: var(--font-display, Inter, system-ui, sans-serif);
+            font-size: 2.1cqw;
+            font-weight: 640;
+            letter-spacing: -0.01em;
+          }
+
+          .fdr-value {
+            color: var(--muted, #94a3b8);
+            font-family: var(--font-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace);
+            font-size: 1.5cqw;
+          }
+
+          /* The dim layer sits above the rows and below whichever row is
+             currently focused; the ring sits above everything and is not
+             clipped by the panel so the glow can breathe past it. */
+          .fdr-dim {
+            position: absolute;
+            inset: 0;
+            z-index: 2;
+            background: #000;
+            opacity: 0;
+            pointer-events: none;
+          }
+
+          /* One ring travels between rows; resting on the focused row is the
+             whole subject, so the ring carries the accent. */
+          .fdr-ring {
+            position: absolute;
+            left: 0;
+            top: 0;
+            width: 100%;
+            border: 0.14cqw solid var(--accent, #e4e4e7);
+            border-radius: var(--radius, 20px);
+            box-shadow:
+              0 0 calc(var(--fdr-glow) * 1px) calc(var(--fdr-glow) * 0.4px)
+                color-mix(in srgb, var(--accent, #e4e4e7) 45%, transparent),
+              inset 0 0 calc(var(--fdr-glow) * 0.5px)
+                color-mix(in srgb, var(--accent, #e4e4e7) 30%, transparent);
+            opacity: 0;
+            pointer-events: none;
+            z-index: 4;
+          }
+        </style>
+
+        <div
+          class="fdr-stage clip"
+          id="fdr-stage"
+          data-start="0"
+          data-duration="8"
+          data-track-index="0"
+        >
+          <div class="fdr-panel">
+            <header class="fdr-kicker">Review checklist</header>
+            <div class="fdr-row" data-fdr-row aria-label="Row 1, resolution">
+              <span class="fdr-index">01</span>
+              <span class="fdr-name">Resolution</span>
+              <span class="fdr-value">4K · 2160p</span>
+            </div>
+            <div class="fdr-row" data-fdr-row aria-label="Row 2, frame rate">
+              <span class="fdr-index">02</span>
+              <span class="fdr-name">Frame rate</span>
+              <span class="fdr-value">60 fps</span>
+            </div>
+            <div class="fdr-row" data-fdr-row aria-label="Row 3, bitrate">
+              <span class="fdr-index">03</span>
+              <span class="fdr-name">Bitrate</span>
+              <span class="fdr-value">48 Mbps</span>
+            </div>
+            <div class="fdr-row" data-fdr-row aria-label="Row 4, color">
+              <span class="fdr-index">04</span>
+              <span class="fdr-name">Color space</span>
+              <span class="fdr-value">Rec. 709</span>
+            </div>
+
+            <div class="fdr-ring" id="fdr-ring" style="--fdr-glow: 0"></div>
+          </div>
+
+          <div class="fdr-dim" id="fdr-dim"></div>
+        </div>
+
+        <script src="https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js"></script>
+        <script>
+          (function () {
+            "use strict";
+
+            var root = document.getElementById("root");
+            var rows = Array.prototype.slice.call(root.querySelectorAll("[data-fdr-row]"));
+            var dimEl = document.getElementById("fdr-dim");
+            var ring = document.getElementById("fdr-ring");
+            var vars =
+              window.__hyperframes && window.__hyperframes.getVariables
+                ? window.__hyperframes.getVariables()
+                : {};
+
+            var rawDim = Number(vars.dimOpacity);
+            var dim = Number.isFinite(rawDim) ? Math.max(0, Math.min(1, rawDim)) : 0.4;
+            var rawGlow = Number(vars.glowPx);
+            var glowPx = Number.isFinite(rawGlow) ? Math.max(0, Math.min(40, rawGlow)) : 16;
+
+            // RETIME RANGE: lead, establish, hop and recovery compress only
+            // when the host duration cannot fit them, so the relay always has
+            // at least half a second of rest per row and always recovers
+            // before the host's cut.
+            var duration = Math.max(0.001, parseFloat(root.dataset.duration || "8"));
+            var LEAD = Math.min(0.45, duration * 0.08);
+            var EST = Math.min(0.3, duration * 0.06);
+            var HOP = Math.min(0.2, duration * 0.03);
+            var OUT = Math.min(0.4, duration * 0.08);
+            var dwell = (duration - LEAD - EST - (rows.length - 1) * HOP - OUT) / rows.length;
+
+            // The ring is sized once from the first row; every hop is a plain
+            // y transform between rows, which keeps the slide sub-pixel.
+            var baseRow = rows[0];
+            ring.style.top = baseRow.offsetTop + "px";
+            ring.style.height = baseRow.offsetHeight + "px";
+
+            gsap.set(rows, { zIndex: 1 });
+
+            var tl = gsap.timeline({ paused: true });
+            var t = LEAD;
+
+            // Establish: dim and ring arrive on the first row in the same
+            // beat, so the panel reads as one action rather than two.
+            tl.set(rows[0], { zIndex: 3 }, t);
+            tl.to(dimEl, { opacity: dim, duration: EST, ease: "power1.inOut" }, t);
+            tl.fromTo(
+              ring,
+              { opacity: 0, scale: 0.97, "--fdr-glow": 0 },
+              { opacity: 1, scale: 1, "--fdr-glow": glowPx, duration: EST, ease: "power2.out" },
+              t,
+            );
+            t += EST;
+
+            // Relay: the ring slides row to row on the 0.2s hop; the rows it
+            // leaves drop back under the dim as it leaves.
+            t += EST + dwell;
+            for (var i = 1; i < rows.length; i++) {
+              tl.set(rows[i - 1], { zIndex: 1 }, t);
+              tl.set(rows[i], { zIndex: 3 }, t);
+              tl.to(
+                ring,
+                {
+                  y: rows[i].offsetTop - baseRow.offsetTop,
+                  duration: HOP,
+                  ease: "power2.inOut",
+                },
+                t,
+              );
+              t += HOP + dwell;
+            }
+
+            // Recovery: the dim lifts and the ring releases in the same beat.
+            tl.to(ring, { opacity: 0, "--fdr-glow": 0, duration: OUT, ease: "power2.out" }, t);
+            tl.to(dimEl, { opacity: 0, duration: OUT, ease: "power1.inOut" }, t);
+            tl.set(rows, { zIndex: 1 }, t + OUT);
+
+            tl.seek(0);
+
+            window.__timelines = window.__timelines || {};
+            window.__timelines["focus-dim-relay"] = tl;
+          })();
+        </script>
+      </div>
+    </template>
+  </body>
+</html>
