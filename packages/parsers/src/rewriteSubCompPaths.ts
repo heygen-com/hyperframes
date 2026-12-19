@@ -63,7 +63,7 @@ function needsRewrite(val: string): boolean {
  */
 export type AssetExists = (projectRelativePath: string) => boolean;
 
-// A `..` (Windows also drops trailing dots and spaces) in a name that holds a backslash.
+// `%5C` decodes to a backslash, a separator on Windows that the posix clamp misses; Windows drops trailing dots and spaces.
 function hidesParentSegment(name: string): boolean {
   return name.includes("\\") && name.split(/[\\/]/).some((segment) => /^\.\.[. ]*$/.test(segment));
 }
@@ -90,8 +90,6 @@ export function rewriteAssetPath(
   const { basePath, suffix } = splitUrlSuffix(relativePath);
   const slashed = basePath.replace(/\\/g, "/");
   if (!slashed || slashed.startsWith("/")) return relativePath;
-  // `%5C` decodes to a backslash, which Windows reads as a separator: a `..` hidden that way would
-  // pass the posix clamp below. Such a decoded name is not probed; the name as written still is.
   const decoded = decodeWellFormedEscapes(slashed);
   const filePath = hidesParentSegment(decoded) ? slashed : decoded;
   const siblingOf = (name: string) => resolve("/", join(compDir, name)).slice(1);
