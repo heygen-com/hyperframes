@@ -76,9 +76,11 @@ describe("the image's BeginFrame check", () => {
   it("builds Chrome's arguments from files the image has by then", async () => {
     const root = join(import.meta.dirname, "../..");
     const steps = readFileSync(join(import.meta.dirname, "Dockerfile"), "utf8");
-    const before = steps.slice(0, steps.indexOf("RUN bun -e 'import { buildChromeArgs }"));
-    const copied = [...before.matchAll(/^COPY (packages\/\S+\/) \1$/gm)].map(([, dir]) => dir);
-    assert.ok(copied.includes("packages/engine/"), "the Dockerfile's check step was found");
+    const step = steps.indexOf("RUN bun -e 'import { buildChromeArgs }");
+    assert.notEqual(step, -1, "the Dockerfile's check step was found");
+    const copied = [...steps.slice(0, step).matchAll(/^COPY (packages\/\S+\/) \1$/gm)].map(
+      ([, dir]) => dir,
+    );
     const { metafile } = await build({
       absWorkingDir: root,
       entryPoints: ["packages/engine/src/services/browserManager.ts"],
