@@ -75,3 +75,51 @@ describe("parseHTML", () => {
     expect(doc.querySelectorAll("img")).toHaveLength(0);
   });
 });
+
+const saved = (html: string) => parseHTML(html).document.toString();
+
+// fails without the fix: the text came back as a comment that ended at its own -->, and the rest became elements.
+describe("a page written back", () => {
+  it.each([
+    [
+      "<svg><text>Hi <![CDATA[ a --> <img> ]]></text></svg>",
+      "<svg><text>Hi  a --&gt; &lt;img&gt; </text></svg>",
+    ],
+    [
+      "<svg><style><![CDATA[ .a > .b{} ]]></style></svg>",
+      "<svg><style><![CDATA[ .a > .b{} ]]></style></svg>",
+    ],
+    [
+      "<svg><style>.a > .b{} .c &gt; .d{}</style></svg>",
+      "<svg><style>.a > .b{} .c &gt; .d{}</style></svg>",
+    ],
+    ['<p title="&amp;#40;&amp;quot;"></p>', '<p title="&amp;#40;&amp;quot;"></p>'],
+    ['<a href="?a=1&b=2&copy=3"></a>', '<a href="?a=1&b=2&copy=3"></a>'],
+    [
+      "<svg><!--[CDATA[ a note ]]--><text>x</text></svg>",
+      "<svg><!--[CDATA[ a note ]]--><text>x</text></svg>",
+    ],
+  ])("writes %s as %s, however often it is saved", (body, written) => {
+    const once = saved(page(body));
+    expect(once).toBe(page(written));
+    expect(saved(saved(once))).toBe(once);
+  });
+
+  it("writes no comment that ends before its text does", () => {
+    const { document } = parseHTML(page("<p></p>"));
+    document.querySelector("p")!.append(document.createComment("a --> <img> --!> <b>"));
+    expect(document.toString()).toContain("<p><!--a --&gt; <img> --!&gt; <b>--></p>");
+  });
+
+  it("shows a drawing's CDATA title without its marks, markup in it included", () => {
+    const { document } = parseHTML(page("<svg><title><![CDATA[a <b> c]]></title></svg>"));
+    expect(document.querySelector("svg title")?.textContent).toBe("a <b> c");
+  });
+
+  it("leaves an svg file read as XML as it was", () => {
+    const file =
+      '<svg id="&lt;a&gt; &amp;amp;"><style>.a &gt; .b{}</style><text><![CDATA[a --> b]]></text></svg>';
+    const doc = new DOMParser().parseFromString(file, "image/svg+xml");
+    expect(doc.documentElement.toString()).toBe(file);
+  });
+});
