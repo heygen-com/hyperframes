@@ -52,6 +52,10 @@ describe("hyperframes contract docs", () => {
     expect(retiming).toMatch(
       /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
     );
+    expect(retiming).toMatch(
+      /- Start trim with `data-automation`: subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0`/,
+    );
+    expect(retiming).toMatch(/Under a `rate` lane the in-point moves by the footage/);
     expect(retiming).toMatch(/- New end, earlier or later: move the exit/);
   });
 
