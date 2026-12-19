@@ -59,7 +59,7 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime } from "./mediaClock";
+import { isWebKit, mediaElementTime, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -5463,7 +5463,7 @@ export function initSandboxRuntimeModular(): void {
           if (playing && corrected.has(video)) return true;
           if (Math.abs(video.currentTime - expected) < (playing ? 0.5 : 0.02)) return true;
           if (playing) corrected.add(video);
-          video.currentTime = mediaElementTime(expected);
+          seekMediaElement(video, expected);
           return false;
         });
       },
@@ -5488,8 +5488,7 @@ export function initSandboxRuntimeModular(): void {
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking)
-          el.currentTime = mediaElementTime(mediaSourceTimeAt(clip, time));
+        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, mediaSourceTimeAt(clip, time));
       }
       syncRuntimeMedia({
         clips,
@@ -6921,7 +6920,7 @@ export function initSandboxRuntimeModular(): void {
       // A seek flushes the decoder even when it lands where the video already is.
       if (Math.abs(clip.el.currentTime - target) <= tolerance) continue;
       try {
-        clip.el.currentTime = mediaElementTime(target);
+        seekMediaElement(clip.el, target);
       } catch {
         // ignore seek restrictions
       }

@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
-import { describe, expect, it } from "vitest";
-import { mediaElementTime } from "./mediaClock";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mediaElementTime, seekMediaElement } from "./mediaClock";
 
 // Chrome stores currentTime as whole microseconds, truncated (WebMediaPlayerImpl::Seek -> base::Seconds), and its frame
 // timestamps are off by up to 2 us (Chrome 152, every frame of 600 at 30 and 29.97 fps), so a seek to an exact frame
@@ -39,6 +39,56 @@ describe("mediaElementTime", () => {
     expect(storedMicroseconds(mediaElementTime(2 / 30))).toBeGreaterThan(
       66667 + CHROME_FRAME_TIMESTAMP_ROUNDING_US,
     );
+  });
+});
+
+describe("seekMediaElement", () => {
+  const IPHONE =
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+  const MAC_SAFARI =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15";
+  afterEach(() => vi.unstubAllGlobals());
+
+  function clip(userAgent: string, readyState: number, tag: "audio" | "video" = "video") {
+    vi.stubGlobal("navigator", { userAgent, maxTouchPoints: 0 });
+    const el = document.createElement(tag);
+    const state = { readyState };
+    const seeks: number[] = [];
+    Object.defineProperty(el, "readyState", { get: () => state.readyState, configurable: true });
+    Object.defineProperty(el, "currentTime", { set: (t: number) => seeks.push(t) });
+    const getsData = () => {
+      state.readyState = 2;
+      el.dispatchEvent(new Event("loadeddata"));
+    };
+    return { el, seeks, getsData };
+  }
+
+  it("on iPhone keeps only the latest seek until the video has a picture, then makes it once", () => {
+    const { el, seeks, getsData } = clip(IPHONE, 1);
+    expect(seekMediaElement(el, 3)).toBe(false);
+    expect(seekMediaElement(el, 4)).toBe(false);
+    expect(seeks).toEqual([]);
+    getsData();
+    getsData();
+    expect(seeks).toEqual([mediaElementTime(4)]);
+  });
+
+  it("on iPhone a seek of a video with a picture replaces one still kept", () => {
+    const { el, seeks, getsData } = clip(IPHONE, 1);
+    seekMediaElement(el, 3);
+    Object.defineProperty(el, "readyState", { get: () => 2, configurable: true });
+    expect(seekMediaElement(el, 5)).toBe(true);
+    getsData();
+    expect(seeks).toEqual([mediaElementTime(5)]);
+  });
+
+  it.each([
+    ["a video in Safari on a Mac", MAC_SAFARI, "video"],
+    ["a sound on iPhone", IPHONE, "audio"],
+  ] as const)("seeks %s at once", (_, userAgent, tag) => {
+    const { el, seeks } = clip(userAgent, 1, tag);
+    expect(seekMediaElement(el, 3)).toBe(true);
+    expect(seeks).toEqual([mediaElementTime(3)]);
   });
 });
 

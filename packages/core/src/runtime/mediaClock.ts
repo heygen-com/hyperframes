@@ -17,3 +17,25 @@ export function isWebKit(): boolean {
   const { userAgent } = navigator;
   return /AppleWebKit/.test(userAgent) && !/Chrom(e|ium)\/|Edg\/|Android/.test(userAgent);
 }
+
+const heldSeeks = new WeakMap<HTMLMediaElement, number>();
+
+/** Moves `el` to a source time; false when the move waits for its data. iOS never lands a video seek asked for
+ * before the video has a picture, and the picture stays frozen even once it plays. */
+export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): boolean {
+  if (el.tagName !== "VIDEO" || el.readyState >= 2 || !startsSoundOnlyInsideATap()) {
+    heldSeeks.delete(el);
+    el.currentTime = mediaElementTime(sourceSeconds);
+    return true;
+  }
+  if (!heldSeeks.has(el)) el.addEventListener("loadeddata", landHeldSeek, { once: true });
+  heldSeeks.set(el, sourceSeconds);
+  return false;
+}
+
+function landHeldSeek({ currentTarget }: Event): void {
+  const el = currentTarget as HTMLMediaElement;
+  const sourceSeconds = heldSeeks.get(el);
+  heldSeeks.delete(el);
+  if (sourceSeconds !== undefined) el.currentTime = mediaElementTime(sourceSeconds);
+}

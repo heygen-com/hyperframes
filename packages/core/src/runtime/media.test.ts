@@ -419,6 +419,24 @@ describe("syncRuntimeMedia", () => {
     document.body.innerHTML = "";
   });
 
+  it("on iPhone sends a trimmed video to its in-point once it has a picture, without loading it again", () => {
+    vi.stubGlobal("navigator", {
+      userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15",
+      maxTouchPoints: 0,
+    });
+    onTestFinished(() => void vi.unstubAllGlobals());
+    const clip = createMockClip({ mediaStart: 3 });
+    Object.defineProperty(clip.el, "readyState", { value: 1, writable: true });
+    const load = vi.spyOn(clip.el, "load").mockImplementation(() => {});
+    syncRuntimeMedia({ clips: [clip], timeSeconds: 0, playing: true, playbackRate: 1 });
+    expect(clip.el.currentTime).toBe(0);
+    expect(load).not.toHaveBeenCalled();
+
+    (clip.el as { readyState: number }).readyState = 2;
+    clip.el.dispatchEvent(new Event("loadeddata"));
+    expect(clip.el.currentTime).toBe(mediaElementTime(3));
+  });
+
   it("seeks a clip whose start is a float sum to its first frame, never before it", () => {
     const clip = createMockClip({ start: 19.8 + 0.1, end: 25 });
     Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
