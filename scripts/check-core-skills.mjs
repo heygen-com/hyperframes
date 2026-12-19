@@ -21,7 +21,8 @@ export const CORE_SKILLS = {
   // +224 B for the work loop's `doctor` step: a missing FFmpeg surfaces before design, not at render.
   // +128 B for the community line: how to list and install the skills under skills/community/.
   // +192 B for the usage line: ask once before the first read of the coding tool's sign-in file.
-  hyperframes: 8576,
+  // +64 B to name data-composition-variables: a data-var-* binding with no declaration silently keeps its fallback.
+  hyperframes: 8640,
   // +256 B for the `_meta.updateNotice` line: the agent relays it, the person updates.
   // +256 B for the unattended pointer: a script or CI job with no TTY pins the release.
   // +64 B for the rating line naming the person's no to usage notes.
