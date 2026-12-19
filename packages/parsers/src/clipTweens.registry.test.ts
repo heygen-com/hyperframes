@@ -43,6 +43,8 @@ describe("a framed clip moved away and back, for every clip in the registry's bl
         for (const delta of [3, -start]) {
           const away = move(script, delta);
           if (away !== script) moves++;
+          const shown = Math.round((start + delta) * 1000) / 1000;
+          expect(away).toContain(`tl.set("#test-frame", { opacity: 1 }, ${shown});`);
           if (move(away, -delta) !== script) changed.push(`${path} #${id} at ${start} by ${delta}`);
         }
       }

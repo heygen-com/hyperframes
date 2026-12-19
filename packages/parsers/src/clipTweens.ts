@@ -50,11 +50,14 @@ const isCompositionRoot = (el: Element) =>
 const isOpeningState = ({ method, duration, position, resolvedStart, properties }: TweenTarget) =>
   (method === "set" || duration === 0) && (resolvedStart ?? position) === 0 && !shows(properties);
 
-const shows = ({ opacity, autoAlpha, visibility, display }: GsapAnimation["properties"] = {}) =>
-  Number(opacity) > 0 ||
-  Number(autoAlpha) > 0 ||
-  (visibility !== undefined && visibility !== "hidden") ||
-  (display !== undefined && display !== "none");
+const hides = (value: number | string) =>
+  Number.parseFloat(String(value)) <= 0 || /^(hidden|none|__raw:|[+-]=)/.test(String(value));
+
+const shows = (properties: GsapAnimation["properties"] = {}) => {
+  const { opacity, alpha, autoAlpha, visibility, display } = properties;
+  const states = [opacity, alpha, autoAlpha, visibility, display].filter((v) => v !== undefined);
+  return states.length > 0 && !states.some(hides);
+};
 
 const sceneOf = (el: Element) => el.parentElement?.closest("[data-start], [data-composition-id]");
 

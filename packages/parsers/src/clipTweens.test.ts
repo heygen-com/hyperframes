@@ -91,11 +91,18 @@ tl.to("#frame", { opacity: 0, duration: 0.5 }, 6.5);`;
     ["reveal", `tl.set("#frame", { opacity: 1 }, 3);`],
     ["autoAlpha reveal", `tl.set("#frame", { autoAlpha: 1 }, 3);`],
     ["visibility reveal", `tl.to("#frame", { visibility: "visible", duration: 0 }, 3);`],
+    ["alpha reveal", `tl.set("#frame", { alpha: 1 }, 3);`],
+    ["percentage reveal", `tl.set("#frame", { opacity: "100%" }, 3);`],
     ["display reveal", `tl.set("#frame", { display: "block" }, 3);`],
     ["transparent opening state", `tl.set("#frame", { opacity: 0 }, 0);`],
     ["hidden opening state", `tl.set("#frame", { visibility: "hidden" }, 0);`],
     ["undisplayed opening state", `tl.set("#frame", { display: "none" }, 0);`],
     ["placed opening state", `tl.set("#frame", { x: -100 }, 0);`],
+    [
+      "transparent but visible opening state",
+      `tl.set("#frame", { opacity: 0, visibility: "visible" }, 0);`,
+    ],
+    ["opening state nobody can read", `tl.set("#frame", { visibility: pick() }, 0);`],
   ])("puts a frame's %s back when its clip goes to 0 and returns", (_name, tween) => {
     const script = `const tl = gsap.timeline({ paused: true });\n${tween}`;
     const move = (text: string, delta: number) =>
@@ -105,6 +112,7 @@ tl.to("#frame", { opacity: 0, duration: 0.5 }, 6.5);`;
         root(FRAMED),
       ).script;
     expect(move(move(script, -3), 3)).toBe(script);
+    if (tween.endsWith(" 0);")) expect(move(script, 3)).toBe(script);
   });
 
   it("leaves the composition's own tweens when it holds one clip", () => {
