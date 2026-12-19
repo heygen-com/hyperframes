@@ -125,8 +125,7 @@ interface Reader {
   onselfclosingtag(end: number): void;
 }
 
-// htmlparser2 asks its own count of drawings whether a slash closes a tag, and loses count at "<svg />", "<desc />" and
-// stray end tags. The elements that are open say it right.
+// htmlparser2 loses count of open drawings at "<desc />" and stray end tags, so the open elements answer for it.
 function closeSelfClosedOnRead(): void {
   const reader = Parser.prototype as unknown as Reader;
   const native = reader.onselfclosingtag;
