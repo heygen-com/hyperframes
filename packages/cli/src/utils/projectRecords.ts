@@ -116,24 +116,29 @@ export function writeRecord(projectDir: string, name: string, data: string): boo
   return dir !== null && replaceFile(join(dir, recordFile(name)), data, 0o600);
 }
 
-export function appendRecord(projectDir: string, name: string, data: string): boolean {
+const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(err);
+
+export function appendRecord(projectDir: string, name: string, data: string): string | undefined {
   const dir = recordsDir(projectDir, name, true);
-  if (!dir) return false;
+  if (!dir) return "a link or anything but a folder holds .hyperframes or a folder in it";
   const path = join(dir, recordFile(name));
-  if (recordKind(projectDir, name) === "other") return false;
+  if (recordKind(projectDir, name) === "other")
+    return "a link or anything but a plain file holds its name";
   let fd: number;
   try {
     const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
     fd = openSync(path, flags | NO_FOLLOW | NON_BLOCK, 0o600);
-  } catch {
-    return false;
+  } catch (err) {
+    return `it could not be opened (${codeOf(err)})`;
   }
   try {
-    if ((plainFileAt(fd, path)?.nlink ?? 2) > 1) return false;
+    const nlink = plainFileAt(fd, path)?.nlink;
+    if (nlink === undefined) return "another file took its name while it was opened";
+    if (nlink > 1) return "it is a hard link, so writing it would change another file too";
     writeSync(fd, data);
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (err) {
+    return `it could not be written (${codeOf(err)})`;
   } finally {
     closeSync(fd);
   }
