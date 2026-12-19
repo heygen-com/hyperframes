@@ -1176,6 +1176,22 @@ tl.to("#box", { opacity: 0, duration: 0.3 }, 11.5);`);
     expect(getScript(parsed)).toContain('tl.to("#box", { x: 1, duration: D }, 5);');
   });
 
+  it("moving or trimming a clip rewrites the helper call that times its tween", () => {
+    const doc = () =>
+      timingDoc(
+        `data-start="10" data-duration="8"`,
+        `function explode(sel, t, dur) { tl.to(sel, { opacity: 0, duration: dur }, t); }
+explode("#box", 17, 1);
+explode("#other", 17, 1);`,
+      );
+    const moved = doc();
+    applyOp(moved, { type: "setTiming", target: "hf-box", start: 12 });
+    expect(getScript(moved)).toContain('explode("#box", 19, 1);\nexplode("#other", 17, 1);');
+    const trimmed = doc();
+    applyOp(trimmed, { type: "setTiming", target: "hf-box", duration: 4 });
+    expect(getScript(trimmed)).toContain('explode("#box", 13.5, 0.5);\nexplode("#other", 17, 1);');
+  });
+
   it("moving a clip leaves times the script counts as it runs", () => {
     const script = `let t = 0.8;
 for (const c of steps) { tl.set("#box", { textContent: prompt.slice(0, c) }, t); t += 0.05; }`;
