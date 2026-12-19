@@ -154,7 +154,7 @@ it("keeps the old picture and page until both destination videos have decoded", 
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
   expect(drawImage).toHaveBeenCalledTimes(2);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
-  expect(old.every(({ video }) => getComputedStyle(video).display === "none")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).opacity === "0")).toBe(true);
   next[0]!.land();
   expect(main.time?.()).toBe(0);
   next[1]!.land();
@@ -164,6 +164,81 @@ it("keeps the old picture and page until both destination videos have decoded", 
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
   expect(old.every(({ video }) => video.style.visibility === "hidden")).toBe(true);
   expect(next.every(({ video }) => video.style.visibility === "visible")).toBe(true);
+});
+
+it("keeps a held video rendered, out of the flow its still stands in", () => {
+  const { video } = film().old[0]!;
+  video.style.position = "relative";
+  void window.__player!.seek(5.5);
+  expect((video.previousElementSibling as HTMLCanvasElement).style.position).toBe("relative");
+  expect(getComputedStyle(video).position).toBe("absolute");
+  expect(getComputedStyle(video).display).not.toBe("none");
+});
+
+it("hides a held video above a film's own !important opacity", () => {
+  film();
+  void window.__player!.seek(5.5);
+  const css = [...document.querySelectorAll("style")]
+    .map((style) => style.textContent!)
+    .find((text) => text.includes("data-hf-seek-video"))!;
+  const [plain, layered] = css.split(/@layer [\w-]+ \{/);
+  expect(plain).toContain("opacity: 0 !important");
+  expect(layered!.trim()).toBe(`${plain!.trim()} }`);
+});
+
+it("shows a held video again before its own transition can fade it in", async () => {
+  const { old } = film();
+  const { video } = old[0]!;
+  video.style.transition = "opacity 1s";
+  const landed = window.__player!.seek(1);
+  expect(video.style.getPropertyPriority("transition")).toBe("important");
+  const read = window.getComputedStyle.bind(window);
+  const settledAs: string[] = [];
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const css = read(el, pseudo);
+    if (el === video && css.opacity !== "0") settledAs.push(css.transition);
+    return css;
+  });
+  for (const { land } of old) land();
+  await landed;
+  expect(settledAs[0]).toBe("none");
+  expect(video.style.transition).toBe("opacity 1s");
+  expect(video.style.getPropertyPriority("transition")).toBe("");
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+/** As in a browser, and unlike jsdom: writing or removing `transition` drops the parts written on their own. */
+function clearsLonghandsWithTheirShorthand(style: CSSStyleDeclaration) {
+  const { setProperty, removeProperty } = style;
+  const clear = (name: string) => {
+    if (name !== "transition") return;
+    for (const part of Array.from(style))
+      if (part.startsWith("transition-")) removeProperty.call(style, part);
+  };
+  style.setProperty = (name, ...rest) => (clear(name), setProperty.call(style, name, ...rest));
+  style.removeProperty = (name) => (clear(name), removeProperty.call(style, name));
+}
+
+it.each([
+  "transition-duration: 2s;",
+  "transition-property: opacity; transition-duration: 2s !important;",
+  "transition: opacity 1s ease 0.5s;",
+  "",
+])("gives a held video its authored inline transition back: %s", async (authored) => {
+  const { old } = film();
+  const { style } = old[0]!.video;
+  const written = () =>
+    Array.from(style)
+      .filter((name) => name.startsWith("transition"))
+      .map((name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+  style.cssText += authored;
+  const before = written();
+  clearsLonghandsWithTheirShorthand(style);
+  const landed = window.__player!.seek(1);
+  expect(style.getPropertyPriority("transition")).toBe("important");
+  for (const { land } of old) land();
+  await landed;
+  expect(written()).toEqual(before);
 });
 
 it("coalesces same-clip requests and publishes complete intermediate pictures", async () => {
@@ -222,7 +297,7 @@ it("keeps a pending video's complete-picture hold while waiting for a later imag
   expect(decode).toHaveBeenCalledOnce();
   expect(window.__player!.getTime()).toBe(8.5);
   expect(main.time?.()).toBe(0);
-  expect(old.every(({ video }) => getComputedStyle(video).display === "none")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).opacity === "0")).toBe(true);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
   Object.defineProperty(image, "complete", { value: true, configurable: true });
   decodeImage();
