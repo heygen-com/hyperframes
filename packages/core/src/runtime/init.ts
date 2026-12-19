@@ -2949,10 +2949,9 @@ export function initSandboxRuntimeModular(): void {
       mediaEl.addEventListener("loadedmetadata", onMediaLoadedWhileFar);
       mediaEl.addEventListener("error", onMediaErrorForProxy);
 
-      // Proactive proxy-fallback trigger: consult the codec map and swap
-      // BEFORE the eager load() below, so a known-hostile asset never even
-      // attempts to load (and error-flash) the original. No-op in render
-      // mode, for <audio>, or when the codec map is absent.
+      // Proactive proxy-fallback trigger: swap BEFORE the eager load() below, so a
+      // known-hostile asset never error-flashes. No-op in render mode, for
+      // <audio>, or when the codec map is absent.
       maybeProxyProactively(mediaEl);
 
       if (
@@ -2975,8 +2974,12 @@ export function initSandboxRuntimeModular(): void {
       // the timeline is ready are re-probed the first time bindMediaMetadataListeners
       // fires after the timeline has been captured (every 30 transport ticks).
       probeAndCacheVolumeKeyframes(mediaEl, bindMovers);
+      // Compiled pages start the runtime after web fonts, which Chrome reports once the page's clips have loaded.
       const metadataEventHasPassed = mediaEl.readyState >= 1;
-      if (metadataEventHasPassed) placeAtPausedPlayhead(mediaEl);
+      if (metadataEventHasPassed) {
+        handleMetadataForProxy(mediaEl);
+        placeAtPausedPlayhead(mediaEl);
+      }
     }
     if (nearPlayheadPending.length === 0) return;
     const pending =

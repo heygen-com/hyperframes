@@ -81,7 +81,7 @@ it("leaves a render's videos to the render", () => {
 });
 
 /** A trimmed clip the browser loaded before the runtime started: its `loadedmetadata` has already fired. */
-function startAfterTrimmedClipLoaded() {
+function startAfterTrimmedClipLoaded(videoWidth = 1920) {
   resetRuntimeFixtureDom();
   document.body.innerHTML =
     '<div data-composition-id="main" data-root="true" data-duration="3">' +
@@ -89,6 +89,7 @@ function startAfterTrimmedClipLoaded() {
     "</div>";
   const clip = document.getElementById("clip") as HTMLVideoElement;
   loadedVideo(clip);
+  Object.defineProperty(clip, "videoWidth", { value: videoWidth, configurable: true });
   window.__timelines = { main: createMockTimeline(3) };
   initSandboxRuntimeModular();
   return clip;
@@ -96,6 +97,13 @@ function startAfterTrimmedClipLoaded() {
 
 it("a trimmed video that loaded before the runtime started stands at its trimmed start", () => {
   expect(startAfterTrimmedClipLoaded().currentTime).toBe(mediaElementTime(3));
+});
+
+it("a video without a picture the browser can show, loaded before the runtime started, gets its copy", async () => {
+  window.__HF_MEDIA_CODEC_MAP__ = {};
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("x", { status: 206 }));
+  const clip = startAfterTrimmedClipLoaded(0);
+  await vi.waitFor(() => expect(clip.getAttribute("src")).toContain("hf-proxy="));
 });
 
 it("leaves a video that loaded before a render's runtime to the render", () => {
@@ -159,6 +167,7 @@ afterEach(() => {
   asked.about = null;
   window.__hfRuntimeTeardown?.();
   delete window.__HF_EXPORT_RENDER_SEEK_CONFIG;
+  delete window.__HF_MEDIA_CODEC_MAP__;
   vi.restoreAllMocks();
   resetRuntimeFixtureDom();
 });
