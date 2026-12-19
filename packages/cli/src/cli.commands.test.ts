@@ -23,6 +23,7 @@ const LIST_COMMANDS: Record<string, () => Promise<{ default: unknown }>> = {
   audio: () => import("./commands/audio.js"),
   catalog: () => import("./commands/catalog.js"),
   compare: () => import("./commands/compare.js"),
+  feedback: () => import("./commands/feedback.js"),
   figma: () => import("./commands/figma.js"),
   skills: () => import("./commands/skills.js"),
   timeline: () => import("./commands/timeline.js"),

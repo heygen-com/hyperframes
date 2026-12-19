@@ -295,7 +295,7 @@ export default defineCommand({
     query: {
       type: "positional",
       required: false,
-      description: "The search that found nothing, in the older --search-miss form; never sent",
+      description: "Ignored: the older --search-miss form. Describe the gap with --wanted",
     },
     rating: {
       type: "string",
@@ -352,7 +352,7 @@ export default defineCommand({
     // must not land in the same number.
     if (args["search-miss"]) return reportSearchMiss(args.wanted, args.tier);
     if (args.query !== undefined) {
-      console.error(c.error("Unexpected argument: put your words in --comment"));
+      console.error(c.error("Unexpected argument: quote your words, or put them in --comment"));
       failUsage();
     }
 
