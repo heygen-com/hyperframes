@@ -88,6 +88,8 @@ export function patchIframeTrim(
   return function undoTrim() {
     const key = element.key ?? element.id;
     const now = usePlayerStore.getState().elements.find((el) => (el.key ?? el.id) === key);
+    const trimmedSince = now !== undefined && now.duration !== trim.duration;
+    if (trimmedSince) return;
     const movedSince = now !== undefined && now.start !== trim.start;
     const start = movedSince ? now.start : element.start;
     const playbackStart = trim.playbackStart == null ? undefined : (element.playbackStart ?? 0);

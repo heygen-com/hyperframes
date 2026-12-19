@@ -940,6 +940,22 @@ describe("useTimelineEditing duration rollback on failed persist", () => {
     },
   );
 
+  it("leaves the live clip to a later trim when an earlier one is not saved", async () => {
+    const ctx = setupFailedPersist();
+    const element = { ...ctx.clip, start: 0, duration: 2 };
+    const live = ctx.iframe.contentDocument!.getElementById("clip")!;
+    await expectPersistRollback(ctx, () => {
+      const saved = ctx.hook.resize(element, { start: 1, duration: 1, playbackStart: undefined });
+      usePlayerStore.getState().setElements([{ ...element, start: 1.5, duration: 0.5 }]);
+      live.setAttribute("data-start", "1.5");
+      live.setAttribute("data-duration", "0.5");
+      return saved;
+    });
+    expect(live.getAttribute("data-start")).toBe("1.5");
+    expect(live.getAttribute("data-duration")).toBe("0.5");
+    ctx.hook.unmount();
+  });
+
   it("rolls back the store duration and live root when a delete persist fails", async () => {
     // Two clips; deleting the furthest one shrinks the content-driven duration
     // optimistically (4s -> 2s), so a failed write must roll that shrink back.

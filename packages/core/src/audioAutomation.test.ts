@@ -3,6 +3,7 @@ import {
   applyCurve,
   shapeProgress,
   shiftAutomationAttr,
+  shiftAutomationLane,
   MAX_AUTOMATION_POINTS,
   fxAutomationTarget,
   gainedVolumePoints,
@@ -710,6 +711,16 @@ describe("shiftAutomationAttr", () => {
     const full = { target: "volume", points: [{ ...points[0]!, curve: 0.5 }, ...points.slice(1)] };
     const shifted = lanesOf(shiftAutomationAttr(attr(full), null, 0.5))[0]!.points;
     expect(shifted.at(-1)).toEqual({ ...points.at(-1)!, t: MAX_AUTOMATION_POINTS - 1.5 });
+  });
+
+  it("starts an oversized lane at its value at the cut", () => {
+    const points = Array.from({ length: 600 }, (_, i) => ({ t: i, v: i % 2 }));
+    const oversized = {
+      target: "volume",
+      points: [{ ...points[0]!, curve: 0.5 }, ...points.slice(1)],
+    };
+    const first = shiftAutomationLane(oversized, 0.5).points[0];
+    expect(first).toEqual({ t: 0, v: sampleAutomationLane(oversized, 0.5) });
   });
 
   it("leaves an unreadable value and a start that did not move as written", () => {

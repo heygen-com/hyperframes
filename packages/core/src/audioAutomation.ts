@@ -657,7 +657,8 @@ export function shiftAutomationLane(
   if (!left) return { ...lane, points: later };
   if (left.t === dt) return { ...lane, points: [{ ...left, t: 0 }, ...later] };
   const shaped = later.length > 0 && (left.curve || left.viaX !== undefined);
-  const steps = shaped ? Math.min(SHIFT_RESAMPLES, MAX_AUTOMATION_POINTS - later.length) : 1;
+  const room = Math.max(1, MAX_AUTOMATION_POINTS - later.length);
+  const steps = shaped ? Math.min(SHIFT_RESAMPLES, room) : 1;
   const samples = Array.from({ length: steps }, (_, k) => {
     const t = shaped ? (k * later[0]!.t) / steps : 0;
     return { t, v: sampleAutomationLane(lane, dt + t, scale) };
