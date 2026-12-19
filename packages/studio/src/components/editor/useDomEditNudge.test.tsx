@@ -349,12 +349,17 @@ describe("useDomEditNudge carries the route its press chose", () => {
       });
     const dialog = document.body.appendChild(document.createElement("dialog"));
     dialog.setAttribute("open", "");
-    press();
-    dialog.remove();
-    expect(commit).not.toHaveBeenCalled();
-    press();
-    expect(commit).toHaveBeenCalledTimes(1);
-    act(() => root.unmount());
+    try {
+      press();
+      dialog.remove();
+      expect(commit).not.toHaveBeenCalled();
+      press();
+      expect(commit).toHaveBeenCalledTimes(1);
+    } finally {
+      dialog.remove();
+      act(() => root.unmount());
+      element.remove();
+    }
   });
 
   it("commits an element without GSAP on the CSS route", () => {

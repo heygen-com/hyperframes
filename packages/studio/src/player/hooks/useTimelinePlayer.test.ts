@@ -706,6 +706,17 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
     expect(space()).toBe(false);
   });
 
+  it("counts a native dialog over fullscreen, which the browser draws above it", () => {
+    const document = stubStudioDocument(`<div id="stage"></div><dialog open></dialog>`);
+    Object.defineProperty(document, "fullscreenElement", {
+      configurable: true,
+      value: document.getElementById("stage"),
+    });
+    expect(
+      shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent("Space", { target: document.body })),
+    ).toBe(true);
+  });
+
   it("counts an aria-modal dialog where the browser has no checkVisibility", () => {
     const document = createDocument(`<div role="dialog" aria-modal="true"></div>`);
     delete (document.defaultView!.Element.prototype as { checkVisibility?: unknown })
