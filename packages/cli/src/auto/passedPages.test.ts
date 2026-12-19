@@ -112,9 +112,12 @@ it("takes every effect out when the refusal is not on a page a look missed, and 
   expect(calls.live).toEqual([]);
 });
 
-it("leaves a gate that fails for another reason to its caller", async () => {
-  calls.live = [effect("p1")];
+it("puts back or takes out every page no look passed when the gate fails for another reason", async () => {
+  calls.live = [effect("p1"), effect("p2"), effect("p3")];
+  edited("p1", SAFE);
+  await passedNow(work, effect("p1"));
   edited("p1", OFF);
+  edited("p2", OFF);
   const gate = vi.fn(async () => {
     throw new Error("the page never became ready to check");
   });
@@ -122,6 +125,85 @@ it("leaves a gate that fails for another reason to its caller", async () => {
   await expect(originKept(work, gate)).rejects.toThrow("never became ready");
 
   expect(gate).toHaveBeenCalledTimes(1);
-  expect(pageOf("p1")).toBe(OFF);
+  expect(pageOf("p1")).toBe(SAFE);
+  expect(calls.madeLive).toEqual(["p1"]);
+  expect(calls.dropped).toEqual(["p2"]);
+  expect(calls.live.map((p) => p.id)).toEqual(["p1", "p3"]);
+  expect(calls.filled).toBe(0);
+});
+
+it("keeps every page a look passed when the gate fails for another reason", async () => {
+  calls.live = [effect("p1"), effect("p2")];
+  edited("p1", SAFE);
+  await passedNow(work, effect("p1"));
+  const gate = vi.fn(async () => {
+    throw new Error("Failed to launch the browser process");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("Failed to launch");
+
+  expect(pageOf("p1")).toBe(SAFE);
+  expect(calls.madeLive).toEqual([]);
   expect(calls.dropped).toEqual([]);
+});
+
+it("runs a gate that ends without a verdict once, keeping what a look passed", async () => {
+  calls.live = [effect("p1"), effect("p2")];
+  edited("p1", SAFE);
+  await passedNow(work, effect("p1"));
+  edited("p2", OFF);
+  const gate = vi.fn(async () => {
+    throw new Error("the page never became ready to check");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+
+  expect(gate).toHaveBeenCalledTimes(2);
+  expect(calls.dropped).toEqual(["p2"]);
+  expect(calls.live.map((p) => p.id)).toEqual(["p1"]);
+  expect(pageOf("p1")).toBe(SAFE);
+});
+
+const valued = (id: string, title: string): Placed =>
+  ({ ...effect(id), params: { title } }) as unknown as Placed;
+
+it("takes out an effect whose given values no look passed when the gate fails", async () => {
+  calls.live = [valued("p1", "Their words")];
+  await passedNow(work, valued("p1", "Their words"));
+  calls.live = [valued("p1", "<img src=x onerror=go()>")];
+  const gate = vi.fn(async () => {
+    throw new Error("the page never became ready to check");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+
+  expect(calls.dropped).toEqual(["p1"]);
+});
+
+it("records the values an effect has now, not the ones it was handed to the look with", async () => {
+  calls.live = [valued("p1", "Later words")];
+  await passedNow(work, valued("p1", "Earlier words"));
+  const gate = vi.fn(async () => {
+    throw new Error("the page never became ready to check");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+
+  expect(calls.dropped).toEqual([]);
+});
+
+it("puts back an edited page but still takes the effect out when its values were never passed", async () => {
+  calls.live = [valued("p1", "Their words")];
+  edited("p1", SAFE);
+  await passedNow(work, valued("p1", "Their words"));
+  edited("p1", OFF);
+  calls.live = [valued("p1", "Other words")];
+  const gate = vi.fn(async () => {
+    throw new Error("the page never became ready to check");
+  });
+
+  await expect(originKept(work, gate)).rejects.toThrow("never became ready");
+
+  expect(calls.dropped).toEqual(["p1"]);
 });

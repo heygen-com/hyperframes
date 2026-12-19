@@ -77,8 +77,8 @@ describe("renderDocker", () => {
     expect(await dockerRunFor(["scene/index.html"])).toContain("--refuse-outside-files");
   });
 
-  it("starts the container without the refusal for a project with no record", async () => {
-    expect(await dockerRunFor(undefined)).not.toContain("--refuse-outside-files");
+  it("passes the refusal into the container for a project with no record too", async () => {
+    expect(await dockerRunFor(undefined)).toContain("--refuse-outside-files");
   });
 
   it("keeps the container's own failure code as the render's one verdict on piped output", async () => {

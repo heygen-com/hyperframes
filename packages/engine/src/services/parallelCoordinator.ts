@@ -5,6 +5,7 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
@@ -749,7 +750,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };

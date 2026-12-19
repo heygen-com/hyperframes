@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -165,6 +166,22 @@ describe("hyperframes init flag rename", () => {
       expect(pkg.private).toBe(true);
       expect(pkg.type).toBe("module");
       expectScaffoldedScripts(target);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("lists the new project as the person's own in the CLI's config folder", () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-init-test-"));
+    const target = join(dir, "proj");
+    const config = join(dir, "config");
+    try {
+      const res = runInit([target, "--example", "blank", "--non-interactive", "--skip-skills"], {
+        env: { HYPERFRAMES_CONFIG_DIR: config },
+      });
+      expect(res.status).toBe(0);
+      const listed = JSON.parse(readFileSync(join(config, "own-projects.json"), "utf-8"));
+      expect(Object.keys(listed.projects)).toEqual([realpathSync.native(target)]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

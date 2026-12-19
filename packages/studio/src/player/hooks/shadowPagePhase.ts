@@ -37,8 +37,10 @@ function frameOrPlayerAddress(iframe: HTMLIFrameElement): string | null {
 }
 const givenAddress = (iframe: HTMLIFrameElement | null) =>
   !/^(about:blank)?$/.test((iframe && frameOrPlayerAddress(iframe)) ?? "");
-const frameAddedAt = new WeakMap<HTMLIFrameElement, number>();
-export const noteFrameAdded = (iframe: HTMLIFrameElement) => frameAddedAt.set(iframe, Date.now());
+const firstAddedAt = new WeakMap<HTMLIFrameElement, number>();
+export function noteFrameAdded(iframe: HTMLIFrameElement) {
+  if (!firstAddedAt.has(iframe)) firstAddedAt.set(iframe, Date.now());
+}
 
 export type PreviewPageAwaited = (frameSrc: string, frameAddedAt: number) => boolean;
 let pageAwaited: PreviewPageAwaited | null = null;
@@ -55,7 +57,7 @@ export function setPreviewPageAwaited(probe: PreviewPageAwaited): () => void {
 export function waitsOnServer(iframe: HTMLIFrameElement | null, graceMs: number): boolean {
   if (!iframe) return sealedFrameReadsUnanswered();
   if (!givenAddress(iframe)) return false;
-  const since = frameAddedAt.get(iframe);
+  const since = firstAddedAt.get(iframe);
   if (since === undefined || Date.now() - since >= STUDIO_PREVIEW_PAGE_DEADLINE_MS + graceMs)
     return false;
   if (!previewFrameOpaque(iframe)) return shadowPagePhase(iframe) === "blank";
@@ -87,5 +89,5 @@ export function pageGotTo(iframe: HTMLIFrameElement | null): string {
   if (phase !== "blank" && phase !== "unreadable")
     return phase ? ` Its page had got to: ${phase}.` : "";
   const given = givenAddress(iframe) ? "was" : "was never";
-  return ` Its page had got to: ${phase}. Its frame ${given} given a page address and was added ${Date.now() - frameAddedAt.get(iframe!)!} ms ago.`;
+  return ` Its page had got to: ${phase}. Its frame ${given} given a page address and was added ${Date.now() - firstAddedAt.get(iframe!)!} ms ago.`;
 }

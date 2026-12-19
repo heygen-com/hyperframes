@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
+import { addOwnProject } from "./ownProjects.js";
+import { shellArg } from "./shellArg.js";
 import { terminalText } from "@hyperframes/core";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
@@ -91,6 +93,77 @@ function decide(dir: string, entry?: string) {
   const allowed = outsideAssetsAllowed(dir, entry, warn);
   return { allowed, warn, line: String(warn.mock.calls[0]?.[0] ?? "") };
 }
+
+describe("outsideAssetsAllowed when only the person's own projects may read outside them", () => {
+  const configDirs: string[] = [];
+  const ownOnly = (dir: string) => {
+    const config = mkdtempSync(join(tmpdir(), "hf-own-projects-"));
+    configDirs.push(config);
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", config);
+    const warn = vi.fn();
+    const allowed = () => outsideAssetsAllowed(dir, undefined, warn, { ownProjectsOnly: true });
+    return { allowed, warn };
+  };
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    for (const dir of configDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("leaves outside files out of a project with no record that is not on the list, and names them", () => {
+    const dir = project();
+    const { allowed, warn } = ownOnly(dir);
+    expect(allowed()).toBe(false);
+    const line = String(warn.mock.calls[0]?.[0] ?? "");
+    expect(line).toContain("has no received-files record and is not one you made on this machine");
+    expect(line).toContain(`hyperframes render ${shellArg(dir)} --include-outside-files`);
+    for (const ref of ["../outside/pic.png", "../../outside/clip.mp4", "../outside/bg.png"]) {
+      expect(line).toContain(ref);
+    }
+  });
+
+  it("puts the composition being rendered in the command it gives", () => {
+    const dir = project();
+    const { warn } = ownOnly(dir);
+    outsideAssetsAllowed(dir, "unused.html", warn, { ownProjectsOnly: true });
+    expect(String(warn.mock.calls[0]?.[0])).toContain(
+      `hyperframes render ${shellArg(dir)} --composition unused.html --include-outside-files once`,
+    );
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "gives no command to paste for a folder name no terminal can show",
+    () => {
+      const dir = join(project(), "..", "pro\u001bject");
+      write(join(dir, "index.html"), `<img src="../outside/pic.png">`);
+      const { allowed, warn } = ownOnly(dir);
+      expect(allowed()).toBe(false);
+      const line = String(warn.mock.calls[0]?.[0] ?? "");
+      expect(line).toContain(
+        "run your render from the project folder with --include-outside-files",
+      );
+      expect(line).toBe(terminalText(line));
+    },
+  );
+
+  it("keeps outside files for a project on the list", () => {
+    const dir = project();
+    const { allowed, warn } = ownOnly(dir);
+    expect(addOwnProject(dir)).toBe(true);
+    expect(allowed()).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps outside files for a project off the list whose record lists only media", () => {
+    expect(ownOnly(project(received("assets/in.png"))).allowed()).toBe(true);
+  });
+
+  it("refuses outside files for a project on the list whose record lists a received entry", () => {
+    const dir = project(received("index.html"));
+    const { allowed } = ownOnly(dir);
+    addOwnProject(dir);
+    expect(allowed()).toBe(false);
+  });
+});
 
 describe("outsideAssetsAllowed", () => {
   it("refuses outside files for a received entry and names every reference it leaves out", () => {

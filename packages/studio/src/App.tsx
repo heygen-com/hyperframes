@@ -94,7 +94,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     timelineDuration,
     timelineElements,
   );
-  const { toasts, showToast, dismissToast } = useToast();
+  const { toasts, showToast, dismissToast, dismissToastsSaying } = useToast();
   const panelLayout = usePanelLayout({
     rightCollapsed: initialUrlStateRef.current.rightCollapsed,
     rightPanelTab: initialUrlStateRef.current.rightPanelTab,
@@ -226,7 +226,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     () => ({ ...panelLayout, setRightPanelTab }),
     [panelLayout, setRightPanelTab],
   );
-
   const clearDomSelectionRef = useRef<() => void>(() => {});
   const domEditSelectionBridgeRef = useRef<DomEditSelection | null>(null);
   type DomEditDelete = (s: DomEditSelection, o?: { expandGroup?: boolean }) => Promise<void>;
@@ -261,6 +260,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     readProjectFile: fileManager.readProjectFile,
     writeProjectFile: fileManager.writeProjectFile,
     showToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply: previewPersistence.syncHistoryPreviewAfterApply,
     showHistoryRestoreNow: previewPersistence.showHistoryRestoreNow,
     settlePendingEdits: previewPersistence.settlePendingEdits,
