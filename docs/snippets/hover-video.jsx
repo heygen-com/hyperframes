@@ -1,5 +1,6 @@
 export const HoverVideo = ({ src, poster, className, label, hasAudio = true }) => {
   const videoRef = useRef(null);
+  const manualPlay = useRef(null);
   const wrapRef = useRef(null);
   const [muted, setMuted] = useState(true);
   const [playing, setPlaying] = useState(false);
@@ -40,12 +41,13 @@ export const HoverVideo = ({ src, poster, className, label, hasAudio = true }) =
 
   // Off-screen: release the decoded resource — React props alone neither pause an
   // element nor abort its download, so pause() + removeAttribute("src") + load().
-  // On the reduce edge, stop a clip that was autoplaying (still muted) but leave a
-  // deliberate playback alone: reduced motion disables autoplay, not voluntary play.
+  // Pause then play a silent preview before enabling Reduce Motion: it should
+  // keep playing. Muting alone cannot distinguish explicit play from autoplay.
   useEffect(() => {
     const video = videoRef.current;
     if (!video) return;
     if (!inView) {
+      manualPlay.current = null;
       video.pause();
       video.removeAttribute("src");
       video.load();
@@ -53,26 +55,40 @@ export const HoverVideo = ({ src, poster, className, label, hasAudio = true }) =
       setPlaying(false);
       return;
     }
-    if (reduced && video.muted) video.pause();
+    if (reduced && !manualPlay.current) {
+      video.pause();
+      setMuted(true);
+    }
   }, [inView, reduced]);
 
-  const start = () => {
+  const start = (explicit) => {
     const video = videoRef.current;
-    if (video) video.play().catch(() => {});
+    if (!video || !video.paused) return;
+    const attempt = explicit ? Symbol() : null;
+    manualPlay.current = attempt;
+    video.play().catch(() => {
+      if (attempt && manualPlay.current === attempt) {
+        manualPlay.current = null;
+        setMuted(true);
+      }
+    });
   };
-  const toggleSound = () => {
+  const toggleSound = (explicit = false) => {
     const video = videoRef.current;
     if (!video) return;
     const next = !muted;
     setMuted(next);
     video.muted = next;
-    if (!next) start(); // voluntary playback — allowed under reduced motion
+    if (!next) start(explicit); // voluntary playback — allowed under reduced motion
   };
   const togglePlay = () => {
     const video = videoRef.current;
     if (!video) return;
-    if (video.paused) start();
-    else video.pause();
+    if (video.paused) start(true);
+    else {
+      manualPlay.current = null;
+      video.pause();
+    }
   };
 
   const autoplaying = inView && !reduced;
@@ -96,7 +112,19 @@ export const HoverVideo = ({ src, poster, className, label, hasAudio = true }) =
         playsInline
         preload="none"
         onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
+        onPause={() => {
+          if (videoRef.current?.paused) {
+            manualPlay.current = null;
+            setPlaying(false);
+          }
+        }}
+        onEnded={() => {
+          if (videoRef.current?.ended) {
+            manualPlay.current = null;
+            setMuted(true);
+            setPlaying(false);
+          }
+        }}
         onMouseEnter={() => {
           if (hasAudio && !reduced && muted) toggleSound();
         }}
@@ -111,7 +139,8 @@ export const HoverVideo = ({ src, poster, className, label, hasAudio = true }) =
           // click (mouse or keyboard) from bubbling up and navigating away.
           e.preventDefault();
           e.stopPropagation();
-          (hasAudio ? toggleSound : togglePlay)();
+          if (hasAudio) toggleSound(true);
+          else togglePlay();
         }}
         aria-pressed={hasAudio ? !muted : playing}
         aria-label={
