@@ -59,12 +59,7 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import {
-  freezesIfSoughtBeforeFirstPicture,
-  isWebKit,
-  playInPageNotFullScreen,
-  seekMediaElement,
-} from "./mediaClock";
+import { freezesIfSoughtBeforeFirstPicture, isWebKit, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -457,8 +452,8 @@ const authoredShape = (el: Element): string =>
     el.innerHTML,
   ]);
 
-// What the runtime writes on a video or audio: style (reset on a kept one), preload, the opacity stamp, a moved
-// element's original translate, preview marks and its own __hf- classes. A proxied src is compared as written.
+// What the runtime writes on a video or audio: style (reset on a kept one), preload, playsinline, the opacity stamp,
+// a moved element's original translate, preview marks and its own __hf- classes. A proxied src is compared as written.
 const RUNTIME_MEDIA_ATTRS = new Set([
   "style",
   "preload",
@@ -2928,7 +2923,6 @@ export function initSandboxRuntimeModular(): void {
     for (const mediaEl of mediaEls) {
       if (metadataBoundMedia.has(mediaEl)) continue;
       metadataBoundMedia.add(mediaEl);
-      playInPageNotFullScreen(mediaEl);
       const volume = authoredMediaVolume(mediaEl);
       if (volume !== null) setRuntimeVolume(mediaEl, volume);
       mediaEl.addEventListener("loadedmetadata", scheduleMetadataDurationHydration);
