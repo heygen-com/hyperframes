@@ -93,7 +93,18 @@ const FILES_THAT_START_FFPROBE_THEMSELVES: Record<string, string> = {
   "engine/src/utils/ffprobe.ts": "runFfprobe, which adds the shared arguments, and a version read",
   "engine/src/utils/urlInput.ts": "builds the shared arguments",
   "producer/src/services/render/audioPadTrim.ts": "runFfprobeJson, for files the render wrote",
+  "producer/src/utils/audioRegression.ts": "a rendered file under comparison",
 };
+
+/**
+ * Helpers from other packages that write the `-i` themselves and are given composition media.
+ * Each call listed here has `urlInputArgs(` on its own line.
+ */
+const INPUT_HELPER_CALLS: Record<string, string[]> = {
+  "engine/src/services/videoFrameExtractor.ts": ["keyframeTransferArgs", "firstFrameColourArgs"],
+  "engine/src/utils/ffprobe.ts": ["decodeFirstFrameArgs"],
+};
+const INPUT_HELPER_CALL = /\b(keyframeTransferArgs|firstFrameColourArgs|decodeFirstFrameArgs)\(/g;
 
 /** Each call of `runFfprobeJson`, which passes its arguments on as given. */
 const FFPROBE_JSON_CALLS: Record<string, string[]> = {
@@ -123,11 +134,20 @@ const sources = new Map(
   ]),
 );
 
-function linesAboveEach(text: string, token: RegExp): string[] {
+const INPUT_ARGUMENT = /["'`]-i["'`]/g;
+const STARTS_FFPROBE =
+  /getFfprobeBinary\(|\b(?:spawn|spawnSync|execFile|execFileSync)\(\s*["'`]ffprobe["'`]/g;
+const COMMENT_LINE = /^\s*(\/\/|\/\*|\*)/;
+
+/** The code lines above each match, down to its own line; comment lines do not count. */
+function linesAboveEach(text: string, token: RegExp, linesAbove = LINES_ABOVE_AN_INPUT): string[] {
   const lines = text.split("\n");
   return lines.flatMap((line, at) =>
     Array.from(line.matchAll(token), () =>
-      lines.slice(Math.max(0, at - LINES_ABOVE_AN_INPUT), at + 1).join("\n"),
+      lines
+        .slice(Math.max(0, at - linesAbove), at + 1)
+        .filter((above) => !COMMENT_LINE.test(above))
+        .join("\n"),
     ),
   );
 }
@@ -146,7 +166,7 @@ const listed = (table: Record<string, readonly unknown[]>) =>
 describe("where ffmpeg and ffprobe are given an input", () => {
   /** Fails when a `"-i"` is added or removed and the list above is not changed with it. */
   it("lists every input argument in the engine and the producer", () => {
-    expect(countsIn(/"-i"/g)).toEqual(listed(INPUT_SITES));
+    expect(countsIn(INPUT_ARGUMENT)).toEqual(listed(INPUT_SITES));
   });
 
   /** Fails when a read of composition media is built without the shared input arguments. */
@@ -154,7 +174,7 @@ describe("where ffmpeg and ffprobe are given an input", () => {
     const missing: string[] = [];
     for (const [file, sites] of Object.entries(INPUT_SITES)) {
       const text = sources.get(file) ?? "";
-      const above = linesAboveEach(text, /"-i"/g);
+      const above = linesAboveEach(text, INPUT_ARGUMENT);
       sites.forEach((site, at) => {
         if ("own" in site) return;
         if (!above[at]?.includes(site.carriedBy))
@@ -166,9 +186,31 @@ describe("where ffmpeg and ffprobe are given an input", () => {
     expect(missing).toEqual([]);
   });
 
+  /** Fails when a helper that writes the `-i` itself is called without the shared input arguments, or unlisted. */
+  it("has the shared input arguments on every call of a helper that writes the input", () => {
+    const calls = Object.fromEntries(
+      [...sources]
+        .map(([file, text]) => [file, linesAboveEach(text, INPUT_HELPER_CALL, 0)] as const)
+        .filter(([, lines]) => lines.length > 0),
+    );
+    expect(
+      Object.fromEntries(
+        Object.entries(calls).map(([file, lines]) => [
+          file,
+          lines.map((line) => line.match(INPUT_HELPER_CALL)?.[0].slice(0, -1)),
+        ]),
+      ),
+    ).toEqual(INPUT_HELPER_CALLS);
+    expect(
+      Object.values(calls)
+        .flat()
+        .filter((line) => !line.includes("urlInputArgs(")),
+    ).toEqual([]);
+  });
+
   /** Fails when a file starts ffprobe by itself, or calls the pass-through probe, without being listed. */
   it("lists every start of ffprobe that does not go through runFfprobe", () => {
-    expect(Object.keys(countsIn(/getFfprobeBinary\(/g))).toEqual(
+    expect(Object.keys(countsIn(STARTS_FFPROBE))).toEqual(
       Object.keys(FILES_THAT_START_FFPROBE_THEMSELVES),
     );
     expect(countsIn(/(?<!function )runFfprobeJson[<(]/g)).toEqual(listed(FFPROBE_JSON_CALLS));
