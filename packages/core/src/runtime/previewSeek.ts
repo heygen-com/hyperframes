@@ -14,7 +14,10 @@ const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
 
-/** Keep a displayed video in its layout slot while its decoder moves independently of the page. */
+const HELD_VIDEO_CSS = `[${HELD_VIDEO_ATTR}] { transition: none !important; }
+[${HELD_VIDEO_ATTR}="hidden"] { position: absolute !important; top: 0 !important; left: 0 !important; opacity: 0 !important; }`;
+
+/** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
 function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   const css = nativeSnapshotStyle(video);
   if (!css) return;
@@ -28,18 +31,24 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   canvas.setAttribute("data-layout-ignore", "");
   canvas.setAttribute("aria-hidden", "true");
   video.before(canvas);
-  video.setAttribute(HELD_VIDEO_ATTR, "");
+  video.setAttribute(HELD_VIDEO_ATTR, "hidden");
   return () => {
-    video.removeAttribute(HELD_VIDEO_ATTR);
+    showWithoutItsTransition(video);
     canvas.remove();
     canvas.width = canvas.height = 0;
   };
 }
 
+function showWithoutItsTransition(video: HTMLVideoElement): void {
+  video.setAttribute(HELD_VIDEO_ATTR, "shown");
+  void getComputedStyle(video).opacity;
+  video.removeAttribute(HELD_VIDEO_ATTR);
+}
+
 function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
   const restore = videos.map(holdVideoFrame);
   const style = document.createElement("style");
-  style.textContent = `[${HELD_VIDEO_ATTR}] { display: none !important; }`;
+  style.textContent = HELD_VIDEO_CSS;
   if (restore.some(Boolean)) document.head.appendChild(style);
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
