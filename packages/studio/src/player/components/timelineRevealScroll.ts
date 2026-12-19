@@ -61,7 +61,10 @@ function revealAxis(
   // there is no visible window to reveal into, so never scroll on this axis.
   if (windowSize <= 0) return null;
   if (start >= windowStart && end <= windowEnd) return null;
-  // Oversized range (or start hidden): align the start edge to the window start.
+  // An oversized range that already overlaps the visible window stays put so a
+  // pointer press on a clip wider than the view does not jump back to its start.
+  if (end - start > windowSize && start < windowEnd && end > windowStart) return null;
+  // Oversized range off-screen (or start hidden): align the start edge to the window start.
   if (end - start > windowSize || start < windowStart) {
     return Math.max(0, start - stickyStart - REVEAL_SCROLL_PADDING_PX);
   }
