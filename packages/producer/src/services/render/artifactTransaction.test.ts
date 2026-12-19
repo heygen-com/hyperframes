@@ -642,10 +642,8 @@ describe("ArtifactTransaction", () => {
   });
 
   it("rejects a video whose probed frame count is far short of the captured frame count", async () => {
-    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566) are
-    // both well beyond the single-frame tolerance, so the frame-count check
-    // must catch them even when container duration is reported correctly
-    // (the truncation mode that motivated this fix in the first place).
+    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the
+    // frame-count check must catch them even when the container duration is right.
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({
