@@ -2,6 +2,7 @@
 // call carries an Idempotency-Key derived from what it asks for, so the same command again picks up the same job
 // rather than paying twice; a failed job is asked again. Every job is logged to .hyperframes/heygen-jobs.jsonl.
 import { createHash } from "node:crypto";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { configDir } from "../auth/paths.js";
@@ -274,7 +275,8 @@ function refuseUnlogged(problem: string | undefined): void {
 
 const warnUnlogged = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
   const problem = log(entry, record, at);
-  if (problem) process.stderr.write(`warning: ${problem}; the job's result is still saved\n`);
+  if (problem)
+    process.stderr.write(`warning: ${terminalText(problem)}; the job's result is still saved\n`);
 };
 
 function log(entry: JobLog, record: Record<string, unknown>, at: string | null) {
