@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runCommand } from "citty";
 
-const prompts = vi.hoisted(() => ({ errors: [] as string[] }));
+const prompts = vi.hoisted(() => ({ errors: [] as string[], asked: [] as string[] }));
 // Paths whose file id is set past 2^53, where a JS number can no longer tell neighbouring ids apart.
 const bigIds = vi.hoisted(() => new Map<string, bigint>());
 vi.mock("node:fs", async (importOriginal) => {
@@ -39,7 +39,10 @@ vi.mock("@clack/prompts", () => ({
   cancel: () => undefined,
   note: () => undefined,
   isCancel: () => false,
-  confirm: async ({ message }: { message: string }) => message.includes("Overwrite?"),
+  confirm: async ({ message }: { message: string }) => {
+    prompts.asked.push(message);
+    return message.includes("Overwrite?");
+  },
   select: async () => "blank",
   spinner: () => ({ start: () => undefined, stop: () => undefined, message: () => undefined }),
   log: {
@@ -74,6 +77,7 @@ describe("init into a folder that already holds links", () => {
     mkdirSync(project);
     mkdirSync(outside);
     prompts.errors = [];
+    prompts.asked = [];
     vi.stubEnv("HYPERFRAMES_SKIP_SKILLS", "1");
     stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
     Object.defineProperty(process.stdout, "isTTY", { value: true, configurable: true });
@@ -149,6 +153,20 @@ describe("init into a folder that already holds links", () => {
       bigIds.clear();
     }
     expect(readFileSync(join(project, "track.mp3"), "utf-8")).toBe("the audio");
+  });
+
+  it("starts a project in a folder that holds only its audio, on a disk that reports file id 0", async () => {
+    const audio = join(project, "track.mp3");
+    writeFileSync(audio, "the audio");
+    bigIds.set(audio, 0n);
+    try {
+      await runInit(["--audio", audio]);
+    } finally {
+      bigIds.clear();
+    }
+    expect(prompts.asked.filter((message) => message.includes("Overwrite?"))).toEqual([]);
+    expect(readFileSync(audio, "utf-8")).toBe("the audio");
+    expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("<html");
   });
 
   it.skipIf(noSymlinks)(
