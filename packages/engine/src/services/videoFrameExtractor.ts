@@ -3070,11 +3070,11 @@ export async function extractAllVideoFrames(
           initialWindow,
           signal,
         );
+        rebaseVideoToWindow(video, window);
         const videoDuration = window.durationSeconds;
         if (videoDuration <= 0) {
           return { skipped: true };
         }
-        rebaseVideoToWindow(video, window);
         const keyInput = cacheKeyInputs[index];
         const extractionMediaStart = window.extractionMediaStart ?? window.mediaStart;
         if (keyInput) keyInput.mediaStart = extractionMediaStart;
