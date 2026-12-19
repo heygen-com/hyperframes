@@ -10,6 +10,7 @@ export type Calls = { uses: Map<string, Place[]>; guardedParameters: Set<string>
 export const PAGE = new Set(["window", "self", "globalThis"]);
 
 export function keyOf({ property, computed }: MemberExpression): string | undefined {
+  if (property.type === "PrivateIdentifier") return `#${property.name}`;
   if (!computed && property.type === "Identifier") return property.name;
   if (property.type === "Literal" && typeof property.value === "string") return property.value;
 }
@@ -34,9 +35,19 @@ function assignedName(holder: AnyNode | undefined): string | undefined {
     return referenceTo(holder.left)?.replace(/^this\./, "*.");
 }
 
-function methodNames(key: AnyNode, owner: string | undefined): string[] {
-  if (key.type !== "Identifier") return [];
-  return owner ? [`${owner}.${key.name}`, `this.${key.name}`] : [onAnyOwner(key.name)];
+function methodNames(key: AnyNode, owner = "*"): string[] {
+  if (key.type !== "Identifier" && key.type !== "PrivateIdentifier") return [];
+  const name = key.type === "Identifier" ? key.name : `#${key.name}`;
+  return [`${owner}.${name}`, `this.${name}`];
+}
+
+/** The names a function gets from what holds it; `owner` is what holds the object it is in. */
+function heldNames(holder: AnyNode, owner: AnyNode | undefined): string[] {
+  if (holder.type === "MethodDefinition" || holder.type === "PropertyDefinition")
+    return methodNames(holder.key);
+  if (holder.type === "Property") return methodNames(holder.key, assignedName(owner));
+  const name = assignedName(holder);
+  return name ? [name] : [];
 }
 
 /** The names the function at `ancestors[index]` can be called by. */
@@ -44,11 +55,7 @@ function namesOf(ancestors: AnyNode[], index: number): string[] {
   const scope = ancestors[index];
   if (scope?.type === "FunctionDeclaration") return scope.id ? [scope.id.name] : [];
   const holder = ancestors[index - 1];
-  if (holder?.type === "MethodDefinition") return methodNames(holder.key, undefined);
-  if (holder?.type === "Property")
-    return methodNames(holder.key, assignedName(ancestors[index - 3]));
-  const name = assignedName(holder);
-  return name ? [name] : [];
+  return holder ? heldNames(holder, ancestors[index - 3]) : [];
 }
 
 const isCallback = (node: AnyNode): boolean =>
@@ -69,12 +76,24 @@ const isInTry = (ancestors: AnyNode[]): boolean =>
     (scope) => scope.type === "TryStatement" && scope.handler && ancestors.includes(scope.block),
   );
 
+const HANDLED_BY = new Set(["then", "catch", "finally"]);
+
+/** `paint` in `.then(paint)`: a helper the promise calls. */
+const isHandler = (scope: AnyNode, node: AnyNode): boolean =>
+  scope.type === "CallExpression" &&
+  scope.callee.type === "MemberExpression" &&
+  HANDLED_BY.has(keyOf(scope.callee) ?? "") &&
+  scope.arguments.some((arg) => arg === node);
+
 /** `.catch()` gets an error thrown in a callback or an async helper, not one thrown while the chain is being built. */
-function isInCaughtPromise(call: CallExpression, { ancestors, helper }: Step): boolean {
+function isInCaughtPromise(call: CallExpression, { node, ancestors, helper }: Step): boolean {
   const { callee } = call;
   if (callee.type !== "MemberExpression" || keyOf(callee) !== "catch") return false;
   const at = ancestors.indexOf(callee);
-  return at >= 0 && (helper?.async === true || ancestors.slice(at).some(isCallback));
+  if (at < 0) return false;
+  const chain = ancestors.slice(at);
+  if (helper && (helper.async || chain.some((scope) => isHandler(scope, node)))) return true;
+  return chain.some(isCallback);
 }
 
 /** Handed as a function to a helper that calls it inside a try. */
@@ -119,14 +138,28 @@ export function isGuarded(read: Place, calls: Calls): boolean {
   return caught;
 }
 
+/** `fn` in `fn()`, `fn.call()` and `fn.apply()`. */
+function calledName(node: AnyNode): string | undefined {
+  if (node.type !== "CallExpression") return;
+  const { callee } = node;
+  if (callee.type === "Identifier") return callee.name;
+  if (callee.type !== "MemberExpression" || callee.object.type !== "Identifier") return;
+  return /^(?:call|apply)$/.test(keyOf(callee) ?? "") ? callee.object.name : undefined;
+}
+
+function parameterName(parameter: AnyNode): string | undefined {
+  const target = parameter.type === "AssignmentPattern" ? parameter.left : parameter;
+  return target.type === "Identifier" ? target.name : undefined;
+}
+
 /** `safe:0` for `function safe(fn) { try { fn() } catch {} }`: the parameter a helper calls inside a try. */
 function guardedParametersAt({ node, ancestors }: Place): string[] {
-  if (node.type !== "CallExpression" || node.callee.type !== "Identifier") return [];
-  const { name } = node.callee;
+  const name = calledName(node);
+  if (name === undefined) return [];
   for (let i = ancestors.length - 1; i >= 0; i--) {
     const scope = ancestors[i]!;
     if (!("params" in scope)) continue;
-    const index = scope.params.findIndex((p) => p.type === "Identifier" && p.name === name);
+    const index = scope.params.findIndex((parameter) => parameterName(parameter) === name);
     if (index < 0) continue;
     if (!isInTry(ancestors.slice(i))) return [];
     return namesOf(ancestors, i).map((helper) => `${helper}:${index}`);

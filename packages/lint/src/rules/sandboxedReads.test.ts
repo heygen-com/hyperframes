@@ -125,6 +125,27 @@ describe("sandboxed_preview_read", () => {
       "a method its constructor adds",
       "class S { constructor() { this.load = () => localStorage.a } } const s = new S(); try { s.load() } catch {}",
     ],
+    [
+      "a named handler in a promise with a catch",
+      "function paint() { localStorage.a } fetch('/x').then(paint).catch(() => {})",
+    ],
+    [
+      "a class's own guarding helper",
+      "class S { safe(fn) { try { return fn() } catch {} } theme() { return this.safe(() => localStorage.a) } } new S().theme()",
+    ],
+    ["a class field", "class S { load = () => localStorage.a } try { new S().load() } catch {}"],
+    [
+      "a private method",
+      "class S { #load() { return localStorage.a } run() { try { this.#load() } catch {} } } new S().run()",
+    ],
+    [
+      "a guarding helper that uses call",
+      "function safe(fn) { try { fn.call(null) } catch {} } safe(() => localStorage.a)",
+    ],
+    [
+      "a guarding helper whose callback has a default",
+      "function safe(fn = () => {}) { try { fn() } catch {} } safe(() => localStorage.a)",
+    ],
     ["our own frost block's guard", "try { new URL(window.parent.location.search) } catch {}"],
     ["a comment", "// localStorage.getItem('a')\n/* window.parent.document */"],
     ["a string", "const s = 'localStorage and document.cookie and window.parent.document'"],
@@ -176,6 +197,14 @@ describe("sandboxed_preview_read", () => {
     ],
     ["a load handler", "window.onload = () => localStorage.a"],
     ["a promise with no catch", "fetch('/x').then(() => localStorage.a)"],
+    [
+      "a named handler in a promise with no catch",
+      "function paint() { localStorage.a } fetch('/x').then(paint)",
+    ],
+    [
+      "a helper called while a promise is built",
+      "function url() { return localStorage.a } fetch(url()).then(draw).catch(() => {})",
+    ],
     ["a longer promise with no catch", "fetch('/x').then(() => localStorage.a).then(draw)"],
     ["a helper no script is seen to call", "function onTap() { return localStorage.a }"],
     ["a helper that only calls itself", "function load() { localStorage.a; load() }"],
