@@ -8,7 +8,7 @@
  * unknown paths are silently ignored, matching the JsonPatchOp contract.
  */
 
-import type { JsonPatchOp, OverrideSet } from "../types.js";
+import type { EditOp, JsonPatchOp, OverrideSet } from "../types.js";
 import type { ParsedDocument } from "./model.js";
 import {
   findById,
@@ -122,20 +122,41 @@ function applyVariableDefault(declEl: Element | null, id: string, newDefault: un
 
 // ─── Patch application ───────────────────────────────────────────────────────
 
+function isStaleVariableMirror(overrides: OverrideSet, prop: string, value: unknown): boolean {
+  if (!prop.startsWith("--") || typeof value !== "string") return false;
+  const id = prop.slice(2);
+  const declaration = overrides[`varDecl.${id}`];
+  const matches =
+    overrides[`var.${id}`] === value ||
+    (isRawDeclarationEntry(declaration) && declaration.default === value);
+  return matches && variableCssValue(value) === null;
+}
+
+// A host can sync its original override set again after open. Ignore the
+// stale text copy without discarding other properties in the same edit.
+export function syncedStyleOp(
+  parsed: ParsedDocument,
+  overrides: OverrideSet,
+  op: Extract<EditOp, { type: "setStyle" }>,
+): EditOp | null {
+  const targets = Array.isArray(op.target) ? op.target : [op.target];
+  const rootId = findRoot(parsed.document)?.getAttribute("data-hf-id");
+  if (targets.length !== 1 || targets[0] !== rootId) return op;
+  const entries = Object.entries(op.styles).filter(
+    ([prop, value]) => !isStaleVariableMirror(overrides, prop, value),
+  );
+  return entries.length ? { ...op, styles: Object.fromEntries(entries) } : null;
+}
+
 // Clear a saved copy in the session too. A later text edit may emit no
 // style patch, leaving the old copy to reappear on the next open.
 function normalizeVariableMirrors(rootId: string | null, overrides: OverrideSet): OverrideSet {
   const normalized = { ...overrides };
   if (!rootId) return normalized;
-  const prefix = `${rootId}.style.--`;
+  const prefix = `${rootId}.style.`;
   for (const [key, value] of Object.entries(overrides)) {
-    if (!key.startsWith(prefix) || typeof value !== "string") continue;
-    const id = key.slice(prefix.length);
-    const declaration = overrides[`varDecl.${id}`];
-    const matches =
-      overrides[`var.${id}`] === value ||
-      (isRawDeclarationEntry(declaration) && declaration.default === value);
-    if (matches && variableCssValue(value) === null) normalized[key] = null;
+    if (key.startsWith(prefix) && isStaleVariableMirror(overrides, key.slice(prefix.length), value))
+      normalized[key] = null;
   }
   return normalized;
 }

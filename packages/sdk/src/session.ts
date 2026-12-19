@@ -63,6 +63,7 @@ import { serializeDocument } from "./engine/serialize.js";
 import {
   applyPatchesToDocument,
   applyOverrideSet,
+  syncedStyleOp,
   isElementSnapshotOverride,
 } from "./engine/apply-patches.js";
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
@@ -780,7 +781,12 @@ class CompositionImpl implements Composition {
   }
 
   dispatch(op: EditOp, opts?: { origin?: unknown }): void {
-    this._dispatch(op, opts?.origin ?? ORIGIN_LOCAL);
+    const origin = opts?.origin ?? ORIGIN_LOCAL;
+    const edit =
+      origin === ORIGIN_APPLY_PATCHES && op.type === "setStyle"
+        ? syncedStyleOp(this.parsed, this.overrides, op)
+        : op;
+    if (edit) this._dispatch(edit, origin);
   }
 
   /**

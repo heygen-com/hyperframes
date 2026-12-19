@@ -7,6 +7,7 @@
 
 import { describe, it, expect } from "vitest";
 import type { OverrideSet } from "./types.js";
+import { ORIGIN_APPLY_PATCHES } from "./types.js";
 import { openComposition } from "./session.js";
 
 const DECLS = [
@@ -258,6 +259,19 @@ describe("variable text in the root style", () => {
       overrides: { "var.kicker": "Hi", "hf-stage.style.--kicker": css },
     });
     expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(css);
+  });
+
+  it("ignores an old variable copy when a host syncs its saved styles again", async () => {
+    const overrides = { "var.kicker": text, "hf-stage.style.--kicker": text };
+    const comp = await openComposition(html, { overrides });
+    comp.dispatch(
+      { type: "setStyle", target: "hf-stage", styles: { "--kicker": text, opacity: "0.5" } },
+      { origin: ORIGIN_APPLY_PATCHES },
+    );
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getVariableValue("kicker")).toBe(text);
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red", opacity: "0.5" });
+    expect(comp.getOverrides()["hf-stage.style.--kicker"]).toBeNull();
   });
 
   it("does not restore an old style copy after another text edit", async () => {
