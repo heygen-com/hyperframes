@@ -132,6 +132,20 @@ describe("rewriteAssetPath", () => {
       );
     });
 
+    // fails without the fix: `%5C` decoded after the backslash pass, so `..\..\` reached the probe.
+    it("never hands the probe a backslash `..` decoded from `%5C`", () => {
+      const probed: string[] = [];
+      const record = (p: string) => {
+        probed.push(p);
+        return true;
+      };
+      const url = "..%5C..%5C..%5Csecret.txt";
+      expect(rewriteAssetPath("scenes/a/scene.html", url, record)).toBe(
+        "scenes/a/..%255C..%255C..%255Csecret.txt",
+      );
+      expect(probed.some((p) => p.includes("\\"))).toBe(false);
+    });
+
     it("is a no-op without the probe (unchanged default)", () => {
       expect(rewriteAssetPath("design/styleframes/frame-01.html", "_shared.css")).toBe(
         "_shared.css",

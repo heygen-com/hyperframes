@@ -1,8 +1,9 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
+import { resolve } from "node:path";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { firstHtmlTemplate } from "@hyperframes/parsers/sub-composition-validity";
 import { decodedUrlPath } from "@hyperframes/parsers/asset-paths";
-import { projectAssetExists } from "@hyperframes/parsers/asset-resolution";
+import { isWithinProjectRoot, projectAssetExists } from "@hyperframes/parsers/asset-resolution";
 import {
   rewriteAssetPaths,
   rewriteCssAssetUrls,
@@ -28,6 +29,22 @@ import { TIMELINE_REGISTRY_SCRIPT } from "./authoredCode.js";
 import { htmlHasGsapCore, insertGsapCoreBeforeHeadPlugin } from "./gsapCoreScript.js";
 import { withRootPathsRelative } from "./rootPaths.js";
 import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
+import { isPrivateProjectFile, isPrivateProjectPath, projectRelativePath } from "./safePath.js";
+
+/**
+ * `projectAssetExists`, also blind to the files Studio hides. The served page can tell a rebased URL from an
+ * authored one, so a probe of `.env` or `.git/HEAD` would tell a composition whether that file exists.
+ * A path outside the project or one Studio hides is reported missing before the disk is looked at.
+ */
+function previewAssetExists(projectDir: string): (path: string) => boolean {
+  const onDisk = projectAssetExists(projectDir);
+  return (path) => {
+    const file = resolve(projectDir, path);
+    if (!isWithinProjectRoot(projectDir, file)) return false;
+    if (isPrivateProjectPath(projectRelativePath(projectDir, file))) return false;
+    return onDisk(path) && !isPrivateProjectFile(projectDir, file);
+  };
+}
 
 /**
  * Rewrite relative asset paths in a parsed DOM tree. Shared across all
@@ -41,7 +58,7 @@ import { isCompositionPath, isCompositionSource } from "./hfIdPersist.js";
  * refs at the composition's own directory; see `rewriteAssetPath`.
  */
 function rewriteRelativePaths(root: ParentNode, compPath: string, projectDir: string): void {
-  const assetExists = projectAssetExists(projectDir);
+  const assetExists = previewAssetExists(projectDir);
   rewriteAssetPaths(
     root.querySelectorAll("[src], [href], [srcset]"),
     compPath,
