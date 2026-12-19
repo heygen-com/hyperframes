@@ -27,6 +27,7 @@ import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "./navigateForCapture.js";
+import { executableIdentity } from "../warmCheckProtocol.js";
 
 const SHADER_TRANSITIONS_TIMEOUT_MS = 90_000;
 const CAPTURE_SETTLE_MS = 1500;
@@ -142,6 +143,7 @@ export interface OpenSettledCompositionPageOptions {
 interface LaunchedBrowser {
   browser: Browser;
   softwareWebGpu: boolean;
+  chromeBeforeLaunch?: { path: string; identity?: string };
 }
 
 export interface PrelaunchedBrowser {
@@ -414,8 +416,10 @@ async function launchCompositionBrowser(
   const requestedGpuMode = options.browserGpuMode ?? resolveCliChromeGpuMode();
   const requiresWebGpu = compositionRequiresWebGpu(html);
   let softwareWebGpu = false;
+  let chromeBeforeLaunch: LaunchedBrowser["chromeBeforeLaunch"];
   const launch = async (executablePath: string): Promise<Browser> => {
     options.signal?.throwIfAborted();
+    chromeBeforeLaunch = { path: executablePath, identity: executableIdentity(executablePath) };
     const resolvedGpuMode = await resolveManagedGpuMode(requestedGpuMode, executablePath, {
       signal: options.signal,
       onBrowser: options.onBrowser,
@@ -466,7 +470,7 @@ async function launchCompositionBrowser(
       );
     }
   }
-  return { browser: chromeBrowser, softwareWebGpu };
+  return { browser: chromeBrowser, softwareWebGpu, chromeBeforeLaunch };
 }
 
 // Serialized into the page; the seek-target cascade must stay one function.
