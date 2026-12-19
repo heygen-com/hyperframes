@@ -95,6 +95,12 @@ async function stopDriver(proc: ChildProcess): Promise<void> {
   }
 }
 
+/** "eager": a page's load event waits for every video's first frame, and both callers wait for what they need. */
+const startSession = (base: string, browser: Browser) =>
+  wd(base, "POST", "/session", {
+    capabilities: { alwaysMatch: { ...DRIVERS[browser].caps, pageLoadStrategy: "eager" } },
+  });
+
 /** Resident memory of the browser's own processes, in MB (WebDriver has no memory API Safari answers). */
 function browserRssMb(procs: RegExp): number {
   const out = execFileSync("ps", ["-axo", "rss=,comm="], { encoding: "utf-8" });
@@ -203,9 +209,7 @@ async function readPage<T>(
   url: string,
   global: string,
 ): Promise<T> {
-  const session = await wd(base, "POST", "/session", {
-    capabilities: { alwaysMatch: DRIVERS[browser].caps },
-  });
+  const session = await startSession(base, browser);
   const s = `/session/${session.sessionId}`;
   try {
     await wd(base, "POST", `${s}/url`, { url });
@@ -227,9 +231,7 @@ async function readPage<T>(
 
 async function runFilm(base: string, browser: Browser, origin: string, fixture: string) {
   const startedAt = performance.now();
-  const session = await wd(base, "POST", "/session", {
-    capabilities: { alwaysMatch: DRIVERS[browser].caps },
-  });
+  const session = await startSession(base, browser);
   const s = `/session/${session.sessionId}`;
   let peakRssMb = 0;
   try {
