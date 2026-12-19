@@ -1267,6 +1267,7 @@ it("forwards drag vs commit seekMode and quantized display maxWidth through paus
 
 function pausedIOSFilm() {
   const film = safariPlayerFilm(true);
+  for (const { video } of [...film.old, ...film.next]) video.style.position = "absolute";
   const frames: FrameRequestCallback[] = [];
   vi.mocked(window.requestAnimationFrame).mockImplementation((fn) => frames.push(fn));
   const paint = () => {
@@ -1347,6 +1348,23 @@ it("keeps the opaque video alone when the other has alpha", () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+it("skips a static iOS video sharing a grid cell with a caption on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  const video = old[0]!.video;
+  video.parentElement!.style.display = "grid";
+  video.style.position = "static";
+  video.style.gridArea = "1 / 1";
+  const caption = document.createElement("span");
+  caption.textContent = "Caption";
+  caption.style.gridArea = "1 / 1";
+  video.after(caption);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
 });
 
 it("keeps the final iOS picture when a host tick ends playback", () => {

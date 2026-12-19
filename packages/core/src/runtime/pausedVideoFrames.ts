@@ -214,7 +214,12 @@ function positionFrame(
 
 function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   const css = nativeSnapshotStyle(video);
-  if (!css || !["", "1"].includes(css.opacity) || !["", "normal"].includes(css.mixBlendMode))
+  if (
+    !css ||
+    css.position === "static" ||
+    !["", "1"].includes(css.opacity) ||
+    !["", "normal"].includes(css.mixBlendMode)
+  )
     return null;
   if (css.filter.includes("opacity(") || sourceFactsOf(video)?.hasAlpha) return null;
   return css;
