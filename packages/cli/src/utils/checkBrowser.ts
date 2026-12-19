@@ -1067,7 +1067,7 @@ const IMAGE_DECODE_CAP_MS = 5000;
 const NETWORK_RECHECK_TIMEOUT_MS = 5000;
 const MAX_NETWORK_RECHECK_REDIRECTS = 5;
 const NETWORK_RECHECK_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-export const MAX_NETWORK_RECHECKS = 100;
+const MAX_NETWORK_RECHECKS = 100;
 
 function parseRecheckHttpUrl(raw: string | undefined, base?: URL): URL | undefined {
   if (!raw) return undefined;
