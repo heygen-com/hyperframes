@@ -1,0 +1,114 @@
+import { describe, expect, it } from "vitest";
+import { lintHyperframeHtml } from "../hyperframeLinter.js";
+
+const film = (script: string, attrs = "") => `<html><body>
+<div data-composition-id="main" data-width="1920" data-height="1080" data-duration="4"></div>
+<script${attrs}>
+${script}
+</script>
+</body></html>`;
+
+async function found(html: string) {
+  const { findings } = await lintHyperframeHtml(html);
+  return findings.filter(({ code }) => code === "sandboxed_preview_read");
+}
+const reads = async (script: string, attrs?: string) =>
+  (await found(film(script, attrs))).map(({ message }) => message.split("`")[1]);
+
+describe("sandboxed_preview_read", () => {
+  it("warns at the read and names what to use instead", async () => {
+    const [storage, outer] = await found(
+      film(`const theme = localStorage.getItem("theme");\nconst w = window.parent.innerWidth;`),
+    ).then((all) => all.sort((a, b) => (a.line ?? 0) - (b.line ?? 0)));
+    expect(storage).toMatchObject({
+      severity: "warning",
+      line: 4,
+      column: 15,
+      snippet: 'localStorage.getItem("theme");',
+    });
+    expect(storage?.fixHint).toContain("data-composition-variables");
+    expect(outer).toMatchObject({ line: 5 });
+    expect(outer?.fixHint).toContain("window.parent.postMessage()");
+  });
+
+  // Each of these threw a SecurityError in a Chrome frame sandboxed without allow-same-origin.
+  it.each([
+    ["localStorage.getItem('a')", "localStorage"],
+    ["typeof localStorage", "localStorage"],
+    ["window.localStorage?.getItem('a')", "window.localStorage"],
+    ["window['localStorage']", "window['localStorage']"],
+    ["sessionStorage.length", "sessionStorage"],
+    ["document.cookie", "document.cookie"],
+    ["document.cookie = 'a=1'", "document.cookie"],
+    ["window.parent.document", "window.parent.document"],
+    ["window.parent.settings = 1", "window.parent.settings"],
+    ["window.parent.parent.document", "window.parent.parent.document"],
+    ["parent.document", "parent.document"],
+    ["top.document", "top.document"],
+    ["window.parent.location.search", "window.parent.location.search"],
+    ["x = top.location.href", "top.location.href"],
+  ])("warns on %s", async (code, read) => {
+    expect(await reads(`${code};`)).toEqual([read]);
+    expect(await reads(`export const x = 1; ${code};`, ' type="module"')).toEqual([read]);
+  });
+
+  // Each of these ran in that frame.
+  it.each([
+    "window.parent.postMessage({ type: 'x' }, '*')",
+    "if (window.parent !== window) window.parent.focus()",
+    "'localStorage' in window",
+    "window.parent.length",
+    "window.parent.location = 'https://example.com'",
+    "window.parent.location.href = 'https://example.com'",
+    "window.parent.location.replace('https://example.com')",
+  ])("stays quiet on %s", async (code) => {
+    expect(await reads(`${code};`)).toEqual([]);
+  });
+
+  it.each([
+    ["a try with a catch", "try { x = localStorage.a } catch { x = null }"],
+    ["a try outside its callback", "try { ['a'].map((k) => localStorage[k]) } catch {}"],
+    [
+      "a helper only called in a try",
+      "function load() { return localStorage.a } try { load() } catch {}",
+    ],
+    [
+      "a helper's helper",
+      "const a = () => document.cookie; const b = () => a(); try { b() } catch {}",
+    ],
+    ["our own frost block's guard", "try { new URL(window.parent.location.search) } catch {}"],
+    ["a comment", "// localStorage.getItem('a')\n/* window.parent.document */"],
+    ["a string", "const s = 'localStorage and document.cookie and window.parent.document'"],
+    ["its own name", "const localStorage = new Map(); localStorage.get('a')"],
+    ["its own parent", "function box(parent) { return parent.document + parent.width }"],
+    ["an import's name", "import { parent } from './scene.js'; parent.document"],
+    ["its own top", "let top = { document: 1 }; top.document"],
+    ["another object's member", "node.parent.document; box.localStorage; jar.cookie"],
+    ["an object key", "const o = { localStorage: 1, cookie: 2 }"],
+  ])("stays quiet on %s", async (_why, script) => {
+    expect(await reads(script)).toEqual([]);
+  });
+
+  it.each([
+    ["a try with no catch", "try { localStorage.a } finally { done() }"],
+    ["a read in the catch", "try { a() } catch { localStorage.a }"],
+    [
+      "a helper also called outside the try",
+      "function load() { return localStorage.a } try { load() } catch {} load()",
+    ],
+    ["a helper no script is seen to call", "function onTap() { return localStorage.a }"],
+    ["a helper that only calls itself", "function load() { localStorage.a; load() }"],
+  ])("still warns on %s", async (_why, script) => {
+    expect(await reads(script)).toEqual(["localStorage"]);
+  });
+
+  it("knows a name another script declares, and reports one read once", async () => {
+    const two = film("const parent = {};").replace(
+      "</body>",
+      "<script>parent.document; document.cookie; document.cookie;</script></body>",
+    );
+    expect((await found(two)).map(({ message }) => message.split("`")[1])).toEqual([
+      "document.cookie",
+    ]);
+  });
+});

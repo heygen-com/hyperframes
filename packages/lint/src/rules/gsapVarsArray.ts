@@ -87,7 +87,7 @@ function isTimelineExpression(node: ScriptNode, timelineNames: ReadonlySet<strin
   );
 }
 
-function parseScript(source: string): Program | null {
+export function parseScript(source: string): Program | null {
   for (const sourceType of ["script", "module"] as const) {
     try {
       return parse(source, {
