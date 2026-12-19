@@ -950,6 +950,36 @@ describe("<hyperframes-slideshow> presenter mode", () => {
     el.remove();
   });
 
+  describe("on iPhone, where a video without playsinline opens full screen", () => {
+    beforeEach(() => void vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone"));
+
+    it("plays the presenter's video inside the audience's page", () => {
+      const { el, video, play, key } = makeMediaSyncedEl("audience");
+      const inPage: boolean[] = [];
+      play.mockImplementation(() => {
+        inPage.push(video.hasAttribute("playsinline"));
+        return Promise.resolve();
+      });
+      el.playAudienceMediaMuted(video, { key, currentTime: 0, volume: 1, playbackRate: 1 });
+      expect(inPage).toEqual([true]);
+      el.remove();
+    });
+
+    it("autoplays a slide's video inside the page", () => {
+      const { el } = makeMediaSyncedEl("presenter");
+      const video = document.createElement("video");
+      const inPage: boolean[] = [];
+      video.play = () => {
+        inPage.push(video.hasAttribute("playsinline"));
+        return Promise.resolve();
+      };
+      vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+      el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+      expect(inPage).toEqual([true]);
+      el.remove();
+    });
+  });
+
   it("audience mode: keeps remote media muted during subsequent time sync", async () => {
     const presenterChannel = new BroadcastChannel(slideshowChannelName());
     const { el, video, key } = makeMediaSyncedEl("audience");

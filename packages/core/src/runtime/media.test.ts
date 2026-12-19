@@ -2279,12 +2279,15 @@ describe("syncRuntimeMedia", () => {
       const muted = createMockClip({ start: 20, end: 30 }).el;
       const sounding = createMockClip({ start: 0, end: 10 }).el;
       const order: string[] = [];
-      idle.play = vi.fn(() => (order.push("play"), Promise.resolve()));
+      idle.play = vi.fn(() => {
+        order.push(idle.hasAttribute("playsinline") ? "play in page" : "play");
+        return Promise.resolve();
+      });
       idle.pause = vi.fn(() => void order.push("pause"));
       muted.setAttribute("muted", "");
       Object.defineProperty(sounding, "paused", { value: false });
       primeMediaForLaterStarts([idle, muted, sounding]);
-      expect(order).toEqual(["play", "pause"]);
+      expect(order).toEqual(["play in page", "pause"]);
       expect(muted.play).not.toHaveBeenCalled();
       expect(sounding.pause).not.toHaveBeenCalled();
     });

@@ -12,7 +12,7 @@ import {
   type PresenterMediaMessage,
 } from "./slideshowPresenter";
 import { OwnedMediaRegistry } from "./owned-media-registry";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { mediaElementTime, playInPage } from "@hyperframes/core/runtime/media-clock";
 
 interface Hotspot {
   id: string;
@@ -819,8 +819,7 @@ export class HyperframesSlideshow extends HTMLElement {
     this.syncRemoteMediaState(el, msg, true);
     el.muted = true;
     try {
-      void el
-        .play()
+      void playInPage(el)
         .then(() => {
           this.blockedAudienceMedia.delete(msg.key);
           this.hideAudienceMediaUnlockIfClear();
@@ -1286,7 +1285,7 @@ export class HyperframesSlideshow extends HTMLElement {
     state.lastTime = video.currentTime;
     if (advancing) return ++state.advancingTicks >= 2; // confirmed playing — stop polling
     state.advancingTicks = 0;
-    void video.play().catch((err: unknown) => {
+    void playInPage(video).catch((err: unknown) => {
       // Expected during the poll: AbortError (a timeline-sync seek interrupts
       // the play) and NotAllowedError (autoplay gated on a user gesture). Surface
       // anything else once — a real failure (bad src, decode) shouldn't be silent.
