@@ -63,6 +63,11 @@ function needsRewrite(val: string): boolean {
  */
 export type AssetExists = (projectRelativePath: string) => boolean;
 
+// A `..` (Windows also drops trailing dots and spaces) in a name that holds a backslash.
+function hidesParentSegment(name: string): boolean {
+  return name.includes("\\") && name.split(/[\\/]/).some((segment) => /^\.\.[. ]*$/.test(segment));
+}
+
 /**
  * Rewrite a single relative path from a sub-composition's context to the
  * project root context.
@@ -85,7 +90,10 @@ export function rewriteAssetPath(
   const { basePath, suffix } = splitUrlSuffix(relativePath);
   const slashed = basePath.replace(/\\/g, "/");
   if (!slashed || slashed.startsWith("/")) return relativePath;
-  const filePath = decodeWellFormedEscapes(slashed);
+  // `%5C` decodes to a backslash, which Windows reads as a separator: a `..` hidden that way would
+  // pass the posix clamp below. Such a decoded name is not probed; the name as written still is.
+  const decoded = decodeWellFormedEscapes(slashed);
+  const filePath = hidesParentSegment(decoded) ? slashed : decoded;
   const siblingOf = (name: string) => resolve("/", join(compDir, name)).slice(1);
   const sibling = needsRewrite(filePath)
     ? siblingOf(filePath)

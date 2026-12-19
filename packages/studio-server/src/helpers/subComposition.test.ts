@@ -637,6 +637,32 @@ describe("buildSubCompositionHtml", () => {
     expect(html).not.toContain('href="_shared.css"');
   });
 
+  // fails without the fix: the probe looked at `.env` and `.git/HEAD`, so a rebased URL told the
+  // composition's own script that the file exists.
+  it("leaves refs to files Studio hides as written, whatever is on disk", () => {
+    const refs = [".env", ".env.local", ".git/HEAD", "..%5C.env", "..%5C..%5C.git%5CHEAD"];
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><head></head><body></body></html>`,
+      "scenes/.env": "SECRET=1",
+      "scenes/.env.local": "SECRET=1",
+      "scenes/.git/HEAD": "ref: refs/heads/main",
+      ".env": "SECRET=1",
+      ".git/HEAD": "ref: refs/heads/main",
+      "scenes/logo.png": "png",
+      "scenes/frame.html": `<!doctype html><html><body><div data-composition-id="frame">${refs
+        .map((ref) => `<img src="${ref}" alt="" />`)
+        .join("")}<img src="logo.png" alt="" /></div></body></html>`,
+    });
+
+    const html = buildSubCompositionHtml(dir, "scenes/frame.html", "/api/runtime.js");
+
+    expect(html).not.toBeNull();
+    for (const ref of refs) expect(html).toContain(`src="${ref}"`);
+    expect(html).not.toContain("scenes/.env");
+    expect(html).not.toContain("scenes/.git");
+    expect(html).toContain('src="scenes/logo.png"');
+  });
+
   it("re-points a sibling ref when the disk names the file in another Unicode form", () => {
     const image = "Imagén.png";
     const dir = makeTempProject({
