@@ -22,6 +22,16 @@ const failure = (error: unknown) =>
     ? error.message
     : "Sharing couldn’t finish. Try again to check its status.";
 
+const boundId = (snapshot: LocalShareSnapshot) => snapshot.spaces.find((space) => space.bound)?.id;
+function startingSelection(next: LocalShareSnapshot) {
+  const spaceId = next.share.spaceId ?? boundId(next) ?? "";
+  const allowed = next.spaces.find((space) => space.id === spaceId)?.audiences ?? [];
+  const fallback = allowed.includes("public") ? "public" : (allowed[0] ?? "");
+  return { spaceId, audience: next.share.audience ?? fallback };
+}
+const keepsSelection = (keep: boolean, spaceId: string, next: LocalShareSnapshot) =>
+  keep && spaceId === startingSelection(next).spaceId;
+
 export function useQuickShare(token: string, beforeShare?: () => Promise<void>) {
   const [snapshot, setSnapshot] = useState<LocalShareSnapshot | null>(null);
   const [audience, setAudience] = useState<LocalShareAudience | "">("");
@@ -60,7 +70,8 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     setWorking(false);
     setProgress("");
     const result = job.result;
-    if (result) setSnapshot((prior) => (prior ? { ...prior, share: result, job } : prior));
+    if (result && job.state === "done")
+      setSnapshot((prior) => (prior ? { ...prior, share: result, job } : prior));
     await refresh(signal, job.state === "failed");
     if (!signal.aborted) setNotice(completionNotice(job));
   }
@@ -75,7 +86,7 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
       recordOpen(next);
       reconnectOnReturn.current = false;
       setSnapshot(next);
-      if (!preserveSelection) resetSelection(next);
+      if (!keepsSelection(preserveSelection, spaceId, next)) resetSelection(next);
       if (next.job?.error) {
         setError(next.job.error.message);
         setErrorCode(next.job.error.code);
@@ -161,11 +172,9 @@ export function useQuickShare(token: string, beforeShare?: () => Promise<void>) 
     shareInteraction(token, { event: "share_opened", link });
   }
   function resetSelection(next: LocalShareSnapshot) {
-    const spaceId = next.share.spaceId ?? next.spaces.find((space) => space.bound)?.id ?? "";
-    const allowed = next.spaces.find((space) => space.id === spaceId)?.audiences ?? [];
-    const fallback = allowed.includes("public") ? "public" : (allowed[0] ?? "");
-    setAudience(next.share.audience ?? fallback);
-    setSpaceId(spaceId);
+    const start = startingSelection(next);
+    setAudience(start.audience);
+    setSpaceId(start.spaceId);
   }
   function reportFailure(cause: unknown, signal: AbortSignal) {
     if (signal.aborted) return;

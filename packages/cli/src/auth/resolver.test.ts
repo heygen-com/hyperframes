@@ -6,6 +6,7 @@ import { setupTempAuthEnv } from "./_test-utils.js";
 import { ErrApi, ErrLoginChanged, ErrRefreshFailed, isAuthError } from "./errors.js";
 import {
   afterRefreshFailure,
+  outranksSignIn,
   recoveryPriorOf,
   resolveCredential,
   tryResolveCredential,
@@ -139,8 +140,29 @@ describe("auth/resolver", () => {
     expect(await resolveCredential()).toMatchObject({ type: "oauth", refreshable: true });
 
     const fallback = { type: "api_key", key: "env-key", source: "env" };
+    expect(outranksSignIn()).toBe(false);
     expect(await afterRefreshFailure(refused, priorRef, { envFallback: true })).toEqual(fallback);
     expect(await resolveCredential()).toEqual(fallback);
+    expect(outranksSignIn()).toBe(true);
+  });
+
+  it("says which environment credentials a new sign-in would not replace", async () => {
+    expect(outranksSignIn()).toBe(false);
+    process.env["HEYGEN_API_URL"] = "http://127.0.0.1:4100";
+    expect(outranksSignIn()).toBe(false);
+    process.env["HEYGEN_API_KEY"] = "gateway-token";
+    expect(outranksSignIn()).toBe(true);
+    delete process.env["HEYGEN_API_URL"];
+    expect(outranksSignIn()).toBe(false);
+    process.env["HEYGEN_ACCESS_TOKEN"] = "host-token";
+    expect(outranksSignIn()).toBe(true);
+  });
+
+  it("counts a project .env key behind a gateway as winning over a sign-in", async () => {
+    await projectEnvKey("project-key");
+    expect(outranksSignIn()).toBe(false);
+    process.env["HEYGEN_API_URL"] = "http://127.0.0.1:4100";
+    expect(outranksSignIn()).toBe(true);
   });
 
   it("picks up a fresh token for the same loginId in the same logout epoch even when the refresh token did not rotate", async () => {

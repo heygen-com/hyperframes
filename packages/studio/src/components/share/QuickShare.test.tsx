@@ -36,6 +36,9 @@ vi.mock("../ui", () => ({
       {value === "private" ? "Only you" : value}
     </option>
   ),
+  MenuItem: ({ children, onClick }: { children: React.ReactNode; onClick: () => void }) => (
+    <button onClick={onClick}>{children}</button>
+  ),
   Popover: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
 }));
 const { QuickShare, QuickShareContent } = await import("./QuickShare");
@@ -171,6 +174,52 @@ it("starts on the workspace's first allowed audience when anyone-with-the-link i
   await act(async () => button("Create share link")?.click());
   expect(calls).toEqual([{ action: "share", audience: "invite", space: "team1" }]);
 });
+it("names the signed-in workspace, with no switch when it is the person's only one", async () => {
+  await mount();
+  expect(host.textContent).toContain("Design team");
+  expect(button("Switch workspace")).toBeUndefined();
+});
+
+it("signs in to another workspace the person picks", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  await mount();
+  await act(async () => button("Brand studio")?.click());
+  expect(calls).toEqual([{ action: "login", space: "team2" }]);
+});
+
+it("sends an unfinished first share back to the workspace it started in", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  snapshot.share = { ...snapshot.share, spaceId: "team2" };
+  await mount();
+  expect(host.querySelector("bdi[title]")?.textContent).toBe("Design team");
+  expect(host.textContent).toContain("first share started in Brand studio");
+  expect(button("Create share link")?.disabled).toBe(true);
+  await act(async () => button("Brand studio")?.click());
+  expect(calls).toEqual([{ action: "login", space: "team2" }]);
+});
+
+it("asks for the workspace an unfinished first share started in when this sign-in can't open it", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  snapshot.share = { ...snapshot.share, spaceId: "gone" };
+  await mount();
+  expect(host.textContent).toContain("started in a workspace this sign-in can’t open");
+  expect(host.textContent).toContain("hyperframes auth logout, then hyperframes auth login");
+  expect(host.textContent).not.toContain("Sign in with an accessible workspace");
+  expect(button("Brand studio")).toBeUndefined();
+  expect(button("Create share link")?.disabled).toBe(true);
+});
+
+it("follows the signed-in workspace when another sign-in changed it", async () => {
+  snapshot.spaces.push({ ...snapshot.spaces[0]!, id: "team2", name: "Brand studio", bound: false });
+  await mount();
+  snapshot.spaces = snapshot.spaces.map((space) => ({ ...space, bound: space.id === "team2" }));
+  job = { ...job, state: "failed", error: { code: "share_failed", message: "Try again." } };
+  await act(async () => button("Create share link")?.click());
+  expect(host.querySelector("bdi[title]")?.textContent).toBe("Brand studio");
+  await act(async () => button("Create share link")?.click());
+  expect(calls.at(-1)).toMatchObject({ action: "share", space: "team2" });
+});
+
 it("drains pending editor saves before creating or uploading", async () => {
   let resolveSave = () => {};
   const save = vi.fn(

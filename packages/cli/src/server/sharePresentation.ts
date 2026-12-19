@@ -22,7 +22,7 @@ export function presentShare(value: ShareState): LocalShareState {
     // Desktop's watcher does not cover every portable render input.
     changed: knownChanges(value),
     audience: value.share?.access ?? null,
-    spaceId: value.share?.space?.id ?? null,
+    spaceId: value.share?.space?.id ?? value.heldSpaceId,
     source: value.source.at,
   };
 }

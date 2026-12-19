@@ -1,5 +1,5 @@
-import type { LocalShareSnapshot } from "@hyperframes/studio-server";
-import { Button } from "../ui";
+import type { LocalShareSnapshot, LocalShareSpace } from "@hyperframes/studio-server";
+import { Button, Menu, MenuItem } from "../ui";
 import { ShareAudience } from "./ShareAudience";
 import { Link, ArrowUpRight } from "@phosphor-icons/react";
 import type { QuickShareModel } from "./useQuickShare";
@@ -64,17 +64,80 @@ export function ShareActions({ model, snapshot, url }: Props & { url: string | n
     </>
   );
 }
+type Held = { space: LocalShareSpace | null } | null;
+
+function SignedInWorkspace({ model, snapshot, held }: Props & { held: Held }) {
+  const bound = snapshot.spaces.find((item) => item.bound);
+  if (!bound) return null;
+  const others = snapshot.spaces.filter((item) => !item.bound);
+  const choices = held ? [held.space].filter((item) => item !== null) : others;
+  return (
+    <div className="flex items-center justify-between gap-2 text-step-12">
+      <bdi className="min-w-0 truncate text-text-2" title={bound.name}>
+        {bound.name}
+      </bdi>
+      {choices.length > 0 ? (
+        <Menu
+          aria-label="Switch workspace"
+          trigger={
+            <Button variant="ghost" size="sm" className="shrink-0" disabled={model.busy}>
+              Switch workspace
+            </Button>
+          }
+        >
+          {choices.map((other) => (
+            <MenuItem
+              key={other.id}
+              onClick={() => void model.run({ action: "login", space: other.id })}
+            >
+              <bdi className="truncate">{other.name}</bdi>
+            </MenuItem>
+          ))}
+        </Menu>
+      ) : null}
+    </div>
+  );
+}
+
+function heldElsewhere(snapshot: LocalShareSnapshot, space: LocalShareSpace | undefined): Held {
+  const held = snapshot.share.spaceId;
+  if (!held || space?.bound) return null;
+  return { space: snapshot.spaces.find((item) => item.id === held) ?? null };
+}
+
+function CreateNotice({ space, held }: { space?: LocalShareSpace; held: Held }) {
+  if (held?.space)
+    return (
+      <p className="text-step-11 text-text-3">
+        This project’s first share started in <bdi>{held.space.name}</bdi>. Switch to it to finish.
+      </p>
+    );
+  if (held)
+    return (
+      <p className="text-step-11 text-text-3">
+        This project’s first share started in a workspace this sign-in can’t open. To finish it, run{" "}
+        <code>hyperframes auth logout</code>, then <code>hyperframes auth login</code> with an
+        account that can open it.
+      </p>
+    );
+  if (space?.canCreate) return null;
+  return (
+    <p className="text-step-11 text-text-3">
+      Sharing isn’t available in the workspace selected at sign-in. Sign in with an accessible
+      workspace to continue.
+    </p>
+  );
+}
+
 function CreateShare({ model, snapshot }: Props) {
   const space = snapshot.spaces.find((item) => item.id === model.spaceId);
-  const canCreate = snapshot.versionSharing && space?.canCreate && model.audience !== "";
+  const held = heldElsewhere(snapshot, space);
+  const canCreate =
+    snapshot.versionSharing && space?.canCreate && space.bound && model.audience !== "";
   return (
     <>
-      {!space || !space.canCreate ? (
-        <p className="text-step-11 text-text-3">
-          Sharing isn’t available in the workspace selected at sign-in. Sign in with an accessible
-          workspace to continue.
-        </p>
-      ) : null}
+      <SignedInWorkspace model={model} snapshot={snapshot} held={held} />
+      <CreateNotice space={space} held={held} />
       <Button
         variant="primary"
         className="h-9 self-end rounded-lg px-3 text-step-13"

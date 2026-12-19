@@ -15,6 +15,7 @@ import {
 } from "@hyperframes/share/projectSnapshot.mjs";
 import type { ShareService } from "../share/service.js";
 import { shareError } from "../share/errors.js";
+import { signInToWorkspace, switchRefused, type Switched } from "./shareSwitch.js";
 import { localShareRequestAllowed } from "./shareBoundary.js";
 import { trackShareInteraction } from "../share/telemetry.js";
 import { shareEventInput } from "./shareEvents.js";
@@ -116,7 +117,10 @@ const defaultCreate: CreateService = async (path, progress) =>
     pinIdentity: true,
   });
 
-async function defaultLogin(): Promise<void> {
+type Login = (workspaceHint?: string) => Promise<Switched | void>;
+
+async function defaultLogin(workspaceHint?: string) {
+  if (workspaceHint) return signInToWorkspace(workspaceHint);
   const { startAuthorizationCodeFlow } = await import("../auth/oauth.js");
   await startAuthorizationCodeFlow({ timeoutMs: 300_000 });
 }
@@ -125,7 +129,7 @@ export function mountShareRoutes(
   app: Hono,
   projectDir: string,
   create: CreateService = defaultCreate,
-  login: () => Promise<void> = defaultLogin,
+  login: Login = defaultLogin,
   track: typeof trackShareInteraction = trackShareInteraction,
 ): void {
   const routes = new Hono<{ Bindings: Partial<HttpBindings> }>();
@@ -138,8 +142,10 @@ export function mountShareRoutes(
       if (job?.state === "running" && progress) job.step = progress.step;
     }),
   );
+  const startedHere = (token: string) =>
+    loginToken === token && job && (job.state !== "done" || job.result === null) ? job : null;
   const visibleJob = async (token: string) => {
-    if (loginToken === token && job && job.state !== "done") return job;
+    if (startedHere(token)) return job;
     const session = sessions.get(token);
     if (!session) return null;
     const key = shareSessionKey(await (await session.get()).checkSession());
@@ -227,10 +233,7 @@ export function mountShareRoutes(
       return c.json(
         {
           ...(await presentError(error, c.req.header("x-hyperframes-share-csrf")!)),
-          job:
-            loginToken === c.req.header("x-hyperframes-share-csrf") && job && job.state !== "done"
-              ? job
-              : null,
+          job: startedHere(c.req.header("x-hyperframes-share-csrf")!),
         },
         400,
       );
@@ -298,20 +301,33 @@ export function mountShareRoutes(
     session: NonNullable<ReturnType<typeof sessions.get>>,
     token: string,
   ) {
+    let switched: Switched | void = undefined;
     try {
       if (input.action === "login") {
-        await login();
+        switched = await login(input.space);
+        if (switched) jobOwner = switched.owner;
         session.reset();
       }
       const sharing = await session.get();
       const result = await executeAction(sharing, input);
       jobOwner = shareSessionKey(await sharing.checkSession());
-      current.result = await presentPortableShare(projectDir, result);
+      const presented = await presentPortableShare(projectDir, result);
+      if (switched && !(await switched.current())) throw switchRefused("moved");
+      current.result = presented;
       current.state = "done";
     } catch (error) {
-      current.error = await presentError(error, token);
-      current.state = "failed";
+      await endFailedJobUnlessSwitched(current, error, token, switched);
     }
+  }
+  async function endFailedJobUnlessSwitched(
+    current: LocalShareJob,
+    error: unknown,
+    token: string,
+    switched: Switched | void,
+  ) {
+    const saved = switched ? await switched.current() : false;
+    current.error = saved ? null : await presentError(error, token);
+    current.state = saved ? "done" : "failed";
   }
   async function presentError(error: unknown, token: string) {
     if (!(error instanceof ReviewFailed) || error.status !== 401) return shareError(error);
