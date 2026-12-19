@@ -158,13 +158,14 @@ export class CompositionProbe {
 
   loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
     if (this._preparedDocumentUnwritten) return;
-    if (runtimeAskedAgain) {
-      // The load has met the host's deadline, so the limit on the runtime's answer is the player's.
-      if (this._callbacks.hostOwnsDeadline?.()) this._endLoadWaitIn(this._limitMs);
-      return;
-    }
+    if (runtimeAskedAgain) return this._limitRuntimeAnswer();
     this._awaitingLoad = false;
     if (this._awaitingRuntime && this._frameError !== null) this.start();
+  }
+
+  private _limitRuntimeAnswer(): void {
+    const unlimited = this._beforeLoadTimer === null;
+    if (unlimited || this._callbacks.hostOwnsDeadline?.()) this._endLoadWaitIn(this._limitMs);
   }
 
   /** The frame still shows the page before the one being prepared. */

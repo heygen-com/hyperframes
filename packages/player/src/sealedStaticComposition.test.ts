@@ -295,6 +295,19 @@ describe("a sealed film whose runtime boots late", () => {
     },
   );
 
+  it("fails that film too when the host gives the deadline back before the load", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    for (const name of ["no-load-timeout", "src-carries-runtime"]) player.setAttribute(name, "");
+    player.setAttribute("src", FILM);
+    postStatic();
+    postTimeline(ANNOUNCES);
+    postError(THROWN);
+    player.removeAttribute("no-load-timeout");
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT + 200);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
   it("keeps a host-timed film whose runtime answers after a slow load", () => {
     const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
     for (const name of ["no-load-timeout", "src-carries-runtime"]) player.setAttribute(name, "");
