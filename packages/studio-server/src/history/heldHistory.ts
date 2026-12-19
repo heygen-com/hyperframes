@@ -76,7 +76,9 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       );
     else if (!busy || !heldElsewhere)
       console.warn(
-        `[studio] Project history is off for ${basename(projectDir)}: ${terminalText(String(error))}`,
+        terminalText(
+          `[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`,
+        ),
       );
   };
   const noteFailedOpen = (error: unknown) => {
