@@ -492,6 +492,7 @@ function innermostTimedWrapper(
 }
 
 export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = [
+  findDataVolumeRangeFindings,
   findNestedMediaStartBasisFindings,
   findSpeedRampOnNonMediaFindings,
   // duplicate_media_id + duplicate_media_discovery_risk
@@ -1262,6 +1263,31 @@ function findAudioGroupCarveAttrFindings(ctx: LintContext): HyperframeLintFindin
         "Remove `data-fx-carve` and the `fromCarve` nodes it wrote into this bus's `data-fx-chain`, and carve the bed clip instead.",
       snippet: truncateSnippet(tag.raw),
     });
+  }
+  return findings;
+}
+
+export const MAX_DATA_VOLUME = 3.98;
+
+function findDataVolumeRangeFindings(ctx: LintContext): HyperframeLintFinding[] {
+  const findings: HyperframeLintFinding[] = [];
+  for (const tag of ctx.tags) {
+    if (!isMediaTag(tag.name)) continue;
+    const raw = readAttr(tag.raw, "data-volume");
+    if (raw === null) continue;
+    const trimmed = raw.trim();
+    const parsed = trimmed.length === 0 ? Number.NaN : Number(trimmed);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_DATA_VOLUME) {
+      const elementId = readAttr(tag.raw, "id") || undefined;
+      findings.push({
+        code: "media_invalid_data_volume",
+        severity: "warning",
+        message: `${elementId ? `#${elementId}` : `<${tag.name}>`} has data-volume="${raw}", which must be a finite number between 0 and ${MAX_DATA_VOLUME} (+12 dB).`,
+        elementId,
+        fixHint: `Set data-volume to a linear gain between 0 (silent) and ${MAX_DATA_VOLUME} (+12 dB), e.g. 1 for unity.`,
+        snippet: truncateSnippet(tag.raw),
+      });
+    }
   }
   return findings;
 }
