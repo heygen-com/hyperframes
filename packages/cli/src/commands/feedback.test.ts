@@ -76,12 +76,20 @@ it("accepts the search-miss line older skills print, and sends only the move wan
   expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
     expect.objectContaining({ wanted: "a typewriter", tier: "words" }),
   );
+
+  await runFeedback(["--search-miss", "count", "up", "--wanted", "a tally", "--tier", "words"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a tally", tier: "words" }),
+  );
+  expect(JSON.stringify(mocks.submitCatalogSearchMiss.mock.lastCall)).not.toContain("count");
 });
 
 it("refuses a loose word when it is not a search miss", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   mocks.submitFeedback.mockClear();
-  await expect(runFeedback(["great tool"])).rejects.toBeInstanceOf(CliUsageError);
+  await expect(runFeedback(["--rating", "8", "great", "tool"])).rejects.toBeInstanceOf(
+    CliUsageError,
+  );
   expect(mocks.submitFeedback).not.toHaveBeenCalled();
 });
 
