@@ -72,6 +72,7 @@ test("stable publishes share a queue while prereleases keep their version groups
     group:
       "publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}",
     "cancel-in-progress": false,
+    queue: "max",
   });
 });
 
@@ -1335,6 +1336,9 @@ if [ "$1" = view ]; then
     name=$2
     while [ "$#" -gt 1 ] && [ "$1" != --cache ]; do shift; done
     [ "$1" = --cache ] && [ -d "$2" ] && mkdir "$2/seen" || exit 1
+    echo read >> "${log}.reads"
+    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code E503" >&2; exit 1; }
+    [ "$LATEST" != never ] || { echo "npm error code E404" >&2; exit 1; }
     if [ "$name" = "@hyperframes/first" ]; then echo 0.10.8; exit 0; fi
     [ "$name" = "@hyperframes/core" ] && [ -n "$LATEST" ] || exit 1
     if [ -s "${log}" ] && [ -n "$LATEST_AFTER" ]; then
@@ -1372,6 +1376,7 @@ echo "end $name" >> "${log}"
         VERSION: "1.2.3-alpha.1",
         DIST_TAG: "alpha",
         NODE_AUTH_TOKEN: "",
+        NPM_READ_RETRY_SECONDS: "0",
         PUBLISH_RETRY_SECONDS: "0",
         ...env,
       },
@@ -1407,6 +1412,30 @@ test("a delayed stable publish cannot move latest back, even by one patch", () =
     assert.equal(run.status, 0, run.stdout + run.stderr);
     assert.deepEqual(run.events, ["start core", "end core"]);
   }
+});
+
+test("a stable publish reads latest three times before it gives up, and lets a new package through", () => {
+  const publish = (env) =>
+    runPublishWaves({ "@hyperframes/core": {} }, { VERSION: "0.10.9", DIST_TAG: "latest", ...env });
+  const lostTwice = publish({ LATEST: "0.10.8", READS_LOST: "2" });
+  assert.equal(lostTwice.status, 0, lostTwice.stdout + lostTwice.stderr);
+  assert.deepEqual(lostTwice.events, ["start core", "end core"]);
+  const down = publish({ LATEST: "0.10.8", READS_LOST: "99" });
+  assert.equal(down.status, 1);
+  assert.deepEqual(down.events, []);
+  assert.match(down.stdout, /E503[^]*Cannot verify @hyperframes\/core@latest/);
+  const added = publish({ LATEST: "never" });
+  assert.equal(added.status, 0, added.stdout + added.stderr);
+  assert.deepEqual(added.events, ["start core", "end core"]);
+});
+
+test("the approval script needs the same owners as the workflow that runs it", () => {
+  const owners = readFileSync(new URL("../.github/CODEOWNERS", import.meta.url), "utf8").split(
+    "\n",
+  );
+  const of = (path) => owners.find((line) => line.startsWith(`${path} `))?.slice(path.length);
+  assert.ok(of("/.github/workflows/"));
+  assert.equal(of("/scripts/ci/check-release-approval.sh"), of("/.github/workflows/"));
 });
 
 test("a newer latest stops the retry and the next dependency wave", () => {

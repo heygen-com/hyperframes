@@ -436,9 +436,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Serialize writers of latest across versions. A prerelease still waits only for its own version.
+    # queue: max keeps every waiting release; by default a third one would cancel the second.
     concurrency:
       group: publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}
       cancel-in-progress: false
+      queue: max
     # npm's trusted publishers name this environment, so every trigger uses it. A required reviewer
     # approves each run, on top of the reviewed release PR; only repository admins may push v*-* tags.
     environment: npm-publish
@@ -664,10 +666,18 @@ jobs:
           # A delayed approval or retry can arrive after a newer stable release.
           check_latest() {
             # An empty cache prevents npm from falling back to a stale tag when revalidation fails.
-            local current cache
-            cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
-            if ! current="$(npm view "$1" dist-tags.latest --cache "$cache" --registry https://registry.npmjs.org/)" ||
-               ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            local current="" cache try
+            for try in 1 2 3; do
+              cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
+              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --registry https://registry.npmjs.org/ \
+                2> "$cache/error.txt")"; then break; fi
+              # A package npm has never seen has no latest to move back.
+              if grep -q 'npm error code E404' "$cache/error.txt"; then return 0; fi
+              current=""
+              [ "$try" = 3 ] || sleep "${NPM_READ_RETRY_SECONDS:-10}"
+            done
+            if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              cat "$cache/error.txt"
               echo "::error::Cannot verify $1@latest"
               return 1
             fi
