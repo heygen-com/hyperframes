@@ -1,7 +1,7 @@
 import type { GsapAnimation } from "./gsapSerialize.js";
 
 type TweenTarget = Pick<GsapAnimation, "targetSelector" | "hasPartialSelector"> &
-  Partial<Pick<GsapAnimation, "method" | "duration" | "position" | "resolvedStart">>;
+  Partial<Pick<GsapAnimation, "method" | "duration" | "position" | "resolvedStart" | "properties">>;
 type TweenTime = Pick<GsapAnimation, "position" | "implicitPosition">;
 
 // Tweens a timeline move or retime of a clip carries: an own selector, plus (given a DOM) a fully known target set
@@ -46,9 +46,15 @@ export function clipTweenMatcher(
 const isCompositionRoot = (el: Element) =>
   el.matches("[data-composition-id]") && !el.parentElement?.closest("[data-start]");
 
-// The player hides a clip outside its time, not its wrapper: what the wrapper starts as has to hold from 0.
-const isOpeningState = ({ method, duration, position, resolvedStart }: TweenTarget) =>
-  (method === "set" || duration === 0) && (resolvedStart ?? position) === 0;
+// The player hides a clip outside its time, not its wrapper: what hides or places the wrapper from 0 has to stay.
+const isOpeningState = ({ method, duration, position, resolvedStart, properties }: TweenTarget) =>
+  (method === "set" || duration === 0) && (resolvedStart ?? position) === 0 && !shows(properties);
+
+const shows = ({ opacity, autoAlpha, visibility, display }: GsapAnimation["properties"] = {}) =>
+  Number(opacity) > 0 ||
+  Number(autoAlpha) > 0 ||
+  (visibility !== undefined && visibility !== "hidden") ||
+  (display !== undefined && display !== "none");
 
 const sceneOf = (el: Element) => el.parentElement?.closest("[data-start], [data-composition-id]");
 

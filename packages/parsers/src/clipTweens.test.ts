@@ -87,6 +87,26 @@ tl.to("#frame", { opacity: 0, duration: 0.5 }, 6.5);`;
     );
   });
 
+  it.each([
+    ["reveal", `tl.set("#frame", { opacity: 1 }, 3);`],
+    ["autoAlpha reveal", `tl.set("#frame", { autoAlpha: 1 }, 3);`],
+    ["visibility reveal", `tl.to("#frame", { visibility: "visible", duration: 0 }, 3);`],
+    ["display reveal", `tl.set("#frame", { display: "block" }, 3);`],
+    ["transparent opening state", `tl.set("#frame", { opacity: 0 }, 0);`],
+    ["hidden opening state", `tl.set("#frame", { visibility: "hidden" }, 0);`],
+    ["undisplayed opening state", `tl.set("#frame", { display: "none" }, 0);`],
+    ["placed opening state", `tl.set("#frame", { x: -100 }, 0);`],
+  ])("puts a frame's %s back when its clip goes to 0 and returns", (_name, tween) => {
+    const script = `const tl = gsap.timeline({ paused: true });\n${tween}`;
+    const move = (text: string, delta: number) =>
+      retimeClipTweensInScript(
+        text,
+        [{ kind: "shift", targetSelector: "#roll", delta }],
+        root(FRAMED),
+      ).script;
+    expect(move(move(script, -3), 3)).toBe(script);
+  });
+
   it("leaves the composition's own tweens when it holds one clip", () => {
     const body = `<video id="roll" data-start="2"></video>`;
     expect(carries("#roll", "#root", body)).toBe(false);
