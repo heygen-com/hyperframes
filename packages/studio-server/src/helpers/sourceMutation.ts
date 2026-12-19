@@ -107,10 +107,7 @@ function dropCssRulesForId(document: Document, id: string): void {
   }
 }
 
-export function querySelectorAllWithTemplates(
-  root: Document | Element,
-  selector: string,
-): Element[] {
+function querySelectorAllWithTemplates(root: Document | Element, selector: string): Element[] {
   const matches = Array.from(root.querySelectorAll(selector));
   if (matches.length > 0) return matches;
   // querySelectorAll doesn't traverse <template> content in linkedom.

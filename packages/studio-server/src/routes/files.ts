@@ -23,7 +23,7 @@ import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
-import { clipRetimesByScript } from "../helpers/clipScripts.js";
+import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
@@ -102,7 +102,6 @@ import {
   dedupePositionWritesInScript,
   syncPositionHoldsBeforeKeyframes,
   trimTrailingKeyframeSpans,
-  clipQueryRoot,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import {
   removeElementFromHtml,
@@ -862,7 +861,7 @@ function scriptBlockOf(script: Element): GsapScriptBlock {
     script,
     scriptText: script.textContent || "",
     document,
-    root: clipQueryRoot(script),
+    root: scriptQueryRoot(script),
     replaceScript(newText: string): string {
       script.textContent = escapeScriptEndTags(newText);
       return document.toString();
@@ -1324,7 +1323,7 @@ export type GsapMutationRequest =
     }
   | {
       type: "shift-positions";
-      targetSelector: string | readonly string[];
+      targetSelector: string;
       hfId?: string;
       delta: number;
     }
@@ -1337,7 +1336,7 @@ export type GsapMutationRequest =
     }
   | {
       type: "scale-positions";
-      targetSelector: string | readonly string[];
+      targetSelector: string;
       hfId?: string;
       oldStart: number;
       oldDuration: number;

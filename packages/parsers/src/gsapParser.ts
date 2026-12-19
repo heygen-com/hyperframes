@@ -1554,7 +1554,7 @@ export function updateAnimationInScript(
 
 export function shiftPositionsInScript(
   script: string,
-  targetSelector: string | readonly string[],
+  targetSelector: string,
   delta: number,
   root?: ParentNode,
 ): string {
@@ -1578,7 +1578,7 @@ export function shiftPositionsInScript(
 
 export function scalePositionsInScript(
   script: string,
-  targetSelector: string | readonly string[],
+  targetSelector: string,
   oldStart: number,
   oldDuration: number,
   newStart: number,

@@ -3139,6 +3139,33 @@ window.__timelines["main"] = tl;
       });
     });
 
+    describe("two scenes that each hold a #card", () => {
+      const scene = (name: string) =>
+        `<div data-composition-id="${name}" data-start="0"><div id="card" data-hf-id="hf-${name}" data-start="2"><p class="${name}"></p></div><script>const t${name} = gsap.timeline(); t${name}.to("#card p", { x: 1 }, 2);</script></div>`;
+      const film = `<div data-composition-id="main">${scene("A")}${scene("B")}</div><div id="other" data-hf-id="hf-other" data-start="2"></div><script>const tl = gsap.timeline(); tl.to(".A", { y: 1 }, 2); tl.to("#other", { y: 1 }, 2);</script>`;
+      const times = async (html: string, hfId: string) => {
+        const dir = createProjectDir();
+        writeHtml(dir, "index.html", html);
+        const app = new Hono();
+        registerFileRoutes(app, createAdapter(dir));
+        const mutations = [{ ...shift("#card", 1), hfId }];
+        await postGsapMutationBatch(app, "index.html", { mutations });
+        const saved = readFileSync(join(dir, "index.html"), "utf-8");
+        return Array.from(saved.matchAll(/\}, (\d)\);/g), ([, time]) => Number(time));
+      };
+      // In file order: scene A's own, scene B's own, the film's of scene A's child, the film's of #other.
+      it.each([
+        ["the first", "hf-A", [3, 2, 3, 2]],
+        ["the second", "hf-B", [2, 3, 2, 2]],
+        ["the one an outdated id now names", "hf-other", [2, 2, 2, 3]],
+      ])("moves what is inside %s, with or without an html tag", async (_which, hfId, expected) => {
+        expect(await times(film, hfId)).toEqual(expected);
+        expect(await times(`<!DOCTYPE html><html><body>${film}</body></html>`, hfId)).toEqual(
+          expected,
+        );
+      });
+    });
+
     it("counts the film from its root, which need not come first", async () => {
       const first = `<div data-composition-id="p" data-start="20">${other}</div>`;
       const body = `<body>${first}<div data-composition-id="main" data-root="true" data-start="0">${card}</div>${filmAt(3)}</body>`;
