@@ -892,13 +892,20 @@ const CONTEXT_A_PAGE_READS_DIFFERENTLY =
 /** Whether a page with `html` under `parent` opens again: setting it with innerHTML never refuses. */
 function opensInAPage(html: string, parent: Element | null): boolean {
   let page = html;
+  let wrappers = 0;
   for (let up = parent; up; up = up.parentElement)
-    if (CONTEXT_A_PAGE_READS_DIFFERENTLY.test(up.localName))
+    if (CONTEXT_A_PAGE_READS_DIFFERENTLY.test(up.localName)) {
       page = `<${up.localName}>${page}</${up.localName}>`;
+      wrappers++;
+    }
   try {
-    const { document } = parseHTML(page);
-    const leftItsWrapper = page !== html && document.childNodes.length > 1;
-    return !leftItsWrapper;
+    let at: Node | null = parseHTML(page).document;
+    for (; at && wrappers > 0; wrappers--) {
+      const leftByStrayEndTag = at.childNodes.length !== 1;
+      if (leftByStrayEndTag) return false;
+      at = at.firstChild;
+    }
+    return true;
   } catch (error) {
     if (error instanceof HtmlReadUnlikeBrowserError) return false;
     throw error;
@@ -1922,7 +1929,7 @@ export function validateOp(
         return canErr(
           "E_INVALID_HTML",
           "HTML that a browser reads differently is not permitted in addElement html.",
-          new HtmlReadUnlikeBrowserError().message,
+          `${new HtmlReadUnlikeBrowserError().message} A stray end tag is refused too.`,
         );
       return CAN_OK;
     }

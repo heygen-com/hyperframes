@@ -17,7 +17,7 @@ const BASE_HTML = `
 const DRAWN = BASE_HTML.replace(
   "<p ",
   `<svg><g data-hf-id="hf-in"><path/></g><title data-hf-id="hf-titled">t</title>
-<foreignObject><div data-hf-id="hf-html">x</div></foreignObject></svg><p `,
+<foreignObject><div data-hf-id="hf-html"><svg><g data-hf-id="hf-deep"><path/></g></svg></div></foreignObject></svg><p `,
 );
 
 class TestPreviewAdapter implements PreviewAdapter {
@@ -309,6 +309,7 @@ describe("override-set replay on open", () => {
     ["a drawing in the stage", "hf-stage", `<svg viewBox="0 0 9 9">${UNLIKE}<path/></svg>`],
     ["a group in a drawing", "hf-in", `<g>${UNLIKE}</g>`],
     ["a group after a stray </svg>", "hf-in", `</svg><g>${UNLIKE}</g>`],
+    ["a group after a stray </svg>, two drawings deep", "hf-deep", `</svg><g>${UNLIKE}</g>`],
     ["an element in a drawing's title", "hf-titled", "<tspan>x</tspan>"],
   ])("refuses what a page with it would not open with: %s", async (_, parent, html) => {
     const comp = await openComposition(DRAWN);
@@ -324,6 +325,7 @@ describe("override-set replay on open", () => {
   it.each([
     ["a drawing in the stage", "hf-stage", "<svg><style><![CDATA[.a > .b{}]]></style></svg>"],
     ["a group in a drawing", "hf-in", "<g><style>.a > .b{}</style></g>"],
+    ["a group two drawings deep", "hf-deep", "<g><style>.a > .b{}</style></g>"],
     ["HTML in a foreignObject", "hf-html", "<div><style>/* a <b> */.a{}</style></div>"],
   ])("adds what a page with it opens with: %s", async (_, parent, html) => {
     const comp = await openComposition(DRAWN);
