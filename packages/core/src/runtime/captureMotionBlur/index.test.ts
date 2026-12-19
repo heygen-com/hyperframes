@@ -2330,6 +2330,79 @@ describe("the movers-alone capture", () => {
   });
 });
 
+/** The slider with a counter inside that ticks every millisecond, so it changes within a shutter. */
+function countingHost() {
+  const { root, el, h } = movingHost();
+  const count = el.appendChild(document.createElement("span"));
+  const times: number[] = [];
+  const seek = vi.fn((t: number, suppress: boolean) => {
+    h.seek(t, suppress);
+    count.textContent = String(Math.floor(t * 1000));
+    times.push(t);
+  });
+  return { root, el, count, times, h: { ...h, seek } };
+}
+
+const paintOnce = (root: HTMLElement) => captureCanvas(root).dispatchEvent(new Event("paint"));
+
+describe("movers whose own pixels change within the shutter", () => {
+  // A card sliding with a counter ticking inside was drawn as its frame-time pixels smeared along
+  // the path. Its taps must draw the counter as it read at their own times.
+  it("captures a mover whose content changes at each still, then the frame as usual", async () => {
+    installHtmlInCanvas();
+    const { root, count, times, h } = countingHost();
+    initCaptureMotionBlur(h);
+    win.__hfMotionBlur?.probe();
+    times.length = 0;
+    const done = paintCaptureMotionBlur(0.5, PLAY);
+    const shutter = 240 / 360 / 30;
+    const stills = [0, 1, 2, 3].map((s) => 0.5 - shutter / 2 + ((s + 0.5) / 4) * shutter);
+    const seen: string[] = [];
+    for (const at of stills) {
+      expect(times.at(-1)).toBeCloseTo(at, 10);
+      expect(root.hasAttribute(ONLY)).toBe(true);
+      seen.push(count.textContent ?? "");
+      paintOnce(root);
+    }
+    expect(new Set(seen).size).toBe(4);
+    expect(times.at(-1)).toBe(0.5);
+    expect(count.textContent).toBe("500");
+    expect(captureContext()?.drawElementImage).toHaveBeenCalledTimes(4);
+    paintOnce(root);
+    paintOnce(root);
+    await done;
+    expect(captureContext()?.drawElementImage).toHaveBeenCalledTimes(6);
+    expect(win.__hfMotionBlur?.report()).toMatchObject({ repaintedMovers: 1, frames: 1 });
+  });
+
+  it("keeps a mover that only moves on two captures, with nothing re-captured", async () => {
+    installHtmlInCanvas();
+    const { root, h } = movingHost();
+    initCaptureMotionBlur(h);
+    const done = paintCaptureMotionBlur(0.5, PLAY);
+    paintOnce(root);
+    paintOnce(root);
+    await done;
+    expect(captureContext()?.drawElementImage).toHaveBeenCalledTimes(2);
+    expect(win.__hfMotionBlur?.report()).toMatchObject({ repaintedMovers: 0, frames: 1 });
+  });
+
+  it("puts the page back on the frame when a frame is given up on between stills", async () => {
+    vi.useFakeTimers();
+    installHtmlInCanvas();
+    const { root, count, times, h } = countingHost();
+    initCaptureMotionBlur(h);
+    win.__hfMotionBlur?.probe();
+    void paintCaptureMotionBlur(0.5, PLAY);
+    paintOnce(root);
+    expect(count.textContent).not.toBe("500");
+    times.length = 0;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(times[0]).toBe(0.5);
+    expect(root.hasAttribute(ONLY)).toBe(false);
+  });
+});
+
 describe("shutter phase on the root", () => {
   /** The pose reads around a frame at 0.5 s: the scan's own steps are on the 1/30 grid, outside these. */
   function readsAroundHalf(attrs: Record<string, string>): number[] {

@@ -282,6 +282,7 @@ export function createFilterTier(
       reasonCode: why?.code ?? null,
       movers: movers.length,
       moverNames: movers.map((el) => `${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ""}`),
+      repaintedMovers: 0,
       scanMs,
       shutterDeg: config.shutterDeg,
       phaseDeg: config.phaseDeg,

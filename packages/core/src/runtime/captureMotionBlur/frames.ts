@@ -160,6 +160,52 @@ export function shutterTimes(
   };
 }
 
+// A mover's own transform and place are its pose; a child's are part of the mover's picture.
+const PICTURE = [
+  "opacity",
+  "visibility",
+  "filter",
+  "clip-path",
+  "mask-image",
+  "color",
+  "background-color",
+  "background-image",
+  "border-color",
+  "box-shadow",
+  "width",
+  "height",
+  "fill",
+  "stroke",
+  "stroke-dashoffset",
+  "d",
+];
+const PLACE = ["transform", "translate", "rotate", "scale", "left", "top"];
+
+function paintState(el: HTMLElement): string {
+  const parts = [el.textContent ?? ""];
+  const add = (node: Element, props: readonly string[]): void => {
+    const cs = getComputedStyle(node);
+    for (const p of props) parts.push(cs.getPropertyValue(p));
+  };
+  add(el, PICTURE);
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
+  for (let n = 0; n < CONTENT_NODE_LIMIT && walker.nextNode(); n++) {
+    add(walker.currentNode as Element, [...PICTURE, ...PLACE]);
+  }
+  return parts.join("|");
+}
+
+export function stillTimes(
+  t: number,
+  { shutterSeconds, phaseSeconds }: { shutterSeconds: number; phaseSeconds: number },
+  count: number,
+): number[] {
+  const start = t + phaseSeconds;
+  return Array.from({ length: count }, (_, s) =>
+    Math.max(0, start + ((s + 0.5) / count) * shutterSeconds),
+  );
+}
+
 export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames: MoverFrame[] } {
   const { reader: r, shutterSeconds: shutter, t, reads, seek } = req;
   const visible = req.movers.filter(
@@ -170,12 +216,18 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
   r.newFrame();
   const start = t + req.phaseSeconds;
   const poses = visible.map((): Affine[] => []);
+  const looks = visible.map(() => new Set<string>());
+  const texts = visible.map(() => new Set<string>());
+  const looked = new Set([0, Math.floor((reads - 1) / 2), reads - 1]);
   for (let j = 0; j < reads; j++) {
     seek(Math.max(0, start + (j / (reads - 1)) * shutter));
     r.reset();
     visible.forEach((el, i) => poses[i]?.push(r.pose(el)));
+    visible.forEach((el, i) => texts[i]?.add(el.textContent ?? ""));
+    if (looked.has(j)) visible.forEach((el, i) => looks[i]?.add(paintState(el)));
   }
   (req.restore ?? seek)(t);
+  const repaints = visible.map((_, i) => (looks[i]?.size ?? 0) > 1 || (texts[i]?.size ?? 0) > 1);
   r.reset();
   const frames = visible.map((el, i) => {
     const pad = req.pads?.get(el) ?? 0;
@@ -194,6 +246,7 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
       h,
       origin: [ox, oy] as [number, number],
       now: grow(pose),
+      repaints: repaints[i] === true,
       taps:
         req.taps === null
           ? autoTaps(path, w, h, req.frameW, req.frameH)
