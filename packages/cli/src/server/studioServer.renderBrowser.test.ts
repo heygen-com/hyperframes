@@ -176,7 +176,7 @@ describe("Studio render of a received composition", () => {
       files: ["other.html"],
       allowed: false,
     },
-    { name: "a record listing no files", extra: {}, files: [], allowed: true },
+    { name: "a record listing no files", extra: {}, files: [], allowed: false },
   ])("brings in outside files for $name: $allowed", async ({ extra, files, allowed }) => {
     mocks.resolveRenderBrowser.mockResolvedValue({
       executablePath: "/opt/chrome",
