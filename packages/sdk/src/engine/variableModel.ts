@@ -14,8 +14,7 @@
 import { parseCompositionVariables } from "@hyperframes/core/variables";
 import type { CompositionVariable } from "@hyperframes/core/variables";
 
-// Keep "one; display: none" in the variable. Mirroring it verbatim adds a
-// second declaration to the root style and hides the composition.
+// Mirroring "one; display: none" as CSS would hide the composition.
 export function variableCssValue(value: string | number | boolean | null): string | null {
   if (value === null || (typeof value === "string" && value.includes(";"))) return null;
   return String(value);
