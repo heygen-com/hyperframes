@@ -76,6 +76,19 @@ describe("a preview that takes the history probe and never answers", () => {
 
     expect(await openHistory()).toBe("direct");
   });
+
+  it("is passed over when it refuses the key this CLI sends", async () => {
+    const server = createHttpServer((_request, response) => {
+      response.statusCode = 401;
+      response.end("{}");
+    });
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", () => listening()));
+    onTestFinished(() => new Promise<void>((done) => server.close(() => done())));
+    const port = (server.address() as AddressInfo).port;
+    historyDeps.findServer = async () => ({ port, projectName: "p" }) as never;
+
+    expect(await openHistory()).toBe("direct");
+  });
 });
 
 /** A project whose history this machine keeps, with a turn open in it. */

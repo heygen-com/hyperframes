@@ -35,6 +35,7 @@ import {
   reportPreviewShutdown,
   studioReadyUrl,
   studioDeepLink,
+  currentStudioKey,
   studioSummaryUrls,
   waitForStudioChildClose,
 } from "./preview.js";
@@ -214,20 +215,31 @@ describe("preview --status reporting", () => {
 });
 
 describe("Studio handoff URLs", () => {
-  it("hands off the exact timeline project route", () => {
-    expect(studioDeepLink("http://127.0.0.1:3002", "demo")).toBe(
+  const KEY = "c".repeat(64);
+
+  it("hands off the exact timeline project route with the Studio key", () => {
+    expect(studioDeepLink("http://127.0.0.1:3002", "demo", KEY)).toBe(
+      `http://127.0.0.1:3002/?hf_key=${KEY}#project/demo`,
+    );
+    expect(studioSummaryUrls("demo", "http://127.0.0.1:3002", KEY)).toEqual({
+      serverUrl: "http://127.0.0.1:3002",
+      studioUrl: `http://127.0.0.1:3002/?hf_key=${KEY}#project/demo`,
+    });
+    expect(studioDeepLink("http://127.0.0.1:3002", "demo", null)).toBe(
       "http://127.0.0.1:3002/#project/demo",
     );
-    expect(studioSummaryUrls("demo", "http://127.0.0.1:3002")).toEqual({
-      serverUrl: "http://127.0.0.1:3002",
-      studioUrl: "http://127.0.0.1:3002/#project/demo",
-    });
   });
 
   it("URL-encodes project names that have hash-route metacharacters", () => {
-    expect(studioDeepLink("http://127.0.0.1:3002", "Launch #1? 50%")).toBe(
+    expect(studioDeepLink("http://127.0.0.1:3002", "Launch #1? 50%", null)).toBe(
       "http://127.0.0.1:3002/#project/Launch%20%231%3F%2050%25",
     );
+  });
+
+  it("puts a code that expires in the link, never the user's key", () => {
+    const link = studioDeepLink("http://127.0.0.1:3002", "demo");
+    expect(link).toMatch(/^http:\/\/127\.0\.0\.1:3002\/\?hf_key=\d+\.[0-9a-f]{32}#project\/demo$/);
+    expect(link).not.toContain(currentStudioKey());
   });
 });
 
@@ -829,7 +841,9 @@ describe("foreground preview JSON", () => {
         port: 4567,
         pid: 4321,
         serverUrl: "http://127.0.0.1:4567",
-        studioUrl: "http://127.0.0.1:4567/#project/Launch%20%231",
+        studioUrl: expect.stringMatching(
+          /^http:\/\/127\.0\.0\.1:4567\/\?hf_key=\d+\.[0-9a-f]{32}#project\/Launch%20%231$/,
+        ),
         ready: true,
       },
     });

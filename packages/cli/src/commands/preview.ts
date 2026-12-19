@@ -4,6 +4,13 @@ import { setCommandExitCode, requestCliExit } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import {
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  withStudioKey,
+} from "@hyperframes/core/preview-proof";
 import type { Readable } from "node:stream";
 
 export const examples: Example[] = [
@@ -948,7 +955,8 @@ function previewBaseUrl(port: number, host = "127.0.0.1"): string {
 
 function absolutePreviewUrl(port: number, path: string, host = "127.0.0.1"): string {
   if (/^https?:\/\//.test(path)) return path;
-  return `${previewBaseUrl(port, host)}${path.startsWith("/") ? path : `/${path}`}`;
+  const url = `${previewBaseUrl(port, host)}${path.startsWith("/") ? path : `/${path}`}`;
+  return withStudioKey(url, currentStudioLinkCode());
 }
 
 function hasExplicitPreviewPort(argv: string[]): boolean {
@@ -1303,17 +1311,30 @@ function compactSelectionPayload(selection: StudioSelectionSnapshot): CompactSel
 
 // The full Studio URL to open or hand to the user. `url` never carries a
 // trailing slash (both the embedded server and the Vite `Local:` match strip it).
-export function studioDeepLink(url: string, projectName: string): string {
-  return `${url}/#project/${encodeURIComponent(projectName)}`;
+export function studioDeepLink(
+  url: string,
+  projectName: string,
+  code: string | null = currentStudioLinkCode(),
+): string {
+  return withStudioKey(`${url}/#project/${encodeURIComponent(projectName)}`, code);
 }
+
+let fallbackStudioKey: string | undefined;
+
+export function currentStudioKey(): string {
+  return studioClientKey() ?? (fallbackStudioKey ??= randomBytes(32).toString("hex"));
+}
+
+export const currentStudioLinkCode = () => studioLinkCode(currentStudioKey());
 
 export function studioSummaryUrls(
   projectName: string,
   serverUrl: string,
+  code: string | null = currentStudioLinkCode(),
 ): { serverUrl: string; studioUrl: string } {
   return {
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, projectName),
+    studioUrl: studioDeepLink(serverUrl, projectName, code),
   };
 }
 
@@ -1324,8 +1345,9 @@ export function prebuildPreview(
   projectName: string,
 ): Promise<unknown> {
   const previewUrl = `${serverUrl}/api/projects/${encodeURIComponent(projectName)}/preview`;
+  const headers = studioKeyHeaders(currentStudioKey());
   return Promise.resolve()
-    .then(() => fetchApp(new Request(previewUrl)))
+    .then(() => fetchApp(new Request(previewUrl, { headers })))
     .catch(() => undefined);
 }
 
@@ -1726,6 +1748,7 @@ export async function runEmbeddedMode(
     autoProxy: options?.autoProxy,
     browserGpuMode: options?.browserGpuMode,
     origin: () => listening,
+    studioKey: currentStudioKey(),
   });
   let result: FindPortResult;
   try {

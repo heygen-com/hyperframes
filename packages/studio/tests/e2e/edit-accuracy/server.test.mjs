@@ -26,6 +26,29 @@ describe("starting the bench's Studio server", () => {
     }
   });
 
+  it("asks with the key the printed link carries", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-bench-server-"));
+    const cli = join(root, "cli.cjs");
+    const key = `9999999999.${"a".repeat(32)}`;
+    writeFileSync(
+      cli,
+      `const server = require("node:http").createServer((req, res) => {
+  res.statusCode = req.headers["x-hyperframes-studio-key"] === "${key}" ? 200 : 401;
+  res.end("[]");
+});
+server.listen(0, "127.0.0.1", () =>
+  console.log("Studio: http://localhost:" + server.address().port + "/?hf_key=${key}#project/case"));
+`,
+    );
+    const served = await startServer(cli, root, 1, [], root);
+    try {
+      expect(served.key).toBe(key);
+    } finally {
+      await stopServer(served.child);
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === "win32")(
     "runs one server under the case's HOME when PATH's node is a HOME-keyed shim",
     async () => {
