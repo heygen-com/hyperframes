@@ -137,7 +137,8 @@ async function runWitness(
     let terminationFailure: unknown;
     if (!closed)
       console.error(
-        `The child had not closed (exit code ${child.exitCode}). Its output:\n${output}`,
+        `The child (linuxTree=${inspectLinuxTree}, profiles=${inspectProfiles}) had not closed ` +
+          `(exit code ${child.exitCode}, signal ${child.signalCode}). Its output:\n${output}`,
       );
     try {
       if (child.pid && !exited()) {
