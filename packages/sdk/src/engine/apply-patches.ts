@@ -16,6 +16,7 @@ import {
   scopedIdForElement,
   declarationElement,
   variableCssValue,
+  keepsVariableStyleBoundary,
   setElementStyles,
   setOwnText,
   gsapScriptOfHost,
@@ -126,9 +127,12 @@ function isStaleVariableMirror(overrides: OverrideSet, prop: string, value: unkn
   if (!prop.startsWith("--") || typeof value !== "string") return false;
   const id = prop.slice(2);
   const declaration = overrides[`varDecl.${id}`];
+  const current = overrides[`var.${id}`];
+  if (current === undefined && !isRawDeclarationEntry(declaration)) return false;
+  // Hosts folding patches may still have an older copy after the words change.
+  if (!keepsVariableStyleBoundary(value)) return true;
   const matches =
-    overrides[`var.${id}`] === value ||
-    (isRawDeclarationEntry(declaration) && declaration.default === value);
+    current === value || (isRawDeclarationEntry(declaration) && declaration.default === value);
   return matches && variableCssValue(value) === null;
 }
 

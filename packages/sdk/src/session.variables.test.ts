@@ -9,6 +9,7 @@ import { describe, it, expect } from "vitest";
 import type { OverrideSet } from "./types.js";
 import { ORIGIN_APPLY_PATCHES } from "./types.js";
 import { openComposition } from "./session.js";
+import { pathToKey } from "./engine/patches.js";
 
 const DECLS = [
   { id: "title", type: "string", label: "Title", default: "Hello" },
@@ -272,6 +273,27 @@ describe("variable text in the root style", () => {
     expect(reopened.getVariableValue("kicker")).toBe(text);
     expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red", opacity: "0.5" });
     expect(comp.getOverrides()["hf-stage.style.--kicker"]).toBeNull();
+  });
+
+  it("reopens a host's patch log after editing an older variable override", async () => {
+    const saved: OverrideSet = { "var.kicker": text, "hf-stage.style.--kicker": text };
+    const comp = await openComposition(html, { overrides: saved });
+    comp.on("patch", ({ patches }) => {
+      for (const patch of patches) {
+        const key = pathToKey(patch.path);
+        if (key && patch.op === "remove") saved[key] = null;
+        else if (key && typeof patch.value === "string") saved[key] = patch.value;
+      }
+    });
+    comp.setVariableValue("kicker", "Don't stop");
+    const reopened = await openComposition(html, { overrides: saved });
+    expect(reopened.getVariableValue("kicker")).toBe("Don't stop");
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
+    reopened.dispatch(
+      { type: "setStyle", target: "hf-stage", styles: { "--kicker": text } },
+      { origin: ORIGIN_APPLY_PATCHES },
+    );
+    expect(reopened.getElement("hf-stage")?.inlineStyles).toEqual({ color: "red" });
   });
 
   it("does not restore an old style copy after another text edit", async () => {

@@ -318,12 +318,17 @@ function splitStyleDeclarations(style: string): string[] {
   return declarations;
 }
 
+export function keepsVariableStyleBoundary(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
 // "one; display: none" adds a declaration and "Don't stop" consumes the next one.
 export function variableCssValue(value: string | number | boolean | null): string | null {
   if (typeof value !== "string") return value === null ? null : String(value);
   if (/[;{}[\]\\\r\n\f]|\/\*/.test(value)) return null;
   if (/url\([ \t]*[^ \t'")][^)]*['"]/i.test(value)) return null;
-  return splitStyleDeclarations(value + ";").length === 2 ? value : null;
+  return keepsVariableStyleBoundary(value) ? value : null;
 }
 
 function parseStyleAttr(styleAttr: string): Record<string, string> {
