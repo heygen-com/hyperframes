@@ -297,6 +297,12 @@ function advanceStyleDeclarationScan(scan: StyleDeclarationScan, ch: string, nex
   else if (ch === ")") scan.depth = Math.max(0, scan.depth - 1);
 }
 
+function topLevelCommentEnd(style: string, i: number, scan: StyleDeclarationScan): number | null {
+  if (scan.depth || scan.quote || !style.startsWith("/*", i)) return null;
+  const end = style.indexOf("*/", i + 2);
+  return end < 0 ? style.length : end + 1;
+}
+
 function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
   const scan: StyleDeclarationScan = { depth: 0, quote: null, skip: false };
@@ -307,7 +313,10 @@ function splitStyleDeclarations(style: string): string[] {
       continue;
     }
     const ch = style[i] ?? "";
-    if (ch === ";" && scan.depth === 0 && scan.quote === null) {
+    const commentEnd = topLevelCommentEnd(style, i, scan);
+    if (commentEnd !== null) {
+      i = commentEnd;
+    } else if (ch === ";" && scan.depth === 0 && scan.quote === null) {
       declarations.push(style.slice(start, i));
       start = i + 1;
     } else {
@@ -329,6 +338,15 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
     result[toCamel(rawProp)] = value;
   }
   return result;
+}
+
+// Undo tracks one property per patch. Check that the SDK reads exactly that
+// value back and still sees the separator before the next property.
+export function isSingleStyleEntry(prop: string, value: string | null): boolean {
+  if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
+  if (value === null) return true;
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
 }
 
 /** Serialize camelCase style map → style attribute string. */
