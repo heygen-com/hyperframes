@@ -72,6 +72,8 @@ jobs:
     outputs:
       release_only: ${{ steps.release.outputs.release_only }}
       release_diff: ${{ steps.release.outputs.release_diff }}
+      release_candidate: ${{ steps.candidate.outputs.release_candidate }}
+      release_candidates: ${{ steps.candidate.outputs.release_candidates }}
       code: ${{ (github.event_name == 'workflow_dispatch' && inputs.catalog_publish) && 'true' || steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.code }}
       docs_catalog: ${{ steps.filter.outputs.docs_catalog }}
       cli: ${{ steps.release.outputs.release_only == 'true' && 'false' || steps.filter.outputs.cli }}
@@ -123,6 +125,12 @@ jobs:
       - name: Find a release-only diff
         id: release
         uses: ./.github/actions/release-only-diff
+      # By the publisher's rule, and in the queue from GitHub's queue branches, read now while the group runs.
+      - name: Find the commits that would publish as releases
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/release-candidate.mjs
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4
         id: filter
         if: steps.edit.outputs.passed != 'true'
@@ -309,6 +317,28 @@ jobs:
           fetch-depth: 0
       - run: node scripts/ci/release-only-diff.mjs --verify ${{ github.event_name == 'merge_group' && '--queue' || '' }}
 
+  # Publishing pins a release's own merge commit, so a release that lands before the CLI sign-in rework is complete
+  # could never publish; each release commit is refused here, at its own revision.
+  cli-auth-rollout:
+    name: CLI sign-in rework check
+    needs: changes
+    if: needs.changes.outputs.release_candidate == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - name: Refuse a release while the CLI sign-in rework is incomplete
+        env:
+          CANDIDATES: ${{ needs.changes.outputs.release_candidates }}
+        run: |
+          git fetch --no-tags origin +refs/heads/main:refs/gate/main
+          for sha in $CANDIDATES; do
+            git checkout -q --detach "$sha"
+            EXPECTED_RELEASE_SHA="$sha" node scripts/verify-cli-auth-stack-rollout.mjs
+          done
+
   gcp-beginframe-contract:
     name: GCP BeginFrame image contract
     needs: changes
@@ -335,9 +365,9 @@ jobs:
   build:
     name: Build
     # Release checks is not a required check; a release whose checks fail must fail this one so it cannot merge.
-    needs: [changes, release-checks]
+    needs: [changes, release-checks, cli-auth-rollout]
     # A skipped required check passes, so a broken change detection must fail it instead.
-    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.cli_bundle == 'true' || needs.changes.outputs.release_only == 'true') }}
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true' || needs.changes.outputs.cli_bundle == 'true' || needs.changes.outputs.release_only == 'true' || needs.changes.outputs.release_candidate == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -350,6 +380,11 @@ jobs:
         if: needs.changes.outputs.release_diff == 'true' && needs.release-checks.result != 'success'
         run: |
           echo "::error::Release checks did not succeed (${{ needs.release-checks.result }}); see that job. A release with stale notes or mixed versions cannot merge."
+          exit 1
+      - name: Require the CLI sign-in rework check
+        if: needs.changes.outputs.release_candidate == 'true' && needs.cli-auth-rollout.result != 'success'
+        run: |
+          echo "::error::The CLI sign-in rework check did not succeed (${{ needs.cli-auth-rollout.result }}); see that job. A release cannot merge before the rework is complete."
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2

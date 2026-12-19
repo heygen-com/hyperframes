@@ -9,6 +9,10 @@
 /scripts/ci/release-only-diff.mjs @miguel-heygen @jrusso1020
 /scripts/set-version.ts @miguel-heygen @jrusso1020
 /scripts/release-prepare.ts @miguel-heygen @jrusso1020
+/scripts/verify-cli-auth-stack-rollout.mjs @miguel-heygen @jrusso1020
+/scripts/cli-auth-stack-rollout.json @miguel-heygen @jrusso1020
+/scripts/check-cli-auth-suites.mjs @miguel-heygen @jrusso1020
+/scripts/ci/release-candidate.mjs @miguel-heygen @jrusso1020
 /packages/aws-lambda/scripts/pin-handler-zip.ts @miguel-heygen @jrusso1020
 /packages/aws-lambda/scripts/stage-arm64-image.ts @miguel-heygen @jrusso1020
 

@@ -65,7 +65,8 @@ describe("release channel validation", () => {
     assert.deepEqual(errors, []);
   });
 
-  it("blocks prerelease tags from stable branches", () => {
+  // fails without the fix: the documented main source passed the workflow's own check, then failed here.
+  it("allows a prerelease tag reachable only from main", () => {
     const errors = validateReleaseChannel({
       version: "0.4.24-alpha.1",
       distTag: "alpha",
@@ -74,8 +75,20 @@ describe("release channel validation", () => {
       remoteBranches: ["origin/main"],
     });
 
+    assert.deepEqual(errors, []);
+  });
+
+  it("blocks a prerelease tag on no allowed branch", () => {
+    const errors = validateReleaseChannel({
+      version: "0.4.24-alpha.1",
+      distTag: "alpha",
+      source: "tag",
+      releaseRef: "",
+      remoteBranches: ["origin/fix/something"],
+    });
+
     assert.equal(errors.length, 1);
-    assert.match(errors[0], /alpha releases must be reachable from origin\/next/);
+    assert.match(errors[0], /alpha releases must be reachable from origin\/main, origin\/next/);
   });
 
   it("blocks dist-tag mismatches", () => {
