@@ -35,7 +35,7 @@ import {
   probeMediaMetadata,
 } from "./mediaMetadata.js";
 import { cleanupProxyCache } from "./proxyCache.js";
-import { isServing } from "./servedFiles.js";
+import { isServing, stopServingFolder, pathKey } from "./servedFiles.js";
 import {
   type BoundInput,
   contentCopyKey,
@@ -481,11 +481,11 @@ function prioritize(job: ProxyJob): void {
 
 function leave(job: ProxyJob): void {
   job.callers--;
-  if (job.callers > 0) return;
-  if (job.queued) {
-    job.queued.drop();
-    return;
-  }
+  if (job.callers <= 0) endJob(job);
+}
+
+function endJob(job: ProxyJob): void {
+  if (job.queued) return job.queued.drop();
   forget(job);
   job.abandoned.abort();
 }
@@ -493,6 +493,13 @@ function leave(job: ProxyJob): void {
 // --- per-key in-flight dedupe ----------------------------------------------
 
 const inFlight = new Map<string, { promise: Promise<string>; job: ProxyJob }>();
+const workWithOpenFiles = new Map<Promise<string>, string>();
+
+function holdingFiles(realProjectDir: string, work: Promise<string>): Promise<string> {
+  const closed = work.finally(() => workWithOpenFiles.delete(closed));
+  workWithOpenFiles.set(closed, realProjectDir);
+  return closed;
+}
 
 // A sized ask takes a sized copy of the same file that covers it, being made or made in this process, so a clip's
 // tile, preview and thumbnails share one ffmpeg. The whole-size copy never stands in: a sized ask exists to avoid it.
@@ -1746,6 +1753,30 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
   return String(proxyActivity);
 }
 
+/** Settles once this project's files are closed, so its folder can be moved. First hold new requests, stop your own
+ * `resolveProxies` and close the project's history; pass the path you serve it by, and retry a refused move. */
+export async function releaseProjectFiles(projectDir: string): Promise<void> {
+  const real = await realpathOff(projectDir).catch(() => projectDir);
+  const spellings = [...new Set([projectDir, real])];
+  const keys = spellings.map(pathKey);
+  const stillsLookedUp = [...stillLookups].filter(([, dir]) => keys.includes(dir));
+  await Promise.all([
+    ...keys.map((dir) => askOrder.get(dir)),
+    ...stillsLookedUp.map(([looked]) => looked),
+  ]);
+  for (const [path, { job }] of inFlight) if (path.startsWith(real + sep)) endJob(job);
+  for (const [path, still] of stillsInFlight) {
+    if (!path.startsWith(real + sep)) continue;
+    forgetStill(path, still);
+    still.abandoned.abort();
+  }
+  const stillOpen = [...workWithOpenFiles].filter(([, dir]) => dir === real);
+  await Promise.allSettled([
+    ...stillOpen.map(([work]) => work),
+    ...spellings.map(stopServingFolder),
+  ]);
+}
+
 async function lookUpCopy(
   projectDir: string,
   absoluteSourcePath: string,
@@ -1790,14 +1821,15 @@ const askOrder = new Map<string, Promise<unknown>>();
 function reachQueueInAskOrder<T>(projectDir: string, looked: Promise<T>): Promise<T> {
   // A lookup can fail while an earlier one holds the turn; its caller still gets the error from `turn`.
   void looked.catch(() => undefined);
-  const turn = (askOrder.get(projectDir) ?? Promise.resolve()).then(() => looked);
+  const key = pathKey(projectDir);
+  const turn = (askOrder.get(key) ?? Promise.resolve()).then(() => looked);
   const passed = turn.then(
     () => undefined,
     () => undefined,
   );
-  askOrder.set(projectDir, passed);
+  askOrder.set(key, passed);
   void passed.then(() => {
-    if (askOrder.get(projectDir) === passed) askOrder.delete(projectDir);
+    if (askOrder.get(key) === passed) askOrder.delete(key);
   });
   return turn;
 }
@@ -1865,7 +1897,7 @@ function startProxyJob(
       forget(job);
       proxyActivity += 1;
     });
-  const entry = { promise, job };
+  const entry = { promise: holdingFiles(source.projectDir, promise), job };
   inFlight.set(cachePath, entry);
   return entry;
 }
@@ -1992,14 +2024,32 @@ const stillsInFlight = new Map<string, StillJob>();
 export const resolveStill = (...args: Parameters<typeof findStill>): Promise<string> =>
   findStill(...args).then(handOut);
 
-async function findStill(
+const stillLookups = new Map<Promise<void>, string>();
+
+function beginStillLookup(projectDir: string): () => void {
+  let end = () => {};
+  const looked = new Promise<void>((done) => (end = done));
+  stillLookups.set(looked, pathKey(projectDir));
+  return () => {
+    stillLookups.delete(looked);
+    end();
+  };
+}
+
+async function findStill(...args: Parameters<typeof lookUpStill>): Promise<string> {
+  const endLookup = beginStillLookup(args[0]);
+  const found = await lookUpStill(...args).finally(endLookup);
+  return found.still;
+}
+
+async function lookUpStill(
   projectDir: string,
   absoluteSourcePath: string,
   atSeconds: number,
   box?: PreviewProxyBox,
   startUncachedStill: (make: () => Promise<string>) => Promise<string> = (make) => make(),
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ still: string | Promise<string> }> {
   signal?.throwIfAborted();
   const source = await canonicalizeProxySource(projectDir, absoluteSourcePath);
   const at = Math.max(0, Math.floor(atSeconds * 10 + 1e-6) / 10);
@@ -2012,18 +2062,18 @@ async function findStill(
   );
   const cachePath = join(source.projectDir, CACHE_DIR_NAME, `${key}${PROXY_STILL_EXTENSION}`);
   const served = servedIfCached(await claimIfMade(source.projectDir, cachePath), cachePath, signal);
-  if (served) return served;
+  if (served) return { still: served };
   let job = stillsInFlight.get(cachePath);
   if (!job) {
     const abandoned = new AbortController();
     const made = startUncachedStill(() =>
-      makeStill(source, at, box, cachePath, abandoned.signal),
+      holdingFiles(source.projectDir, makeStill(source, at, box, cachePath, abandoned.signal)),
     ).finally(() => forgetStill(cachePath, started));
     const started: StillJob = { made, waiters: 0, abandoned };
     stillsInFlight.set(cachePath, started);
     job = started;
   }
-  return waitForStill(job, cachePath, signal);
+  return { still: waitForStill(job, cachePath, signal) };
 }
 
 function forgetStill(cachePath: string, job: StillJob): void {
@@ -2058,9 +2108,11 @@ async function makeStill(
   cachePath: string,
   signal: AbortSignal,
 ): Promise<string> {
+  signal.throwIfAborted();
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
   if (!ffmpegPath) throw new FfmpegUnavailableError();
-  const metadata = await probeMediaMetadata(source.sourcePath);
+  const metadata = await probeMediaMetadata(source.sourcePath, undefined, signal);
+  signal.throwIfAborted();
   if (metadata.probeError === NOT_MEDIA) throw new ProxyTranscodeError(NOT_MEDIA, null, "");
   if (metadata.durationSeconds !== undefined && at > metadata.durationSeconds) {
     throw new StillPastEndError();
