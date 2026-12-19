@@ -1,20 +1,26 @@
-// The image runs its probes from source before any build, so their imports may not reach a generated file.
+// The image runs its probes from source before any build: every file a probe loads must be tracked and copied first.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { it } from "node:test";
 
 const ROOT = resolve(import.meta.dirname, "../..");
-const GENERATED = "packages/core/src/generated/";
 const STATIC_IMPORT = /^\s*(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s*)?["']([^"']+)["']/gm;
-const DYNAMIC_IMPORT = /import\(\s*["']([^"']+)["']\s*\)/g;
 
-export function probeEntries(dockerfile) {
-  const fromEval = [...dockerfile.matchAll(/RUN bun -e '[^']*?from "\.\/([^"]+)"/g)].map(
-    (m) => m[1],
-  );
-  const fromRun = [...dockerfile.matchAll(/RUN bun (packages\/\S+\.ts)/g)].map((m) => m[1]);
-  return [...fromEval, ...fromRun];
+/** Each probe the Dockerfile runs from source, with the paths copied into the image before it. */
+export function probes(dockerfile) {
+  const copied = [];
+  const found = [];
+  for (const line of dockerfile.split("\n")) {
+    const copy = /^COPY (?!--)(.+) \S+$/.exec(line);
+    if (copy) copied.push(...copy[1].split(/\s+/));
+    const entry =
+      /^RUN bun -e '[^']*?from "\.\/([^"]+)"/.exec(line)?.[1] ??
+      /^RUN bun (packages\/\S+\.ts)/.exec(line)?.[1];
+    if (entry) found.push({ entry, copied: [...copied] });
+  }
+  return found;
 }
 
 function exportsOf(dir) {
@@ -25,13 +31,17 @@ function exportsOf(dir) {
   }
 }
 
+const runtimeTarget = (entry) =>
+  typeof entry === "string"
+    ? entry
+    : entry && runtimeTarget(entry.bun ?? entry.import ?? entry.default);
+
 function workspaceTarget(specifier) {
-  const match = /^@hyperframes\/([^/]+)(\/.+)?$/.exec(specifier);
-  if (!match) return null;
-  const dir = join(ROOT, "packages", match[1]);
-  const entry = exportsOf(dir)[`.${match[2] ?? ""}`];
-  const target = entry?.bun ?? entry?.import ?? entry;
-  return typeof target === "string" ? join(dir, target) : null;
+  const match = /^(@hyperframes\/[^/]+)(\/.+)?$/.exec(specifier);
+  if (!match) return undefined;
+  const dir = join(ROOT, "packages", match[1].slice("@hyperframes/".length));
+  const target = runtimeTarget(exportsOf(dir)[`.${match[2] ?? ""}`]);
+  return target ? join(dir, target) : null;
 }
 
 function sourceFile(path) {
@@ -42,9 +52,7 @@ function sourceFile(path) {
 
 const importsOf = (file) =>
   existsSync(file) && /\.(m?[jt]sx?)$/.test(file)
-    ? [STATIC_IMPORT, DYNAMIC_IMPORT].flatMap((pattern) =>
-        [...readFileSync(file, "utf8").matchAll(pattern)].map((match) => match[1]),
-      )
+    ? [...readFileSync(file, "utf8").matchAll(STATIC_IMPORT)].map((match) => match[1])
     : [];
 
 const resolveImport = (file, specifier) =>
@@ -52,25 +60,32 @@ const resolveImport = (file, specifier) =>
     ? sourceFile(resolve(dirname(file), specifier))
     : workspaceTarget(specifier);
 
-/** Every repo file the entry loads at run time, and the generated core files any of them names. */
-export function importClosure(entry) {
+/** The repo files a probe loads that the image does not have at that step: untracked, not copied, or unresolved. */
+export function missingInImage({ entry, copied }, tracked) {
+  const inImage = (path) =>
+    tracked.has(path) &&
+    copied.some((from) => path === from || path.startsWith(from.replace(/\/?$/, "/")));
   const seen = new Set([resolve(ROOT, entry)]);
-  const generated = [];
+  const missing = [];
   for (const file of seen) {
-    for (const target of importsOf(file).map((specifier) => resolveImport(file, specifier))) {
-      if (!target) continue;
-      const path = relative(ROOT, target);
-      if (path.startsWith(GENERATED)) generated.push(`${relative(ROOT, file)} -> ${path}`);
-      else seen.add(target);
+    const from = relative(ROOT, file);
+    if (!inImage(from)) missing.push(from);
+    for (const specifier of importsOf(file)) {
+      const target = resolveImport(file, specifier);
+      if (target === null) missing.push(`${from} -> ${specifier} (unresolved)`);
+      else if (target) seen.add(target);
     }
   }
-  return generated;
+  return missing;
 }
 
-it("the image's probes load no generated core file, which the image never builds", () => {
-  const entries = probeEntries(
-    readFileSync(join(ROOT, "packages/gcp-cloud-run/Dockerfile"), "utf8"),
+it("every file the image's probes load is tracked and copied in before the probe runs", () => {
+  const tracked = new Set(
+    execFileSync("git", ["ls-files"], { cwd: ROOT, encoding: "utf8" }).split("\n"),
   );
-  assert.ok(entries.includes("packages/engine/src/services/browserManager.ts"), entries.join(", "));
-  for (const entry of entries) assert.deepEqual(importClosure(entry), [], entry);
+  const found = probes(readFileSync(join(ROOT, "packages/gcp-cloud-run/Dockerfile"), "utf8"));
+  assert.ok(
+    found.some((probe) => probe.entry === "packages/engine/src/services/browserManager.ts"),
+  );
+  for (const probe of found) assert.deepEqual(missingInImage(probe, tracked), [], probe.entry);
 });
