@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import puppeteer from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
@@ -23,9 +24,10 @@ const ffmpeg = findFFmpeg();
 const chrome = [process.env.HYPERFRAMES_BROWSER_PATH, process.env.PUPPETEER_EXECUTABLE_PATH].find(
   (path) => path && existsSync(path),
 );
+const chromePath = chrome ?? findSystemBrowser()?.executablePath;
 const runs =
   !!ffmpeg &&
-  !!(chrome ?? findSystemBrowser()) &&
+  !!chromePath &&
   (process.platform !== "win32" || process.env.HYPERFRAMES_BROWSER_TESTS === "1");
 
 // MPEG-4 Part 2: a codec no Chrome decodes and every FFmpeg encodes. The clip is white, the page behind it black.
@@ -122,6 +124,35 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     expect(unread).toHaveLength(1);
     expect(unread[0]!.message).toContain("A frame of clip.mp4 could not be read");
     expect(unread[0]!.message).not.toContain(dir);
+  }, 120_000);
+
+  // fails without the fix: FFmpeg gives no frame and no error for a file cut off after its header, so nothing was said.
+  it("is named when its file holds no frame", async () => {
+    const own = mkdtempSync(join(dir, "header-"));
+    const whole = join(own, "whole.mp4");
+    const copied = [
+      "-v",
+      "error",
+      "-i",
+      join(dir, "clip.mp4"),
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+    ];
+    expect(spawnSync(ffmpeg!, [...copied, whole]).status).toBe(0);
+    const bytes = readFileSync(whole);
+    writeFileSync(join(own, "clip.mp4"), bytes.subarray(0, bytes.indexOf("mdat") + 4));
+    const held = await holdUnplayableVideos(own, film('id="clip"'), async () => 4);
+    const browser = await puppeteer.launch({ headless: true, executablePath: chromePath! });
+    try {
+      const page = await browser.newPage();
+      await page.setContent(film('id="clip"').replace("clip.mp4", "http://localhost/clip.mp4"));
+      await held!.shoot(page, 1, async () => undefined);
+      expect(held!.unread().map(({ time }) => time)).toEqual([1]);
+    } finally {
+      await browser.close();
+    }
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {

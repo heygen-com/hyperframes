@@ -1069,6 +1069,7 @@ export async function createVideoFrameSource(opts: {
         const project = await checkedProjectVideo(v.src);
         if (project?.refused) {
           unreadVideoFrames += 1;
+          opts.onUnread?.(project.file, time, "it is not media");
           return null;
         }
         if (project) {
@@ -1111,9 +1112,9 @@ export async function createVideoFrameSource(opts: {
         }
         const want = wantAt(time)!;
         const banked = await frameBank.take(ffmpegInput, want);
-        const warned = warnings.length;
+        const said: string[] = [];
         const png = await frameOrWarn(
-          warnings,
+          said,
           async () =>
             banked ??
             extractVideoFrameToBuffer(
@@ -1124,12 +1125,11 @@ export async function createVideoFrameSource(opts: {
               want.displayedPixels,
             ),
         );
+        warnings.push(...said);
         opts.onFrame?.();
         if (!png) {
-          if (warnings.length > warned) {
-            unreadVideoFrames += 1;
-            opts.onUnread?.(ffmpegInput, time, warnings.at(-1)!);
-          }
+          unreadVideoFrames += said.length;
+          opts.onUnread?.(ffmpegInput, time, said[0] ?? "FFmpeg found no frame there");
           return null;
         }
         return { videoId: v.id, dataUri: `data:image/png;base64,${png.toString("base64")}` };
@@ -1158,6 +1158,8 @@ export async function createVideoFrameSource(opts: {
         );
     } catch {
       warnings.push(`Video injection failed at ${time}s`);
+      for (const { src } of active)
+        opts.onUnread?.(projectLocalFile(serveDir, src) ?? src, time, "it could not be drawn");
       console.warn(
         `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot`,
       );

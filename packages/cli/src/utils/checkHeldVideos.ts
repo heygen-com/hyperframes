@@ -23,6 +23,8 @@ export interface HeldVideos {
   shoot<T>(page: Page, time: number, shot: () => Promise<T>): Promise<T>;
   /** The first frame of each file that could not be drawn, and why. */
   unread(): { time: number; message: string }[];
+  /** Drops what Chrome only says because a video is held, such as a texture upload that finds no frame. */
+  withoutEchoes<T extends { message: string }>(drafts: T[]): T[];
 }
 
 /** For a film whose videos all play in Chrome, or go through browser copies. */
@@ -31,6 +33,7 @@ export const NO_HELD_VIDEOS: HeldVideos = {
   onLoaded: async () => {},
   shoot: (_page, _time, shot) => shot(),
   unread: () => [],
+  withoutEchoes: (drafts) => drafts,
 };
 
 /** Chrome never shows these as the render does: no decoder for them anywhere, or HDR it would not tone-map. */
@@ -145,5 +148,6 @@ export async function holdUnplayableVideos(
       }
     },
     unread: () => [...unread.values()],
+    withoutEchoes: (drafts) => drafts.filter(({ message }) => !/Image2D: no video$/.test(message)),
   };
 }

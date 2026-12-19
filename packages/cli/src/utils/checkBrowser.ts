@@ -625,7 +625,9 @@ export async function runBrowserCheck(
       renderReadyTimedOut: session.renderReadyTimedOut,
       runtimeFindings: dropFailedProxyEchoes(
         dropMotionBlurConsoleEcho(
-          keepFailedNetworkChanges(keepBrokenImageAborts(merged, broken), unreachable),
+          held.withoutEchoes(
+            keepFailedNetworkChanges(keepBrokenImageAborts(merged, broken), unreachable),
+          ),
           blur,
         ),
         failedPaths,
