@@ -103,6 +103,15 @@ Peer dependencies are React 19, React DOM 19, and Zustand 4 or 5.
 The package also exports `CompositionLevel`, `TimelineElement`, `PickedElement`,
 and `PatchOperation`.
 
+### Host-owned timeline rows
+
+If your editor owns the document, call `useTimelinePlayer({ manifestSync: false })`
+and supply `elements` and `duration` (in seconds) through `usePlayerStore.setState`.
+The host keeps control of those fields across iframe loads, preview reloads, and
+late manifest messages. Playback and preview readiness still use the iframe.
+The default is `true`. Turning sync back on applies future updates without
+replaying previously skipped manifests.
+
 ### Low-level timeline hydration
 
 `clipTreeParentMap`, `collectSubCompositionDomChildren`, `buildTimelineElementsFromClips`
@@ -110,7 +119,7 @@ and `syncManifestTimeline` are the steps `useTimelinePlayer` runs on each compos
 manifest, with the `ClipManifestClip` and `DomClipChild` types. They let a host read a
 sub-composition's own elements, for example to build a scene's rows in its own timeline.
 They are low-level: the stock `Timeline` shows top-level clips only and these exports don't
-change that, and the player owns `usePlayerStore`, so don't write their output into it.
+change that, and by default the player owns the timeline rows and duration in `usePlayerStore`.
 
 `useElementPicker` remembers the current selection while inspection is active.
 Press Escape in either Studio or the preview to cancel and restore that selection. The

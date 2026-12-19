@@ -203,3 +203,64 @@ it("keeps an unchanged clip's element object when its film is read again with an
   expect(usePlayerStore.getState().elements.find((element) => element.id === "a")).toBe(a);
   act(() => root.unmount());
 });
+
+describe("host-owned timeline", () => {
+  const rows = [{ id: "host", domId: "host", tag: "p", start: 0, duration: 8, track: 0 }];
+
+  it("preserves host rows and duration across iframe load and shadow promotion", () => {
+    const { getApi, root } = renderTimelinePlayerHarness({ manifestSync: false });
+    try {
+      usePlayerStore.setState({ elements: rows, duration: 8 });
+      const live = makeFakeIframe(makeAdapterWindow({ duration: 2 }).win);
+      act(() => {
+        getApi().iframeRef.current = live;
+        getApi().onIframeLoad();
+      });
+      expect(usePlayerStore.getState().duration).toBe(8);
+      act(() => getApi().refreshPlayer());
+      const gen = getApi().previewSlots.find((slot) => slot.role === "shadow")!.gen;
+      const shadow = reloadedFilm();
+      act(() => {
+        getApi().setShadowIframeNode(shadow.iframe);
+        getApi().onShadowIframeLoad(gen);
+      });
+      act(() => getApi().onShadowReadyChange(gen, true));
+      expect(getApi().iframeRef.current).toBe(shadow.iframe);
+      expect(usePlayerStore.getState().elements).toBe(rows);
+      expect(usePlayerStore.getState().duration).toBe(8);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it("uses current ownership when a manifest arrives after a rerender", () => {
+    const { getApi, root, rerender } = renderTimelinePlayerHarness();
+    try {
+      const live = makeFakeIframe(makeAdapterWindow({ duration: 2 }).win);
+      act(() => {
+        getApi().iframeRef.current = live;
+        getApi().onIframeLoad();
+      });
+      const report = () => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: live.contentWindow,
+            origin: window.location.origin,
+            data: RELOADED,
+          }),
+        );
+      };
+      rerender({ manifestSync: false });
+      usePlayerStore.setState({ elements: rows, duration: 8 });
+      act(report);
+      expect(usePlayerStore.getState().elements).toBe(rows);
+      expect(usePlayerStore.getState().duration).toBe(8);
+      rerender({});
+      act(report);
+      expect(usePlayerStore.getState().elements.map((row) => row.id)).toContain("dropped");
+      expect(usePlayerStore.getState().duration).toBe(2);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+});
