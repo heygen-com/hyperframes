@@ -596,6 +596,8 @@ For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
+SRT imports also recognize a line of spaces or tabs as a cue separator when
+a complete start and end time follow, with or without a cue number.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.
 
