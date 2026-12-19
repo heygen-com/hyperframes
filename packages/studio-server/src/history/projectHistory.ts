@@ -33,6 +33,7 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
 import {
   START,
@@ -191,11 +192,6 @@ export interface ProjectHistory {
 const OUTSIDE: HistoryWho = { kind: "outside", name: "Outside" };
 const OUTSIDE_LABEL = "Changed outside the app";
 
-interface Tracked {
-  hash: string;
-  stat: string;
-}
-
 interface Group {
   targets?: HistoryTarget[];
   id: string;
@@ -213,13 +209,7 @@ interface Group {
   wentAheadOf?: Set<string>;
 }
 
-/** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
-const RACY_MS = 2000;
 const NAMED_SWEEP_MAX = 512;
-const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
-  `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
-const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
-  Math.max(file.mtimeMs, file.ctimeMs);
 
 /** When a write happened: `at` on history's clock, `fileTime` on the drive's (none for a removal). Never compared. */
 interface WrittenAt {
@@ -532,26 +522,6 @@ function keepTargetsOfItsFiles(entry: HistoryEntry): HistoryEntry {
   if (targets?.length) entry.targets = targets;
   else delete entry.targets;
   return entry;
-}
-
-/** The tracked files; any change owes the project's video-state.json a rewrite. */
-class TrackedFiles extends Map<string, Tracked> {
-  constructor(
-    private readonly changed: () => void,
-    private readonly seen: (path: string, hash: string) => void,
-  ) {
-    super();
-  }
-  override set(path: string, file: Tracked): this {
-    const was = super.get(path);
-    if (was?.hash !== file.hash || was.stat !== file.stat) this.changed();
-    this.seen(path, file.hash);
-    return super.set(path, file);
-  }
-  override delete(path: string): boolean {
-    this.changed();
-    return super.delete(path);
-  }
 }
 
 class Engine {
