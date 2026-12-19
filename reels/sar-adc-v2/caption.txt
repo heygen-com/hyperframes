@@ -1,0 +1,13 @@
+Up to 255 steps… or 8? 🔎
+
+An ADC has to find an unknown voltage among 256 levels (8 bits, Vref = 2.56 V, 1 LSB = 10 mV). Same input, Vin = 1.736 V, two ways to search:
+
+Linear (counting) search: test 10 mV, 20 mV, 30 mV … until the level passes Vin. For this input that is 174 comparisons, and up to 255 in the worst case.
+
+Binary search (SAR ADC): MSB first, compare against the middle, keep or clear the bit, halve the range.
+1.28 V → keep (1) · 1.92 V → clear (0) · 1.60 V → keep (1) · 1.76 V → clear (0) · 1.68 V → keep (1) · 1.72 V → keep (1) · 1.74 V → clear (0) · 1.73 V → keep (1)
+Code = 10101101₂ = 173 → 173 × 10 mV = 1.73 V (error < 1 LSB). Both searches land on the same code.
+
+Steps: linear N − 1 = 255 (worst case) vs binary log₂ 256 = 8.
+
+#binarysearch #adc #saradc #embedded #electronics #mechatronics #MAEAcademy
