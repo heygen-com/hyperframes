@@ -5408,6 +5408,22 @@ export function initSandboxRuntimeModular(): void {
     postState(true);
   };
 
+  const stopAtEnd = (timingRevision?: number) => {
+    webAudio.stopAll();
+    clock.detachAudioSource();
+    clock.pause();
+    state.isPlaying = false;
+    const stop = clock.getStopTime();
+    if (Number.isFinite(stop)) {
+      clock.seek(stop);
+      state.currentTime = stop;
+      seekTimelineAndAdapters(stop);
+    }
+    runAdapters("pause");
+    syncMediaForCurrentState(timingRevision);
+    keepPictures();
+  };
+
   const haltPlayback = (starved = false) => {
     webAudio.stopAll();
     clock.detachAudioSource();
@@ -6906,18 +6922,7 @@ export function initSandboxRuntimeModular(): void {
       // tl.totalTime(t) directly); the parent loops by seeking to its range
       // start, or 0, and playing again.
       if (clock.isPlaying() && clock.reachedEnd()) {
-        webAudio.stopAll();
-        clock.detachAudioSource();
-        clock.pause();
-        state.isPlaying = false;
-        const stop = clock.getStopTime();
-        if (Number.isFinite(stop)) {
-          clock.seek(stop);
-          state.currentTime = stop;
-          seekTimelineAndAdapters(stop);
-        }
-        runAdapters("pause");
-        syncMediaForCurrentState(timingRevision);
+        stopAtEnd(timingRevision);
         void paintCaptureMotionBlur(state.currentTime);
         postState(true);
         return;
@@ -7356,18 +7361,7 @@ export function initSandboxRuntimeModular(): void {
         seekTimelineAndAdapters(t);
       }
       if (clock.reachedEnd()) {
-        webAudio.stopAll();
-        clock.detachAudioSource();
-        clock.pause();
-        state.isPlaying = false;
-        const stop = clock.getStopTime();
-        if (Number.isFinite(stop)) {
-          clock.seek(stop);
-          state.currentTime = stop;
-          seekTimelineAndAdapters(stop);
-        }
-        runAdapters("pause");
-        syncMediaForCurrentState();
+        stopAtEnd();
         postState(true);
       }
     },

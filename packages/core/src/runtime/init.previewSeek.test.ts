@@ -1348,3 +1348,24 @@ it("keeps the opaque video alone when the other has alpha", () => {
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps the final iOS picture when a host tick ends playback", () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { next, paint } = pausedIOSFilm();
+  window.__player!.play();
+  for (let i = 0; i < 40; i++) {
+    now += 250;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action: "tick" },
+      }),
+    );
+  }
+  expect(window.__player!.isPlaying()).toBe(false);
+  next.forEach((v) => v.land());
+  paint();
+  for (const { video } of next)
+    expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+});
