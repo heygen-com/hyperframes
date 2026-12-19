@@ -180,6 +180,9 @@ describe("a page written back", () => {
     '<foreignobject><div><i class="icon"></i>Hello<br /><b></b></div></foreignobject><path />',
     "<foreignobject><math><mi></mi><mo>a</mo></math><p>b</p></foreignobject><path />",
     "<foreignobject><math></math></foreignobject><g><path /></g><circle />",
+    "<math><annotation-xml></annotation-xml><mi>a</mi></math><g />",
+    "<math><mi><div></div></mi><mo>a</mo></math>",
+    "<g><svg></svg></g><foreignobject><div></div>a</foreignobject><path />",
   ])("writes %s the same on every save", (inside) => {
     const drawing = `<svg>${inside}</svg>`;
     const once = saved(page(drawing));

@@ -91,7 +91,7 @@ function readMarkupSetOnElements(): void {
   });
 }
 
-// linkedom writes any empty element of a drawing as "<x />", but its reader closes only a shape there.
+// linkedom writes any empty element of a drawing as "<x />", which its reader handles right only for a shape.
 function closedBySlash(element: Element): boolean {
   const name = element.localName.toLowerCase();
   if (VOID.has(name)) return true;
