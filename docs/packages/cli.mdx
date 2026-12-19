@@ -2412,10 +2412,14 @@ opened in Studio or approved outside files for before December 17, 2026, when
 the list came in. A folder you open in Studio or approve outside files for later
 is not added that way. A project with no
 received-files record that is not on the list, such as a cloned or unzipped
-folder, renders without its outside files, and a warning names each one. If you
+folder, renders without its outside files, and a warning names the ones its HTML
+and CSS point at. If you
 trust it, render it once with `--include-outside-files`: that brings them in and
-adds the project to the list, so later renders, `--batch`, `benchmark` and
-`audio --export-mix` included, take them without the flag.
+adds the project to the list, so later renders, `--batch`, `benchmark`,
+`audio --export-mix` and Studio's Render button included, take them without the
+flag. Studio's preview still shows those files. The warning for a Studio render
+is in the output of `hyperframes preview`: the terminal, or the log file of a
+background preview.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
@@ -2801,7 +2805,7 @@ By default it looks only in the current project (the one holding the current fol
 - video proxies nobody has used for an hour (they rebuild on demand);
 - video and audio copies older versions left in the project's history.
 
-`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders and cloud uploads in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
 When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 

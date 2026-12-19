@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { spawn } from "node:child_process";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { BigIntStats } from "node:fs";
@@ -633,7 +634,9 @@ function maintainProxyCache(cacheDir: string, staleTempMs?: number): void {
   // Cache maintenance must never turn a playable preview into an error.
   void cleanupProxyCache(cacheDir, { protectedPaths, staleTempMs }).catch((error: unknown) => {
     console.warn(
-      `[media-proxy] cache cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+      terminalText(
+        `[media-proxy] cache cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+      ),
     );
   });
 }

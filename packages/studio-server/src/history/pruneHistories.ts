@@ -1,3 +1,4 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import { randomUUID } from "node:crypto";
 import { readdirSync, renameSync, statSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
@@ -98,7 +99,8 @@ async function pruneWithin(
     tempDir = tmpdir(),
     homeDir = homedir(),
     freeBytes,
-    onError = (error) => console.warn("[history] could not prune a history:", error),
+    onError = (error) =>
+      console.warn("[history] could not prune a history:", terminalFailure(error)),
     budgetMs = Infinity,
     measure = true,
     stopped = () => false,

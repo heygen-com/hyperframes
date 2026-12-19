@@ -134,6 +134,12 @@
       "types": "./dist/missingPath.d.ts",
       "environments": ["bun", "node"]
     },
+    "./failed-response": {
+      "source": "./src/failedResponse.ts",
+      "runtime": "./dist/failedResponse.js",
+      "types": "./dist/failedResponse.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./terminal-text": {
       "source": "./src/terminalText.ts",
       "runtime": "./dist/terminalText.js",
