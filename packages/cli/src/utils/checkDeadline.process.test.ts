@@ -129,11 +129,16 @@ async function runWitness(
   child.stderr.on("data", (data: Buffer) => {
     output += data.toString();
   });
+  let closed = false;
   const done = new Promise<number | null>((resolve) => child.once("close", resolve));
+  void done.then(() => (closed = true));
   onCleanup(async () => {
     const exited = () => child.exitCode !== null || child.signalCode !== null;
     let terminationFailure: unknown;
-    if (!exited()) console.error(`The child never ended. Its output:\n${output}`);
+    if (!closed)
+      console.error(
+        `The child had not closed (exit code ${child.exitCode}). Its output:\n${output}`,
+      );
     try {
       if (child.pid && !exited()) {
         await terminateProcessTree(child.pid, {
