@@ -1,6 +1,7 @@
 export interface Tracked {
   hash: string;
   stat: string;
+  read?: string;
 }
 
 /** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */

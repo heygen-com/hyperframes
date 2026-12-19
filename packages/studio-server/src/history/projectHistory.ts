@@ -33,6 +33,7 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { provenStat } from "./provenStat.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
 import {
@@ -221,6 +222,7 @@ type Copied =
   | {
       hash: string;
       referenced?: true;
+      read?: string;
       release?: () => void;
       readAfterStep?: true;
       /** Save receipts heard by the moment of the read: after hash to the hash it replaced. */
@@ -561,6 +563,9 @@ class Engine {
   owesAdoptionSave = false;
   listeners = new Set<(entry: HistoryEntry) => void>();
   tail: Promise<unknown> = Promise.resolve();
+  /** In an open, a close and an undo a large file still being written is left for a later sweep. */
+  whileWriting: "read" | "leave" = "read";
+  confirming: Promise<void> = Promise.resolve();
   closed = false;
   closing: Promise<void> | undefined;
 
@@ -748,12 +753,7 @@ class Engine {
     this.compactGrownLog();
     await this.reclaimUncopied();
     if (!this.log.keepsLedger) await this.takeInUnnamedLedger();
-    const cache = await this.readStatCache();
-    const last = this.log.entries.at(-1)?.id ?? START;
-    for (const [path, hash] of manifestAt(this.log, last) ?? []) {
-      const cached = cache.get(path);
-      this.tracked.set(path, { hash, stat: cached?.hash === hash ? cached.stat : "" });
-    }
+    this.trackAsLogged(await this.readStatCache());
     const left = await this.readAdopting();
     const files = await this.historyFiles();
     const wentAhead = await this.readJson<WentAhead>("went-ahead.json", {
@@ -766,7 +766,22 @@ class Engine {
     const unadopted = (file: { path: string }) =>
       left.has(file.path) && !this.tracked.has(file.path);
     this.adoptMediaInBackground(files.filter(unadopted), this.now());
-    await this.settleAll();
+    await this.leavingWhatIsWritten(() => this.settleAll());
+  }
+
+  trackAsLogged(cache: Map<string, Tracked>): void {
+    for (const [path, hash] of manifestAt(this.log, this.log.entries.at(-1)?.id ?? START) ?? [])
+      this.trackLogged(path, hash, cache.get(path));
+  }
+
+  trackLogged(path: string, hash: string, cached: Tracked | undefined): void {
+    if (cached?.hash !== hash) return void this.tracked.set(path, { hash, stat: "" });
+    this.trackRead(path, hash, cached.stat, cached.read);
+  }
+
+  trackRead(path: string, hash: string, stat: string, read: string | undefined): void {
+    this.tracked.set(path, read ? { hash, stat, read } : { hash, stat });
+    if (read && read !== stat) this.confirmLater(path, read);
   }
 
   /** Pruning keeps only what this log names, so the log on disk must not name more than the one in memory. */
@@ -1264,7 +1279,7 @@ class Engine {
       }
       if (file) {
         this.emptied.delete(path);
-        changed = (await this.observe(path, this.statKey(file, sweptAt), when)) || changed;
+        changed = (await this.observe(file, this.statKey(file, sweptAt), when)) || changed;
         continue;
       }
       const known = this.tracked.get(path)!;
@@ -1282,7 +1297,7 @@ class Engine {
     let racy = false;
     if (this.options.watchesChanges)
       for (const file of listed) {
-        if (this.tracked.get(file.path)?.stat === statOf(file)) continue;
+        if (this.standsAsRead(file, statOf(file))) continue;
         this.namedSinceLastSweep.add(file.path);
         racy ||= !this.adopting.has(file.path);
       }
@@ -1291,31 +1306,33 @@ class Engine {
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
-  storeIfPresent(path: string, pin = false): Promise<Copied> {
+  /** An observed read (`whileWriting` given) is also proven by the drive's clock, so the next process can trust it. */
+  storeIfPresent(path: string, pin = false, whileWriting?: "read" | "leave"): Promise<Copied> {
     const before = this.reading.get(path) ?? Promise.resolve();
-    const read = before.catch(() => {}).then(() => this.storeNow(path, pin));
+    const read = before.catch(() => {}).then(() => this.storeNow(path, pin, whileWriting));
     const turn = read.catch(() => {});
     this.reading.set(path, turn);
     void turn.then(() => this.reading.get(path) === turn && this.reading.delete(path));
     return read;
   }
 
-  async storeNow(path: string, pin = false): Promise<Copied> {
+  async storeNow(path: string, pin: boolean, whileWriting?: "read" | "leave"): Promise<Copied> {
     try {
       const abs = join(this.dir, path);
       const { size } = await stat(abs);
       let readAfterStep: true | undefined;
       let heardAtRead: Map<string, string> | undefined;
-      const read = () => {
+      const noteRead = () => {
         readAfterStep = this.wentAhead.has(path) || undefined;
         heardAtRead = new Map(this.overwritten.get(path));
       };
       if (isUncopied(path, size)) {
-        const hash = await this.blobs.reference(abs);
-        read();
-        return { hash, referenced: true, readAfterStep, heardAtRead };
+        const referenced = await this.referenceNow(abs, whileWriting);
+        if (!referenced) return "changing";
+        noteRead();
+        return { ...referenced, referenced: true, readAfterStep, heardAtRead };
       }
-      const hash = await this.blobs.put(abs, pin, read);
+      const hash = await this.blobs.put(abs, pin, noteRead);
       if (hash === null) return "changing";
       const release = pin ? { release: () => this.blobs.unpin(hash) } : {};
       return { hash, ...release, readAfterStep, heardAtRead };
@@ -1325,17 +1342,70 @@ class Engine {
     }
   }
 
-  async observe(path: string, stat: string, when: WrittenAt): Promise<boolean> {
-    const known = this.tracked.get(path) ?? { hash: null, stat: null };
-    if (stat && known.stat === stat) return false;
+  async referenceNow(
+    abs: string,
+    whileWriting?: "read" | "leave",
+  ): Promise<{ hash: string; read?: string } | null> {
+    const proven = whileWriting && (await provenStat(this.dir, abs));
+    const hash =
+      whileWriting === "leave"
+        ? await this.blobs.referenceUnlessWriting(abs)
+        : await this.blobs.reference(abs);
+    if (hash === null) return null;
+    const after = proven && (await stat(abs).catch(() => undefined));
+    return after && statOf(after) === proven ? { hash, read: proven } : { hash };
+  }
+
+  standsAsRead(file: ListedFile, stat: string): boolean {
+    const known = this.tracked.get(file.path);
+    return (stat !== "" && known?.stat === stat) || known?.read === statOf(file);
+  }
+
+  async observe(file: ListedFile, stat: string, when: WrittenAt): Promise<boolean> {
+    const { path } = file;
+    if (this.standsAsRead(file, stat)) return false;
+    const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
-    const copied = await this.storeIfPresent(path);
+    const copied = await this.storeIfPresent(path, false, this.whileWriting);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash } = copied;
-    this.tracked.set(path, { hash, stat });
+    const { hash, read } = copied;
+    this.trackRead(path, hash, stat, read);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
-    return known.hash !== hash || known.stat !== stat;
+    return known.hash !== hash || known.stat !== stat || known.read !== read;
+  }
+
+  /** Reads a file trusted on a proven read once more, RACY_MS later and outside the queue, as the 2 s rule did. */
+  confirmLater(path: string, read: string): void {
+    const timer = setTimeout(() => {
+      this.confirming = this.confirming.then(() => this.confirm(path, read));
+    }, RACY_MS);
+    timer.unref?.();
+  }
+
+  async confirm(path: string, read: string): Promise<void> {
+    if (this.closing || this.tracked.get(path)?.read !== read) return;
+    const hash = await this.blobs.reference(join(this.dir, path)).catch(() => null);
+    this.background(async () => {
+      const known = this.tracked.get(path);
+      if (known?.read !== read) return;
+      if (known.hash === hash) this.tracked.set(path, { hash, stat: read });
+      else {
+        this.tracked.set(path, { hash: known.hash, stat: "" });
+        this.namedSinceLastSweep.add(path);
+        this.sweepIn(0);
+      }
+      this.saveStatCache();
+    });
+  }
+
+  async leavingWhatIsWritten<T>(task: () => Promise<T>): Promise<T> {
+    this.whileWriting = "leave";
+    try {
+      return await task();
+    } finally {
+      this.whileWriting = "read";
+    }
   }
 
   async record(
@@ -2067,15 +2137,17 @@ class Engine {
 
   /** Settles, then runs `task` with its writes labelled `writeToken`. */
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
-    return this.queue(async () => {
-      await this.settle();
-      this.writeToken = writeToken;
-      try {
-        return await task();
-      } finally {
-        this.writeToken = undefined;
-      }
-    });
+    return this.queue(() =>
+      this.leavingWhatIsWritten(async () => {
+        await this.settle();
+        this.writeToken = writeToken;
+        try {
+          return await task();
+        } finally {
+          this.writeToken = undefined;
+        }
+      }),
+    );
   }
 
   pointLabel(point: string): string {
@@ -2210,7 +2282,7 @@ class Engine {
           this.saveAdoption();
           if (this.notedTimer) clearTimeout(this.notedTimer);
           this.stopHearing?.();
-          const settled = this.queue(() => this.settleAll());
+          const settled = this.queue(() => this.leavingWhatIsWritten(() => this.settleAll()));
           this.closed = true;
           await settled;
         })()),
