@@ -8,7 +8,7 @@ export function fileId(stats: BigIntStats): string | null {
 export type FileMatch = "same" | "different" | "unknown";
 
 export function compareFiles(a: BigIntStats | undefined, b: BigIntStats | undefined): FileMatch {
-  if (!a || !b) return "different";
+  if (!a || !b || a.dev !== b.dev) return "different";
   const [first, second] = [fileId(a), fileId(b)];
   if (first === null || second === null) return "unknown";
   return first === second ? "same" : "different";

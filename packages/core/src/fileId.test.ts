@@ -21,6 +21,8 @@ describe("file identity", () => {
     expect(compareFiles(ids(7n, 0n), ids(7n, 0n))).toBe("unknown");
     expect(compareFiles(ids(7n, 0n), ids(7n, 1n))).toBe("unknown");
     expect(compareFiles(undefined, ids(7n, 1n))).toBe("different");
+    expect(compareFiles(ids(7n, 0n), ids(8n, 0n))).toBe("different");
+    expect(compareFiles(ids(7n, 0n), ids(8n, 1n))).toBe("different");
   });
 
   it("reads a real file as itself and another file as another", () => {
