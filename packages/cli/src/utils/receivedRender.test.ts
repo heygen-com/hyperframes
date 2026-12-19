@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { compileForRender } from "../../../producer/src/services/htmlCompiler.js";
 import { outsideAssetsAllowed } from "./receivedRender.js";
 import { addOwnProject } from "./ownProjects.js";
+import { shellArg } from "./shellArg.js";
 import { terminalText } from "@hyperframes/core";
 
 const walk = vi.hoisted(() => ({ maxEntries: undefined as number | undefined }));
@@ -109,11 +110,12 @@ describe("outsideAssetsAllowed when only the person's own projects may read outs
   });
 
   it("leaves outside files out of a project with no record that is not on the list, and names them", () => {
-    const { allowed, warn } = ownOnly(project());
+    const dir = project();
+    const { allowed, warn } = ownOnly(dir);
     expect(allowed()).toBe(false);
     const line = String(warn.mock.calls[0]?.[0] ?? "");
     expect(line).toContain("has no received-files record and is not one you made on this machine");
-    expect(line).toContain("--include-outside-files");
+    expect(line).toContain(`hyperframes render ${shellArg(dir)} --include-outside-files`);
     for (const ref of ["../outside/pic.png", "../../outside/clip.mp4", "../outside/bg.png"]) {
       expect(line).toContain(ref);
     }

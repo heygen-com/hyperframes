@@ -36,10 +36,15 @@ const RENDER_OUTSIDE_FILES = fileURLToPath(
 
 type RenderOptions = Parameters<ReturnType<typeof createViteAdapter>["startRender"]>[0];
 
-async function fixture(extra: Partial<RenderOptions> = {}, setup?: (dir: string) => void) {
+async function fixture(
+  extra: Partial<RenderOptions> = {},
+  setup?: (dir: string, configDir: string) => void,
+) {
   const dir = mkdtempSync(join(tmpdir(), "hf-vite-gif-"));
-  dirs.push(dir);
-  setup?.(dir);
+  const configDir = mkdtempSync(join(tmpdir(), "hf-vite-config-"));
+  dirs.push(dir, configDir);
+  vi.stubEnv("HYPERFRAMES_CONFIG_DIR", configDir);
+  setup?.(dir, configDir);
   server = await createServer({
     configFile: false,
     server: { middlewareMode: true, watch: null, ws: false },
@@ -130,11 +135,8 @@ describe("Studio dev server render jobs", { timeout: 30_000 }, () => {
     ["refuses", "a project whose received files include HTML", ["index.html"], true, false],
   ])("%s files outside the project for %s", async (_verb, _name, received, own, allowed) => {
     producer.executeRenderJob.mockResolvedValue(undefined);
-    const configDir = mkdtempSync(join(tmpdir(), "hf-vite-own-projects-"));
-    dirs.push(configDir);
-    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", configDir);
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { state } = await fixture({ format: "mp4" }, (dir) => {
+    const { state } = await fixture({ format: "mp4" }, (dir, configDir) => {
       writeFileSync(join(dir, "index.html"), '<img src="../outside.png">');
       if (own) {
         const projects = { [realpathSync.native(dir)]: new Date().toISOString() };

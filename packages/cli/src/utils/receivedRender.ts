@@ -10,6 +10,7 @@ import {
 import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import { isOwnProject } from "./ownProjects.js";
+import { shellArg } from "./shellArg.js";
 import {
   htmlReferences,
   cssReferences,
@@ -281,12 +282,18 @@ interface Refusal {
 }
 
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
-const NOT_OWN_PROJECT: Refusal = {
-  reason:
+
+function notOwnProject(projectDir: string): Refusal {
+  const shown = shellArg(projectDir);
+  const command =
+    shown === null
+      ? "hyperframes render --include-outside-files from the project folder"
+      : `hyperframes render ${shown} --include-outside-files`;
+  const reason =
     "This project has no received-files record and is not one you made on this machine, " +
-    `${READS_NOTHING_OUTSIDE} If you trust it, run hyperframes render --include-outside-files once to add it to your own projects.`,
-  alwaysWarn: false,
-};
+    `${READS_NOTHING_OUTSIDE} To add it to your own projects if you trust it, run once: ${command}.`;
+  return { reason, alwaysWarn: false };
+}
 
 function* holderIn(
   dir: string,
@@ -416,7 +423,7 @@ function* outsideAssetsRefusal(
 ): Steps<Refusal | null> {
   const record = yield* receivedRecordStatusSteps(absProjectDir);
   if (record !== null) return yield* receivedRefusal(absProjectDir, record);
-  return ownProjectsOnly && !isOwnProject(absProjectDir) ? NOT_OWN_PROJECT : null;
+  return ownProjectsOnly && !isOwnProject(absProjectDir) ? notOwnProject(absProjectDir) : null;
 }
 
 export async function outsideAssetsAllowedOff(

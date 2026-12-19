@@ -2399,8 +2399,9 @@ folder, renders without its outside files, and a warning names each one. If you
 trust it, render it once with `--include-outside-files`: that brings them in and
 adds the project to the list, so later renders, `--batch`, `benchmark`,
 `audio --export-mix` and Studio's Render button included, take them without the
-flag. Studio's preview still shows those files, and the warning for a Studio
-render is in the terminal that runs it.
+flag. Studio's preview still shows those files. The warning for a Studio render
+is in the output of `hyperframes preview`: the terminal, or the log file of a
+background preview.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
