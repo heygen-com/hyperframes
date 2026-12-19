@@ -177,11 +177,14 @@ it("keeps a held video rendered, out of the flow its still stands in", () => {
   expect(getComputedStyle(video).display).not.toBe("none");
 });
 
-it("puts its hiding rule first in head, in a layer and plain for browsers without layers", () => {
+it("puts its hiding rule first in head, in a layer and plain for browsers without layers", async () => {
   const films = document.createElement("style");
   films.textContent = "@layer film { video { visibility: visible !important } }";
+  const { old } = film();
+  const first = window.__player!.seek(1);
+  for (const { land } of old) land();
+  await first;
   document.head.prepend(films);
-  film();
   void window.__player!.seek(5.5);
   const [layered, plain] = document.querySelector("head style")!.textContent!.split(/(?<=\} \}) /);
   expect(plain).toMatch(/^\[data-hf-seek-video\] \{.* visibility: hidden !important; \}$/);
