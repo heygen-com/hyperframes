@@ -1,5 +1,6 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
+import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
 
@@ -93,10 +94,22 @@ export function clipRetimesByScript(document: Document) {
     const scene = scriptScene(script) ?? film;
     const ids = registeredIds(script).size;
     const keyIsUnread = ids === 0 && scene === film && script.textContent?.includes("__timelines");
-    // With an unread key or several timelines, which one an animation is on is not known here.
-    const countsFrom = keyIsUnread || ids > 1 ? null : scene;
-    return { scene, countsFrom, root: [scriptQueryRoot(script)] };
+    // With several timelines registered, which one an animation is on is not known here.
+    const countsFrom = ids > 1 ? null : scene;
+    return { scene, keyIsUnread, countsFrom, root: [scriptQueryRoot(script)] };
   });
+
+  const hasOwnScript = cached((scene: Element | null) =>
+    matchesIn(roots, "script:not([src])").some(
+      (script) => scriptScene(script) === scene && findTimelineScript([script]),
+    ),
+  );
+
+  /** An unread key can be the clip's scene's, unless that scene has a script of its own. */
+  const countsFromFor = (script: Element, clip: Element): Element | null => {
+    const { keyIsUnread, countsFrom } = factsOf(script);
+    return keyIsUnread && !hasOwnScript(sceneOf(clip)) ? null : countsFrom;
+  };
 
   const clipOf = cached(
     ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
@@ -116,12 +129,14 @@ export function clipRetimesByScript(document: Document) {
   return <T extends ClipRetime>(retime: T, script: Element): T | null => {
     const { targetSelector: name } = retime;
     if (!name) return retime;
-    const { scene, countsFrom } = factsOf(script);
+    const { scene } = factsOf(script);
     if (scenes.length < 2) return ifValidSelector(() => scene?.closest(name)) ? null : retime;
     const clip = clipOf(retime);
     if (!clip) return retime;
     if (scene && clip.contains(scene)) return null;
     const targetSelector = nameFor(script, name, clip);
-    return targetSelector ? inTimeOf(countsFrom, { ...retime, targetSelector }, clip) : null;
+    return targetSelector
+      ? inTimeOf(countsFromFor(script, clip), { ...retime, targetSelector }, clip)
+      : null;
   };
 }

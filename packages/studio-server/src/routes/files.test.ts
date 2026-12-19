@@ -3209,6 +3209,22 @@ window.__timelines["main"] = tl;
         },
       );
 
+      it.each([
+        ["after", after],
+        ["before", before],
+      ])(
+        "reads the film's script as the film's with an unread key, %s a scene's own",
+        async (_at, join) => {
+          const unread = film.replace('["main"]', "[ID]");
+          expect(
+            (await retimeIn(page(scene + join(own('["intro"]'), unread)), trimCard))?.sort(),
+          ).toEqual([
+            'tA.to("#card", { duration: 0.5 }, 22.5)',
+            'tB.to("#card", { duration: 0.5 }, 2.25)',
+          ]);
+        },
+      );
+
       it("keeps a trim's own times in a script that registers the film and the scene", async () => {
         const both = own('["intro"]').replace(
           "</script>",
