@@ -4,7 +4,13 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime, startsSoundOnlyInsideATap } from "./mediaClock";
+import {
+  hasKeptSeek,
+  isWebKit,
+  mediaElementTime,
+  seekMediaElement,
+  startsSoundOnlyInsideATap,
+} from "./mediaClock";
 import { sameInstant } from "../clipFacts";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
@@ -462,7 +468,7 @@ function prepareUpcomingMedia(
   try {
     // A trimmed clip seeked as it opens shows no frame and plays late, then is seeked again while it sounds.
     // Hidden preparation must not hold the visible-frame seek barrier.
-    el.currentTime = mediaElementTime(target);
+    seekMediaElement(el, target);
   } catch (err) {
     swallow("runtime.media.preseek", err);
   }
@@ -676,6 +682,7 @@ export function syncRuntimeMedia(params: {
       (!el.ended || clip.loop || isHeldVideoTail || canSeekEndedMediaBackward);
     if (isActive) {
       lastRelativeTime.set(el, relTime);
+      if (hasKeptSeek(el)) seekMediaElement(el, relTime);
       const userVol = clampVolume(params.userVolume ?? 1);
       const fallbackAuthorVolume = clampAudioGain(clip.volume ?? 1);
       const previousRuntimeVolume = lastRuntimeAppliedVolume.get(el);
@@ -933,19 +940,20 @@ export function syncRuntimeMedia(params: {
         // only exists during render).
         const skipForInjectedVideo = el.tagName === "VIDEO" && !!findInjectedRenderFrame(el);
         if (!skipForInjectedVideo) {
+          let moved = true;
           try {
-            el.currentTime = mediaElementTime(relTime);
+            moved = seekMediaElement(el, relTime);
           } catch (err) {
             swallow("runtime.media.site2", err);
           }
           if (isHeldVideoTail)
             heldTailSeekedTo.set(el, { target: relTime, landed: el.currentTime });
           else heldTailSeekedTo.delete(el);
-          if (Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
+          if (moved && Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
             seekLoadRetried.add(el);
             runtimeLoad(el);
             try {
-              el.currentTime = mediaElementTime(relTime);
+              seekMediaElement(el, relTime);
             } catch (err) {
               swallow("runtime.media.site3", err);
             }
