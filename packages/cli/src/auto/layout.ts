@@ -391,7 +391,6 @@ async function laidPlanned(
   };
 }
 
-/** A captions layer's host: marked as captions, on the one captions track, so timelines find every layer. */
 export function captionHost(
   id: string,
   label: string,
