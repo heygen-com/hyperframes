@@ -80,6 +80,29 @@ it("leaves a render's videos to the render", () => {
   expect(clip.currentTime).toBe(0);
 });
 
+/** A trimmed clip the browser loaded before the runtime started: its `loadedmetadata` has already fired. */
+function startAfterTrimmedClipLoaded() {
+  resetRuntimeFixtureDom();
+  document.body.innerHTML =
+    '<div data-composition-id="main" data-root="true" data-duration="3">' +
+    '<video id="clip" data-start="0" data-duration="3" data-media-start="3" data-track-index="0" src="/clip.mp4"></video>' +
+    "</div>";
+  const clip = document.getElementById("clip") as HTMLVideoElement;
+  loadedVideo(clip);
+  window.__timelines = { main: createMockTimeline(3) };
+  initSandboxRuntimeModular();
+  return clip;
+}
+
+it("a trimmed video that loaded before the runtime started stands at its trimmed start", () => {
+  expect(startAfterTrimmedClipLoaded().currentTime).toBe(mediaElementTime(3));
+});
+
+it("leaves a video that loaded before a render's runtime to the render", () => {
+  window.__HF_EXPORT_RENDER_SEEK_CONFIG = { fps: 30, fpsSource: "render-options" };
+  expect(startAfterTrimmedClipLoaded().currentTime).toBe(0);
+});
+
 /** The film's shape: 4 scenes of 4 timed lines, 8 videos; scene 3's first video reloads `into` s in. Small enough
     to run well inside the test timeout on a busy CI runner; any re-decided other clip still shows in `otherClips`. */
 function reloadInLongFilm(into: number) {

@@ -2809,17 +2809,13 @@ export function initSandboxRuntimeModular(): void {
       handleMetadataForProxy(event.currentTarget);
     }
   };
-  const onMediaLoadedMetadataForPlayhead = (event: Event) => {
-    const el = event.currentTarget;
-    if (
-      state.tornDown ||
-      previewSeek?.time !== undefined ||
-      clock.isPlaying() ||
-      !isMediaElement(el) ||
-      isRenderMode(el)
-    )
+  const placeAtPausedPlayhead = (el: HTMLMediaElement) => {
+    if (state.tornDown || previewSeek?.time !== undefined || clock.isPlaying() || isRenderMode(el))
       return;
     syncMediaForCurrentState(undefined, el);
+  };
+  const onMediaLoadedMetadataForPlayhead = (event: Event) => {
+    if (isMediaElement(event.currentTarget)) placeAtPausedPlayhead(event.currentTarget);
   };
   // Chromium's software decoders cost threads per loaded video; WebKit's reload of a shared file stalls audio.
   const freesBufferedVideo = (el: unknown): el is HTMLVideoElement =>
@@ -2979,6 +2975,8 @@ export function initSandboxRuntimeModular(): void {
       // the timeline is ready are re-probed the first time bindMediaMetadataListeners
       // fires after the timeline has been captured (every 30 transport ticks).
       probeAndCacheVolumeKeyframes(mediaEl, bindMovers);
+      const metadataEventHasPassed = mediaEl.readyState >= 1;
+      if (metadataEventHasPassed) placeAtPausedPlayhead(mediaEl);
     }
     if (nearPlayheadPending.length === 0) return;
     const pending =
