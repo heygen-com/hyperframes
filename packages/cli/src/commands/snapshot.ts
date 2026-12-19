@@ -111,6 +111,7 @@ import {
 } from "../utils/stageReferencedFiles.js";
 import { c } from "../ui/colors.js";
 import { writeCaptureFileSync } from "../capture/captureFile.js";
+import { DEFAULT_GEMINI_VISION_MODEL } from "../capture/contentExtractor.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { parseAngle, type Camera } from "./motionShotLayout.js";
@@ -2223,7 +2224,7 @@ export default defineCommand({
               log(`   ${c.dim("Describing frames with Gemini vision...")}`);
               const { GoogleGenAI } = await loadOptionalPackage("@google/genai", "--describe");
               const ai = new GoogleGenAI({ apiKey: geminiKey });
-              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite";
+              const model = process.env.HYPERFRAMES_GEMINI_MODEL || DEFAULT_GEMINI_VISION_MODEL;
 
               const descriptions: string[] = [
                 `# Snapshot Frame Descriptions`,
