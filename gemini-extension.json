@@ -1,5 +1,5 @@
 {
   "name": "hyperframes",
-  "version": "0.10.49",
+  "version": "0.10.53",
   "description": "Write HTML, render video. Compositions, GSAP and runtime adapter animations, captions, voiceovers, audio-reactive visuals, and website capture for HyperFrames."
 }

@@ -99,7 +99,7 @@
   "producer/src/services/render/__test_utils__/windowedFrames.ts": 5,
   "producer/src/transparency-test.ts": 7,
   "renderSetupWorker.ts": 1,
-  "server/studioServer.ts": 2,
+  "server/studioServer.ts": 1,
   "share/publishTransition.ts": 1,
   "studio-server/src/helpers/mediaCodecMap.ts": 1,
   "studio-server/src/routes/gsapMutationCapabilities.report.ts": 1,

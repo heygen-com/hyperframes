@@ -6,6 +6,7 @@ import { useInlineTextEdit } from "../../hooks/useInlineTextEdit";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { getPreviewTargetFromPointer } from "../../utils/studioPreviewHelpers";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import {
   canEditElementTextInline,
   canEditSealedTextInline,
@@ -172,6 +173,7 @@ export function useInlineTextEditing(
       const { body, documentElement } = window.document;
       if (event.defaultPrevented || (event.target !== body && event.target !== documentElement))
         return;
+      if (isModalDialogOpen()) return;
       if (handleKeyDownRef.current(event)) event.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);

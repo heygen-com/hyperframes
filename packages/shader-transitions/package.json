@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/shader-transitions",
-  "version": "0.10.49",
+  "version": "0.10.53",
   "description": "WebGL shader transitions for HyperFrames compositions",
   "repository": {
     "type": "git",

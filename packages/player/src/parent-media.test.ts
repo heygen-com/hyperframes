@@ -35,6 +35,8 @@ function makeManager(overrides: Partial<{ isPaused: boolean; owner: "runtime" | 
   return mgr;
 }
 
+afterEach(() => document.body.replaceChildren());
+
 describe("ParentMediaManager audio-src proxy lifecycle", () => {
   it("replaces the audio-src proxy instead of stacking a second one", () => {
     const mgr = makeManager();
@@ -200,6 +202,20 @@ describe("ParentMediaManager priming", () => {
     return calls;
   }
 
+  it("plays its copy of a sealed film's video in the page, which iOS else opens full screen", () => {
+    const made = vi.spyOn(document, "createElement");
+    const clip = { kind: "video", src: "https://films.test/a/clip.mp4", start: 0, duration: 8 };
+    makeManager().setupFromList(
+      [{ ...clip, mediaStart: 0, loop: false, attrs: {} }],
+      "https://films.test/a/",
+    );
+    const copies = made.mock.results.map(({ value }) => value as HTMLVideoElement);
+    made.mockRestore();
+    expect(copies.map((el) => [el.src, el.hasAttribute("playsinline")])).toEqual([
+      [clip.src, true],
+    ]);
+  });
+
   it("plays then pauses every idle copy so iOS lets it start after the tap", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
     expect(primed()).toEqual(["play", "pause"]);
@@ -211,8 +227,6 @@ describe("ParentMediaManager priming", () => {
 });
 
 describe("ParentMediaManager across documents", () => {
-  afterEach(() => document.body.replaceChildren());
-
   it("drops the previous document's proxies on reset and keeps the audio-src one", () => {
     const mgr = makeManager();
     mgr.setupFromUrl("https://example.test/narration.mp3");
@@ -252,7 +266,6 @@ describe("ParentMediaManager across documents", () => {
 });
 
 describe("ParentMediaManager following its clips", () => {
-  afterEach(() => document.body.replaceChildren());
   const flushObserver = () => new Promise((resolveFlush) => setTimeout(resolveFlush, 0));
 
   function adoptedClip(mgr: ParentMediaManager, src: string): HTMLVideoElement {
@@ -390,8 +403,6 @@ describe("ParentMediaManager clip window", () => {
 });
 
 describe("ParentMediaManager takes cut from one joined file", () => {
-  afterEach(() => document.body.replaceChildren());
-
   const FILE = "https://example.test/joined.mp4";
   // [data-start, data-duration, data-media-start] of each take: the picture cuts hard, the audio window
   // starts a little before the cut and ends a little after it.

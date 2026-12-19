@@ -1569,7 +1569,17 @@
 
   // "opaque" keeps a video's whole box occluding; "matte" judges each point by the decoded
   // frame's alpha; "unread" falls back to opaque and is reported, never guessed.
+  // check draws some videos from FFmpeg: Chrome holds no frame of them, their size is known and none is see-through.
+  function heldFrameSize(video) {
+    return window.__hyperframesHeldVideos?.[window.__hfMediaId?.(video) || video.id];
+  }
+
   function readVideoAlphaFrame(video) {
+    const held = heldFrameSize(video);
+    if (held)
+      return paintedSourceMapping(video, held.width, held.height)
+        ? { kind: "opaque" }
+        : unreadVideoFrame("it is rotated, skewed or transformed in 3D");
     if (video.seeking) return unreadVideoFrame("the seek had not landed");
     if (video.readyState < 2) return unreadVideoFrame("no frame was decoded at this time");
     if (!video.videoWidth || !video.videoHeight)
@@ -2241,7 +2251,8 @@
   // Where the video's whole frame lands after object-fit and object-position (it can spill past
   // the element's box, which crops it), and the part of the box the canvas shows.
   function videoPlacement(video, rootRect) {
-    const mapping = paintedSourceMapping(video, video.videoWidth, video.videoHeight);
+    const size = heldFrameSize(video) ?? { width: video.videoWidth, height: video.videoHeight };
+    const mapping = paintedSourceMapping(video, size.width, size.height);
     if (!mapping) return null;
     const { rect, offsets, paintedWidth, paintedHeight } = mapping;
     const left = Math.max(rect.left, rootRect.left);

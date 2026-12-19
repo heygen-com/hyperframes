@@ -1,3 +1,9 @@
+import {
+  HF_AUDIO_AUTOMATION_ATTR,
+  HF_AUDIO_AUTOMATION_DATA_KEY,
+} from "@hyperframes/core/audio-automation";
+import { HF_AUDIO_FX_ATTR } from "@hyperframes/core/audio-fx";
+import { sourceTimeAt } from "@hyperframes/core/speed-ramp";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { toAuthoredStart } from "../player/store/timelineElement";
 import {
@@ -17,7 +23,7 @@ import {
   playbackStartAttributeForElement,
   readPlaybackStartAttributes,
 } from "../player/lib/timelineElementHelpers";
-import { resolveTimelinePlaybackRate } from "../player/components/timelineGroupEditing";
+import { clipRateSpec, trimmedAutomation } from "../player/components/timelineGroupEditing";
 import { UNADDRESSABLE_CLIP } from "../player/components/timelineEditCapabilities";
 import {
   editContextTarget,
@@ -153,7 +159,14 @@ function resolveResizePlaybackStart(
     attrName,
     value: Math.max(
       0,
-      source.playbackStart + trimDelta * resolveTimelinePlaybackRate(element.playbackRate),
+      source.playbackStart +
+        sourceTimeAt(
+          clipRateSpec({
+            playbackRate: element.playbackRate,
+            automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+          }),
+          trimDelta,
+        ),
     ),
   };
 }
@@ -253,7 +266,21 @@ export function applyTimelineResizeAttributes(
       value: formatTimelineMediaOffset(pbs.value),
     });
   }
-  return patched;
+  const automation = trimmedAutomation(
+    {
+      start: element.start,
+      automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+      fxChain: readAttributeByTarget(original, target, HF_AUDIO_FX_ATTR),
+    },
+    updates.start,
+  );
+  return automation && updates.start !== element.start
+    ? applyPatchByTarget(patched, target, {
+        type: "attribute",
+        property: HF_AUDIO_AUTOMATION_DATA_KEY,
+        value: automation,
+      })
+    : patched;
 }
 
 export function buildTimelineResizeTimingPatch(
@@ -424,7 +451,7 @@ export function readTargetAttribute(
   return readAttributeByTarget(html, patchTarget, attr) ?? null;
 }
 
-export { formatTimelineAttributeNumber, formatTimelineMediaOffset };
+export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 

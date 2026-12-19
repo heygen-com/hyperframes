@@ -626,14 +626,9 @@ describe("useTimelineEditing timeline z-index reorder", () => {
   });
 
   it("rebinds the preview in place (no blink) for a time-move of a no-domId clip", async () => {
-    // The gap-close blink path: "Close gap" issues pure TIME moves through
-    // handleTimelineGroupMove. A selector-addressed clip (no domId — e.g. a
-    // .sub caption) has no id-addressed GSAP tweens, so the mutation step has
-    // nothing to rewrite and used to fall through to a full reloadPreview().
-    // The sync must instead rebind the runtime timing in place — seek + rebind
-    // re-derive the clip windows from the already-patched DOM — WITHOUT
-    // re-executing any script (a comp's init-style scripts, e.g. a three.js
-    // setup, must never run twice) and without the full-reload blink.
+    // "Close gap" moves clips through handleTimelineGroupMove. For one that animates nothing (a .sub
+    // caption) the sync rebinds the timing from the already-patched DOM: re-running init scripts, such as
+    // a three.js setup, is unsafe, and a full reload blinks.
     const iframe = document.createElement("iframe");
     document.body.append(iframe);
     const doc = iframe.contentDocument;
@@ -679,10 +674,13 @@ describe("useTimelineEditing timeline z-index reorder", () => {
     // The move persisted (live DOM + file)...
     expect(doc.querySelector(".cap")?.getAttribute("data-start")).toBe("1");
     expect(writeProjectFile.mock.calls[0]![1]).toContain('data-start="1"');
-    // ...no GSAP mutation ran (nothing id-addressed to rewrite)...
-    expect(
-      fetchMock.mock.calls.some((call) => requestUrl(call[0]).includes("gsap-mutations")),
-    ).toBe(false);
+    // ...the server was asked about the clip's animations and found none...
+    const asked = fetchMock.mock.calls.filter((call) =>
+      requestUrl(call[0]).includes("gsap-mutations"),
+    );
+    expect(asked.map(([, init]) => String(init?.body))).toEqual([
+      expect.stringContaining('[data-hf-id=\\"hf-cap\\"]'),
+    ]);
     // ...and the preview was rebound in place, NOT full-reloaded (blink),
     // with the live script element left untouched (no re-execution).
     expect(reloadPreview).not.toHaveBeenCalled();
@@ -908,6 +906,51 @@ describe("useTimelineEditing duration rollback on failed persist", () => {
     await expectPersistRollback(ctx, () =>
       ctx.hook.groupResize([{ element: ctx.clip, start: 0, duration: 7 }]),
     );
+    ctx.hook.unmount();
+  });
+
+  it.each(["single", "group"])(
+    "puts the live clip back when a %s start trim is not saved",
+    async (kind) => {
+      const ctx = setupFailedPersist();
+      const automation =
+        '{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0},{"t":2,"v":1}]}]}';
+      const live = ctx.iframe.contentDocument!.getElementById("clip")!;
+      const original = { "data-start": "0", "data-duration": "2", "data-automation": automation };
+      for (const [name, value] of Object.entries(original)) live.setAttribute(name, value);
+      const read = () =>
+        Object.fromEntries(Object.keys(original).map((name) => [name, live.getAttribute(name)]));
+      const element = { ...ctx.clip, start: 0, duration: 2, automation };
+      const trimmed = { start: 1, duration: 1, playbackStart: undefined };
+      await expectPersistRollback(ctx, () => {
+        const saved =
+          kind === "single"
+            ? ctx.hook.resize(element, trimmed)
+            : ctx.hook.groupResize([{ element, ...trimmed }]);
+        expect(JSON.parse(live.getAttribute("data-automation")!).lanes[0].points).toEqual([
+          { t: 0, v: 0.5 },
+          { t: 1, v: 1 },
+        ]);
+        return saved;
+      });
+      expect(read()).toEqual(original);
+      ctx.hook.unmount();
+    },
+  );
+
+  it("leaves the live clip to a later trim when an earlier one is not saved", async () => {
+    const ctx = setupFailedPersist();
+    const element = { ...ctx.clip, start: 0, duration: 2 };
+    const live = ctx.iframe.contentDocument!.getElementById("clip")!;
+    await expectPersistRollback(ctx, () => {
+      const saved = ctx.hook.resize(element, { start: 1, duration: 1, playbackStart: undefined });
+      usePlayerStore.getState().setElements([{ ...element, start: 1.5, duration: 0.5 }]);
+      live.setAttribute("data-start", "1.5");
+      live.setAttribute("data-duration", "0.5");
+      return saved;
+    });
+    expect(live.getAttribute("data-start")).toBe("1.5");
+    expect(live.getAttribute("data-duration")).toBe("0.5");
     ctx.hook.unmount();
   });
 

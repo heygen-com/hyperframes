@@ -1564,13 +1564,17 @@ cover every finding from the full check.
 | `--proxy` / `--no-proxy`                     | Auto-transcode browser-hostile codecs before checking (default: on)                                                        |
 | `--prepare-media`                            | Only make the browser-playable video copies, then exit: no browser, no report. `--json` lists each file as `ready`, `cached` or `failed`; exit 1 if any failed |
 
-A video Chrome cannot decode (HEVC, ProRes) is copied once, and the first check waits
+For a video Chrome cannot decode (HEVC, such as most phone footage, or ProRes), check reads the frames it
+looks at straight from the file with FFmpeg, as `snapshot` does, and makes no copy. A frame it cannot read is a
+`video_frame_unread` warning.
+
+A film with a see-through video Chrome cannot decode still needs browser-playable copies. Each is made once, and the first check waits
 for it for up to 2 minutes; past that, check stops with a `media_copies_unfinished` finding that names
 each unfinished file and its progress. Run `--prepare-media` (no time limit) to finish them. When every use of a long video in the composition has a known `data-duration` (on the video or the element that times it, no `loop`), check copies only that stretch from the start of the file, rounded up to whole 15-second pieces, instead of the whole file. A source longer than 22 seconds is copied in 15-second pieces that are kept, so a
 copy that is stopped continues from its finished pieces on the next run. While it works, the
 check prints each copy's progress to stderr every 10 seconds (stdout stays clean for `--json`),
 and ends a copy that makes no progress for 3 minutes (`HYPERFRAMES_PROXY_STALL_MS`).
-For a long project, run `hyperframes check --prepare-media` first, then the check itself finds
+For a long project of that kind, run `hyperframes check --prepare-media` first, then the check itself finds
 every copy ready.
 
 A Chrome that is not ready 3 minutes after the check begins to start it ends the check with a
@@ -2261,8 +2265,8 @@ loop, up to four rounds or a minute: the model edits its page, looks at frames
 of the film with what code measured in them, and says when it is done, or takes
 the effect off and its seconds are filled. A last step in code keeps words
 inside their box and the frame and takes off what is still wrong. `--no-look`
-skips the loop and asks the fit again for what the layout check finds. It uses your HeyGen login, like the other
-cloud commands, and spends credits on your plan.
+skips the loop and asks the fit again for what the layout check finds. It uses your HyperFrames
+sign-in (`hyperframes auth login`) and spends credits on your plan.
 
 With `--json`, `run` prints one event per line:
 
@@ -2400,12 +2404,12 @@ cuda`), when FFmpeg lists it. A source whose CUDA decode fails is decoded again 
 the processor.
 
 A local render brings in images, video, audio, fonts and CSS that the project
-references from outside its folder, when the project is your own or came with a
-received-files record (below). It leaves out scripts from outside the
-folder, warning with each one's name, because a script runs in the render's
-browser and can read and send anything the render can reach. Move a script you
-trust into the project, or pass `--include-outside-files` to run it where it is.
-A composition that needs the left-out script stops with a script-load error.
+references from outside its folder, when the project is your own (below). It
+leaves out scripts from outside the folder, warning with each one's name,
+because a script runs in the render's browser and can read and send anything the
+render can reach. Move a script you trust into the project, or pass
+`--include-outside-files` to run it where it is. A composition that needs the
+left-out script stops with a script-load error.
 
 Your own projects are the ones on a list in the CLI's config folder
 (`~/.hyperframes/own-projects.json`, or `HYPERFRAMES_CONFIG_DIR`), which a
@@ -2413,12 +2417,15 @@ project folder cannot change. `hyperframes init` and the desktop app add each
 project they make. The first time this version runs, it adds the folders you
 opened in Studio or approved outside files for before December 17, 2026, when
 the list came in. A folder you open in Studio or approve outside files for later
-is not added that way. A project with no
-received-files record that is not on the list, such as a cloned or unzipped
-folder, renders without its outside files, and a warning names each one. If you
-trust it, render it once with `--include-outside-files`: that brings them in and
-adds the project to the list, so later renders, `--batch`, `benchmark` and
-`audio --export-mix` included, take them without the flag.
+is not added that way. A project that is not on the list, such as a cloned or
+unzipped folder, renders without its outside files, and a warning names the ones
+its HTML and CSS point at. If you trust it, render it once with
+`--include-outside-files`: that brings them in and adds the project to the list,
+so later renders, `--batch`, `benchmark`, `audio --export-mix` and Studio's
+Render button included, take them without the flag. A project whose
+received-files record lists a page or code (below) still renders without them.
+The warning for a Studio render is in the output of `hyperframes preview`: the
+terminal, or the log file of a background preview.
 
 A received-files record lists the files in a folder that came from someone
 else. When a record in the project, or in a folder above it, lists anything but
@@ -2513,19 +2520,21 @@ does not.
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
 - **The page's script never returned.** When a capture page's main thread
-  answers nothing for 45 s, its page is closed and the render fails once with
-  "The composition's script kept the page busy", without a retry. Any single
-  synchronous task longer than the limit (a very long seek, a huge layout) fails
-  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
-  or a whole number of ms of at least 5000. The render fails without a retry
-  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
-  60 s by default): set that window lower and a blocked page is retried once
-  before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit. The failure output names where the script was stuck,
-  as `page script busy in:` and up to five frames of `script:line:column`, the
-  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
-  composition's own code, whose file and function names are left out. Reading
-  that line takes up to 2 s more before the page is closed.
+  answers nothing for 45 s, its page is closed and the render fails with
+  "The composition's script kept the page busy". When several browsers were
+  capturing, the render first tries once more with one browser, since a slow
+  page can pass the limit only because it shares the CPUs. Long renders captured
+  in segments and shader transitions skip that extra try. Any single synchronous
+  task longer than the limit (a very long seek, a huge layout) fails the same
+  way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off or a whole
+  number of ms of at least 5000. A shorter capture stall window
+  (`HF_DE_STALL_MS`, 60 s by default) can apply first. A BeginFrame render whose
+  first frame never lands can retry before this limit. The failure output names
+  where the script was stuck, as `page script busy in:` and up to five frames of
+  `script:line:column`, the innermost first: `hf:<name>` is a script HyperFrames
+  injected and `page` is the composition's own code, whose file and function
+  names are left out. Reading that line takes up to 2 s more before the page is
+  closed.
 
 #### Long renders and the capture path
 
@@ -2804,7 +2813,7 @@ By default it looks only in the current project (the one holding the current fol
 - video proxies nobody has used for an hour (they rebuild on demand);
 - video and audio copies older versions left in the project's history.
 
-`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders and cloud uploads in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
 When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 
