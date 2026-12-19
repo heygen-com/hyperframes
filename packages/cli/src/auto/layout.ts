@@ -387,10 +387,15 @@ async function laidPlanned(
   );
   return {
     count: groups.length,
-    rows: [
-      `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`,
-    ],
+    rows: [styleCaptionHost(src, clip)],
   };
+}
+
+export function styleCaptionHost(
+  src: string,
+  clip: Pick<Clip, "seconds" | "width" | "height">,
+): string {
+  return `      <div id="auto-auto-captions" data-label="Captions" data-composition-id="auto-captions" data-composition-src="${src}" data-track-kind="captions" data-start="0" data-duration="${numberText(clip.seconds)}" data-track-index="2" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0; pointer-events: none"></div>`;
 }
 
 /** The style's captions, one layer for each treatment across the whole clip, over the graphics. */
