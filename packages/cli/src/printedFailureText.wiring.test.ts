@@ -9,6 +9,7 @@ const SRC = fileURLToPath(new URL(".", import.meta.url));
 const SHOWS_TEXT_AS_WRITTEN = new Set([
   "terminalText",
   "terminalLines",
+  "terminalFailure",
   "terminalTextDeep",
   "errorBox",
   "stringify",
@@ -552,4 +553,29 @@ it("says what to do when a file's count moves, and counts output meant for anoth
   expect(moved({ "a.ts": 2 }, { "tool.ts": 2 })).toEqual([
     expect.stringMatching(/^tool\.ts: 0 print call\(s\) counted, fewer than the 2 listed /),
   ]);
+});
+
+const PACKAGES = join(SRC, "..", "..");
+
+/** Prints of their own counts only: JSON text inside a line, which the shape rule above counts. */
+const OWN_WORDS_ONLY: Record<string, number> = {
+  "studio-server/src/helpers/mediaCodecMap.ts": 1,
+  "studio-server/src/routes/gsapMutationCapabilities.report.ts": 1,
+};
+
+it("prints a project's text from the Studio server and the dev Studio only through the text helpers", () => {
+  const devStudio = readdirSync(join(PACKAGES, "studio"))
+    .filter((name) => /^vite\..*\.ts$/.test(name) && !name.endsWith(".test.ts"))
+    .map((name) => join(PACKAGES, "studio", name));
+  const studioServer = sources(join(PACKAGES, "studio-server", "src"));
+  expect(studioServer.length).toBeGreaterThan(100);
+  expect(devStudio.map((path) => relative(PACKAGES, path).split(sep).join("/"))).toContain(
+    "studio/vite.adapter.ts",
+  );
+  const counts = [...studioServer, ...devStudio].flatMap((path) => {
+    const name = relative(PACKAGES, path).split(sep).join("/");
+    const count = countedPrints(name, readFileSync(path, "utf8"));
+    return count > 0 ? [[name, count] as const] : [];
+  });
+  expect(Object.fromEntries(counts)).toEqual(OWN_WORDS_ONLY);
 });

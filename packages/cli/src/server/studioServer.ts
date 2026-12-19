@@ -9,8 +9,7 @@ import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/c
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { realpath, terminalLines, terminalText } from "@hyperframes/core";
-import { stackOrMessage } from "../utils/errorMessage.js";
+import { realpath, terminalFailure, terminalText } from "@hyperframes/core";
 import {
   createReadStream,
   existsSync,
@@ -624,7 +623,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       } catch (err) {
         const { isCompositionTooLargeError } = await import("@hyperframes/core/compiler");
         if (isCompositionTooLargeError(err)) throw err;
-        console.error("[studio] Bundle failed:", terminalLines(stackOrMessage(err)));
+        console.error("[studio] Bundle failed:", terminalFailure(err));
         return null;
       }
     },

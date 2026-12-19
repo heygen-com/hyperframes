@@ -1,3 +1,4 @@
+import { terminalFailure, terminalText } from "@hyperframes/core/terminal-text";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
@@ -619,7 +620,7 @@ async function transformPreviewHtml(
       activeCompositionPath,
     });
   } catch (err) {
-    console.warn("[Studio] preview transform failed, using original HTML:", err);
+    console.warn("[Studio] preview transform failed, using original HTML:", terminalFailure(err));
     return html;
   }
 }
@@ -733,7 +734,10 @@ async function runPreviewStep<T>(
       return await trace(step, bytes ? bytes() : null, runOnce);
     } catch (error) {
       if (runFailed) throw error;
-      console.warn(`[Studio] preview tracePreviewStep(${step}) failed:`, error);
+      console.warn(
+        `[Studio] preview tracePreviewStep(${terminalText(step)}) failed:`,
+        terminalFailure(error),
+      );
       return resolved ? result : await run();
     }
   } finally {
@@ -1027,7 +1031,10 @@ export function registerPreviewRoutes(
           timings,
           cacheable: false,
         };
-      console.warn("[Studio] preview build failed, building from the saved file:", error);
+      console.warn(
+        "[Studio] preview build failed, building from the saved file:",
+        terminalFailure(error),
+      );
       // Re-read disk on bundle failure so we serve the latest file content,
       // not the pre-request snapshot that may have been saved over.
       const fallback = await resolveProjectMainHtmlOff(project.dir, project.id);

@@ -1,3 +1,4 @@
+import { terminalFailure, terminalText } from "../core/src/terminalText";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -45,7 +46,7 @@ async function loadRuntimeSourceForDev(
       return mod.loadHyperframeRuntimeSource();
     }
   } catch (err) {
-    console.warn("[Studio] Failed to load runtime source from core:", err);
+    console.warn("[Studio] Failed to load runtime source from core:", terminalFailure(err));
   }
   return null;
 }
@@ -290,7 +291,7 @@ export function devProjectApi(): Plugin {
           res.end(runtimeSource);
         };
         void serve().catch((err) => {
-          console.error("[Studio runtime] Failed to serve runtime", err);
+          console.error("[Studio runtime] Failed to serve runtime", terminalFailure(err));
           if (!res.headersSent) {
             res.writeHead(500);
             res.end("failed to serve runtime");
@@ -324,7 +325,7 @@ export function devProjectApi(): Plugin {
           const response = await api.fetch(fetchReq);
           await bridgeHonoResponse(response, res);
         } catch (err) {
-          console.error("[Studio API] Error:", err);
+          console.error("[Studio API] Error:", terminalFailure(err));
           if (!res.headersSent) {
             res.writeHead(500, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: "Internal server error" }));
@@ -344,7 +345,7 @@ export function devProjectApi(): Plugin {
           !filePath.endsWith(".json")
         )
           return;
-        console.log(`[Studio] File changed: ${filePath}`);
+        console.log(`[Studio] File changed: ${terminalText(filePath)}`);
         // The receipt is matched on the file's current bytes, not just its path,
         // so a write is only recognised as ours when the version agrees. Calling
         // this without the version could never match, which left every Studio
