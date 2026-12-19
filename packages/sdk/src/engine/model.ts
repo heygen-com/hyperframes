@@ -321,8 +321,8 @@ function splitStyleDeclarations(style: string): string[] {
 // "one; display: none" adds a declaration and "Don't stop" consumes the next one.
 export function variableCssValue(value: string | number | boolean | null): string | null {
   if (typeof value !== "string") return value === null ? null : String(value);
-  if (/[;{}[\]\r\n\f]|\/\*/.test(value)) return null;
-  if (/url\(\s*[^\s'")][^)]*['"]/i.test(value)) return null;
+  if (/[;{}[\]\\\r\n\f]|\/\*/.test(value)) return null;
+  if (/url\([ \t]*[^ \t'")][^)]*['"]/i.test(value)) return null;
   return splitStyleDeclarations(value + ";").length === 2 ? value : null;
 }
 
