@@ -2229,3 +2229,30 @@ jobs:
           PR_EVENT_PATH: ${{ steps.pr.outputs.event_path }}
           INPUT_GITHUBBASEURL: ${{ github.api_url }}
           INPUT_TYPES: ${{ env.PR_TITLE_TYPES }}
+      - name: Read the release approval policy from main
+        if: startsWith(github.head_ref || github.ref_name, 'release/v')
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/check-release-approval.sh
+          sparse-checkout-cone-mode: false
+          ref: main
+      - name: Check release approval
+        if: startsWith(github.head_ref || github.ref_name, 'release/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_EVENT_PATH: ${{ steps.pr.outputs.event_path }}
+        run: |
+          fields="$(jq -er --arg repo "$REPO" '.pull_request
+            | if (.head.ref | test("^release/v[0-9]+[.][0-9]+[.][0-9]+$")) and .head.repo.full_name == $repo and .base.ref == "main"
+              then [.head.ref, .number, .head.sha, .user.login, .user.type] | @tsv
+              else "skip" end' "${PR_EVENT_PATH:-$GITHUB_EVENT_PATH}")"
+          if [ "$fields" = skip ]; then exit 0; fi
+          IFS=$'\t' read -r ref number head author author_type <<<"$fields"
+          [ -f scripts/ci/check-release-approval.sh ] ||
+            { echo "::error::scripts/ci/check-release-approval.sh is not on main"; exit 1; }
+          bash scripts/ci/check-release-approval.sh "$ref" "$number" "$head" "$author" "$author_type" || {
+            echo "::error::Request independent maintainer approval of the final head, then rerun this job."
+            exit 1
+          }

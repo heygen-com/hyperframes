@@ -58,6 +58,13 @@ jobs:
 
       # Every later job reads the release from these outputs. A push to main that merges no release PR leaves them
       # empty, so nothing after this job runs.
+      - name: Read the approval policy from the main push
+        if: github.ref_type == 'branch'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts/ci/check-release-approval.sh
+          sparse-checkout-cone-mode: false
       - name: Find the release this push publishes
         id: source
         env:
@@ -120,68 +127,7 @@ jobs:
             exit 1
           fi
           IFS=$'\t' read -r ref number head author author_type release <<<"$heads"
-          # Branch protection can be bypassed, so a maintainer who did not open, write or push the release must approve
-          # its final commit, and no maintainer's or app's change request may stand. Anyone can review a public repo:
-          # a person's review counts only with write access. Each reviewer's latest verdict counts.
-          gh api "repos/$REPO/pulls/$number" > "$RUNNER_TEMP/pull.json"
-          gh api --paginate "repos/$REPO/pulls/$number/reviews" > "$RUNNER_TEMP/reviews.json"
-          gh api --paginate "repos/$REPO/pulls/$number/commits" > "$RUNNER_TEMP/commits.json"
-          gh api --paginate "repos/$REPO/issues/$number/events" > "$RUNNER_TEMP/events.json"
-          # Commit names can be anyone's, so every account that pushed the branch is a writer too.
-          gh api --paginate "repos/$REPO/activity?ref=refs/heads/$ref&per_page=100" > "$RUNNER_TEMP/activity.json"
-          listed="$(jq -s 'add | length' "$RUNNER_TEMP/commits.json")"
-          [ "$listed" = "$(jq .commits "$RUNNER_TEMP/pull.json")" ] ||
-            { echo "::error::#$number has more commits than GitHub lists ($listed), so who wrote it is unknown"; exit 1; }
-          jq -s -r 'add | .[] | select(.activity_type != "branch_deletion") | [.actor.login, .actor.type] | @tsv' \
-            "$RUNNER_TEMP/activity.json" > "$RUNNER_TEMP/pushers.tsv"
-          [ -s "$RUNNER_TEMP/pushers.tsv" ] ||
-            { echo "::error::no push to $ref is recorded, so who pushed it is unknown"; exit 1; }
-          ! grep -q $'^\t' "$RUNNER_TEMP/pushers.tsv" ||
-            { echo "::error::a push to $ref is recorded with no account, so who pushed it is unknown"; exit 1; }
-          {
-            echo "$author"
-            cut -f1 "$RUNNER_TEMP/pushers.tsv"
-            jq -s -r 'add | .[] | .author.login?, .committer.login? | values' "$RUNNER_TEMP/commits.json"
-            jq -s -r 'add | .[] | select(.event == "head_ref_force_pushed") | .actor.login? | values' \
-              "$RUNNER_TEMP/events.json"
-          } > "$RUNNER_TEMP/writers.txt"
-          # A second person with write access opened or pushed it; none of them can be the approver.
-          second=""
-          for login in $({ [ "$author_type" != User ] || echo "$author"; awk -F'\t' '$2 == "User" { print $1 }' \
-            "$RUNNER_TEMP/pushers.tsv"; } | sort -u); do
-            permission="$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission)" ||
-              { echo "::error::could not read $login's permission on $REPO, so the release does not publish"; exit 1; }
-            case "$permission" in admin | write) second="$login" && break ;; esac
-          done
-          [ -n "$second" ] ||
-            { echo "::error::no person with write access opened or pushed $ref besides its approver"; exit 1; }
-          : > "$RUNNER_TEMP/maintainers.txt"
-          for login in $(jq -s -r 'add
-            | map(select(.user.type == "User" and (.state == "APPROVED" or .state == "CHANGES_REQUESTED")))
-            | map(.user.login) | unique[]' \
-            "$RUNNER_TEMP/reviews.json"); do
-            permission="$(gh api "repos/$REPO/collaborators/$login/permission" --jq .permission)" ||
-              { echo "::error::could not read $login's permission on $REPO, so the release does not publish"; exit 1; }
-            case "$permission" in admin | write) echo "$login" >> "$RUNNER_TEMP/maintainers.txt" ;; esac
-          done
-          # An approval counts only after the PR's last base change, so it reviewed the diff into main.
-          based="$(jq -s -r 'add | map(select(.event == "base_ref_changed") | .created_at) | max // ""' \
-            "$RUNNER_TEMP/events.json")"
-          reviewed="$(jq -s -r --arg head "$head" --arg based "$based" \
-            --rawfile maintainers "$RUNNER_TEMP/maintainers.txt" --rawfile writers "$RUNNER_TEMP/writers.txt" 'add
-            | ($maintainers | split("\n")) as $maintainers | ($writers | split("\n")) as $writers
-            | map(select(.state == "APPROVED" or .state == "CHANGES_REQUESTED"))
-            | map(select(.user.type != "User" or (.user.login | IN($maintainers[]))))
-            | group_by(.user.login) | map(max_by(.submitted_at))
-            | any(.state == "APPROVED" and .commit_id == $head and .user.type == "User" and .submitted_at > $based
-                and (.user.login | IN($writers[]) | not))
-              and all(.state != "CHANGES_REQUESTED")' \
-            "$RUNNER_TEMP/reviews.json")"
-          if [ "$reviewed" != "true" ]; then
-            echo "::error::$ref (#$number): no maintainer who did not write or push it approved its final commit," \
-              "or a change request stands"
-            exit 1
-          fi
+          bash scripts/ci/check-release-approval.sh "$ref" "$number" "$head" "$author" "$author_type"
           {
             echo "sha=$release"
             echo "version=${ref#release/v}"
@@ -489,10 +435,12 @@ jobs:
     needs: [release-source, pack]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # Per release, not per ref: on main a later push would cancel a release run still waiting to start.
+    # Serialize writers of latest across versions. A prerelease still waits only for its own version.
+    # queue: max keeps every waiting release; by default a third one would cancel the second.
     concurrency:
-      group: publish-${{ needs.release-source.outputs.version }}
+      group: publish-${{ needs.release-source.outputs.source == 'release-pr' && 'latest' || needs.release-source.outputs.version }}
       cancel-in-progress: false
+      queue: max
     # npm's trusted publishers name this environment, so every trigger uses it. A required reviewer
     # approves each run, on top of the reviewed release PR; only repository admins may push v*-* tags.
     environment: npm-publish
@@ -708,6 +656,43 @@ jobs:
             fi
           done < publish-order.tsv
 
+      - name: Check npm latest before creating a release
+        if: steps.version.outputs.dist_tag == 'latest'
+        working-directory: ${{ runner.temp }}
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          NODE_AUTH_TOKEN: ""
+        run: |
+          # A delayed approval or retry can arrive after a newer stable release.
+          check_latest() {
+            # An empty cache prevents npm from falling back to a stale tag when revalidation fails.
+            local current="" cache try unknown=0
+            for try in 1 2 3; do
+              cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
+              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --fetch-retries=0 --registry https://registry.npmjs.org/ \
+                2> "$cache/error.txt")"; then break; fi
+              current=""
+              if grep -q 'npm error code E404' "$cache/error.txt"; then unknown=$((unknown + 1)); fi
+              [ "$try" = 3 ] || sleep "${NPM_READ_RETRY_SECONDS:-10}"
+            done
+            # A package npm has never seen has no latest to move back. One stray 404 does not make it one.
+            if [ "$unknown" = 3 ]; then return 0; fi
+            if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              cat "$cache/error.txt"
+              echo "::error::Cannot verify $1@latest"
+              return 1
+            fi
+            if ! printf '%s\n' "$current" "$VERSION" | LC_ALL=C sort -V -C; then
+              echo "::error::Refusing to move $1@latest from $current back to $VERSION"
+              return 1
+            fi
+          }
+
+          declare -f check_latest > "$RUNNER_TEMP/check-latest.sh"
+          while IFS=$'\t' read -r name tarball; do
+            check_latest "$name" || exit 1
+          done < publish-order.tsv
+
       - name: Create release tag
         if: needs.release-source.outputs.source == 'release-pr'
         env:
@@ -898,6 +883,10 @@ jobs:
         run: |
           FAILED=0
 
+          if [ "$DIST_TAG" = latest ]; then
+            source "$RUNNER_TEMP/check-latest.sh"
+          fi
+
           # 0 when npm already has this version with these contents, 2 when it has it with others, 1 when it has none.
           on_npm() {
             local published
@@ -931,6 +920,7 @@ jobs:
               fi
               [ "$try" != last ] || break
 
+              if [ "$DIST_TAG" = latest ]; then check_latest "$name" || return 2; fi
               echo "📦 Publishing ${name}@${VERSION} (try ${try} of 3)..."
               if npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts; then
                 echo "📨 ${name}@${VERSION} sent to npm"
@@ -979,11 +969,16 @@ jobs:
               publish_tarball "$name" "$tarball" > "$SCRATCH/${#pids[@]}.log" 2>&1 &
               pids+=("$!")
             done
-            # The next wave starts once all of this one is done, even when one of them failed.
+            # Join every sibling, but a latest refusal (2) must stop dependent uploads and resends.
+            refused=0
             for i in "${!pids[@]}"; do
-              wait "${pids[$i]}" || FAILED=1
+              status=0
+              wait "${pids[$i]}" || status=$?
+              if [ "$status" = 2 ]; then refused=1; fi
+              if [ "$status" != 0 ]; then FAILED=1; fi
               cat "$SCRATCH/$i.log"
             done
+            if [ "$refused" = 1 ]; then exit 1; fi
           done <<<"$WAVES"
 
           # npm answers a publish before it serves the version (14 min for the largest tarballs in v0.9.74), so the
@@ -1015,6 +1010,7 @@ jobs:
               while read -r name integrity; do
                 [ -n "$name" ] || continue
                 tarball="$(awk -F'\t' -v name="$name" '$1 == name {print $2}' publish-order.tsv)"
+                if [ "$DIST_TAG" = latest ]; then check_latest "$name" || exit 1; fi
                 if again="$(npm publish "$tarball" --access public --tag "$DIST_TAG" --registry https://registry.npmjs.org/ --ignore-scripts 2>&1)"; then
                   echo "::warning::npm had not kept ${name}@${VERSION}, so it was sent again"
                 elif grep -qE "^npm error .*previously (published|staged)" <<< "$again"; then
