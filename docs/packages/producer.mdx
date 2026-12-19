@@ -233,12 +233,13 @@ await window.__hf.colorGrading?.waitForActiveLuts?.();
 ```
 
 `exact` prevents rounding to the composition frame rate when the capture rate
-differs. For motion blur and shaders, capture at the composition frame rate
-because these effects still use it to compute their output.
+differs. For motion blur, capture at the composition frame rate because the
+runtime still uses that rate to calculate the shutter interval.
 
 The bridge alone leaves browser clocks and timers running. For content
 driven by `Date.now`, timers or animation frames, use the producer's render
-pipeline to install its virtual clock.
+pipeline to install its virtual clock. Use that pipeline for shader transitions
+as well. Without the virtual clock, they run in preview mode.
 
 ## Build a render service
 
