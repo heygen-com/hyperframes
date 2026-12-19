@@ -47,7 +47,11 @@ function startDecode(
 ): Promise<{ body: PassThrough; channels: number } | "no audio" | "ended"> {
   return new Promise((answer, fail) => {
     const decode = async (signal: AbortSignal): Promise<void> => {
-      const track = await probeAudioTrack(audioPath);
+      const track = await probeAudioTrack(audioPath, undefined, signal).catch((error: unknown) => {
+        if (signal.aborted) return "ended" as const;
+        throw error;
+      });
+      if (track === "ended") return answer("ended");
       if (!track) return answer("no audio");
       const args = [...mediaInputArgs(audioPath), "-i", audioPath, "-map", `0:a:${track.stream}`];
       const out = [...(all ? [] : ["-af", "pan=mono|c0=c0"]), "-ar", String(rate), "-f", "f32le"];

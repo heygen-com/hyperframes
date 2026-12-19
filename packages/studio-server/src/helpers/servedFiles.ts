@@ -3,11 +3,12 @@ import type { ReadStream } from "node:fs";
 import { resolve, sep } from "node:path";
 
 const serving = new Map<string, Set<ReadStream>>();
-const keyOf = (path: string) =>
+/** One key for a file or folder however its path is spelled; a link keeps its own. */
+export const pathKey = (path: string) =>
   process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 
 export function serveWhileOpen(path: string, stream: ReadStream): ReadStream {
-  const key = keyOf(path);
+  const key = pathKey(path);
   const reads = serving.get(key) ?? new Set();
   serving.set(key, reads.add(stream));
   stream.once("close", () => {
@@ -17,14 +18,14 @@ export function serveWhileOpen(path: string, stream: ReadStream): ReadStream {
   return stream;
 }
 
-export const isServing = (path: string): boolean => serving.has(keyOf(path));
+export const isServing = (path: string): boolean => serving.has(pathKey(path));
 
 // Windows refuses to replace a file while a read of it is open, and a loaded <video> keeps its read open.
 export const stopServingAndClose = (path: string): Promise<void> =>
-  closeReads([...(serving.get(keyOf(path)) ?? [])]);
+  closeReads([...(serving.get(pathKey(path)) ?? [])]);
 
 export async function stopServingFolder(dir: string): Promise<void> {
-  const inside = (key: string) => key.startsWith(keyOf(dir) + sep);
+  const inside = (key: string) => key.startsWith(pathKey(dir) + sep);
   const ending = [...processReads].filter(({ key }) => inside(key));
   for (const { stop } of ending) stop.abort();
   await Promise.allSettled([
@@ -44,7 +45,7 @@ export async function readWhileOpen<T>(
 ): Promise<T> {
   const stop = new AbortController();
   const closed = read(asked ? AbortSignal.any([asked, stop.signal]) : stop.signal);
-  const entry = { key: keyOf(path), stop, closed };
+  const entry = { key: pathKey(path), stop, closed };
   processReads.add(entry);
   try {
     return await closed;

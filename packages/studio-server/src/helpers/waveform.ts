@@ -157,9 +157,8 @@ export function addSamples(bins: SampleBins, chunk: Buffer): void {
 }
 
 export async function decodeAudioPeaks(audioPath: string, signal?: AbortSignal): Promise<number[]> {
-  const track = await probeAudioTrack(audioPath);
+  const track = await probeAudioTrack(audioPath, undefined, signal);
   if (!track) throw new Error("no audio stream");
-  signal?.throwIfAborted();
   const ffmpeg = requireFfBinary("ffmpeg");
   return new Promise((resolvePromise, reject) => {
     const proc = spawn(

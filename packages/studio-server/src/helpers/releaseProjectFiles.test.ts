@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
+import { clearFfBinaryLookupCache, findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { registerFreezeFrameRoutes } from "../routes/freezeFrame";
@@ -153,6 +153,46 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     expect(await asked).toBe("ended");
     expect(openIn(dir)).toEqual([]);
   }, 30_000);
+
+  it.each([
+    ["copy", (dir: string, video: string) => resolveProxy(dir, video)],
+    ["still", (dir: string, video: string) => resolveStill(dir, video, 13.5)],
+  ])(
+    "ends a %s being looked up for the same folder spelled another way",
+    async (_what, ask) => {
+      const { dir, video } = project();
+      const asked = outcome(ask(`${dir}/`, video));
+
+      await releaseProjectFiles(dir);
+
+      expect(await asked).toBe("ended");
+      expect(openIn(dir)).toEqual([]);
+    },
+    30_000,
+  );
+
+  it("ends the probe a still starts with, and settles once it has closed", async () => {
+    const { dir, video } = project();
+    const slow = join(tmp(), "ffprobe");
+    writeFileSync(slow, `#!/bin/sh\nexec 3<"${video}"\nexec sleep 25\n`, { mode: 0o755 });
+    vi.stubEnv("HYPERFRAMES_FFPROBE_PATH", slow);
+    clearFfBinaryLookupCache();
+    try {
+      const asked = outcome(resolveStill(dir, video, 13.5));
+      await vi.waitFor(() => expect(openIn(dir)).toContain(video), {
+        timeout: 15_000,
+        interval: 5,
+      });
+
+      await releaseProjectFiles(dir);
+
+      expect(openIn(dir)).toEqual([]);
+      expect(await asked).toBe("ended");
+    } finally {
+      vi.unstubAllEnvs();
+      clearFfBinaryLookupCache();
+    }
+  }, 15_000);
 
   it("ends a still asked for just before, still being looked up", async () => {
     const { dir, video } = project();

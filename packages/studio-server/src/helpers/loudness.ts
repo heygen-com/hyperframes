@@ -480,9 +480,8 @@ export function measureAudio(
   tag: MeasuredWindow,
 ): Promise<LoudnessMeasurement> {
   return readWhileOpen(file, async (signal) => {
-    const track = await probeAudioTrack(file);
+    const track = await probeAudioTrack(file, undefined, signal);
     if (!track) throw new Error("no audio stream to measure");
-    signal.throwIfAborted();
     const measuring = execFileAsync(ffmpegPath, loudnessMeasureArgs(file, tag, track.stream), {
       encoding: "utf8",
       maxBuffer: 16 * 1024 * 1024,

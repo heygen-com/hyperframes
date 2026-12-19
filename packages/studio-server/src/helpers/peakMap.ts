@@ -63,9 +63,8 @@ export function finishPeaks(acc: PeakAccumulator): number[] {
 }
 
 export async function decodePeakMap(mediaPath: string, signal?: AbortSignal): Promise<number[]> {
-  const track = await probeAudioTrack(mediaPath);
+  const track = await probeAudioTrack(mediaPath, undefined, signal);
   if (!track || track.channels < 1) throw new Error("no audio stream");
-  signal?.throwIfAborted();
   const { stream, channels } = track;
   const ffmpeg = requireFfBinary("ffmpeg");
   return new Promise((resolvePromise, reject) => {

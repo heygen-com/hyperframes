@@ -35,7 +35,7 @@ import {
   probeMediaMetadata,
 } from "./mediaMetadata.js";
 import { cleanupProxyCache } from "./proxyCache.js";
-import { isServing, stopServingFolder } from "./servedFiles.js";
+import { isServing, stopServingFolder, pathKey } from "./servedFiles.js";
 import {
   type BoundInput,
   contentCopyKey,
@@ -1753,12 +1753,16 @@ export async function proxyActivityMark(projectDir: string): Promise<string | nu
   return String(proxyActivity);
 }
 
+/** Ends what reads this project's files and settles once they are closed, so its folder can be moved. First hold new
+ * requests, stop your own `resolveProxies` and close the project's history. Pass the path, link or real, you serve it
+ * by. A small cache write can outlast this by a moment: try a refused move again after a pause. */
 export async function releaseProjectFiles(projectDir: string): Promise<void> {
   const real = await realpathOff(projectDir).catch(() => projectDir);
   const spellings = [...new Set([projectDir, real])];
-  const stillsLookedUp = [...stillLookups].filter(([, dir]) => spellings.includes(dir));
+  const keys = spellings.map(pathKey);
+  const stillsLookedUp = [...stillLookups].filter(([, dir]) => keys.includes(dir));
   await Promise.all([
-    ...spellings.map((dir) => askOrder.get(dir)),
+    ...keys.map((dir) => askOrder.get(dir)),
     ...stillsLookedUp.map(([looked]) => looked),
   ]);
   for (const [path, { job }] of inFlight) if (path.startsWith(real + sep)) endJob(job);
@@ -1818,14 +1822,15 @@ const askOrder = new Map<string, Promise<unknown>>();
 function reachQueueInAskOrder<T>(projectDir: string, looked: Promise<T>): Promise<T> {
   // A lookup can fail while an earlier one holds the turn; its caller still gets the error from `turn`.
   void looked.catch(() => undefined);
-  const turn = (askOrder.get(projectDir) ?? Promise.resolve()).then(() => looked);
+  const key = pathKey(projectDir);
+  const turn = (askOrder.get(key) ?? Promise.resolve()).then(() => looked);
   const passed = turn.then(
     () => undefined,
     () => undefined,
   );
-  askOrder.set(projectDir, passed);
+  askOrder.set(key, passed);
   void passed.then(() => {
-    if (askOrder.get(projectDir) === passed) askOrder.delete(projectDir);
+    if (askOrder.get(key) === passed) askOrder.delete(key);
   });
   return turn;
 }
@@ -2025,7 +2030,7 @@ const stillLookups = new Map<Promise<void>, string>();
 function beginStillLookup(projectDir: string): () => void {
   let end = () => {};
   const looked = new Promise<void>((done) => (end = done));
-  stillLookups.set(looked, projectDir);
+  stillLookups.set(looked, pathKey(projectDir));
   return () => {
     stillLookups.delete(looked);
     end();
@@ -2107,7 +2112,8 @@ async function makeStill(
   signal.throwIfAborted();
   const ffmpegPath = findFfBinary("ffmpeg", { configuredMustExist: true });
   if (!ffmpegPath) throw new FfmpegUnavailableError();
-  const metadata = await probeMediaMetadata(source.sourcePath);
+  const metadata = await probeMediaMetadata(source.sourcePath, undefined, signal);
+  signal.throwIfAborted();
   if (metadata.probeError === NOT_MEDIA) throw new ProxyTranscodeError(NOT_MEDIA, null, "");
   if (metadata.durationSeconds !== undefined && at > metadata.durationSeconds) {
     throw new StillPastEndError();
