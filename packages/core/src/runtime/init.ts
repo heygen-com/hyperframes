@@ -122,6 +122,7 @@ import { createWaapiAdapter } from "./adapters/waapi";
 import {
   MEDIA_SYNC_TOLERANCE_SECONDS,
   MEDIA_HARD_SYNC_SECONDS,
+  isRefusedUnloaded,
   isUnplayable,
   mediaSourceTimeAt,
   primeMediaForLaterStarts,
@@ -6671,6 +6672,7 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
+              !isRefusedUnloaded(el) &&
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&

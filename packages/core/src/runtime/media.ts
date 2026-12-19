@@ -274,6 +274,17 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
   }
 }
 
+// iOS loads no more of a clip it refused to start, so waiting for its data would hold the film for nothing.
+const refusedUnloaded = new WeakSet<HTMLMediaElement>();
+export const isRefusedUnloaded = (el: HTMLMediaElement): boolean => refusedUnloaded.has(el);
+
+function noteRefusal(el: HTMLMediaElement): void {
+  firstPlayAskedAt.delete(el);
+  if (el.readyState > MEDIA_HAVE_METADATA || el.networkState !== MEDIA_NETWORK_IDLE) return;
+  refusedUnloaded.add(el);
+  el.addEventListener("playing", () => refusedUnloaded.delete(el), { once: true });
+}
+
 type Stall = "after its header" | "never started";
 
 // Safari can leave a video "loading" with no request ever sent; a slow fetch still delivers bytes (progress).
@@ -985,7 +996,7 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            firstPlayAskedAt.delete(el);
+            noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

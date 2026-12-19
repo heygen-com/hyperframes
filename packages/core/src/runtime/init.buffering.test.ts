@@ -53,7 +53,13 @@ function audio(id: string, duration: number, readyState: { value: number; buffer
   return el;
 }
 
-function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDuration = 4) {
+function playPodcast(
+  voiceStart = 0,
+  voiceTag = "audio",
+  extraHtml = "",
+  voiceDuration = 4,
+  prepareVoice?: (voice: HTMLMediaElement) => void,
+) {
   resetRuntimeFixtureDom();
   document.body.innerHTML =
     '<div data-composition-id="main" data-root="true" data-duration="10">' +
@@ -65,6 +71,7 @@ function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDu
   const musicReady = { value: 4 };
   const music = audio("music", 10, musicReady);
   const voice = audio("voice", voiceDuration, voiceReady);
+  prepareVoice?.(voice);
   window.__timelines = { main: createMockTimeline(10) };
 
   let now = 0;
@@ -107,6 +114,51 @@ it("a track not ready pauses everything with Buffering, and resumes when it can 
   expect(music.paused).toBe(false);
   expect(voice.paused).toBe(false);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+function playRefusedVideo(networkState: number) {
+  const allowed = { value: false };
+  const film = playPodcast(0, "video", "", 10, (voice) => {
+    const play = voice.play;
+    Object.defineProperty(voice, "networkState", { value: networkState, configurable: true });
+    voice.play = vi.fn(() =>
+      allowed.value ? play() : Promise.reject(new DOMException("refused", "NotAllowedError")),
+    );
+  });
+  return { ...film, allowed };
+}
+
+it("a video refused before it loaded does not hold the film, and holds it again once it has played", async () => {
+  const { voice, voiceReady, allowed, states, playFor, step } = playRefusedVideo(1);
+  await Promise.resolve();
+  step(1000 / 60);
+  await Promise.resolve();
+  playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.9);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+
+  await Promise.resolve();
+  allowed.value = true;
+  playFor(0.5);
+  expect(voice.paused).toBe(false);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+
+  voiceReady.value = 4;
+  voice.dispatchEvent(new Event("playing"));
+  playFor(0.5);
+  voiceReady.value = 1;
+  playFor(0.5);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
+});
+
+it("a refused video that is still loading holds the film", async () => {
+  const { states, playFor, step } = playRefusedVideo(2);
+  await Promise.resolve();
+  step(1000 / 60);
+  await Promise.resolve();
+  playFor(1);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
 it("a clip that gets no data for 8 s stops holding the film, which plays on without it", () => {
