@@ -214,6 +214,8 @@ const reportRefusals =
     }
   };
 
+const HISTORY_CLAIM = /^\/projects\/[^/]+\/history\/claim$/;
+
 export interface StudioApiOptions extends CaptureSandboxOption {
   allowedHosts?: readonly string[];
   rootPreviewDeadlineMs?: number;
@@ -331,18 +333,19 @@ export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOpt
     if (project) adapter.invalidateProjectSignature?.(project.dir);
   });
   api.use("/projects/:id/*", async function openHistorySoNoWriteBecomesItsBaseline(c, next) {
-    if (
-      c.req.method !== "GET" &&
-      c.req.method !== "HEAD" &&
-      !routeReadsOnly(c) &&
-      adapter.history
-    ) {
+    if (c.req.method === "GET" || c.req.method === "HEAD" || routeReadsOnly(c) || !adapter.history)
+      return next();
+    const isClaim = HISTORY_CLAIM.test(c.req.path);
+    const writeEnded = await adapter.beginWrite?.(isClaim ? "claim" : "write");
+    try {
       await Promise.resolve()
         .then(() => adapter.resolveProject(c.req.param("id")))
         .then((project) => project && adapter.history?.(project))
         .catch(() => null);
+      await next();
+    } finally {
+      writeEnded?.();
     }
-    await next();
   });
 
   registerProjectRoutes(api, adapter);

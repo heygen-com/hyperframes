@@ -13,6 +13,7 @@ import {
 } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { generateId } from "../utils/generateId";
+import { trackStudioEvent } from "../utils/studioTelemetry";
 
 interface ApplyCallbacks {
   readFile: (path: string) => Promise<string>;
@@ -155,12 +156,14 @@ function historyUrl(projectId: string, path = ""): string {
   return `/api/projects/${encodeURIComponent(projectId)}/history${path}`;
 }
 
-function refusedStep(posted: {
-  status: number;
-  error: string;
-  heldElsewhere: boolean;
-}): ApplyResult {
-  if (posted.heldElsewhere) return { ok: false, reason: "held-elsewhere", message: posted.error };
+function refusedStep(
+  posted: { status: number; error: string; heldElsewhere: boolean },
+  direction: "undo" | "redo",
+): ApplyResult {
+  if (posted.heldElsewhere) {
+    trackStudioEvent("undo_refused", { reason: "held_elsewhere", direction });
+    return { ok: false, reason: "held-elsewhere", message: posted.error };
+  }
   if (posted.status === APP_KEEPS_NO_HISTORY) return { ok: false, reason: "empty" };
   return { ok: false, reason: "failed", message: posted.error };
 }
@@ -291,12 +294,20 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   const [pageKeyScope] = useState(generateId);
   const claimKey = useCallback((key: string) => `${pageKeyScope}:${key}`, [pageKeyScope]);
 
+  const latestRead = useRef(0);
+
+  const readIsStale = useCallback(
+    (read: number) => projectIdRef.current !== projectId || latestRead.current !== read,
+    [projectId],
+  );
+
   const refresh = useCallback(async (): Promise<HistoryState["state"] | null> => {
     if (!projectId) return null;
+    const read = ++latestRead.current;
     const seen = own.changes();
     const response = await studioApiFetch(historyUrl(projectId, "/state")).catch(() => null);
     const reply: unknown = await response?.json().catch(() => null);
-    if (projectIdRef.current !== projectId || !response) return null;
+    if (readIsStale(read) || !response) return null;
     if (response.status === APP_KEEPS_NO_HISTORY) {
       setHeldElsewhere(false);
       setUnopened(false);
@@ -314,7 +325,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     setView((shown) => (sameView(shown, next) ? shown : next));
     if (reply.state !== "free") own.offered(seen, next);
     return reply.state;
-  }, [projectId, own]);
+  }, [projectId, own, readIsStale]);
 
   useEffect(() => {
     setView(EMPTY);
@@ -331,6 +342,17 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
     };
     void load().finally(() => setLoaded(true));
   }, [refresh, own, projectId]);
+
+  useEffect(() => {
+    const onAway = () => {
+      latestRead.current += 1;
+      setView(EMPTY);
+      setHeldElsewhere(true);
+      void refresh();
+    };
+    addEventListener("history-away", onAway);
+    return () => removeEventListener("history-away", onAway);
+  }, [refresh]);
 
   useEffect(() => {
     if (!heldElsewhere && !unopened) return;
@@ -413,7 +435,7 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
             setHeldElsewhere(true);
             setView(EMPTY);
           }
-          return refusedStep(posted);
+          return refusedStep(posted, direction);
         }
         const reply = posted.body as HistoryResult;
         if (!reply.ok) {
