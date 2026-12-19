@@ -3823,6 +3823,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     await armStaticDedup(session, session.page, logInitPhase);
     recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(session.page));
     await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
+    await installPostSeekSettle(session.page);
     await ensureRenderFrameSiblings(session.page);
     finalizeSessionInit(session);
     return;
@@ -3989,6 +3990,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
   await armStaticDedup(session, session.page, logInitPhase);
   recordBackgroundDecodeTimeouts(session, await decodeDynamicCssBackgroundImages(page));
   await prebakeStaticSoftwareBlurs(session, session.page, logInitPhase);
+  await installPostSeekSettle(page);
 
   // Pre-create the hidden `__render_frame__` siblings so the first per-session
   // `injectVideoFramesBatch` takes the `hasImg = true` (src-update) path instead
@@ -4061,15 +4063,20 @@ async function captureFrameErrorDiagnostics(
 }
 
 /** Wait for pending page seek handlers and active color-grading LUTs in one round trip. */
-export async function waitForPendingSeekCompletion(page: Pick<Page, "evaluate">): Promise<void> {
-  await page.evaluate(async () => {
+export async function waitForPendingSeekCompletion(
+  page: Pick<Page, "evaluate">,
+  postSeekSettle?: PostSeekSettleArgs,
+): Promise<void> {
+  await page.evaluate(async (settle?: PostSeekSettleArgs) => {
     const win = window as Window & {
       __hfWaitForSeekCompletion?: () => Promise<void>;
+      __hfPostSeekSettleDomUpdates?: (args: PostSeekSettleArgs) => Promise<PostSeekSettleStats>;
       __hf?: { colorGrading?: { waitForActiveLuts?: () => Promise<number> } };
     };
     await win.__hfWaitForSeekCompletion?.();
     await win.__hf?.colorGrading?.waitForActiveLuts?.();
-  });
+    if (settle) await win.__hfPostSeekSettleDomUpdates?.(settle);
+  }, postSeekSettle);
 }
 
 async function seekAndDecodeBackgrounds(
@@ -4077,13 +4084,24 @@ async function seekAndDecodeBackgrounds(
   time: number,
   seekOptions: HfSeekOptions | undefined,
   includeCompletionAndLuts: boolean,
-): Promise<{ hasPendingComposite: boolean; lateBackgrounds: string[] | null }> {
+  postSeekSettle?: PostSeekSettleArgs,
+): Promise<{
+  hasPendingComposite: boolean;
+  lateBackgrounds: string[] | null;
+  postSeekSettleStats: PostSeekSettleStats | null;
+}> {
   const result = await page.evaluate(
-    async (t: number, opts: HfSeekOptions | undefined, waitAll: boolean) => {
+    async (
+      t: number,
+      opts: HfSeekOptions | undefined,
+      waitAll: boolean,
+      settle?: PostSeekSettleArgs,
+    ) => {
       const w = window as Window & {
         __hf_page_composite_pending?: boolean;
         __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
         __hfWaitForSeekCompletion?: () => Promise<void>;
+        __hfPostSeekSettleDomUpdates?: (args: PostSeekSettleArgs) => Promise<PostSeekSettleStats>;
         __hf?: {
           seek?: (time: number, options?: HfSeekOptions) => void;
           colorGrading?: { waitForActiveLuts?: () => Promise<number> };
@@ -4097,17 +4115,20 @@ async function seekAndDecodeBackgrounds(
         typeof w.__hfDecodeDynamicCssBackgroundImages === "function"
           ? await w.__hfDecodeDynamicCssBackgroundImages()
           : null;
+      let postSeekSettleStats: PostSeekSettleStats | null = null;
       if (waitAll && lateBackgrounds !== null) {
         await w.__hfWaitForSeekCompletion?.();
         await w.__hf?.colorGrading?.waitForActiveLuts?.();
+        if (settle) postSeekSettleStats = (await w.__hfPostSeekSettleDomUpdates?.(settle)) ?? null;
       }
-      return { hasPendingComposite, lateBackgrounds };
+      return { hasPendingComposite, lateBackgrounds, postSeekSettleStats };
     },
     time,
     seekOptions,
     includeCompletionAndLuts,
+    postSeekSettle,
   );
-  return result ?? { hasPendingComposite: false, lateBackgrounds: null };
+  return result ?? { hasPendingComposite: false, lateBackgrounds: null, postSeekSettleStats: null };
 }
 
 /**
@@ -4132,6 +4153,155 @@ async function seekPageTimeline(
     },
     time,
     seekOptions,
+  );
+}
+
+/**
+ * Settle wall-clock budget; in-page clocks are virtualized, so it is armed via
+ * the shim's `originalSetTimeout`. `HF_POST_SEEK_SETTLE_MS` tunes; 0 disables.
+ */
+const POST_SEEK_SETTLE_BUDGET_MS = Number(process.env.HF_POST_SEEK_SETTLE_MS ?? "1500");
+
+interface PostSeekSettleStats {
+  drainedRan: number;
+  drainPending: number;
+  fontsPending: boolean;
+  imagesDecoded: number;
+  paintsCommitted: number;
+}
+
+interface PostSeekSettleArgs {
+  allowPaint: boolean;
+  budgetMs: number;
+}
+
+interface PostSeekSettlePage {
+  __HF_VIRTUAL_TIME__?: {
+    originalSetTimeout?: (cb: () => void, ms?: number) => unknown;
+    originalRequestAnimationFrame?: (cb: (time: number) => void) => unknown;
+    drainAnimationFrames?: (
+      maxTurns?: number,
+      maxCallbacks?: number,
+    ) => { turns: number; ran: number; pending: number };
+    readonly lastDrain?: { turns: number; ran: number; pending: number };
+  };
+  __hfDecodeDynamicCssBackgroundImages?: () => Promise<string[]>;
+  __hf_seek_settle_decoded?: WeakMap<HTMLImageElement, string>;
+  __hfPostSeekSettleDomUpdates?: (args: PostSeekSettleArgs) => Promise<PostSeekSettleStats>;
+}
+
+/**
+ * Per-seek readiness barrier for the capture path (heygen-com/hyperframes#5888):
+ * `__hf.seek` flushes one rAF turn at the authored time; this drains what a
+ * deferred DOM update chains past it — post-seek hooks, fonts and image decodes
+ * that only start once the drained DOM forces layout — and, when the compositor
+ * free-runs, commits two native paints so the screenshot cannot race the commit.
+ * BeginFrame sessions skip that wait: the capture's own BeginFrame is the commit
+ * and a native rAF would stall on the locked compositor. Installed once per
+ * session as `__hfPostSeekSettleDomUpdates`, so the seek-barrier evaluate runs
+ * it at its tail — no extra CDP round trip per frame.
+ */
+function installPostSeekDomUpdatesSettle(): void {
+  const root = globalThis as typeof globalThis & PostSeekSettlePage;
+  root.__hfPostSeekSettleDomUpdates ??= async ({
+    allowPaint,
+    budgetMs,
+  }: PostSeekSettleArgs): Promise<PostSeekSettleStats> => {
+    const empty: PostSeekSettleStats = {
+      drainedRan: 0,
+      drainPending: 0,
+      fontsPending: false,
+      imagesDecoded: 0,
+      paintsCommitted: 0,
+    };
+    const vt = root.__HF_VIRTUAL_TIME__;
+    if (!vt || typeof vt.drainAnimationFrames !== "function") return empty;
+
+    let expired = false;
+    const deadline = new Promise<void>((resolve) =>
+      (vt.originalSetTimeout ?? setTimeout)(() => {
+        expired = true;
+        resolve();
+      }, budgetMs),
+    );
+    const bounded = <T>(work: Promise<T>): Promise<T | void> => Promise.race([work, deadline]);
+    const stats: PostSeekSettleStats = { ...empty };
+
+    // Deferred work (seek-completion handlers, video-frame injection, LUTs)
+    // can queue after `__hf.seek` returns; drain it at the same virtual time.
+    const seekDrainRan = vt.lastDrain?.ran ?? 0;
+    const drain = vt.drainAnimationFrames();
+    stats.drainedRan = drain.ran;
+    stats.drainPending = drain.pending;
+    if (drain.ran > 0 && root.__hfDecodeDynamicCssBackgroundImages) {
+      await bounded(root.__hfDecodeDynamicCssBackgroundImages());
+    }
+
+    // A synchronous reflow starts font/image loads that lazy layout would only
+    // request at the capture's implicit style pass — too late to observe here.
+    void document.documentElement?.offsetHeight;
+    const fontSet = (document as { fonts?: FontFaceSet }).fonts;
+    stats.fontsPending = typeof fontSet?.status === "string" && fontSet.status !== "loaded";
+    if (stats.fontsPending && !expired && fontSet) {
+      await bounded(fontSet.ready.then(() => undefined));
+    }
+
+    // Keyed by currentSrc so a mutated src decodes again; a complete img with
+    // naturalWidth 0 settled in error — waiting can't fix it (pollImagesReady's
+    // rule). A still-loading decode() just outlives the frame's deadline.
+    const decoded = (root.__hf_seek_settle_decoded ??= new WeakMap<HTMLImageElement, string>());
+    const decodes: Promise<unknown>[] = [];
+    for (const img of Array.from(document.querySelectorAll("img"))) {
+      const src = img.currentSrc || img.src || img.getAttribute("src") || "";
+      if (!src || decoded.get(img) === src || typeof img.decode !== "function") continue;
+      if (img.complete && img.naturalWidth === 0) continue;
+      decodes.push(
+        img
+          .decode()
+          .then(() => decoded.set(img, src))
+          .catch(() => undefined),
+      );
+    }
+    if (decodes.length && !expired) {
+      await bounded(Promise.all(decodes));
+      stats.imagesDecoded = decodes.length;
+    }
+
+    const observedWork =
+      seekDrainRan > 0 || stats.drainedRan > 0 || stats.fontsPending || decodes.length > 0;
+    if (allowPaint && observedWork && typeof vt.originalRequestAnimationFrame === "function") {
+      for (let i = 0; i < 2 && !expired; i++) {
+        await bounded(
+          new Promise<void>((resolve) => {
+            vt.originalRequestAnimationFrame?.(() => resolve());
+          }),
+        );
+        if (expired) break;
+        stats.paintsCommitted++;
+      }
+    }
+    return stats;
+  };
+}
+
+/** Installs `__hfPostSeekSettleDomUpdates` on the capture page (idempotent). */
+async function installPostSeekSettle(page: Pick<Page, "evaluate">): Promise<void> {
+  await page.evaluate(installPostSeekDomUpdatesSettle);
+}
+
+/** Standalone install+invoke form of the folded settle; exercised by the unit tests. */
+export async function settlePostSeekDomUpdates(
+  page: Pick<Page, "evaluate">,
+  allowNativePaintWait: boolean,
+): Promise<PostSeekSettleStats | null> {
+  if (!(POST_SEEK_SETTLE_BUDGET_MS > 0)) return null;
+  await installPostSeekSettle(page);
+  return page.evaluate(
+    async (args: PostSeekSettleArgs): Promise<PostSeekSettleStats | null> => {
+      const root = globalThis as typeof globalThis & PostSeekSettlePage;
+      return (await root.__hfPostSeekSettleDomUpdates?.(args)) ?? null;
+    },
+    { allowPaint: allowNativePaintWait, budgetMs: POST_SEEK_SETTLE_BUDGET_MS },
   );
 }
 
@@ -4160,6 +4330,11 @@ async function prepareFrameForCapture(
   );
 
   const seekStart = Date.now();
+  // Post-seek settle (#5888) rides in the seek-barrier evaluate's tail — no extra CDP round trip.
+  const postSeekSettle =
+    POST_SEEK_SETTLE_BUDGET_MS > 0
+      ? { allowPaint: session.beginFrameTimeTicks === 0, budgetMs: POST_SEEK_SETTLE_BUDGET_MS }
+      : undefined;
   const hasLateImages = Boolean(session.lateImages?.size);
   let hasPendingComposite: boolean;
   let completedInSeek = false;
@@ -4171,6 +4346,7 @@ async function prepareFrameForCapture(
       quantizedTime,
       seekOptions,
       includeCompletionAndLuts,
+      postSeekSettle,
     );
     hasPendingComposite = seekResult.hasPendingComposite;
     completedInSeek = includeCompletionAndLuts && seekResult.lateBackgrounds !== null;
@@ -4202,7 +4378,9 @@ async function prepareFrameForCapture(
   }
   if (!completedInSeek) {
     session.captureStep = "waiting for page seek handlers and LUTs";
-    await waitForPendingSeekCompletion(page);
+    // One-arg call stays literal: frameCapture-gpuCompletion.test.ts indexes this line.
+    if (postSeekSettle === undefined) await waitForPendingSeekCompletion(page);
+    else await waitForPendingSeekCompletion(page, postSeekSettle);
   }
   const beforeCaptureMs = Date.now() - beforeCaptureStart;
 
