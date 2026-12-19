@@ -1286,6 +1286,57 @@ The preview takes the history again on that read, or on a save or an undo,
 once the lock is free. It does not use a timer: after 15 seconds it takes the
 history back on the next save, undo, history read or outside file change.
 
+#### Undoing one named step from another app
+
+An app running as the same user can also ask the preview to undo one step of
+the history it keeps, without taking the history over:
+`POST /__hyperframes_history/undo` with the header
+`x-hyperframes-history-undo: 1` and the JSON body
+`{"historyId", "holderPid", "entryId"}`. `entryId` is the `id` of an entry in
+the history list. The checks are the same as for a release. The request must
+come over loopback to a loopback host name with the preview's port, and must
+not carry `Origin` or any `Sec-Fetch-*` header. The first answer is
+`401 {"protocol":1,"outcome":"challenge_required","challenge":"..."}`. Send the
+same body again with that `challenge` and a `proof` made by
+`historyUndoProof` from `@hyperframes/core/preview-proof`. The proof signs the
+address and port the request connected to, `holderPid`, `historyId`, `entryId`
+and the challenge. Its key is its own, so a release proof is not accepted here.
+A challenge works once, for 10 seconds.
+
+The preview undoes exactly that step, or changes nothing and says why. It never
+undoes another step, nor more than one. The undo is filed as the person's, so
+the person's own redo in Studio redoes it as well as naming its `entryId` here:
+
+| Status | Body | Meaning |
+| --- | --- | --- |
+| 200 | `{"outcome":"undone","entryId":"..."}` | The step is undone; `entryId` is the new undo entry, which can be named to redo it. |
+| 409 | `{"outcome":"not_undone","reason":"..."}` | Nothing was written. |
+| 400, 403 | `{"outcome":"refused"}` | The request was malformed or not proven. |
+| 500 | `{"outcome":"failed"}` | The preview supports this request but could not undo the step (for example the history closed or its log could not be written). It may have written part of the step; read the history before asking again. |
+
+`reason` is one of:
+
+- `not_holder`: this preview is not `holderPid`, or keeps another history.
+- `held_elsewhere`: another app holds the history.
+- `releasing`: the preview is handing the history over.
+- `not_found`: the history keeps no step with that id.
+- `already_undone`: the step is undone already.
+- `not_newest`: a later step still in effect changed one of its files, even if it
+  put the same content back.
+- `turn_open`: the step belongs to an edit turn still open, or that turn wrote
+  one of its files.
+- `conflict`: one of its files changed since the step was recorded, found by
+  the check before writing, or while the undo wrote. In the second case the
+  preview puts back what it wrote, as far as it can.
+- `first_copy`, `not_kept`, `in_the_way`, `removes_every_file`: a first copy of
+  the project is still running, an earlier version is not kept, something on
+  disk stands where a file goes back, or the undo would leave the project
+  without a file.
+
+Every answer carries `"protocol":1`. A preview without this request answers
+404. Callers treat 404, and any answer without `protocol`, as unsupported; a
+500 that carries `protocol` is a supporting preview that failed this once.
+
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in
 `HYPERFRAMES_PREVIEW_ALLOWED_HOSTS` (comma separated). A refused request

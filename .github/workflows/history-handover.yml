@@ -9,6 +9,7 @@ on:
       - packages/cli/src/server/writeGate.ts
       - packages/cli/src/server/studioServer.ts
       - packages/cli/src/server/history*.ts
+      - packages/cli/src/server/provenHistoryRoute.ts
       - packages/core/src/previewProof.ts
       - packages/studio-server/src/createStudioApi.ts
       - packages/studio-server/src/history/historyId.ts
@@ -16,6 +17,9 @@ on:
       - packages/studio-server/src/history/historyCache.ts
       - packages/studio-server/src/history/ownerLock.ts
       - packages/studio-server/src/history/projectHistory.ts
+      - packages/studio-server/src/history/namedUndo.ts
+      - packages/studio-server/src/history/historyLog.ts
+      - packages/studio-server/src/history/stepWriter.ts
       - .github/workflows/history-handover.yml
 
 permissions:

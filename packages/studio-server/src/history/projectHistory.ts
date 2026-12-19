@@ -33,6 +33,7 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
@@ -174,6 +175,7 @@ export interface ProjectHistory {
   next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
   /** A file changed since returns a conflict; `mode` takes a choice (keep-later-edits: null when none is left). */
   undo(id: string, options: { who: HistoryWho; mode?: UndoMode } & Writing): Promise<HistoryResult>;
+  undoNamed(id: string, who: HistoryWho): Promise<NamedUndoResult>;
   /** Makes the files equal what they were right after `point` (an entry id, or START). */
   restore(point: string, who: HistoryWho, options?: Writing): Promise<HistoryEntry | null>;
   /** The files at `point` without writing anything: path to hash, read through readBlob. */
@@ -2016,6 +2018,24 @@ class Engine {
     }
   }
 
+  async undoNamedNow(id: string, who: HistoryWho): Promise<NamedUndoResult> {
+    const at = this.now();
+    const openTurns = this.windows
+      .filter((open) => open.idleMs !== undefined && takesWrite(open, { at }))
+      .map((open) => ({ filedEntryIds: open.parts ?? new Set<string>() }));
+    const refusal = namedUndoRefusal(this.log.entries, id, openTurns);
+    if (refusal) return { ok: false, reason: refusal };
+    try {
+      const result = await this.undoNow(id, who);
+      if (!result.ok) return { ok: false, reason: "conflict" };
+      if (!result.entry) throw new Error(`Undoing ${id} wrote nothing`);
+      return { ok: true, entry: result.entry };
+    } catch (error) {
+      if (!(error instanceof HistoryRefusedError)) throw error;
+      return { ok: false, reason: namedUndoRefusalOf(error.reason) };
+    }
+  }
+
   async revert(entry: HistoryEntry, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult> {
     this.refuseUnseen(entry);
     const hashOf = (path: string) => this.tracked.get(path)?.hash ?? null;
@@ -2218,6 +2238,7 @@ class Engine {
         }),
       undo: (id, { who, mode, writeToken }) =>
         this.operation(writeToken, () => this.undoNow(id, who, mode)),
+      undoNamed: (id, who) => this.operation(undefined, () => this.undoNamedNow(id, who)),
       restore: (point, who, { writeToken } = {}) =>
         this.operation(writeToken, () =>
           this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),
