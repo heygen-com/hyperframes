@@ -1142,6 +1142,19 @@ export function findMissingFrameRanges(
   return ranges;
 }
 
+function framesFirst(ranges: FrameRange[], frames: FrameRange, rangeStart: number): FrameRange[] {
+  const clip = (from: number, to: number) =>
+    ranges
+      .map((range) => ({
+        startFrame: Math.max(range.startFrame, from),
+        endFrame: Math.min(range.endFrame, to),
+      }))
+      .filter((range) => range.startFrame < range.endFrame);
+  const [from, to] = [frames.startFrame - rangeStart, frames.endFrame - rangeStart];
+  return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
+}
+
+/** Batches of at most `maxWorkers` tasks that capture `ranges`; the frames of `startWith` come first. */
 export function buildMissingFrameRetryBatches(
   ranges: FrameRange[],
   maxWorkers: number,
@@ -1149,6 +1162,7 @@ export function buildMissingFrameRetryBatches(
   attempt: number,
   rangeStart: number = 0,
   stride: number = 1,
+  startWith?: FrameRange,
 ): WorkerTask[][] {
   const workersPerBatch = Math.max(1, Math.floor(maxWorkers));
   const batches: WorkerTask[][] = [];
@@ -1166,7 +1180,9 @@ export function buildMissingFrameRetryBatches(
         else spans.set(frame % stride, { first: frame, last: frame });
       }
     }
-    const strided = [...spans.values()];
+    const startResidue = startWith && (startWith.startFrame - rangeStart) % stride;
+    const goesFirst = (span: { first: number }) => Number(span.first % stride === startResidue);
+    const strided = [...spans.values()].sort((a, b) => goesFirst(b) - goesFirst(a));
     for (let i = 0; i < strided.length; i += workersPerBatch) {
       const batchIndex = batches.length;
       batches.push(
@@ -1188,9 +1204,10 @@ export function buildMissingFrameRetryBatches(
   // `WorkerTask`'s per-frame time math lands on the page's actual virtual
   // clock, and propagate `outputFrameOffset` so the retry captures back at
   // the same local file name `findMissingFrameRanges` was looking for.
-  for (let i = 0; i < ranges.length; i += workersPerBatch) {
+  const ordered = startWith ? framesFirst(ranges, startWith, rangeStart) : ranges;
+  for (let i = 0; i < ordered.length; i += workersPerBatch) {
     const batchIndex = batches.length;
-    const batch = ranges.slice(i, i + workersPerBatch).map((range, workerId) => ({
+    const batch = ordered.slice(i, i + workersPerBatch).map((range, workerId) => ({
       workerId,
       startFrame: rangeStart + range.startFrame,
       endFrame: rangeStart + range.endFrame,
@@ -1437,20 +1454,10 @@ function countFrameRanges(ranges: FrameRange[]): number {
   return ranges.reduce((sum, range) => sum + (range.endFrame - range.startFrame), 0);
 }
 
-/** Puts the frames of the worker that stopped the pool first: a page stuck there fails before the rest is redone. */
-function stoppedWorkerFirst(ranges: FrameRange[], error: unknown, rangeStart: number) {
+/** The frames given to the worker whose failure stopped the pool. */
+function stoppedWorkerFrames(error: unknown): FrameRange | undefined {
   const cause = error instanceof Error ? error.cause : undefined;
-  const worker = cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
-  if (!worker) return ranges;
-  const clip = (from: number, to: number) =>
-    ranges
-      .map((range) => ({
-        startFrame: Math.max(range.startFrame, from),
-        endFrame: Math.min(range.endFrame, to),
-      }))
-      .filter((range) => range.startFrame < range.endFrame);
-  const [from, to] = [worker.startFrame - rangeStart, worker.endFrame - rangeStart];
-  return [...clip(from, to), ...clip(0, from), ...clip(to, Infinity)];
+  return cause instanceof CaptureFailure ? cause.workerDiagnostics[0] : undefined;
 }
 
 /** Never reused in a process: a writer left from an abandoned capture cannot land in a later capture's folders. */
@@ -1494,6 +1501,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
   const attempts: CaptureAttemptSummary[] = [];
   let currentWorkers = options.initialWorkerCount;
   let missingRanges: FrameRange[] | null = null;
+  let startWith: FrameRange | undefined;
   let attempt = 0;
   let transientRetriesUsed = 0;
   let initializationRetriesUsed = 0;
@@ -1523,6 +1531,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           attempt,
           rangeStart,
           options.interleaveFrames ? options.initialWorkerCount : 1,
+          startWith,
         )
       : [
           (options.interleaveFrames ? distributeFramesInterleaved : distributeFrames)(
@@ -1753,7 +1762,9 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
           },
         );
         currentWorkers = 1;
-        missingRanges = stoppedWorkerFirst(remaining, error, rangeStart);
+        missingRanges = remaining;
+        // A page stuck for good then fails before the other missing frames are redone.
+        startWith = stoppedWorkerFrames(error);
         attempt++;
         continue;
       }

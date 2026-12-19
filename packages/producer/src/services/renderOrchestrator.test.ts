@@ -515,6 +515,17 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     vi.mocked(mergeWorkerFrames).mockReset();
   });
 
+  const landFrames = (
+    framesDir: string,
+    task: { startFrame: number; endFrame: number; frameStride?: number },
+    rangeStart = 0,
+  ) => {
+    for (let frame = task.startFrame; frame < task.endFrame; frame += task.frameStride ?? 1) {
+      const name = formatCaptureFrameName(frame - rangeStart, "jpg");
+      writeFileSync(join(framesDir, name), "captured-frame");
+    }
+  };
+
   /** Four workers of six frames each are stopped halfway; the batches after that capture what they are given. */
   async function capture(
     firstStop: Error,
@@ -523,6 +534,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
       workers: number;
       allowRetry: boolean;
       rangeStart?: number;
+      interleaveFrames?: boolean;
       onCall?: (call: number, tasks: unknown[]) => void;
     } = { workers: 4, allowRetry: true },
   ) {
@@ -536,10 +548,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
       pool.onCall?.(call, tasks);
       for (const task of tasks) {
         const end = call === 1 ? task.startFrame + 3 : task.endFrame;
-        for (let frame = task.startFrame; frame < end; frame++) {
-          const name = formatCaptureFrameName(frame - (pool.rangeStart ?? 0), "jpg");
-          writeFileSync(join(framesDir, name), "captured-frame");
-        }
+        landFrames(framesDir, { ...task, endFrame: end }, pool.rangeStart);
       }
       if (call === 1) throw firstStop;
       return [];
@@ -553,6 +562,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
         initialWorkerCount: pool.workers,
         allowRetry: pool.allowRetry,
         frameRangeStart: pool.rangeStart,
+        interleaveFrames: pool.interleaveFrames,
         frameExt: "jpg",
         captureOptions: {} as CaptureOptions,
         createBeforeCaptureHook: () => null,
@@ -678,22 +688,21 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     );
   });
 
-  // Guards: a page stuck for good redoing every other missing frame before it fails again.
-  it("starts the one-browser retry at the busy worker's frames", async () => {
-    const worker = new CaptureFailure({
-      kind: "authoring",
-      message: "busy",
-      cause: new PageScriptBusyError(45_000),
-      workerDiagnostics: [
-        { workerId: 1, framesCaptured: 0, startFrame: 110, endFrame: 112, lines: [] },
-      ],
-    });
-    const busy = new CaptureFailure({
+  const busyWorker = (startFrame: number, endFrame: number) =>
+    new CaptureFailure({
       kind: "authoring",
       message: "[Parallel] Capture failed: Worker 1: busy",
-      cause: worker,
+      cause: new CaptureFailure({
+        kind: "authoring",
+        message: "busy",
+        cause: new PageScriptBusyError(45_000),
+        workerDiagnostics: [{ workerId: 1, framesCaptured: 0, startFrame, endFrame, lines: [] }],
+      }),
     });
-    const { outcome, retryBatches } = await capture(busy, undefined, {
+
+  // Guards: a page stuck for good redoing every other missing frame before it fails again.
+  it("starts the one-browser retry at the busy worker's frames", async () => {
+    const { outcome, retryBatches } = await capture(busyWorker(110, 112), undefined, {
       workers: 4,
       allowRetry: true,
       rangeStart: 100,
@@ -707,6 +716,23 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
       [115, 118],
       [121, 124],
     ]);
+  });
+
+  // Guards: a retry that loses the frames of workers before the busy one when workers take frames in turn.
+  it("captures every frame again when workers take frames in turn, the busy worker's first", async () => {
+    const busy = busyWorker(101, 124);
+    const { outcome, retryBatches } = await capture(busy, undefined, {
+      workers: 4,
+      allowRetry: true,
+      rangeStart: 100,
+      interleaveFrames: true,
+      onCall: (call) => {
+        if (call === 1) throw busy;
+      },
+    });
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches.map(([task]) => task?.[0])).toEqual([101, 100, 102, 103]);
   });
 
   it("does not retry a page busy alone in a later batch of a retry", async () => {
@@ -2451,6 +2477,33 @@ describe("capture calibration safeguards", () => {
 });
 
 describe("adaptive missing-frame retry helpers", () => {
+  // Guards: putting the busy worker's frames first losing or repeating a frame, with either way of sharing frames.
+  it.each([0, 1, 2, 3])("covers each missing frame once with worker %s's first", (busy) => {
+    const missing = [
+      { startFrame: 0, endFrame: 9 },
+      { startFrame: 11, endFrame: 24 },
+    ];
+    const wanted = Array.from({ length: 24 }, (_, f) => f).filter((f) => f !== 9 && f !== 10);
+    for (const stride of [1, 4]) {
+      const own =
+        stride === 1
+          ? { startFrame: 100 + busy * 6, endFrame: 106 + busy * 6 }
+          : { startFrame: 100 + busy, endFrame: 124 };
+      const tasks = buildMissingFrameRetryBatches(missing, 1, "/w", 1, 100, stride, own).flat();
+      const captured = tasks.flatMap((task) => {
+        const frames: number[] = [];
+        for (let f = task.startFrame; f < task.endFrame; f += stride) frames.push(f - 100);
+        return frames;
+      });
+      expect(wanted.filter((f) => !captured.includes(f))).toEqual([]);
+      expect(new Set(captured).size).toBe(captured.length);
+      const ownFrames = wanted.filter((f) =>
+        stride === 1 ? Math.floor(f / 6) === busy : f % 4 === busy,
+      );
+      expect(captured[0]).toBe(ownFrames[0]);
+    }
+  });
+
   const tempDirs: string[] = [];
 
   afterEach(() => {

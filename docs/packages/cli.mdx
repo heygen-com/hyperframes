@@ -2422,7 +2422,7 @@ does not.
   task longer than the limit (a very long seek, a huge layout) fails the same
   way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off or a whole
   number of ms of at least 5000. A shorter capture stall window
-  (`HF_DE_STALL_MS`, 60 s by default) applies first. A BeginFrame render whose
+  (`HF_DE_STALL_MS`, 60 s by default) can apply first. A BeginFrame render whose
   first frame never lands can retry before this limit. The failure output names
   where the script was stuck, as `page script busy in:` and up to five frames of
   `script:line:column`, the innermost first: `hf:<name>` is a script HyperFrames
