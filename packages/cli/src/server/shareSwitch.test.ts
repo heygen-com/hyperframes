@@ -3,6 +3,7 @@ import { AuthError } from "../auth/errors.js";
 
 const auth = vi.hoisted(() => ({
   source: "file_json",
+  outranks: false,
   effective: { access_token: "old-access", loginId: "login-old" },
   bound: "team2",
   flow: vi.fn(),
@@ -11,6 +12,7 @@ const auth = vi.hoisted(() => ({
 }));
 vi.mock("../auth/resolver.js", () => ({
   resolveCredential: async () => ({ type: "oauth", source: auth.source, ...auth.effective }),
+  outranksSignIn: () => auth.outranks,
 }));
 vi.mock("../auth/store.js", () => ({
   readStoreSnapshotOrCorrupt: async () => ({
@@ -38,6 +40,7 @@ const { signInToWorkspace } = await import("./shareSwitch.js");
 
 beforeEach(() => {
   auth.source = "file_json";
+  auth.outranks = false;
   auth.effective = { access_token: "old-access", loginId: "login-old" };
   auth.bound = "team2";
   for (const spy of [auth.flow, auth.save, auth.discard]) spy.mockReset();
@@ -101,7 +104,7 @@ it("keeps the old login and hands the new one back when it is for another worksp
 });
 
 it("opens no sign-in when a credential from the environment would still win", async () => {
-  auth.source = "env_oauth";
+  auth.outranks = true;
 
   await expect(signInToWorkspace("team2")).rejects.toMatchObject({
     code: "workspace_not_switched",

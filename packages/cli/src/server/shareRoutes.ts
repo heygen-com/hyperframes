@@ -142,8 +142,10 @@ export function mountShareRoutes(
       if (job?.state === "running" && progress) job.step = progress.step;
     }),
   );
+  const startedHere = (token: string) =>
+    loginToken === token && job && (job.state !== "done" || job.result === null) ? job : null;
   const visibleJob = async (token: string) => {
-    if (loginToken === token && job && (job.state !== "done" || job.result === null)) return job;
+    if (startedHere(token)) return job;
     const session = sessions.get(token);
     if (!session) return null;
     const key = shareSessionKey(await (await session.get()).checkSession());
@@ -231,10 +233,7 @@ export function mountShareRoutes(
       return c.json(
         {
           ...(await presentError(error, c.req.header("x-hyperframes-share-csrf")!)),
-          job:
-            loginToken === c.req.header("x-hyperframes-share-csrf") && job && job.state !== "done"
-              ? job
-              : null,
+          job: startedHere(c.req.header("x-hyperframes-share-csrf")!),
         },
         400,
       );

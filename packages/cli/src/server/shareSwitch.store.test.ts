@@ -4,6 +4,7 @@ import { clearOAuth, readStore } from "../auth/store.js";
 
 const inAnHour = () => new Date(Date.now() + 3_600_000).toISOString();
 const browser = vi.hoisted(() => ({
+  opened: 0,
   whileOpen: async () => {},
   whileChecking: async () => {},
   discard: vi.fn(async () => "revoked" as const),
@@ -11,6 +12,7 @@ const browser = vi.hoisted(() => ({
 vi.mock("../auth/oauth.js", async (original) => ({
   ...(await original<typeof import("../auth/oauth.js")>()),
   startAuthorizationCodeFlow: async () => {
+    browser.opened += 1;
     await browser.whileOpen();
     return {
       tokens: { access_token: "new-access", refresh_token: "new-refresh", expires_at: inAnHour() },
@@ -33,6 +35,7 @@ let restore = async () => {};
 beforeEach(async () => {
   restore = (await setupTempAuthEnv("hf-share-switch-")).restore;
   await writeStore({ oauth: { access_token: "old-access", expires_at: inAnHour() } });
+  browser.opened = 0;
   browser.whileOpen = async () => {};
   browser.whileChecking = async () => {};
   browser.discard.mockClear();
@@ -70,4 +73,23 @@ it("keeps a sign-out made while the switch checked the workspace", async () => {
   });
   expect(await savedAccess()).toBeUndefined();
   expect(browser.discard).toHaveBeenCalledOnce();
+});
+
+it("switches past a key set in the shell, which a sign-in outranks", async () => {
+  await writeStore({});
+  process.env["HEYGEN_API_KEY"] = "shell-key";
+
+  await signInToWorkspace("team2");
+  expect(browser.opened).toBe(1);
+  expect(await savedAccess()).toBe("new-access");
+});
+
+it("opens no sign-in while an access token set for Studio would still be used", async () => {
+  process.env["HEYGEN_ACCESS_TOKEN"] = "host-token";
+
+  await expect(signInToWorkspace("team2")).rejects.toMatchObject({
+    code: "workspace_not_switched",
+  });
+  expect(browser.opened).toBe(0);
+  expect(await savedAccess()).toBe("old-access");
 });

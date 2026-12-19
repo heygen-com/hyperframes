@@ -294,6 +294,11 @@ it("shows a saved switch to its panel, and to its other panels once they can rea
 
   const job = await finishedSwitch(app, csrf, { action: "login", space: "team2" });
   expect(job).toMatchObject({ state: "done", error: null, result: null });
+  vi.mocked(service.status).mockRejectedValueOnce(new Error("connection reset"));
+  expect((await (await request(app, "snapshot", csrf)).json()).job).toMatchObject({
+    id: job.id,
+    state: "done",
+  });
   expect((await request(app, `jobs/${job.id}`, other)).status).toBe(400);
   down = false;
   expect(await (await request(app, `jobs/${job.id}`, other)).json()).toMatchObject({

@@ -95,6 +95,12 @@ async function resolveFromSources(opts: ResolveOptions): Promise<ResolvedCredent
   return await fromStore(now, shellKey, projectKey);
 }
 
+export function outranksSignIn(credential: ResolvedCredential): boolean {
+  if (credential.source === "env_oauth" || heygenApiBase().gateway) return true;
+  const name = credential.type === "api_key" ? envCredentialVar(credential.source) : undefined;
+  return name !== undefined && projectEnvDir(name) === undefined && loginRefreshFailed;
+}
+
 async function fromStore(
   now: Date,
   shellKey: ApiKeyCredential | undefined,
