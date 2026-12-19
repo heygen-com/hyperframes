@@ -388,6 +388,7 @@ export class ArtifactTransaction {
       assertReadableNonEmptyFile(path);
     }
     if (expected.probeTarget !== undefined) {
+      // HLS reports no frame count, so there is no missing frame to pass on.
       await this.assertArtifactDuration(
         expected,
         join(this.stagingPath, expected.probeTarget),

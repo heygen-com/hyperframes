@@ -3,6 +3,8 @@ import { runFfprobe } from "@hyperframes/engine";
 /** Which frame a video one short of the plan lacks. */
 export type MissingFrame = "last" | "earlier" | "unknown";
 
+const TAIL_CHARS = 4096;
+
 /** Told by where the final packet sits: at its planned place, an earlier one is gone; one place before it, the last. */
 export async function findMissingFrame(
   videoPath: string,
@@ -13,13 +15,20 @@ export async function findMissingFrame(
   try {
     const stdout = await runFfprobe(
       videoPath,
-      ["-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0"],
+      [
+        ...["-select_streams", "v:0", "-of", "csv=p=0"],
+        ...["-show_entries", "packet=pts_time:stream=start_time"],
+      ],
       signal,
-      { retainTail: true, maxChars: 4096 },
+      { retainTail: true, maxChars: TAIL_CHARS },
     );
-    // The first line may be cut partway, so it is left out. B-frames put the latest time a few lines up.
-    const times = stdout.trim().split("\n").slice(1).map(parseFloat).filter(Number.isFinite);
-    const finalIndex = Math.round(Math.max(...times) * fps);
+    const lines = stdout.trim().split("\n");
+    // A full tail may start partway through a number: 15.133333 would read as 133333.
+    if (stdout.length >= TAIL_CHARS) lines.shift();
+    // The stream's start follows the packets. B-frames put the latest time a few lines up.
+    const times = lines.map(parseFloat);
+    const start = times.pop() || 0;
+    const finalIndex = Math.round((Math.max(...times.filter(Number.isFinite)) - start) * fps);
     if (finalIndex === plannedFrames - 1) return "earlier";
     return finalIndex === plannedFrames - 2 ? "last" : "unknown";
   } catch {

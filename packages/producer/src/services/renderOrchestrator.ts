@@ -6510,7 +6510,7 @@ async function executeRenderPipeline(input: {
         countedFrames: captureTotalFrames - 1,
         missingFrame,
         encoder: videoEncoder?.codec,
-        framesFrom: captureObservability.useStreamingEncode ? "stream" : "files",
+        capturePath: captureObservability.capturePath,
       });
     }
     await commitArtifactTransaction(artifactTransaction, () => {
