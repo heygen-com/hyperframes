@@ -63,6 +63,11 @@ function needsRewrite(val: string): boolean {
  */
 export type AssetExists = (projectRelativePath: string) => boolean;
 
+// `%5C` decodes to a backslash, a separator on Windows that the posix clamp misses; Windows drops trailing dots and spaces.
+function hidesParentSegment(name: string): boolean {
+  return name.includes("\\") && name.split(/[\\/]/).some((segment) => /^\.\.[. ]*$/.test(segment));
+}
+
 /**
  * Rewrite a single relative path from a sub-composition's context to the
  * project root context.
@@ -85,7 +90,8 @@ export function rewriteAssetPath(
   const { basePath, suffix } = splitUrlSuffix(relativePath);
   const slashed = basePath.replace(/\\/g, "/");
   if (!slashed || slashed.startsWith("/")) return relativePath;
-  const filePath = decodeWellFormedEscapes(slashed);
+  const decoded = decodeWellFormedEscapes(slashed);
+  const filePath = hidesParentSegment(decoded) ? slashed : decoded;
   const siblingOf = (name: string) => resolve("/", join(compDir, name)).slice(1);
   const sibling = needsRewrite(filePath)
     ? siblingOf(filePath)
