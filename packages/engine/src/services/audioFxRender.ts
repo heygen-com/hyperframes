@@ -217,33 +217,32 @@ export function readWav(path: string): WavData {
   }
   const { format, channels, sampleRate, bits, data } = readWavChunks(buf);
   if (!data) throw new AudioFxRenderError(`WAV has no data chunk: ${path}`, false);
-  return {
-    samples: decodeSamples(data, format, bits, path),
-    sampleRate,
-    channels,
-    float: format === 3 && bits === 32,
-  };
+  const samples = new Float32Array(Math.floor(data.length / (bits / 8)));
+  decodeInto([samples], 0, data, format, bits, path);
+  return { samples, sampleRate, channels, float: format === 3 && bits === 32 };
 }
 
-/** Interleaved samples as floats, for the two formats the mixer emits upstream. */
-function decodeSamples(data: Buffer, format: number, bits: number, path: string): Float32Array {
-  if (format === 3 && bits === 32) {
-    const n = Math.floor(data.length / 4);
-    // A Float32Array view demands a 4-aligned offset, and chunk layouts that put
-    // `data` on an odd boundary (an 18-byte fmt plus a fact chunk, which
-    // ffmpeg's pcm_f32le writes) would otherwise throw RangeError. Copy then.
-    if (data.byteOffset % 4 === 0) return new Float32Array(data.buffer, data.byteOffset, n);
-    const copied = new Float32Array(n);
-    for (let i = 0; i < n; i++) copied[i] = data.readFloatLE(i * 4);
-    return copied;
+/** Decode an interleaved payload into `planes` from `frame` on, from either format the mixer emits upstream; one plane takes the samples as the file interleaves them. */
+function decodeInto(
+  planes: readonly Float32Array[],
+  frame: number,
+  data: Buffer,
+  format: number,
+  bits: number,
+  path: string,
+): void {
+  const float = format === 3 && bits === 32;
+  if (!float && !(format === 1 && bits === 16)) {
+    throw new AudioFxRenderError(`Unsupported WAV format ${format}/${bits}-bit: ${path}`, false);
   }
-  if (format === 1 && bits === 16) {
-    const n = Math.floor(data.length / 2);
-    const out = new Float32Array(n);
-    for (let i = 0; i < n; i++) out[i] = data.readInt16LE(i * 2) / 32768;
-    return out;
-  }
-  throw new AudioFxRenderError(`Unsupported WAV format ${format}/${bits}-bit: ${path}`, false);
+  const width = float ? 4 : 2;
+  const stride = planes.length * width;
+  const frames = Math.floor(data.length / stride);
+  planes.forEach((plane, c) => {
+    for (let i = 0, at = c * width; i < frames; i++, at += stride) {
+      plane[frame + i] = float ? data.readFloatLE(at) : data.readInt16LE(at) / 32768;
+    }
+  });
 }
 
 function wavHeader(bytes: number, sampleRate: number, channels: number, float: boolean): Buffer {
@@ -265,20 +264,32 @@ function wavHeader(bytes: number, sampleRate: number, channels: number, float: b
   return buf;
 }
 
-function encodeSamples(samples: Float32Array, float: boolean): Buffer {
-  const n = samples.length;
-  const buf = Buffer.alloc(n * (float ? 4 : 2));
-  for (let i = 0; i < n; i++) {
-    if (float) {
-      buf.writeFloatLE(samples[i] ?? 0, i * 4);
-      continue;
-    }
-    // Clamp before scaling: a limiter set to 0 dB or a resonant filter can push
-    // past full scale, and wrapping would turn that into a click.
-    const v = Math.max(-1, Math.min(1, samples[i] ?? 0));
-    buf.writeInt16LE(Math.round(v * 32767), i * 2);
+/** Frames per slice when PCM moves between a file and planes, so no full-length byte buffer exists. */
+const SLICE_FRAMES = 64 * 1024;
+
+/** Interleave `planes` onto `fd` as PCM, a slice at a time, and return the bytes written; one plane of already-interleaved samples is copied as it is. */
+function appendPlanes(fd: number, planes: readonly Float32Array[], float: boolean): number {
+  const width = float ? 4 : 2;
+  const stride = planes.length * width;
+  const frames = planes[0]?.length ?? 0;
+  const buf = Buffer.alloc(Math.min(frames, SLICE_FRAMES) * stride);
+  for (let from = 0; from < frames; from += SLICE_FRAMES) {
+    const to = Math.min(frames, from + SLICE_FRAMES);
+    planes.forEach((plane, c) => {
+      for (let i = from, at = c * width; i < to; i++, at += stride) {
+        if (float) {
+          buf.writeFloatLE(plane[i] ?? 0, at);
+          continue;
+        }
+        // Clamp before scaling: a limiter set to 0 dB or a resonant filter can push
+        // past full scale, and wrapping would turn that into a click.
+        const v = Math.max(-1, Math.min(1, plane[i] ?? 0));
+        buf.writeInt16LE(Math.round(v * 32767), at);
+      }
+    });
+    writeFileSync(fd, buf.subarray(0, (to - from) * stride));
   }
-  return buf;
+  return frames * stride;
 }
 
 /**
@@ -305,8 +316,17 @@ export function writeWav(
   channels = 1,
   float = false,
 ): void {
-  const body = encodeSamples(samples, float);
-  const buf = Buffer.concat([wavHeader(body.length, sampleRate, channels, float), body]);
+  writeWavPlanes(path, [samples], sampleRate, float, channels);
+}
+
+function writeWavPlanes(
+  path: string,
+  planes: readonly Float32Array[],
+  sampleRate: number,
+  float: boolean,
+  channels = planes.length,
+): void {
+  const frames = planes[0]?.length ?? 0;
   // lgtm[js/insecure-temporary-file] — `path` is always inside a directory the
   // caller made with `mkdtempSync`, never a name assembled directly under
   // `tmpdir()`. Both routes here are covered: the browser host page writes into
@@ -318,50 +338,29 @@ export function writeWav(
   // symlinked by another user — which is the attack this rule is about. CodeQL
   // flags it because the dataflow reaches `tmpdir()` without seeing the mkdtemp
   // in between.
-  writeFileSync(path, buf);
-}
-
-/** Split an interleaved buffer into one array per channel, keeping stereo width as preview does. */
-function deinterleave(samples: Float32Array, channels: number): Float32Array[] {
-  if (channels <= 1) return [samples];
-  const frames = Math.floor(samples.length / channels);
-  const out = Array.from({ length: channels }, () => new Float32Array(frames));
-  for (let i = 0; i < frames; i++) {
-    for (let c = 0; c < channels; c++) {
-      (out[c] as Float32Array)[i] = samples[i * channels + c] ?? 0;
-    }
+  const fd = openSync(path, "w");
+  try {
+    writeSync(fd, wavHeader(frames * planes.length * (float ? 4 : 2), sampleRate, channels, float));
+    appendPlanes(fd, planes, float);
+  } finally {
+    closeSync(fd);
   }
-  return out;
-}
-
-/** Re-interleave per-channel arrays for the WAV writer. */
-function interleave(planes: readonly Float32Array[]): Float32Array {
-  if (planes.length === 1) return planes[0] as Float32Array;
-  const frames = planes[0]?.length ?? 0;
-  const out = new Float32Array(frames * planes.length);
-  for (let i = 0; i < frames; i++) {
-    for (let c = 0; c < planes.length; c++) {
-      out[i * planes.length + c] = (planes[c] as Float32Array)[i] ?? 0;
-    }
-  }
-  return out;
 }
 
 /**
  * Bytes of PCM per CDP message.
  *
- * The whole track used to cross in a single `page.evaluate` pair — ~184 MB of
- * base64 for a 3-minute stereo 48 kHz clip, in one WebSocket frame each way.
- * puppeteer-core caps its frames at 256 MB and the browser pool does not use
- * the pipe transport, so stereo past ~8.7 minutes failed the render outright;
- * V8's max string length is a second wall not far beyond it. Chunking bounds
- * both, and bounds the peak Node-side allocation with them: the mixer renders
- * tracks concurrently, so every track's payload was live at once.
+ * A whole track in one `page.evaluate` pair is ~184 MB of base64 for a
+ * 3-minute stereo 48 kHz clip, in one WebSocket frame each way. puppeteer-core
+ * caps its frames at 256 MB and the browser pool does not use the pipe
+ * transport, and V8's max string length is a second wall not far beyond it.
+ * Chunking bounds both. Each message also passes through Node as a few strings
+ * and buffers its own size, and Node keeps that memory resident after freeing
+ * it, so a small chunk keeps the render's peak RSS small too.
  *
- * 8 MiB encodes to ~11 MB of base64. A multiple of 4, so a chunk boundary
- * never falls inside a float.
+ * A multiple of 4, so a chunk boundary never falls inside a float.
  */
-const TRANSFER_BYTES = 8 * 1024 * 1024;
+const TRANSFER_BYTES = 1024 * 1024;
 
 /** The page-side handover buffers, named off `window` so each step can find them. */
 interface AudioFxPageIo {
@@ -463,21 +462,34 @@ export function planAudioFxSegments(
   return segments;
 }
 
-function readFrames(fd: number, header: WavHeader, from: number, to: number): Float32Array {
+/** Frames `from` to `to` of `path`, one plane per channel, read a slice at a time. */
+function readFrames(
+  path: string,
+  header: WavHeader,
+  from: number,
+  to = Math.floor((header.dataBytes * 8) / (header.channels * header.bits)),
+): Float32Array[] {
   const frameBytes = (header.channels * header.bits) / 8;
-  const data = Buffer.alloc((to - from) * frameBytes);
-  for (let filled = 0; filled < data.length; ) {
-    const n = readSync(
-      fd,
-      data,
-      filled,
-      data.length - filled,
-      header.dataOffset + from * frameBytes + filled,
-    );
-    if (n === 0) break;
-    filled += n;
+  const planes = Array.from({ length: header.channels }, () => new Float32Array(to - from));
+  const buf = Buffer.alloc(Math.min(to - from, SLICE_FRAMES) * frameBytes);
+  const fd = openSync(path, "r");
+  try {
+    for (let at = from; at < to; at += SLICE_FRAMES) {
+      const data = buf.subarray(0, Math.min(to - at, SLICE_FRAMES) * frameBytes);
+      const position = header.dataOffset + at * frameBytes;
+      let filled = 0;
+      while (filled < data.length) {
+        const n = readSync(fd, data, filled, data.length - filled, position + filled);
+        if (n === 0) break;
+        filled += n;
+      }
+      data.fill(0, filled);
+      decodeInto(planes, at - from, data, header.format, header.bits, path);
+    }
+  } finally {
+    closeSync(fd);
   }
-  return decodeSamples(data, header.format, header.bits, "streamed input");
+  return planes;
 }
 
 /** A chain remembers longer than the floor: size the pre-roll to its slowest state, up to the cap. */
@@ -526,7 +538,6 @@ async function renderInSegments(
   const totalFrames = Math.floor(header.dataBytes / ((channels * header.bits) / 8));
   const gainAt = envelopeWalkerFor(options.envelope);
   const prerollSeconds = chainPrerollSeconds(chain, limits, options.trackId);
-  const inFd = openSync(inputWav, "r");
   let outFd: number | undefined;
   try {
     // Same directory rule as writeWav: the caller's mkdtemp work dir.
@@ -540,7 +551,7 @@ async function renderInSegments(
       if (options.signal?.aborted) {
         throw new AudioFxRenderError(`Audio FX cancelled for track ${options.trackId}`);
       }
-      const planes = deinterleave(readFrames(inFd, header, seg.readFrom, seg.readTo), channels);
+      const planes = readFrames(inputWav, header, seg.readFrom, seg.readTo);
       applyInputGain(planes, options.inputGain);
       const outPlanes = await renderPlanes(planes, sampleRate, chain, seg.readFrom / sampleRate);
       const rendered = outPlanes[0]?.length ?? 0;
@@ -553,13 +564,10 @@ async function renderInSegments(
         plane.subarray(skip, seg.last ? rendered : seg.keepTo - seg.readFrom),
       );
       if (gainAt) applyEnvelopeToPlanes(kept, sampleRate, gainAt, seg.keepFrom);
-      const bytes = encodeSamples(interleave(kept), float);
-      writeFileSync(outFd, bytes);
-      written += bytes.length;
+      written += appendPlanes(outFd, kept, float);
     }
     writeSync(outFd, wavHeader(written, sampleRate, channels, float), 0, 44, 0);
   } finally {
-    closeSync(inFd);
     if (outFd !== undefined) closeSync(outFd);
   }
   return gainAt !== null;
@@ -583,7 +591,7 @@ function browserSegmentRenderer(openPage: () => Promise<FxPage>): SegmentPlanesR
 
 function finalizeRenderedPlanes(
   outPlanes: Float32Array[],
-  input: WavData,
+  input: Pick<WavData, "sampleRate" | "float">,
   outputWav: string,
   options: { trackId: string; envelope?: AudioFxEnvelope },
 ): { path: string; envelopeBaked: boolean } {
@@ -592,7 +600,7 @@ function finalizeRenderedPlanes(
   }
   const gainAt = envelopeWalkerFor(options.envelope);
   if (gainAt) applyEnvelopeToPlanes(outPlanes, input.sampleRate, gainAt);
-  writeWav(outputWav, interleave(outPlanes), input.sampleRate, outPlanes.length, input.float);
+  writeWavPlanes(outputWav, outPlanes, input.sampleRate, input.float);
   return { path: outputWav, envelopeBaked: gainAt !== null };
 }
 
@@ -642,8 +650,8 @@ export async function applyAudioFxChain(
 
   // Automation is clocked from the file's own start, so a windowed render leaves it to the whole path.
   const limits = { ...DEFAULT_STREAMING_LIMITS, ...options.streaming };
-  const header = options.automation ? null : readWavHeader(inputWav);
-  const streamed = header !== null && header.dataBytes > limits.aboveBytes;
+  const header = readWavHeader(inputWav);
+  const streamed = header !== null && !options.automation && header.dataBytes > limits.aboveBytes;
 
   const inProcess = canRenderAudioFxChainInProcess(chain, options.automation);
 
@@ -695,8 +703,8 @@ export async function applyAudioFxChain(
       false,
     );
   }
-  const input = readWav(inputWav);
-  const planes = deinterleave(input.samples, input.channels);
+  if (!header) throw new AudioFxRenderError(`Not a WAV file: ${inputWav}`, false);
+  const planes = readFrames(inputWav, header, 0);
   applyInputGain(planes, options.inputGain);
   const frames = planes[0]?.length ?? 0;
   if (frames === 0) return { path: inputWav, envelopeBaked: false };
@@ -708,13 +716,13 @@ export async function applyAudioFxChain(
     }
     const outPlanes = await runInProcessPlanes(
       planes,
-      input.sampleRate,
+      header.sampleRate,
       chain,
       0,
       options.trackId,
       options.signal,
     );
-    return finalizeRenderedPlanes(outPlanes, input, outputWav, options);
+    return finalizeRenderedPlanes(outPlanes, header, outputWav, options);
   }
 
   return withFxBrowser(options, async (openPage) => {
@@ -723,12 +731,12 @@ export async function applyAudioFxChain(
       await sendPlanesToPage(page, planes);
       const outLengths = await renderPlanesInPage(
         page,
-        input.sampleRate,
+        header.sampleRate,
         chain,
         options.automation ? serializeAutomation(options.automation) : "",
       );
       const outPlanes = await readPlanesFromPage(page, outLengths);
-      return finalizeRenderedPlanes(outPlanes, input, outputWav, options);
+      return finalizeRenderedPlanes(outPlanes, header, outputWav, options);
     } finally {
       await page.close().catch(() => undefined);
     }
@@ -874,7 +882,8 @@ async function readPlaneFromPage(
   index: number,
   byteLength: number,
 ): Promise<Float32Array> {
-  const parts: Buffer[] = [];
+  const plane = new Float32Array(byteLength / 4);
+  const bytes = Buffer.from(plane.buffer);
   for (let at = 0; at < byteLength; at += TRANSFER_BYTES) {
     const b64 = (await page.evaluate(
       ([plane_index, offset, limit]: [number, number, number]) => {
@@ -896,13 +905,9 @@ async function readPlaneFromPage(
       },
       [index, at, TRANSFER_BYTES] as [number, number, number],
     )) as string;
-    parts.push(Buffer.from(b64, "base64"));
+    bytes.write(b64, at, "base64");
   }
-  // byteOffset and byteLength matter: Node pools small allocations, so a short
-  // payload decodes into an 8 KiB pool and a view over the whole ArrayBuffer
-  // would read kilobytes of unrelated memory at the wrong length.
-  const buf = Buffer.concat(parts);
-  return new Float32Array(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
+  return plane;
 }
 
 async function readPlanesFromPage(page: FxPage, outLengths: number[]): Promise<Float32Array[]> {
