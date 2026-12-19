@@ -85,7 +85,10 @@ export async function localizeWithProducer(
   const inject = await loadInjector();
   if (!inject) return html;
   try {
-    return await inject(html, { logger: fontTraceLogger() });
+    // Match the render compiler before collecting faces. Otherwise a caption set in
+    // sans-serif uses the host font in a snapshot and Inter in the rendered frame.
+    const { normalizeSystemFontPrimaryFamilies } = await import("@hyperframes/core/fonts/embed");
+    return await inject(normalizeSystemFontPrimaryFamilies(html), { logger: fontTraceLogger() });
   } catch (err) {
     const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
     if (!warnedFontLocalizationFailures.has(message)) {
