@@ -1,7 +1,7 @@
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import { trackKindOf } from "@hyperframes/parsers";
 import { expect, it } from "vitest";
-import { styleCaptionHost } from "./layout.js";
+import { captionHost } from "./layout.js";
 
 const clip = { seconds: 12, width: 1080, height: 1920 };
 const page = (rows: string[]) => `<!doctype html><html><body>
@@ -14,7 +14,7 @@ const captionCodes = new Set(["caption_track_kind_missing", "multiple_caption_tr
 
 // fails without the fix: the style's captions host carried no track kind, so timelines read it as graphics.
 it("marks a style's captions host as captions", async () => {
-  const row = styleCaptionHost("compositions/auto-captions.html", clip);
+  const row = captionHost("compositions/auto-captions.html", clip);
   const attrs = Object.fromEntries(
     [...row.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]),
   );
