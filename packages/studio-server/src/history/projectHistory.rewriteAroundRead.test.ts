@@ -204,6 +204,24 @@ it("an undo does not take a small video's arrival back when it is rewritten whil
   expect(readFileSync(video).subarray(0, 10).toString()).toBe("rewritten ");
 });
 
+describe.each([
+  ["as it dates them", 0, true],
+  ["rounded to 2 s steps, as exFAT writes through an open file", 2000, false],
+])("the proof of a read on file times %s", (_, stepMs, proven) => {
+  beforeEach(() => void (drive.stepMs = stepMs));
+
+  it(proven ? "is handed to the next process" : "is not made", async () => {
+    const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+    const video = join(first.projectDir, "take.mp4");
+    writeFileSync(video, Buffer.alloc(SIZE, 4));
+    await vi.waitFor(async () => {
+      await first.history.checkpoint();
+      expect(readOf(first.historyRoot, "take.mp4") !== undefined).toBe(proven);
+    });
+    expect(named(first.history, "take.mp4")).toBe(onDisk(video));
+  });
+});
+
 it("a rewrite right after the read, with the old modification time put back, is read again", async () => {
   const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
   const video = join(first.projectDir, "take.mp4");

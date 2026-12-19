@@ -33,7 +33,7 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
-import { provenStat } from "./provenStat.js";
+import { DriveTimes } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
 import {
@@ -533,6 +533,7 @@ function keepTargetsOfItsFiles(entry: HistoryEntry): HistoryEntry {
 
 class Engine {
   readonly dir: string;
+  readonly driveTimes: DriveTimes;
   readonly foldsCase: boolean;
   readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
@@ -624,6 +625,7 @@ class Engine {
     { folder, id, foldsCase, recorded, mount }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
+    this.driveTimes = new DriveTimes(this.dir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
@@ -1351,7 +1353,7 @@ class Engine {
     abs: string,
     whileWriting?: WhileWriting,
   ): Promise<{ hash: string; read?: string } | null> {
-    const proven = whileWriting && (await provenStat(this.dir, abs));
+    const proven = whileWriting && (await this.driveTimes.provenStat(abs));
     const hash =
       whileWriting === "leave"
         ? await this.blobs.referenceUnlessWriting(abs)

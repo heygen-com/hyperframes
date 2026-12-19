@@ -6,7 +6,7 @@ on:
   pull_request:
     paths:
       - packages/studio-server/src/history/projectHistory.ts
-      - packages/studio-server/src/history/provenStat.ts
+      - packages/studio-server/src/history/driveTimes.ts
       - packages/studio-server/src/history/trackedFiles.ts
       - packages/studio-server/src/history/blobStore.ts
       - packages/studio-server/src/history/stepWriter.ts
