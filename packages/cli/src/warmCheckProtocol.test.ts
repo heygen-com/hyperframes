@@ -5,7 +5,6 @@ import {
   Frame,
   encodeFrame,
   envDigest,
-  executableIdentity,
   frameForwarder,
   frameReader,
   parseWarmServerArgs,
@@ -146,20 +145,5 @@ describe("the warm server's command line", () => {
         "check",
         ".",
       ]);
-  });
-});
-
-// fails without the fix: a warm process kept serving with the Chrome build it started before an update.
-describe("executableIdentity", () => {
-  it("changes when the file is rewritten or replaced, and is absent for a missing file", () => {
-    const path = join(base(), "chrome");
-    writeFileSync(path, "build-1");
-    const before = executableIdentity(path);
-    expect(executableIdentity(path)).toBe(before);
-    writeFileSync(path, "build-22");
-    expect(executableIdentity(path)).not.toBe(before);
-    rmSync(path);
-    expect(executableIdentity(path)).toBeUndefined();
-    expect(executableIdentity(undefined)).toBeUndefined();
   });
 });

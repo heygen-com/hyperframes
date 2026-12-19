@@ -27,10 +27,6 @@ export function parseWarmServerArgs(argv: readonly string[]): {
   return { idleMs: Number(idleMs), command, commandArgs };
 }
 
-export function executableIdentity(path: string | undefined): string | undefined {
-  const stat = path ? statSync(path, { throwIfNoEntry: false }) : undefined;
-  return stat && [path, stat.dev, stat.ino, stat.size, stat.mtimeMs].join("\0");
-}
 const MAX_FRAME_BYTES = 64 * 1024 * 1024;
 
 export const Frame = {

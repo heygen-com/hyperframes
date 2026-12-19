@@ -27,7 +27,7 @@ import { resolveCompositionViewportFromHtml } from "../utils/compositionViewport
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { pageNavigationTimeoutMs } from "../utils/renderArgs.js";
 import { gotoWhenSent } from "./navigateForCapture.js";
-import { executableIdentity } from "../warmCheckProtocol.js";
+import { executableIdentity } from "../utils/executableIdentity.js";
 
 const SHADER_TRANSITIONS_TIMEOUT_MS = 90_000;
 const CAPTURE_SETTLE_MS = 1500;

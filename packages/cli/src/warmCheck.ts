@@ -5,11 +5,11 @@ import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { registerRootExitRequester } from "./utils/commandResult.js";
+import { executableIdentity } from "./utils/executableIdentity.js";
 import {
   Frame,
   encodeFrame,
   envDigest,
-  executableIdentity,
   frameForwarder,
   frameReader,
   keyed,
