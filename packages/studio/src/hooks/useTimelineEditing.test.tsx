@@ -911,6 +911,35 @@ describe("useTimelineEditing duration rollback on failed persist", () => {
     ctx.hook.unmount();
   });
 
+  it.each(["single", "group"])(
+    "puts the live clip back when a %s start trim is not saved",
+    async (kind) => {
+      const ctx = setupFailedPersist();
+      const automation =
+        '{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0},{"t":2,"v":1}]}]}';
+      const live = ctx.iframe.contentDocument!.getElementById("clip")!;
+      const original = { "data-start": "0", "data-duration": "2", "data-automation": automation };
+      for (const [name, value] of Object.entries(original)) live.setAttribute(name, value);
+      const read = () =>
+        Object.fromEntries(Object.keys(original).map((name) => [name, live.getAttribute(name)]));
+      const element = { ...ctx.clip, start: 0, duration: 2, automation };
+      const trimmed = { start: 1, duration: 1, playbackStart: undefined };
+      await expectPersistRollback(ctx, () => {
+        const saved =
+          kind === "single"
+            ? ctx.hook.resize(element, trimmed)
+            : ctx.hook.groupResize([{ element, ...trimmed }]);
+        expect(JSON.parse(live.getAttribute("data-automation")!).lanes[0].points).toEqual([
+          { t: 0, v: 0.5 },
+          { t: 1, v: 1 },
+        ]);
+        return saved;
+      });
+      expect(read()).toEqual(original);
+      ctx.hook.unmount();
+    },
+  );
+
   it("rolls back the store duration and live root when a delete persist fails", async () => {
     // Two clips; deleting the furthest one shrinks the content-driven duration
     // optimistically (4s -> 2s), so a failed write must roll that shrink back.

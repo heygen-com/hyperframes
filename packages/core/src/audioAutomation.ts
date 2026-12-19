@@ -642,7 +642,7 @@ export function sampleAutomationLane(
 const SHIFT_RESAMPLES = 16;
 
 /**
- * The lane as seen from `dt` seconds into the clip; below 0 the first value holds over the added time.
+ * The lane as seen from `dt` seconds into the clip, negative for before it.
  * A shaped segment (`curve`, `viaX`) cut in the middle is resampled, since its shape belongs to its left point.
  */
 export function shiftAutomationLane(
@@ -653,19 +653,27 @@ export function shiftAutomationLane(
   if (dt === 0 || lane.points.length === 0) return lane;
   const next = lane.points.findIndex((p) => p.t > dt);
   const later = next < 0 ? [] : lane.points.slice(next).map((p) => ({ ...p, t: p.t - dt }));
-  const left = next > 0 ? lane.points[next - 1] : undefined;
-  if (left?.t === dt) return { ...lane, points: [{ ...left, t: 0 }, ...later] };
-  const shaped = left !== undefined && (left.curve || left.viaX !== undefined);
-  const cut = shaped ? later[0]!.t : 0;
-  const samples = Array.from({ length: shaped ? SHIFT_RESAMPLES - 1 : 0 }, (_, k) => {
-    const t = ((k + 1) * cut) / SHIFT_RESAMPLES;
+  const left = next < 0 ? lane.points.at(-1) : lane.points[next - 1];
+  if (!left) return { ...lane, points: later };
+  if (left.t === dt) return { ...lane, points: [{ ...left, t: 0 }, ...later] };
+  const shaped = later.length > 0 && (left.curve || left.viaX !== undefined);
+  const steps = shaped ? Math.min(SHIFT_RESAMPLES, MAX_AUTOMATION_POINTS - later.length) : 1;
+  const samples = Array.from({ length: steps }, (_, k) => {
+    const t = shaped ? (k * later[0]!.t) / steps : 0;
     return { t, v: sampleAutomationLane(lane, dt + t, scale) };
   });
-  const first = { t: 0, v: sampleAutomationLane(lane, dt, scale) };
-  return { ...lane, points: [first, ...samples, ...later] };
+  return { ...lane, points: [...samples, ...later] };
 }
 
 const roundMicro = (n: number) => Math.round(n * 1e6) / 1e6;
+
+function readableChain(fxChain: string | null | undefined): HfAudioFxChain | undefined {
+  try {
+    return fxChain ? parseAudioFxChain(fxChain) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** `data-automation` for a clip whose start moved `dt` seconds later. Unreadable text stays as written. */
 export function shiftAutomationAttr(
@@ -674,9 +682,9 @@ export function shiftAutomationAttr(
   dt: number,
 ): string {
   if (dt === 0) return automation;
+  const chain = readableChain(fxChain);
   try {
     const { version, lanes } = parseAutomation(automation);
-    const chain = fxChain ? parseAudioFxChain(fxChain) : undefined;
     const shifted = lanes.map((lane) => {
       const scale = resolveAutomationRange(lane.target, chain)?.scale;
       const { points } = shiftAutomationLane(lane, dt, scale);

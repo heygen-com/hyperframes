@@ -14,17 +14,14 @@ import {
   applyTimelineResizeAttributes,
   extendRootDurationIfNeeded,
   formatTimelineAttributeNumber,
-  formatTimelineMediaOffset,
   persistTimelineBatchEdit,
   type PersistTimelineBatchChange,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
-import { HF_AUDIO_AUTOMATION_ATTR } from "@hyperframes/core/audio-automation";
-import { trimmedAutomation } from "../player/components/timelineGroupEditing";
-import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
   patchIframeDomTiming,
+  patchIframeTrim,
   syncPreviewContentDuration,
 } from "./previewTimingPatch";
 import {
@@ -121,10 +118,11 @@ function toSdkTimingChanges<T extends { element: TimelineElement }>(
   );
 }
 
-function resizeHasPlaybackStartAdjustment(change: TimelineGroupResizeChange): boolean {
+function resizeTrimsMedia(change: TimelineGroupResizeChange): boolean {
   return (
     change.playbackStart != null ||
-    (change.start !== change.element.start && change.element.playbackStart != null)
+    (change.start !== change.element.start &&
+      (change.element.playbackStart != null || change.element.automation != null))
   );
 }
 
@@ -404,22 +402,9 @@ export function useTimelineGroupEditing({
   const handleTimelineGroupResize = useCallback(
     (changes: TimelineGroupResizeChange[], options?: TimelineGroupCommitOptions) => {
       if (changes.length === 0) return Promise.resolve();
-      for (const change of changes) {
-        const liveAttrs: Array<[string, string]> = [
-          [
-            "data-start",
-            formatTimelineAttributeNumber(toAuthoredStart(change.element, change.start)),
-          ],
-          ["data-duration", formatTimelineAttributeNumber(change.duration)],
-        ];
-        if (change.playbackStart != null) {
-          const liveAttr = playbackStartAttributeForElement(change.element);
-          liveAttrs.push([liveAttr, formatTimelineMediaOffset(change.playbackStart)]);
-        }
-        const automation = trimmedAutomation(change.element, change.start);
-        if (automation) liveAttrs.push([HF_AUDIO_AUTOMATION_ATTR, automation]);
-        patchIframeDomTiming(previewIframeRef.current, change.element, liveAttrs, activeCompPath);
-      }
+      const rollbackTrims = changes.map((change) =>
+        patchIframeTrim(previewIframeRef.current, change.element, change, activeCompPath),
+      );
 
       const maxEnd = Math.max(...changes.map((change) => change.start + change.duration));
       // Snapshot the duration BEFORE the optimistic updates below so a failed
@@ -443,7 +428,7 @@ export function useTimelineGroupEditing({
             start: toAuthoredStart(change.element, change.start),
             duration: change.duration,
           })),
-          eligible: changes.every((change) => !resizeHasPlaybackStartAdjustment(change)),
+          eligible: changes.every((change) => !resizeTrimsMedia(change)),
           needsExtension,
           label: "Resize timeline clips",
           coalesceKey,
@@ -497,6 +482,7 @@ export function useTimelineGroupEditing({
       }).catch((error) => {
         // Failed persist: revert the optimistic duration readout + live root
         // alongside the gesture owner's store rollback.
+        whileShown(editQueueRef, () => rollbackTrims.forEach((rollback) => rollback()));
         whileShown(editQueueRef, rollbackDuration);
         showToast(
           getStudioSaveErrorMessage(error),

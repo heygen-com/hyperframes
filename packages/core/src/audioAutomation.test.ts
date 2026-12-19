@@ -3,6 +3,7 @@ import {
   applyCurve,
   shapeProgress,
   shiftAutomationAttr,
+  MAX_AUTOMATION_POINTS,
   fxAutomationTarget,
   gainedVolumePoints,
   HF_AUDIO_AUTOMATION_ATTR,
@@ -684,11 +685,31 @@ describe("shiftAutomationAttr", () => {
   it("holds the first value over the part a later trim adds back", () => {
     const back = shiftAutomationAttr(shiftAutomationAttr(attr(volume), null, 1), null, -1);
     expect(lanesOf(back)[0]!.points).toEqual([
-      { t: 0, v: 0.5 },
       { t: 1, v: 0.5 },
       { t: 2, v: 1 },
       { t: 6, v: 0.5 },
     ]);
+  });
+
+  it("gives a clip trimmed out and back in the lanes it had", () => {
+    const out = shiftAutomationAttr(attr(volume), null, -3);
+    expect(shiftAutomationAttr(out, null, 3)).toBe(attr(volume));
+  });
+
+  it("shifts the speed and the volume even when the effect chain is unreadable", () => {
+    expect(shiftAutomationAttr(attr(volume), "{nope", 1)).toBe(
+      shiftAutomationAttr(attr(volume), null, 1),
+    );
+  });
+
+  it("keeps the end of a full lane when it cuts a bend", () => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+      t: i,
+      v: (i % 10) / 10,
+    }));
+    const full = { target: "volume", points: [{ ...points[0]!, curve: 0.5 }, ...points.slice(1)] };
+    const shifted = lanesOf(shiftAutomationAttr(attr(full), null, 0.5))[0]!.points;
+    expect(shifted.at(-1)).toEqual({ ...points.at(-1)!, t: MAX_AUTOMATION_POINTS - 1.5 });
   });
 
   it("leaves an unreadable value and a start that did not move as written", () => {
