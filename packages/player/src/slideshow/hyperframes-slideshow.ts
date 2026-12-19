@@ -1274,7 +1274,7 @@ export class HyperframesSlideshow extends HTMLElement {
     if (!video) return false;
     if (!state.started) {
       state.started = true;
-      video.muted = this._muted || video.defaultMuted;
+      if (this._muted) video.muted = true;
       try {
         video.currentTime = 0;
       } catch {
@@ -1289,7 +1289,7 @@ export class HyperframesSlideshow extends HTMLElement {
       // Expected during the poll: AbortError (a timeline-sync seek interrupts
       // the play) and NotAllowedError (autoplay gated on a user gesture). Surface
       // anything else once — a real failure (bad src, decode) shouldn't be silent.
-      const name = err instanceof DOMException ? err.name : "";
+      const name = (err as { name?: unknown } | null)?.name;
       if (name !== "AbortError" && name !== "NotAllowedError" && !state.warned) {
         state.warned = true;
         console.warn("[hyperframes-slideshow] autoplay play() failed:", err);

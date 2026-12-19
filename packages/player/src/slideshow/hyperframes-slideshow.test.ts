@@ -987,10 +987,27 @@ describe("<hyperframes-slideshow> presenter mode", () => {
     video.replaceWith(scene);
     scene.append(video);
     vi.stubGlobal("HTMLVideoElement", class {});
-    const found = el.findSceneVideo("intro");
-    vi.unstubAllGlobals();
+    try {
+      expect(el.findSceneVideo("intro")).toBe(video);
+    } finally {
+      vi.unstubAllGlobals();
+      el.remove();
+    }
+  });
+
+  it("autoplays a slide's video without a sound the player has muted, and without a warning", async () => {
+    const { el, video, play } = makeMediaSyncedEl("presenter");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(el, "findSceneVideo").mockReturnValue(video);
+    const errorOfTheFrame = { name: "AbortError" };
+    play.mockImplementation(() => Promise.reject(errorOfTheFrame));
+    video.muted = true;
+    el.stepAutoplay("intro", { started: false, lastTime: -1, advancingTicks: 0, warned: false });
+    await tick();
     el.remove();
-    expect(found).toBe(video);
+    expect(play).toHaveBeenCalledTimes(1);
+    expect(video.muted).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("audience mode: keeps remote media muted during subsequent time sync", async () => {
