@@ -292,6 +292,11 @@ function trackFeedback(report: {
 export default defineCommand({
   meta: { name: "feedback", description: "Submit feedback about your experience" },
   args: {
+    query: {
+      type: "positional",
+      required: false,
+      description: "The search that found nothing, in the older --search-miss form; never sent",
+    },
     rating: {
       type: "string",
       // Optional: --search-miss and a lone --comment are reports with no
@@ -346,6 +351,10 @@ export default defineCommand({
     // catalog rather than scoring an experience, so it carries no rating and
     // must not land in the same number.
     if (args["search-miss"]) return reportSearchMiss(args.wanted, args.tier);
+    if (args.query !== undefined) {
+      console.error(c.error("Unexpected argument: put your words in --comment"));
+      failUsage();
+    }
 
     const comment = normalizeComment(args.comment);
     const rating = reportRating(args.rating, comment, args["file-issue"] === true);
