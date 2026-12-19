@@ -279,9 +279,10 @@ it("does not report a saved switch as failed when a read after it fails", async 
   expect(job.error).toBeNull();
 });
 
-it("keeps a saved switch visible to its panel when the reads after it fail", async () => {
+it("shows a saved switch to its panel, and to its other panels once they can read who is signed in", async () => {
   const { app, login, service } = fixture();
   const csrf = await token(app);
+  const other = await token(app);
   const identity = await service.checkSession();
   let down = true;
   login.mockImplementation(async () => switched(() => true));
@@ -291,16 +292,14 @@ it("keeps a saved switch visible to its panel when the reads after it fail", asy
     return identity;
   });
 
-  const started = await (
-    await request(app, "actions", csrf, { action: "login", space: "team2" })
-  ).json();
-  await vi.waitFor(async () =>
-    expect((await request(app, `jobs/${started.id}`, csrf)).status).not.toBe(200),
-  );
+  const job = await finishedSwitch(app, csrf, { action: "login", space: "team2" });
+  expect(job).toMatchObject({ state: "done", error: null, result: null });
+  expect((await request(app, `jobs/${job.id}`, other)).status).toBe(400);
   down = false;
-  const job = await (await request(app, `jobs/${started.id}`, csrf)).json();
-  expect(job.state).toBe("done");
-  expect(job.error).toBeNull();
+  expect(await (await request(app, `jobs/${job.id}`, other)).json()).toMatchObject({
+    id: job.id,
+    state: "done",
+  });
 });
 
 it("tries to start sharing again after a failed start", async () => {

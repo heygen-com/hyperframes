@@ -143,7 +143,7 @@ export function mountShareRoutes(
     }),
   );
   const visibleJob = async (token: string) => {
-    if (loginToken === token && job && job.state !== "done") return job;
+    if (loginToken === token && job && (job.state !== "done" || job.result === null)) return job;
     const session = sessions.get(token);
     if (!session) return null;
     const key = shareSessionKey(await (await session.get()).checkSession());
@@ -327,7 +327,6 @@ export function mountShareRoutes(
     switched: Switched | void,
   ) {
     const saved = switched ? await switched.current() : false;
-    if (switched && saved) jobOwner = switched.owner;
     current.error = saved ? null : await presentError(error, token);
     current.state = saved ? "done" : "failed";
   }
