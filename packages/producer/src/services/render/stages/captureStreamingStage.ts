@@ -1111,6 +1111,21 @@ export async function runCaptureStreamingStage(
         const stallTimer = setInterval(() => {
           if (watchdogArmed && quiet.idle(pollMs) > budget()) trip();
         }, pollMs);
+        const resumeWithWorkers = async (nextWorkers: number, why: string) => {
+          if (segmentPool) await segmentPool.abortAll();
+          else await parallelQueue.waitForInFlightWrite();
+          const from = segmentPool
+            ? "restarting from frame 0"
+            : "resuming from the first unwritten frame";
+          log.warn(`[Render] ${why}; ${from} with fewer workers.`, {
+            fromWorkers: tasks.length,
+            toWorkers: nextWorkers,
+            resumeFrom: writtenFrames,
+          });
+          workerCount = nextWorkers;
+          resumeFrom = writtenFrames;
+          if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
+        };
         const attemptSignal = input.openAttempt?.(abortSignal) ?? abortSignal;
         const cancelOrStall = () => (abortSignal?.aborted ? stallController.abort() : trip());
         if (attemptSignal?.aborted) cancelOrStall();
@@ -1196,13 +1211,19 @@ export async function runCaptureStreamingStage(
           ) {
             if (!segmentPool && parallelQueue.isWriting())
               await parallelQueue.waitForInFlightWrite();
-            throw poolFailure(
-              captureFailureBeforeClose(
-                stageOwnError ?? err,
-                segmentPool?.failedEncoder() ?? streamingEncoder,
-              ),
-              lastBrowserConsole,
+            const verdict = captureFailureBeforeClose(
+              stageOwnError ?? err,
+              segmentPool?.failedEncoder() ?? streamingEncoder,
             );
+            // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
+            if (tasks.length > 1 && verdict === err) {
+              await resumeWithWorkers(
+                1,
+                "The composition's script kept the page busy beside other browsers",
+              );
+              continue;
+            }
+            throw poolFailure(verdict, lastBrowserConsole);
           }
           const drainFailure =
             poolChoseDrainError && isPageBusyOnly(parallelDrainError) ? err : parallelDrainError;
@@ -1238,22 +1259,11 @@ export async function runCaptureStreamingStage(
           const fitWorkers =
             memoryStop && !memoryRetryUsed ? captureMemoryRetryWorkers(stop) : undefined;
           if (workerCount > 1 && fitWorkers !== undefined) {
-            if (segmentPool) {
-              await segmentPool.abortAll();
-            } else {
-              await parallelQueue.waitForInFlightWrite();
-            }
             memoryRetryUsed = true;
-            const nextWorkers = Math.min(fitWorkers, workerCount - 1);
-            log.warn(
-              segmentPool
-                ? "[Render] Capture stopped before memory ran out; restarting from frame 0 with fewer workers."
-                : "[Render] Capture stopped before memory ran out; resuming from the first unwritten frame with fewer workers.",
-              { fromWorkers: workerCount, toWorkers: nextWorkers, resumeFrom: writtenFrames },
+            await resumeWithWorkers(
+              Math.min(fitWorkers, workerCount - 1),
+              "Capture stopped before memory ran out",
             );
-            workerCount = nextWorkers;
-            resumeFrom = writtenFrames;
-            if (segmentPool) segmentPool = createSegmentPool(nextWorkers);
             continue;
           }
           if (memoryStop && memoryRetryUsed) {

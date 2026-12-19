@@ -16,6 +16,10 @@
       "type": "hyperframes:example"
     },
     {
+      "name": "path-traced-3d",
+      "type": "hyperframes:example"
+    },
+    {
       "name": "play-mode",
       "type": "hyperframes:example"
     },
@@ -53,6 +57,10 @@
     },
     {
       "name": "aurora",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "avatar-match-cut",
       "type": "hyperframes:block"
     },
     {
@@ -257,6 +265,10 @@
     },
     {
       "name": "color-wheel",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "converge-to-mark",
       "type": "hyperframes:block"
     },
     {
@@ -509,6 +521,10 @@
     },
     {
       "name": "marble",
+      "type": "hyperframes:block"
+    },
+    {
+      "name": "mark-to-wordmark",
       "type": "hyperframes:block"
     },
     {
@@ -1316,6 +1332,10 @@
       "type": "hyperframes:component"
     },
     {
+      "name": "mascot-rig",
+      "type": "hyperframes:component"
+    },
+    {
       "name": "match-cut",
       "type": "hyperframes:component"
     },
@@ -1829,6 +1849,6 @@
     }
   ],
   "catalogArtifact": {
-    "revision": "c7135c14ef25e7d5f1be39c15ffcf730e4bd7a4488ac01d59b9ecda894b09dcb"
+    "revision": "a4c4922e20e20d13eee567f745b57ad2516d3d1e43a72f9d3ed86e3fc956ad3d"
   }
 }

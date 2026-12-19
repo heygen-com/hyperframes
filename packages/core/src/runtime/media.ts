@@ -4,7 +4,13 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime, startsSoundOnlyInsideATap } from "./mediaClock";
+import {
+  hasKeptSeek,
+  isWebKit,
+  mediaElementTime,
+  seekMediaElement,
+  startsSoundOnlyInsideATap,
+} from "./mediaClock";
 import { sameInstant } from "../clipFacts";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
@@ -274,6 +280,25 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
   }
 }
 
+const fileOf = (el: HTMLMediaElement): string => el.src || el.currentSrc;
+const refusals = new WeakMap<HTMLMediaElement, { file: string; stopped: boolean }>();
+
+function noteRefusal(el: HTMLMediaElement): void {
+  firstPlayAskedAt.delete(el);
+  if (!startsSoundOnlyInsideATap() || refusals.get(el)?.file === fileOf(el)) return;
+  if (!refusals.has(el)) el.addEventListener("playing", () => refusals.delete(el), { once: true });
+  refusals.set(el, { file: fileOf(el), stopped: false });
+}
+
+// iOS loads no more of a clip it refused to start, so a film held for its data waits for nothing. Once true it
+// stays true until the clip plays: holding again as it loads would pause the player's copy, and iOS refuses again.
+export function stoppedByRefusal(el: HTMLMediaElement): boolean {
+  const refusal = refusals.get(el);
+  if (!refusal || refusal.file !== fileOf(el)) return false;
+  refusal.stopped ||= el.networkState === MEDIA_NETWORK_IDLE;
+  return refusal.stopped;
+}
+
 type Stall = "after its header" | "never started";
 
 // Safari can leave a video "loading" with no request ever sent; a slow fetch still delivers bytes (progress).
@@ -443,7 +468,7 @@ function prepareUpcomingMedia(
   try {
     // A trimmed clip seeked as it opens shows no frame and plays late, then is seeked again while it sounds.
     // Hidden preparation must not hold the visible-frame seek barrier.
-    el.currentTime = mediaElementTime(target);
+    seekMediaElement(el, target);
   } catch (err) {
     swallow("runtime.media.preseek", err);
   }
@@ -657,6 +682,7 @@ export function syncRuntimeMedia(params: {
       (!el.ended || clip.loop || isHeldVideoTail || canSeekEndedMediaBackward);
     if (isActive) {
       lastRelativeTime.set(el, relTime);
+      if (hasKeptSeek(el)) seekMediaElement(el, relTime);
       const userVol = clampVolume(params.userVolume ?? 1);
       const fallbackAuthorVolume = clampAudioGain(clip.volume ?? 1);
       const previousRuntimeVolume = lastRuntimeAppliedVolume.get(el);
@@ -914,19 +940,20 @@ export function syncRuntimeMedia(params: {
         // only exists during render).
         const skipForInjectedVideo = el.tagName === "VIDEO" && !!findInjectedRenderFrame(el);
         if (!skipForInjectedVideo) {
+          let moved = true;
           try {
-            el.currentTime = mediaElementTime(relTime);
+            moved = seekMediaElement(el, relTime);
           } catch (err) {
             swallow("runtime.media.site2", err);
           }
           if (isHeldVideoTail)
             heldTailSeekedTo.set(el, { target: relTime, landed: el.currentTime });
           else heldTailSeekedTo.delete(el);
-          if (Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
+          if (moved && Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
             seekLoadRetried.add(el);
             runtimeLoad(el);
             try {
-              el.currentTime = mediaElementTime(relTime);
+              seekMediaElement(el, relTime);
             } catch (err) {
               swallow("runtime.media.site3", err);
             }
@@ -985,7 +1012,7 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            firstPlayAskedAt.delete(el);
+            noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

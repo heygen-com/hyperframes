@@ -14,6 +14,12 @@ const BASE_HTML = `
 </div>
 `.trim();
 
+const DRAWN = BASE_HTML.replace(
+  "<p ",
+  `<svg><g data-hf-id="hf-in"><path/></g><title data-hf-id="hf-titled">t</title>
+<foreignObject><div data-hf-id="hf-html"><svg><g data-hf-id="hf-deep"><path/></g></svg></div></foreignObject></svg><p `,
+);
+
 class TestPreviewAdapter implements PreviewAdapter {
   private selectionHandlers: Array<(ids: string[]) => void> = [];
 
@@ -295,6 +301,62 @@ describe("override-set replay on open", () => {
     expect(saved).toContain("x --&gt; &lt;i&gt;y&lt;/i&gt;</text>");
     expect(saved).toContain(".a > .b{}</style>");
     expect((await openComposition(saved)).serialize()).toBe(saved);
+  });
+
+  it("keeps a group's shapes beside each other when its deletion is undone", async () => {
+    const group = '<g data-hf-id="hf-in"><circle r="1"/><rect width="2" height="2"/></g>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    const added = comp.addElement("hf-in", 2, '<g><path d="M0 0"/><circle r="3"/></g>');
+    expect(comp.getElement(added)?.children).toHaveLength(2);
+  });
+
+  // linkedom ends a style at its first "</style>", a browser reads on to the end of the section.
+  const UNLIKE = `<style><![CDATA[.a{font-family:"</style><img src=x>"}]]></style>`;
+  it.each([
+    ["a drawing in the stage", "hf-stage", `<svg viewBox="0 0 9 9">${UNLIKE}<path/></svg>`],
+    ["a group in a drawing", "hf-in", `<g>${UNLIKE}</g>`],
+    ["a group after a stray </svg>", "hf-in", `</svg><g>${UNLIKE}</g>`],
+    ["a group after a stray </svg>, two drawings deep", "hf-deep", `</svg><g>${UNLIKE}</g>`],
+    ["an element in a drawing's title", "hf-titled", "<tspan>x</tspan>"],
+  ])("refuses what a page with it would not open with: %s", async (_, parent, html) => {
+    const comp = await openComposition(DRAWN);
+    const before = comp.serialize();
+    expect(comp.can({ type: "addElement", parent, index: 0, html })).toMatchObject({
+      ok: false,
+      code: "E_INVALID_HTML",
+    });
+    expect(comp.addElement(parent, 0, html)).toBe("");
+    expect(comp.serialize()).toBe(before);
+  });
+
+  it.each([
+    ["a drawing in the stage", "hf-stage", "<svg><style><![CDATA[.a > .b{}]]></style></svg>"],
+    ["a group in a drawing", "hf-in", "<g><style>.a > .b{}</style></g>"],
+    ["a group two drawings deep", "hf-deep", "<g><style>.a > .b{}</style></g>"],
+    ["HTML in a foreignObject", "hf-html", "<div><style>/* a <b> */.a{}</style></div>"],
+  ])("adds what a page with it opens with: %s", async (_, parent, html) => {
+    const comp = await openComposition(DRAWN);
+    const id = comp.addElement(parent, 0, html);
+    expect(id).not.toBe("");
+    const opened = await openComposition(comp.serialize());
+    expect(opened.serialize()).toContain(`data-hf-id="${id}"`);
+  });
+
+  it.each([
+    ["two roots in a drawing", "hf-in", "<circle r='1'/><rect/>", ""],
+    ["two roots in the stage", "hf-stage", "<p>a</p><p>b</p>", ""],
+    ["an unclosed tag in a drawing", "hf-in", "<circle", ""],
+    ["a doctype before a shape", "hf-in", "<!DOCTYPE html><circle r='1'/>", ""],
+    ["one group with two shapes", "hf-in", "<g><circle r='1'/><rect/></g>", "g"],
+  ])("says before adding whether it can: %s", async (_, parent, html, added) => {
+    const comp = await openComposition(DRAWN);
+    expect(comp.can({ type: "addElement", parent, index: 0, html }).ok).toBe(added !== "");
+    const id = comp.addElement(parent, 0, html);
+    expect(comp.getElement(id)?.tag ?? "").toBe(added);
   });
 
   // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.

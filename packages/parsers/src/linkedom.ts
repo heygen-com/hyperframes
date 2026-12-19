@@ -78,13 +78,22 @@ const writeComment = (comment: globalThis.Comment) =>
   `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
 /** Markup set on an element is read like a page's. outerHTML and insertAdjacentHTML set it here, on a loose element. */
+const isContent = ({ nodeType }: Node): boolean => nodeType !== 10; // a doctype, which linkedom cannot move
+
 function readMarkupSetOnElements(): void {
   const native = Object.getOwnPropertyDescriptor(LinkedomElement.prototype, "innerHTML")!;
   Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
     ...native,
     set(this: Element, html: string) {
-      native.set!.call(this, html);
-      if (xmlDocuments.has(this.ownerDocument)) return;
+      const isXml = xmlDocuments.has(this.ownerDocument);
+      const drawing = isXml ? null : drawingAround(this);
+      if (drawing) {
+        const read = this.ownerDocument.createElement("div");
+        native.set!.call(read, `<${drawing}>${html}`);
+        const [wrapper, ...rest] = Array.from(read.childNodes).filter(isContent);
+        this.replaceChildren(...Array.from(wrapper!.childNodes), ...rest);
+      } else native.set!.call(this, html);
+      if (isXml) return;
       keepForeignText(this, String(html));
       readForeignText(this, String(html));
     },
@@ -189,6 +198,19 @@ export class HtmlReadUnlikeBrowserError extends Error {
     );
     this.name = "HtmlReadUnlikeBrowserError";
   }
+}
+
+function drawingAround(element: Element): string | null {
+  for (let up: Element | null = element; up; up = up.parentElement) {
+    const name = up.localName.toLowerCase();
+    if (HTML_TO_HTMLPARSER2.has(name)) return null;
+    if (FOREIGN.has(name)) return name;
+  }
+  return null;
+}
+
+export function holderUnder(parent: Element): Element {
+  return parent.ownerDocument.createElement(drawingAround(parent) ?? "div");
 }
 
 function insideForeign(node: Node, backToHtml = BACK_TO_HTML): boolean {
