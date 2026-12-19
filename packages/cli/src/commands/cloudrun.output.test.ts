@@ -82,6 +82,7 @@ beforeEach(() => {
       region: "us-central1",
       bucketName: "demo-bucket",
       serviceUrl: "https://demo.example",
+      revisionUrl: "https://r1a2b3c4d---demo.example",
       workflowId: "demo-workflow",
     }),
   );
@@ -249,7 +250,11 @@ describe("cloudrun output for people", () => {
     mkdirSync(terraformDir, { recursive: true });
     writeFileSync(join(work, "repo", "packages", "gcp-cloud-run", "Dockerfile"), "");
     adapter.getTerraformModuleDir.mockReturnValue(terraformDir);
-    adapter.spawnSync.mockReturnValue({ status: 0, stdout: `out-${ODD}`, stderr: "" });
+    adapter.spawnSync.mockImplementation((_cmd: string, args: string[]) => ({
+      status: 0,
+      stdout: args[1] === "-json" ? "{}" : `out-${ODD}`,
+      stderr: "",
+    }));
     await run({ subcommand: "deploy", project: `proj${ODD}` });
     expect(printed()).toContain(`Enabling required APIs on proj${SHOWN}`);
     expect(printed()).toContain(`us-central1-docker.pkg.dev/proj${SHOWN}/hyperframes/`);

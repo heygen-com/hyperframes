@@ -453,8 +453,9 @@ terraform -chdir="$TF_WORK_DIR" apply -input=false -auto-approve \
 
 BUCKET="$(terraform -chdir="$TF_WORK_DIR" output -raw render_bucket_name)"
 SERVICE_URL="$(terraform -chdir="$TF_WORK_DIR" output -raw service_url)"
+REVISION_URL="$(terraform -chdir="$TF_WORK_DIR" output -raw revision_url)"
 WORKFLOW_NAME="$(terraform -chdir="$TF_WORK_DIR" output -raw workflow_name)"
-echo "  bucket=$BUCKET service=$SERVICE_URL workflow=$WORKFLOW_NAME"
+echo "  bucket=$BUCKET service=$SERVICE_URL revision=$REVISION_URL workflow=$WORKFLOW_NAME"
 
 SITE_TAR="$ARTIFACT_DIR/project.tar.gz"
 tar -czf "$SITE_TAR" -C "$FIXTURE_DIR/src" .
@@ -483,6 +484,7 @@ for chunk_size in "${SIZES[@]}"; do
     PLAN_PREFIX="gs://$BUCKET/renders/smoke/$STACK_NAME/$protocol/c$chunk_size/plan/"
     ARGUMENTS="$(jq -n \
       --arg service "$SERVICE_URL" \
+      --arg revision "$REVISION_URL" \
       --arg project_uri "$PROJECT_GCS" \
       --arg plan_prefix "$PLAN_PREFIX" \
       --arg output_uri "$OUTPUT_GCS" \
@@ -491,6 +493,7 @@ for chunk_size in "${SIZES[@]}"; do
       --argjson chunk_size "$chunk_size" \
       '{
         ServiceUrl: $service,
+        RevisionUrl: $revision,
         ProjectGcsUri: $project_uri,
         PlanOutputGcsPrefix: $plan_prefix,
         OutputGcsUri: $output_uri,

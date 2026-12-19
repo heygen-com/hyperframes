@@ -55,6 +55,7 @@ function opts(executions: ExecutionsClientLike) {
     location: "us-central1",
     workflowId: "hyperframes-render",
     serviceUrl: "https://render-abc.run.app",
+    revisionUrl: "https://r1a2b3c4d---render-abc.run.app",
     renderId: "hf-render-fixed",
     executions,
   };
@@ -102,6 +103,7 @@ describe("renderToCloudRun", () => {
       PlanOutputGcsPrefix: "gs://b/renders/hf-render-fixed/",
       OutputGcsUri: "gs://b/renders/hf-render-fixed/output.mp4",
       ServiceUrl: "https://render-abc.run.app",
+      RevisionUrl: "https://r1a2b3c4d---render-abc.run.app",
       Config: config,
       PlanProtocol: "v2",
     });
@@ -124,6 +126,14 @@ describe("renderToCloudRun", () => {
     await expect(renderToCloudRun({ ...opts(fake), serviceUrl: "" })).rejects.toThrow(
       /serviceUrl is required/,
     );
+  });
+
+  it("requires revisionUrl, so no render runs on whatever is deployed at each call", async () => {
+    const fake = new FakeExecutions();
+    await expect(renderToCloudRun({ ...opts(fake), revisionUrl: "" })).rejects.toThrow(
+      /revisionUrl is required/,
+    );
+    expect(fake.lastArgument).toBeNull();
   });
 
   it("requires a siteHandle or projectDir", async () => {

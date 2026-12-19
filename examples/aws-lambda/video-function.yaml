@@ -104,8 +104,23 @@ Resources:
         - Key: HyperFramesComponent
           Value: lambda-renderer
 
+  # The state machine calls this version, so a render keeps calling the image it started on.
+  # A version is published once per distinct Description, so the Description names every input that
+  # reaches the function; the old versions stay for renders still running on them.
+  Version:
+    Type: AWS::Lambda::Version
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      FunctionName: !Ref Function
+      Description: !Sub
+        - "${Digest} memory=${MemorySize} timeout=${Timeout} bucket=${RenderBucket} reserved=${ReservedConcurrency}"
+        - Digest: !Select [1, !Split ["@", !Ref ImageUri]]
+
 Outputs:
   FunctionArn:
     Value: !GetAtt Function.Arn
+  FunctionVersionArn:
+    Value: !Ref Version
   FunctionName:
     Value: !Ref Function

@@ -91,6 +91,7 @@ const handle = await renderToCloudRun({
   location: "us-central1",
   workflowId: "hyperframes-render",
   serviceUrl: "https://hyperframes-render-abc.us-central1.run.app",
+  revisionUrl: "https://r1a2b3c4d---hyperframes-render-abc.us-central1.run.app",
 });
 
 let progress = await getRenderProgress({ executionName: handle.executionName });
@@ -112,6 +113,23 @@ without requiring a protocol option.
   the same package version before upgrading the application SDK. Older
   workflows may lack the Plan v2-only request and locator contract.
 </Warning>
+
+### Deploys during a render
+
+One render calls one revision of the service from plan to assemble. Every
+`terraform apply` that changes the service deploys a new revision and gives it
+a tag, and `renderToCloudRun` takes the tag URL of the revision to use as
+`revisionUrl` (Terraform output `revision_url`). The workflow posts every step
+to it, so a deploy only reaches renders that start after it. `serviceUrl`
+(output `service_url`) stays the untagged URL: it is the audience of the ID
+token, which Cloud Run does not accept for a tag URL.
+
+Earlier revisions keep their tag URL only while they are listed in the
+`retained_revisions` variable. `hyperframes cloudrun deploy` keeps the three
+before the new one, and stops before `terraform apply` when it cannot read them
+from `terraform output -json`. If you apply the module yourself, pass the ids from the
+previous apply's `tagged_revision_ids` output, or a render that started before
+the deploy fails when its next call finds no revision at its URL.
 
 Pass `projectDir` for one-shot uploads, or call `deploySite()` separately and reuse the returned site handle across many renders.
 

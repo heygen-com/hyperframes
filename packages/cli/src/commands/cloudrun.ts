@@ -88,6 +88,8 @@ interface StackState {
   region: string;
   bucketName: string;
   serviceUrl: string;
+  /** Tag URL of the revision the last deploy made; every render calls it. */
+  revisionUrl: string;
   workflowId: string;
 }
 
@@ -294,7 +296,7 @@ function readState(args: Record<string, unknown>): StackState {
   }
   const merged: Partial<StackState> = { ...base, ...stripUndefined(overrides) };
   const missing = (
-    ["projectId", "region", "bucketName", "serviceUrl", "workflowId"] as const
+    ["projectId", "region", "bucketName", "serviceUrl", "revisionUrl", "workflowId"] as const
   ).filter((k) => !merged[k]);
   if (missing.length > 0) {
     console.error(
@@ -415,7 +417,13 @@ async function runDeploy(args: Record<string, unknown>): Promise<void> {
   run("terraform", ["init", "-input=false"], { cwd: tfDir });
   run(
     "terraform",
-    ["apply", "-input=false", "-auto-approve", ...machineVars(args, project, region, image)],
+    [
+      "apply",
+      "-input=false",
+      "-auto-approve",
+      ...machineVars(args, project, region, image),
+      ...retainedRevisionVars(tfDir),
+    ],
     { cwd: tfDir },
   );
 
@@ -424,6 +432,7 @@ async function runDeploy(args: Record<string, unknown>): Promise<void> {
     region,
     bucketName: capture("terraform", ["output", "-raw", "render_bucket_name"], { cwd: tfDir }),
     serviceUrl: capture("terraform", ["output", "-raw", "service_url"], { cwd: tfDir }),
+    revisionUrl: capture("terraform", ["output", "-raw", "revision_url"], { cwd: tfDir }),
     workflowId: capture("terraform", ["output", "-raw", "workflow_name"], { cwd: tfDir }),
   };
   writeState(state);
@@ -431,6 +440,7 @@ async function runDeploy(args: Record<string, unknown>): Promise<void> {
     `${c.accent("✓ deployed.")} bucket=${terminalText(state.bucketName)} workflow=${terminalText(state.workflowId)}`,
   );
   console.log(`  service=${terminalText(state.serviceUrl)}`);
+  console.log(`  revision=${terminalText(state.revisionUrl)}`);
   console.log(
     `  Next: ${c.accent("hyperframes cloudrun render ./my-project --width 1920 --height 1080 --wait")}`,
   );
@@ -465,6 +475,39 @@ function machineVars(
   if (maxInstances !== undefined) vars.push("-var", `max_instances=${maxInstances}`);
   if (timeout !== undefined) vars.push("-var", `request_timeout_seconds=${timeout}`);
   return vars;
+}
+
+const RETAINED_REVISIONS = 3;
+
+/**
+ * Keeps the tag URLs of the revisions the last deploys made, so a render that started before this
+ * deploy can finish on its revision. A first deploy, or a module from before revision tags, has none.
+ */
+export function retainedRevisionVars(tfDir: string): string[] {
+  const stop = (why: string) =>
+    new Error(
+      `[cloudrun deploy] cannot read the revisions of the last deploy (${why}); stopping before terraform apply so running renders keep their revision.`,
+    );
+  const res = spawnSync("terraform", ["output", "-json"], { encoding: "utf8", cwd: tfDir });
+  assertStarted("terraform", res);
+  if (res.status !== 0) throw stop(`\`terraform output -json\` failed: ${res.stderr}`);
+  let outputs: unknown;
+  try {
+    outputs = JSON.parse(res.stdout);
+  } catch {
+    throw stop("`terraform output -json` did not print JSON");
+  }
+  if (typeof outputs !== "object" || outputs === null || Array.isArray(outputs)) {
+    throw stop("`terraform output -json` did not print an object");
+  }
+  if (!("tagged_revision_ids" in outputs)) return [];
+  const entry: unknown = outputs.tagged_revision_ids;
+  const ids = typeof entry === "object" && entry !== null && "value" in entry ? entry.value : null;
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string")) {
+    throw stop("tagged_revision_ids is not a list of revision ids");
+  }
+  const kept = ids.slice(0, RETAINED_REVISIONS);
+  return kept.length > 0 ? ["-var", `retained_revisions=${JSON.stringify(kept)}`] : [];
 }
 
 /** Walk up from the terraform dir to find the repo root (the one with the Dockerfile context). */
@@ -580,6 +623,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
     location: state.region,
     workflowId: state.workflowId,
     serviceUrl: state.serviceUrl,
+    revisionUrl: state.revisionUrl,
     renderId: args["render-id"] as string | undefined,
     outputKey: args["output-key"] as string | undefined,
   } as Parameters<typeof renderToCloudRun>[0]);
@@ -731,6 +775,7 @@ async function runRenderBatch(args: Record<string, unknown>): Promise<void> {
             location: state.region,
             workflowId: state.workflowId,
             serviceUrl: state.serviceUrl,
+            revisionUrl: state.revisionUrl,
             outputKey: entry.outputKey,
           } as Parameters<typeof renderToCloudRun>[0]);
           return { outputKey: entry.outputKey, executionName: handle.executionName };

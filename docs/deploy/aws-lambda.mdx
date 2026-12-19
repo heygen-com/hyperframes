@@ -68,6 +68,11 @@ unreserved Lambda concurrency when it plans, and runs up to 90% of it at once
 plan logs the number it chose. Pass `--concurrency=N` to reserve `N` executions
 for the function instead; every render then runs at most `N` chunks at once.
 
+Deploys and running renders: the state machine calls a published Lambda version, so a render that
+started before a deploy finishes on the version it started on, and a deploy only affects renders that
+start after it. The stack keeps every version it publishes; delete the ones no running render can
+use, since each counts against the account's Lambda code storage.
+
 Upgrading: redeploying an existing stack without `--concurrency` keeps the
 reservation it already has, and `deploy` prints it. Stacks deployed by earlier
 CLI versions reserved 8 by default, so they stay at 8 until you pass

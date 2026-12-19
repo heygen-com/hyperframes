@@ -106,7 +106,7 @@ export async function runDeploy(args: Partial<DeployArgs> = {}): Promise<void> {
     deployedAt: new Date().toISOString(),
   });
 
-  warmVideoFunction(outputs.videoFunctionName, resolved);
+  warmVideoFunction(outputs.videoFunctionVersionArn ?? outputs.videoFunctionName, resolved);
   reportReservedConcurrency(outputs.reservedConcurrency, resolved);
 
   console.log();
