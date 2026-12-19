@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect } from "vitest";
@@ -17,6 +25,14 @@ export const refused = (reason: RefusalReason, text: string) => ({
   reason,
   message: expect.stringContaining(text),
 });
+
+export function statCacheOf(historyRoot: string): string {
+  const home = readdirSync(historyRoot, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(historyRoot, entry.name))
+    .find((dir) => readdirSync(dir).includes("stat.json"))!;
+  return join(home, "stat.json");
+}
 
 export function caseInsensitive(): boolean {
   const dir = mkdtempSync(join(tmpdir(), "hf-history-case-"));

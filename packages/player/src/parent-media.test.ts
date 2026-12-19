@@ -35,6 +35,8 @@ function makeManager(overrides: Partial<{ isPaused: boolean; owner: "runtime" | 
   return mgr;
 }
 
+afterEach(() => document.body.replaceChildren());
+
 describe("ParentMediaManager audio-src proxy lifecycle", () => {
   it("replaces the audio-src proxy instead of stacking a second one", () => {
     const mgr = makeManager();
@@ -211,8 +213,6 @@ describe("ParentMediaManager priming", () => {
 });
 
 describe("ParentMediaManager across documents", () => {
-  afterEach(() => document.body.replaceChildren());
-
   it("drops the previous document's proxies on reset and keeps the audio-src one", () => {
     const mgr = makeManager();
     mgr.setupFromUrl("https://example.test/narration.mp3");
@@ -252,7 +252,6 @@ describe("ParentMediaManager across documents", () => {
 });
 
 describe("ParentMediaManager following its clips", () => {
-  afterEach(() => document.body.replaceChildren());
   const flushObserver = () => new Promise((resolveFlush) => setTimeout(resolveFlush, 0));
 
   function adoptedClip(mgr: ParentMediaManager, src: string): HTMLVideoElement {
@@ -390,8 +389,6 @@ describe("ParentMediaManager clip window", () => {
 });
 
 describe("ParentMediaManager takes cut from one joined file", () => {
-  afterEach(() => document.body.replaceChildren());
-
   const FILE = "https://example.test/joined.mp4";
   // [data-start, data-duration, data-media-start] of each take: the picture cuts hard, the audio window
   // starts a little before the cut and ends a little after it.
