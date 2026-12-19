@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openComposition } from "@hyperframes/sdk";
 import type { CompositionVariable } from "@hyperframes/sdk";
 import type { DomEditSelection } from "../editor/domEditingTypes";
-import { VariablesBindElement } from "./VariablesBindElement";
+import { resolveDomEditSelection } from "../editor/domEditing";
+import { applyBind, buildBindActions, VariablesBindElement } from "./VariablesBindElement";
 
 beforeEach(() => vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true));
 afterEach(() => vi.unstubAllGlobals());
@@ -102,4 +103,32 @@ describe("VariablesBindElement existing defaults", () => {
       }
     },
   );
+});
+
+it.each([
+  ['"Display, Condensed", serif', '"Display, Condensed"'],
+  ['"Brand Sans", serif', "Brand Sans"],
+])("binds the first family in %s as one CSS name", async (stack, expected) => {
+  const title = document.createElement("p");
+  title.id = "title";
+  title.dataset.hfId = "hf-title";
+  title.style.fontFamily = stack;
+  title.textContent = "Title";
+  document.body.append(title);
+  const session = await openComposition(title.outerHTML);
+  try {
+    const selection = await resolveDomEditSelection(title, {
+      activeCompositionPath: "index.html",
+      isMasterView: true,
+      exactTarget: true,
+    });
+    if (!selection) throw new Error("Missing title selection");
+    const font = buildBindActions(selection, session).find((action) => action.key === "font");
+    if (!font) throw new Error("Missing font bind action");
+    applyBind(session, "hf-title", font, "title-font");
+    expect(session.getVariableDeclarations()[0]?.default).toBe(expected);
+  } finally {
+    title.remove();
+    session.dispose();
+  }
 });

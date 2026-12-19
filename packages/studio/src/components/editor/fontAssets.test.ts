@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { expect, it } from "vitest";
-import { importedFontFaceCssFor, injectPreviewImportedFont } from "../../utils/studioFontHelpers";
-import { importedFontFaceCss, type ImportedFontAsset } from "./fontAssets";
+import {
+  importedFontFaceCssFor,
+  injectPreviewGoogleFont,
+  injectPreviewImportedFont,
+} from "../../utils/studioFontHelpers";
+import { importedFontFaceCss, primaryFontFamilyValue, type ImportedFontAsset } from "./fontAssets";
 
 const face = (file: string, extra: Partial<ImportedFontAsset> = {}): ImportedFontAsset => ({
   family: "Poppins",
@@ -56,4 +60,22 @@ it("a weight the browser would drop is left out, and a family cannot close the s
   expect(importedFontFaceCss({ ...face("x.ttf"), family: "</style><b>x" })).not.toContain(
     "</style>",
   );
+});
+
+it("requests the full primary family when its quoted name contains a comma", () => {
+  const preview = document.implementation.createHTMLDocument();
+  injectPreviewGoogleFont(preview, "'Display, Condensed', serif");
+  const link = preview.querySelector("link");
+  expect(link && new URL(link.href).searchParams.get("family")?.split(":")[0]).toBe(
+    "Display, Condensed",
+  );
+});
+
+it.each([
+  ['"Display, Condensed", serif', "Display, Condensed"],
+  ['"L\'Atelier, \\"Narrow\\"", serif', 'L\'Atelier, "Narrow"'],
+  ['Arial, "Display, Condensed"', "Arial"],
+  ["", ""],
+])("reads the primary family name from %s", (stack, expected) => {
+  expect(primaryFontFamilyValue(stack)).toBe(expected);
 });
