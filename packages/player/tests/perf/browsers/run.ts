@@ -43,6 +43,8 @@ const DRIVERS: Record<
           "--disable-backgrounding-occluded-windows",
           "--disable-renderer-backgrounding",
           "--disable-background-timer-throttling",
+          // On GitHub's virtual Macs the hardware decoder sometimes never gives a first frame, and the page load hangs.
+          "--disable-accelerated-video-decode",
         ],
       },
     },
@@ -94,12 +96,6 @@ async function stopDriver(proc: ChildProcess): Promise<void> {
     await exited;
   }
 }
-
-/** "eager": a page's load event waits for every video's first frame, and both callers wait for what they need. */
-const startSession = (base: string, browser: Browser) =>
-  wd(base, "POST", "/session", {
-    capabilities: { alwaysMatch: { ...DRIVERS[browser].caps, pageLoadStrategy: "eager" } },
-  });
 
 /** Resident memory of the browser's own processes, in MB (WebDriver has no memory API Safari answers). */
 function browserRssMb(procs: RegExp): number {
@@ -209,7 +205,9 @@ async function readPage<T>(
   url: string,
   global: string,
 ): Promise<T> {
-  const session = await startSession(base, browser);
+  const session = await wd(base, "POST", "/session", {
+    capabilities: { alwaysMatch: DRIVERS[browser].caps },
+  });
   const s = `/session/${session.sessionId}`;
   try {
     await wd(base, "POST", `${s}/url`, { url });
@@ -231,7 +229,9 @@ async function readPage<T>(
 
 async function runFilm(base: string, browser: Browser, origin: string, fixture: string) {
   const startedAt = performance.now();
-  const session = await startSession(base, browser);
+  const session = await wd(base, "POST", "/session", {
+    capabilities: { alwaysMatch: DRIVERS[browser].caps },
+  });
   const s = `/session/${session.sessionId}`;
   let peakRssMb = 0;
   try {
