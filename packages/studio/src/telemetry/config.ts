@@ -36,7 +36,29 @@ function readStoredFlag(key: string): boolean {
   }
 }
 
+let runtimeTelemetryOverride: boolean | null = null;
+
+/**
+ * Enable or disable Studio browser telemetry at runtime and persist the
+ * preference to localStorage (best-effort; still takes effect in-memory when
+ * storage is unavailable or throws).
+ */
+export function setStudioTelemetry(enabled: boolean): void {
+  runtimeTelemetryOverride = enabled;
+  try {
+    if (enabled) {
+      safeLocalStorage()?.removeItem(OPT_OUT_KEY);
+    } else {
+      safeLocalStorage()?.setItem(OPT_OUT_KEY, "1");
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 export function isOptedOut(): boolean {
+  if (runtimeTelemetryOverride === false) return true;
+  if (runtimeTelemetryOverride === true) return false;
   return readStoredFlag(OPT_OUT_KEY);
 }
 
