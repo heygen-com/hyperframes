@@ -279,8 +279,7 @@ const blockEnd = new Map([
   ["{", "}"],
 ]);
 
-// An unquoted URL is a single token. In url(/assets/*icon.svg) the slash
-// and star belong to the path, even inside another function.
+// The /* in url(/assets/*icon.svg) belongs to the path.
 function startsRawUrl(style: string, i: number): boolean {
   if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
   if (/[\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
@@ -289,8 +288,7 @@ function startsRawUrl(style: string, i: number): boolean {
   return style[next] !== "'" && style[next] !== '"';
 }
 
-// CSS strings end at an unescaped line break. Keeping the quote open there
-// would hide a following declaration from the SDK while the browser applies it.
+// An unescaped newline ends a CSS string and can expose another declaration.
 function tokenEnd(style: string, start: number, end: string): number {
   for (let i = start + 1; i < style.length; i++) {
     const ch = style[i] ?? "";
@@ -346,14 +344,12 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
   return result;
 }
 
-// Undo tracks one property per patch. Check that the SDK reads exactly that
-// value back and still sees the separator before the next property.
+// Undo tracks one property per patch. A second declaration would survive it.
 export function isSingleStyleEntry(prop: string, value: string | null): boolean {
   if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
   if (value === null) return true;
   if (typeof value !== "string") return false;
-  // parseStyleAttr trims before the next write. A trailing escaped space
-  // would then leave a backslash that absorbs the next separator.
+  // Trimming an escaped space can leave a backslash that absorbs the next separator.
   const trimmed = value.trim();
   return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
 }
