@@ -30,8 +30,8 @@ vi.mock("@hyperframes/share", () => ({
   }),
 }));
 const { signInToWorkspace } = await import("./shareSwitch.js");
-// The switch loads these on its first call; loading them here keeps that out of a test's time limit.
-await Promise.all([import("../auth/oauth.js"), import("../auth/resolver.js")]);
+// The switch loads this on its first call; loading it here keeps that out of a test's time limit.
+await import("../auth/oauth.js");
 
 let restore = async () => {};
 beforeEach(async () => {

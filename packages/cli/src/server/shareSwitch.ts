@@ -7,7 +7,7 @@ import { shareSessionKey } from "./shareSessions.js";
 
 const WHY = {
   environment:
-    "Sharing still uses another workspace: a token, a gateway key or a fallback key set for this Studio comes before a sign-in here.",
+    "Sharing still uses another workspace: a token, a gateway key, or an API key used after HeyGen refused the sign-in comes first here.",
   other: "That sign-in was for another workspace, so nothing changed.",
   moved:
     "Another sign-in changed the workspace during the switch. Check the workspace and try again.",
