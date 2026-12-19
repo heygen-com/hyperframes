@@ -166,4 +166,44 @@ describe("useTimelineStackingSync", () => {
     mocks.actions = null;
     iframe.remove();
   });
+
+  it("leaves a scene host with no id out, as before, so a second use never restacks the first", async () => {
+    const iframe = document.createElement("iframe");
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    for (const z of ["4", "7"]) {
+      const host = doc.createElement("div");
+      host.setAttribute("data-composition-id", "morning");
+      host.setAttribute("data-composition-src", "compositions/morning.html");
+      host.setAttribute("data-composition-file", "compositions/morning.html");
+      host.style.zIndex = z;
+      doc.body.appendChild(host);
+    }
+    mocks.actions = {
+      previewIframeRef: { current: iframe },
+      handleDomZIndexReorderCommit: vi.fn(),
+    };
+    const second: TimelineElement = {
+      id: "morning",
+      key: "index.html#morning-2",
+      kind: "composition",
+      compositionSrc: "compositions/morning.html",
+      sourceFile: "index.html",
+      tag: "div",
+      start: 0,
+      duration: 5,
+      track: 1,
+    };
+    let sync: ReturnType<typeof useTimelineStackingSync> | null = null;
+    function Harness() {
+      sync = useTimelineStackingSync({ expandedElementsRef: { current: [second] } });
+      return null;
+    }
+    const root = mountReactHarness(<Harness />);
+
+    expect(await sync!.readClipZIndex(second)).toBeNaN();
+    act(() => root.unmount());
+    mocks.actions = null;
+    iframe.remove();
+  });
 });

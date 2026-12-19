@@ -16,7 +16,8 @@ import { readLayerRevealPriorZ } from "../lib/timelineElementHelpers";
 import type { StackingPatch } from "./timelineStackingSync";
 import type { TimelineZIndexReorderCommit } from "../../hooks/useTimelineEditingTypes";
 
-const isScene = (el: TimelineElement) => el.kind === "composition" && Boolean(el.compositionSrc);
+const isScene = (el: TimelineElement) =>
+  el.kind === "composition" && Boolean(el.compositionSrc) && Boolean(el.domId);
 
 /** With both set, a lane move restacks the preview's z-index to match the rows; each overrides Studio's own. */
 export interface TimelineStackingSyncProps {
