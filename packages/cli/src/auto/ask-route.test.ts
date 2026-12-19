@@ -53,6 +53,15 @@ describe("HttpAsker", () => {
     });
   });
 
+  it("repeats a refusal that is not JSON", async () => {
+    vi.stubGlobal("fetch", async () => new Response("<h1>Bad gateway</h1>", { status: 502 }));
+    const refused = await new HttpAsker().ask(question).catch((err: unknown) => err);
+    expect(refused).toMatchObject({
+      code: "service_error",
+      message: "the Auto service answered 502: <h1>Bad gateway</h1>",
+    });
+  });
+
   it("repeats any other refusal as the service said it", async () => {
     refusing("hf_subscription_required", "This needs a plan.");
     const refused = await new HttpAsker().ask(question).catch((err: unknown) => err);

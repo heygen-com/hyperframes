@@ -100,13 +100,12 @@ export function autoBaseUrl(
   return url.href.replace(/\/+$/, "");
 }
 
-/** What a person on an API key is told, for the service's code for one; any other answer is repeated as it came. */
 function refusalText(status: number, said: string): string {
-  let error: JsonObject = {};
+  let error: JsonObject;
   try {
     error = objectOf(objectOf(JSON.parse(said)).error);
   } catch {
-    // Not JSON: a proxy's page, repeated below.
+    error = {};
   }
   if (error.code === "hyperframes_subscription_required")
     return `Auto needs a HyperFrames sign-in, and this run used an API key. Run \`hyperframes auth login\`, then run Auto again. ${textOr(error.message) ?? ""}`.trim();
