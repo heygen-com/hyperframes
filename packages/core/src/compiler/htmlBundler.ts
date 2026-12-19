@@ -911,7 +911,6 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
-  /** Apply the render font rule to each HTML source before local stylesheets are inlined. */
   normalizeSourceFonts?: (html: string) => string;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
