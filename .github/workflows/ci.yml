@@ -715,6 +715,7 @@ jobs:
         run: node --test scripts/ci/sealed-parity.test.mjs
       # Shuffled, so a test that leans on another's leftovers fails. The seed is the run id: a rerun repeats it.
       - name: Test, shuffled with seed ${{ github.run_id }}
+        id: studio
         run: bun run --cwd packages/studio test --shard=${{ matrix.shard }}/3 --sequence.shuffle --sequence.seed=${{ github.run_id }} --reporter=default --reporter=json --outputFile.json=${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
       - name: Upload studio test report for sealed parity
         if: ${{ !cancelled() }}
@@ -724,6 +725,23 @@ jobs:
           path: ${{ runner.temp }}/studio-shard-${{ matrix.shard }}.json
           retention-days: 1
           if-no-files-found: warn
+      - name: Record the failed shard and shuffle seed
+        id: failure
+        if: ${{ !cancelled() && steps.studio.outcome == 'failure' }}
+        continue-on-error: true
+        run: |
+          report="$RUNNER_TEMP/studio-shard-${{ matrix.shard }}.json"
+          test -s "$report" || exit 0
+          cp "$report" "$GITHUB_WORKSPACE/studio-failure.json"
+          echo "report=true" >> "$GITHUB_OUTPUT"
+          echo "Studio shard ${{ matrix.shard }}/3 - shuffle seed $GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+      - name: Show failed Studio assertions
+        if: ${{ !cancelled() && steps.failure.outputs.report == 'true' }}
+        continue-on-error: true
+        uses: Mattbusel/throng/actions/test-summary@5fc62f88f474d9072680c1f35a4ecf9566f3611a
+        with:
+          report: studio-failure.json
+          token: ""
 
   sealed-parity:
     name: Sealed parity
