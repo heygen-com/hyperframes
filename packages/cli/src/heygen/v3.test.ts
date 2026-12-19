@@ -880,9 +880,9 @@ describe("a project's job log in place of which a link was planted", () => {
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
-    "names the folder that cannot be made, and how to fix it",
+    "names the folder that cannot be made, and how to fix it, whatever the project is called",
     () => {
-      const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-readonly-"));
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-linkedin-ads-"));
       chmodSync(projectDir, 0o500);
       try {
         const err = (() => {
@@ -894,6 +894,7 @@ describe("a project's job log in place of which a link was planted", () => {
         })();
         expect(`${err}`).toContain(".hyperframes could not be made (EACCES)");
         expect(err?.fix).toContain("writable");
+        expect(err?.fix).not.toContain("link");
       } finally {
         chmodSync(projectDir, 0o700);
       }

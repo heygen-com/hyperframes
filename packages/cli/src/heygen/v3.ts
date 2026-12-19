@@ -261,27 +261,32 @@ export interface JobLog {
 
 const JOB_LOG = "heygen-jobs.jsonl";
 
-function appendJobLog(projectDir: string, line: Record<string, unknown>): string | undefined {
-  const text = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
-  const refused = appendRecord(projectDir, JOB_LOG, text);
-  return (
-    refused && `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to: ${refused}`
-  );
+interface Unlogged {
+  problem: string;
+  fix: string;
 }
 
-function refuseUnlogged(problem: string | undefined): void {
-  if (!problem) return;
-  const planted = /link|another file/.test(problem);
-  throw new Fix(
-    problem,
-    `${planted ? "remove that link or file" : "make that folder writable, with space free"}, then run the same command again`,
-  );
+function appendJobLog(projectDir: string, line: Record<string, unknown>): Unlogged | undefined {
+  const text = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
+  const refused = appendRecord(projectDir, JOB_LOG, text);
+  if (!refused) return undefined;
+  const planted = /link|another file/.test(refused);
+  return {
+    problem: `${join(projectDir, ".hyperframes", JOB_LOG)} could not be added to: ${refused}`,
+    fix: `${planted ? "remove that link or file" : "make that folder writable, with space free"}, then run the same command again`,
+  };
+}
+
+function refuseUnlogged(unlogged: Unlogged | undefined): void {
+  if (unlogged) throw new Fix(unlogged.problem, unlogged.fix);
 }
 
 const warnUnlogged = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
-  const problem = log(entry, record, at, false);
-  if (problem)
-    process.stderr.write(`warning: ${terminalText(problem)}; the job goes on without this line\n`);
+  const unlogged = log(entry, record, at, false);
+  if (unlogged)
+    process.stderr.write(
+      `warning: ${terminalText(unlogged.problem)}; the job goes on without this line\n`,
+    );
 };
 
 function log(
@@ -291,11 +296,11 @@ function log(
   mustWrite: boolean,
 ) {
   if (!entry.projectDir) return undefined;
-  const problem = appendJobLog(entry.projectDir, { what: entry.what, ...record });
-  if (mustWrite) refuseUnlogged(problem);
+  const unlogged = appendJobLog(entry.projectDir, { what: entry.what, ...record });
+  if (mustWrite) refuseUnlogged(unlogged);
   if (typeof record.key === "string" && typeof record.credits === "number")
     noteOwn(at, record.key, record.credits);
-  return problem;
+  return unlogged;
 }
 
 export interface RunOptions {
