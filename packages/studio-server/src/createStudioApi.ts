@@ -1,4 +1,3 @@
-import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { Hono, type Context, type Next } from "hono";
 import { routeReadsOnly } from "./helpers/readOnlyRoute.js";
 import { routePath } from "hono/route";
@@ -227,7 +226,6 @@ export interface StudioApiOptions extends CaptureSandboxOption {
 
 export function createStudioApi(adapter: StudioApiAdapter, options: StudioApiOptions = {}): Hono {
   const api = new Hono();
-  api.onError(answerFailedRoute);
   if (adapter.onRefusal) api.use(reportRefusals(adapter.onRefusal));
   api.use(refuseServiceWorkerScripts);
   const sandboxThumbnailCaptures = options.sandboxThumbnailCaptures ?? false;

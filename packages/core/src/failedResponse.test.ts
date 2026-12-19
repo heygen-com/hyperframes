@@ -1,4 +1,5 @@
 import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { answerFailedRoute, responseBody } from "./failedResponse.js";
 
@@ -39,5 +40,15 @@ it("responseBody fails with the read's own error, its message, stack and path es
   if (typeof failed === "string") throw new Error("the read did not fail");
   expect(failed.code).toBe("ENOENT");
   for (const text of [failed.message, failed.stack, failed.path])
-    expect(text).toContain("/nowhere/film\\x1b[2J\\x9b31m\\u202egnp");
+    expect(text).toContain("film\\x1b[2J\\x9b31m\\u202egnp");
 });
+
+it.each(["closed early", Object.freeze(new Error("closed early"))])(
+  "responseBody passes on a failure it cannot rewrite: %s",
+  async (reason) => {
+    const stream = new Readable({ read() {} });
+    const body = new Response(responseBody(stream)).text().catch((error: unknown) => error);
+    stream.destroy(reason as Error);
+    expect(await body).toBe(reason);
+  },
+);

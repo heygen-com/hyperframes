@@ -1,3 +1,4 @@
+import { answerFailedRoute } from "../core/src/failedResponse";
 import { terminalFailure, terminalText } from "../core/src/terminalText";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
@@ -176,6 +177,7 @@ export function devProjectApi(): Plugin {
           options?: StudioApiOptions,
         ) => {
           fetch: (req: Request) => Promise<Response>;
+          onError: (answer: typeof answerFailedRoute) => unknown;
         };
         previewAllowedHostsFromEnv: () => string[];
         identifyFileWrite: (
@@ -218,12 +220,14 @@ export function devProjectApi(): Plugin {
           });
           // Same env var as the CLI preview server: extra hosts whose
           // writes the API accepts (Codespaces, tunnels).
-          _api = mod.createStudioApi(adapter, {
+          const api = mod.createStudioApi(adapter, {
             allowedHosts: mod.previewAllowedHostsFromEnv(),
             sandboxThumbnailCaptures: true,
             sandboxDirectOpens: true,
             refuseOtherSitesPlainFileLoads: true,
           });
+          api.onError(answerFailedRoute);
+          _api = api;
         }
         return _api;
       };

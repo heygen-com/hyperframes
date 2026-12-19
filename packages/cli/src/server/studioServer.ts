@@ -1236,6 +1236,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     sandboxDirectOpens: true,
     refuseOtherSitesPlainFileLoads: true,
   });
+  api.onError(answerFailedRoute);
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
     url.pathname = url.pathname.replace(/^\/[^/]*/, ""); // Strip the "/api" segment however it is spelled

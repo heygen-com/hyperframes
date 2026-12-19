@@ -576,13 +576,18 @@ it("says what to do when a file's count moves, and counts output meant for anoth
   ]);
 });
 
+const ANSWERED_BY_ITS_HOST: Record<string, string> = {
+  "studio-server/src/createStudioApi.ts": "a host that mounts it keeps its own error answer",
+  "server/shareRoutes.ts": "mounted on the Studio server's app",
+};
+
 it("answers a failed route and a failed file read through core's failedResponse, on every local server", () => {
   const missing = checkedFiles().flatMap(([name, path]) => {
     const text = readFileSync(path, "utf8");
     const raw = /\bReadable\.toWeb\(/.test(text) && name !== "core/src/failedResponse.ts";
-    const apps = text.match(/= new Hono\(\);/g)?.length ?? 0;
+    const made = text.match(/= new Hono\b|= (mod\.)?createStudioApi\(/g)?.length ?? 0;
     const answered = text.match(/\.onError\(answerFailedRoute\);/g)?.length ?? 0;
-    return raw || apps !== answered ? [name] : [];
+    return raw || made !== answered + (name in ANSWERED_BY_ITS_HOST ? 1 : 0) ? [name] : [];
   });
   expect(missing).toEqual([]);
 });
