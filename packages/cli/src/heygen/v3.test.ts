@@ -42,6 +42,7 @@ beforeEach(() => {
   vi.stubEnv("HEYGEN_API_KEY", "payer");
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -778,19 +779,26 @@ describe("a project's job log in place of which a link was planted", () => {
     return { projectDir, victim };
   };
 
-  for (const [what, linkJobLog] of [
-    ["the job log", true],
-    ["the .hyperframes folder", false],
+  const warned = () => {
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    return () => write.mock.calls.map((call) => String(call[0])).join("");
+  };
+  const completed = () =>
+    vi.stubGlobal("fetch", async () => reply(200, { data: { id: "j1", status: "completed" } }));
+
+  for (const [what, linkJobLog, check] of [
+    ["the job log", true, "a link or anything but a plain file holds its name"],
+    ["the .hyperframes folder", false, "a link or anything but a folder holds .hyperframes"],
   ] as const) {
-    it(`never appends a job or a voice pick through a link in place of ${what}`, async () => {
+    it(`keeps a paid job's result, warning, and never appends through a link in place of ${what}`, async () => {
       const { projectDir, victim } = planted(linkJobLog);
-      vi.stubGlobal("fetch", async () => reply(200, { data: { id: "j1", status: "completed" } }));
-      await expect(runJob(X, {}, "k1", { log: { projectDir, what: "a line" } })).rejects.toThrow(
-        /never written through/,
-      );
-      expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(
-        /never written through/,
-      );
+      const stderr = warned();
+      completed();
+      const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" } });
+      expect(job.status).toBe("completed");
+      expect(stderr()).toContain(`heygen-jobs.jsonl could not be added to: ${check}`);
+      expect(stderr()).toContain("the job's result is still saved");
+      expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(check);
       expect(readFileSync(victim, "utf8")).toBe(VICTIM);
       expect(
         lstatSync(
@@ -800,19 +808,43 @@ describe("a project's job log in place of which a link was planted", () => {
     });
   }
 
-  it("never appends to a job log hard-linked to a file outside the project", async () => {
+  const hardLinked = () => {
     const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-planted-"));
     mkdirSync(join(projectDir, ".hyperframes"));
     const victim = join(mkdtempSync(join(tmpdir(), "hf-v3-outside-")), "victim");
     writeFileSync(victim, VICTIM);
     linkSync(victim, join(projectDir, ".hyperframes/heygen-jobs.jsonl"));
-    vi.stubGlobal("fetch", async () => reply(200, { data: { id: "j1", status: "completed" } }));
-    await expect(runJob(X, {}, "k1", { log: { projectDir, what: "a line" } })).rejects.toThrow(
-      /never written through/,
-    );
+    return { projectDir, victim };
+  };
+
+  it("keeps a paid job's result, naming the hard link, and never appends to it", async () => {
+    const { projectDir, victim } = hardLinked();
+    const stderr = warned();
+    completed();
+    const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" } });
+    expect(job.status).toBe("completed");
+    expect(stderr()).toContain("could not be added to: it is a hard link");
     expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(
-      /never written through/,
+      /it is a hard link/,
     );
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+  });
+
+  it("refuses before sending when the log a credit limit needs cannot be written", async () => {
+    const { projectDir, victim } = hardLinked();
+    writeFileSync(
+      join(projectDir, ".hyperframes/credit-limit.json"),
+      JSON.stringify({ credits: 100 }),
+    );
+    const calls: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => {
+      calls.push(url);
+      return reply(200, { data: { id: "j1", status: "completed" } });
+    });
+    await expect(
+      runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, credits: 10 }),
+    ).rejects.toThrow(/could not be added to: it is a hard link/);
+    expect(calls).toEqual([]);
     expect(readFileSync(victim, "utf8")).toBe(VICTIM);
   });
 });
