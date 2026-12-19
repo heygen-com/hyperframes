@@ -49,7 +49,7 @@ const writeForeignTitle = (text: string) =>
     part
       .replace(/&/g, "&amp;")
       .replace(/>/g, "&gt;")
-      .replace(/<(?![A-Za-z!/?])/g, "&lt;")
+      .replace(/<(?!<*[A-Za-z!/?])/g, "&lt;")
       .replace(/</g, "<![CDATA[<]]>"),
   );
 

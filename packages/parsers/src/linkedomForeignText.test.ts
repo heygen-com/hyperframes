@@ -99,6 +99,10 @@ describe("a page written back", () => {
       "<svg><title>R&amp;D <![CDATA[<]]>draft&gt; 1 &lt; 2</title></svg>",
     ],
     [
+      "<svg><title><![CDATA[<<Draft>> logo]]> a &amp;lt; b</title></svg>",
+      "<svg><title><![CDATA[<]]><![CDATA[<]]>Draft&gt;&gt; logo a &amp;lt; b</title></svg>",
+    ],
+    [
       "<template><math><title><![CDATA[a <b>]]></title></math></template>",
       "<template><math><title>a <![CDATA[<]]>b&gt;</title></math></template>",
     ],
