@@ -911,11 +911,7 @@ export interface BundleOptions {
   /** Project-relative HTML entry to bundle. Defaults to `index.html`. */
   entryFile?: string;
   stampHfIds?: boolean;
-  normalizePageFonts?: (
-    document: Document,
-    linkedStyles: ReadonlySet<Element>,
-    sceneStyles: CompositionStyle[],
-  ) => void;
+  normalizePageFonts?: (document: Document, sources: ReadonlySet<Element>) => void;
   /** Optional media duration prober (e.g., ffprobe). If omitted, media durations are not resolved. */
   probeMediaDuration?: MediaDurationProber;
   /**
@@ -1353,7 +1349,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     },
   });
   refuseSwapsReachedByRootScripts(document, rootScripts);
-  options?.normalizePageFonts?.(document, linkedStyles, subCompResult.styles);
   const styleRuns: PartRun<CompositionStyle>[] = [];
   subCompResult.styles.forEach((style, i) =>
     pushRun(styleRuns, subCompResult.styleScenes[i], style),
@@ -1419,6 +1414,25 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       }
     }
     ensureExternalScriptTag(document, extSrc, scriptItem);
+  }
+
+  function flushStyles() {
+    for (const { scene, chunks } of styleRuns) {
+      const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
+      for (const style of styleElementsFor(document, chunks, join)) {
+        if (scene) style.setAttribute(SCENE_PART_ATTR, scene);
+        document.head.appendChild(style);
+      }
+    }
+    styleRuns.length = 0;
+  }
+
+  // Render sees file-backed scenes and generated variables, but mounts inline templates later.
+  let fontSources: Set<Element> | undefined;
+  if (options?.normalizePageFonts) {
+    flushStyles();
+    fontSources = new Set(document.querySelectorAll("style, [style], [data-font-family]"));
+    for (const style of linkedStyles) fontSources.delete(style);
   }
 
   // Inline template compositions: inject <template id="X-template"> content into
@@ -1588,13 +1602,7 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   for (const chunk of compScriptChunks) pushRun(scriptRuns, undefined, chunk);
   emitVariablesByCompScript(document, compVariablesByComp);
   if (usedSharedScopedRuntime) emitScopedCompositionRuntimeScript(document);
-  for (const { scene, chunks } of styleRuns) {
-    const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
-    for (const style of styleElementsFor(document, chunks, join)) {
-      if (scene) style.setAttribute(SCENE_PART_ATTR, scene);
-      document.head.appendChild(style);
-    }
-  }
+  flushStyles();
   for (const { scene, chunks } of scriptRuns) {
     const texts = chunks.map((chunk) => (typeof chunk === "string" ? chunk : chunk()));
     const nonEmpty = texts.filter((text) => text.trim().length > 0);
@@ -1618,7 +1626,12 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
   emitMountedModuleScripts(document, subCompResult.importMaps, subCompResult.moduleScripts);
 
-  emitRootCompositionVariableStyles(document, compVariablesByComp);
+  const emittedVariables = emitRootCompositionVariableStyles(document, compVariablesByComp);
+  if (fontSources) {
+    if (emittedVariables && document.head.lastElementChild)
+      fontSources.add(document.head.lastElementChild);
+    options?.normalizePageFonts?.(document, fontSources);
+  }
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);

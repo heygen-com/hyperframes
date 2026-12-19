@@ -220,21 +220,21 @@ export function normalizeSystemFontPrimaryFamilies(
   deterministicPrimary = "Inter",
 ): string {
   const document = readPage(html);
-  if (!normalizePageFonts(document, undefined, [], deterministicPrimary)) return html;
+  if (!normalizePageFonts(document, undefined, deterministicPrimary)) return html;
   forgetPage();
   return document.toString();
 }
 
 export function normalizePageFonts(
   document: Document,
-  linkedStyles?: ReadonlySet<Element>,
-  sceneStyles: { css: string }[] = [],
+  sources?: ReadonlySet<Element>,
   deterministicPrimary = "Inter",
 ): boolean {
-  const styles = Array.from(document.querySelectorAll("style")).filter(
-    (el) => !linkedStyles?.has(el),
-  );
-  const customProperties = pageFontProperties(document, styles, sceneStyles);
+  const select = (selector: string) =>
+    Array.from(document.querySelectorAll(selector)).filter((el) => !sources || sources.has(el));
+  const styles = select("style");
+  const inlineStyles = select("[style]");
+  const customProperties = pageFontProperties(styles, inlineStyles);
   const replacePrimary: PrimaryReplacer = (value) =>
     systemPrimaryReplacement(value, deterministicPrimary, customProperties);
   let changed = false;
@@ -247,14 +247,7 @@ export function normalizePageFonts(
     changed = true;
   }
 
-  for (const scene of sceneStyles) {
-    const next = normalizeCssFontFamilyDeclarations(scene.css, replacePrimary);
-    if (next === scene.css) continue;
-    scene.css = next;
-    changed = true;
-  }
-
-  for (const el of Array.from(document.querySelectorAll("[style]"))) {
+  for (const el of inlineStyles) {
     const current = el.getAttribute("style") ?? "";
     const next = normalizeInlineStyleAttribute(current, replacePrimary);
     if (next === current) continue;
@@ -262,7 +255,7 @@ export function normalizePageFonts(
     changed = true;
   }
 
-  for (const el of Array.from(document.querySelectorAll("[data-font-family]"))) {
+  for (const el of select("[data-font-family]")) {
     const current = el.getAttribute("data-font-family") ?? "";
     const next = replacePrimary(current);
     if (!next) continue;
@@ -334,21 +327,19 @@ function* iterateInlineStyleFontFamilyDeclarations(
  */
 export function collectFontFamilyCustomProperties(html: string): Map<string, string> {
   const document = readPage(html);
-  return pageFontProperties(document, Array.from(document.querySelectorAll("style")));
+  return pageFontProperties(
+    Array.from(document.querySelectorAll("style")),
+    Array.from(document.querySelectorAll("[style]")),
+  );
 }
 
-function pageFontProperties(
-  document: Document,
-  styles: Element[],
-  sceneStyles: { css: string }[] = [],
-): Map<string, string> {
+function pageFontProperties(styles: Element[], inlineStyles: Element[]): Map<string, string> {
   const customProperties = new Map<string, string>();
 
   for (const styleEl of styles) {
     collectCssCustomProperties(styleEl.textContent ?? "", customProperties);
   }
-  for (const scene of sceneStyles) collectCssCustomProperties(scene.css, customProperties);
-  for (const el of Array.from(document.querySelectorAll("[style]"))) {
+  for (const el of inlineStyles) {
     collectCssCustomProperties(`*{${el.getAttribute("style") ?? ""}}`, customProperties);
   }
 

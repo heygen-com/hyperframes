@@ -36,12 +36,15 @@ it.each(["index.html", "scene.html"])(
       writeFileSync(
         join(dir, "index.html"),
         `<html><body>
-      <div data-composition-id="root" data-width="320" data-height="180" data-duration="6">
+      <div data-composition-id="root" data-width="320" data-height="180" data-duration="6"
+        data-composition-variables='[{"id":"font","type":"string","default":"-apple-system, sans-serif"}]'>
+        <style>.title { font-family: var(--font); }</style>
         <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="6"></div>
         <div data-composition-id="card"></div>
         <template id="card-template"><div data-composition-id="card">
           <style>.card-title { font-family: serif; }</style>
           <span style="font-family: monospace" data-font-family="system-ui">Card</span>
+          <div data-composition-variables='[{"id":"accent","type":"string","default":"tomato"}]'></div>
         </div></template>
       </div></body></html>`,
       );
@@ -59,6 +62,8 @@ it.each(["index.html", "scene.html"])(
       expect(html).toContain("Inter, sans-serif");
       expect(html).toContain("Inter, system-ui");
       if (entryFile === "index.html") {
+        expect(html).toMatch(/--accent:\s*tomato/);
+        expect(html).toMatch(/--font:\s*Inter, -apple-system, sans-serif/);
         expect(html).toMatch(/\.card-title\s*\{\s*font-family:\s*serif/);
         expect(html).toMatch(/style="font-family:\s*monospace/);
         expect(html).toContain('data-font-family="system-ui"');
