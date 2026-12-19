@@ -408,4 +408,20 @@ scene("#terminal", 11);`;
     const trimmed = retimeClipTweensInScript(script, [out], document).script;
     expect(retimeClipTweensInScript(trimmed, [back], document).script).toBe(script);
   });
+
+  it("comes back from a trim where the helper multiplies a rounded length", () => {
+    const script = `${tl}function f(sel, t, d) {
+  tl.to(sel, { x: 1, duration: d * 2 }, t);
+}
+f("#terminal", 12, 0.5);`;
+    const long = { oldStart: 10, oldDuration: 8, newStart: 10, newDuration: 2.667 };
+    const back = { oldStart: 10, oldDuration: 2.667, newStart: 10, newDuration: 8 };
+    const trimmed = retimeClipTweensInScript(script, [{ ...trim, ...long }], document).script;
+    expect(trimmed).toContain('f("#terminal", 10.667, 0.167);');
+    const [tween] = parseGsapScriptAcorn(
+      retimeClipTweensInScript(trimmed, [{ ...trim, ...back }], document).script,
+    ).animations;
+    expect(tween!.position).toBeCloseTo(12, 2);
+    expect(tween!.duration).toBeCloseTo(1, 2);
+  });
 });

@@ -30,8 +30,8 @@ interface ExpandedTween {
 
 const round = (value: number) => Math.round(value * 1000) / 1000;
 /** Written times are whole milliseconds, so two that differ by less are the same one. */
-const same = (a: unknown, b: unknown) =>
-  a === b || (typeof a === "number" && typeof b === "number" && Math.abs(a - b) < 0.0006);
+const same = (a: unknown, b: unknown, within = 0.0006) =>
+  a === b || (typeof a === "number" && typeof b === "number" && Math.abs(a - b) < within);
 
 const isInside = (node: Node, outer: Node) => node.start >= outer.start && node.end <= outer.end;
 
@@ -122,10 +122,10 @@ const editsReaching = (tween: ExpandedTween, edits: ReadonlyMap<number, Proposed
   return [...edits.values()].filter((edit) => read.has(edit.start));
 };
 
-/** A tween must stay as it was, or start where the retime wants it. */
+/** A tween must stay as it was, or start where the retime wants it. A helper may multiply a rounded length. */
 function landed({ animation: was, want }: ExpandedTween, now: GsapAnimation) {
   if (sameTiming(was, now)) return true;
-  if (!want || ![was.duration, want.duration].some((length) => same(length, now.duration)))
+  if (!want || ![was.duration, want.duration].some((length) => same(length, now.duration, 0.0016)))
     return false;
   return same(want.position, now.position);
 }
