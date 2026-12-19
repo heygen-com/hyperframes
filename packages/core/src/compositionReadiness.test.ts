@@ -280,6 +280,14 @@ describe("media iOS loads no further than its metadata", () => {
   it.each([
     ["Safari on a Mac", mac],
     ["Chromium", chrome],
+  ])("%s holds for a clip already stopped when the wait starts", (_, userAgent) => {
+    expect(clip(userAgent, stopped).pending()).toBe(true);
+    expect(clip(userAgent, { ...stopped, readyState: 4, seeking: true }).pending()).toBe(true);
+  });
+
+  it.each([
+    ["Safari on a Mac", mac],
+    ["Chromium", chrome],
   ])("%s settles at canplay, not at metadata that comes with data", async (_, userAgent) => {
     const { wait, turns } = clip(userAgent, { readyState: 0, networkState: 2 });
     const done = wait();
