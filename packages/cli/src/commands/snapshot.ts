@@ -1003,6 +1003,17 @@ export function computeSnapshotTimes(
   return { times: times.map(round), appendedTail: false };
 }
 
+function unregisteredGsapRoot(): string | null {
+  const root = document.querySelector("[data-composition-id]");
+  const id = root?.getAttribute("data-composition-id");
+  if (!id || root?.hasAttribute("data-no-timeline")) return null;
+  // The runtime can bind a sole timeline under another key or compose registered children.
+  if (Object.values(Reflect.get(window, "__timelines") ?? {}).some(Boolean)) return null;
+  const children: { paused(): boolean; duration(): number }[] =
+    Reflect.get(window, "gsap")?.globalTimeline?.getChildren?.(false, false, true) ?? [];
+  return children.some((timeline) => timeline.paused() && timeline.duration() > 0) ? id : null;
+}
+
 function compositionFps(html: string): number {
   const root = parseHTML(html).document.querySelector("[data-composition-id]");
   const declared = parseFpsWithDefault(root?.getAttribute("data-fps") ?? undefined);
@@ -1683,6 +1694,14 @@ async function captureSnapshotsFrom(
           stageMs[b] > stageMs[a] ? b : a,
         ),
       });
+      const missingRoot = await page.evaluate(unregisteredGsapRoot).catch(() => null);
+      if (typeof missingRoot === "string") {
+        const message =
+          "A paused GSAP animation has no registered root timeline. These frames may be blank or frozen. " +
+          `Register the timeline at window.__timelines[${JSON.stringify(missingRoot)}] and run hyperframes check.`;
+        warnings.push(message);
+        console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+      }
       completed = true;
     } finally {
       await chromeBrowser.close();
