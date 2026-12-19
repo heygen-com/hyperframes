@@ -1,3 +1,4 @@
+import { terminalFailure } from "../core/src/terminalText";
 import { isValidProjectId } from "./src/utils/projectRouting";
 // Vite adapter that wires the shared Studio API to the local filesystem and build tools.
 
@@ -146,7 +147,10 @@ export function createViteAdapter(
         const mod = await server.ssrLoadModule("@hyperframes/core/compiler");
         _bundler = (dir, options) => mod.bundleToSingleHtml(dir, options);
       } catch (err) {
-        console.warn("[Studio] Failed to load compiler, previews will use raw HTML:", err);
+        console.warn(
+          "[Studio] Failed to load compiler, previews will use raw HTML:",
+          terminalFailure(err),
+        );
         _bundler = null as never;
       }
     }

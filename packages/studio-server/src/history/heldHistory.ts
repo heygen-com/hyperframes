@@ -27,12 +27,17 @@ export interface HeldHistoryOptions {
   historyRoot: string;
   ownerUrl?: () => string | undefined;
   openHistory?: typeof openProjectHistory;
+  onOpened?: () => void;
 }
 
 export interface HeldHistory {
   get(): Promise<ProjectHistory | HistoryHeldElsewhere | null>;
   state(): Promise<HistoryState | null>;
-  noteChange(path: string): void;
+  peek(): Promise<ProjectHistory | null> | undefined;
+  forget(): void;
+  held(pid: number): void;
+  reopenOwn(): Promise<ProjectHistory | null>;
+  noteChange(path: string): Promise<void>;
   close(): Promise<unknown>;
 }
 
@@ -52,10 +57,11 @@ const logStamp = async (home: string | null) => {
 
 /** A failed open stays off for this run; one another process was holding is tried again on the next request. */
 export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
-  const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory } = options;
+  const { projectDir, historyRoot, ownerUrl, openHistory = openProjectHistory, onOpened } = options;
   let heldElsewhere = false;
   let holder: { pid: number; judgedAt: number } | null = null;
   let lastHeldAt = Number.NEGATIVE_INFINITY;
+  let reclaimOwnLock = false;
   let saved: { stamp: string; view: ProjectHistoryView } | null = null;
 
   const stillReleasing = (error: unknown) =>
@@ -70,7 +76,9 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       );
     else if (!busy || !heldElsewhere)
       console.warn(
-        `[studio] Project history is off for ${basename(projectDir)}: ${terminalText(String(error))}`,
+        terminalText(
+          `[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`,
+        ),
       );
   };
   const noteFailedOpen = (error: unknown) => {
@@ -84,15 +92,19 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     if (busy || named(error, "HistoryClosedError")) histories.forget(projectDir);
   };
   const open = async (): Promise<ProjectHistory | null> => {
+    const reclaim = reclaimOwnLock;
+    reclaimOwnLock = false;
     try {
       const history = await openHistory({
         projectDir,
         historyRoot,
         ownerWaitMs: heldElsewhere ? 0 : undefined,
+        reclaimOwnLock: reclaim,
         ownerUrl: ownerUrl?.(),
       });
       heldElsewhere = false;
       holder = null;
+      onOpened?.();
       return history;
     } catch (error) {
       noteFailedOpen(error);
@@ -137,7 +149,7 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
   };
   let closing = false;
   const outsideChanges = new Set<Promise<void>>();
-  const noteOutsideChange = async (path: string) => {
+  const noteOutsideChange = async (path: string): Promise<void> => {
     const found = await stateNow();
     if (closing) return;
     if (found?.state === "open") found.history.noteChange(path);
@@ -151,13 +163,27 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       return (await histories.get(projectDir)) ?? (heldElsewhere ? HISTORY_HELD_ELSEWHERE : null);
     },
     state: stateNow,
-    noteChange: (path) => {
+    peek: () => histories.peek(projectDir),
+    forget: () => histories.forget(projectDir),
+    held: (pid) => {
+      holder = { pid, judgedAt: performance.now() };
+      lastHeldAt = performance.now();
+      heldElsewhere = true;
+    },
+    reopenOwn: () => {
+      reclaimOwnLock = true;
+      return histories.get(projectDir);
+    },
+    noteChange: async (path) => {
       const cached = histories.peek(projectDir);
-      if (cached) void cached.then((history) => history?.noteChange(path));
-      else if (!closing) {
-        const change = noteOutsideChange(path).finally(() => outsideChanges.delete(change));
-        outsideChanges.add(change);
-      }
+      if (cached)
+        return void (await cached
+          .then((history) => history?.noteChange(path))
+          .catch(() => undefined));
+      if (closing) return;
+      const change = noteOutsideChange(path).finally(() => outsideChanges.delete(change));
+      outsideChanges.add(change);
+      await change.catch(() => undefined);
     },
     close: async () => {
       closing = true;

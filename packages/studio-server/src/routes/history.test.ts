@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStudioApi } from "../createStudioApi";
 import { DELETED_VERSION, fileContentVersion, identifyFileWrite } from "../helpers/fileVersion";
@@ -674,6 +675,30 @@ describe("history routes", () => {
       body: JSON.stringify({ content: "B" }),
     });
     expect(history).toHaveBeenCalled();
+  });
+
+  it("keeps those rules, and the host's own error answer, for a host that mounts the API with route()", async () => {
+    const history = vi.fn(() => null);
+    const projectDir = tempDir("hf-state-mounted-");
+    const host = new Hono();
+    host.onError((error, c) => c.json({ error: error.message }, 503));
+    host.route(
+      "/api",
+      createStudioApi({
+        listProjects: () => Promise.reject(new Error("no list")),
+        resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+        history,
+      } as unknown as StudioApiAdapter),
+    );
+
+    await host.request("/api/projects/demo/selection", {
+      method: "PUT",
+      body: JSON.stringify({ selection: null }),
+    });
+    expect(history).not.toHaveBeenCalled();
+
+    const failed = await host.request("/api/projects");
+    expect([failed.status, await failed.json()]).toEqual([503, { error: "no list" }]);
   });
 
   it("keeps an idle tab's history free through a selection, and opens it for a real outside edit", async () => {

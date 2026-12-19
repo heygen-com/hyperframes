@@ -183,6 +183,15 @@ export async function liveHolder(home: string): Promise<number | null> {
   return (await holdsLock(file, pid)) ? pid : null;
 }
 
+export async function mayStillHold(home: string, pid: number): Promise<boolean> {
+  try {
+    const owner = await ownerOf(join(home, "owner.pid"));
+    return owner === pid;
+  } catch {
+    return true;
+  }
+}
+
 async function deadHolder(file: string, pid: number): Promise<boolean> {
   return !(await holdsLock(file, pid)) && !(await beingTaken(file));
 }
@@ -319,6 +328,7 @@ export async function takeHistoryOwnership(
   home: string,
   waitMs: number,
   url?: string,
+  reclaimOwn = false,
 ): Promise<() => Promise<void>> {
   const file = join(home, "owner.pid");
   const urlFile = join(home, "owner-url.json");
@@ -327,7 +337,8 @@ export async function takeHistoryOwnership(
   const judgeFrom =
     process.platform === "win32" ? asked + Math.min(waitMs, LET_GO_FIRST_MS) : asked;
   await mkdir(home, { recursive: true });
-  for (;;) {
+  const ownsLock = reclaimOwn && (await ownerOf(file).catch(() => null)) === process.pid;
+  for (; !ownsLock; ) {
     let next: Attempt = "wait";
     try {
       next = await attemptClaim(file, urlFile, judgeFrom, deadline);
