@@ -53,9 +53,12 @@ describe("hyperframes contract docs", () => {
       /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
     );
     expect(retiming).toMatch(
-      /- Start trim with `data-automation`: subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0`/,
+      /- Start trim with the clip's own `data-automation`[^\n]*subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0` at the lane's value there/,
     );
-    expect(retiming).toMatch(/Under a `rate` lane the in-point moves by the footage/);
+    expect(retiming).toMatch(/`rate`[^\n]*lanes ease by ratio[^\n]*halfway from 1 to 4 is 2/);
+    expect(retiming).toMatch(
+      /Under a `rate` lane the in-point moves by the footage[^\n]*not by `data-playback-rate`: per segment, \(v2 − v1\) \/ ln\(v2 \/ v1\) × seconds/,
+    );
     expect(retiming).toMatch(/- New end, earlier or later: move the exit/);
   });
 
