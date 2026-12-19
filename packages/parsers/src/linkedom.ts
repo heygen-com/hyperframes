@@ -1,10 +1,12 @@
 // The one linkedom entry point: linkedom wrote <title>/<textarea> text raw, so "</title>" closed it on save.
-import { decodeHTMLAttribute } from "entities/decode";
+import { decodeHTML, decodeHTMLAttribute } from "entities/decode";
 import {
   Attr,
   Comment,
   DOMParser as LinkedomDOMParser,
   HTMLElement,
+  HTMLScriptElement,
+  HTMLStyleElement,
   HTMLTextAreaElement,
   HTMLTitleElement,
   parseHTML as linkedomParseHTML,
@@ -16,15 +18,61 @@ const escapeDecodedTitleText = (text: string) =>
   text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const neutraliseTextareaEndTag = (text: string) => text.replace(/<(\/textarea)/gi, "&lt;$1");
 
+const asRead = (text: string) => text;
+
 const writeEmptyElement = HTMLElement.prototype.toString;
 let installed = false;
-const htmlDocuments = new WeakSet<Document>();
+const xmlDocuments = new WeakSet<Document>();
 
-// linkedom reads <style> and <script> inside svg and math as written but writes them escaped, once more on every save.
-const RAW_IN_FOREIGN = new Set(["style", "script"]);
-const CDATA_OR_TAG_START = /<!\[CDATA\[[\s\S]*?\]\]>|</g;
-const rawForeignText = (text: string) =>
-  text.replace(CDATA_OR_TAG_START, (found) => (found === "<" ? "&lt;" : found));
+// Inside svg and math a browser reads markup in these; linkedom keeps it as one text, CDATA marks and all.
+const CODE = new Set(["style", "script"]);
+const FOREIGN_TEXT = new Set([...CODE, "title"]);
+const CDATA_SECTION = /(<!\[CDATA\[[\s\S]*?\]\]>)/;
+const aroundCdata = (
+  text: string,
+  outside: (part: string) => string,
+  section = (marked: string) => marked,
+) =>
+  text
+    .split(CDATA_SECTION)
+    .map((part, i) => (i % 2 ? section(part) : outside(part)))
+    .join("");
+
+// Written so that linkedom, which decodes neither, and a browser read the same text back.
+const writeForeignCode = (text: string) =>
+  aroundCdata(text, (part) =>
+    part.replace(decodeHTML(part) === part ? /</g : /[<&]/g, "<![CDATA[$&]]>"),
+  );
+// linkedom decodes a title, so an escaped "<b" would look like the markup this module refuses.
+const writeForeignTitle = (text: string) =>
+  aroundCdata(text, (part) =>
+    part
+      .replace(/&/g, "&amp;")
+      .replace(/>/g, "&gt;")
+      .replace(/<(?![A-Za-z!/?])/g, "&lt;")
+      .replace(/</g, "<![CDATA[<]]>"),
+  );
+
+function writeText(text: globalThis.Text, written: string): string {
+  const parent = text.parentElement;
+  const name = parent?.localName.toLowerCase() ?? "";
+  if (!parent || !FOREIGN_TEXT.has(name) || xmlDocuments.has(parent.ownerDocument)) return written;
+  if (!insideForeign(parent)) return CODE.has(name) ? text.data : written;
+  return CODE.has(name) ? writeForeignCode(text.data) : writeForeignTitle(text.data);
+}
+
+// linkedom decodes a value but writes its & bare: "&amp;#40;" came back as "&#40;", then as "(".
+function writeAttribute({ name, value }: globalThis.Attr, written: string): string {
+  if (!value.includes("&") || decodeHTMLAttribute(value) === value) return written;
+  const quoted = value.replace(/"/g, "&quot;");
+  return written === `${name}="${quoted}"`
+    ? `${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`
+    : written;
+}
+
+// A browser ends a comment at its first --> or --!>, or at a > it starts with.
+const writeComment = (comment: globalThis.Comment) =>
+  `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
@@ -44,9 +92,11 @@ function writeBackAsRead<T extends { prototype: object }>(
 function escapeTextOnWrite(): void {
   if (installed) return;
   installed = true;
-  for (const [Element, escape] of [
-    [HTMLTitleElement, escapeDecodedTitleText],
-    [HTMLTextAreaElement, neutraliseTextareaEndTag],
+  for (const [Element, inHtml, inForeign] of [
+    [HTMLTitleElement, escapeDecodedTitleText, writeForeignTitle],
+    [HTMLTextAreaElement, neutraliseTextareaEndTag, neutraliseTextareaEndTag],
+    [HTMLStyleElement, asRead, writeForeignCode],
+    [HTMLScriptElement, asRead, writeForeignCode],
   ] as const) {
     Object.defineProperty(Element.prototype, "toString", {
       configurable: true,
@@ -54,27 +104,15 @@ function escapeTextOnWrite(): void {
       value(this: InstanceType<typeof Element>) {
         const empty = writeEmptyElement.call(this.cloneNode());
         const close = empty.lastIndexOf("</");
-        return empty.slice(0, close) + escape(this.textContent ?? "") + empty.slice(close);
+        const foreign = insideForeign(this as unknown as Node);
+        const write = foreign && !xmlDocuments.has(this.ownerDocument) ? inForeign : inHtml;
+        return empty.slice(0, close) + write(this.textContent ?? "") + empty.slice(close);
       },
     });
   }
-  writeBackAsRead(Text, (text: globalThis.Text, written) => {
-    const parent = text.parentElement;
-    const raw =
-      parent && RAW_IN_FOREIGN.has(parent.localName) && htmlDocuments.has(text.ownerDocument);
-    return raw ? rawForeignText(text.data) : written;
-  });
-  // A browser ends a comment at its first --> or --!>, so one inside the text must not be written.
-  writeBackAsRead(
-    Comment,
-    (comment: globalThis.Comment) => `<!--${comment.data.replace(/--(!?)>/g, "--$1&gt;")}-->`,
-  );
-  // linkedom decodes a value but writes its & bare: "&amp;#40;" came back as "&#40;", then as "(".
-  writeBackAsRead(Attr, ({ name, value, ownerDocument }: globalThis.Attr, written) =>
-    value.includes("&") && htmlDocuments.has(ownerDocument) && decodeHTMLAttribute(value) !== value
-      ? `${name}="${value.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}"`
-      : written,
-  );
+  writeBackAsRead(Text, writeText);
+  writeBackAsRead(Comment, writeComment);
+  writeBackAsRead(Attr, writeAttribute);
 }
 
 // linkedom reads these as plain text even inside svg or math, where a browser reads their markup.
@@ -132,11 +170,17 @@ function keepForeignText(root: Document, html: string): void {
     comment.replaceWith(root.createTextNode(comment.data.slice(7).replace(/\]\]$/, "")));
 }
 
-function keepForeignTitles(root: Document, html: string): void {
-  if (!html.includes(CDATA_START)) return;
-  for (const title of root.querySelectorAll("title"))
-    if (insideForeign(title) && title.textContent?.includes(CDATA_START))
-      title.textContent = title.textContent.replace(CDATA, (one) => one.slice(9, -3));
+/** Each drawing's style, script and title as the text a browser reads there. */
+function readForeignText(root: Document, html: string): void {
+  if (!/<(?:svg|math)[\s/>]/i.test(html)) return;
+  for (let element = root.firstElementChild; element; element = nextInDocumentOrder(element)) {
+    const name = element.localName.toLowerCase();
+    if (!FOREIGN_TEXT.has(name) || !insideForeign(element)) continue;
+    const text = element.textContent ?? "";
+    const outside = CODE.has(name) ? decodeHTML : (part: string) => part;
+    const read = aroundCdata(text, outside, (marked) => marked.slice(9, -3));
+    if (read !== text) element.textContent = read;
+  }
 }
 
 function readAsTextUnlikeBrowser(element: Element): boolean {
@@ -173,10 +217,9 @@ function readsUnlikeBrowser(root: Document, html: string): boolean {
 }
 
 function readAsBrowser(document: Document, html: string): void {
-  htmlDocuments.add(document);
   keepForeignText(document, html);
   if (readsUnlikeBrowser(document, html)) throw new HtmlReadUnlikeBrowserError();
-  keepForeignTitles(document, html);
+  readForeignText(document, html);
 }
 
 // Typed with the DOM's own types: published declarations that name linkedom's fail a strict consumer.
@@ -202,6 +245,7 @@ export const DOMParser = class extends LinkedomDOMParser {
   ) {
     const parsed = super.parseFromString(markup, mimeType, globals);
     if (mimeType === "text/html") readAsBrowser(parsed as unknown as Document, markup);
+    else xmlDocuments.add(parsed as unknown as Document);
     return parsed;
   }
 } as unknown as { new (): globalThis.DOMParser };

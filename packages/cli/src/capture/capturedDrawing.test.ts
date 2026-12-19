@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bundleToSingleHtml } from "@hyperframes/core/compiler";
@@ -16,10 +16,14 @@ afterEach(() => {
 const page = (drawing: string) =>
   `<!doctype html><html><head></head><body><div id="root" data-composition-id="main" data-start="0" data-duration="1" data-width="320" data-height="180">${drawing}</div></body></html>`;
 
-async function bundled(drawing: string): Promise<string> {
+async function bundled(drawing: string, scene?: string): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "hf-captured-drawing-"));
   dirs.push(dir);
   writeFileSync(join(dir, "index.html"), page(drawing));
+  if (scene !== undefined) {
+    mkdirSync(join(dir, "compositions"));
+    writeFileSync(join(dir, "compositions", "scene.html"), scene);
+  }
   return bundleToSingleHtml(dir);
 }
 
@@ -51,6 +55,18 @@ function drawingIn(html: string): unknown {
   throw new Error("the page has no root");
 }
 
+/** The text of every style a browser finds in the page. */
+function stylesIn(html: string): string {
+  const nodes: PageNode[] = [...parse(html).childNodes];
+  let css = "";
+  for (const node of nodes) {
+    if (node.nodeName === "style" && "childNodes" in node)
+      css += node.childNodes.map((text) => ("value" in text ? text.value : "")).join("");
+    else if ("childNodes" in node) nodes.push(...node.childNodes);
+  }
+  return css;
+}
+
 const svg = (inner: string, attrs = "") =>
   `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 18"${attrs}>${inner}</svg>`;
 
@@ -80,5 +96,27 @@ describe("a captured drawing pasted into a composition", () => {
   ])("is bundled as a browser reads the drawing itself: %s", async (_name, drawing) => {
     expect(passiveInlineSvg(drawing)).toBe(true);
     expect(drawingIn(await bundled(drawing))).toEqual(drawingIn(page(drawing)));
+  });
+
+  const host = `<div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div>`;
+  const inner = (drawing: string) =>
+    `<div data-composition-id="scene" data-width="320" data-height="180">${drawing}</div>`;
+
+  it.each([
+    ["a template", (drawing: string) => `<template id="scene">${inner(drawing)}</template>`],
+    ["a page", (drawing: string) => `<!doctype html><html><body>${inner(drawing)}</body></html>`],
+  ])("keeps its styles, title and values in a scene that is %s", async (_name, scene) => {
+    const drawing = svg(
+      "<title><![CDATA[R&D <draft>]]></title><style><![CDATA[ g > .b{fill:blue} ]]></style><g><path class='b' d='M0 0h9v9z'/></g>",
+      ' fill="url&amp;#40;https://a.example/x)"',
+    );
+    expect(passiveInlineSvg(drawing)).toBe(true);
+    const html = await bundled(host, scene(drawing));
+    const styles = stylesIn(html);
+    // A browser reads this title as R&D <draft>.
+    expect(html).toContain("<title>R&amp;D <![CDATA[<]]>draft&gt;</title>");
+    expect(JSON.stringify(drawingIn(html))).toContain('["fill","url&#40;https://a.example/x)"]');
+    expect(styles).toMatch(/g > \.b\s*\{\s*fill:\s*blue/);
+    expect(styles).not.toContain("CDATA");
   });
 });

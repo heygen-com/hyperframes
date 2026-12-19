@@ -85,18 +85,38 @@ describe("a page written back", () => {
       "<svg><text>Hi <![CDATA[ a --> <img> ]]></text></svg>",
       "<svg><text>Hi  a --&gt; &lt;img&gt; </text></svg>",
     ],
+    ["<svg><style><![CDATA[ .a > .b{} ]]></style></svg>", "<svg><style> .a > .b{} </style></svg>"],
     [
-      "<svg><style><![CDATA[ .a > .b{} ]]></style></svg>",
-      "<svg><style><![CDATA[ .a > .b{} ]]></style></svg>",
+      "<svg><style>.a &gt; .b{} <![CDATA[/* < &amp; */]]></style></svg>",
+      "<svg><style>.a > .b{} /* <![CDATA[<]]> <![CDATA[&]]>amp; */</style></svg>",
     ],
     [
-      "<svg><style>.a > .b{} .c &gt; .d{}</style></svg>",
-      "<svg><style>.a > .b{} .c &gt; .d{}</style></svg>",
+      "<svg><script>if (a &lt; b && c) d('<![CDATA[</i>]]>')</script></svg>",
+      "<svg><script>if (a <![CDATA[<]]> b && c) d('<![CDATA[<]]>/i>')</script></svg>",
     ],
-    ['<p title="&amp;#40;&amp;quot;"></p>', '<p title="&amp;#40;&amp;quot;"></p>'],
+    [
+      "<svg><title><![CDATA[R&D <draft> 1 < 2]]></title></svg>",
+      "<svg><title>R&amp;D <![CDATA[<]]>draft&gt; 1 &lt; 2</title></svg>",
+    ],
+    [
+      "<template><math><title><![CDATA[a <b>]]></title></math></template>",
+      "<template><math><title>a <![CDATA[<]]>b&gt;</title></math></template>",
+    ],
+    [
+      "<math><style><![CDATA[a > b < c]]></style></math>",
+      "<math><style>a > b <![CDATA[<]]> c</style></math>",
+    ],
+    [
+      "<svg><foreignObject><script>for (; i < 2; ) i++</script></foreignObject></svg>",
+      "<svg><foreignobject><script>for (; i < 2; ) i++</script></foreignobject></svg>",
+    ],
+    [
+      '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
+      '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
+    ],
     ['<a href="?a=1&b=2&copy=3"></a>', '<a href="?a=1&b=2&copy=3"></a>'],
     [
-      "<svg><!--[CDATA[ a note ]]--><text>x</text></svg>",
+      "<svg><!--[CDATA[ a note ]]--><text><![CDATA[x]]></text></svg>",
       "<svg><!--[CDATA[ a note ]]--><text>x</text></svg>",
     ],
   ])("writes %s as %s, however often it is saved", (body, written) => {
@@ -107,13 +127,27 @@ describe("a page written back", () => {
 
   it("writes no comment that ends before its text does", () => {
     const { document } = parseHTML(page("<p></p>"));
-    document.querySelector("p")!.append(document.createComment("a --> <img> --!> <b>"));
-    expect(document.toString()).toContain("<p><!--a --&gt; <img> --!&gt; <b>--></p>");
+    for (const text of ["a --> <img> --!> <b>", "><img>", "-><img>"])
+      document.querySelector("p")!.append(document.createComment(text));
+    expect(document.toString()).toContain(
+      "<p><!--a --&gt; <img> --!&gt; <b>--><!--&gt;<img>--><!---&gt;<img>--></p>",
+    );
   });
 
-  it("shows a drawing's CDATA title without its marks, markup in it included", () => {
-    const { document } = parseHTML(page("<svg><title><![CDATA[a <b> c]]></title></svg>"));
+  it("holds a drawing's style and title as a browser reads them", () => {
+    const { document } = parseHTML(
+      page("<svg><title><![CDATA[a <b> c]]></title><style>a &gt; b<![CDATA[ > c]]></style></svg>"),
+    );
     expect(document.querySelector("svg title")?.textContent).toBe("a <b> c");
+    expect(document.querySelector("svg style")?.textContent).toBe("a > b > c");
+  });
+
+  it("keeps a drawing that is set with innerHTML, as a sub-composition is", () => {
+    const drawing =
+      '<svg fill="&amp;#40;"><style>a <![CDATA[<]]> b > c</style><title>a <![CDATA[<]]>b&gt;</title></svg>';
+    const { document } = parseHTML(page("<p></p>"));
+    document.querySelector("p")!.innerHTML = drawing;
+    expect(document.toString()).toContain(`<p>${drawing}</p>`);
   });
 
   it("leaves an svg file read as XML as it was", () => {
