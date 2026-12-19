@@ -344,12 +344,6 @@ export function variableCssValue(value: string | number | boolean | null): strin
   return keepsVariableStyleBoundary(value) ? value : null;
 }
 
-function endsInEscape(value: string): boolean {
-  let end = value.length;
-  while (end > 0 && value[end - 1] === "\\") end--;
-  return (value.length - end) % 2 === 1;
-}
-
 function parseStyleAttr(styleAttr: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const decl of splitStyleDeclarations(styleAttr)) {
@@ -358,7 +352,7 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
     const rawProp = decl.slice(0, idx).trim();
     const raw = decl.slice(idx + 1).trimStart();
     const trimmed = raw.trimEnd();
-    const value = endsInEscape(trimmed) ? raw.slice(0, trimmed.length + 1) : trimmed;
+    const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
     if (!rawProp) continue;
     result[toCamel(rawProp)] = value;
   }

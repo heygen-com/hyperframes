@@ -45,6 +45,8 @@ function expectGsapScriptPatch(id: string, events: PatchEvent[]): void {
 
 describe("dispatch emits patch event", () => {
   it.each([
+    "--a: 'foo\n; --b: end\\",
+    "--a: 'foo\n; color: red",
     "--label: (open",
     "--label: a /* open",
     "--label: 'open",
@@ -56,12 +58,13 @@ describe("dispatch emits patch event", () => {
     const beforeStyles = comp.getElement("hf-sub")?.inlineStyles;
     const before = comp.serialize();
     comp.setStyle("hf-sub", { opacity: "1" });
-    const reopened = await openComposition(comp.serialize());
+    const saved = comp.serialize();
+    const reopened = await openComposition(saved);
     expect(reopened.getElement("hf-sub")?.inlineStyles).toEqual({
       ...beforeStyles,
       opacity: "1",
     });
-    expect(comp.serialize()).toContain(style);
+    for (const declaration of style.split("; ")) expect(saved).toContain(declaration);
     comp.undo();
     expect(comp.serialize()).toBe(before);
   });
