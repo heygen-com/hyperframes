@@ -8,7 +8,6 @@ export type MissingFrame = "short_timeline" | "timestamp_gap" | "unknown";
 
 const TAIL_CHARS = 4096;
 
-/** Told by where the final packet sits: at its planned place, or one place before it. */
 export async function findMissingFrame(
   videoPath: string,
   plannedFrames: number,
