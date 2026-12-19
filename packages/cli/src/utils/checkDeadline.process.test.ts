@@ -133,6 +133,7 @@ async function runWitness(
   onCleanup(async () => {
     const exited = () => child.exitCode !== null || child.signalCode !== null;
     let terminationFailure: unknown;
+    if (!exited()) console.error(`The child never ended. Its output:\n${output}`);
     try {
       if (child.pid && !exited()) {
         await terminateProcessTree(child.pid, {
