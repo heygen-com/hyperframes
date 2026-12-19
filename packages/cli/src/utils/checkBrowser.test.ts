@@ -29,6 +29,7 @@ import {
   parseLayoutIssue,
   samplingBrowserCount,
   RENDER_READY_WARNING_SUFFIX,
+  createPageDriver,
 } from "./checkBrowser.js";
 import { CheckDeadline } from "./checkDeadline.js";
 import { framePixels } from "./framePixels.js";
@@ -2347,6 +2348,22 @@ function fakePage() {
     }),
   });
 }
+
+describe("stage look", () => {
+  it("takes no screenshot for a stage-only look when the page names no stage colour", async () => {
+    Reflect.set(window, "__hyperframesEmptyStageColor", () => null);
+    const driver = createPageDriver(
+      fakePage() as unknown as Parameters<typeof createPageDriver>[0],
+    );
+    const capture = vi.fn(async () => CONTENT_FRAME);
+
+    expect(await driver.stageLook?.(capture, true)).toBe("content");
+    expect(capture).not.toHaveBeenCalled();
+    await driver.stageLook?.(capture);
+    expect(capture).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(window, "__hyperframesEmptyStageColor");
+  });
+});
 
 describe("component output membership", () => {
   it("includes descendants and either side of a collision; keeps unresolved findings", () => {
