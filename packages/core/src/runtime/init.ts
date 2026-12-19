@@ -59,7 +59,12 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { freezesIfSoughtBeforeFirstPicture, isWebKit, seekMediaElement } from "./mediaClock";
+import {
+  freezesIfSoughtBeforeFirstPicture,
+  isWebKit,
+  playInPageNotFullScreen,
+  seekMediaElement,
+} from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -457,6 +462,7 @@ const authoredShape = (el: Element): string =>
 const RUNTIME_MEDIA_ATTRS = new Set([
   "style",
   "preload",
+  "playsinline",
   "src",
   COLOR_GRADING_AUTHORED_OPACITY_ATTR,
   EDIT_ORIGINAL_TRANSLATE_ATTR,
@@ -2922,6 +2928,7 @@ export function initSandboxRuntimeModular(): void {
     for (const mediaEl of mediaEls) {
       if (metadataBoundMedia.has(mediaEl)) continue;
       metadataBoundMedia.add(mediaEl);
+      playInPageNotFullScreen(mediaEl);
       const volume = authoredMediaVolume(mediaEl);
       if (volume !== null) setRuntimeVolume(mediaEl, volume);
       mediaEl.addEventListener("loadedmetadata", scheduleMetadataDurationHydration);

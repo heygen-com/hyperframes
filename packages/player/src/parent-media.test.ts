@@ -202,6 +202,20 @@ describe("ParentMediaManager priming", () => {
     return calls;
   }
 
+  it("plays its copy of a sealed film's video in the page, which iOS else opens full screen", () => {
+    const made = vi.spyOn(document, "createElement");
+    const clip = { kind: "video", src: "https://films.test/a/clip.mp4", start: 0, duration: 8 };
+    makeManager().setupFromList(
+      [{ ...clip, mediaStart: 0, loop: false, attrs: {} }],
+      "https://films.test/a/",
+    );
+    const copies = made.mock.results.map(({ value }) => value as HTMLVideoElement);
+    made.mockRestore();
+    expect(copies.map((el) => [el.src, el.hasAttribute("playsinline")])).toEqual([
+      [clip.src, true],
+    ]);
+  });
+
   it("plays then pauses every idle copy so iOS lets it start after the tap", () => {
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue(iPhone);
     expect(primed()).toEqual(["play", "pause"]);

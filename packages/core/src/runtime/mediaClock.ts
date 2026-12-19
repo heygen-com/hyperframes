@@ -11,6 +11,10 @@ export function isIOS(): boolean {
 
 export const startsSoundOnlyInsideATap = isIOS;
 
+export function playInPageNotFullScreen(el: HTMLMediaElement): void {
+  if (isIOS() && el.tagName === "VIDEO") el.setAttribute("playsinline", "");
+}
+
 export function isChromium(): boolean {
   return /Chrom(e|ium)\/\d/.test(navigator.userAgent);
 }

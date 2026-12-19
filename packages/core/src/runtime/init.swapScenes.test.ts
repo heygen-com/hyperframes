@@ -787,6 +787,11 @@ describe("__hfSwapScenes", () => {
       "data-hf-preview-raster",
     ],
     ["the upcoming mark", '<video src="clip.mp4"></video>', () => {}, "data-hf-upcoming"],
+    [
+      "that iPhone plays it in the page",
+      '<video src="clip.mp4"></video>',
+      () => void vi.stubGlobal("navigator", { userAgent: "iPhone", maxTouchPoints: 5 }),
+    ],
   ])("keeps a video on which the runtime wrote %s", async (_, video, arrange, stamp?: string) => {
     quietMedia();
     arrange();

@@ -166,6 +166,14 @@ it("on iPhone a refused video that stopped loading does not hold the film until 
   expect(held()).toBe(true);
 });
 
+it.each([
+  ["in the page on iPhone", IPHONE, true],
+  ["as it is written elsewhere", CHROME, false],
+])("plays a film's own video %s", async (_where, userAgent, inPage) => {
+  const { voice } = await playRefusedVideo(IDLE, userAgent);
+  expect(voice.hasAttribute("playsinline")).toBe(inPage);
+});
+
 it("on iPhone a refused video holds the film while it loads, and no longer once it stops", async () => {
   const { network, held, playFor } = await playRefusedVideo(LOADING);
   await playFor(1);
