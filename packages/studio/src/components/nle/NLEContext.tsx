@@ -85,7 +85,7 @@ export interface NLEProviderProps {
   onCompIdToSrcChange?: (map: Map<string, string>) => void;
   onCompositionLoadingChange?: (loading: boolean) => void;
   /** A preview reload was abandoned; the previous preview is still showing. */
-  onPreviewReloadFailed?: (message: string, errorFrom: string) => void;
+  onPreviewReloadFailed?: (message: string) => void;
   children: ReactNode;
 }
 
