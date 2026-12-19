@@ -5,7 +5,7 @@
  * PAGE_MOTION_BLUR_OFF_GLOBAL (engine blur, or a preview that could not blur) turns all off.
  *
  * Per frame: read movers' poses across the shutter (seeks, no paint), capture the root and crop
- * the movers, hide them and capture the background, then redraw each along its path.
+ * the movers, hide them and capture the background, then redraw each along its path; a mover that repaints is first captured at several times.
  * The root is wrapped, not its children (author selectors keep matching), and only while playing
  * or rendering with something moving: paused, it is plain DOM so Studio can select inside it.
  * Needs html-in-canvas (`drawElementImage`); without it nothing changes.
@@ -40,8 +40,8 @@ import { readMotionBlurSettings } from "../../motionBlurSettings";
 import { scanMovers, whileCallbacksMuted } from "./discover";
 import { createFilterTier, FILTER_LIGHTER_LEVELS, setFilterPreviewQuality } from "./filterTier";
 import { compositionFingerprint, coverageSampler } from "./fingerprint";
-import { readMoverFrames, shutterTimes } from "./frames";
-import { createPoseReader } from "./pose";
+import { readMoverFrames, shutterTimes, stillTimes } from "./frames";
+import { type Affine, createPoseReader, translate } from "./pose";
 import type { MotionBlurFingerprint } from "../../motionBlurFingerprint";
 import {
   type CaptureMotionBlurHost,
@@ -75,11 +75,17 @@ const NESTED_CANVAS_KEEPS_ITS_PLACE = `:where([data-hf-motion-blur="capture"] ca
 
 interface Job {
   seq: number;
+  t: number;
   els: HTMLElement[];
   frames: MoverFrame[];
   kept: boolean[];
-  /** What the next paint captures: the sharp frame, the movers alone, or the background. */
-  phase: "sharp" | "movers" | "background";
+  /** What the next paint captures: a still, the sharp frame, the movers alone, or the background. */
+  phase: "still" | "sharp" | "movers" | "background";
+  /** Shutter times the movers that repaint are captured at; `still` indexes the next one. */
+  stills: number[];
+  still: number;
+  /** Seeks the page back to `t` while a still has it elsewhere. */
+  back: (() => void) | null;
   /** Engine frames wait for a release: video frames are injected after the seek. */
   armed: boolean;
   /** The paint wait starts on arming, so slow video injection cannot time a frame out unseen. */
@@ -96,6 +102,11 @@ const PAINT_TIMEOUT_MS = 2000;
 /** Consecutive capture failures before the blur turns itself off for the session. */
 const MAX_FAILURES = 3;
 const LOG_EVERY = 25;
+
+function firstPhase(stills: number[], kept: boolean[]): Job["phase"] {
+  if (stills.length) return "still";
+  return kept.some(Boolean) ? "movers" : "sharp";
+}
 
 function readConfig(root: HTMLElement): Config | null {
   const settings = readMotionBlurSettings((name) => root.getAttribute(name));
@@ -198,6 +209,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
   let sampleMs = 0;
   let scanMs = 0;
   let fingerprint: MotionBlurFingerprint | null = null;
+  const repainted = new Set<HTMLElement>();
   let scannedTimeline: unknown = undefined;
   let lastScan: HandedOffScan | null = null;
   let scanDefect: CaptureDefect | null = null;
@@ -283,6 +295,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     faceNow = defects.facesNow;
     movers = found.movers;
     pads = found.pads;
+    repainted.clear();
     fingerprint = compositionFingerprint(root, movers, coverage.covered);
     reader = createPoseReader(root, found.dynamic);
     scanMs = Math.round(performance.now() - s0);
@@ -321,6 +334,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     sctx.drawElementImage(root, 0, 0);
   };
   const reveal = (job: Job): void => {
+    returnToFrame(job);
     root.removeAttribute(ONLY_ATTR);
     for (const el of job.els) {
       el.removeAttribute(HIDE_ATTR);
@@ -332,6 +346,36 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     root.setAttribute(ONLY_ATTR, "");
     job.els.forEach((el, i) => job.kept[i] && el.setAttribute(MOVER_ATTR, ""));
   };
+  function seekToStill(job: Job): void {
+    if (!job.back) {
+      const restore = (readEvents ? undefined : host.holdFrame?.()) ?? readSeek;
+      job.back = () => whileCallbacksMuted(host, readEvents, () => restore(job.t));
+    }
+    const at = job.stills[job.still] ?? job.t;
+    whileCallbacksMuted(host, readEvents, () => readSeek(at));
+  }
+  function returnToFrame(job: Job): void {
+    const back = job.back;
+    if (!back) return;
+    job.back = null;
+    back();
+    reader?.reset();
+  }
+  /** Ready the page for the job's first capture. */
+  const prepare = (job: Job): void => {
+    if (job.phase === "still") seekToStill(job);
+    if (job.phase === "still" || job.phase === "movers") isolate(job);
+  };
+  /** Where each mover that repaints sits in the page as it is now, grown as its crop is. */
+  function stillPoses(job: Job): Array<Affine | null> {
+    reader?.reset();
+    return job.frames.map((frame, i) => {
+      const el = job.els[i];
+      if (!reader || !el || !job.kept[i] || !frame.repaints) return null;
+      const [ox, oy] = frame.origin ?? [0, 0];
+      return translate(reader.pose(el), ox, oy);
+    });
+  }
   /** Swap to the background capture: kept movers hidden, the rest shown as usual. */
   const hideMovers = (job: Job): void => {
     root.removeAttribute(ONLY_ATTR);
@@ -388,13 +432,23 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         return true;
       }
       if (finalStep) throw new Error(`the ${job.phase} capture did not arrive`);
+      if (job.phase === "still") {
+        compositor.cropStill(src, job.frames, job.kept, job.still, stillPoses(job));
+        job.still++;
+        if (job.still < job.stills.length) seekToStill(job);
+        else {
+          returnToFrame(job);
+          job.phase = "movers";
+        }
+        return false;
+      }
       if (job.phase === "movers") {
         compositor.crop(src, job.frames, job.kept);
         hideMovers(job);
         job.phase = "background";
         return false;
       }
-      compositor.draw(src, octx, job.frames, job.kept);
+      compositor.draw(src, octx, job.frames, job.kept, job.stills.length);
       return true;
     } finally {
       sctx.reset(); // the capture canvas sits under the output: keep its own bitmap empty
@@ -525,6 +579,20 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     return Promise.resolve();
   }
 
+  /** Still times for a frame where a kept mover repaints: one per pose read bounds the extra paints. */
+  function stillsFor(
+    t: number,
+    els: HTMLElement[],
+    frames: MoverFrame[],
+    kept: boolean[],
+    reads: number,
+  ): number[] {
+    const repaints = els.filter((el, i) => kept[i] && frames[i]?.repaints);
+    for (const el of repaints) repainted.add(el);
+    if (repaints.length === 0) return [];
+    return stillTimes(t, shutterTimes(config.shutterDeg, config.phaseDeg, host.fps), reads);
+  }
+
   function start(t: number, engineMode: boolean): Promise<void> {
     try {
       syncDensity();
@@ -537,8 +605,10 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
       if (late) return plainFrame(late);
       wrap();
       const s0 = performance.now();
-      const next = frames(t, engineMode ? RENDER_READS : PREVIEW_READS);
+      const reads = engineMode ? RENDER_READS : PREVIEW_READS;
+      const next = frames(t, reads);
       const kept = compositor.plan(next.frames);
+      const stills = stillsFor(t, next.els, next.frames, kept, reads);
       sampleMs = performance.now() - s0;
       if (pending) finishJob(pending);
       return new Promise<void>((resolve) => {
@@ -552,10 +622,14 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         };
         pending = {
           seq: mine,
+          t,
           els: next.els,
           frames: next.frames,
           kept,
-          phase: kept.some(Boolean) ? "movers" : "sharp",
+          phase: firstPhase(stills, kept),
+          stills,
+          still: 0,
+          back: null,
           armed: !engineMode,
           startTimer,
           ms: 0,
@@ -564,7 +638,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
             resolve();
           },
         };
-        if (pending.phase === "movers" && !engineMode) isolate(pending);
+        if (!engineMode) prepare(pending);
         if (engineMode) return;
         startTimer();
         src.requestPaint();
@@ -585,6 +659,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
       reasonCode: disabledCode,
       movers: movers.length,
       moverNames: movers.map(describe),
+      repaintedMovers: repainted.size,
       scanMs,
       shutterDeg: config.shutterDeg,
       phaseDeg: config.phaseDeg,
@@ -616,7 +691,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     arm: () => {
       if (!pending || pending.armed) return;
       pending.armed = true;
-      if (pending.phase === "movers") isolate(pending);
+      prepare(pending);
       pending.startTimer();
       src.requestPaint();
     },
@@ -740,6 +815,7 @@ function offReport(config: Config, why: CaptureDefect | null): Report {
     reasonCode: why?.code ?? null,
     movers: 0,
     moverNames: [],
+    repaintedMovers: 0,
     scanMs: 0,
     shutterDeg: config.shutterDeg,
     phaseDeg: config.phaseDeg,

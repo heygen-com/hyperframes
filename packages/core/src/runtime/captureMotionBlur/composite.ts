@@ -6,7 +6,7 @@
  * coverage fades at the path ends, so the trail goes over a background without the movers (a
  * second capture, movers hidden).
  *
- * Image-space approximation: a mover's box and the glow around it move together.
+ * Image-space approximation: a mover's box and the glow around it move together. One that repaints is cropped per still.
  */
 
 import { type Affine, invert, sweep, tapWeights, thinTaps } from "./pose";
@@ -19,6 +19,7 @@ export interface MoverFrame {
   now: Affine;
   /** Poses across the shutter. */
   taps: Affine[];
+  repaints?: boolean;
 }
 
 interface CompositeStats {
@@ -58,19 +59,20 @@ export function createCompositor(width: number, height: number, dpr = 1) {
   const accumH = Math.max(1, Math.round(height * dpr));
   const accum = makeLayer(accumW, accumH);
   const crops: Layer[] = [];
+  const stills: Layer[][] = [];
   // A mover box this many times the frame is too big to copy every frame; it is left sharp.
   const maxCropArea = width * height * 4;
 
-  const cropLayer = (i: number, w: number, h: number): Layer => {
+  const cropLayer = (list: Layer[], i: number, w: number, h: number): Layer => {
     const dw = Math.ceil(w * dpr);
     const dh = Math.ceil(h * dpr);
-    let layer = crops[i];
+    let layer = list[i];
     if (!layer || layer.canvas.width < dw || layer.canvas.height < dh) {
       layer = makeLayer(
         Math.max(dw, layer?.canvas.width ?? 1),
         Math.max(dh, layer?.canvas.height ?? 1),
       );
-      crops[i] = layer;
+      list[i] = layer;
     }
     return layer;
   };
@@ -84,30 +86,54 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     );
   }
 
+  /** Copy the pixels of a `w`×`h` mover at `pose` out of `src`; a flat pose shows nothing. */
+  function cut(src: CanvasImageSource, layer: Layer, w: number, h: number, pose: Affine): void {
+    const c = layer.ctx;
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.globalCompositeOperation = "source-over";
+    c.globalAlpha = 1;
+    c.clearRect(0, 0, Math.ceil(w * dpr), Math.ceil(h * dpr));
+    const back = invert(pose);
+    if (!back) return;
+    c.setTransform(
+      dpr * back.a,
+      dpr * back.b,
+      dpr * back.c,
+      dpr * back.d,
+      dpr * back.e,
+      dpr * back.f,
+    );
+    c.drawImage(src, 0, 0, width, height);
+  }
+
   /** Copy each kept mover's frame-time pixels out of `src`. */
   function crop(src: CanvasImageSource, movers: MoverFrame[], kept: boolean[]): void {
     movers.forEach((mover, i) => {
-      const back = invert(mover.now);
-      if (!kept[i] || !back) return;
-      const { w, h } = mover;
-      const c = cropLayer(i, w, h).ctx;
-      c.setTransform(1, 0, 0, 1, 0, 0);
-      c.globalCompositeOperation = "source-over";
-      c.globalAlpha = 1;
-      c.clearRect(0, 0, Math.ceil(w * dpr), Math.ceil(h * dpr));
-      c.setTransform(
-        dpr * back.a,
-        dpr * back.b,
-        dpr * back.c,
-        dpr * back.d,
-        dpr * back.e,
-        dpr * back.f,
-      );
-      c.drawImage(src, 0, 0, width, height);
+      if (kept[i] && invert(mover.now))
+        cut(src, cropLayer(crops, i, mover.w, mover.h), mover.w, mover.h, mover.now);
     });
   }
 
-  function trail(out: Context2D, mover: MoverFrame, layer: Layer): number {
+  /** Copy still `s` of each kept mover that repaints out of `src`; `poses[i]` is where mover `i` sat in it. */
+  function cropStill(
+    src: CanvasImageSource,
+    movers: MoverFrame[],
+    kept: boolean[],
+    s: number,
+    poses: ReadonlyArray<Affine | null>,
+  ): void {
+    movers.forEach((mover, i) => {
+      const pose = poses[i];
+      if (!kept[i] || !mover.repaints || !pose) return;
+      cut(src, cropLayer((stills[i] ??= []), s, mover.w, mover.h), mover.w, mover.h, pose);
+    });
+  }
+
+  function trail(
+    out: Context2D,
+    mover: MoverFrame,
+    layerAt: (k: number, n: number) => Layer,
+  ): number {
     const { w, h } = mover;
     const { travel, rect } = sweep(mover.taps, w, h, width, height);
     if (!rect) return 0;
@@ -127,18 +153,19 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     taps.forEach((m, k) => {
       a.globalAlpha = weights[k] ?? 0;
       a.setTransform(dpr * m.a, dpr * m.b, dpr * m.c, dpr * m.d, dpr * m.e, dpr * m.f);
-      a.drawImage(layer.canvas, 0, 0, w * dpr, h * dpr, 0, 0, w, h);
+      a.drawImage(layerAt(k, taps.length).canvas, 0, 0, w * dpr, h * dpr, 0, 0, w, h);
     });
     out.drawImage(accum.canvas, rx, ry, rw, rh, rx, ry, rw, rh);
     return taps.length;
   }
 
-  /** `background` into `out`, then the trail of every mover `crop` kept. */
+  /** `background` into `out`, then the trail of every mover `crop` kept; one that repaints draws its `stillCount` stills. */
   function draw(
     background: CanvasImageSource,
     out: Context2D,
     movers: MoverFrame[],
     kept: boolean[],
+    stillCount = 0,
   ): CompositeStats {
     out.setTransform(1, 0, 0, 1, 0, 0);
     out.globalAlpha = 1;
@@ -149,7 +176,11 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     movers.forEach((mover, i) => {
       const layer = crops[i];
       if (!kept[i] || !layer) return;
-      const n = trail(out, mover, layer);
+      const own = stillCount > 0 && mover.repaints ? stills[i] : undefined;
+      const n = trail(out, mover, (k, count) => {
+        if (!own) return layer;
+        return own[Math.min(stillCount - 1, Math.floor(((k + 0.5) / count) * stillCount))] ?? layer;
+      });
       if (n > 0) {
         stats.blurred++;
         stats.taps += n;
@@ -158,5 +189,5 @@ export function createCompositor(width: number, height: number, dpr = 1) {
     return stats;
   }
 
-  return { plan, crop, draw };
+  return { plan, crop, cropStill, draw };
 }

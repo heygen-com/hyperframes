@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { readMoverFrames, shutterTimes } from "./frames";
+import { readMoverFrames, shutterTimes, stillTimes } from "./frames";
 import { type Affine, IDENTITY, createPoseReader, translate } from "./pose";
 
 /** Fixed layout for jsdom: an element's offset box and its client rect. */
@@ -280,5 +280,79 @@ describe("shutter phase", () => {
 
   it("still never reads before the start of the timeline", () => {
     expect(readTimes(0, 180, -180)[0]).toBe(0);
+  });
+});
+
+/** A card that slides across a 4-read shutter while `change(card, j)` runs at read `j`. */
+function slidingCard(change: (card: HTMLElement, j: number) => void, reads = 4) {
+  const scene = document.createElement("div");
+  const card = scene.appendChild(document.createElement("div"));
+  const count = card.appendChild(document.createElement("span"));
+  count.textContent = "0";
+  document.body.append(scene);
+  let j = 0;
+  const frames = readMoverFrames({
+    movers: [card],
+    reader: stubReader(() => translate(IDENTITY, j * 10, 0)),
+    seek: () => change(card, j++),
+    restore: () => undefined,
+    t: 1,
+    reads,
+    ...shutterTimes(240, null, 30),
+    taps: 8,
+    frameW: 1000,
+    frameH: 100,
+  }).frames;
+  document.body.innerHTML = "";
+  return frames[0];
+}
+
+describe("movers whose own pixels change in the shutter", () => {
+  it("leaves a mover that only moves rigid", () => {
+    expect(slidingCard(() => {})?.repaints).toBe(false);
+  });
+
+  it("flags a counter ticking inside a moving card", () => {
+    const frame = slidingCard((card, j) => {
+      const count = card.querySelector("span");
+      if (count) count.textContent = String(j);
+    });
+    expect(frame?.repaints).toBe(true);
+  });
+
+  it("flags text that changes and changes back between the sampled reads", () => {
+    const setText = (pattern: string) => (card: HTMLElement, j: number) => {
+      const count = card.querySelector("span");
+      if (count) count.textContent = pattern[j] ?? "";
+    };
+    expect(slidingCard(setText("1121"))?.repaints).toBe(true);
+    expect(slidingCard(setText("11213141"), 8)?.repaints).toBe(true);
+  });
+
+  it("flags opacity tweening on the mover, and a child moving inside it", () => {
+    expect(slidingCard((card, j) => void (card.style.opacity = String(1 - j / 4)))?.repaints).toBe(
+      true,
+    );
+    expect(
+      slidingCard((card, j) => {
+        const count = card.querySelector("span");
+        if (count) count.style.transform = `translateX(${j}px)`;
+      })?.repaints,
+    ).toBe(true);
+  });
+
+  it("ignores the mover's own transform and place, which are its pose", () => {
+    const frame = slidingCard((card, j) => {
+      card.style.transform = `translateX(${j * 10}px)`;
+      card.style.left = `${j}px`;
+    });
+    expect(frame?.repaints).toBe(false);
+  });
+
+  it("puts each still in the middle of its span of the shutter, where taps fall", () => {
+    const shutter = shutterTimes(360, 0, 10);
+    const times = stillTimes(1, shutter, 4);
+    [1.0125, 1.0375, 1.0625, 1.0875].forEach((at, s) => expect(times[s]).toBeCloseTo(at, 10));
+    expect(stillTimes(0, shutterTimes(360, -360, 10), 2)).toEqual([0, 0]);
   });
 });
