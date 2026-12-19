@@ -1121,6 +1121,25 @@ it.each([
   },
 );
 
+it("holds the picture when a standalone player returns to a released video", async () => {
+  const frame = document.createElement("iframe");
+  frame.setAttribute(PLAYER_FRAME_ATTR, "");
+  vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+  const { main, old, next } = film(false, false);
+  void window.__player!.seek(6);
+  for (const video of next) video.land();
+  for (const video of old) video.metadataAt(3);
+  const returned = window.__player!.seek(0);
+  expect(main.time?.()).toBe(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  old[0]!.land();
+  expect(main.time?.()).toBe(6);
+  old[1]!.land();
+  await returned;
+  expect(main.time?.()).toBe(0);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
 it("retains an explicit unmarked provider handoff before its first picture", async () => {
   const { main, old, next } = safariPlayerFilm();
   for (const video of old) video.metadataAt(0);
