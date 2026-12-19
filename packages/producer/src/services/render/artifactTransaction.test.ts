@@ -254,12 +254,6 @@ describe("ArtifactTransaction", () => {
   });
 
   // ── #3395: validate() must catch a truncated render before commit() ───────
-  // `ArtifactTransaction.validate()` previously only checked "file exists and
-  // is non-empty". A multi-worker encode that drops ~326 frames reported
-  // success because the file is readable and not empty — the gate the
-  // reporter (miguel-heygen, #3395) named. The fix adds an expected-duration
-  // probe when the caller passes an expectation; the cases below exercise
-  // the truncate path and the boundaries the gate must NOT trip on.
 
   const neverCalled: ArtifactDurationProbe = () => {
     throw new Error("duration probe must not be called for non-file artifacts");
