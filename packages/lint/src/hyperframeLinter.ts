@@ -13,6 +13,7 @@ import { parseHtmlStructure, readAttr, truncateSnippet } from "./utils";
 import { coreRules } from "./rules/core";
 import { mediaRules } from "./rules/media";
 import { gsapRules } from "./rules/gsap";
+import { performanceRules } from "./rules/performance";
 import { captionRules } from "./rules/captions";
 import { compositionRules } from "./rules/composition";
 import { adapterRules } from "./rules/adapters";
@@ -44,6 +45,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "core", rules: coreRules },
   { group: "media", rules: mediaRules },
   { group: "gsap", rules: gsapRules },
+  { group: "performance", rules: performanceRules },
   { group: "captions", rules: captionRules },
   { group: "composition", rules: compositionRules },
   { group: "adapters", rules: adapterRules },

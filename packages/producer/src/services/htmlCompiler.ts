@@ -67,6 +67,7 @@ import { gsapCdnDist, normalizeGsapBaseUrl } from "@hyperframes/core/gsap-cdn";
 import {
   assignBundledRuntimeCompositionIds,
   assignMediaRenderIds,
+  MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
@@ -1417,7 +1418,12 @@ function inlineSubCompositions(
       variableOverrides,
       { chargeBytes: (bytes) => budget.chargeGenerated("composition variables", bytes) },
     );
-    return { html: emitted || dropped ? document.toString() : html, variablesByComp: {} };
+    assignMediaRenderIds(document as unknown as Document);
+    const stamped = document.querySelector(`[${MEDIA_RENDER_ID_ATTR}]`) !== null;
+    return {
+      html: emitted || dropped || stamped ? document.toString() : html,
+      variablesByComp: {},
+    };
   }
 
   const readOnce = new Map<string, string | null>();

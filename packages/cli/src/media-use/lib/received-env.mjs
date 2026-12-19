@@ -315,6 +315,30 @@ const CREDENTIAL_FOLDERS = new Set([
   ".idea",
 ]);
 const CREDENTIAL_CONFIG_FOLDERS = new Set(["gcloud", "gh"]);
+const KEY_FOLDERS = [
+  ".ssh",
+  ".aws",
+  ".gnupg",
+  ".docker",
+  ".kube",
+  ".azure",
+  ".oci",
+  ".password-store",
+  ".config/gcloud",
+  ".config/gh",
+  ".config/op",
+  ".config/rclone",
+  ".local/share/keyrings",
+].reduce((byFirst, folder) => {
+  const [first, ...tail] = folder.split("/");
+  return byFirst.set(first, [...(byFirst.get(first) ?? []), tail]);
+}, new Map());
+const inKeyFolder = (segments) =>
+  segments.some((segment, at) =>
+    KEY_FOLDERS.get(segment)?.some((tail) =>
+      tail.every((name, i) => segments[at + 1 + i] === name),
+    ),
+  );
 const KEY_FILE =
   /^(?:id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.(?:pem|key|p12|pfx|p8|ppk|jks|keystore|kdbx))$/;
 const SECRET_STORE_FILE = /\.(?:tfstate(?:\.backup)?|tfvars(?:\.json)?)$/;
@@ -333,11 +357,10 @@ const BUILD_OUTPUT_FOLDERS = new Set([
 const LOADED_ASSET_TYPE =
   /.\.(?:png|jpe?g|gif|webp|avif|svg|ico|bmp|tiff?|heic|heif|mp4|m4v|mov|webm|mkv|mxf|avi|mp3|wav|m4a|aac|ogg|oga|opus|flac|woff2?|ttf|otf|css|m?js|cjs)$/;
 
-const isVcsOrSecretPath = (relPath) =>
-  pathSegments(relPath).some((segment) => segment === ".git" || segment.startsWith(".env"));
+const isVcsOrSecretPath = (segments) =>
+  segments.some((segment) => segment === ".git" || segment.startsWith(".env"));
 
-function isCredentialOrToolStatePath(relPath) {
-  const segments = pathSegments(relPath);
+function isCredentialOrToolStatePath(segments) {
   const name = segments.at(-1) ?? "";
   return (
     CREDENTIAL_FILES.has(name) ||
@@ -364,8 +387,9 @@ function isStudioOwnFile(path) {
 }
 
 export function isStudioPrivatePath(relPath) {
-  if (isVcsOrSecretPath(relPath) || isCredentialOrToolStatePath(relPath)) return true;
   const segments = pathSegments(relPath);
+  if (isVcsOrSecretPath(segments) || isCredentialOrToolStatePath(segments)) return true;
+  if (inKeyFolder(segments)) return true;
   const inside = !isAbsolute(relPath) && !/^\.\.[. ]*$/.test(relPath.split(/[\\/]/, 1)[0] ?? "");
   const name = segments.at(-1) ?? "";
   const loadedType = !name.startsWith(".") && LOADED_ASSET_TYPE.test(name);

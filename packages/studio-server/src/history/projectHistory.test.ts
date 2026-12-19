@@ -1045,7 +1045,9 @@ describe("openProjectHistory", () => {
     const window = await history.beginWindow(agent, "Turn");
     write("index.html", "v3");
     history.noteChange("index.html");
-    await pause(100);
+    await vi.waitFor(() => expect(history.next("back", agent)?.id).toBe(window.id), {
+      timeout: 10_000,
+    });
     const moved = `${projectDir}-moved`;
     renameSync(projectDir, moved);
     cleanup.push(() => rmSync(moved, { recursive: true, force: true }));

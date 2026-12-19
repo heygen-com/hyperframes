@@ -90,6 +90,7 @@ interface UseAppHotkeysParams {
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   showToast: (message: string, tone?: "error" | "info") => void;
+  dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
   settlePendingEdits: () => Promise<void>;
@@ -132,6 +133,7 @@ export function useAppHotkeys({
   readProjectFile,
   writeProjectFile,
   showToast,
+  dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   settlePendingEdits,
@@ -159,6 +161,7 @@ export function useAppHotkeys({
     readProjectFile,
     writeProjectFile,
     showToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
     waitForPendingDomEditSaves: settlePendingEdits,

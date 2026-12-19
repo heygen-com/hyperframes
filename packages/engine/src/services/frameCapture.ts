@@ -38,6 +38,7 @@ import {
   RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
+  terminalTextDeep,
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
@@ -433,6 +434,7 @@ export interface CaptureSession {
   stopResponsivenessWatch?: () => void;
   pageSilence?: () => Promise<number>;
   settlePageResponsiveness?: () => Promise<void>;
+  pageWatchReady?: Promise<string | undefined>;
   /**
    * drawElement init passed every gate but stopped before verification +
    * canvas injection: the session has no video-frame injector yet (probe
@@ -1940,7 +1942,7 @@ async function constructCaptureSession(
   const timeoutMs = config?.pageUnresponsiveTimeoutMs ?? DEFAULT_PAGE_UNRESPONSIVE_TIMEOUT_MS;
   const watch = watchPageResponsive(page, {
     timeoutMs,
-    onUnresponsive: () => {
+    onUnresponsive: (busyStack) => {
       session.pageUnresponsive = new PageScriptBusyError(timeoutMs, {
         step: session.captureStep,
         setting: "PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS",
@@ -1948,12 +1950,17 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      void page.close().catch(() => {});
+      void busyStack.then((stack) => {
+        session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
+        console.warn(`[FrameCapture] page unresponsive, ${terminalText(boundedPageText(stack))}`);
+        void page.close().catch(() => {});
+      });
     },
   });
   session.stopResponsivenessWatch = watch.stop;
   session.pageSilence = watch.silence;
   session.settlePageResponsiveness = watch.settle;
+  session.pageWatchReady = watch.ready;
   return session;
 }
 
@@ -2884,7 +2891,7 @@ function recordCaptureWarnings(session: CaptureSession, warnings: readonly Captu
     session.warnings.push(warning);
     console.warn(
       `[FrameCapture:${warning.code}] ${terminalText(warning.message)}`,
-      warning.details ?? {},
+      terminalTextDeep(warning.details ?? {}),
     );
   }
 }
@@ -2984,10 +2991,13 @@ export async function waitForShownLateImages(
     for (const source of arrived) {
       if (!lateImages.delete(source)) continue;
       const timing = reading.timings?.[source] as RawResourceTiming | undefined;
-      console.warn("[FrameCapture:late_image_arrived]", {
-        frameIndex,
-        ...describeLateImage(source, reading.origin ?? "", timing),
-      });
+      console.warn(
+        "[FrameCapture:late_image_arrived]",
+        terminalTextDeep({
+          frameIndex,
+          ...describeLateImage(source, reading.origin ?? "", timing),
+        }),
+      );
     }
     const missing = Date.now() >= deadline ? [...waiting, ...broken] : broken;
     if (missing.length > 0) {
@@ -3676,6 +3686,13 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       console.error(`[initSession:${session.captureMode}] ${phase} (${Date.now() - initStart}ms)`);
   };
   const gotoEntryPage = async (): Promise<void> => {
+    const unwatched = await session.pageWatchReady;
+    if (unwatched) {
+      session.browserConsoleBuffer.push(`[Browser:UNWATCHED] ${unwatched}`);
+      console.warn(
+        `[FrameCapture] page progress not watched (${unwatched}); no busy verdict for this page`,
+      );
+    }
     appendBrowserDiagnostic(
       session,
       formatNavigationStartDiagnostic({
