@@ -12,11 +12,19 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Hono } from "hono";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createStudioApi } from "../createStudioApi";
 import { DELETED_VERSION, fileContentVersion, identifyFileWrite } from "../helpers/fileVersion";
 import { openProjectHistory, type ProjectHistory } from "../history/projectHistory";
+import {
+  HELD_ELSEWHERE_MESSAGE,
+  HISTORY_HELD_ELSEWHERE,
+  type HistoryHeldElsewhere,
+} from "../history/heldElsewhere";
 import { START } from "../history/historyLog";
+import { HistoryBusyError } from "../history/ownerLock";
+import { createHeldHistory } from "../history/heldHistory";
 import { historyCache } from "../history/historyCache";
 import { createProjectSignature, resolveProjectSignature } from "../helpers/projectSignature";
 import type { StudioApiAdapter } from "../types";
@@ -53,7 +61,7 @@ function tempDir(prefix: string): string {
   return dir;
 }
 
-function apiFor(projectDir: string, history?: ProjectHistory) {
+function apiFor(projectDir: string, history?: ProjectHistory | HistoryHeldElsewhere) {
   const adapter = {
     listProjects: () => [],
     resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
@@ -567,6 +575,163 @@ describe("history routes", () => {
   it("answer 404 when the host keeps no history for the project", async () => {
     const call = apiFor(tempDir("hf-history-routes-none-"));
     expect((await call("")).status).toBe(404);
+  });
+
+  it.each([
+    [409, "/step", { direction: "back" }],
+    [409, "/undo", { entryId: "e" }],
+    [409, "/restore", { point: "e" }],
+    [409, "/pin", { entryId: "e", pinned: true }],
+    [409, "/window", { label: "Color" }],
+    [404, "", undefined],
+    [404, "/peek/e", undefined],
+    [404, `/blob/${"0".repeat(64)}`, undefined],
+    [404, "/claim", { label: "Color", paths: [] }],
+    [404, "/checkpoint", {}],
+  ])("answer %d at history%s while another app holds it", async (status, path, body) => {
+    const call = apiFor(tempDir("hf-history-routes-held-"), HISTORY_HELD_ELSEWHERE);
+    const reply = await call(path, body);
+    expect([reply.status, await reply.json()]).toEqual([
+      status,
+      { error: HELD_ELSEWHERE_MESSAGE, heldElsewhere: true },
+    ]);
+  });
+
+  it("answers the state route held, free and open without opening a history the host has not opened", async () => {
+    const projectDir = tempDir("hf-history-routes-state-");
+    writeFileSync(join(projectDir, "index.html"), "A");
+    const historyRoot = tempDir("hf-history-routes-state-root-");
+    const owner = await openProjectHistory({ projectDir, historyRoot });
+    writeFileSync(join(projectDir, "index.html"), "B");
+    await owner.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+    await owner.close();
+    const kept = createHeldHistory({ projectDir, historyRoot });
+    cleanup.push(() => kept.close());
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history: () => kept.get(),
+      historyState: () => kept.state(),
+    } as unknown as StudioApiAdapter);
+    const state = async () => (await api.request("/projects/demo/history/state")).json();
+
+    expect(await state()).toMatchObject({
+      state: "free",
+      back: { label: "Undo", paths: ["index.html"] },
+      forward: null,
+    });
+    const other = await openProjectHistory({ projectDir, historyRoot });
+    expect(await state()).toEqual({ state: "held" });
+    await other.close();
+
+    expect(await state()).toMatchObject({ state: "free" });
+    await api.request("/projects/demo/history/step", {
+      method: "POST",
+      body: JSON.stringify({ direction: "back" }),
+    });
+    expect(await state()).toMatchObject({
+      state: "open",
+      back: null,
+      forward: { label: "Undid: Moved Title" },
+    });
+  });
+
+  it("answers held from the state route when the host's history is busy and its owner cannot be reached", async () => {
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) =>
+        id === "demo" ? { id, dir: tempDir("hf-state-busy-") } : null,
+      history: () => Promise.reject(new HistoryBusyError(process.pid)),
+    } as unknown as StudioApiAdapter);
+    const reply = await api.request("/projects/demo/history/state");
+    expect([reply.status, await reply.json()]).toEqual([200, { state: "held" }]);
+  });
+
+  it("does not open the history for the selection an idle tab publishes, but does for a write", async () => {
+    const history = vi.fn(() => null);
+    const projectDir = tempDir("hf-state-selection-");
+    writeFileSync(join(projectDir, "index.html"), "A");
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history,
+    } as unknown as StudioApiAdapter);
+
+    await api.request("/projects/demo/selection", {
+      method: "PUT",
+      body: JSON.stringify({ selection: null }),
+    });
+    expect(history).not.toHaveBeenCalled();
+
+    await api.request("/projects/demo/files/index.html", {
+      method: "PUT",
+      body: JSON.stringify({ content: "B" }),
+    });
+    expect(history).toHaveBeenCalled();
+
+    history.mockClear();
+    await api.request("/projects/demo/files/selection", {
+      method: "PUT",
+      body: JSON.stringify({ content: "B" }),
+    });
+    expect(history).toHaveBeenCalled();
+  });
+
+  it("keeps those rules, and the host's own error answer, for a host that mounts the API with route()", async () => {
+    const history = vi.fn(() => null);
+    const projectDir = tempDir("hf-state-mounted-");
+    const host = new Hono();
+    host.onError((error, c) => c.json({ error: error.message }, 503));
+    host.route(
+      "/api",
+      createStudioApi({
+        listProjects: () => Promise.reject(new Error("no list")),
+        resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+        history,
+      } as unknown as StudioApiAdapter),
+    );
+
+    await host.request("/api/projects/demo/selection", {
+      method: "PUT",
+      body: JSON.stringify({ selection: null }),
+    });
+    expect(history).not.toHaveBeenCalled();
+
+    const failed = await host.request("/api/projects");
+    expect([failed.status, await failed.json()]).toEqual([503, { error: "no list" }]);
+  });
+
+  it("keeps an idle tab's history free through a selection, and opens it for a real outside edit", async () => {
+    const projectDir = tempDir("hf-state-probe-");
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div>');
+    const historyRoot = tempDir("hf-state-probe-root-");
+    const owner = await openProjectHistory({ projectDir, historyRoot });
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div><div id="b"></div>');
+    await owner.claim({ kind: "person", name: "You" }, "Added b", ["index.html"]);
+    await owner.close();
+    const kept = createHeldHistory({ projectDir, historyRoot });
+    cleanup.push(() => kept.close());
+    const api = createStudioApi({
+      listProjects: () => [],
+      resolveProject: (id: string) => (id === "demo" ? { id, dir: projectDir } : null),
+      history: () => kept.get(),
+      historyState: () => kept.state(),
+    } as unknown as StudioApiAdapter);
+    const probe = () =>
+      api.request("/projects/demo/file-mutations/probe-elements/index.html", {
+        method: "POST",
+        body: JSON.stringify({ targets: [{ id: "a" }] }),
+      });
+
+    expect((await probe()).status).toBe(200);
+    kept.noteChange(join(projectDir, "index.html"));
+    expect((await probe()).status).toBe(200);
+    await new Promise((settle) => setTimeout(settle, 300));
+    expect(await kept.state()).toMatchObject({ state: "free" });
+
+    writeFileSync(join(projectDir, "index.html"), '<div id="a"></div><div id="c"></div>');
+    kept.noteChange(join(projectDir, "index.html"));
+    await vi.waitFor(async () => expect(await kept.state()).toMatchObject({ state: "open" }));
   });
 
   it("say why when the project's history cannot open, on every route", async () => {

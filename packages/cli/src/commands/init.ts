@@ -46,6 +46,7 @@ import { execFileSync, spawn } from "node:child_process";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { isUnattended } from "../utils/attendedTerminal.js";
+import { isDevMode } from "../utils/env.js";
 import { printBanner } from "../ui/banner.js";
 import {
   BUNDLED_TEMPLATES,
@@ -307,18 +308,23 @@ function resolveAssetDir(devSegments: string[], builtSegments: string[]): string
   return existsSync(devPath) ? devPath : builtPath;
 }
 
-// Resolves bundled templates shipped inside the CLI package
-// (packages/cli/src/templates/<id> in dev, dist/templates/<id> when packed).
-// Dev-mode also checks registry/examples/<id> so that smoke CI tests pick up
-// PR-branch template changes before the PR is merged to main.
+// A published build reads only dist/templates beside its chunks. src/templates and the
+// repo's registry/examples (so smoke CI sees unmerged example changes) apply from source only.
+export function resolveStaticTemplateDir(
+  moduleDir: string,
+  templateId: string,
+  devMode: boolean,
+): string {
+  const bundled = resolve(moduleDir, "templates", templateId);
+  if (!devMode) return bundled;
+  const inSource = resolve(moduleDir, "..", "templates", templateId);
+  if (existsSync(inSource)) return inSource;
+  const inRegistry = resolve(moduleDir, "..", "..", "..", "..", "registry", "examples", templateId);
+  return existsSync(inRegistry) ? inRegistry : bundled;
+}
+
 function getStaticTemplateDir(templateId: string): string {
-  const base = dirname(fileURLToPath(import.meta.url));
-  const devPath = resolve(base, "..", "templates", templateId);
-  if (existsSync(devPath)) return devPath;
-  // fallback: repo-root registry/examples/<id> (4 levels up from src/commands/)
-  const registryPath = resolve(base, "..", "..", "..", "..", "registry", "examples", templateId);
-  if (existsSync(registryPath)) return registryPath;
-  return resolve(base, "templates", templateId);
+  return resolveStaticTemplateDir(dirname(fileURLToPath(import.meta.url)), templateId, isDevMode());
 }
 
 function getSharedTemplateDir(): string {
