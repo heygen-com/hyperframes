@@ -127,12 +127,21 @@ describe("media currentTime writers", () => {
   });
 
   it("play the film's videos through playInPage", () => {
-    const direct = sources(join(packages, "core/src/runtime")).filter(
-      (file) =>
-        /\b(el|element|mediaEl|video)\.play\(\)/.test(readFileSync(file, "utf8")) &&
-        !["mediaClock.ts", "scrubAudio.ts"].includes(basename(file)),
-    );
-    expect(direct).toEqual([]);
+    const playsOnlyAudioOrVideosItMadeInline = [
+      "mediaClock.ts",
+      "scrubAudio.ts",
+      "parent-media.ts",
+      "video-source.ts",
+    ];
+    const direct = [join(packages, "core/src/runtime"), join(packages, "player/src")]
+      .flatMap(sources)
+      .filter(
+        (file) =>
+          /(?<!`)\b(el|element|media|mediaEl|video)\s*\??\.\s*play(\?\.)?\(/.test(
+            readFileSync(file, "utf8"),
+          ) && !playsOnlyAudioOrVideosItMadeInline.includes(basename(file)),
+      );
+    expect(direct.map((file) => relative(packages, file))).toEqual([]);
   });
 
   it("seek media elements through mediaElementTime", () => {
