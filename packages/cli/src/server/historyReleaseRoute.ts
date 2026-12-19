@@ -19,6 +19,7 @@ const MAX_BODY_BYTES = 2_048;
 type Answer =
   | ReleaseAnswer
   | { outcome: "refused" }
+  | { outcome: "failed" }
   | { outcome: "challenge_required"; challenge: string };
 
 interface Ask extends HistoryReleaseRequest {
@@ -84,7 +85,7 @@ async function askOf(c: Context): Promise<Ask | null> {
   return { historyId, holderPid, challenge, proof };
 }
 
-const say = (c: Context, answer: Answer, status: 200 | 400 | 401 | 403 | 409) =>
+const say = (c: Context, answer: Answer, status: 200 | 400 | 401 | 403 | 409 | 500) =>
   c.json({ protocol: 1, ...answer }, status, { "Cache-Control": "no-store" });
 
 /** Lets another program of this user take over the project's history: it proves it can read the preview token. */
@@ -109,7 +110,8 @@ export function mountHistoryRelease(app: Hono, release: PreviewHistory["release"
       if (!sameDigest(historyReleaseProof(ask, endpoint), ask.proof))
         return say(c, { outcome: "refused" }, 403);
       challenges.spend(ask.challenge);
-      const answer = await release(ask);
+      const answer = await release(ask).catch(() => null);
+      if (!answer) return say(c, { outcome: "failed" }, 500);
       const gave = answer.outcome === "released" || answer.outcome === "releasing";
       return say(c, answer, gave ? 200 : 409);
     },
