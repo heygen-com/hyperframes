@@ -127,6 +127,8 @@ export interface MuxVideoWithAudioOptions extends Partial<
    */
   audioCodec?: "aac";
   audioContainer?: "mov";
+  /** Optional audio bitrate passed to `-b:a` when encoding audio (e.g. `"128k"`, `"256k"`). */
+  audioBitrate?: string;
   /** Replaces `-i <videoPath>` (which is then unused), e.g. with a concat-demuxer input. */
   videoInputArgs?: readonly string[];
   /**
@@ -918,13 +920,16 @@ export async function muxVideoWithAudio(
     "copy",
   ];
 
+  const aacBitrate = config?.audioBitrate ?? "192k";
+  const opusBitrate = config?.audioBitrate ?? "128k";
+
   if (isWebm) {
-    args.push("-c:a", "libopus", "-b:a", "128k");
+    args.push("-c:a", "libopus", "-b:a", opusBitrate);
   } else if (isMov) {
     if (shouldCopyAudio) {
       args.push("-c:a", "copy");
     } else {
-      args.push("-c:a", "aac", "-b:a", "192k");
+      args.push("-c:a", "aac", "-b:a", aacBitrate);
     }
   } else {
     // processCompositionAudio (audioMixer.ts) performs the AAC encode and
@@ -935,7 +940,7 @@ export async function muxVideoWithAudio(
     if (shouldCopyAudio) {
       args.push("-c:a", "copy", "-movflags", "+faststart");
     } else {
-      args.push("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart");
+      args.push("-c:a", "aac", "-b:a", aacBitrate, "-movflags", "+faststart");
     }
   }
   // No `-avoid_negative_ts` here, in any mode. ffmpeg's default is `auto`,
