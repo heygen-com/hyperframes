@@ -1892,16 +1892,19 @@ class Engine {
     if (window.idleMs === undefined || !Number.isFinite(window.idleMs) || delay === undefined)
       return;
     window.idleTimer = setTimeout(
-      () => {
-        const left = window.idleMs! - (this.now() - (window.lastWriteAt ?? this.now()));
-        if (left > 0) return this.endWhenIdle(window, left);
-        // On time, what its sweep finds was written by the deadline. Late (the machine slept), it may be a later edit.
-        const foundBy = left < -RACY_MS ? undefined : window.lastWriteAt! + window.idleMs!;
-        this.background(() => this.sweepAndEnd(window, foundBy));
-      },
+      () => this.background(() => this.endIfIdle(window)),
       Math.min(delay, MAX_TIMER_MS),
     );
     window.idleTimer.unref?.();
+  }
+
+  /** Run in the queue, maybe well past the limit: what its sweep finds then may be someone's later edit. */
+  async endIfIdle(window: Group): Promise<void> {
+    if (!this.windows.includes(window)) return;
+    const deadline = window.lastWriteAt! + window.idleMs!;
+    const late = this.now() - deadline;
+    if (late < 0) return this.endWhenIdle(window, -late);
+    await this.sweepAndEnd(window, late > RACY_MS ? undefined : deadline);
   }
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
