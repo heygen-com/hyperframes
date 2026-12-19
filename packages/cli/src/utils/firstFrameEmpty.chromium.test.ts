@@ -99,6 +99,19 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("first_frame_empty in Chromium", () =
     expect(findings[0]?.message).toContain("only the background");
   });
 
+  it("warns when frame 0 shows only a gradient backdrop", async () => {
+    const findings = await firstFrame(
+      "gradient",
+      film(
+        `<div style="${FULL}; background: radial-gradient(circle at 50% 40%, #1a2240, #0b1020 70%)"></div>
+         <h1 id="t" style="${TITLE}">Later</h1>`,
+        `document.getElementById("t").style.display = t >= 1 ? "" : "none";`,
+      ),
+    );
+    expect(findings).toHaveLength(1);
+    expect(findings[0]?.message).toContain("only the background");
+  });
+
   it("warns when a flat opaque layer covers the title at 0 s", async () => {
     const findings = await firstFrame(
       "flat-cover",

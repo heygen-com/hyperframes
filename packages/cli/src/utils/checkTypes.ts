@@ -349,7 +349,7 @@ export interface CheckAuditDriver {
   stageLook?(captureOnceColourIsRead: () => Promise<string>): Promise<StageLook>;
 }
 
-export type StageLook = "stage" | "flat" | "content";
+export type StageLook = "stage" | "plain" | "content";
 
 export interface CheckScreenshot {
   time: number;

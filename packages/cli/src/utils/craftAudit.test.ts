@@ -650,7 +650,7 @@ describe("text_below_floor", () => {
 });
 
 describe("first_frame_empty", () => {
-  const sees = (look: "stage" | "flat" | "content") => vi.fn(async () => look);
+  const sees = (look: "stage" | "plain" | "content") => vi.fn(async () => look);
 
   it("warns when frame 0 paints nothing but the background", async () => {
     const findings = await detectFirstFrameEmpty([
@@ -682,12 +682,12 @@ describe("first_frame_empty", () => {
     expect(look).toHaveBeenCalledWith(0);
   });
 
-  it("still warns when the rendered frame 0 is the bare stage or one flat colour", async () => {
+  it("still warns when the rendered frame 0 is the bare stage or a plain backdrop", async () => {
     const bare = await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], sees("stage"));
     expect(bare[0]?.message).toContain("only the background");
     const flat = await detectFirstFrameEmpty(
       [frameAt(0, [], { coveredBy: "#card" })],
-      sees("flat"),
+      sees("plain"),
     );
     expect(flat[0]?.message).toContain("covered by #card");
   });

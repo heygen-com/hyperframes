@@ -43,7 +43,7 @@ import {
   createFrameComparer,
   cropFrame,
   framePixels,
-  isFlat,
+  hasEdges,
   isOneColor,
   type FramePixels,
 } from "./framePixels.js";
@@ -1416,8 +1416,8 @@ export function createPageDriver(
         ),
       );
       const pixels = framePixels(await capture());
-      if (!isFlat(pixels)) return "content";
-      return color !== null && isOneColor(pixels, color) ? "stage" : "flat";
+      if (color !== null && isOneColor(pixels, color)) return "stage";
+      return hasEdges(pixels) ? "content" : "plain";
     },
   });
 }
