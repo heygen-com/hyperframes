@@ -191,6 +191,7 @@ it("shows a held video again before its own transition can fade it in", async ()
   const { video } = old[0]!;
   video.style.transition = "opacity 1s";
   const landed = window.__player!.seek(1);
+  expect(video.style.getPropertyPriority("transition")).toBe("important");
   const read = window.getComputedStyle.bind(window);
   const settledAs: string[] = [];
   vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
@@ -201,6 +202,8 @@ it("shows a held video again before its own transition can fade it in", async ()
   for (const { land } of old) land();
   await landed;
   expect(settledAs[0]).toBe("none");
+  expect(video.style.transition).toBe("opacity 1s");
+  expect(video.style.getPropertyPriority("transition")).toBe("");
   expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
 });
 
