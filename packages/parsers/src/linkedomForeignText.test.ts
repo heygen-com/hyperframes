@@ -146,6 +146,30 @@ describe("a page written back", () => {
     expect(document.querySelector("svg style")?.textContent).toBe("a > b > c");
   });
 
+  it.each([
+    ["innerHTML", (at: Element, html: string) => (at.innerHTML = html)],
+    ["outerHTML", (at: Element, html: string) => (at.outerHTML = html)],
+    ["insertAdjacentHTML", (at: Element, html: string) => at.insertAdjacentHTML("beforeend", html)],
+  ])("reads markup set with %s as it reads a page", (_name, set) => {
+    const { document } = parseHTML(page("<svg><g></g></svg><p></p>"));
+    set(
+      document.querySelector("p")!,
+      "<svg><style>a &gt; b</style><text><![CDATA[x --> <i>]]></text></svg>",
+    );
+    document.querySelector("g")!.innerHTML =
+      "<text><![CDATA[y --> <i>]]></text><style>c &gt; d</style>";
+    const html = document.toString();
+    expect(html).toContain("<style>a > b</style><text>x --&gt; &lt;i&gt;</text>");
+    expect(html).toContain("<g><text>y --&gt; &lt;i&gt;</text><style>c > d</style></g>");
+    expect(saved(html)).toBe(html);
+  });
+
+  // linkedom decodes a title before this module sees it, so the escaped marks look like real ones.
+  it("reads a title that spells out CDATA marks as the text inside them", () => {
+    const { document } = parseHTML(page("<svg><title>&lt;![CDATA[x]]&gt;</title></svg>"));
+    expect(document.querySelector("svg title")?.textContent).toBe("x");
+  });
+
   it("keeps a drawing that is set with innerHTML, as a sub-composition is", () => {
     const drawing =
       '<svg fill="&amp;#40;"><style>a <![CDATA[<]]> b > c</style><title>a <![CDATA[<]]>b&gt;</title></svg>';

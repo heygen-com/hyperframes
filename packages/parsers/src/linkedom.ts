@@ -4,6 +4,7 @@ import {
   Attr,
   Comment,
   DOMParser as LinkedomDOMParser,
+  Element as LinkedomElement,
   HTMLElement,
   HTMLScriptElement,
   HTMLStyleElement,
@@ -74,6 +75,20 @@ function writeAttribute({ name, value }: globalThis.Attr, written: string): stri
 const writeComment = (comment: globalThis.Comment) =>
   `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
+/** Markup set on an element is read like a page's; outerHTML and insertAdjacentHTML set it here too. */
+function readMarkupSetOnElements(): void {
+  const native = Object.getOwnPropertyDescriptor(LinkedomElement.prototype, "innerHTML")!;
+  Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
+    ...native,
+    set(this: Element, html: string) {
+      native.set!.call(this, html);
+      if (xmlDocuments.has(this.ownerDocument)) return;
+      keepForeignText(this, String(html));
+      readForeignText(this, String(html));
+    },
+  });
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -110,6 +125,7 @@ function escapeTextOnWrite(): void {
       },
     });
   }
+  readMarkupSetOnElements();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
@@ -152,35 +168,48 @@ function insideForeign(node: Node): boolean {
 const cdataMarkerOutsideForeign = (comment: Node) =>
   comment.nodeValue?.startsWith("[CDATA[") === true && !insideForeign(comment);
 
-/** linkedom reads a drawing's <![CDATA[text]]> as a comment: make it the text a browser shows. */
-function keepForeignText(root: Document, html: string): void {
-  if (!html.includes(CDATA_START)) return;
-  const found: Comment[] = [];
-  const comments = root.createTreeWalker(root, SHOW_COMMENT);
+/** Whether a comment stood as a section in `html`, not as a typed <!-- -->. Ask about them in document order. */
+function sectionsIn(html: string): (comment: Comment) => boolean {
   let from = 0;
-  while (comments.nextNode()) {
-    const comment = comments.currentNode as Comment;
-    if (!comment.data.startsWith("[CDATA[")) continue;
-    const at = html.indexOf(comment.data, from);
-    if (at >= 0) from = at + comment.data.length;
-    const typedAsComment = at >= 0 && html.startsWith("<!--", at - 4);
-    if (!typedAsComment && insideForeign(comment)) found.push(comment);
-  }
-  for (const comment of found)
-    comment.replaceWith(root.createTextNode(comment.data.slice(7).replace(/\]\]$/, "")));
+  return ({ data }) => {
+    if (!data.startsWith("[CDATA[")) return false;
+    const at = html.indexOf(data, from);
+    if (at < 0) return true;
+    from = at + data.length;
+    return !html.startsWith("<!--", at - 4);
+  };
 }
 
-/** Each drawing's style, script and title as the text a browser reads there. */
-function readForeignText(root: Document, html: string): void {
-  if (!/<(?:svg|math)[\s/>]/i.test(html)) return;
-  for (let element = root.firstElementChild; element; element = nextInDocumentOrder(element)) {
-    const name = element.localName.toLowerCase();
-    if (!FOREIGN_TEXT.has(name) || !insideForeign(element)) continue;
-    const text = element.textContent ?? "";
-    const outside = CODE.has(name) ? decodeHTML : (part: string) => part;
-    const read = aroundCdata(text, outside, (marked) => marked.slice(9, -3));
-    if (read !== text) element.textContent = read;
+/** linkedom reads a drawing's <![CDATA[text]]> as a comment: make it the text a browser shows. */
+function keepForeignText(root: Document | Element, html: string): void {
+  if (!html.includes(CDATA_START)) return;
+  const document = root.ownerDocument ?? (root as Document);
+  const isSection = sectionsIn(html);
+  const found: Comment[] = [];
+  const comments = document.createTreeWalker(root, SHOW_COMMENT);
+  while (comments.nextNode()) {
+    const comment = comments.currentNode as Comment;
+    if (isSection(comment) && insideForeign(comment)) found.push(comment);
   }
+  for (const comment of found)
+    comment.replaceWith(document.createTextNode(comment.data.slice(7).replace(/\]\]$/, "")));
+}
+
+/** A drawing's style, script or title as the text a browser reads there. */
+function holdAsRead(element: Element): void {
+  const name = element.localName.toLowerCase();
+  if (!FOREIGN_TEXT.has(name) || !insideForeign(element)) return;
+  const text = element.textContent ?? "";
+  const outside = CODE.has(name) ? decodeHTML : (part: string) => part;
+  const read = aroundCdata(text, outside, (marked) => marked.slice(9, -3));
+  if (read !== text) element.textContent = read;
+}
+
+function readForeignText(root: Document | Element, html: string): void {
+  const inDrawing = "localName" in root && (FOREIGN.has(root.localName) || insideForeign(root));
+  if (!inDrawing && !/<(?:svg|math)[\s/>]/i.test(html)) return;
+  let element = root.firstElementChild;
+  for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
 }
 
 function readAsTextUnlikeBrowser(element: Element): boolean {
@@ -194,9 +223,9 @@ function readAsTextUnlikeBrowser(element: Element): boolean {
   );
 }
 
-function nextInDocumentOrder(element: Element): Element | null {
+function nextInDocumentOrder(element: Element, within?: Node): Element | null {
   if (element.firstElementChild) return element.firstElementChild;
-  for (let at: Element | null = element; at; at = at.parentElement)
+  for (let at: Element | null = element; at && at !== within; at = at.parentElement)
     if (at.nextElementSibling) return at.nextElementSibling;
   return null;
 }

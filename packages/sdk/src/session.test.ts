@@ -280,6 +280,23 @@ describe("override-set replay on open", () => {
     expect(comp.getOverrides()).toEqual(overrides);
   });
 
+  // fails without the fix: the text became a comment, and the style was escaped until it matched nothing.
+  it("keeps the text and styles of a drawing it adds, also after the page is opened again", async () => {
+    const drawing = (inner: string) => `<svg viewBox="0 0 9 9">${inner}</svg>`;
+    const comp = await openComposition(BASE_HTML);
+    comp.addElement(
+      "hf-stage",
+      1,
+      drawing(
+        "<style>.a &gt; .b{}</style><title><![CDATA[a <b>]]></title><text><![CDATA[x --> <i>y</i>]]></text>",
+      ),
+    );
+    const saved = comp.serialize();
+    expect(saved).toContain("x --&gt; &lt;i&gt;y&lt;/i&gt;</text>");
+    expect(saved).toContain(".a > .b{}</style>");
+    expect((await openComposition(saved)).serialize()).toBe(saved);
+  });
+
   it("restores added elements and their later edits from the stored override set", async () => {
     const comp = await openComposition(BASE_HTML, { overrides: {} });
     const id = comp.addElement("hf-stage", 1, "<p>Available today</p>");
