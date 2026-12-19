@@ -589,12 +589,10 @@ export function retimeClipTweensInScript(
     const { positionArg, varsArg } = entry.call;
     let position = false;
     let duration = false;
-    const readsFixedTimes = (kind: ClipTweenRetime["kind"]) =>
-      [positionArg, kind === "scale" && findPropertyNode(varsArg, "duration")?.value].every(
-        (time) => !time || isFixed(time),
-      );
+    const staysAsWritten = (time: Node | undefined) => time && !isFixed(time);
     retimes.forEach((retime, i) => {
-      if (!matchers[i]!(animation) || !readsFixedTimes(retime.kind)) return;
+      if (!matchers[i]!(animation) || staysAsWritten(positionArg)) return;
+      if (staysAsWritten(findPropertyNode(varsArg, "duration")?.value)) delete animation.duration;
       const before = [animation.position, animation.duration];
       const touched = applyRetime(
         animation,
