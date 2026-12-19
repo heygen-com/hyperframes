@@ -3571,6 +3571,7 @@ export function initSandboxRuntimeModular(): void {
     (mediaNearPlayhead.get(el) === true && dueSoon(el, visibleAt, t, RELEASE_LOOKAHEAD_SECONDS)) ||
     dueAtLoopStart(el, visibleAt);
 
+  const shownVideos = new WeakSet<Element>();
   const visibilityDecided = new WeakMap<Element, boolean>();
   // The pass hides with `!important`; a script's write replaces the declaration and drops it. So a
   // plain inline hidden on a clip in its window is the script's, except on a clip authored that way.
@@ -3718,6 +3719,7 @@ export function initSandboxRuntimeModular(): void {
         visibleAt(rawNode, currentTime) &&
         clipChainVisibleAt(rawNode.parentElement, currentTime, visibleAt, rootComp) &&
         !underScript;
+      if (isVisibleNow && isVideoElement(rawNode)) shownVideos.add(rawNode);
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
@@ -5521,6 +5523,14 @@ export function initSandboxRuntimeModular(): void {
     },
   });
 
+  const returnsToShownVideo = (time: number) =>
+    playerFrame &&
+    previewVideoClipsAt(time).some(
+      ({ el }) =>
+        shownVideos.has(el) &&
+        (visibilityDecided.get(el) === false || previewSeek?.time !== undefined),
+    );
+
   const seekWhenReady = (
     time: number,
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
@@ -5530,11 +5540,11 @@ export function initSandboxRuntimeModular(): void {
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
     if (
-      !(studioPreview || (playerFrame && isWebKit())) ||
       state.nativeMediaSyncDisabled ||
       isExportRenderDrivingFrames() ||
       window.__HF_EXPORT_RENDER_SEEK_CONFIG ||
-      (options?.keepPlaying && playingOrHeldForData())
+      (options?.keepPlaying && playingOrHeldForData()) ||
+      !(studioPreview || (playerFrame && isWebKit()) || returnsToShownVideo(time))
     ) {
       previewSeek?.cancel();
       pausedFrames.clear();
@@ -5567,7 +5577,10 @@ export function initSandboxRuntimeModular(): void {
       flushHeldSeek();
       if (
         (pausedFrames.active ||
-          ((pausedFrames.available() || studioPreview) && previewSeek?.time !== undefined)) &&
+          (previewSeek?.time !== undefined &&
+            (pausedFrames.available() ||
+              studioPreview ||
+              returnsToShownVideo(previewSeek.time)))) &&
         !clock.isPlaying()
       ) {
         wallClearTimeout(nativeWarmTimer);
