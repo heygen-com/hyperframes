@@ -23,6 +23,7 @@ import {
   holdsCompositionRoot,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
+import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
 import { idsToUnlink, linkedPartnerIds } from "./linkedTiming.js";
 import {
   resolveScoped,
@@ -885,6 +886,17 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   return node;
 }
 
+/** Whether a page with `html` under `parent` opens again: setting it with innerHTML never refuses. */
+function opensInAPage(html: string, parent: Element | null): boolean {
+  try {
+    parseHTML(parent?.closest("svg, math") ? `<svg>${html}</svg>` : html);
+    return true;
+  } catch (error) {
+    if (error instanceof HtmlReadUnlikeBrowserError) return false;
+    throw error;
+  }
+}
+
 function handleAddElement(
   parsed: ParsedDocument,
   parent: HfId | null,
@@ -897,7 +909,7 @@ function handleAddElement(
     parent === null
       ? ((parsed.document as Document & { body?: Element | null }).body ?? null)
       : resolveEditable(parsed.document, parent);
-  if (!parentEl) return EMPTY;
+  if (!parentEl || !opensInAPage(html, parentEl)) return EMPTY;
 
   const node = parseInsertableFragment(parsed.document, html);
   if (!node) return EMPTY;
@@ -1896,6 +1908,17 @@ export function validateOp(
           "E_INVALID_HTML",
           "<script> elements are not permitted in addElement html.",
           "GSAP is managed by the composition's single script block; add tweens via addGsapTween.",
+        );
+      if (
+        !opensInAPage(
+          op.html,
+          op.parent === null ? null : resolveScoped(parsed.document, op.parent),
+        )
+      )
+        return canErr(
+          "E_INVALID_HTML",
+          "HTML that a browser reads differently is not permitted in addElement html.",
+          "Keep end tags such as </style> and comments out of the text of a drawing's style or title.",
         );
       return CAN_OK;
     }

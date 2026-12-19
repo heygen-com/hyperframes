@@ -297,6 +297,29 @@ describe("override-set replay on open", () => {
     expect((await openComposition(saved)).serialize()).toBe(saved);
   });
 
+  // linkedom ends a style at its first "</style>", a browser reads on to the end of the section.
+  it.each([
+    ["in the stage", "hf-stage", (style: string) => `<svg viewBox="0 0 9 9">${style}<path/></svg>`],
+    ["in a drawing", "hf-in", (style: string) => `<g>${style}</g>`],
+  ])(
+    "refuses a drawing that a page with it would not open with, %s",
+    async (_, parent, drawing) => {
+      const comp = await openComposition(
+        BASE_HTML.replace("<p ", '<svg><g data-hf-id="hf-in"><path/></g></svg><p '),
+      );
+      const before = comp.serialize();
+      const html = drawing(`<style><![CDATA[.a{font-family:"</style><img src=x>"}]]></style>`);
+      expect(comp.can({ type: "addElement", parent, index: 0, html })).toMatchObject({
+        ok: false,
+        code: "E_INVALID_HTML",
+      });
+      expect(comp.addElement(parent, 0, html)).toBe("");
+      expect(comp.serialize()).toBe(before);
+      const text = drawing("<style><![CDATA[.a > .b{}]]></style><text><![CDATA[x --> y]]></text>");
+      expect(comp.addElement(parent, 0, text)).not.toBe("");
+    },
+  );
+
   // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
   it("opens again after a group with a title is deleted and put back", async () => {
     const titled =

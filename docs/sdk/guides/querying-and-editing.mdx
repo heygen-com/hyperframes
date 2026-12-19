@@ -157,7 +157,7 @@ const newId = comp.addElement("hf-card", 0, `<span class="badge">New</span>`);
 comp.addElement("hf-card", 999, `<div class="footer-note">v2.0</div>`);
 ```
 
-The inserted HTML must be a single-root fragment and must not contain `<script>` tags.
+The inserted HTML must be a single-root fragment and must not contain `<script>` tags. A fragment that a page could not be opened with again, such as a drawing with `</style>` inside its style's CDATA, is not added.
 
 ### `setVariableValue(id, value)`
 
