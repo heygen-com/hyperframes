@@ -1,14 +1,28 @@
 // A video rewritten in place around history's reads must never be recorded as bytes it does not hold. Runs alone on
-// any drive: HF_TEST_TMP_BASE=<folder on that drive> puts the project there, HF_REWRITE_TRIALS sets the trial count.
+// any drive: HF_TEST_TMP_BASE=<folder on that drive> puts the project there, HF_REWRITE_TRIALS sets the trial count
+// (20 here; the workflow runs 500) and HF_REWRITE_SEED the random seed, printed on each run.
 // The trials run on the drive's own file times, and again with them rounded down as a coarser drive would date them.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, futimesSync, openSync, readFileSync, writeSync } from "node:fs";
+import {
+  closeSync,
+  fstatSync,
+  futimesSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  truncateSync,
+  utimesSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { START } from "./historyLog";
+import { statOf } from "./trackedFiles";
 import type { ProjectHistory } from "./projectHistory";
-import { createHistoryHarness } from "./__fixtures__/projectHistoryHarness";
+import { createHistoryHarness, statCacheOf, you } from "./__fixtures__/projectHistoryHarness";
 
 const drive = vi.hoisted(() => ({
   stepMs: 0,
@@ -46,7 +60,18 @@ const { project, open, reset, cleanup } = createHistoryHarness();
 afterEach(reset);
 beforeEach(() => void (drive.stepMs = 0));
 
-const TRIALS = Number(process.env.HF_REWRITE_TRIALS ?? 300);
+const TRIALS = Number(process.env.HF_REWRITE_TRIALS ?? 20);
+const SEED = Number(process.env.HF_REWRITE_SEED ?? Math.floor(Math.random() * 2 ** 32));
+console.info(`rewrite-around-read seed ${SEED}`);
+const random = (() => {
+  let state = SEED >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+  };
+})();
 const SIZE = 2 * 1024 ** 2;
 const OPTIONS = { undoScope: "everyone", watchesChanges: true } as const;
 
@@ -65,28 +90,114 @@ function rewriteInPlace(path: string, text: string, putTimeBack: boolean): void 
   }
 }
 
-it("a rewrite during the read leaves history reading the file again", async () => {
-  const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+const readOf = (historyRoot: string, path: string) =>
+  (
+    JSON.parse(readFileSync(statCacheOf(historyRoot), "utf-8")) as Record<string, { read?: string }>
+  )[path]?.read;
+
+describe.each([
+  [
+    "written in place with its time put back",
+    (video: string) => rewriteInPlace(video, "rewritten during the read", true),
+  ],
+  [
+    "written in place, its time moved",
+    (video: string) => rewriteInPlace(video, "rewritten during the read", false),
+  ],
+  [
+    "truncated and grown back with its time put back",
+    (video: string) => {
+      const old = statSync(video);
+      truncateSync(video, 0);
+      writeFileSync(video, Buffer.alloc(SIZE, 7));
+      utimesSync(video, old.atime, old.mtime);
+    },
+  ],
+  [
+    "replaced by another file renamed over it",
+    (video: string) => {
+      const other = `${video}.other`;
+      writeFileSync(other, Buffer.alloc(SIZE, 9));
+      renameSync(other, video);
+    },
+  ],
+])("a video %s while history reads it", (_, interfere) => {
+  it("is read again, and no proof of the bytes it held before is handed on", async () => {
+    const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+    const video = join(first.projectDir, "take.mp4");
+    await first.history.close();
+    let rewrite = false;
+    const reading = await open(first.projectDir, first.historyRoot, {
+      ...OPTIONS,
+      onHashProgress: () => {
+        if (!rewrite) return;
+        rewrite = false;
+        interfere(video);
+      },
+    });
+    rewriteInPlace(video, "rewritten before the read", false);
+    rewrite = true;
+    await reading.checkpoint();
+    expect(rewrite).toBe(false);
+    const handedAfterOneSweep = readOf(first.historyRoot, "take.mp4");
+    if (handedAfterOneSweep) expect(handedAfterOneSweep).toBe(statOf(statSync(video)));
+    await reading.close();
+    const handedOn = readOf(first.historyRoot, "take.mp4");
+    if (handedOn) expect(handedOn).toBe(statOf(statSync(video)));
+
+    const next = await open(first.projectDir, first.historyRoot, OPTIONS);
+    await next.checkpoint();
+    expect(named(next, "take.mp4")).toBe(onDisk(video));
+  });
+});
+
+it.runIf(process.platform === "win32")(
+  "a video another program holds exclusively is recorded once it is let go",
+  async () => {
+    const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+    const video = join(first.projectDir, "take.mp4");
+    writeFileSync(video, Buffer.alloc(SIZE, 5));
+    const holder = spawn(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        `$f=[IO.File]::Open('${video}','Open','ReadWrite','None'); [Console]::Out.WriteLine('held'); Start-Sleep -Seconds 2; $f.Close()`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    cleanup.push(() => holder.kill());
+    await new Promise((held) => holder.stdout.once("data", held));
+    await first.history.checkpoint().catch(() => {});
+    await new Promise((gone) => holder.once("exit", gone));
+    await first.history.checkpoint();
+    expect(named(first.history, "take.mp4")).toBe(onDisk(video));
+  },
+  30_000,
+);
+
+it("an undo does not take a small video's arrival back when it is rewritten while the undo reads it", async () => {
+  const first = await project({ "index.html": "A" }, OPTIONS);
   const video = join(first.projectDir, "take.mp4");
+  const placing = await first.history.beginWindow(you, "Place video");
+  writeFileSync(video, Buffer.alloc(SIZE, 2));
+  const entry = await placing.close();
   await first.history.close();
+
   let rewrite = false;
-  const reading = await open(first.projectDir, first.historyRoot, {
+  const second = await open(first.projectDir, first.historyRoot, {
     ...OPTIONS,
     onHashProgress: () => {
       if (!rewrite) return;
       rewrite = false;
-      rewriteInPlace(video, "rewritten during the read", true);
+      rewriteInPlace(video, "rewritten during the undo's read", false);
     },
   });
-  rewriteInPlace(video, "rewritten before the read", false);
   rewrite = true;
-  await reading.checkpoint();
-  await reading.close();
-
-  const next = await open(first.projectDir, first.historyRoot, OPTIONS);
-  await next.checkpoint();
+  const undone = await second.undo(entry!.id, { who: you });
   expect(rewrite).toBe(false);
-  expect(named(next, "take.mp4")).toBe(onDisk(video));
+  expect(undone.ok).toBe(false);
+  expect(readFileSync(video).subarray(0, 10).toString()).toBe("rewritten ");
 });
 
 it("a rewrite right after the read, with the old modification time put back, is read again", async () => {
@@ -125,16 +236,24 @@ describe.each([
           `const fs = require("fs");
 const fd = fs.openSync(process.argv[1], "r+");
 let n = 0;
+let state = Number(process.argv[2]) >>> 0;
+const random = () => {
+  state = (state + 0x6d2b79f5) >>> 0;
+  let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+  mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+  return ((mixed ^ (mixed >>> 14)) >>> 0) / 2 ** 32;
+};
 process.stdin.on("data", async () => {
   const old = fs.fstatSync(fd);
-  for (let left = 1 + Math.floor(Math.random() * 40); left; left--) {
-    fs.writeSync(fd, "take " + String(++n).padStart(12, "0"), Math.floor(Math.random() * ${SIZE - 32}));
-    if (Math.random() < 0.3) fs.futimesSync(fd, old.atime, old.mtime);
-    if (Math.random() < 0.5) await new Promise((done) => setTimeout(done, Math.random() * 6));
+  for (let left = 1 + Math.floor(random() * 40); left; left--) {
+    fs.writeSync(fd, "take " + String(++n).padStart(12, "0"), Math.floor(random() * ${SIZE - 32}));
+    if (random() < 0.3) fs.futimesSync(fd, old.atime, old.mtime);
+    if (random() < 0.5) await new Promise((done) => setTimeout(done, random() * 6));
   }
   process.stdout.write("done\\n");
 });`,
           video,
+          String(SEED),
         ],
         { stdio: ["pipe", "pipe", "inherit"] },
       );
@@ -150,10 +269,10 @@ process.stdin.on("data", async () => {
       for (let trial = 0; trial < TRIALS; trial += 1) {
         const wrote = new Promise((done) => writer.stdout!.once("data", done));
         writer.stdin!.write("go\n");
-        while (Math.random() < 0.7) await history.checkpoint();
+        while (random() < 0.7) await history.checkpoint();
         history = await reopen(history);
         await wrote;
-        if (Math.random() < 0.5) history = await reopen(history);
+        if (random() < 0.5) history = await reopen(history);
         await history.checkpoint();
         if (named(history, "take.mp4") !== onDisk(video)) wrong.push(trial);
       }

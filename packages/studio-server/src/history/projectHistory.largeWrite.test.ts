@@ -1,19 +1,16 @@
 import { createHash } from "node:crypto";
-import {
-  closeSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { closeSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { START } from "./historyLog";
 import type { ProjectHistory } from "./projectHistory";
 import { statOf } from "./trackedFiles";
-import { change, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
+import {
+  change,
+  createHistoryHarness,
+  statCacheOf,
+  you,
+} from "./__fixtures__/projectHistoryHarness";
 
 const { project, open, reset } = createHistoryHarness();
 afterEach(reset);
@@ -46,14 +43,6 @@ async function untilDriveIsPast(projectDir: string, path: string) {
     },
     { timeout: 5_000, interval: 10 },
   );
-}
-
-function statCacheOf(historyRoot: string): string {
-  const home = readdirSync(historyRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => join(historyRoot, entry.name))
-    .find((dir) => readdirSync(dir).includes("stat.json"))!;
-  return join(home, "stat.json");
 }
 
 it("the first undo in another process after a large file was rewritten does not read it again", async () => {
@@ -107,7 +96,9 @@ it("an undo leaves a large file still being written for later instead of reading
   const append = (text: string) => added.push(text) && writeSync(fd, text);
   // Another program keeps writing into the video while history reads it.
   const reads = counted((bytes) => writing && append(`write ${bytes}`));
-  const second = await open(first.projectDir, first.historyRoot, reads);
+  const second = await open(first.projectDir, first.historyRoot, {
+    onHashProgress: reads.onHashProgress,
+  });
   const beforeUndo = reads.bytes();
   writing = true;
   append("writing starts");
@@ -124,7 +115,7 @@ it("an undo leaves a large file still being written for later instead of reading
   );
 });
 
-it("hands a proven read to the next process, and the read 2 s later finds bytes changed under it", async () => {
+it("hands a proven read to the next process, and the read after the confirming delay finds bytes changed under it", async () => {
   const first = await project({ "index.html": "A", "take.mp4": Buffer.alloc(4 * MiB, 1) });
   first.write("take.mp4", Buffer.alloc(4 * MiB, 2));
   await untilDriveIsPast(first.projectDir, "take.mp4");
@@ -140,12 +131,12 @@ it("hands a proven read to the next process, and the read 2 s later finds bytes 
   stats["take.mp4"]!.read = statOf(statSync(join(first.projectDir, "take.mp4")));
   writeFileSync(statFile, JSON.stringify(stats));
 
-  const second = await open(first.projectDir, first.historyRoot);
+  const second = await open(first.projectDir, first.historyRoot, { confirmAfterMs: 50 });
   await vi.waitFor(
     async () => {
       await second.checkpoint();
       expect(named(second, "take.mp4")).toBe(sha(changed));
     },
-    { timeout: 10_000, interval: 200 },
+    { timeout: 10_000, interval: 50 },
   );
 });

@@ -77,6 +77,8 @@ export interface ProjectHistoryOptions {
   /** A sweep or commit that a watcher or timer started failed. */
   onError?: (error: unknown) => void;
   onHashProgress?: (bytesHashedSinceOpen: number) => void;
+  /** How long after a proven read the file is read once more (default 2 s). */
+  confirmAfterMs?: number;
   /** How long an open waits for another process to close the same history (default 5 s). */
   ownerWaitMs?: number;
   reclaimOwnLock?: boolean;
@@ -217,6 +219,9 @@ interface WrittenAt {
   at: number;
   fileTime?: number;
 }
+
+/** In an open and an undo a large file still being written is left for a later sweep; elsewhere it is read whole. */
+type WhileWriting = "read" | "leave";
 
 type Copied =
   | {
@@ -563,8 +568,6 @@ class Engine {
   owesAdoptionSave = false;
   listeners = new Set<(entry: HistoryEntry) => void>();
   tail: Promise<unknown> = Promise.resolve();
-  /** In an open, a close and an undo a large file still being written is left for a later sweep. */
-  whileWriting: "read" | "leave" = "read";
   confirming: Promise<void> = Promise.resolve();
   closed = false;
   closing: Promise<void> | undefined;
@@ -766,7 +769,7 @@ class Engine {
     const unadopted = (file: { path: string }) =>
       left.has(file.path) && !this.tracked.has(file.path);
     this.adoptMediaInBackground(files.filter(unadopted), this.now());
-    await this.leavingWhatIsWritten(() => this.settleAll());
+    await this.settleAll("leave");
   }
 
   trackAsLogged(cache: Map<string, Tracked>): void {
@@ -1213,6 +1216,7 @@ class Engine {
     asItStands: "every" | ReadonlySet<string> = new Set(),
     foundBy = Infinity,
     reads: "named" | "all" = "all",
+    whileWriting: WhileWriting = "read",
   ): Promise<void> {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
     if ((await this.folderAnswer()) !== "here") {
@@ -1222,7 +1226,7 @@ class Engine {
     const sweptAt = this.now();
     const { scope, listed } = await this.sweepListing(asItStands, reads);
     try {
-      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt);
+      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt, whileWriting);
       this.keepUntrusted(listed, waiting);
     } catch (error) {
       this.nextSweepReadsAll = true;
@@ -1236,6 +1240,7 @@ class Engine {
     asItStands: "every" | ReadonlySet<string>,
     foundBy: number,
     sweptAt: number,
+    whileWriting: WhileWriting,
   ): Promise<boolean> {
     const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
@@ -1279,7 +1284,8 @@ class Engine {
       }
       if (file) {
         this.emptied.delete(path);
-        changed = (await this.observe(file, this.statKey(file, sweptAt), when)) || changed;
+        changed =
+          (await this.observe(file, this.statKey(file, sweptAt), when, whileWriting)) || changed;
         continue;
       }
       const known = this.tracked.get(path)!;
@@ -1306,8 +1312,7 @@ class Engine {
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
-  /** An observed read (`whileWriting` given) is also proven by the drive's clock, so the next process can trust it. */
-  storeIfPresent(path: string, pin = false, whileWriting?: "read" | "leave"): Promise<Copied> {
+  storeIfPresent(path: string, pin = false, whileWriting?: WhileWriting): Promise<Copied> {
     const before = this.reading.get(path) ?? Promise.resolve();
     const read = before.catch(() => {}).then(() => this.storeNow(path, pin, whileWriting));
     const turn = read.catch(() => {});
@@ -1316,7 +1321,7 @@ class Engine {
     return read;
   }
 
-  async storeNow(path: string, pin: boolean, whileWriting?: "read" | "leave"): Promise<Copied> {
+  async storeNow(path: string, pin: boolean, whileWriting?: WhileWriting): Promise<Copied> {
     try {
       const abs = join(this.dir, path);
       const { size } = await stat(abs);
@@ -1344,7 +1349,7 @@ class Engine {
 
   async referenceNow(
     abs: string,
-    whileWriting?: "read" | "leave",
+    whileWriting?: WhileWriting,
   ): Promise<{ hash: string; read?: string } | null> {
     const proven = whileWriting && (await provenStat(this.dir, abs));
     const hash =
@@ -1361,12 +1366,17 @@ class Engine {
     return (stat !== "" && known?.stat === stat) || known?.read === statOf(file);
   }
 
-  async observe(file: ListedFile, stat: string, when: WrittenAt): Promise<boolean> {
+  async observe(
+    file: ListedFile,
+    stat: string,
+    when: WrittenAt,
+    whileWriting: WhileWriting,
+  ): Promise<boolean> {
     const { path } = file;
     if (this.standsAsRead(file, stat)) return false;
     const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
-    const copied = await this.storeIfPresent(path, false, this.whileWriting);
+    const copied = await this.storeIfPresent(path, false, whileWriting);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
     const { hash, read } = copied;
     this.trackRead(path, hash, stat, read);
@@ -1379,11 +1389,15 @@ class Engine {
   confirmLater(path: string, read: string): void {
     const timer = setTimeout(() => {
       this.confirming = this.confirming.then(() => this.confirm(path, read));
-    }, RACY_MS);
+    }, this.options.confirmAfterMs ?? RACY_MS);
     timer.unref?.();
   }
 
   async confirm(path: string, read: string): Promise<void> {
+    for (let tail = this.tail; ; tail = this.tail) {
+      await tail.catch(() => {});
+      if (tail === this.tail) break;
+    }
     if (this.closing || this.tracked.get(path)?.read !== read) return;
     const hash = await this.blobs.reference(join(this.dir, path)).catch(() => null);
     this.background(async () => {
@@ -1397,15 +1411,6 @@ class Engine {
       }
       this.saveStatCache();
     });
-  }
-
-  async leavingWhatIsWritten<T>(task: () => Promise<T>): Promise<T> {
-    this.whileWriting = "leave";
-    try {
-      return await task();
-    } finally {
-      this.whileWriting = "read";
-    }
   }
 
   async record(
@@ -1749,8 +1754,8 @@ class Engine {
   }
 
   /** Before an operation or a window: every write is filed and every pending change committed, in write order. */
-  async settle(): Promise<void> {
-    await this.sweep("every");
+  async settle(whileWriting: WhileWriting = "read"): Promise<void> {
+    await this.sweep("every", Infinity, "all", whileWriting);
     await this.commitClaim();
     await this.commitPending();
   }
@@ -1912,8 +1917,8 @@ class Engine {
   }
 
   /** Every pending write, open window and outside group, committed: for flush and close. */
-  async settleAll(): Promise<void> {
-    await this.sweep();
+  async settleAll(whileWriting: WhileWriting = "read"): Promise<void> {
+    await this.sweep(new Set(), Infinity, "all", whileWriting);
     await this.commitClaim();
     for (const window of [...this.windows]) await this.endWindow(window);
     await this.commitOutside();
@@ -1933,7 +1938,7 @@ class Engine {
     try {
       await writeStep(this, changes);
     } catch (error) {
-      if (error instanceof ChangedMeanwhileError) await this.settle();
+      if (error instanceof ChangedMeanwhileError) await this.settle("leave");
       throw error;
     }
     const spelled = await this.asSpelledOnDisk(changes);
@@ -1961,7 +1966,7 @@ class Engine {
       }
       throw error;
     }
-    await this.sweep();
+    await this.sweep(new Set(), Infinity, "all", "leave");
     return entry;
   }
 
@@ -2137,17 +2142,15 @@ class Engine {
 
   /** Settles, then runs `task` with its writes labelled `writeToken`. */
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
-    return this.queue(() =>
-      this.leavingWhatIsWritten(async () => {
-        await this.settle();
-        this.writeToken = writeToken;
-        try {
-          return await task();
-        } finally {
-          this.writeToken = undefined;
-        }
-      }),
-    );
+    return this.queue(async () => {
+      await this.settle("leave");
+      this.writeToken = writeToken;
+      try {
+        return await task();
+      } finally {
+        this.writeToken = undefined;
+      }
+    });
   }
 
   pointLabel(point: string): string {
@@ -2282,7 +2285,7 @@ class Engine {
           this.saveAdoption();
           if (this.notedTimer) clearTimeout(this.notedTimer);
           this.stopHearing?.();
-          const settled = this.queue(() => this.leavingWhatIsWritten(() => this.settleAll()));
+          const settled = this.queue(() => this.settleAll());
           this.closed = true;
           await settled;
         })()),
