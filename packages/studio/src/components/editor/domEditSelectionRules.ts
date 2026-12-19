@@ -122,7 +122,6 @@ export function timelineElementLookup(
         ? `[data-composition-id="${escapedElementId}"]`
         : undefined);
 
-  // Every use of a reused scene shares its children's hf-ids; a scene's own host has one per use.
   const hostHfId = compositionSource ? element.hfId : undefined;
   const target =
     selector || element.domId || hostHfId
