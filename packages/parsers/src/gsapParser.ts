@@ -1904,8 +1904,56 @@ export interface SplitAnimationsOptions {
 
 export interface SplitAnimationsResult {
   script: string;
-  /** Non-ID-selector animations that the engine cannot safely retarget. */
+  /** Selectors the engine cannot safely retarget, with a reason for skipped cuts. */
   skippedSelectors: string[];
+}
+
+// Calls outside the tween list can depend on its duration, e.g. tl.addLabel("end").
+const timelinePositionIndex = new Map([
+  ["add", 1],
+  ["addLabel", 1],
+  ["addPause", 0],
+  ["call", 2],
+]);
+
+function hasDependentEntry(parsed: ParsedGsapAst): boolean {
+  const ref = parsed.detection.ref ?? { kind: "identifier", name: "tl" };
+  let dependent = false;
+  recast.types.visit(parsed.ast, {
+    visitCallExpression(path: AstPath) {
+      const node = path.node;
+      const index = timelinePositionIndex.get(node.callee?.property?.name);
+      if (
+        index !== undefined &&
+        isTimelineRootedCall(node, ref) &&
+        typeof resolveNode(node.arguments[index], parsed.scope) !== "number"
+      ) {
+        dependent = true;
+        this.abort();
+      }
+      this.traverse(path);
+    },
+  });
+  return dependent;
+}
+
+// Cutting a four-second tween at two must not pull a following ">" back two seconds.
+// GSAP uses the most recent child, which can end before the parser's cursor.
+function splitDependsOnTiming(parsed: ParsedGsapAst, selector: string, splitTime: number): boolean {
+  let changesClock = false;
+  let dependentFollower = false;
+  for (const { call, animation } of parsed.located) {
+    const position = call.global ? 0 : resolveNode(call.positionArg, parsed.scope);
+    if (animation.targetSelector === selector) {
+      // A missing or unresolved position looks just like zero in the model.
+      if (typeof position !== "number") return true;
+      if (position < splitTime || (position === splitTime && !animation.duration))
+        changesClock = true;
+    } else if (typeof position !== "number") {
+      dependentFollower = true;
+    }
+  }
+  return changesClock && (dependentFollower || hasDependentEntry(parsed));
 }
 
 // fallow-ignore-next-line complexity
@@ -1913,19 +1961,30 @@ export function splitAnimationsInScript(
   script: string,
   opts: SplitAnimationsOptions,
 ): SplitAnimationsResult {
-  const parsed = parseGsapScript(script);
+  let parsed: ParsedGsapAst;
+  try {
+    parsed = parseGsapAst(script);
+  } catch {
+    return { script, skippedSelectors: [] };
+  }
+  const animations = parsed.located.map(({ animation }) => animation);
   const originalSelector = `#${opts.originalId}`;
   const newSelector = `#${opts.newId}`;
 
   const skippedSelectors: string[] = [];
-  for (const a of parsed.animations) {
+  for (const a of animations) {
     if (a.targetSelector !== originalSelector && a.targetSelector.includes(opts.originalId)) {
       skippedSelectors.push(a.targetSelector);
     }
   }
 
-  const matching = parsed.animations.filter((a) => a.targetSelector === originalSelector);
+  const matching = animations.filter((a) => a.targetSelector === originalSelector);
   if (matching.length === 0) return { script, skippedSelectors };
+
+  if (splitDependsOnTiming(parsed, originalSelector, opts.splitTime)) {
+    skippedSelectors.push(`${originalSelector} (dependent timeline position)`);
+    return { script, skippedSelectors };
+  }
 
   let result = script;
   const newElementStart = opts.splitTime;
