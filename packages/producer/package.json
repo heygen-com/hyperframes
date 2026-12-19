@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/producer",
-  "version": "0.10.51",
+  "version": "0.10.52",
   "description": "HTML-to-video rendering engine using Chrome's BeginFrame API",
   "repository": {
     "type": "git",
