@@ -105,8 +105,11 @@ describe("keyframe shortcuts", () => {
     const onAddKeyframe = mountKeyframeKeyboard(true);
     const dialog = document.body.appendChild(document.createElement("dialog"));
     dialog.setAttribute("open", "");
-    press("k");
-    dialog.remove();
+    try {
+      press("k");
+    } finally {
+      dialog.remove();
+    }
     expect(onAddKeyframe).not.toHaveBeenCalled();
     press("k");
     expect(onAddKeyframe).toHaveBeenCalledTimes(1);

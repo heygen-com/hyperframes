@@ -227,8 +227,11 @@ describe("useAutomationSelectionKeyboard", () => {
     const { onCommit } = setup({});
     const dialog = document.body.appendChild(document.createElement("dialog"));
     dialog.setAttribute("open", "");
-    key("Delete");
-    dialog.remove();
+    try {
+      key("Delete");
+    } finally {
+      dialog.remove();
+    }
     expect(onCommit).not.toHaveBeenCalled();
     key("Delete");
     expect(onCommit).toHaveBeenCalledTimes(1);

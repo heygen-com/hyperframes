@@ -197,10 +197,10 @@ function resolveSingleNudgeTarget(
  * a dialog is open, a pointer gesture owns or is about to own the element, or focus is in a field or a player.
  */
 function shouldIgnoreNudgeKey(p: UseDomEditNudgeParams, event: KeyboardEvent): boolean {
-  if (!p.allowCanvasMovement || event.defaultPrevented || isModalDialogOpen()) return true;
+  if (!p.allowCanvasMovement || event.defaultPrevented) return true;
   if (p.gestureRef.current || p.groupGestureRef.current || p.blockedMoveRef.current) return true;
   if (p.waitingPressRef.current) return true;
-  return ownsPlainKeys(event.target);
+  return ownsPlainKeys(event.target) || isModalDialogOpen();
 }
 
 const handleOf = (element: HTMLElement, selection: DomEditSelection) =>

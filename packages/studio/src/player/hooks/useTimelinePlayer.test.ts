@@ -666,7 +666,7 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
   });
 
   it("ignores playback keys while a native dialog is open", () => {
-    const document = stubStudioDocument(`<dialog open><video></video></dialog>`);
+    const document = stubStudioDocument(`<dialog open></dialog>`);
     for (const code of ["Space", "KeyL", "KeyM"]) {
       expect(
         shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent(code, { target: document.body })),

@@ -235,8 +235,11 @@ describe("TimelineToolbar snap key", () => {
 
     const dialog = document.body.appendChild(document.createElement("dialog"));
     dialog.setAttribute("open", "");
-    pressN(document.body);
-    dialog.remove();
+    try {
+      pressN(document.body);
+    } finally {
+      dialog.remove();
+    }
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
   });
 });
