@@ -1,5 +1,6 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
+import { timelineKeys } from "@hyperframes/core/runtime/soft-reload";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
 
@@ -19,22 +20,33 @@ const matchesIn = (roots: readonly ParentNode[], selector: string): Element[] =>
 
 const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
+const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
+
+/** The scene a script's timeline is registered for, wherever its tag sits, else the one around the tag. */
+function scriptScene(script: Element): Element | null {
+  const [key, ...more] = new Set(timelineKeys(script.textContent ?? ""));
+  if (!key || more.length > 0) return sceneOf(script);
+  const named = matchesIn(rootsOf(script.ownerDocument), COMPOSITION).filter(
+    (el) => el.getAttribute("data-composition-id") === key,
+  );
+  return named.length === 1 ? named[0]! : sceneOf(script);
+}
+
 /** Where a script's animations look up their targets: a scene's own script stays inside it. */
 export function scriptQueryRoot(script: Element): ParentNode {
-  const scene = sceneOf(script);
+  const scene = scriptScene(script);
   return scene && sceneOf(scene) ? scene : clipQueryRoot(script);
 }
 
 /** A start such as `intro + 2` can depend on a length the file does not state. */
-function hasPlainStarts(el: Element): boolean {
-  for (let up = el.parentElement; up; up = up.parentElement)
-    if (Number.isNaN(Number(up.getAttribute("data-start")))) return false;
+function hasPlainStart(scene: Element | null): boolean {
+  for (let el = scene; el; el = el.parentElement)
+    if (Number.isNaN(Number(el.getAttribute("data-start")))) return false;
   return true;
 }
 
 export interface ClipRetime {
   targetSelector: string;
-  /** The clip's `data-hf-id`, which tells it from another clip with the same `id`. */
   hfId?: string;
   oldStart?: number;
   newStart?: number;
@@ -42,41 +54,52 @@ export interface ClipRetime {
 
 /** A clip's retime in a script's own time; null for a script that does not count along with the clip. */
 export function clipRetimesByScript(document: Document) {
-  const roots = [document, ...document.querySelectorAll("template")];
+  const roots = rootsOf(document);
+  const scenes = matchesIn(roots, COMPOSITION);
+  const film = findPageCompositionRoot(document) ?? scenes[0] ?? null;
   const player = createRuntimeStartTimeResolver({
     documentRef: document,
     includeAuthoredTimingAttrs: true,
   });
-  const film = findPageCompositionRoot(document) ?? matchesIn(roots, COMPOSITION)[0];
-  const zeroOf = (el: Element) =>
-    sceneOf(el) || !film
-      ? player.resolveHostStartForElement(el)
-      : player.resolveStartForElement(film);
-  const inTimeOf = <T extends ClipRetime>(script: Element, retime: T, clip: Element): T | null => {
+  const zeroOf = ({ firstElementChild }: Element) =>
+    firstElementChild ? player.resolveHostStartForElement(firstElementChild) : 0;
+
+  const inTimeOf = <T extends ClipRetime>(
+    to: Element | null,
+    retime: T,
+    clip: Element,
+  ): T | null => {
     const { oldStart, newStart } = retime;
-    if (oldStart === undefined || newStart === undefined || sceneOf(script) === sceneOf(clip))
+    const from = sceneOf(clip) ?? film;
+    if (oldStart === undefined || newStart === undefined || !from || !to || from === to)
       return retime;
-    if (!hasPlainStarts(clip) || !hasPlainStarts(script)) return null;
-    const by = zeroOf(clip) - zeroOf(script);
+    if (!hasPlainStart(from) || !hasPlainStart(to)) return null;
+    const by = zeroOf(from) - zeroOf(to);
     return { ...retime, oldStart: oldStart + by, newStart: newStart + by };
   };
+
   const clipOf = ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
     (hfId && matchesIn(roots, byHfId(hfId))[0]) || matchesIn(roots, targetSelector)[0];
-  const nameIn = (script: Element, name: string, clip: Element): string => {
-    const here = matchesIn([scriptQueryRoot(script)], name);
+
+  const nameFor = (script: Element, scene: Element | null, name: string, clip: Element) => {
+    const root = [scriptQueryRoot(script)];
+    const unique = byHfId(clip.getAttribute("data-hf-id") ?? "");
+    if ((matchesIn(root, unique)[0] ?? clip) !== clip) return undefined;
+    const here = matchesIn(root, name);
+    if (here.includes(clip) && (sceneOf(clip) ?? film) === scene) return name;
     const named = here.length > 0 ? here : matchesIn(roots, name).slice(0, 1);
-    return named.every((el) => el === clip) ? name : byHfId(clip.getAttribute("data-hf-id") ?? "");
+    return named.every((el) => el === clip) ? name : unique;
   };
-  const hasScenes = matchesIn(roots, COMPOSITION).length > 1;
+
   return <T extends ClipRetime>(retime: T, script: Element): T | null => {
-    const { targetSelector } = retime;
-    if (!targetSelector) return retime;
-    if (ifValidSelector(() => sceneOf(script)?.closest(targetSelector)) && !hasScenes) return null;
-    const clip = hasScenes && clipOf(retime);
+    const { targetSelector: name } = retime;
+    if (!name) return retime;
+    const scene = scriptScene(script) ?? film;
+    if (scenes.length < 2) return ifValidSelector(() => scene?.closest(name)) ? null : retime;
+    const clip = clipOf(retime);
     if (!clip) return retime;
-    const holder = script.parentElement?.closest(`${COMPOSITION}, template`);
-    if (holder && clip.contains(holder)) return null;
-    const own = { ...retime, targetSelector: nameIn(script, targetSelector, clip) };
-    return inTimeOf(script, own, clip);
+    if (scene && clip.contains(scene)) return null;
+    const targetSelector = nameFor(script, scene, name, clip);
+    return targetSelector ? inTimeOf(scene, { ...retime, targetSelector }, clip) : null;
   };
 }

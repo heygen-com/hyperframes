@@ -3166,6 +3166,51 @@ window.__timelines["main"] = tl;
       });
     });
 
+    describe("a scene whose script sits beside it, as the docs write one", () => {
+      const scene = `<div id="intro" data-composition-id="intro" data-start="20" data-duration="9">${card}</div>`;
+      const own = `<script>const tB = gsap.timeline(); tB.to("#card", { duration: 1 }, 2.5); window.__timelines["intro"] = tB;</script>`;
+      const film = `<script>const tA = gsap.timeline(); tA.to("#card", { duration: 1 }, 23); window.__timelines["main"] = tA;</script>`;
+      const page = (body: string) =>
+        `<body><div data-composition-id="main" data-start="0">${body}</div></body>`;
+      it.each([
+        ["after", (a: string, b: string) => a + b, (t: string[]) => t],
+        ["before", (a: string, b: string) => b + a, (t: string[]) => [...t].reverse()],
+      ])(
+        "is timed from the scene's start, the film's script %s it",
+        async (_where, join, order) => {
+          const html = page(scene + join(own, film));
+          expect(await retimeIn(html, trimCard)).toEqual(
+            order([
+              'tB.to("#card", { duration: 0.5 }, 2.25)',
+              'tA.to("#card", { duration: 0.5 }, 22.5)',
+            ]),
+          );
+          expect(await retimeIn(html, shift("#intro", 2))).toEqual(
+            order(['tB.to("#card", { duration: 1 }, 2.5)', 'tA.to("#card", { duration: 1 }, 23)']),
+          );
+        },
+      );
+    });
+
+    it("moves one copy of a scene pasted with its ids, the one the timing save edits", async () => {
+      const copy = (name: string) =>
+        `<div data-composition-id="${name}"><div id="card" data-hf-id="hf-d" data-start="2"></div><script>const t${name} = gsap.timeline(); t${name}.to("#card", { x: 1 }, 2);</script></div>`;
+      const body = `<body><div data-composition-id="main">${copy("A")}${copy("B")}</div></body>`;
+      expect(await retimeIn(body, { ...shift("#card", 1), hfId: "hf-d" })).toEqual([
+        'tA.to("#card", { x: 1 }, 3)',
+        'tB.to("#card", { x: 1 }, 2)',
+      ]);
+    });
+
+    it("moves the film's own clip where a scene reuses its id", async () => {
+      const scene = `<div data-composition-id="in"><div id="card" data-hf-id="hf-in" data-start="1"></div>${other}</div>`;
+      const clip = '<div id="card" data-hf-id="hf-film" data-start="2"></div>';
+      const body = `<body><div data-composition-id="main">${scene}${clip}</div>${filmAt(3)}</body>`;
+      expect(await retimeIn(body, { ...shift("#card", 1), hfId: "hf-film" })).toEqual([
+        'tA.to("#card", { duration: 1 }, 4)',
+      ]);
+    });
+
     it("counts the film from its root, which need not come first", async () => {
       const first = `<div data-composition-id="p" data-start="20">${other}</div>`;
       const body = `<body>${first}<div data-composition-id="main" data-root="true" data-start="0">${card}</div>${filmAt(3)}</body>`;
