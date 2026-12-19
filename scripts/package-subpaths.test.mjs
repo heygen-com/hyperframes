@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 import {
   descriptorFromManifest,
@@ -88,8 +88,9 @@ describe("package subpath contracts", () => {
   });
 
   it("derives exact build aliases from selected public subpaths", () => {
-    assert.deepEqual(sourceAliasEntries(descriptor, "/repo/packages/example", ["./browser"]), [
-      ["@hyperframes/example/browser", "/repo/packages/example/src/browser.ts"],
+    const pkgDir = resolve("/repo/packages/example");
+    assert.deepEqual(sourceAliasEntries(descriptor, pkgDir, ["./browser"]), [
+      ["@hyperframes/example/browser", resolve(pkgDir, "src/browser.ts")],
     ]);
   });
 
