@@ -634,7 +634,14 @@ jobs:
       - name: Prepare browser for process tests
         if: matrix.process_tests
         shell: pwsh
-        run: node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
+        # Install the managed browser on the scratch drive, away from Windows storage maintenance.
+        env:
+          HYPERFRAMES_CACHE_DIR: ${{ runner.temp }}/hf-browser
+        run: |
+          Write-Host "Profile: $env:USERPROFILE, default temp: $env:TEMP, scratch: $env:RUNNER_TEMP"
+          Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk -ErrorAction Continue |
+            ForEach-Object { Write-Host "Physical disk: $($_.Name)" }
+          node --import tsx packages/cli/scripts/prepare-process-test-browser.mjs
 
       # Step limits stay under the job limit minus setup (~5 min), so a hung run fails its step and keeps the log.
       - name: Run Studio shard ${{ matrix.studio_shard }}
@@ -646,6 +653,8 @@ jobs:
       - name: Run ${{ matrix.lane }} package tests
         if: matrix.packages
         shell: pwsh
+        env:
+          HF_TEST_TMP_BASE: ${{ runner.temp }}
         timeout-minutes: 20
         # Each package starts its own Vitest pool. Bound every pool so concurrent
         # package scripts cannot oversubscribe the hosted Windows runner.
