@@ -252,6 +252,14 @@ describe("variable text in the root style", () => {
     expect(reopened.getElement("hf-stage")?.inlineStyles["--accent"]).toBe("#123456");
   });
 
+  it("preserves an explicit root style distinct from the variable", async () => {
+    const css = 'url("data:image/png;base64,AAAA")';
+    const comp = await openComposition(html, {
+      overrides: { "var.kicker": "Hi", "hf-stage.style.--kicker": css },
+    });
+    expect(comp.getElement("hf-stage")?.inlineStyles["--kicker"]).toBe(css);
+  });
+
   it("does not restore an old style copy after another text edit", async () => {
     const comp = await openComposition(html, {
       overrides: { "var.kicker": text, "hf-stage.style.--kicker": text },

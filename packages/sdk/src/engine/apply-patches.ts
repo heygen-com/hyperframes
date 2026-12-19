@@ -122,19 +122,22 @@ function applyVariableDefault(declEl: Element | null, id: string, newDefault: un
 
 // ─── Patch application ───────────────────────────────────────────────────────
 
-// An omitted mirror can outlive its text in a saved override set. Match
-// the variable by id because a later text edit may emit no style patch.
-function isOmittedVariableMirror(
-  rootId: string | null,
-  key: string,
-  value: OverrideSet[string],
-  overrides: OverrideSet,
-): boolean {
-  if (!rootId || typeof value !== "string" || variableCssValue(value) !== null) return false;
+// Clear a saved copy in the session too. A later text edit may emit no
+// style patch, leaving the old copy to reappear on the next open.
+function normalizeVariableMirrors(rootId: string | null, overrides: OverrideSet): OverrideSet {
+  const normalized = { ...overrides };
+  if (!rootId) return normalized;
   const prefix = `${rootId}.style.--`;
-  if (!key.startsWith(prefix)) return false;
-  const id = key.slice(prefix.length);
-  return Object.hasOwn(overrides, `var.${id}`) || Object.hasOwn(overrides, `varDecl.${id}`);
+  for (const [key, value] of Object.entries(overrides)) {
+    if (!key.startsWith(prefix) || typeof value !== "string") continue;
+    const id = key.slice(prefix.length);
+    const declaration = overrides[`varDecl.${id}`];
+    const matches =
+      overrides[`var.${id}`] === value ||
+      (isRawDeclarationEntry(declaration) && declaration.default === value);
+    if (matches && variableCssValue(value) === null) normalized[key] = null;
+  }
+  return normalized;
 }
 
 // Some saves only carry the variable override. Rebuild its CSS mirror
@@ -157,9 +160,10 @@ function variableMirrorPatch(
  * so the base document matches the session state. (Removing a non-existent
  * property is a no-op in applyOne, so this is safe against fresh-base misses.)
  */
-export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet): void {
+export function applyOverrideSet(parsed: ParsedDocument, saved: OverrideSet): OverrideSet {
   const patches: JsonPatchOp[] = [];
   const rootId = findRoot(parsed.document)?.getAttribute("data-hf-id") ?? null;
+  const overrides = normalizeVariableMirrors(rootId, saved);
   // Whole-declaration snapshots (varDecl.{id}) must replay BEFORE value keys
   // (var.{id}): a declaration snapshot embeds the default at fold time, while
   // var.{id} always carries the latest value — insertion order alone would let
@@ -182,7 +186,7 @@ export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet)
       !isElementSnapshotOverride(key, value)
     )
       continue;
-    if (value === null || isOmittedVariableMirror(rootId, key, value, overrides)) {
+    if (value === null) {
       patches.push({ op: "remove", path });
     } else {
       patches.push({ op: "replace", path, value });
@@ -192,6 +196,7 @@ export function applyOverrideSet(parsed: ParsedDocument, overrides: OverrideSet)
   }
   applyPatchesToDocument(parsed, patches, { keepScriptTargets: true });
   restoreOverridePositions(parsed, overrides);
+  return overrides;
 }
 
 export function isElementSnapshotOverride(

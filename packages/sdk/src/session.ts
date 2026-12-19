@@ -1027,7 +1027,7 @@ export async function openComposition(
   // serves them for the rest of the session (undo-to-base restores).
   const baseVariableDefaults = declaredDefaults(parsed);
 
-  if (opts?.overrides) applyOverrideSet(parsed, opts.overrides);
+  if (opts?.overrides) opts = { ...opts, overrides: applyOverrideSet(parsed, opts.overrides) };
 
   const effectivePersistPath = effectivePersistPathOf(opts);
   const externalRefs = await resolveSessionExternalRefs(opts);
