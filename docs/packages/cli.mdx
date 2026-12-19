@@ -2793,7 +2793,7 @@ By default it looks only in the current project (the one holding the current fol
 - video proxies nobody has used for an hour (they rebuild on demand);
 - video and audio copies older versions left in the project's history.
 
-`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
+`--global` also sweeps outside the project: the same leftovers and proxies in every project the Studio history knows, abandoned renders and cloud uploads in the temp folder, work folders of `--debug` renders nothing has written to for six hours, the history of projects that no longer exist, and extracted video frames nobody has used for an hour. Each row in the report says whether it came from the project or the global sweep.
 
 When `render` stops on a volume with less than 1 GB free and the extracted-frame cache sits on that volume, the message gives the cache's size and path and points at `clean`.
 
