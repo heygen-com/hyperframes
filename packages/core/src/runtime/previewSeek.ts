@@ -14,9 +14,8 @@ const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
 
-const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; opacity: 0 !important; pointer-events: none !important; }`;
-const LAYER_OUTRANKING_UNLAYERED_IMPORTANT = "hf-seek-hold";
-const HELD_VIDEO_CSS = `${HELD_VIDEO_RULES} @layer ${LAYER_OUTRANKING_UNLAYERED_IMPORTANT} { ${HELD_VIDEO_RULES} }`;
+const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
+const HELD_VIDEO_CSS = `@layer ${LAYER_OUTRANKING_THE_FILM_WHEN_FIRST} { [${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; } }`;
 
 function stopItsTransition(video: HTMLVideoElement): () => void {
   const { style } = video;
@@ -50,7 +49,7 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return () => {
     video.removeAttribute(HELD_VIDEO_ATTR);
-    void getComputedStyle(video).opacity;
+    void getComputedStyle(video).visibility;
     giveTransitionBack();
     canvas.remove();
     canvas.width = canvas.height = 0;
@@ -61,7 +60,7 @@ function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
   const restore = videos.map(holdVideoFrame);
   const style = document.createElement("style");
   style.textContent = HELD_VIDEO_CSS;
-  if (restore.some(Boolean)) document.head.appendChild(style);
+  if (restore.some(Boolean)) document.head.prepend(style);
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
     for (const putBack of restore) putBack?.();

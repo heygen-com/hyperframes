@@ -1,3 +1,5 @@
+import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
+import { isElementVisibleThroughAncestors } from "./editingGeometry";
 import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { hideTimedClipsUntilFirstPass } from "./timedClipHide";
@@ -69,6 +71,17 @@ function decoder(video: HTMLVideoElement, initiallyReady: boolean) {
   };
 }
 
+/** As in a browser, and unlike jsdom: a rule inside `@layer` applies. */
+function appliesLayeredRules() {
+  const prepend = document.head.prepend.bind(document.head);
+  vi.spyOn(document.head, "prepend").mockImplementation((...nodes) => {
+    prepend(...nodes);
+    for (const node of nodes)
+      if (node instanceof HTMLStyleElement)
+        node.sheet!.insertRule(/^@layer [\w-]+ \{(.*)\}$/.exec(node.textContent!)![1]!);
+  });
+}
+
 function film(withImage = false, studio = true) {
   resetRuntimeFixtureDom();
   const meta = document.createElement("meta");
@@ -97,6 +110,7 @@ function film(withImage = false, studio = true) {
   const videos = [...document.querySelectorAll("video")].map((v) =>
     decoder(v, v.dataset.start === "0"),
   );
+  appliesLayeredRules();
   const main = createMockTimeline(10);
   window.__timelines = { main };
   if (withImage) hideTimedClipsUntilFirstPass();
@@ -154,7 +168,7 @@ it("keeps the old picture and page until both destination videos have decoded", 
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
   expect(drawImage).toHaveBeenCalledTimes(2);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
-  expect(old.every(({ video }) => getComputedStyle(video).opacity === "0")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).visibility === "hidden")).toBe(true);
   next[0]!.land();
   expect(main.time?.()).toBe(0);
   next[1]!.land();
@@ -175,15 +189,23 @@ it("keeps a held video rendered, out of the flow its still stands in", () => {
   expect(getComputedStyle(video).display).not.toBe("none");
 });
 
-it("hides a held video above a film's own !important opacity", () => {
+it("puts its hiding rule in a layer ahead of every layer a film can name", () => {
+  const film1 = document.createElement("style");
+  film1.textContent = "@layer film { video { visibility: visible !important } }";
+  document.head.prepend(film1);
   film();
   void window.__player!.seek(5.5);
-  const css = [...document.querySelectorAll("style")]
-    .map((style) => style.textContent!)
-    .find((text) => text.includes("data-hf-seek-video"))!;
-  const [plain, layered] = css.split(/@layer [\w-]+ \{/);
-  expect(plain).toContain("opacity: 0 !important");
-  expect(layered!.trim()).toBe(`${plain!.trim()} }`);
+  const sheets = [...document.querySelectorAll("style")];
+  expect(sheets[0]!.textContent).toMatch(/^@layer [\w-]+ \{ \[data-hf-seek-video\]/);
+  film1.remove();
+});
+
+it("counts a held video as not on show, also once color grading takes its picture over", () => {
+  const { video } = film().old[0]!;
+  expect(isElementVisibleThroughAncestors(video)).toBe(true);
+  void window.__player!.seek(5.5);
+  video.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  expect(isElementVisibleThroughAncestors(video)).toBe(false);
 });
 
 it("shows a held video again before its own transition can fade it in", async () => {
@@ -196,7 +218,7 @@ it("shows a held video again before its own transition can fade it in", async ()
   const settledAs: string[] = [];
   vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
     const css = read(el, pseudo);
-    if (el === video && css.opacity !== "0") settledAs.push(css.transition);
+    if (el === video && css.visibility !== "hidden") settledAs.push(css.transition);
     return css;
   });
   for (const { land } of old) land();
@@ -297,7 +319,7 @@ it("keeps a pending video's complete-picture hold while waiting for a later imag
   expect(decode).toHaveBeenCalledOnce();
   expect(window.__player!.getTime()).toBe(8.5);
   expect(main.time?.()).toBe(0);
-  expect(old.every(({ video }) => getComputedStyle(video).opacity === "0")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).visibility === "hidden")).toBe(true);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
   Object.defineProperty(image, "complete", { value: true, configurable: true });
   decodeImage();
