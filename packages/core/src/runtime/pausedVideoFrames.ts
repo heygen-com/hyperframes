@@ -85,6 +85,13 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   ) {
     if (new URL(video.currentSrc).origin !== window.origin) return null;
   }
+  return drawNativeFrame(video, verifyWebKitStill);
+}
+
+function drawNativeFrame(
+  video: HTMLVideoElement,
+  verifyWebKitStill: boolean,
+): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
   canvas.height = video.videoHeight;
@@ -177,7 +184,15 @@ function refresh(entry: Presented): void {
     canvas.remove();
     return;
   }
-  const css = getComputedStyle(video);
+  positionFrame(video, canvas, getComputedStyle(video));
+  video.setAttribute(FRAME_ATTR, "");
+}
+
+function positionFrame(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  css: CSSStyleDeclaration,
+): void {
   for (const key of Array.from(css)) {
     const value = css.getPropertyValue(key);
     if (canvas.style.getPropertyValue(key) !== value) canvas.style.setProperty(key, value);
@@ -194,7 +209,56 @@ function refresh(entry: Presented): void {
   canvas.style.setProperty("animation", "none", "important");
   canvas.style.setProperty("transition", "none", "important");
   if (video.previousElementSibling !== canvas) video.before(canvas);
-  video.setAttribute(FRAME_ATTR, "");
+}
+
+export function keepPausedPictures(videos: HTMLVideoElement[]): () => void {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let remaining = SURFACE_BUDGET;
+  for (const video of videos) {
+    let frame: number | undefined;
+    let canvas: HTMLCanvasElement | null = null;
+    let retired = false;
+    const observer = new MutationObserver(() => {
+      if (canvas && video.previousElementSibling !== canvas) clear();
+    });
+    const clear = () => {
+      retired = true;
+      observer.disconnect();
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      if (!canvas) return;
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+      canvas = null;
+    };
+    const capture = () => {
+      frame = undefined;
+      if (retired || !video.isConnected || !video.paused || video.seeking) return;
+      const css = nativeSnapshotStyle(video);
+      const bytes = video.videoWidth * video.videoHeight * 4;
+      if (!css || !["", "1"].includes(css.opacity) || bytes > remaining) return;
+      canvas = drawNativeFrame(video, false);
+      if (!canvas) return;
+      remaining -= bytes;
+      markFrameCanvas(canvas);
+      positionFrame(video, canvas, css);
+      observer.observe(video.parentNode!, { childList: true });
+      video.addEventListener("seeking", clear, { signal });
+    };
+    const schedule = () => {
+      if (retired || canvas || frame !== undefined || video.seeking || video.readyState < 2) return;
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(capture);
+      });
+    };
+    signal.addEventListener("abort", clear, { once: true });
+    video.addEventListener("play", clear, { signal });
+    video.addEventListener("emptied", clear, { signal });
+    video.addEventListener("seeked", schedule, { signal });
+    video.addEventListener("loadeddata", schedule, { signal });
+    schedule();
+  }
+  return () => controller.abort();
 }
 
 type ReusablePresentation = { entry: Presented; context: CanvasRenderingContext2D };
