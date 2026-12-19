@@ -13,6 +13,7 @@ import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
+import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
 import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
 
@@ -269,7 +270,7 @@ function assertFrameCountWithinTolerance(
   expectedFrames: number,
   probedFrames: number | undefined,
   stagingPath: string,
-  toleranceFrames: number,
+  toleranceFrames = 1,
 ): void {
   if (!hasUsableFrameCount(probedFrames)) {
     return;
@@ -338,17 +339,19 @@ export class ArtifactTransaction {
     this.durationProbe = durationProbe;
   }
 
+  /** Throws for an artifact that must not be published. A video one frame short passes: resolves to the lost frame. */
   async validate(
     expected?: ArtifactValidationExpectation,
     options?: { signal?: AbortSignal },
-  ): Promise<void> {
+  ): Promise<MissingFrame | undefined> {
     if (this.kind === "file") {
       assertReadableNonEmptyFile(this.stagingPath);
-      if (expected) await this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
-      return;
+      if (!expected) return undefined;
+      return this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
     }
     const files = this.assertReadableNonEmptyDirectory();
     if (expected) await this.assertDirectoryExpectation(expected, files, options?.signal);
+    return undefined;
   }
 
   private assertReadableNonEmptyDirectory(): string[] {
@@ -403,7 +406,7 @@ export class ArtifactTransaction {
           `probed 0 frames. Artifact: ${this.stagingPath}`,
       );
     }
-    // PNG counting tolerance stays separate from the exact video gate:
+    // PNG counting tolerance stays separate from the one-frame video gate:
     // https://github.com/heygen-com/hyperframes/pull/3574
     assertFrameCountWithinTolerance(
       expected.expectedFrames,
@@ -417,9 +420,9 @@ export class ArtifactTransaction {
     expected: ArtifactValidationExpectation,
     probePath: string = this.stagingPath,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<MissingFrame | undefined> {
     const expectedSeconds = expected.expectedDurationSeconds;
-    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return;
+    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return undefined;
 
     const probed = await this.runDurationProbe(probePath, signal);
     assertUsableProbedDuration(probed.durationSeconds, expectedSeconds, probePath);
@@ -447,9 +450,12 @@ export class ArtifactTransaction {
           // A diagnostic sink failure must not change the validation result.
         }
       }
-      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath, 0);
+      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath);
     }
     assertSizeMatches(expected, probed, probePath);
+    const { expectedFrames, fps } = expected;
+    if (!expectedFrames || !fps || probed.frames !== expectedFrames - 1) return undefined;
+    return findMissingFrame(probePath, expectedFrames, fps, signal);
   }
 
   private async runDurationProbe(

@@ -370,7 +370,7 @@ describe("ArtifactTransaction", () => {
     }
   });
 
-  it("rejects a long video 20 frames short", async () => {
+  it("retains the one-frame tolerance for long video artifacts", async () => {
     const dir = tempDir();
     const probe: ArtifactDurationProbe = async () => ({ durationSeconds: 1000, frames: 9980 });
     const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file", undefined, probe);
@@ -497,9 +497,9 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        if (frames === 120) await expect(validation).resolves.toBeUndefined();
-        else
-          await expect(validation).rejects.toThrow(`expected 120 frames, probed ${frames} frames`);
+        // The staged file is not a real video, so which frame is gone cannot be told.
+        if (frames >= 119) expect(await validation).toBe(frames === 119 ? "unknown" : undefined);
+        else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
         expect(debug).not.toHaveBeenCalled();
       } finally {
         transaction.rollback();
@@ -642,8 +642,8 @@ describe("ArtifactTransaction", () => {
   });
 
   it("rejects a video whose probed frame count is far short of the captured frame count", async () => {
-    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the
-    // frame-count check must catch them even when the container duration is right.
+    // #3395 field packet frame shortfalls (148 of 300, 1240 of 1566): the frame count must
+    // catch them even when the container duration is right.
     const dir = tempDir();
     const destination = join(dir, "render.mp4");
     const probe: ArtifactDurationProbe = async () => ({
