@@ -1023,6 +1023,7 @@ function findAllTweenCalls(
     // callee comes before arguments in acorn's CallExpression nodes.
     for (const key in node) {
       if (key === "type" || key === "start" || key === "end" || key === "loc") continue;
+      if (key === "erased") continue;
       const child = (node as any)[key];
       if (Array.isArray(child)) {
         for (let i = 0; i < child.length; i++) {
@@ -2119,9 +2120,13 @@ export function parseGsapScriptAcorn(script: string): ParsedGsap {
 }
 
 interface ReadModel {
+  /** The parsed script, helpers and bounded loops expanded. */
+  program: any;
   animations: GsapAnimation[];
   /** Source offset of the call each animation came from; an inlined helper's copies keep their call's offset. */
   sourceCalls: Array<number | undefined>;
+  calls: TweenCallInfo[];
+  scope: ScopeBindings;
   detection: TimelineDetection;
   ref: TimelineRef;
   timelineVar: string;
@@ -2149,7 +2154,28 @@ function readModel(script: string, ast: any = parseProgram(script)): ReadModel {
     true,
   );
   const sourceCalls = calls.map((call) => call.node.callee?.property?.start);
-  return { animations: assignStableIds(anims), sourceCalls, detection, ref, timelineVar };
+  const animations = assignStableIds(anims);
+  return { program: ast, animations, sourceCalls, calls, scope, detection, ref, timelineVar };
+}
+
+export interface ExpandedRead {
+  program: any;
+  tweens: Array<{ animation: GsapAnimation; call: TweenCallInfo }>;
+  resolve: (node: any) => number | string | boolean | undefined;
+}
+
+/** The read path's tweens with their calls; a node put in for a parameter keeps its own source offsets. */
+export function readExpandedTweens(script: string): ExpandedRead | null {
+  try {
+    const { program, animations, calls, scope } = readModel(script);
+    return {
+      program,
+      tweens: animations.map((animation, i) => ({ animation, call: calls[i]! })),
+      resolve: (node) => resolveNode(node, scope),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseGsapScriptAcornUncached(script: string): ParsedGsap {

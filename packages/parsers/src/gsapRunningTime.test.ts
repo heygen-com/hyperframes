@@ -35,7 +35,7 @@ describe("a time that is not one number for the whole script stays as written", 
     ["set by a loop over a list", `let t = 12;\nfor (t of times) {\n  ${at("t")}\n}`],
     [
       "a loop's variable spelled like a constant",
-      `const t = 12;\nfor (const t of [12, 14]) {\n  ${at("t")}\n}`,
+      `const t = 12;\nfor (const t of times) {\n  ${at("t")}\n}`,
     ],
     [
       "a callback's parameter spelled like a constant",

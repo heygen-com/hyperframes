@@ -27,6 +27,7 @@ import {
   isStudioHoldSet,
 } from "./gsapSerialize.js";
 import { fixedValueTest } from "./gsapFixedValues.js";
+import { retimeExpandedTweens } from "./gsapRetimeExpanded.js";
 import {
   locateTween,
   parseGsapScriptAcornForWrite,
@@ -609,6 +610,33 @@ export function retimeClipTweensInScript(
     if (duration) upsertProp(ms, entry.call.varsArg, "duration", animation.duration);
     wrote ||= position || duration;
   }
+  const expanded = retimeExpandedTweens(
+    script,
+    (tween) => {
+      const own = retimes.filter((_, i) => matchers[i]!(tween));
+      if (own.length === 0) return null;
+      const { position, duration } = own.reduce(
+        (timing, retime) => (applyRetime(timing, retime, null), timing),
+        { ...tween },
+      );
+      const trims = own.flatMap((retime) => (retime.kind === "scale" ? [retime] : []));
+      const last = trims.at(-1);
+      const trimmedTo = last && { start: last.newStart, end: last.newStart + last.newDuration };
+      return { position, duration, trimmedTo };
+    },
+    isFixed,
+  );
+  for (const { start, end, value } of expanded.edits) ms.overwrite(start, end, valueToCode(value));
+  for (const tween of expanded.moved) {
+    const timing = { ...tween };
+    retimes.forEach((retime, i) => {
+      if (!matchers[i]!(tween)) return;
+      const { position, duration } = timing;
+      applyRetime(timing, retime, null);
+      changed[i] ||= position !== timing.position || duration !== timing.duration;
+    });
+  }
+  wrote ||= expanded.edits.length > 0;
   return { script: wrote ? ms.toString() : script, changed };
 }
 
