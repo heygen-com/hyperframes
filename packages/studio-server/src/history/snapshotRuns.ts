@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   type Stats,
   closeSync,
   constants,
@@ -14,6 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
+import { compareFiles } from "@hyperframes/core/file-id";
 import type { ArtifactRecord, VideoState } from "./videoState.js";
 
 const SNAPSHOT_RUNS_TO_KEEP = 10;
@@ -192,13 +194,13 @@ function runsOnDisk(root: string) {
     .flatMap((entry) => {
       const path = join(root, entry.name);
       try {
-        const stat = lstatSync(path);
+        const stat = lstatSync(path, { bigint: true });
         return [{ path, stat }];
       } catch {
         return [];
       }
     })
-    .sort((a, b) => b.stat.mtimeMs - a.stat.mtimeMs || a.path.localeCompare(b.path));
+    .sort((a, b) => Number(b.stat.mtimeNs - a.stat.mtimeNs) || a.path.localeCompare(b.path));
 }
 
 /** Called under the video-state lock; only managed, old, inactive UUID directories are disposable. */
@@ -215,9 +217,10 @@ export function planSnapshotCleanup(
   for (const run of runs.slice(0, SNAPSHOT_RUNS_TO_KEEP)) keep.add(run.path);
   const pending: SnapshotRun[] = [];
   for (const { path, stat } of runs) {
-    if (keep.has(path) || now - stat.mtimeMs < SNAPSHOT_GRACE_MS || liveOwner(path)) continue;
+    if (keep.has(path) || now - Number(stat.mtimeMs) < SNAPSHOT_GRACE_MS || liveOwner(path))
+      continue;
     try {
-      const run = { path, dev: stat.dev, ino: stat.ino, mtimeMs: stat.mtimeMs };
+      const run = { path, stat };
       if (!unchangedRun(project, run)) continue;
       pending.push(run);
       retireReferences(records, root, path);
@@ -238,20 +241,17 @@ function retireReferences(records: ArtifactRecord[], root: string, path: string)
 
 function unchangedRun(project: string, run: SnapshotRun): boolean {
   if (!ordinaryPath(project, run.path)) return false;
-  const current = lstatSync(run.path);
+  const current = lstatSync(run.path, { bigint: true });
   return (
     current.isDirectory() &&
-    current.dev === run.dev &&
-    current.ino === run.ino &&
-    current.mtimeMs === run.mtimeMs
+    compareFiles(current, run.stat) !== "different" &&
+    current.mtimeNs === run.stat.mtimeNs
   );
 }
 
 export interface SnapshotRun {
   path: string;
-  dev: number;
-  ino: number;
-  mtimeMs: number;
+  stat: BigIntStats;
 }
 
 /** Retire references durably before calling this. Failed removals are selected again next time. */
