@@ -236,7 +236,7 @@ describe("computeStackingPatches", () => {
   });
 });
 
-describe("computeStackingPatches — a move up changes only the moved clip", () => {
+describe("computeStackingPatches — a clip nobody moved keeps what it painted over", () => {
   it("a full-frame scene on the top row stays behind a caption moved up a row under it", () => {
     // Agent-made films often put the scene on track 0. The caption (z1, later in the
     // file) moves from track 3 to 2, still under the scene's row: nothing is below
@@ -337,6 +337,34 @@ describe("computeStackingPatches — moved down under a clip it cannot get below
       el("night", 2, 0, 3, 0, false, 0),
       el("morning", 0, 0, 10, 0, false, 1),
       el("midday", 1, 4, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a caption on a row below both, which painted over both, rises with the scene", () => {
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      el("midday", 1, 3, 5, 0, false, 1),
+      el("caption", 2, 0, 10, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1, caption: 2 });
+  });
+
+  it("a clip that was already under the risen scene stays under it", () => {
+    const elements = [
+      el("badge", 0, 0, 2, 0, false, 0),
+      el("morning", 1, 0, 5, 0, false, 1),
+      el("midday", 2, 3, 5, 0, false, 2),
+    ];
+    expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
+  });
+
+  it("a clip the moved scene must stay over does not rise, so it goes under the risen scene", () => {
+    // It painted over Morning and under Midday; Morning now paints over Midday, so it cannot keep both.
+    const elements = [
+      el("morning", 0, 0, 5, 0, false, 0),
+      el("lower", 2, 0, 10, 0, false, 1),
+      el("midday", 1, 3, 5, 0, false, 2),
     ];
     expect(patchMap(elements, ["midday"], "down")).toEqual({ morning: 1 });
   });

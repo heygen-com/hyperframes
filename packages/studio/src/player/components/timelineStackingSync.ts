@@ -1,10 +1,9 @@
 /**
  * timelineStackingSync — lane ↔ stacking unification (pure).
  *
- * A row move restacks the moved clip only: moved up, it rises above every clip
- * it overlaps in time on the rows now below it; moved down, it sinks below every
- * such clip on the rows now above it. Neighbours never change, so a clip nobody
- * moved never goes behind anything (a full-frame scene on the top row stays put).
+ * A row move restacks the moved clip: up, it rises above the clips it overlaps
+ * on the rows now below it; down, it sinks below those on the rows now above it,
+ * and where it cannot (z never goes under 0) they rise instead (liftOver).
  *
  * Lane → screen mapping (see Timeline.tsx trackOrder / TimelineCanvas rows):
  * tracks are sorted ASCENDING and rendered top → bottom, so a LOWER `track`
@@ -154,22 +153,29 @@ function loweredZ(clip: StackingElement, overlapping: StackingElement[]): number
   return z < clip.zIndex ? z : null;
 }
 
-/** Whether `c` has to rise over `under`: it is on a higher row, overlaps it in its paint scope and does not paint over
- * it now, and it painted over it before the move, unless `under` is the moved clip itself. */
+/** Whether `c` has to rise over `under`: it overlaps it in its paint scope and does not paint over it now, and either
+ * `under` is the moved clip and `c` is on a row above it, or `c` painted over `under` before and can rise without
+ * going over the moved clip, which still paints over it. */
 function mustRise(
   c: StackingElement,
   under: StackingElement,
   moved: StackingElement,
   before: ReadonlyMap<string, StackingElement>,
 ): boolean {
-  if (c === under || !laneIsAbove(c, under) || !samePaintScope(c, under)) return false;
+  if (c === under || c === moved || !samePaintScope(c, under)) return false;
   if (!overlapsInTime(c, under) || paintsAbove(c, under)) return false;
-  return under === moved || paintsAbove(before.get(c.key)!, before.get(under.key)!);
+  if (under === moved) return laneIsAbove(c, moved);
+  return paintsAbove(before.get(c.key)!, before.get(under.key)!) && !staysUnder(c, moved);
+}
+
+/** The moved clip paints over `c` where they overlap, and must keep doing so. */
+function staysUnder(c: StackingElement, moved: StackingElement): boolean {
+  return overlapsInTime(c, moved) && samePaintScope(c, moved) && paintsAbove(moved, c);
 }
 
 /** Moved down but still painting over clips now above it (it cannot go under z 0): each of those rises to one above
- * it, and every clip on a higher row that painted over a risen clip rises with it, so the upper row shows and nothing
- * that showed before goes behind. */
+ * it, and every clip that painted over a risen clip rises with it, so the upper row shows and a clip that showed
+ * before stays shown, unless the moved clip has to stay over it. */
 function liftOver(moved: StackingElement, live: StackingElement[], patches: Map<string, number>) {
   const before = new Map(live.map((c) => [c.key, { ...c }]));
   const queue = [moved];

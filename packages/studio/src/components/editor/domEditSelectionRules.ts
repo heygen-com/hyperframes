@@ -123,8 +123,9 @@ export function timelineElementLookup(
         : undefined);
 
   const target =
-    selector || element.domId
+    selector || element.domId || element.hfId
       ? {
+          hfId: element.hfId,
           id: element.domId ?? undefined,
           selector,
           selectorIndex: element.selectorIndex,

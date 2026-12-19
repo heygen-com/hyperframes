@@ -925,6 +925,21 @@ describe("resolveDomEditSelection", () => {
     ).toBe("scene");
   });
 
+  it("finds the host a timeline row came from when two hosts of one scene have no id", () => {
+    const document = createDocument(`
+      <div data-hf-id="hf-a" data-composition-id="scene" data-composition-file="compositions/scene.html"></div>
+      <div data-hf-id="hf-b" data-composition-id="scene" data-composition-file="compositions/scene.html"></div>
+    `);
+
+    expect(
+      findElementForTimelineElement(
+        document,
+        { id: "scene", hfId: "hf-b", compositionSrc: "compositions/scene.html" },
+        { activeCompositionPath: null, isMasterView: true },
+      )?.getAttribute("data-hf-id"),
+    ).toBe("hf-b");
+  });
+
   it("resolves generated timeline ids without throwing", () => {
     const document = createDocument(`
       <div data-composition-id="hook">
