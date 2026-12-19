@@ -189,8 +189,16 @@ export function extractTranscript(source: string): TranscriptWord[] {
     const options = { ecmaVersion: "latest" } as const;
     const expression = parseExpressionAt(source, match.index + match[0].length, options);
     if (expression.type !== "ArrayExpression") return [];
-    const nextToken = tokenizer(source.slice(expression.end), options).getToken();
-    if (nextToken.type.label !== ";") return [];
+    const remainder = source.slice(expression.end);
+    const nextToken = tokenizer(remainder, options).getToken();
+    const boundary = nextToken.type.label;
+    if (
+      boundary !== ";" &&
+      boundary !== "eof" &&
+      boundary !== "}" &&
+      !/[\n\r\u2028\u2029]/.test(remainder.slice(0, nextToken.start))
+    )
+      return [];
     return parseTranscriptArray(readStaticValue(expression));
   } catch {
     return [];
