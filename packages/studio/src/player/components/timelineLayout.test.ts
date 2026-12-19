@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import {
+  CLIP_Y,
   RULER_H,
+  TIMELINE_LAYOUT,
   TRACK_H,
   LANE_H,
   TRACKS_TOP_PAD,
@@ -388,5 +390,19 @@ describe("getTimelineScrubTime", () => {
       }),
     ).toBe(0);
     expect(at(origin + 250, Number.NaN)).toBe(0);
+  });
+});
+
+describe("TIMELINE_LAYOUT", () => {
+  it("exposes frozen geometry and z-index tokens aligned with ruler and clip constants", () => {
+    expect(TIMELINE_LAYOUT).toEqual({
+      rulerHeight: RULER_H,
+      clipInset: CLIP_Y,
+      tickLabelBand: { top: 4, height: 12 },
+      zIndex: { ruler: 70, playhead: 100 },
+    });
+    expect(Object.isFrozen(TIMELINE_LAYOUT)).toBe(true);
+    expect(Object.isFrozen(TIMELINE_LAYOUT.tickLabelBand)).toBe(true);
+    expect(Object.isFrozen(TIMELINE_LAYOUT.zIndex)).toBe(true);
   });
 });
