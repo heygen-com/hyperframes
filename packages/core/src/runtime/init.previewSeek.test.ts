@@ -1320,3 +1320,31 @@ it.each(["seeking", "emptied", "removal"])(
     expect(picture.width).toBe(0);
   },
 );
+
+it("does not double a blended or translucent iOS video on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  old[0]!.video.style.mixBlendMode = "multiply";
+  old[1]!.video.style.opacity = "0.5";
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("keeps the opaque video alone when the other has alpha", () => {
+  const { old, paint } = pausedIOSFilm();
+  vi.stubGlobal("__HF_MEDIA_SOURCE_FACTS__", {
+    "/matte.mp4": { width: 64, height: 36, bitDepth: 8, bitrate: 10000, hasAlpha: true },
+  });
+  try {
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    expect(old[0]!.video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+    expect(old[1]!.video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,3 +1,4 @@
+import { sourceFactsOf } from "./mediaSourceLookup";
 import { isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { applyNativeVideoLook } from "./nativeVideoLook";
@@ -211,6 +212,14 @@ function positionFrame(
   if (video.previousElementSibling !== canvas) video.before(canvas);
 }
 
+function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  const css = nativeSnapshotStyle(video);
+  if (!css || !["", "1"].includes(css.opacity) || !["", "normal"].includes(css.mixBlendMode))
+    return null;
+  if (css.filter.includes("opacity(") || sourceFactsOf(video)?.hasAlpha) return null;
+  return css;
+}
+
 export function keepPausedPictures(videos: HTMLVideoElement[]): () => void {
   const controller = new AbortController();
   const { signal } = controller;
@@ -234,9 +243,9 @@ export function keepPausedPictures(videos: HTMLVideoElement[]): () => void {
     const capture = () => {
       frame = undefined;
       if (retired || !video.isConnected || !video.paused || video.seeking) return;
-      const css = nativeSnapshotStyle(video);
+      const css = opaqueSnapshotStyle(video);
       const bytes = video.videoWidth * video.videoHeight * 4;
-      if (!css || !["", "1"].includes(css.opacity) || bytes > remaining) return;
+      if (!css || bytes > remaining) return;
       canvas = drawNativeFrame(video, false);
       if (!canvas) return;
       remaining -= bytes;
