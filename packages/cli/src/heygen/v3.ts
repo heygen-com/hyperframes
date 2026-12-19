@@ -260,7 +260,6 @@ export interface JobLog {
 
 const JOB_LOG = "heygen-jobs.jsonl";
 
-/** Why the line could not be added, naming the file and the check that refused; undefined when added. */
 function appendJobLog(projectDir: string, line: Record<string, unknown>): string | undefined {
   const text = `${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`;
   const refused = appendRecord(projectDir, JOB_LOG, text);
@@ -273,8 +272,7 @@ function refuseUnlogged(problem: string | undefined): void {
   if (problem) throw new Fix(problem, "remove that link or file and run the same command again");
 }
 
-/** Once HeyGen holds the job, a log line that cannot be written must not stop its result from being saved. */
-const paid = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
+const warnUnlogged = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
   const problem = log(entry, record, at);
   if (problem) process.stderr.write(`warning: ${problem}; the job's result is still saved\n`);
 };
@@ -365,13 +363,14 @@ export async function runJob<Body>(
   } catch (err) {
     if (err instanceof Refused && !KEEPS_KEY.has(err.status)) {
       markFailed(sent, scope);
-      if (reserved && opts.log) paid(opts.log, { key: sent, status: "refused", credits: 0 }, at);
+      if (reserved && opts.log)
+        warnUnlogged(opts.log, { key: sent, status: "refused", credits: 0 }, at);
     }
     throw err;
   }
   const waits = RUNNING.has(job.status.toLowerCase());
   if (opts.log && waits)
-    paid(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
+    warnUnlogged(opts.log, { route, id: job.id, key: sent, status: job.status, credits: held }, at);
   const status = jobRoute.status;
   while (status && RUNNING.has(job.status.toLowerCase())) {
     if (Date.now() - started > (opts.timeoutMs ?? 15 * 60_000))
@@ -391,7 +390,7 @@ export async function runJob<Body>(
     });
   }
   if (opts.log)
-    paid(
+    warnUnlogged(
       opts.log,
       {
         route,

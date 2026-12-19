@@ -118,7 +118,6 @@ export function writeRecord(projectDir: string, name: string, data: string): boo
 
 const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(err);
 
-/** Adds data to a record; undefined when written, else which check refused it. */
 export function appendRecord(projectDir: string, name: string, data: string): string | undefined {
   const dir = recordsDir(projectDir, name, true);
   if (!dir) return "a link or anything but a folder holds .hyperframes or a folder in it";
