@@ -333,7 +333,7 @@ function clipSelector({ domId, hfId }: ClipIds): string | null {
 export function shiftGsapMutation(clip: ClipIds, delta: number) {
   const targetSelector = clipSelector(clip);
   if (delta === 0 || !targetSelector) return null;
-  return { type: "shift-positions", targetSelector, delta };
+  return { type: "shift-positions", targetSelector, hfId: clip.hfId, delta };
 }
 
 export function scaleGsapMutation(
@@ -349,6 +349,7 @@ export function scaleGsapMutation(
   return {
     type: "scale-positions",
     targetSelector,
+    hfId: clip.hfId,
     oldStart,
     oldDuration,
     newStart,

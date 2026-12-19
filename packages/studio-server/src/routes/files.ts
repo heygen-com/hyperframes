@@ -1324,7 +1324,8 @@ export type GsapMutationRequest =
     }
   | {
       type: "shift-positions";
-      targetSelector: string;
+      targetSelector: string | readonly string[];
+      hfId?: string;
       delta: number;
     }
   | {
@@ -1336,7 +1337,8 @@ export type GsapMutationRequest =
     }
   | {
       type: "scale-positions";
-      targetSelector: string;
+      targetSelector: string | readonly string[];
+      hfId?: string;
       oldStart: number;
       oldDuration: number;
       newStart: number;

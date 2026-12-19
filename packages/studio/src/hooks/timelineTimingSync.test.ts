@@ -328,7 +328,10 @@ describe("a clip without an id attribute", () => {
   });
 
   it("keeps its id attribute as the address when it has both", () => {
-    expect(shiftGsapMutation({ domId: "card", hfId: "hf-x" }, 1)?.targetSelector).toBe("#card");
+    expect(shiftGsapMutation({ domId: "card", hfId: "hf-x" }, 1)).toMatchObject({
+      targetSelector: "#card",
+      hfId: "hf-x",
+    });
   });
 });
 

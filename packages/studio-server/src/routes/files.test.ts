@@ -3108,24 +3108,49 @@ window.__timelines["main"] = tl;
         22,
         'tA.to("#card", { duration: 0.5 }, 21.5)',
       ],
-      [
-        "follows another clip",
-        `<div id="x" data-start="0" data-duration="20"></div><div data-composition-id="in" data-start="x">${card}${other}</div>`,
-        23,
-        'tA.to("#card", { duration: 0.5 }, 22.5)',
-      ],
     ])("trims in the film's time where the scene's start %s", async (_how, scene, at, tween) => {
       const body = `<body><div data-composition-id="main" data-start="0">${scene}</div>${filmAt(at)}</body>`;
       expect(await retimeIn(body, trimCard)).toEqual([tween]);
     });
 
-    it("moves only the first clip of a scene written twice", async () => {
-      const twin = (name: string) =>
-        `<div data-composition-id="${name}" data-start="0">${card}<script>const t${name} = gsap.timeline(); t${name}.to("#card", { x: 1 }, 2);</script></div>`;
-      const body = `<body><div data-composition-id="main">${twin("A")}${twin("B")}</div></body>`;
-      expect(await retimeIn(body, shift("#card", 1))).toEqual([
-        'tA.to("#card", { x: 1 }, 3)',
-        'tB.to("#card", { x: 1 }, 2)',
+    describe("a scene written twice, with one id for both clips", () => {
+      const twin = (name: string, at: number) => {
+        const clip = `<div id="card" data-hf-id="hf-${name}" data-start="2" data-duration="3"></div>`;
+        const script = `<script>const t${name} = gsap.timeline(); t${name}.to("#card", { x: 1 }, 2);</script>`;
+        return { clip, script, div: `<div data-composition-id="${name}" data-start="${at}">` };
+      };
+      const [a, b] = [twin("A", 0), twin("B", 5)];
+      it.each([
+        ["in the page", `${a.div}${a.clip}${a.script}</div>${b.div}${b.clip}${b.script}</div>`],
+        [
+          "in templates",
+          `<template>${a.div}${a.clip}</div>${a.script}</template><template>${b.div}${b.clip}</div>${b.script}</template>`,
+        ],
+      ])("moves the animations of the clip that moved, %s", async (_where, scenes) => {
+        const body = `<body><div data-composition-id="main">${scenes}</div></body>`;
+        const tweens = (first: number, second: number) => [
+          `tA.to("#card", { x: 1 }, ${first})`,
+          `tB.to("#card", { x: 1 }, ${second})`,
+        ];
+        const moved = { ...shift("#card", 1) };
+        expect(await retimeIn(body, moved)).toEqual(tweens(3, 2));
+        expect(await retimeIn(body, { ...moved, hfId: "hf-A" })).toEqual(tweens(3, 2));
+        expect(await retimeIn(body, { ...moved, hfId: "hf-B" })).toEqual(tweens(2, 3));
+      });
+    });
+
+    it("counts the film from its root, which need not come first", async () => {
+      const first = `<div data-composition-id="p" data-start="20">${other}</div>`;
+      const body = `<body>${first}<div data-composition-id="main" data-root="true" data-start="0">${card}</div>${filmAt(3)}</body>`;
+      expect(await retimeIn(body, trimCard)).toEqual(['tA.to("#card", { duration: 0.5 }, 2.5)']);
+    });
+
+    it("leaves the film's script on a trim where a scene's start is not written as a number", async () => {
+      const scene = `<div data-composition-id="in" data-start="x">${card}${filmAt(2).replaceAll("tA", "tB")}</div>`;
+      const body = `<body><div data-composition-id="main" data-start="0"><video id="x" data-start="0"></video>${scene}</div>${filmAt(23)}</body>`;
+      expect(await retimeIn(body, trimCard)).toEqual([
+        'tB.to("#card", { duration: 0.5 }, 2)',
+        'tA.to("#card", { duration: 1 }, 23)',
       ]);
     });
 
