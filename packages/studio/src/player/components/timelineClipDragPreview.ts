@@ -408,8 +408,11 @@ export function computeResizePreview(
     // Stay within [start+minDuration, maxEnd] so the snap can't create a
     // degenerate clip or run past the source/composition limit.
     const snappedDuration = Math.round((snapped - nextResize.start) * 1000) / 1000;
+    const atLimit =
+      effectiveClientX > resize.originClientX && edgeTime >= maxEnd - 1e-6 && snapped < edgeTime;
     if (
       target &&
+      !atLimit &&
       snapped <= maxEnd + 1e-6 &&
       snappedDuration >= resolveTimelineMinDuration() - 1e-6
     ) {
@@ -427,7 +430,12 @@ export function computeResizePreview(
     );
     const delta = snapped - clip.start;
     const bounds = clipStartTrimDeltaBounds(clip, minStart, resolveTimelineMinDuration());
-    if (target && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
+    const startFloor = clip.start + bounds.minDelta;
+    const atLimit =
+      effectiveClientX < resize.originClientX &&
+      nextResize.start <= startFloor + 0.01 + 1e-6 &&
+      snapped > nextResize.start;
+    if (target && !atLimit && delta >= bounds.minDelta - 1e-6 && delta <= bounds.maxDelta + 1e-6) {
       const onTarget =
         snapped === nextResize.start ? nextResize : applyClipStartTrimDelta(clip, delta);
       snap = guideIfSaved(resize.element, onTarget, target, pps);
