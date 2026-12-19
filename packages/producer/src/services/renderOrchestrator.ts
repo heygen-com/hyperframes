@@ -199,7 +199,7 @@ import {
   buildArtifactExpectation,
   commitArtifactTransaction,
 } from "./render/artifactTransaction.js";
-import { createRenderWorkDir } from "./render/renderDirOwner.js";
+import { createRenderWorkDir, ensureOutputFolder } from "./render/renderDirOwner.js";
 import {
   capturePathForPlanKind,
   createCapturePlan,
@@ -3321,7 +3321,7 @@ async function renderJob(
   validateChromaSubsamplingConfig(job.config);
   const debugDir = resolveRenderDebugDir();
   const outputDir = dirname(outputPath);
-  if (!existsSync(outputDir)) mkdirSync(outputDir, { recursive: true });
+  ensureOutputFolder(outputDir);
   const workDir = job.config.debug
     ? join(debugDir, job.id)
     : createRenderWorkDir(resolveRenderWorkDirPrefix(outputPath, job.id), outputDir);
