@@ -280,6 +280,22 @@ describe("ParentMediaManager following its clips", () => {
 
   const copy = "https://example.test/clip.mov?hf-proxy=h264";
 
+  it("drops and restores a parent copy as a clip joins and leaves a hidden group", async () => {
+    const mgr = makeManager();
+    document.body.innerHTML = '<hf-audio-group id="vo" data-hidden></hf-audio-group>';
+    const clip = adoptedClip(mgr, copy);
+    const proxy = mgr.entries[0]!.el;
+
+    clip.setAttribute("data-audio-group", "vo");
+    await flushObserver();
+    expect(mgr.entries).toHaveLength(0);
+    expect(proxy.getAttribute("src")).toBe("");
+
+    clip.removeAttribute("data-audio-group");
+    await flushObserver();
+    expect(mgr.entries.map((entry) => entry.el.src)).toEqual([copy]);
+  });
+
   it("stops and restores a copied track when its group outside the composition is hidden and shown", async () => {
     const mgr = makeManager();
     document.body.innerHTML = `

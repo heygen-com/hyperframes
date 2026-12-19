@@ -897,7 +897,7 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
     expect(observeSpy).toHaveBeenCalledWith(fakeDoc.documentElement, {
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-hidden"],
+      attributeFilter: ["data-hidden", "data-audio-group"],
     });
     const mediaCalls = observeSpy.mock.calls.filter(
       ([target]) => target !== fakeDoc.documentElement,

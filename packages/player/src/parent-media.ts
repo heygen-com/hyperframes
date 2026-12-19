@@ -9,6 +9,7 @@
  * See the class-level JSDoc on `HyperframesPlayer` for the full ownership model.
  */
 
+import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { selectMediaObserverTargets } from "./mediaObserverScope.js";
 import { isRealmElement, isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { isInClipWindow } from "@hyperframes/core/runtime/clip-window";
@@ -586,9 +587,11 @@ export class ParentMediaManager {
     this.teardownObserver();
     if (typeof MutationObserver === "undefined" || !doc.body) return;
 
+    const visibilityAttributes = ["data-hidden", HF_AUDIO_GROUP_ATTR];
     // fallow-ignore-next-line complexity
     const obs = new MutationObserver((mutations) => {
-      if (mutations.some((m) => m.attributeName === "data-hidden")) this._syncIframeMedia(doc);
+      if (mutations.some((m) => visibilityAttributes.includes(m.attributeName ?? "")))
+        this._syncIframeMedia(doc);
       for (const m of mutations) {
         if (m.type === "attributes" && m.attributeName === "src") {
           const target = m.target;
@@ -656,7 +659,7 @@ export class ParentMediaManager {
     obs.observe(doc.documentElement, {
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-hidden"],
+      attributeFilter: visibilityAttributes,
     });
     const targets = selectMediaObserverTargets(doc);
     for (const target of targets) {
