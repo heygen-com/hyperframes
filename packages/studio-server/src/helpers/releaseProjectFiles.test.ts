@@ -8,6 +8,7 @@ import {
   readlinkSync,
   realpathSync,
   symlinkSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,6 +32,26 @@ import { generateWaveformCache } from "./waveform";
 const ffmpeg = findFfBinary("ffmpeg");
 const readsOpenFiles = process.platform === "linux" && Boolean(ffmpeg && findFfBinary("ffprobe"));
 
+/** Twelve days of silence, in a file that takes no room: no ffmpeg reads it to the end before a test's time is up. */
+function endlessSound(path: string): void {
+  const bytes = 4_000_000_000;
+  const header = Buffer.alloc(44);
+  header.write("RIFF");
+  header.writeUInt32LE(bytes + 36, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20); // PCM
+  header.writeUInt16LE(1, 22); // one channel
+  header.writeUInt32LE(4000, 24);
+  header.writeUInt32LE(4000, 28);
+  header.writeUInt16LE(1, 32);
+  header.writeUInt16LE(8, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(bytes, 40);
+  writeFileSync(path, header);
+  truncateSync(path, bytes + 44);
+}
+
 function listed<T>(read: () => T[]): T[] {
   try {
     return read();
@@ -46,19 +67,23 @@ function processTree(pid: string): string[] {
   return [pid, ...children.filter(Boolean).flatMap(processTree)];
 }
 
+const openBy = (pid: string): string[] =>
+  listed(() => readdirSync(`/proc/${pid}/fd`)).flatMap((fd) =>
+    listed(() => [readlinkSync(`/proc/${pid}/fd/${fd}`)]),
+  );
+
 /** The files in `dir` this process and the ones it started hold open: Windows refuses to move the folder for any. */
 const openIn = (dir: string): string[] =>
   processTree(String(process.pid))
-    .flatMap((pid) =>
-      listed(() => readdirSync(`/proc/${pid}/fd`)).flatMap((fd) =>
-        listed(() => [readlinkSync(`/proc/${pid}/fd/${fd}`)]),
-      ),
-    )
+    .flatMap(openBy)
     .filter((file) => file.startsWith(`${dir}/`));
+
+/** Not the ffprobe that looks at a file first. */
+const isFfmpeg = (pid: string) =>
+  listed(() => readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"))[0]?.endsWith("ffmpeg");
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "release-files-")));
 let clip = "";
-let sound = "";
 function project(dir = tmp()): { dir: string; video: string } {
   const video = join(dir, "video.mp4");
   cpSync(clip, video);
@@ -86,9 +111,6 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     const source = ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=14"];
     const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "999"];
     execFileSync(ffmpeg!, ["-v", "error", ...source, ...encode, "--", clip]);
-    sound = join(tmp(), "sound.flac"); // 3 hours: every read of it below is still running when it is ended
-    const tone = ["-f", "lavfi", "-i", "sine=f=440:r=8000:d=10800"];
-    execFileSync(ffmpeg!, ["-v", "error", ...tone, "-compression_level", "0", "--", sound]);
   }, 60_000);
 
   it("ends a project's copy and closes its files, and leaves another project's running", async () => {
@@ -211,8 +233,8 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
 
   function soundProject() {
     const { dir } = project();
-    const bed = join(dir, "bed.flac");
-    cpSync(sound, bed);
+    const bed = join(dir, "bed.wav");
+    endlessSound(bed);
     const app = new Hono();
     registerPcmRoutes(app, stubAdapter(dir));
     registerPeakRoutes(app, stubAdapter(dir));
@@ -223,15 +245,18 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     return { dir, bed, ask };
   }
 
-  const reads = (dir: string, file: string, count = 1) =>
-    vi.waitFor(() => expect(openIn(dir).filter((open) => open === file)).toHaveLength(count), {
-      timeout: 15_000,
-      interval: 5,
-    });
+  const ffmpegReads = (file: string, count = 1) =>
+    vi.waitFor(
+      () => {
+        const reading = processTree(String(process.pid)).filter(isFfmpeg);
+        expect(reading.filter((pid) => openBy(pid).includes(file))).toHaveLength(count);
+      },
+      { timeout: 15_000, interval: 5 },
+    );
 
   it("closes a clip whose sound is being streamed, and fails the stream", async () => {
     const { dir, ask } = soundProject();
-    const response = await ask("pcm/bed.flac?rate=48000");
+    const response = await ask("pcm/bed.wav?rate=48000");
     const reader = response.body!.getReader();
     expect((await reader.read()).done).toBe(false);
     expect(openIn(dir)).not.toEqual([]);
@@ -246,12 +271,12 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   }, 30_000);
 
   it.each([
-    ["peaks", "peaks/bed.flac", undefined, 500],
-    ["waveform", "waveform/bed.flac", undefined, 500],
+    ["peaks", "peaks/bed.wav", undefined, 500],
+    ["waveform", "waveform/bed.wav", undefined, 500],
     [
       "loudness",
       "loudness/normalize",
-      { method: "POST", body: JSON.stringify({ src: "bed.flac" }) },
+      { method: "POST", body: JSON.stringify({ src: "bed.wav" }) },
       422,
     ],
   ])(
@@ -259,7 +284,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     async (_name, path, init, status) => {
       const { dir, bed, ask } = soundProject();
       const asked = ask(path, init);
-      await reads(dir, bed);
+      await ffmpegReads(bed);
 
       await releaseProjectFiles(dir);
 
@@ -272,8 +297,8 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
 
   it("closes an added sound whose waveform is being drawn", async () => {
     const { dir, bed } = soundProject();
-    const drawn = outcome(generateWaveformCache(dir, "bed.flac"));
-    await reads(dir, bed);
+    const drawn = outcome(generateWaveformCache(dir, "bed.wav"));
+    await ffmpegReads(bed);
 
     await releaseProjectFiles(dir);
 
@@ -284,10 +309,10 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   it("ends the sound reads still waiting for a slot", async () => {
     const { dir, bed, ask } = soundProject();
     const asked = Array.from({ length: AUDIO_DECODE_LIMIT + 2 }, () =>
-      ask("pcm/bed.flac?rate=48000"),
+      ask("pcm/bed.wav?rate=48000"),
     );
     const answers = asked.map((one) => one.then(({ status }) => status));
-    await reads(dir, bed, AUDIO_DECODE_LIMIT);
+    await ffmpegReads(bed, AUDIO_DECODE_LIMIT);
 
     await releaseProjectFiles(dir);
 
@@ -309,7 +334,7 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     });
     const url = "/projects/demo/file-mutations/freeze-frame";
     const asked = Promise.resolve(app.request(url, { method: "POST", body }));
-    await reads(dir, video);
+    await ffmpegReads(video);
 
     await releaseProjectFiles(dir);
 
