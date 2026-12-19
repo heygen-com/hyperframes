@@ -145,6 +145,8 @@ export interface ExtractedFrames {
    * caller's gc policy, not any one render.
    */
   ownedByLookup?: boolean;
+  /** The probed stream duration, set only on the extraction that replaced it with the extent of its delivered frames. */
+  probedVideoStreamDurationSeconds?: number;
 }
 
 /**
@@ -460,6 +462,7 @@ export type VideoExtractionFailureKind =
   | "ffmpeg_failed"
   | "disk_full"
   | "zero_output"
+  | "truncated_decode"
   | "internal";
 
 export interface VideoExtractionFailure {
@@ -1785,12 +1788,14 @@ async function extractVideoFramesRangeUnredacted(
   // frames predicted by the probed duration, the duration is likely
   // inflated (container duration includes a longer audio track). Correct
   // it so downstream coverage accounting uses the actual video extent.
+  let probedVideoStreamDurationSeconds: number | undefined;
   if (framePaths.size > 0 && duration > 0 && !options.finalFrameOnly && !options.frameRanges) {
     const expectedAtFps = extractionFrameCountForDuration(duration, normalizedFps, metadata.isVFR);
     if (expectedAtFps > 0 && framePaths.size <= expectedAtFps * 0.6) {
       const correctedStreamDuration =
         startTime + framePaths.size / fps - (metadata.videoStreamLeadSeconds ?? 0);
       if (correctedStreamDuration < metadata.videoStreamDurationSeconds) {
+        probedVideoStreamDurationSeconds = metadata.videoStreamDurationSeconds;
         metadata.videoStreamDurationSeconds = correctedStreamDuration;
       }
     }
@@ -1805,6 +1810,7 @@ async function extractVideoFramesRangeUnredacted(
     totalFrames: framePaths.size,
     metadata,
     framePaths,
+    probedVideoStreamDurationSeconds,
   };
 }
 
@@ -2386,6 +2392,9 @@ function sliceSupersetMember(
   if (sliced.totalFrames !== frameCount) {
     throw new Error(`superset slice holds ${sliced.totalFrames} frames, not ${frameCount}`);
   }
+  if (frameCount < requestedFrames) {
+    sliced.probedVideoStreamDurationSeconds = superset.probedVideoStreamDurationSeconds;
+  }
   return sliced;
 }
 
@@ -2846,7 +2855,10 @@ export async function extractAllVideoFrames(
       options.cacheLease?.hold(partialDir);
       return { ...result, ownedByLookup: false };
     }
-    return rehydratePublishedCache(work, cacheTarget);
+    return {
+      ...rehydratePublishedCache(work, cacheTarget),
+      probedVideoStreamDurationSeconds: result.probedVideoStreamDurationSeconds,
+    };
   }
 
   /**
@@ -2974,7 +2986,10 @@ export async function extractAllVideoFrames(
       options.cacheLease?.hold(partialDir);
       return { ...sliced, ownedByLookup: false };
     }
-    return rehydratePublishedCache(work, cacheTarget);
+    return {
+      ...rehydratePublishedCache(work, cacheTarget),
+      probedVideoStreamDurationSeconds: sliced.probedVideoStreamDurationSeconds,
+    };
   }
 
   async function executeSupersetGroup(

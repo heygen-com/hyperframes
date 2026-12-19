@@ -103,8 +103,29 @@ export function provesPreviewOwner(
   config: Record<string, unknown>,
   token = previewToken(),
 ): boolean {
-  const expected = previewProof(nonce, endpoint, config, token);
-  const proof = config["proof"];
-  if (!expected || typeof proof !== "string" || proof.length !== expected.length) return false;
-  return timingSafeEqual(Buffer.from(expected), Buffer.from(proof));
+  return sameDigest(previewProof(nonce, endpoint, config, token), config["proof"]);
+}
+
+export function sameDigest(expected: string | null, given: unknown): boolean {
+  if (!expected || typeof given !== "string") return false;
+  const [a, b] = [Buffer.from(expected), Buffer.from(given)];
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+export interface HistoryReleaseRequest {
+  historyId: string;
+  holderPid: number;
+  challenge: string;
+}
+
+export function historyReleaseProof(
+  { historyId, holderPid, challenge }: HistoryReleaseRequest,
+  endpoint: PreviewEndpoint,
+  token = previewToken(),
+): string | null {
+  if (!token) return null;
+  const key = createHmac("sha256", token).update("hyperframes history-release v1").digest();
+  return createHmac("sha256", key)
+    .update(["release", endpointKey(endpoint), holderPid, historyId, challenge].join("\n"))
+    .digest("hex");
 }

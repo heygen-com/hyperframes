@@ -9,7 +9,7 @@ import {
   realpathSync,
   unlinkSync,
 } from "node:fs";
-import { basename, join, relative, resolve, isAbsolute, sep } from "node:path";
+import { join, relative, resolve, isAbsolute, sep } from "node:path";
 import type { ViteDevServer } from "vite";
 import {
   type ResolvedProject,
@@ -22,7 +22,8 @@ import {
   PREVIEW_BUNDLE_OPTIONS,
   DEFAULT_HISTORY_ROOT,
   openProjectHistory,
-  historyCache,
+  createHeldHistory,
+  type HeldHistory,
   originForListeningAddress,
 } from "@hyperframes/studio-server";
 import { encoderJobOptions } from "@hyperframes/studio-server/encoder-options";
@@ -121,17 +122,21 @@ export function createViteAdapter(
     onResolveProject?: (project: ResolvedProject) => void;
   } = {},
 ) {
-  const histories = historyCache((projectDir) =>
-    openHistory({ projectDir, historyRoot }).catch((error: unknown) => {
-      console.warn(`[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`);
-      // By name: the dev server's engine is its own module copy, so its error class is not this import's.
-      if (error instanceof Error && error.name === "HistoryClosedError")
-        histories.forget(projectDir);
-      return null;
-    }),
-  );
+  const histories = new Map<string, HeldHistory>();
+  const historyOf = (projectDir: string) => {
+    let held = histories.get(projectDir);
+    if (!held)
+      histories.set(
+        projectDir,
+        (held = createHeldHistory({ projectDir, historyRoot, openHistory })),
+      );
+    return held;
+  };
   // Commits any open edit when the dev server stops, so it keeps its label.
-  server.httpServer?.on("close", () => void histories.closeAll());
+  server.httpServer?.on(
+    "close",
+    () => void Promise.all([...histories.values()].map((held) => held.close())),
+  );
   let _bundler: ((dir: string, options?: BundleOptions) => Promise<string>) | null = null;
   let _producerModuleLoader: (() => Promise<typeof import("@hyperframes/producer")>) | null = null;
 
@@ -229,7 +234,10 @@ export function createViteAdapter(
     // Studio's undo runs on the project's history: opened once per project; a failed open stays off unless the folder
     // changed while it opened.
     history(project: ResolvedProject) {
-      return histories.get(project.dir);
+      return historyOf(project.dir).get();
+    },
+    historyState(project: ResolvedProject) {
+      return historyOf(project.dir).state();
     },
 
     // fallow-ignore-next-line complexity
