@@ -1216,7 +1216,7 @@ export async function runCaptureStreamingStage(
               segmentPool?.failedEncoder() ?? streamingEncoder,
             );
             // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
-            if (workerCount > 1 && verdict === err) {
+            if (tasks.length > 1 && verdict === err) {
               await resumeWithWorkers(
                 1,
                 "The composition's script kept the page busy beside other browsers",

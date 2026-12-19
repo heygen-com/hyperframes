@@ -519,7 +519,10 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
   async function capture(
     firstStop: Error,
     secondStop?: Error,
-    pool: { workers: number; allowRetry: boolean } = { workers: 4, allowRetry: true },
+    pool: { workers: number; allowRetry: boolean; runs?: number } = {
+      workers: 4,
+      allowRetry: true,
+    },
   ) {
     const workDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-work-"));
     const framesDir = mkdtempSync(join(tmpdir(), "hf-memory-retry-frames-"));
@@ -528,6 +531,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     vi.mocked(executeParallelCapture).mockImplementation(async (_url, _dir, tasks) => {
       const call = vi.mocked(executeParallelCapture).mock.calls.length;
       if (call === 2 && secondStop) throw secondStop;
+      if (pool.runs) tasks.splice(pool.runs);
       for (const task of tasks) {
         const end = call === 1 ? task.startFrame + 3 : task.endFrame;
         for (let frame = task.startFrame; frame < end; frame++) {
@@ -682,6 +686,7 @@ describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer
     ["another worker failed of something else", false, { workers: 4, allowRetry: true }],
     ["one browser was busy on its own", true, { workers: 1, allowRetry: true }],
     ["retries are not allowed", true, { workers: 4, allowRetry: false }],
+    ["the engine ran one browser of four", true, { workers: 4, allowRetry: true, runs: 1 }],
   ])("does not retry a busy page when %s", async (_name, pageBusy, pool) => {
     const busy = busyPool(pageBusy);
     const { outcome, retryBatches } = await capture(busy, undefined, pool);

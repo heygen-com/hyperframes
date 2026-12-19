@@ -1522,8 +1522,11 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
     // exactly one attempt's perf; a retry reports only the final attempt's set.
     options.dedupPerfs.length = 0;
     let attemptSignal = options.abortSignal;
+    // The engine shortens this when it runs fewer browsers than asked for.
+    let poolTasks: WorkerTask[] = [];
     try {
       for (const tasks of batches) {
+        poolTasks = tasks;
         attemptSignal = options.openAttempt?.(options.abortSignal) ?? options.abortSignal;
         const capturedBeforeBatch = countCapturedFrames(
           options.totalFrames,
@@ -1722,7 +1725,7 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
       }
 
       // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
-      if (options.allowRetry && currentWorkers > 1 && isPageBusyOnly(error)) {
+      if (options.allowRetry && poolTasks.length > 1 && isPageBusyOnly(error)) {
         options.log.warn(
           "[Render] The composition's script kept the page busy beside other browsers; retrying missing frames with one worker.",
           {

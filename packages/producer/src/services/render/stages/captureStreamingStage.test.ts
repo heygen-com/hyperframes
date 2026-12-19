@@ -62,6 +62,8 @@ const parallelIsScripted = () => stallParallelAfterFrames !== null || parallelSt
 let hangParallelPhase: "session_init" | "frame_capture" = "frame_capture";
 let finishPendingWrite: (() => Promise<void>) | undefined;
 let scriptedPoolFailure: ScriptedPoolFailure | undefined;
+// The engine shortens the caller's tasks when it runs fewer browsers than asked for.
+let poolRuns: number | undefined;
 let workerFailurePageErrors: string[] = [];
 // Parallel capture that reports this many frames, advancing the clock by parallelFrameMs each.
 let parallelFrames = 0;
@@ -625,7 +627,7 @@ mock.module("@hyperframes/engine", () => ({
   },
   distributeFrames: (frames: number, workers: number, _dir: string, rangeStart = 0) => {
     contiguousDistributeCalls.push({ frames, workers, rangeStart });
-    return [];
+    return Array.from({ length: workers }, (_, workerId) => ({ workerId }));
   },
   resolveInterleaveBlockSize: (frames: number, workers: number) =>
     workers <= 1 || frames <= 0 ? 1 : Math.max(1, Math.min(16, Math.floor(frames / workers))),
@@ -639,13 +641,13 @@ mock.module("@hyperframes/engine", () => ({
     distributeCalls.push({ frames, rangeStart });
     distributeBlockSizes.push(blockSize);
     distributeWorkers.push(workers);
-    return [{ workerId: 0, startFrame: rangeStart, endFrame: rangeStart + frames }];
+    return Array.from({ length: workers }, (_, workerId) => ({ workerId }));
   },
   DrawElementVerificationError,
   executeParallelCapture: async (
     _url: string,
     _workDir: string,
-    _tasks: unknown,
+    tasks: unknown[],
     _opts: unknown,
     _hook: unknown,
     signal?: AbortSignal,
@@ -654,6 +656,7 @@ mock.module("@hyperframes/engine", () => ({
     _config?: unknown,
     hooks?: { onWorkerFailure?: (failure: Error) => void },
   ) => {
+    if (poolRuns) tasks.splice(poolRuns);
     if (parallelSegmentReplay) return replayParallelSegments(onFrameBuffer);
     if (parallelIsScripted()) {
       return replayStoppedCapture(signal, onProgress, onFrameBuffer, hooks);
@@ -1017,7 +1020,9 @@ describe("runCaptureStreamingStage", () => {
     async (outputFormat) => {
       const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
       const base = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      let pools = 0;
       scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+        pools++;
         await onFrameBuffer?.(0, Buffer.from("0"), {});
         encoderExited = true;
         return rejectWithBusyPage(hooks);
@@ -1032,6 +1037,7 @@ describe("runCaptureStreamingStage", () => {
             plan: { ...base.plan, workerCount: 2, forceParallelStream: true },
           }),
         ).rejects.toThrow(/Streaming encode failed/);
+        expect(pools).toBe(1);
       } finally {
         encoderExited = false;
         scriptedPoolFailure = undefined;
@@ -1482,8 +1488,9 @@ describe("runCaptureStreamingStage", () => {
     const twoFit = () => stopped("4 browsers at 19000 MB of 24576 MB, largest 5000 MB");
     const run = async (
       stops: Array<Error | "stall">,
-      pool: { workers?: number; label?: string; abortSignal?: AbortSignal } = {},
+      pool: { workers?: number; label?: string; abortSignal?: AbortSignal; runs?: number } = {},
     ) => {
+      poolRuns = pool.runs;
       parallelStops = stops.map((failure) => {
         if (failure === "stall") return { after: 0 };
         // As the engine does: the hook gets the worker's failure, and the pool rejects with its own around it.
@@ -1514,6 +1521,7 @@ describe("runCaptureStreamingStage", () => {
         );
         return { caught, warn };
       } finally {
+        poolRuns = undefined;
         parallelStops = null;
         stallParallelAfterFrames = null;
       }
@@ -1612,7 +1620,9 @@ describe("runCaptureStreamingStage", () => {
         expect(written()).toEqual(Array.from({ length: 10 }, (_, i) => `f${i}`));
         expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
         expect(warn).toHaveBeenCalledWith(
-          expect.stringContaining("kept the page busy"),
+          expect.stringContaining(
+            "busy beside other browsers; resuming from the first unwritten frame",
+          ),
           expect.objectContaining({ fromWorkers: 4, toWorkers: 1, resumeFrom: 4 }),
         );
       },
@@ -1627,6 +1637,7 @@ describe("runCaptureStreamingStage", () => {
     it.each([
       ["another worker failed of something else", false, {}],
       ["the caller cancelled", true, { abortSignal: AbortSignal.abort() }],
+      ["the engine ran one browser of four", true, { runs: 1 }],
     ])("does not resume a busy page when %s", async (_name, pageBusy, pool) => {
       const { caught } = await run([busyPage(pageBusy)], pool);
       expect(caught).toBeDefined();
@@ -2444,6 +2455,47 @@ describe("runCaptureStreamingStage", () => {
       "seg_0000000.webm",
       "seg_0000030.webm",
     ]);
+  });
+
+  it("restarts webm segments from frame 0 on new encoders with one worker after a busy page", async () => {
+    const { runCaptureStreamingStage } = await import("./captureStreamingStage.js");
+    const workDir = mkdtempSync(join(fixtureRoot, "webm-busy-"));
+    const closedBefore = closeEncoder.mock.calls.length;
+    let closedAtRestart = 0;
+    let pools = 0;
+    scriptedPoolFailure = async (hooks, onFrameBuffer) => {
+      pools++;
+      if (pools === 1) {
+        await onFrameBuffer?.(0, Buffer.from("a0"), { id: 0 });
+        await onFrameBuffer?.(30, Buffer.from("a30"), { id: 1 });
+        return rejectWithBusyPage(hooks);
+      }
+      closedAtRestart = closeEncoder.mock.calls.length - closedBefore;
+      for (let f = 0; f < 60; f++) await onFrameBuffer?.(f, Buffer.from(`b${f}`), { id: 2 });
+      writeFileSync(join(workDir, "parallel-segments", "seg_0000000.webm"), "x");
+      return [] as never;
+    };
+    try {
+      const base = createInput({ forceScreenshot: false, ffmpegStreamingTimeout: 3_600_000 });
+      const result = await runCaptureStreamingStage({
+        ...base,
+        workDir,
+        videoOnlyPath: join(workDir, "video_only.webm"),
+        outputFormat: "webm",
+        totalFrames: 60,
+        plan: { ...base.plan, workerCount: 2, forceParallelStream: true },
+      });
+      expect(result.success).toBe(true);
+    } finally {
+      scriptedPoolFailure = undefined;
+    }
+    expect(contiguousDistributeCalls).toEqual([
+      { frames: 60, workers: 2, rangeStart: 0 },
+      { frames: 60, workers: 1, rangeStart: 0 },
+    ]);
+    expect(closedAtRestart).toBe(2);
+    const retried = writeFrame.mock.calls.map(([b]) => b.toString()).filter((b) => b[0] === "b");
+    expect(retried).toEqual(Array.from({ length: 60 }, (_, f) => `b${f}`));
   });
 
   it("falls back to the single interleaved encoder for webm when captureOverrides.parallelWebmSegments is false", async () => {
