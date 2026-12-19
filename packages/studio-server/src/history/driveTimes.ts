@@ -62,7 +62,6 @@ async function datesWritesPromptly(probe: string): Promise<boolean> {
   }
 }
 
-/** Proves a file was read whole, on drives whose own file times show every later write. */
 export class DriveTimes {
   private promptly: Promise<boolean> | undefined;
 
