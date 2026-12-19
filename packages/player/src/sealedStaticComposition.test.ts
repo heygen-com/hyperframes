@@ -11,6 +11,7 @@ type Player = HTMLElement & {
   _onIframeLoad(): void;
 };
 
+const FILM = "/api/projects/p/preview/film";
 const THROWN = "Uncaught ReferenceError: missingFunction is not defined";
 
 /** A player whose frame is sealed as the browser seals it: its window posts, its document can't be read. */
@@ -50,6 +51,7 @@ describe("a sealed film whose runtime boots late", () => {
   });
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
     document.body.innerHTML = "";
   });
 
@@ -147,6 +149,51 @@ describe("a sealed film whose runtime boots late", () => {
     expect(events).toEqual(["ready"]);
     vi.advanceTimersByTime(201);
     expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  // fails without the fix: the page still loading when src changed ended the hold for the page after it.
+  it("loads that film when the page before it finishes loading while the film's own page is being read", async () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    const page = new TextEncoder().encode(`<script src="/hyperframe.runtime.iife.js"></script>`);
+    vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      type: "basic",
+      headers: new Headers({ "content-type": "text/html" }),
+      arrayBuffer: async () => page.buffer,
+    } as unknown as Response);
+    player.setAttribute("src", FILM);
+    player._onIframeLoad();
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    expect(player.iframeElement.getAttribute("src")).toContain(FILM);
+    postStatic();
+    postError(THROWN);
+    postTimeline();
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
+  });
+
+  it("fails at once when the page breaks after its load", () => {
+    const { player, events, postStatic, postError } = framedPlayer(true, false);
+    player.probe.markNavigation();
+    postStatic();
+    player._onIframeLoad();
+    postError(THROWN);
+    expect(events).toEqual(["ready", `error ${THROWN}`]);
+  });
+
+  it("waits for each page's own load when src changes after one that loaded", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.setAttribute("src-carries-runtime", "");
+    for (const src of [FILM, `${FILM}?v=2`]) {
+      player.setAttribute("src", src);
+      postStatic();
+      postError(THROWN);
+      postTimeline();
+      player._onIframeLoad();
+      vi.advanceTimersByTime(LIMIT);
+    }
+    expect(events).toEqual(["ready", "ready"]);
   });
 
   it("ignores an error once its runtime has reported, as an unsealed player does", () => {

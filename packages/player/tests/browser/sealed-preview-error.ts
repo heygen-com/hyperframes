@@ -16,9 +16,9 @@ const project = mkdtempSync(join(tmpdir(), "hf-preview-error-"));
 const FILM = "/fixtures/preview-error/index.html";
 const RUNTIME = "/api/runtime.js";
 // Studio's preview of a film, as its server sends it. Its runtime fails to load, unless one that works is named.
-const previewOf = (filmScript: string, runtime = RUNTIME) =>
+const previewOf = (filmScript: string, runtime = RUNTIME, headScript = "") =>
   injectStudioPreviewAugmentations(
-    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" src="${runtime}"></script></head>
+    `<!doctype html><html><head><script data-hyperframes-preview-runtime="1" src="${runtime}"></script>${headScript}</head>
 <body><div id="root" data-composition-id="main" data-width="640" data-height="360" data-duration="2"></div>
 <script>${filmScript}</script></body></html>`,
     runtime,
@@ -33,10 +33,11 @@ const throwing = previewOf("window.__timelines.main = {};");
 const quiet = previewOf(
   "window.__timelines = window.__timelines || {}; window.__timelines.main = { duration: () => 2, time: () => 0, seek() {}, play() {}, pause() {} };",
 );
-// One script throws as the page is read, and the film still boots.
+// A head module runs once the page is parsed and before its load. It throws, and the film still boots.
 const booting = previewOf(
-  "document.querySelector('#gone').style.color = 'red';",
+  "",
   "/vendor/hyperframe.runtime.iife.js",
+  `<script type="module">document.querySelector("#gone").style.color = "red";</script>`,
 );
 
 async function proxy(request: HTTPRequest) {
