@@ -71,17 +71,6 @@ function decoder(video: HTMLVideoElement, initiallyReady: boolean) {
   };
 }
 
-/** As in a browser, and unlike jsdom: a rule inside `@layer` applies. */
-function appliesLayeredRules() {
-  const prepend = document.head.prepend.bind(document.head);
-  vi.spyOn(document.head, "prepend").mockImplementation((...nodes) => {
-    prepend(...nodes);
-    for (const node of nodes)
-      if (node instanceof HTMLStyleElement)
-        node.sheet!.insertRule(/^@layer [\w-]+ \{(.*)\}$/.exec(node.textContent!)![1]!);
-  });
-}
-
 function film(withImage = false, studio = true) {
   resetRuntimeFixtureDom();
   const meta = document.createElement("meta");
@@ -110,7 +99,6 @@ function film(withImage = false, studio = true) {
   const videos = [...document.querySelectorAll("video")].map((v) =>
     decoder(v, v.dataset.start === "0"),
   );
-  appliesLayeredRules();
   const main = createMockTimeline(10);
   window.__timelines = { main };
   if (withImage) hideTimedClipsUntilFirstPass();
@@ -189,15 +177,16 @@ it("keeps a held video rendered, out of the flow its still stands in", () => {
   expect(getComputedStyle(video).display).not.toBe("none");
 });
 
-it("puts its hiding rule in a layer ahead of every layer a film can name", () => {
-  const film1 = document.createElement("style");
-  film1.textContent = "@layer film { video { visibility: visible !important } }";
-  document.head.prepend(film1);
+it("puts its hiding rule first in head, in a layer and plain for browsers without layers", () => {
+  const films = document.createElement("style");
+  films.textContent = "@layer film { video { visibility: visible !important } }";
+  document.head.prepend(films);
   film();
   void window.__player!.seek(5.5);
-  const sheets = [...document.querySelectorAll("style")];
-  expect(sheets[0]!.textContent).toMatch(/^@layer [\w-]+ \{ \[data-hf-seek-video\]/);
-  film1.remove();
+  const [layered, plain] = document.querySelector("head style")!.textContent!.split(/(?<=\} \}) /);
+  expect(plain).toMatch(/^\[data-hf-seek-video\] \{.* visibility: hidden !important; \}$/);
+  expect(layered).toBe(`@layer hf-seek-hold { ${plain} }`);
+  films.remove();
 });
 
 it("counts a held video as not on show, also once color grading takes its picture over", () => {

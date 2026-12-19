@@ -14,8 +14,9 @@ const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
 
+const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
 const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
-const HELD_VIDEO_CSS = `@layer ${LAYER_OUTRANKING_THE_FILM_WHEN_FIRST} { [${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; } }`;
+const HELD_VIDEO_CSS = `@layer ${LAYER_OUTRANKING_THE_FILM_WHEN_FIRST} { ${HELD_VIDEO_RULES} } ${HELD_VIDEO_RULES}`;
 
 function stopItsTransition(video: HTMLVideoElement): () => void {
   const { style } = video;
