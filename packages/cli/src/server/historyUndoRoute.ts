@@ -1,3 +1,4 @@
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { historyUndoProof } from "@hyperframes/core/preview-proof";
 import type { Hono } from "hono";
 import type { PreviewHistory } from "./previewHistory.js";
@@ -11,8 +12,13 @@ export function mountHistoryUndo(app: Hono, undoNamed: PreviewHistory["undoNamed
     extra: ({ entryId }) => (typeof entryId === "string" && entryId ? { entryId } : null),
     proof: historyUndoProof,
     act: async (ask) => {
-      const answer = await undoNamed(ask);
-      return { answer, status: answer.outcome === "undone" ? 200 : 409 };
+      try {
+        const answer = await undoNamed(ask);
+        return { answer, status: answer.outcome === "undone" ? 200 : 409 };
+      } catch (error) {
+        console.warn(`[studio] Undoing one step failed: ${terminalText(String(error))}`);
+        return { answer: { outcome: "failed" }, status: 500 };
+      }
     },
   });
 }

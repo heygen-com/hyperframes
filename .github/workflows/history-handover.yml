@@ -18,6 +18,8 @@ on:
       - packages/studio-server/src/history/ownerLock.ts
       - packages/studio-server/src/history/projectHistory.ts
       - packages/studio-server/src/history/namedUndo.ts
+      - packages/studio-server/src/history/historyLog.ts
+      - packages/studio-server/src/history/stepWriter.ts
       - .github/workflows/history-handover.yml
 
 permissions:

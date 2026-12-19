@@ -88,6 +88,14 @@ it.each<UndoNamedAnswer>([
   expect([reply.status, reply.body]).toEqual([409, { protocol: 1, ...answer }]);
 });
 
+it("answers a failure of the history with a typed 500 that carries the protocol", async () => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  undoNamed.mockRejectedValue(new Error("the folder was replaced"));
+  const reply = await post(await proven());
+  expect([reply.status, reply.body]).toEqual([500, { protocol: 1, outcome: "failed" }]);
+  warn.mockRestore();
+});
+
 it.each<[string, From]>([
   ["without its header", { headers: { "x-hyperframes-history-undo": "" } }],
   ["from a page", { headers: { origin: `http://127.0.0.1:${PORT}` } }],

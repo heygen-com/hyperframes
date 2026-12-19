@@ -1303,14 +1303,16 @@ address and port the request connected to, `holderPid`, `historyId`, `entryId`
 and the challenge. Its key is its own, so a release proof is not accepted here.
 A challenge works once, for 10 seconds.
 
-The preview undoes exactly that step, filed as the person's undo, or changes
-nothing and says why. It never undoes another step, nor more than one:
+The preview undoes exactly that step, or changes nothing and says why. It never
+undoes another step, nor more than one. The undo is filed as the person's, so
+the person's own redo in Studio redoes it as well as naming its `entryId` here:
 
 | Status | Body | Meaning |
 | --- | --- | --- |
-| 200 | `{"outcome":"undone","entryId":"..."}` | The step is undone; `entryId` is the new undo entry, which can be named to redo it (`null` when nothing needed writing). |
+| 200 | `{"outcome":"undone","entryId":"..."}` | The step is undone; `entryId` is the new undo entry, which can be named to redo it. |
 | 409 | `{"outcome":"not_undone","reason":"..."}` | Nothing was written. |
 | 400, 403 | `{"outcome":"refused"}` | The request was malformed or not proven. |
+| 500 | `{"outcome":"failed"}` | The preview supports this request but could not undo the step (for example the history closed or its log could not be written). It may have written part of the step; read the history before asking again. |
 
 `reason` is one of:
 
@@ -1323,14 +1325,17 @@ nothing and says why. It never undoes another step, nor more than one:
   put the same content back.
 - `turn_open`: the step belongs to an edit turn still open, or that turn wrote
   one of its files.
-- `conflict`: one of its files changed while the undo wrote; what it wrote is
-  put back.
-- `first_copy`, `not_kept`, `in_the_way`: a first copy of the project is still
-  running, an earlier version is not kept, or something on disk stands where a
-  file goes back.
+- `conflict`: one of its files changed since the step was recorded, found by
+  the check before writing, or while the undo wrote. In the second case the
+  preview puts back what it wrote, as far as it can.
+- `first_copy`, `not_kept`, `in_the_way`, `removes_every_file`: a first copy of
+  the project is still running, an earlier version is not kept, something on
+  disk stands where a file goes back, or the undo would leave the project
+  without a file.
 
 Every answer carries `"protocol":1`. A preview without this request answers
-404. Callers treat 404, and any answer without `protocol`, as unsupported.
+404. Callers treat 404, and any answer without `protocol`, as unsupported; a
+500 that carries `protocol` is a supporting preview that failed this once.
 
 The preview server answers only the host names it serves. To open it through
 a tunnel, Codespaces or a reverse proxy, name that host in

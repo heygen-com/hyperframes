@@ -75,6 +75,18 @@ it("passes on the history's refusal", async () => {
   ).toEqual({ outcome: "not_undone", reason: "not_newest" });
 });
 
+it("undoes nothing for a step of a turn still open, and says so", async () => {
+  const history = await ours();
+  const run = await step(history, "a.html", "A run");
+  const turn = await history.beginWindow(agent, "Turn", { idleMs: 60_000 });
+  writeFileSync(join(projectDir, "a.html"), "A by the turn");
+  expect(
+    await preview.undoNamed({ historyId: history.projectId, holderPid: process.pid, entryId: run }),
+  ).toEqual({ outcome: "not_undone", reason: "turn_open" });
+  expect(read("a.html")).toBe("A by the turn");
+  await turn.close();
+});
+
 it("undoes nothing for another holder or another history", async () => {
   const history = await ours();
   const run = await step(history, "a.html", "A run");
@@ -85,6 +97,15 @@ it("undoes nothing for another holder or another history", async () => {
   ])
     expect(await preview.undoNamed(other)).toEqual({ outcome: "not_undone", reason: "not_holder" });
   expect(read("a.html")).toBe("A run");
+});
+
+it("lets a failure of the history through, for the route to answer", async () => {
+  const history = await ours();
+  const run = await step(history, "a.html", "A run");
+  vi.spyOn(history, "undoNamed").mockRejectedValueOnce(new Error("the log could not be written"));
+  await expect(
+    preview.undoNamed({ historyId: history.projectId, holderPid: process.pid, entryId: run }),
+  ).rejects.toThrow("the log could not be written");
 });
 
 it("undoes nothing while another app holds the history", async () => {

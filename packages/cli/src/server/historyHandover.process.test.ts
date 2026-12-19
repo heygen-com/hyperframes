@@ -406,6 +406,10 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
       ]);
       expect([read(), read("notes.html")]).toEqual(["A", "N2"]);
 
+      const redone = await preview.undoNamed(String(undone.body.entryId));
+      expect([redone.status, redone.body.outcome]).toEqual([200, "undone"]);
+      expect([read(), read("notes.html")]).toEqual(["B", "N2"]);
+
       await preview.edit("C", "Edit page again");
       await preview.edit("D", "Edit page once more");
       const steps = Object.keys(await preview.stepIds()).length;

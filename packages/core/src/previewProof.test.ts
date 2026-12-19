@@ -120,6 +120,10 @@ describe("history release proof", () => {
       expect(sameDigest(other, proof)).toBe(false);
   });
 
+  it("keeps the value the first release carried", () => {
+    expect(proof).toBe("c30a5678b3a4b32713e7373322cb4760bff7810178451dfa49ffd37f6f9b4d29");
+  });
+
   it("is made with a key of its own, not with the token the config proof uses", () => {
     const lines = ["release", "127.0.0.1:3002", 7, "h1", "c1"].join("\n");
     expect(proof).not.toBe(createHmac("sha256", KNOWN).update(lines).digest("hex"));
@@ -148,6 +152,10 @@ describe("history undo proof", () => {
       historyUndoProof(request, endpoint, "b".repeat(64)),
     ])
       expect(sameDigest(other, proof)).toBe(false);
+  });
+
+  it("has a value fixed for good", () => {
+    expect(proof).toBe("f5fe92b821794501b4f2720a1a216f7bf148755d23c7e7fcd0dae8d8006a2390");
   });
 
   it("never matches a release proof for the same history, holder and challenge", () => {

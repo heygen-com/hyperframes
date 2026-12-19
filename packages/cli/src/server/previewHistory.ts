@@ -42,7 +42,7 @@ export type ReleaseAnswer =
   | { outcome: "not_holder"; reclaims: boolean };
 
 export type UndoNamedAnswer =
-  | { outcome: "undone"; entryId: string | null }
+  | { outcome: "undone"; entryId: string }
   | {
       outcome: "not_undone";
       reason: NamedUndoRefusal | "not_holder" | "held_elsewhere" | "releasing";
@@ -232,7 +232,7 @@ export function createPreviewHistory(options: PreviewHistoryOptions): PreviewHis
     if (history?.projectId !== historyId) return { outcome: "not_undone", reason: "not_holder" };
     const result = await history.undoNamed(entryId, PERSON);
     return result.ok
-      ? { outcome: "undone", entryId: result.entry?.id ?? null }
+      ? { outcome: "undone", entryId: result.entry.id }
       : { outcome: "not_undone", reason: result.reason };
   };
 

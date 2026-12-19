@@ -13,21 +13,23 @@ export type NamedUndoRefusal =
   | "conflict"
   | "first_copy"
   | "not_kept"
-  | "in_the_way";
+  | "in_the_way"
+  | "removes_every_file";
 
 export type NamedUndoResult =
-  | { ok: true; entry: HistoryEntry | null }
+  | { ok: true; entry: HistoryEntry }
   | { ok: false; reason: NamedUndoRefusal };
 
-const BY_ENGINE_REASON: Readonly<Partial<Record<RefusalReason, NamedUndoRefusal>>> = {
+const BY_ENGINE_REASON: Readonly<Record<RefusalReason, NamedUndoRefusal>> = {
   changed_meanwhile: "conflict",
   starting_copy_saving: "first_copy",
   not_kept: "not_kept",
   in_the_way: "in_the_way",
+  removes_every_file: "removes_every_file",
 };
 
-export const namedUndoRefusalOf = (reason: RefusalReason): NamedUndoRefusal | null =>
-  BY_ENGINE_REASON[reason] ?? null;
+export const namedUndoRefusalOf = (reason: RefusalReason): NamedUndoRefusal =>
+  BY_ENGINE_REASON[reason];
 
 /** Why entry `id` is not the one step to undo now, or null when it is. */
 export function namedUndoRefusal(

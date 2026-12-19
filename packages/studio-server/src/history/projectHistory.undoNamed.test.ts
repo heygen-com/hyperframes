@@ -2,6 +2,7 @@
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { fileContentVersion } from "../helpers/fileVersion";
 import type { HistoryEntry } from "./historyLog";
 import { agent, change, createHistoryHarness, you } from "./__fixtures__/projectHistoryHarness";
 
@@ -129,4 +130,37 @@ it("passes on the reason history gives for what stands in the way", async () => 
   write("a.html/inside.txt", "a file where a.html was");
   await history.checkpoint();
   expect(await history.undoNamed(deleted.id, you)).toEqual({ ok: false, reason: "in_the_way" });
+});
+
+it("refuses a step on a file the open turn wrote before it", async () => {
+  const { history, write, read } = await project(files);
+  const turn = await history.beginWindow(agent, "Turn", { idleMs: 60_000 });
+  write("a.html", "A by the turn");
+  await history.checkpoint();
+  write("a.html", "A by you");
+  const edit = await history.claim(you, "Edit", ["a.html"], {
+    overwrote: { "a.html": fileContentVersion("A by the turn") },
+  });
+  expect(await history.undoNamed(edit!.id, you)).toEqual({ ok: false, reason: "turn_open" });
+  expect(read("a.html")).toBe("A by you");
+  await turn.close();
+});
+
+it("does not pass over a later undo that left some of the step's files in place, even once the step that put them there is undone", async () => {
+  const { history, write, read } = await project(files);
+  const run = await change(history, agent, "Run", () => write("a.html", "A run"));
+  const edit = await change(history, you, "Edit", () => write("a.html", "A edited"));
+  write("a.html", "A run");
+  await history.checkpoint();
+  const kept = await history.undo(edit.id, { who: you, mode: "just-this" });
+  expect(kept).toMatchObject({
+    ok: true,
+    entry: { keptInPlace: { "a.html": expect.any(String) } },
+  });
+  const outside = history.list().find((entry) => entry.who.kind === "outside")!;
+  expect(await history.undo(outside.id, { who: you })).toMatchObject({ ok: true });
+  expect(read("a.html")).toBe("A edited");
+
+  expect(await history.undoNamed(run.id, you)).toEqual({ ok: false, reason: "not_newest" });
+  expect(read("a.html")).toBe("A edited");
 });

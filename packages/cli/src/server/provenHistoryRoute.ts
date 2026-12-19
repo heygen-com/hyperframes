@@ -25,7 +25,7 @@ export interface ProvenHistoryRoute<Extra, Answer extends { outcome: string }> {
     endpoint: PreviewEndpoint,
   ): string | null;
   /** For a caller already proven to be this user. */
-  act(ask: HistoryAsk & Extra): Promise<{ answer: Answer; status: 200 | 409 }>;
+  act(ask: HistoryAsk & Extra): Promise<{ answer: Answer; status: 200 | 409 | 500 }>;
 }
 
 /** Single-use challenges of this process; an unanswered one is not stored. */
@@ -98,7 +98,7 @@ async function askOf<Extra>(
   return named && answer && more && { ...more, ...named, ...answer };
 }
 
-const say = (c: Context, answer: { outcome: string }, status: 200 | 400 | 401 | 403 | 409) =>
+const say = (c: Context, answer: { outcome: string }, status: 200 | 400 | 401 | 403 | 409 | 500) =>
   c.json({ protocol: 1, ...answer }, status, { "Cache-Control": "no-store" });
 
 /** A request only another program of this user can make: it proves it can read the preview token, over loopback. */

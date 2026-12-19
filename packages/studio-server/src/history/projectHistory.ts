@@ -1980,11 +1980,12 @@ class Engine {
     if (refusal) return { ok: false, reason: refusal };
     try {
       const result = await this.undoNow(id, who);
-      return result.ok ? result : { ok: false, reason: "conflict" };
+      if (!result.ok) return { ok: false, reason: "conflict" };
+      if (!result.entry) throw new Error(`Undoing ${id} wrote nothing`);
+      return { ok: true, entry: result.entry };
     } catch (error) {
-      const reason = error instanceof HistoryRefusedError ? namedUndoRefusalOf(error.reason) : null;
-      if (!reason) throw error;
-      return { ok: false, reason };
+      if (!(error instanceof HistoryRefusedError)) throw error;
+      return { ok: false, reason: namedUndoRefusalOf(error.reason) };
     }
   }
 
