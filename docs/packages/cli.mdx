@@ -1564,13 +1564,17 @@ cover every finding from the full check.
 | `--proxy` / `--no-proxy`                     | Auto-transcode browser-hostile codecs before checking (default: on)                                                        |
 | `--prepare-media`                            | Only make the browser-playable video copies, then exit: no browser, no report. `--json` lists each file as `ready`, `cached` or `failed`; exit 1 if any failed |
 
-A video Chrome cannot decode (HEVC, ProRes) is copied once, and the first check waits
+For a video Chrome cannot decode (HEVC, such as most phone footage, or ProRes), check reads the frames it
+looks at straight from the file with FFmpeg, as `snapshot` does, and makes no copy. A frame it cannot read is a
+`video_frame_unread` warning.
+
+A film with a see-through video Chrome cannot decode still needs browser-playable copies. Each is made once, and the first check waits
 for it for up to 2 minutes; past that, check stops with a `media_copies_unfinished` finding that names
 each unfinished file and its progress. Run `--prepare-media` (no time limit) to finish them. When every use of a long video in the composition has a known `data-duration` (on the video or the element that times it, no `loop`), check copies only that stretch from the start of the file, rounded up to whole 15-second pieces, instead of the whole file. A source longer than 22 seconds is copied in 15-second pieces that are kept, so a
 copy that is stopped continues from its finished pieces on the next run. While it works, the
 check prints each copy's progress to stderr every 10 seconds (stdout stays clean for `--json`),
 and ends a copy that makes no progress for 3 minutes (`HYPERFRAMES_PROXY_STALL_MS`).
-For a long project, run `hyperframes check --prepare-media` first, then the check itself finds
+For a long project of that kind, run `hyperframes check --prepare-media` first, then the check itself finds
 every copy ready.
 
 A Chrome that is not ready 3 minutes after the check begins to start it ends the check with a
