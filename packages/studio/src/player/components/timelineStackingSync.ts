@@ -154,11 +154,39 @@ function loweredZ(clip: StackingElement, overlapping: StackingElement[]): number
   return z < clip.zIndex ? z : null;
 }
 
+/** Whether `c` has to rise over `under`: it is on a higher row, overlaps it in its paint scope and does not paint over
+ * it now, and it painted over it before the move, unless `under` is the moved clip itself. */
+function mustRise(
+  c: StackingElement,
+  under: StackingElement,
+  moved: StackingElement,
+  before: ReadonlyMap<string, StackingElement>,
+): boolean {
+  if (c === under || !laneIsAbove(c, under) || !samePaintScope(c, under)) return false;
+  if (!overlapsInTime(c, under) || paintsAbove(c, under)) return false;
+  return under === moved || paintsAbove(before.get(c.key)!, before.get(under.key)!);
+}
+
+/** Moved down but still painting over clips now above it (it cannot go under z 0): each of those rises to one above
+ * it, and every clip on a higher row that painted over a risen clip rises with it, so the upper row shows and nothing
+ * that showed before goes behind. */
+function liftOver(moved: StackingElement, live: StackingElement[], patches: Map<string, number>) {
+  const before = new Map(live.map((c) => [c.key, { ...c }]));
+  const queue = [moved];
+  for (let under = queue.shift(); under; under = queue.shift()) {
+    for (const c of live.filter((each) => mustRise(each, under!, moved, before))) {
+      c.zIndex = under.zIndex + 1;
+      patches.set(c.key, c.zIndex);
+      queue.push(c);
+    }
+  }
+}
+
 /**
- * The z-index patches for a row move: each edited clip, and only it, is raised (`up`) or lowered (`down`) against the
- * clips it overlaps in time in its own paint scope. Clips whose live z is unresolved (non-finite) and audio clips take
- * no part. Several edited clips resolve against each other's new z: the bottom one first when moving up, the top one
- * first when moving down.
+ * The z-index patches for a row move: each edited clip is raised (`up`) or lowered (`down`) against the clips it
+ * overlaps in time in its own paint scope. Only a clip moved down that cannot get under the clips now above it changes
+ * others (liftOver). Clips whose live z is unresolved (non-finite) and audio clips take no part. Several edited clips
+ * resolve against each other's new z: the bottom one first when moving up, the top one first when moving down.
  */
 export function computeStackingPatches(
   elements: StackingElement[],
@@ -173,15 +201,17 @@ export function computeStackingPatches(
     .filter((e) => editedSet.has(e.key))
     .sort((a, b) => (direction === "up" ? b.track - a.track : a.track - b.track));
 
-  const patches: StackingPatch[] = [];
+  const patches = new Map<string, number>();
   for (const clip of edited) {
     const overlapping = live.filter(
       (o) => o.key !== clip.key && overlapsInTime(clip, o) && samePaintScope(clip, o),
     );
     const zIndex = direction === "up" ? raisedZ(clip, overlapping) : loweredZ(clip, overlapping);
-    if (zIndex === null) continue;
-    clip.zIndex = zIndex;
-    patches.push({ key: clip.key, zIndex });
+    if (zIndex !== null) {
+      clip.zIndex = zIndex;
+      patches.set(clip.key, zIndex);
+    }
+    if (direction === "down") liftOver(clip, live, patches);
   }
-  return patches;
+  return [...patches].map(([key, zIndex]) => ({ key, zIndex }));
 }
