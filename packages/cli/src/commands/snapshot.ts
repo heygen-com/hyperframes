@@ -54,8 +54,11 @@ import {
   mkdirSync,
   rmSync,
   statSync,
+  writeFileSync,
 } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { parseArgs, type ArgsDef } from "citty";
 import { createStagingDir, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { sumOf } from "../measure/media.js";
 import { resolve, join, relative, isAbsolute, basename, posix } from "node:path";
@@ -64,6 +67,8 @@ import {
   captureRegionCrop,
   openSettledCompositionPage,
   parseZoomTarget,
+  prelaunchCompositionBrowser,
+  type PrelaunchedBrowser,
   resolveCropRegion,
   runFfmpegOnce,
   SCREENSHOT_IMAGE_WAIT_MS,
@@ -1397,6 +1402,8 @@ async function captureSnapshotsFrom(
     const heldVideoIds = localVideoRenderIds(html);
     const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
+    const prelaunched = adoptedBrowser;
+    adoptedBrowser = undefined;
     const {
       browser: chromeBrowser,
       page,
@@ -1405,6 +1412,7 @@ async function captureSnapshotsFrom(
       renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
       renderReadyWarningSuffix: "snapshots may be inaccurate",
       browserGpuMode: opts.browserGpuMode,
+      prelaunched,
       beforeNavigate: async (target) => {
         if (heldVideoIds.length > 0)
           await target.evaluateOnNewDocument(
@@ -1948,115 +1956,155 @@ function printReview(
   for (const note of review.plan.notes) log(`   ${c.dim(terminalText(note))}`);
 }
 
+const SNAPSHOT_ARGS = {
+  dir: {
+    type: "positional",
+    description: "Project directory or a single .html file (default: current directory)",
+    required: false,
+  },
+  output: {
+    type: "string",
+    alias: ["o", "out", "output-dir"],
+    description:
+      "Directory to write snapshots into (default: unique directory under <project>/.hyperframes/artifacts/snapshots)",
+  },
+  frames: {
+    type: "string",
+    description: "Number of evenly-spaced frames to capture",
+    default: "5",
+  },
+  at: {
+    type: "string",
+    description:
+      "Comma-separated timestamps in seconds (e.g., --at 3.0,10.5,18.0). Each is captured at that exact instant, not snapped to a frame.",
+  },
+  range: {
+    type: "string",
+    description:
+      "Root-timeline range START,END in seconds; sample --frames evenly within it, without adding the full-video tail",
+  },
+  composition: {
+    type: "string",
+    description:
+      "data-composition-id to sample; take --frames within its effective root-timeline interval, without adding the full-video tail",
+  },
+  timeout: {
+    type: "string",
+    description: `Ms to wait for the composition to become render-ready, and for each still's seek to settle, up to 170 s`,
+    default: String(RENDER_READY_TIMEOUT_MS),
+  },
+  angle: {
+    type: "string",
+    description:
+      "Orthogonal 3D camera for depth/occlusion checks: a preset (front|iso|top|side) or 'yaw,pitch' degrees. Tilts the whole stage before screenshotting (real pixels, not bbox markers).",
+  },
+  end: {
+    type: "boolean",
+    description:
+      "Always include a readable end-of-timeline frame. Pass --no-end to capture only your exact --at times.",
+    default: true,
+  },
+  keep: {
+    type: "boolean",
+    description:
+      "Add to --output instead of clearing it, naming each still at-<seconds>s.png (at-0s, at-1.5s, at-12.25s: no trailing zeros), so snapshotting one moment again replaces only that still. Times less than 1 ms apart share a name, so one run may not pass two of them. No contact sheet.",
+    default: false,
+  },
+  zoom: {
+    type: "string",
+    description:
+      "Zoom into a CSS selector or an exact pixel region 'x,y,w,h'. Crops a high-density screenshot instead of the full frame — a raised deviceScaleFactor, never CSS zoom or viewport resizing, so layout stays identical. A selector matching nothing is an error, not a silent full-frame shot.",
+  },
+  "zoom-scale": {
+    type: "string",
+    description: "Device-scale-factor density for --zoom crops",
+    default: "3",
+  },
+  against: {
+    type: "string",
+    description:
+      "Reference video (e.g. footage being rebuilt): also save its frame at each captured time and a render|reference pair sheet",
+  },
+  review: {
+    type: "boolean",
+    description:
+      "Capture the review set instead of evenly spaced frames: each scene at its start + 0.3 s and its middle, and each data-beat at its start + 0.3 s, on review-beats.jpg, a 5-frame strip around every cut (review-seam-NN.jpg), and the beat frames at phone width (review-phone.jpg). Scopes to --composition; ignores --frames.",
+    default: false,
+  },
+  elements: {
+    type: "string",
+    description:
+      "Write a JSON file listing the visible elements of each frame, with their boxes as fractions of the frame",
+  },
+  json: {
+    type: "boolean",
+    description: "Print one JSON envelope (paths, times, sheets; the review plan under --review)",
+    default: false,
+  },
+  describe: {
+    type: "string",
+    description:
+      "Send each frame to Gemini for a vision description (off by default; needs GEMINI_API_KEY or GOOGLE_API_KEY). A bare --describe uses the default prompt; --describe 'Is the logo visible in every beat?' asks your own question.",
+  },
+  proxy: {
+    type: "boolean",
+    description:
+      "Serve browser-playable copies of hostile video codecs to the snapshot page (default: off; frames come from FFmpeg, and each copy transcodes the whole clip)",
+    default: undefined,
+  },
+  "browser-gpu": {
+    type: "boolean",
+    description:
+      "Use hardware browser GPU capture; pass --no-browser-gpu for deterministic SwiftShader (default: auto-detect, PRODUCER_BROWSER_GPU_MODE overrides)",
+    default: undefined,
+  },
+} satisfies ArgsDef;
+
+// Started by the warm process; a run adopts it only if it was launched with the same arguments.
+let adoptedBrowser: PrelaunchedBrowser | undefined;
+
+export async function prelaunchBrowserForSnapshot(rawArgs: string[]) {
+  const args = parseArgs(rawArgs, SNAPSHOT_ARGS);
+  const { project, singleFile } = resolveSnapshotTarget(args.dir);
+  const html = await readFile(singleFile ?? project.indexPath, "utf8").catch(() => undefined);
+  if (html === undefined) return undefined;
+  const gpuMode = resolveLocalBrowserGpuMode(args["browser-gpu"] as boolean | undefined);
+  adoptedBrowser = prelaunchCompositionBrowser(html, gpuMode);
+  await warmSnapshotCode().catch(() => undefined);
+  return adoptedBrowser;
+}
+
+const WARMUP_PAGE = `<!doctype html><html><head><style>p{color:#fff}</style></head><body>
+<div data-composition-id="main" data-width="320" data-height="180" data-duration="1"><p>Warm</p></div>
+<script>window.__timelines = window.__timelines || {};</script></body></html>`;
+
+/** Lints and bundles a throwaway page once, so the served snapshot runs already-compiled code. */
+async function warmSnapshotCode(): Promise<void> {
+  const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-warm-"));
+  try {
+    writeFileSync(join(dir, "index.html"), WARMUP_PAGE);
+    await lintProject(dir);
+    const { bundleWithLocalizedFonts } = await import("../utils/bundleWithLocalizedFonts.js");
+    await bundleWithLocalizedFonts(dir, undefined, { entryFile: "index.html" });
+    const sharp = (await import("../utils/optionalPackages.js")).loadInstalledSharp("snapshot");
+    if (!sharp) return;
+    const png = join(dir, "still.png");
+    await sharp({ create: { width: 2, height: 2, channels: 3, background: "#000" } })
+      .png()
+      .toFile(png);
+    await (await import("../capture/contactSheet.js")).createContactSheet([png], `${png}.jpg`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 export default defineCommand({
   meta: {
     name: "snapshot",
     description:
       "Capture key frames from a composition or a single HTML page as PNG screenshots for visual verification",
   },
-  args: {
-    dir: {
-      type: "positional",
-      description: "Project directory or a single .html file (default: current directory)",
-      required: false,
-    },
-    output: {
-      type: "string",
-      alias: ["o", "out", "output-dir"],
-      description:
-        "Directory to write snapshots into (default: unique directory under <project>/.hyperframes/artifacts/snapshots)",
-    },
-    frames: {
-      type: "string",
-      description: "Number of evenly-spaced frames to capture",
-      default: "5",
-    },
-    at: {
-      type: "string",
-      description:
-        "Comma-separated timestamps in seconds (e.g., --at 3.0,10.5,18.0). Each is captured at that exact instant, not snapped to a frame.",
-    },
-    range: {
-      type: "string",
-      description:
-        "Root-timeline range START,END in seconds; sample --frames evenly within it, without adding the full-video tail",
-    },
-    composition: {
-      type: "string",
-      description:
-        "data-composition-id to sample; take --frames within its effective root-timeline interval, without adding the full-video tail",
-    },
-    timeout: {
-      type: "string",
-      description: `Ms to wait for the composition to become render-ready, and for each still's seek to settle, up to 170 s`,
-      default: String(RENDER_READY_TIMEOUT_MS),
-    },
-    angle: {
-      type: "string",
-      description:
-        "Orthogonal 3D camera for depth/occlusion checks: a preset (front|iso|top|side) or 'yaw,pitch' degrees. Tilts the whole stage before screenshotting (real pixels, not bbox markers).",
-    },
-    end: {
-      type: "boolean",
-      description:
-        "Always include a readable end-of-timeline frame. Pass --no-end to capture only your exact --at times.",
-      default: true,
-    },
-    keep: {
-      type: "boolean",
-      description:
-        "Add to --output instead of clearing it, naming each still at-<seconds>s.png (at-0s, at-1.5s, at-12.25s: no trailing zeros), so snapshotting one moment again replaces only that still. Times less than 1 ms apart share a name, so one run may not pass two of them. No contact sheet.",
-      default: false,
-    },
-    zoom: {
-      type: "string",
-      description:
-        "Zoom into a CSS selector or an exact pixel region 'x,y,w,h'. Crops a high-density screenshot instead of the full frame — a raised deviceScaleFactor, never CSS zoom or viewport resizing, so layout stays identical. A selector matching nothing is an error, not a silent full-frame shot.",
-    },
-    "zoom-scale": {
-      type: "string",
-      description: "Device-scale-factor density for --zoom crops",
-      default: "3",
-    },
-    against: {
-      type: "string",
-      description:
-        "Reference video (e.g. footage being rebuilt): also save its frame at each captured time and a render|reference pair sheet",
-    },
-    review: {
-      type: "boolean",
-      description:
-        "Capture the review set instead of evenly spaced frames: each scene at its start + 0.3 s and its middle, and each data-beat at its start + 0.3 s, on review-beats.jpg, a 5-frame strip around every cut (review-seam-NN.jpg), and the beat frames at phone width (review-phone.jpg). Scopes to --composition; ignores --frames.",
-      default: false,
-    },
-    elements: {
-      type: "string",
-      description:
-        "Write a JSON file listing the visible elements of each frame, with their boxes as fractions of the frame",
-    },
-    json: {
-      type: "boolean",
-      description: "Print one JSON envelope (paths, times, sheets; the review plan under --review)",
-      default: false,
-    },
-    describe: {
-      type: "string",
-      description:
-        "Send each frame to Gemini for a vision description (off by default; needs GEMINI_API_KEY or GOOGLE_API_KEY). A bare --describe uses the default prompt; --describe 'Is the logo visible in every beat?' asks your own question.",
-    },
-    proxy: {
-      type: "boolean",
-      description:
-        "Serve browser-playable copies of hostile video codecs to the snapshot page (default: off; frames come from FFmpeg, and each copy transcodes the whole clip)",
-      default: undefined,
-    },
-    "browser-gpu": {
-      type: "boolean",
-      description:
-        "Use hardware browser GPU capture; pass --no-browser-gpu for deterministic SwiftShader (default: auto-detect, PRODUCER_BROWSER_GPU_MODE overrides)",
-      default: undefined,
-    },
-  },
+  args: SNAPSHOT_ARGS,
   async run({ args }) {
     const asJson = args.json === true;
     const log = (message: string) => (asJson ? console.error(message) : console.log(message));

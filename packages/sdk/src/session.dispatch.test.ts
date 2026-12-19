@@ -44,6 +44,59 @@ function expectGsapScriptPatch(id: string, events: PatchEvent[]): void {
 // ─── patch event emission ─────────────────────────────────────────────────────
 
 describe("dispatch emits patch event", () => {
+  it("refuses a second declaration before it can survive undo", async () => {
+    const { comp, events } = await withPatch(BASE_HTML);
+    const before = comp.serialize();
+    const styles = { opacity: "0.5", color: "blue; display: none" };
+    expect(() => comp.setStyle("hf-stage", styles)).toThrow(/setStyle/);
+    expect(comp.canUndo()).toBe(false);
+    expect(comp.serialize()).toBe(before);
+    expect(events).toHaveLength(0);
+    expect(comp.can({ type: "setStyle", target: "hf-stage", styles })).toMatchObject({
+      ok: false,
+      code: "E_INVALID_ARGS",
+    });
+  });
+
+  it.each([
+    { color: "red; background: url(" },
+    { color: "red /*" },
+    { content: "'a\n; display: none; --x: '" },
+    { color: "#url(/*)'*/); display: none; --x: '" },
+    { color: "@url(/*)'*/); display: none; --x: '" },
+    { color: "u\\rl(/*);display:none;--x:*/)" },
+    { color: "red {" },
+    { color: "red [" },
+    { width: "calc(1px /* ) */ " },
+    { "--size": "([)]" },
+    { "--label": "end\\ " },
+    { fontFamily: "'unfinished" },
+    { color: "red\\" },
+    { "color: blue; display": "none" },
+  ])("refuses ambiguous style boundaries in %j", async (styles) => {
+    const comp = await openComposition(BASE_HTML);
+    expect(comp.can({ type: "setStyle", target: "hf-title", styles }).ok).toBe(false);
+    expect(() => comp.setStyle("hf-title", styles)).toThrow(/setStyle/);
+  });
+
+  it("undo restores the element after quoted and data URL semicolons", async () => {
+    const comp = await openComposition(BASE_HTML);
+    const before = comp.serialize();
+    const styles = {
+      fontFamily: "'A; B'",
+      color: "red /* ; */",
+      maskImage: "url(/assets/*icon.svg)",
+      width: "calc(10px /* ) */ + 2px)",
+      "--theme": "{ colors: [red; blue] }",
+      backgroundImage: "url(data:image/png;base64,AAAA)",
+    };
+    expect(comp.can({ type: "setStyle", target: "hf-title", styles }).ok).toBe(true);
+    comp.setStyle("hf-title", styles);
+    expect(comp.serialize()).toContain(styles.backgroundImage);
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+  });
+
   it("setStyle emits forward replace + inverse replace", async () => {
     const { comp, events } = await withPatch(BASE_HTML);
     comp.setStyle("hf-title", { color: "#e63946" });
