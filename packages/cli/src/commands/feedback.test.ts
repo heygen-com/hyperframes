@@ -94,6 +94,17 @@ it("refuses words left over from an unquoted --wanted rather than sending a cut-
     runFeedback(["--search-miss", "q", "--wanted", "a", "counter"]),
   ).rejects.toBeInstanceOf(CliUsageError);
   expect(mocks.submitCatalogSearchMiss).not.toHaveBeenCalled();
+  expect(vi.mocked(console.error).mock.calls.flat().join("\n")).toContain(
+    "quote all the words of --wanted",
+  );
+});
+
+it("sends the older line with an empty query", async () => {
+  vi.spyOn(console, "log").mockImplementation(() => {});
+  await runFeedback(["--search-miss", "", "--wanted", "a wipe", "--tier", "words"]);
+  expect(mocks.submitCatalogSearchMiss).toHaveBeenLastCalledWith(
+    expect.objectContaining({ wanted: "a wipe", tier: "words" }),
+  );
 });
 
 it("refuses a loose word when it is not a search miss", async () => {

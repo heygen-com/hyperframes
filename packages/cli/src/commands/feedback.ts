@@ -312,7 +312,7 @@ async function reportedSearchMiss(
   args: SearchMissArgs,
   rawArgs: readonly string[],
 ): Promise<boolean> {
-  const query = args.query === undefined ? undefined : String(args.query);
+  const query = args.query === undefined || args.query === "" ? undefined : String(args.query);
   // A search miss is a different report from a rating: it names a gap in the
   // catalog rather than scoring an experience, so it carries no rating and
   // must not land in the same number.
@@ -323,7 +323,7 @@ async function reportedSearchMiss(
   if (query === undefined) return false;
   console.error(
     c.error(
-      `Unexpected argument '${terminalText(query)}': quote your words, or put them in --comment`,
+      `Unexpected argument '${terminalText(query)}': ${args["search-miss"] ? "quote all the words of --wanted" : "quote your words, or put them in --comment"}`,
     ),
   );
   return failUsage();
