@@ -886,11 +886,19 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   return node;
 }
 
+const CONTEXT_A_PAGE_READS_DIFFERENTLY =
+  /^(?:svg|math|foreignobject|desc|title|textarea|xmp|noscript|iframe|noembed|noframes)$/i;
+
 /** Whether a page with `html` under `parent` opens again: setting it with innerHTML never refuses. */
 function opensInAPage(html: string, parent: Element | null): boolean {
+  let page = html;
+  for (let up = parent; up; up = up.parentElement)
+    if (CONTEXT_A_PAGE_READS_DIFFERENTLY.test(up.localName))
+      page = `<${up.localName}>${page}</${up.localName}>`;
   try {
-    parseHTML(parent?.closest("svg, math") ? `<svg>${html}</svg>` : html);
-    return true;
+    const { document } = parseHTML(page);
+    const leftItsWrapper = page !== html && document.childNodes.length > 1;
+    return !leftItsWrapper;
   } catch (error) {
     if (error instanceof HtmlReadUnlikeBrowserError) return false;
     throw error;
@@ -1888,7 +1896,8 @@ export function validateOp(
       return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
     }
     case "addElement": {
-      if (op.parent !== null && resolveScoped(parsed.document, op.parent) === null)
+      const parent = op.parent === null ? null : resolveScoped(parsed.document, op.parent);
+      if (op.parent !== null && parent === null)
         return canErr(
           "E_TARGET_NOT_FOUND",
           `Parent element not found: "${op.parent}".`,
@@ -1909,16 +1918,11 @@ export function validateOp(
           "<script> elements are not permitted in addElement html.",
           "GSAP is managed by the composition's single script block; add tweens via addGsapTween.",
         );
-      if (
-        !opensInAPage(
-          op.html,
-          op.parent === null ? null : resolveScoped(parsed.document, op.parent),
-        )
-      )
+      if (!opensInAPage(op.html, parent))
         return canErr(
           "E_INVALID_HTML",
           "HTML that a browser reads differently is not permitted in addElement html.",
-          "Keep end tags such as </style> and comments out of the text of a drawing's style or title.",
+          new HtmlReadUnlikeBrowserError().message,
         );
       return CAN_OK;
     }
