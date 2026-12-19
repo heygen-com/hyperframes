@@ -43,6 +43,7 @@ import {
   createFrameComparer,
   cropFrame,
   framePixels,
+  isFlat,
   isOneColor,
   type FramePixels,
 } from "./framePixels.js";
@@ -1408,13 +1409,15 @@ export function createPageDriver(
       collectContrast(page, time, annotations, skipInMotion),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
     collectCraftFilm: () => collectCraftFilm(page),
-    stageIsEmpty: async (capture) => {
+    stageLook: async (capture) => {
       const color = rgbaValue(
         await page.evaluate(() =>
           Reflect.apply(Reflect.get(window, "__hyperframesEmptyStageColor"), window, []),
         ),
       );
-      return color !== null && isOneColor(framePixels(await capture()), color);
+      const pixels = framePixels(await capture());
+      if (!isFlat(pixels)) return "content";
+      return color !== null && isOneColor(pixels, color) ? "stage" : "flat";
     },
   });
 }

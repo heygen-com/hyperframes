@@ -495,7 +495,7 @@ it("takes no contrast screenshot at a sample with no text to measure", async () 
 
   await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -529,7 +529,7 @@ it("measures text on its own opaque fill without a contrast screenshot", async (
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -623,7 +623,7 @@ it("measures the contrast of the browser script's own candidates", async () => {
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -655,7 +655,7 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -723,7 +723,7 @@ async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -797,7 +797,7 @@ it.each([
 
     const result = await runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, snapshots },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false, snapshots },
       { kind: "none" },
       runAuditGrid,
     );
@@ -832,7 +832,7 @@ it("shows the text again when its contrast screenshot fails", async () => {
   await expect(
     runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
       { kind: "none" },
       runAuditGrid,
     ),
@@ -2327,12 +2327,16 @@ it("reports a GIF the page set after load, once, including one set during sampli
   delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
 });
 
+// A 2 x 1 PNG, red then blue: a captured frame with content on it.
+const CONTENT_FRAME =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
+
 function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
-    screenshot: vi.fn(async () => "c3R1Yg=="),
+    screenshot: vi.fn(async () => CONTENT_FRAME),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {
       window.eval(content);
     }),
@@ -2578,7 +2582,7 @@ describe("finding frame capture", () => {
       expect(paths).toHaveLength(2);
       expect(inspected).toEqual([]);
       for (const [index, path] of paths.entries()) {
-        expect(readFileSync(path, "utf8")).toBe("c3R1Yg==");
+        expect(readFileSync(path, "utf8")).toBe(CONTENT_FRAME);
         expect(seekCompositionTimeline).toHaveBeenCalledWith(
           page,
           requests[index]?.time,

@@ -59,6 +59,11 @@ function pixelsDiffer(first: FramePixels, second: FramePixels): boolean {
   return differsFrom(first, (offset) => second.data[offset] ?? 0);
 }
 
+export function isFlat(frame: FramePixels): boolean {
+  const { data } = frame;
+  return isOneColor(frame, [data[0] ?? 0, data[1] ?? 0, data[2] ?? 0, data[3] ?? 0]);
+}
+
 export function isOneColor(frame: FramePixels, color: Rgba): boolean {
   return !differsFrom(frame, (offset) => color[offset % 4] ?? 0);
 }
