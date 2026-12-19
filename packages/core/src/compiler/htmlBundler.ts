@@ -1416,6 +1416,8 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     ensureExternalScriptTag(document, extSrc, scriptItem);
   }
 
+  for (const link of compExternalLinks) ensureExternalLinkTag(document, link);
+
   function flushStyles() {
     for (const { scene, chunks } of styleRuns) {
       const join = scene ? joinCssHoistingImports : (css: string[]) => css.join("\n\n");
@@ -1431,7 +1433,9 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   let fontSources: Set<Element> | undefined;
   if (options?.normalizePageFonts) {
     flushStyles();
-    fontSources = new Set(document.querySelectorAll("style, [style], [data-font-family]"));
+    fontSources = new Set(
+      document.querySelectorAll("style, [style], [data-font-family], [data-composition-variables]"),
+    );
     for (const style of linkedStyles) fontSources.delete(style);
   }
 
@@ -1596,8 +1600,6 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
     el.textContent = js;
   }
 
-  for (const link of compExternalLinks) ensureExternalLinkTag(document, link);
-
   for (const css of compStyleChunks) pushRun(styleRuns, undefined, css);
   for (const chunk of compScriptChunks) pushRun(scriptRuns, undefined, chunk);
   emitVariablesByCompScript(document, compVariablesByComp);
@@ -1626,12 +1628,16 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
   }
   emitMountedModuleScripts(document, subCompResult.importMaps, subCompResult.moduleScripts);
 
-  const emittedVariables = emitRootCompositionVariableStyles(document, compVariablesByComp);
-  if (fontSources) {
-    if (emittedVariables && document.head.lastElementChild)
-      fontSources.add(document.head.lastElementChild);
-    options?.normalizePageFonts?.(document, fontSources);
-  }
+  emitRootCompositionVariableStyles(
+    document,
+    compVariablesByComp,
+    {},
+    {
+      fontSources,
+      fileHosts: subCompResult.variablesByComp,
+    },
+  );
+  if (fontSources) options?.normalizePageFonts?.(document, fontSources);
 
   enforceCompositionPixelSizing(document);
   autoHealMissingCompositionIds(document);
@@ -1777,7 +1783,11 @@ export function emitRootCompositionVariableStyles(
   document: Document,
   variablesByComp: Record<string, Record<string, unknown>> = {},
   overrides: Record<string, unknown> = {},
-  options: { chargeBytes?: (bytes: number) => void } = {},
+  options: {
+    chargeBytes?: (bytes: number) => void;
+    fontSources?: Set<Element>;
+    fileHosts?: Record<string, unknown>;
+  } = {},
 ): boolean {
   const charge = options.chargeBytes ?? defaultVariableStyleCharge();
   const authoredDefines = authoredDefinesPredicate(document);
@@ -1789,10 +1799,22 @@ export function emitRootCompositionVariableStyles(
     ...declarerVariableRules(document, layerFor, overrides, overrideIndex, charge),
   ];
   if (rules.length === 0) return false;
-  const style = document.createElement("style");
-  style.setAttribute("data-hf-composition-variables", "");
-  style.textContent = rules.join("\n\n");
-  document.head.appendChild(style);
+  const runs: PartRun<string>[] = [];
+  for (const { css, source } of rules) {
+    const runtimeOnly =
+      options.fontSources &&
+      (typeof source === "string"
+        ? !Object.hasOwn(options.fileHosts ?? {}, source)
+        : !options.fontSources.has(source));
+    pushRun(runs, runtimeOnly ? "runtime" : undefined, css);
+  }
+  for (const { scene, chunks } of runs) {
+    const style = document.createElement("style");
+    style.setAttribute("data-hf-composition-variables", "");
+    style.textContent = chunks.join("\n\n");
+    document.head.appendChild(style);
+    if (!scene) options.fontSources?.add(style);
+  }
   return true;
 }
 
@@ -1927,6 +1949,8 @@ function makeVariableLayer(
   };
 }
 
+type VariableRule = { css: string; source: Element | string };
+
 /**
  * Host-scoped rules: per-instance values inherited by the host's subtree.
  * A composition variable, whether a declared default or an explicit
@@ -1940,8 +1964,8 @@ function hostScopedVariableRules(
   overrideIndex: KeyIndex,
   authoredDefines: (id: string) => boolean,
   charge: (bytes: number) => void,
-): string[] {
-  const rules: string[] = [];
+): VariableRule[] {
+  const rules: VariableRule[] = [];
   for (const [compId, vars] of Object.entries(variablesByComp)) {
     const withOverrides: Record<string, unknown> = {};
     const varIds = Object.keys(vars);
@@ -1956,7 +1980,7 @@ function hostScopedVariableRules(
     );
     if (!rule) continue;
     charge(rule.length);
-    rules.push(rule);
+    rules.push({ css: rule, source: compId });
   }
   return rules;
 }
@@ -1965,12 +1989,12 @@ function rootDeclaredVariableRules(
   document: Document,
   layerFor: VariableLayer,
   charge: (bytes: number) => void,
-): string[] {
+): VariableRule[] {
   const htmlDeclared = readDeclaredDefaults(document.documentElement);
   const htmlRule = compositionVariablesCssBlock(layerFor(htmlDeclared), ":root");
   if (!htmlRule) return [];
   charge(htmlRule.length);
-  return [htmlRule];
+  return [{ css: htmlRule, source: document.documentElement }];
 }
 
 /**
@@ -1986,8 +2010,8 @@ function declarerVariableRules(
   overrides: Record<string, unknown>,
   overrideIndex: KeyIndex,
   charge: (bytes: number) => void,
-): string[] {
-  const rules: string[] = [];
+): VariableRule[] {
+  const rules: VariableRule[] = [];
   const hostByEl = new Map<Element, HostLayer>();
   let markerSeq = 0;
   for (const el of [...document.querySelectorAll("[data-composition-variables]")]) {
@@ -2009,7 +2033,7 @@ function declarerVariableRules(
     const rule = compositionVariablesCssBlock(vars, `[data-hf-var-scope="${markerSeq}"]`);
     if (!rule) continue;
     charge(rule.length);
-    rules.push(rule);
+    rules.push({ css: rule, source: el });
   }
   return rules;
 }

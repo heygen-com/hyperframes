@@ -38,13 +38,13 @@ it.each(["index.html", "scene.html"])(
         `<html><body>
       <div data-composition-id="root" data-width="320" data-height="180" data-duration="6"
         data-composition-variables='[{"id":"font","type":"string","default":"-apple-system, sans-serif"}]'>
-        <style>.title { font-family: var(--font); }</style>
+        <div style="font-family: var(--font)">Title</div>
         <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="6"></div>
-        <div data-composition-id="card"></div>
+        <div data-composition-id="card" data-variable-values='{"hostfont":"system-ui, sans-serif"}'></div>
         <template id="card-template"><div data-composition-id="card">
           <style>.card-title { font-family: serif; }</style>
           <span style="font-family: monospace" data-font-family="system-ui">Card</span>
-          <div data-composition-variables='[{"id":"accent","type":"string","default":"tomato"}]'></div>
+          <div data-composition-variables='[{"id":"accent","type":"string","default":"tomato"},{"id":"tplfont","type":"string","default":"-apple-system, serif"}]'></div>
         </div></template>
       </div></body></html>`,
       );
@@ -52,7 +52,7 @@ it.each(["index.html", "scene.html"])(
         join(dir, "scene.html"),
         `<template>
       <div data-composition-id="scene" data-duration="6">
-      <style>.cap { font-family: sans-serif; }</style>
+      <link rel="stylesheet" href="https://example.com/theme.css"><style>.cap { font-family: sans-serif; }</style>
       <p class="cap" style="font-family: system-ui">Scene</p></div></template>`,
       );
       const html = await bundleWithLocalizedFonts(dir, undefined, {
@@ -62,6 +62,9 @@ it.each(["index.html", "scene.html"])(
       expect(html).toContain("Inter, sans-serif");
       expect(html).toContain("Inter, system-ui");
       if (entryFile === "index.html") {
+        expect(html).toMatch(/theme\.css[\s\S]*\.cap\s*\{\s*font-family:\s*Inter/);
+        expect(html).not.toMatch(/--(?:hostfont|tplfont):\s*Inter/);
+        expect(html).toMatch(/--tplfont:\s*-apple-system, serif/);
         expect(html).toMatch(/--accent:\s*tomato/);
         expect(html).toMatch(/--font:\s*Inter, -apple-system, sans-serif/);
         expect(html).toMatch(/\.card-title\s*\{\s*font-family:\s*serif/);
