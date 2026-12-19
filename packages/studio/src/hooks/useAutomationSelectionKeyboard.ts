@@ -287,7 +287,7 @@ function handleCopy(
  * dead key beats today's double write.
  */
 export function automationOwnsKey(e: KeyboardEvent): boolean {
-  if (isTypingTarget(document.activeElement) || isModalDialogOpen()) return false;
+  if (isTypingTarget(document.activeElement)) return false;
   const state = usePlayerStore.getState();
   if (matchesKey(e, "copy")) return state.automationSelection !== null;
   if (!matchesKey(e, "paste")) return false;

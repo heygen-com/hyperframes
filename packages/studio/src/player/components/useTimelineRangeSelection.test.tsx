@@ -305,12 +305,16 @@ describe("useTimelineRangeSelection", () => {
     const dialog = document.body.appendChild(document.createElement("dialog"));
     dialog.setAttribute("open", "");
 
-    escape();
-    expectSelectedIds("first", "base");
-    dialog.remove();
-    escape();
-    expect(usePlayerStore.getState().selectedElementId).toBeNull();
-    unmountHarness(view);
+    try {
+      escape();
+      expectSelectedIds("first", "base");
+      dialog.remove();
+      escape();
+      expect(usePlayerStore.getState().selectedElementId).toBeNull();
+    } finally {
+      dialog.remove();
+      unmountHarness(view);
+    }
   });
 
   it("clears the timeline selection on a no-press Escape from a sealed preview", () => {

@@ -3,10 +3,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRoot, type Root } from "react-dom/client";
 import { usePlayerStore } from "../player/store/playerStore";
-import {
-  automationOwnsKey,
-  useAutomationSelectionKeyboard,
-} from "./useAutomationSelectionKeyboard";
+import { useAutomationSelectionKeyboard } from "./useAutomationSelectionKeyboard";
 import {
   clearAutomationClipboard,
   copyRange,
@@ -235,21 +232,6 @@ describe("useAutomationSelectionKeyboard", () => {
     expect(onCommit).not.toHaveBeenCalled();
     key("Delete");
     expect(onCommit).toHaveBeenCalledTimes(1);
-  });
-
-  it("does not claim copy for the app's shortcuts while a dialog is open", () => {
-    usePlayerStore
-      .getState()
-      .setAutomationSelection(wholeAxis({ elementKey: "bgm", target: "volume", t0: 1, t1: 3 }));
-    const copy = new KeyboardEvent("keydown", { key: "c", metaKey: true });
-    expect(automationOwnsKey(copy)).toBe(true);
-    const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
-    try {
-      expect(automationOwnsKey(copy)).toBe(false);
-    } finally {
-      dialog.remove();
-    }
   });
 
   describe("with a focused picker", () => {
