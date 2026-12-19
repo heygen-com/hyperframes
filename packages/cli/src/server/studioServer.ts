@@ -5,12 +5,12 @@
  * providing a CLI-specific adapter for single-project, in-process rendering.
  */
 
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { realpath, terminalLines, terminalText } from "@hyperframes/core";
-import { stackOrMessage } from "../utils/errorMessage.js";
+import { realpath, terminalFailure, terminalText } from "@hyperframes/core";
 import {
   createReadStream,
   existsSync,
@@ -621,7 +621,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       } catch (err) {
         const { isCompositionTooLargeError } = await import("@hyperframes/core/compiler");
         if (isCompositionTooLargeError(err)) throw err;
-        console.error("[studio] Bundle failed:", terminalLines(stackOrMessage(err)));
+        console.error("[studio] Bundle failed:", terminalFailure(err));
         return null;
       }
     },
@@ -1000,6 +1000,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // ── Build the Hono app ─────────────────────────────────────────────────
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
   const allowedHosts = previewAllowedHostsFromEnv();
 
@@ -1231,6 +1232,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     sandboxDirectOpens: true,
     refuseOtherSitesPlainFileLoads: true,
   });
+  api.onError(answerFailedRoute);
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
     url.pathname = url.pathname.replace(/^\/[^/]*/, ""); // Strip the "/api" segment however it is spelled

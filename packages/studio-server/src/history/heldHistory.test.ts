@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -235,3 +235,22 @@ it("leaves the lock free after close, however soon an outside edit's event came 
   const next = await openProjectHistory({ projectDir, historyRoot, ownerWaitMs: 0 });
   await next.close();
 });
+
+it.skipIf(platform === "win32")(
+  "shows a folder name's control and direction characters as escapes when the history cannot open",
+  async () => {
+    const named = join(projectDir, "film\u001b]0;title\u0007\u009b31m\u202egnp");
+    mkdirSync(join(named, ".hyperframes"), { recursive: true });
+    writeFileSync(join(named, ".hyperframes", "history-id"), "not an id");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const held = createHeldHistory({ projectDir: named, historyRoot });
+    cleanup.push(() => held.close());
+
+    expect(await held.get()).toBeNull();
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    const line = String(warn.mock.calls[0]);
+    expect(line).toContain("history is off for film\\x1b]0;title\\x07\\x9b31m\\u202egnp: ");
+    expect(line).not.toMatch(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u);
+  },
+);
