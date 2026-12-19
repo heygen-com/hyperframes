@@ -260,6 +260,7 @@ export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | 
   const pid = await owner.pid(owner.file);
   if (pid !== process.pid && pid !== null) return undefined;
   if (!(await matches(join(dir, name), name, owner))) return undefined;
+  if (pid === null && !retired.has(name)) return undefined;
   if (pid === null && !(await holder(dir, name, owner, records).publish())) return undefined;
   retired.delete(name);
   records.taken = (records.taken ?? 0) + 1;
