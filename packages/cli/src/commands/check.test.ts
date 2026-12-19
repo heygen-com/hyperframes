@@ -2406,6 +2406,43 @@ describe("check pipeline", () => {
     expect(lineOf("held on screen")).toContain("2.39:1 (need 3:1");
   });
 
+  // fails without the fix: a failed report ended on "Check failed" alone, so its last lines named no cause
+  it("ends a failed report by naming the sections and codes that failed it", async () => {
+    const said = async (report: CheckReport) => {
+      const log = vi.spyOn(console, "log").mockImplementation(() => undefined);
+      const command = createCheckCommand({
+        resolveProject: () => PROJECT,
+        runPipeline: vi.fn(async () => report),
+        prepareMedia: vi.fn(async () => []),
+        withMeta: (value) => value,
+      });
+      await runViaCli(command, { rawArgs: [] });
+      const lines = log.mock.calls.map((call) => String(call[0]));
+      log.mockRestore();
+      return lines.filter((line) => line.includes("Check ")).pop() ?? "";
+    };
+    const passed = reportWithFindings();
+    const failed = reportWithFindings({
+      ok: false,
+      layout: {
+        ...passed.layout,
+        findings: [layoutIssue("error"), layoutIssue("error", { time: 2 })],
+        errorCount: 2,
+      },
+      audio: {
+        ...emptySection([
+          checkFindingOf("audio_unreadable", "error", { x: 0, y: 0, width: 10, height: 10 }),
+        ]),
+        errorCount: 1,
+      },
+    });
+
+    expect(await said(failed)).toContain(
+      "Check failed: Layout 2 errors (clipped_text ×2); Audio 1 error (audio_unreadable)",
+    );
+    expect(await said(passed)).toMatch(/Check passed$/);
+  });
+
   describe("remembers the newest check for hyperframes feedback", () => {
     const run = (runPipeline: () => Promise<CheckReport>) =>
       runViaCli(

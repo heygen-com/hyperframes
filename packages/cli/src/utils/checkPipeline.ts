@@ -49,7 +49,6 @@ import {
   isSettledOnFinalFrame,
   longestContiguousRunMs,
   dedupeLayoutIssues,
-  isGuidanceIssue,
   limitLayoutIssues,
   mergeSampleTimes,
   type FinalFrameAuditContext,
@@ -79,6 +78,7 @@ import {
 } from "../commands/contrast-bg.js";
 import { contrastFailureHeld } from "./contrastSeverity.js";
 import { rectToBbox } from "./checkTypes.js";
+import { COMPOSITION_UNMOUNTED, strictWarningTotal } from "./checkVerdict.js";
 import type {
   AnchoredLayoutIssue,
   CheckAnchor,
@@ -2272,8 +2272,6 @@ function buildLintSection(result: ProjectLintResult): CheckReport["lint"] {
   return { ...section([...findings, ...unmounted]), filesScanned: result.results.length };
 }
 
-const COMPOSITION_UNMOUNTED = "composition_unmounted";
-
 function unmountedCompositionFinding(file: string): CheckFinding {
   return {
     ...findingAtRoot(
@@ -2307,14 +2305,6 @@ function buildReport(
   const contrastSection = section(browser.contrastFindings);
   const craftSection = section<CraftFinding>(browser.craft.findings);
   const audioSection = section(audioFindings);
-  const warningCount =
-    lint.warningCount +
-    audioSection.warningCount +
-    runtime.warningCount +
-    layout.warningCount +
-    motionSection.warningCount +
-    contrastSection.warningCount +
-    craftSection.warningCount;
   const errorCount =
     lint.errorCount +
     audioSection.errorCount +
@@ -2323,16 +2313,15 @@ function buildReport(
     motionSection.errorCount +
     contrastSection.errorCount +
     craftSection.errorCount;
-  // Craft findings are judgment calls a film may break on purpose, so --strict gates defects only.
-  const guidanceWarnings = layout.findings.filter(
-    (finding) => finding.severity === "warning" && isGuidanceIssue(finding),
-  ).length;
-  // A draft left in compositions/ is reported, never gated: --strict skips it too.
-  const unmountedWarnings = lint.findings.filter(
-    (finding) => finding.code === COMPOSITION_UNMOUNTED,
-  ).length;
-  const strictWarningCount =
-    warningCount - craftSection.warningCount - guidanceWarnings - unmountedWarnings;
+  const strictWarningCount = strictWarningTotal({
+    lint,
+    runtime,
+    layout,
+    motion: motionSection,
+    contrast: contrastSection,
+    craft: craftSection,
+    audio: audioSection,
+  });
   const report: CheckReport = {
     ok: errorCount === 0 && (!options.strict || strictWarningCount === 0),
     strict: options.strict,
