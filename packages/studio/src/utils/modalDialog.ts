@@ -1,5 +1,7 @@
 const MODAL_DIALOG_SELECTOR = "dialog[open], [role=dialog][aria-modal=true]";
 
+const drawnAboveFullscreen = (dialog: Element) => dialog.localName === "dialog";
+
 const shownModal = (dialog: Element) => {
   if (dialog.localName !== "dialog") return true;
   try {
@@ -17,7 +19,7 @@ export function isModalDialogOpen(): boolean {
   return Array.from(doc.querySelectorAll(MODAL_DIALOG_SELECTOR)).some(
     (dialog) =>
       shownModal(dialog) &&
-      (!fullscreen || dialog.localName === "dialog" || fullscreen.contains(dialog)) &&
+      (!fullscreen || drawnAboveFullscreen(dialog) || fullscreen.contains(dialog)) &&
       !dialog.closest("[inert]") &&
       (typeof dialog.checkVisibility !== "function" ||
         dialog.checkVisibility({ visibilityProperty: true })),

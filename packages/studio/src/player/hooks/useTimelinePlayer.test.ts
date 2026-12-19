@@ -1,6 +1,7 @@
 import { setStudioKeys } from "../components/studioShortcuts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Window } from "happy-dom";
+import { teachModalPseudoClass } from "../../utils/modalDialog.test-helpers";
 import {
   buildStandaloneRootTimelineElement,
   createStaticSeekPlaybackAdapter,
@@ -20,6 +21,7 @@ import {
 function createDocument(markup: string): Document {
   const window = new Window();
   Object.assign(window, { SyntaxError });
+  teachModalPseudoClass(window as unknown as Parameters<typeof teachModalPseudoClass>[0]);
   window.document.body.innerHTML = markup;
   return window.document;
 }

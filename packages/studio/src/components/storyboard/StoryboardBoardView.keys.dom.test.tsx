@@ -64,10 +64,11 @@ it("leaves the arrow keys to an open dialog while a frame is open", async () => 
     expect(position()).toBe("1");
     arrowRight();
     expect(position()).toBe("1");
+    dialog.remove();
+    arrowRight();
+    expect(position()).toBe("2");
   } finally {
     dialog.remove();
+    act(() => root.unmount());
   }
-  arrowRight();
-  expect(position()).toBe("2");
-  act(() => root.unmount());
 });
