@@ -1721,6 +1721,23 @@ export async function executeDiskCaptureWithAdaptiveRetry(options: {
         continue;
       }
 
+      // Browsers sharing the CPUs can push a slow page past the limit: blame the page only when busy alone.
+      if (options.allowRetry && currentWorkers > 1 && isPageBusyOnly(error)) {
+        options.log.warn(
+          "[Render] The composition's script kept the page busy beside other browsers; retrying missing frames with one worker.",
+          {
+            fromWorkers: currentWorkers,
+            toWorkers: 1,
+            missingFrames: remainingCount,
+            error: failure.message,
+          },
+        );
+        currentWorkers = 1;
+        missingRanges = remaining;
+        attempt++;
+        continue;
+      }
+
       if (!madeProgress) {
         options.log.warn(
           "[Render] Capture attempt made no forward progress; composition is likely structurally broken, not retrying.",

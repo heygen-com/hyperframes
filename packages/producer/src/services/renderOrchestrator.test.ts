@@ -15,6 +15,7 @@ import {
   DrawElementCaptureError,
   executeParallelCapture,
   mergeWorkerFrames,
+  PageScriptBusyError,
   readCaptureOverrides,
 } from "@hyperframes/engine";
 import type { CompiledComposition } from "./htmlCompiler.js";
@@ -504,7 +505,7 @@ describe("executeDiskCaptureWithAdaptiveRetry — zero-progress bail (integratio
   });
 });
 
-describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () => {
+describe("executeDiskCaptureWithAdaptiveRetry: a pool failure retried with fewer workers", () => {
   const stopped = (sizes: string) =>
     new Error(`[Parallel] Capture failed: [Parallel] capture memory limit reached: ${sizes}; `);
   const makeLog = () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() });
@@ -646,6 +647,46 @@ describe("executeDiskCaptureWithAdaptiveRetry: the pool's own memory stop", () =
     });
 
     expect(outcome).toBe(stop);
+    expect(retryBatches).toHaveLength(0);
+  });
+
+  const busyPool = (pageBusy = true) =>
+    new CaptureFailure({
+      kind: "authoring",
+      message: "[Parallel] Capture failed: Worker 0: busy",
+      cause: new PageScriptBusyError(45_000),
+      pageBusy,
+    });
+
+  // Guards: a slow page that only outlasts the limit while other browsers share the CPUs failed the whole capture.
+  it("captures the missing frames again with one browser after a busy page", async () => {
+    const { outcome, retryBatches, log } = await capture(busyPool());
+
+    expect(outcome).toBeUndefined();
+    expect(retryBatches).toEqual([[[3, 6]], [[9, 12]], [[15, 18]], [[21, 24]]]);
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining("kept the page busy"),
+      expect.objectContaining({ fromWorkers: 4, toWorkers: 1, missingFrames: 12 }),
+    );
+  });
+
+  it("fails when the page is still busy with one browser", async () => {
+    const alone = busyPool();
+    const { outcome, retryBatches } = await capture(busyPool(), alone);
+
+    expect(outcome).toBe(alone);
+    expect(retryBatches).toHaveLength(1);
+  });
+
+  it.each([
+    ["another worker failed of something else", false, { workers: 4, allowRetry: true }],
+    ["one browser was busy on its own", true, { workers: 1, allowRetry: true }],
+    ["retries are not allowed", true, { workers: 4, allowRetry: false }],
+  ])("does not retry a busy page when %s", async (_name, pageBusy, pool) => {
+    const busy = busyPool(pageBusy);
+    const { outcome, retryBatches } = await capture(busy, undefined, pool);
+
+    expect(outcome).toBe(busy);
     expect(retryBatches).toHaveLength(0);
   });
 

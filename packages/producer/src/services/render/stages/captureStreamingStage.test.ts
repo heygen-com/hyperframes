@@ -1472,7 +1472,7 @@ describe("runCaptureStreamingStage", () => {
     },
   );
 
-  describe("a parallel capture stopped for memory", () => {
+  describe("a parallel capture resumed with fewer workers", () => {
     const stopped = (sizes: string) =>
       new CaptureFailure({
         kind: "memory_exhaustion",
@@ -1484,9 +1484,13 @@ describe("runCaptureStreamingStage", () => {
       stops: Array<Error | "stall">,
       pool: { workers?: number; label?: string; abortSignal?: AbortSignal } = {},
     ) => {
-      parallelStops = stops.map((failure) =>
-        failure === "stall" ? { after: 0 } : { after: 4, failure },
-      );
+      parallelStops = stops.map((failure) => {
+        if (failure === "stall") return { after: 0 };
+        // As the engine does: the hook gets the worker's failure, and the pool rejects with its own around it.
+        const worker = isPageScriptBusyError(failure) ? failure.cause : undefined;
+        if (worker instanceof Error) return { after: 4, failure: worker, pool: failure };
+        return { after: 4, failure };
+      });
       parallelAttempts = 0;
       distributeCalls.length = 0;
       distributeWorkers.length = 0;
@@ -1583,6 +1587,50 @@ describe("runCaptureStreamingStage", () => {
       expect(caught?.cause).toBe(second);
       expect(caught?.memoryRetryUsed).toBe(true);
       expect(distributeWorkers).toEqual([4, 2]);
+    });
+
+    const busyPage = (pageBusy = true) =>
+      new CaptureFailure({
+        kind: "authoring",
+        message: "[Parallel] Capture failed: Worker 0: busy",
+        cause: new CaptureFailure({
+          kind: "authoring",
+          message: "busy",
+          cause: new PageScriptBusyError(45_000),
+        }),
+        pageBusy,
+      });
+
+    // Guards: a slow page that only outlasts the limit while other browsers share the CPUs failed the whole render.
+    it.each(["screenshot", "BeginFrame", "drawElement"])(
+      "captures the unwritten frames with one worker after a busy page (%s)",
+      async (label) => {
+        const { caught, warn } = await run([busyPage()], { label });
+        expect(caught).toBeUndefined();
+        expect(distributeWorkers).toEqual([4, 1]);
+        expect(distributeCalls[1]).toEqual({ frames: 6, rangeStart: 4 });
+        expect(written()).toEqual(Array.from({ length: 10 }, (_, i) => `f${i}`));
+        expect(spawnStreamingEncoder).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining("kept the page busy"),
+          expect.objectContaining({ fromWorkers: 4, toWorkers: 1, resumeFrom: 4 }),
+        );
+      },
+    );
+
+    it("fails when the page is still busy with one worker", async () => {
+      const { caught } = await run([busyPage(), busyPage()]);
+      expect(isPageScriptBusyError(caught)).toBe(true);
+      expect(distributeWorkers).toEqual([4, 1]);
+    });
+
+    it.each([
+      ["another worker failed of something else", false, {}],
+      ["the caller cancelled", true, { abortSignal: AbortSignal.abort() }],
+    ])("does not resume a busy page when %s", async (_name, pageBusy, pool) => {
+      const { caught } = await run([busyPage(pageBusy)], pool);
+      expect(caught).toBeDefined();
+      expect(distributeWorkers).toEqual([4]);
     });
 
     // Guards: a stall after the resume marked as a spent memory retry, which would skip the caller's stall retry.
