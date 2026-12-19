@@ -100,7 +100,9 @@ function proposeEdits(
     const edits = source === node ? exact : derived;
     if (typeof written !== "number" || edits.has(source.start)) return;
     const { start, end } = source;
-    edits.set(start, { start, end, value: round(next(written)), was: written, by });
+    const moved = next(written);
+    const value = moved === written ? written : round(moved);
+    edits.set(start, { start, end, value, was: written, by });
   };
   for (const { animation: was, call, want } of tweens) {
     if (!want) continue;
@@ -189,8 +191,9 @@ export function retimeExpandedTweens(
   if (!read) return { edits: [], moved: [] };
   const wantIfReadable = (animation: GsapAnimation, call: TweenCallInfo) => {
     const wanted = readProvenance(call.node) ? want(animation) : null;
-    const times = wanted?.trimmedTo ? timingNodes(call) : [call.positionArg];
-    return times.every((time) => !time || isFixed(time)) ? wanted : null;
+    if (!wanted || (call.positionArg && !isFixed(call.positionArg))) return null;
+    const length = durationNode(call.varsArg);
+    return length && !isFixed(length) ? { ...wanted, duration: animation.duration } : wanted;
   };
   const tweens = read.tweens.map(({ animation, call }) => ({
     animation,

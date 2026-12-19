@@ -90,6 +90,11 @@ leave("#replay", 17);`,
     expect(changed).toEqual([true]);
   });
 
+  it("keeps a call's length as written when its clip only moves", () => {
+    const { script } = retime(`${EXPLODE}explode("#terminal", 12, 0.33333);`, move("#terminal", 2));
+    expect(script).toContain('explode("#terminal", 14, 0.33333);');
+  });
+
   it("leaves one call that two batched moves pull different ways", () => {
     const script = `function swap(a, b, t) {
   tl.to(a, { opacity: 0, duration: 1 }, t);
@@ -306,6 +311,15 @@ f("#terminal", 17, 8);`,
       trim,
     );
     expect(script).toContain('f("#terminal", 13.5, 8);');
+  });
+
+  it("moves a tween whose length the script counts, and leaves that length as written", () => {
+    const { script, changed } = retime(
+      `${EXPLODE}let d = 1;\nexplode("#terminal", 12, d);\nd += 1;`,
+      trim,
+    );
+    expect(script).toContain('explode("#terminal", 11, d);');
+    expect(changed).toEqual([true]);
   });
 
   it("leaves a tween whole when only its length could be written", () => {

@@ -86,6 +86,38 @@ describe("a time that is not one number for the whole script stays as written", 
       `const q = [12, 14];\nq.forEach((v, i, all) => {\n  all[i] = v + 1;\n});\n${at("q[0]")}`,
     ],
     ["on a field the script deletes", `const c = { at: 12 };\ndelete c.at;\n${at("c.at")}`],
+    [
+      "on an entry a search gives out",
+      `const S = [{ at: 12 }];\nconst d = S.find((c) => c.at > 3);\nd.at = 4;\n${at("S[0].at")}`,
+    ],
+    [
+      "on an entry passed on and read by a named index",
+      `const S = [{ at: 12 }];\nconst i = 0;\nshift(S[0]);\n${at("S[i].at")}`,
+    ],
+    [
+      "in a list a loop also takes as its rest",
+      `const S = [{ at: 12 }];\nS.forEach((c, ...rest) => {\n  rest[1][0].at = 4;\n});\n${at("S[0].at")}`,
+    ],
+    [
+      "in a list changed by a method whose name is worked out",
+      `const q = [12, 3];\nconst at = "sort";\nq[at]();\n${at("q[0]")}`,
+    ],
+    [
+      "in a list whose loop hands each entry on",
+      `const S = [{ at: 12 }];\nS.forEach((c) => shift(c));\n${at("S[0].at")}`,
+    ],
+    [
+      "in a list whose loop changes each entry",
+      `const S = [{ at: 12 }];\nfor (const c of S) c.at += 1;\n${at("S[0].at")}`,
+    ],
+    [
+      "in a list whose inner loop changes each entry",
+      `const S = [{ words: [{ at: 12 }] }];\nS.forEach((c) => c.words.forEach((w) => {\n  w.at += 1;\n}));\n${at("S[0].words[0].at")}`,
+    ],
+    [
+      "in an object each entry of a loop hands on",
+      `const S = [{ card: { at: 12 } }];\nS.forEach((c) => shift(c.card));\n${at("S[0].card.at")}`,
+    ],
     ["on an object passed on", `const c = { t: 12 };\nadvance(c);\n${at("c.t")}`],
     ["in a list that is taken from", `const q = [12, 14];\nq.shift();\n${at("q[0]")}`],
   ])("%s", (_name, script) => {
@@ -123,6 +155,32 @@ describe("a time that is one number still follows its clip", () => {
       "const S = [{ at: 12 }, { at: 14 }];\nconst count = S.length;",
       "S[0].at",
     ],
+    [
+      "a table whose empty field is read as a value",
+      "const C = { x: null, card: { at: 12 } };\nbox.style.left = (C.x === null ? 5 : C.x) + 'px';",
+      "C.card.at",
+    ],
+    [
+      "a table the script checks is there",
+      "const C = { at: 12 };\nif (C !== undefined && typeof C === 'object') show();",
+      "C.at",
+    ],
+    [
+      "a list a method reads",
+      "const CUTS = [3, 12];\nconst late = CUTS.filter((c) => c > 5);",
+      "CUTS[1]",
+    ],
+    ["a list copied into another", "const CUTS = [3, 12];\nconst all = [...CUTS, 20];", "CUTS[1]"],
+    [
+      "a list whose loop reuses its name",
+      "const S = [{ at: 12, text: 'a' }];\nS.forEach((S) => show(S.text));",
+      "S[0].at",
+    ],
+    [
+      "a list of objects a loop only reads",
+      "const S = [{ at: 12, text: 'a', words: [{ at: 1 }] }];\nS.forEach((c, i) => {\n  box.textContent = c.text;\n  c.words.forEach((w) => show(w.at));\n  const start = c.at + 1;\n});\nfor (const c of S) show(c.text);",
+      "S[0].at",
+    ],
     ["a list looped over", "const CUTS = [3, 12];\nfor (const c of CUTS) {\n}", "CUTS[1]"],
     ["rounded", "const T = 12.2;", "Math.floor(T)"],
   ])("%s", (_name, before, time) => {
@@ -131,9 +189,12 @@ describe("a time that is one number still follows its clip", () => {
     expect(changed).toEqual([true]);
   });
 
-  it("moves when only its length is a running value, and is not trimmed by halves", () => {
-    const script = `let d = 1;\n${at("12", "d")}\nd += 1;`;
+  it("moves and trims with the clip when only its length is a running value, which stays as written", () => {
+    const script = `let d = 1;\n${at("12", "d")}\nd += 1;\n${at("12")}`;
     expect(retime(script, moveBy2).script).toContain("duration: d }, 14);");
-    expect(retime(script, halve).script).toBe(tl + script);
+    const { script: trimmed, changed } = retime(script, halve);
+    expect(trimmed).toContain("duration: d }, 11);");
+    expect(trimmed).toContain("duration: 0.5 }, 11);");
+    expect(changed).toEqual([true]);
   });
 });
