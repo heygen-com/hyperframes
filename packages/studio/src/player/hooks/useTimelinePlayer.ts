@@ -51,7 +51,7 @@ export interface UseTimelinePlayerOptions {
   /** Runs right after a reloaded preview becomes the live iframe. */
   onShadowPromoted?: () => void;
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
-  onPreviewReloadFailed?: (message: string) => void;
+  onPreviewReloadFailed?: (message: string, errorFrom: string) => void;
   holdPreviewStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
   beforePreviewShown?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 }

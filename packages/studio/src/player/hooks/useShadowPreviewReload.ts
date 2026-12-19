@@ -104,8 +104,8 @@ type UseShadowPreviewReloadParams = Omit<
   getAdapter: (overrideIframe?: HTMLIFrameElement | null) => PlaybackAdapter | null;
   /** Runs right after a shadow becomes the live iframe (iframeRef already points at it). */
   onPromoted?: () => void;
-  /** A shadow that never became ready was dropped; the live preview is unchanged. */
-  onReloadFailed?: (message: string) => void;
+  /** A shadow that never became ready was dropped. `errorFrom` says whose script threw first, or is "". */
+  onReloadFailed?: (message: string, errorFrom: string) => void;
   /** Puts the promoted document at the live frame's time, playing if the live frame was. */
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
@@ -237,7 +237,7 @@ export function useShadowPreviewReload({
       const askingAgain = retry.afterFailure(cause, failedGen, retryAfterMs) === "asking-again";
       const notAFailureYet = askingAgain || (refused !== null && refused < 500);
       (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${errorFrom}`);
-      if (!askingAgain) onReloadFailedRef.current?.(message);
+      if (!askingAgain) onReloadFailedRef.current?.(message, errorFrom);
     },
     [stopPendingShadow, retry, isRefreshingRef, pendingSeekRef, restoreLive],
   );
