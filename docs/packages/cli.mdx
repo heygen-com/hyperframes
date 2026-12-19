@@ -2506,19 +2506,21 @@ does not.
   becomes a floor and disables that scaling below it. Env:
   `PRODUCER_PUPPETEER_PROTOCOL_TIMEOUT_MS`.
 - **The page's script never returned.** When a capture page's main thread
-  answers nothing for 45 s, its page is closed and the render fails once with
-  "The composition's script kept the page busy", without a retry. Any single
-  synchronous task longer than the limit (a very long seek, a huge layout) fails
-  the same way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off
-  or a whole number of ms of at least 5000. The render fails without a retry
-  only while this limit stays under the capture stall window (`HF_DE_STALL_MS`,
-  60 s by default): set that window lower and a blocked page is retried once
-  before it fails. A BeginFrame render whose first frame never lands can also
-  retry before this limit. The failure output names where the script was stuck,
-  as `page script busy in:` and up to five frames of `script:line:column`, the
-  innermost first: `hf:<name>` is a script HyperFrames injected and `page` is the
-  composition's own code, whose file and function names are left out. Reading
-  that line takes up to 2 s more before the page is closed.
+  answers nothing for 45 s, its page is closed and the render fails with
+  "The composition's script kept the page busy". When several browsers were
+  capturing, the render first tries once more with one browser, since a slow
+  page can pass the limit only because it shares the CPUs. Long renders captured
+  in segments and shader transitions skip that extra try. Any single synchronous
+  task longer than the limit (a very long seek, a huge layout) fails the same
+  way. Env: `PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS`, 0 to turn it off or a whole
+  number of ms of at least 5000. A shorter capture stall window
+  (`HF_DE_STALL_MS`, 60 s by default) can apply first. A BeginFrame render whose
+  first frame never lands can retry before this limit. The failure output names
+  where the script was stuck, as `page script busy in:` and up to five frames of
+  `script:line:column`, the innermost first: `hf:<name>` is a script HyperFrames
+  injected and `page` is the composition's own code, whose file and function
+  names are left out. Reading that line takes up to 2 s more before the page is
+  closed.
 
 #### Long renders and the capture path
 
