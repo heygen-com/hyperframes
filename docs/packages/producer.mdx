@@ -219,9 +219,21 @@ bridge as a string without bundling the Node.js server.
 import { HF_BRIDGE_SCRIPT } from "@hyperframes/producer/bridge";
 ```
 
-Include the string as an inline script at the end of the composition body.
-Wait until `window.__hf?.duration` is positive before calling
-`window.__hf.seek(seconds)`. Importing the string alone leaves the page unchanged.
+Set `window.__HF_RENDER_CAPTURE_MODE = true` before loading the runtime. Include
+the bridge as an inline script at the end of the composition body. Wait until
+`window.__hf?.duration` is positive, then run this in the page for each frame.
+
+```js
+window.__hf.seek(frameIndex / captureFps, { exact: true });
+await window.__hfWaitForSeekCompletion?.();
+await window.__hf.colorGrading?.waitForActiveLuts?.();
+// Capture the frame here.
+```
+
+`exact` prevents rounding to the composition frame rate when the capture rate
+differs. The bridge alone leaves browser clocks and timers running. For content
+driven by `Date.now`, timers or animation frames, use the producer's render
+pipeline to install its virtual clock.
 
 ## Build a render service
 
