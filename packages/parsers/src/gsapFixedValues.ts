@@ -24,10 +24,12 @@ function writtenNames(target: Node): string[] {
 const isPropertyName = (node: Node, parent: Node) =>
   !parent.computed && (parent.property === node || (parent.key === node && parent.value !== node));
 
-/** What `clock.times[0]` reads: `clock`, then "times" and "0"; null stands for a key only the running script knows. */
+/** What `clock.times[0]` reads under `clock`: "times", then "0"; null is a key only the running script knows. */
+type Keys = Array<string | null>;
+
 interface Path {
   name: string;
-  keys: Array<string | null>;
+  keys: Keys;
 }
 
 function pathOf(node: Node): Path | undefined {
@@ -39,10 +41,9 @@ function pathOf(node: Node): Path | undefined {
   return { name: holder.name, keys: [...holder.keys, computed ? written : property.name] };
 }
 
-const isInside = (inner: Path, outer: Path) =>
-  inner.name === outer.name &&
-  inner.keys.length > outer.keys.length &&
-  outer.keys.every((key, i) => key === null || inner.keys[i] === null || key === inner.keys[i]);
+const isInside = (inner: Keys, outer: Keys) =>
+  inner.length > outer.length &&
+  outer.every((key, i) => key === null || inner[i] === null || key === inner[i]);
 
 /** What a loop's callback calls each entry; nothing when it also takes the list, which it could then change. */
 function callbackEntry([callback]: Node[], method: string): Node | undefined {
@@ -68,15 +69,20 @@ interface ScriptNames {
   /** The functions that take a name as a parameter: inside one, the name is whatever its caller passed. */
   parameterOf: Map<string, Node[]>;
   changed: Set<string>;
-  /** Paths other code is given, so an object there may change where this cannot see it. */
-  handedOut: Map<string, Path>;
-  /** The variables that hold a list's entries in turn, with the path those entries sit at. */
-  entries: Array<{ entry: string; path: Path }>;
+  /** The keys under each name that other code is given, so an object there may change where this cannot see it. */
+  handedOut: Map<string, Keys[]>;
+  /** The loops over lists under each name: the variable that holds an entry, and the keys the entries sit at. */
+  loops: Map<string, Array<{ entry: string; keys: Keys }>>;
+}
+
+function add<T>(map: Map<string, T[]>, name: string, value: T) {
+  const list = map.get(name);
+  if (list) list.push(value);
+  else map.set(name, [value]);
 }
 
 function declare(names: ScriptNames, target: Node, init: Node | null) {
-  for (const name of target ? writtenNames(target) : [])
-    names.inits.set(name, [...(names.inits.get(name) ?? []), init]);
+  for (const name of target ? writtenNames(target) : []) add(names.inits, name, init);
 }
 
 function change(names: ScriptNames, target: Node) {
@@ -85,8 +91,7 @@ function change(names: ScriptNames, target: Node) {
 
 const noteFunction: NoteNames = (node, names) => {
   if (node.id) declare(names, node.id, null);
-  for (const name of node.params.flatMap(writtenNames))
-    names.parameterOf.set(name, [...(names.parameterOf.get(name) ?? []), node]);
+  for (const name of node.params.flatMap(writtenNames)) add(names.parameterOf, name, node);
 };
 
 const noteLoopTarget: NoteNames = (node, names) => {
@@ -95,20 +100,14 @@ const noteLoopTarget: NoteNames = (node, names) => {
 
 type NoteNames = (node: Node, names: ScriptNames, parent: Node) => void;
 
-/** Eight keys are enough: a shorter path holds back more, and a loop that reuses its list's name comes to an end. */
-function handOut(names: ScriptNames, { name, keys }: Path) {
-  const path = { name, keys: keys.slice(0, 8) };
-  names.handedOut.set(JSON.stringify(path), path);
-}
-
 /** What the code around a path gets: the thing itself or, from a list that is only read, its entries. */
-function givenPath(path: Path, node: Node, parent: Node, method: string): Path {
+function givenPath(path: Path, node: Node, parent: Node, method: string): Keys {
   const isCalled = parent.callee === node && path.keys.length > 0;
   const keys = isCalled ? path.keys.slice(0, -1) : path.keys;
   const isListRead = isCalled
     ? !mayChangeList(parent, method)
     : /^(Spread|ForOf)/.test(parent.type);
-  return { name: path.name, keys: isListRead ? [...keys, null] : keys };
+  return isListRead ? [...keys, null] : keys;
 }
 
 const isCompared = (parent: Node) =>
@@ -120,8 +119,8 @@ const noteRead: NoteNames = (node, names, parent) => {
   const method = path.keys.at(-1) ?? "";
   const given = givenPath(path, node, parent, method);
   const entry = entryName(node, parent, method);
-  if (entry) names.entries.push({ entry, path: given });
-  else handOut(names, given);
+  if (entry) add(names.loops, path.name, { entry, keys: given });
+  else add(names.handedOut, path.name, given);
 };
 
 const NOTES: Record<string, NoteNames | undefined> = {
@@ -150,20 +149,24 @@ function readNames(program: Node): ScriptNames {
     parameterOf: new Map(),
     changed: new Set(),
     handedOut: new Map(),
-    entries: [],
+    loops: new Map(),
   };
   const visit = (node: Node, parent: Node): void => {
     NOTES[node.type]?.(node, names, parent);
     for (const child of childNodes(node)) visit(child, node);
   };
   visit(program, {});
-  // What happens to an entry happens in its list; a map grows while it is walked, so nested loops are followed too.
-  for (const { entry, path } of names.entries) if (names.changed.has(entry)) handOut(names, path);
-  for (const { name, keys } of names.handedOut.values())
-    for (const { entry, path } of names.entries)
-      if (entry === name) handOut(names, { ...path, keys: [...path.keys, ...keys] });
   return names;
 }
+
+/** Whether other code may change what sits at `keys` under a name. A change to a loop's entry is one to its list. */
+const mayChange = (names: ScriptNames, name: string, keys: Keys): boolean =>
+  (names.handedOut.get(name) ?? []).some((given) => isInside(keys, given)) ||
+  (names.loops.get(name) ?? []).some(
+    ({ entry, keys: list }) =>
+      isInside(keys, list) &&
+      (names.changed.has(entry) || mayChange(names, entry, keys.slice(list.length))),
+  );
 
 /** The part of a literal object or list at `key`; none when a spread or a computed key may hold or hide it. */
 function partAt(holder: Node | undefined, key: unknown): Node | undefined {
@@ -179,8 +182,8 @@ function partAt(holder: Node | undefined, key: unknown): Node | undefined {
  * first value, which is wrong for a running time (`t += 4`), one built from a loop's index, or two names spelled alike.
  */
 export function fixedValueTest(program: Node, resolve: (node: Node) => unknown) {
-  const { inits, parameterOf, changed, handedOut } = readNames(program);
-  const given = [...handedOut.values()];
+  const names = readNames(program);
+  const { inits, parameterOf, changed } = names;
   const known = new Map<string, boolean>();
 
   const isFixedName = (name: string): boolean => {
@@ -223,7 +226,7 @@ export function fixedValueTest(program: Node, resolve: (node: Node) => unknown) 
     if (node.type !== "MemberExpression") return childNodes(node).every(isFixed);
     if (node.object.name === "Math") return true;
     const path = pathOf(node);
-    if (!path || given.some((outer) => isInside(path, outer))) return false;
+    if (!path || mayChange(names, path.name, path.keys)) return false;
     const literal = literalAt(node);
     return literal ? isFixed(literal) : false;
   };

@@ -197,4 +197,12 @@ describe("a time that is one number still follows its clip", () => {
     expect(trimmed).toContain("duration: 0.5 }, 11);");
     expect(changed).toEqual([true]);
   });
+
+  it("reads a minified script, where every loop reuses one name, without following them all", () => {
+    const loops = Array.from({ length: 24 }, (_, i) => `e.k${i}.forEach((e) => show(e.v${i}));`);
+    const script = `const e = { at: 12 };\n${loops.join("\n")}\n${at("e.at")}`;
+    const before = process.cpuUsage().user;
+    expect(retime(script, moveBy2).script).toContain(at("14"));
+    expect(process.cpuUsage().user - before).toBeLessThan(1_000_000);
+  });
 });
