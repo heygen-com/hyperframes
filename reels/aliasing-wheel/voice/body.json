@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "The wheel turns nine times a second. Camera B takes only ten pictures a second. Between pictures it turns three hundred twenty-four degrees. Almost a full turn. Your eye sees thirty-six degrees back. That's aliasing. Sample slower than twice the frequency, and fast turns slow, or even backwards. At nine pictures a second, it freezes. Rule: sample faster than twice the frequency."
+}
