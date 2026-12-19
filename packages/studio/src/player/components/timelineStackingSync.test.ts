@@ -427,7 +427,7 @@ describe("moved up, a clip on a row above that painted over it still does", () =
     expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 6 });
   });
 
-  it("moved up two rows, the caption above still rises over it", () => {
+  it("with two rows below it, the caption above still rises over it", () => {
     const els = [
       el("caption", 0, 0, 10, 0, false, 3),
       el("midday", 1, 3, 5, 0, false, 0),
@@ -435,5 +435,14 @@ describe("moved up, a clip on a row above that painted over it still does", () =
       el("noon", 3, 2, 5, 0, false, 2),
     ];
     expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 1, caption: 2 });
+  });
+
+  it("a clip below that the moved clip now covers stays under it, though it painted over a clip that rose", () => {
+    const els = [
+      el("caption", 0, 0, 10, 0, false, 2),
+      el("midday", 1, 3, 5, 0, false, 0),
+      el("badge", 2, 3, 5, 1, false, 1),
+    ];
+    expect(patchMap(els, ["midday"], "up")).toEqual({ midday: 2, caption: 3 });
   });
 });

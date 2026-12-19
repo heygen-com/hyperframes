@@ -3,7 +3,7 @@
  *
  * A row move restacks the moved clip: up, it rises above the clips it overlaps
  * on the rows now below it; down, it sinks below those on the rows now above it,
- * where it cannot, they rise; a clip above it that painted over it still does (liftOver).
+ * and where it cannot they rise; either way a clip above that painted over it still does (liftOver).
  *
  * Lane → screen mapping (see Timeline.tsx trackOrder / TimelineCanvas rows):
  * tracks are sorted ASCENDING and rendered top → bottom, so a LOWER `track`
@@ -154,8 +154,8 @@ function loweredZ(clip: StackingElement, overlapping: StackingElement[]): number
 }
 
 /** Whether `c` has to rise over `under`: it overlaps it in its paint scope and does not paint over it now, and either
- * `under` is the moved clip and `c` is on a row above it, or `c` painted over `under` before and can rise without
- * going over the moved clip, which still paints over it. */
+ * `under` is the moved clip and `c` is on a row above it (moved up: and painted over it before), or `c` painted
+ * over `under` before and can rise without going over the moved clip, which still paints over it. */
 function mustRise(
   c: StackingElement,
   under: StackingElement,
