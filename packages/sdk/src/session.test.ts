@@ -297,6 +297,17 @@ describe("override-set replay on open", () => {
     expect((await openComposition(saved)).serialize()).toBe(saved);
   });
 
+  it("keeps a group's shapes beside each other when its deletion is undone", async () => {
+    const group = '<g data-hf-id="hf-in"><circle r="1"/><rect width="2" height="2"/></g>';
+    const comp = await openComposition(BASE_HTML.replace("<p ", `<svg>${group}</svg><p `));
+    const before = comp.serialize();
+    comp.removeElement("hf-in");
+    comp.undo();
+    expect(comp.serialize()).toBe(before);
+    const added = comp.addElement("hf-in", 2, '<g><path d="M0 0"/><circle r="3"/></g>');
+    expect(comp.getElement(added)?.children).toHaveLength(2);
+  });
+
   // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
   it("opens again after a group with a title is deleted and put back", async () => {
     const titled =

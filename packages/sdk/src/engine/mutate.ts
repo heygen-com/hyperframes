@@ -113,6 +113,7 @@ import {
   DANGEROUS_URI_SCHEMES,
   DANGEROUS_DATA_URI,
 } from "@hyperframes/core/html-attr-safety";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 export interface MutationResult {
   forward: JsonPatchOp[];
@@ -875,9 +876,9 @@ function mintFragmentIds(root: Element, assigned: Set<string>): string {
  * The dispatch path skips validateOp, so these guards are re-enforced here:
  * never insert raw <script>, never silently drop extra roots.
  */
-function parseInsertableFragment(document: Document, html: string): Element | null {
-  // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
-  const tmp = document.createElement("div");
+function parseInsertableFragment(parent: Element, html: string): Element | null {
+  // Same holder as apply-patches.ts to avoid cross-document issues.
+  const tmp = holderUnder(parent);
   tmp.innerHTML = html;
   if (tmp.querySelector("script")) return null;
   const node = tmp.firstElementChild;
@@ -899,7 +900,7 @@ function handleAddElement(
       : resolveEditable(parsed.document, parent);
   if (!parentEl) return EMPTY;
 
-  const node = parseInsertableFragment(parsed.document, html);
+  const node = parseInsertableFragment(parentEl, html);
   if (!node) return EMPTY;
 
   // Mint ids against the LIVE doc's existing id set (the #1 landmine — a fresh

@@ -207,6 +207,17 @@ describe("a page written back", () => {
     expect(document.toString()).toContain(`<p>${drawing}</p>`);
   });
 
+  it.each([
+    ["<svg><g></g></svg>", "g", "<circle/><rect/>", "<circle /><rect />"],
+    ["<math><mrow></mrow></math>", "mrow", "<mspace/><mi>a</mi>", "<mspace></mspace><mi>a</mi>"],
+    ["<svg><desc></desc></svg>", "desc", "<b/>a", "<b>a</b>"],
+  ])("reads markup set inside %s as the page would (%s)", (body, name, html, written) => {
+    const { document } = parseHTML(page(body));
+    const element = document.querySelector(name)!;
+    element.innerHTML = html;
+    expect(element.innerHTML).toBe(written);
+  });
+
   it("leaves an svg file read as XML as it was", () => {
     const file =
       '<svg id="&lt;a&gt; &amp;amp;"><style>.a &gt; .b{}</style><text><![CDATA[a --> b]]></text></svg>';

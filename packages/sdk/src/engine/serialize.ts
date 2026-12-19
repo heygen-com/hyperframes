@@ -12,6 +12,7 @@ import {
   type KeptDelete,
   type ParsedDocument,
 } from "./model.js";
+import { holderUnder } from "@hyperframes/parsers/linkedom";
 
 // A kept delete is not a clip: without these the renderer would still schedule its media and stretch the film.
 const CLIP_ATTRIBUTES = ["data-start", "data-duration", "data-end", "data-track-index"];
@@ -19,8 +20,8 @@ const CLIP_ATTRIBUTES = ["data-start", "data-duration", "data-end", "data-track-
 const MEDIA_SOURCE_ATTRIBUTES = ["src", "srcset", "poster"];
 
 /** The deleted node, hidden and no longer a clip, so a script that looks it up still finds it. */
-function hiddenCopy(doc: Document, kept: KeptDelete): Element | null {
-  const holder = doc.createElement("div");
+function hiddenCopy(parent: Element, kept: KeptDelete): Element | null {
+  const holder = holderUnder(parent);
   holder.innerHTML = kept.html;
   const node = holder.firstElementChild;
   if (!node) return null;
@@ -38,11 +39,11 @@ function hiddenCopy(doc: Document, kept: KeptDelete): Element | null {
 /** Put the hidden copy back where the node was; null when an undo already made it live or its parent is gone. */
 function placeKeptDelete(doc: Document, kept: KeptDelete): Element | null {
   if (kept.hfId && findByExactScopedId(doc, kept.hfId)) return null;
-  const node = hiddenCopy(doc, kept);
   const parent = kept.parentId
     ? findByExactScopedId(doc, kept.parentId)
     : (doc.body as Element | null);
-  if (!node || !parent) return null;
+  const node = parent && hiddenCopy(parent, kept);
+  if (!node) return null;
   parent.insertBefore(node, parent.children[kept.siblingIndex] ?? null);
   return node;
 }

@@ -83,8 +83,10 @@ function readMarkupSetOnElements(): void {
   Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
     ...native,
     set(this: Element, html: string) {
-      native.set!.call(this, html);
+      const drawing = xmlDocuments.has(this.ownerDocument) ? null : drawingAround(this);
+      native.set!.call(this, drawing ? `<${drawing}>${html}</${drawing}>` : html);
       if (xmlDocuments.has(this.ownerDocument)) return;
+      if (drawing) this.replaceChildren(...Array.from(this.firstChild!.childNodes));
       keepForeignText(this, String(html));
       readForeignText(this, String(html));
     },
@@ -189,6 +191,20 @@ export class HtmlReadUnlikeBrowserError extends Error {
     );
     this.name = "HtmlReadUnlikeBrowserError";
   }
+}
+
+function drawingAround(element: Element): string | null {
+  for (let up: Element | null = element; up; up = up.parentElement) {
+    const name = up.localName.toLowerCase();
+    if (HTML_TO_HTMLPARSER2.has(name)) return null;
+    if (FOREIGN.has(name)) return name;
+  }
+  return null;
+}
+
+/** An empty element outside the page whose `innerHTML` reads markup as it would stand under `parent`. */
+export function holderUnder(parent: Element): Element {
+  return parent.ownerDocument.createElement(drawingAround(parent) ?? "div");
 }
 
 function insideForeign(node: Node, backToHtml = BACK_TO_HTML): boolean {
