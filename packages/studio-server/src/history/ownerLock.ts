@@ -348,6 +348,7 @@ export async function takeHistoryOwnership(
     if (next === "claimed") break;
     if (next === "wait") await new Promise((settle) => setTimeout(settle, 50));
   }
+  if (ownsLock) await recordOwnership(file);
   try {
     await advertise(urlFile, url);
   } catch (error) {

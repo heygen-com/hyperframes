@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -183,12 +184,38 @@ async function holder(): Promise<number | null> {
   }
 }
 
-async function logRecords(): Promise<Array<{ type: string; entry?: { id: string } }>> {
+interface LogRecord {
+  type: string;
+  files?: Record<string, string>;
+  entry?: { id: string; files: Array<{ path: string; after: string | null }> };
+}
+
+async function logRecords(): Promise<LogRecord[]> {
   const home = await recordedHistoryDir(projectDir, historyRoot);
   const lines = readFileSync(join(home ?? "", "log.jsonl"), "utf-8")
     .split("\n")
     .filter(Boolean);
   return lines.map((line) => JSON.parse(line));
+}
+
+async function replayedLog(): Promise<Map<string, string>> {
+  let baseline: Record<string, string> = {};
+  const changes: Array<{ path: string; after: string | null }> = [];
+  for (const record of await logRecords()) {
+    if (record.type === "baseline" && record.files) baseline = record.files;
+    if (record.type === "entry" && record.entry) changes.push(...record.entry.files);
+  }
+  const files = new Map(Object.entries(baseline));
+  for (const { path, after } of changes) {
+    if (after === null) files.delete(path);
+    else files.set(path, after);
+  }
+  return files;
+}
+
+function hashOnDisk(path: string): string | null {
+  const file = join(projectDir, path);
+  return existsSync(file) ? createHash("sha256").update(readFileSync(file)).digest("hex") : null;
 }
 
 describe.skipIf(!CLI)("a project's history handed to another app and back", () => {
@@ -244,6 +271,13 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
         record.type === "entry" && record.entry ? [record.entry.id] : [],
       );
       expect(new Set(ids).size).toBe(ids.length);
+
+      await history.checkpoint();
+      const files = await replayedLog();
+      const paths = [...new Set([...files.keys(), "index.html", "other.txt", ...saved])].sort();
+      expect(paths.map((path) => [path, files.get(path) ?? null])).toEqual(
+        paths.map((path) => [path, hashOnDisk(path)]),
+      );
     },
     LIMIT_MS,
   );

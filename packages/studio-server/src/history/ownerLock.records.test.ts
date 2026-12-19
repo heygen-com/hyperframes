@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 const { rm: realRm } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const DEAD = "2147483646";
 const parentStart = await processStart(process.ppid);
+const ownStart = await processStart(process.pid);
 
 function newHome(): string {
   const home = mkdtempSync(join(tmpdir(), "hf-owner-lock-records-"));
@@ -50,4 +51,25 @@ describe("takeHistoryOwnership and start records", () => {
     expect(recordLeft[0]).toBe(false);
     await release();
   });
+
+  it.skipIf(ownStart === null)(
+    "writes the start record again when it takes back its own lock after a release that failed",
+    async () => {
+      const home = newHome();
+      const lock = join(home, "owner.pid");
+      const release = await takeHistoryOwnership(home, 0);
+      const refused = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+      vi.mocked(rm).mockImplementation(async (path, options) => {
+        if (path === lock) throw refused;
+        await realRm(path, options);
+      });
+      await expect(release()).rejects.toBe(refused);
+      vi.mocked(rm).mockImplementation(realRm);
+      expect([existsSync(lock), existsSync(`${lock}.start`)]).toEqual([true, false]);
+
+      const releaseAgain = await takeHistoryOwnership(home, 0, undefined, true);
+      expect(readFileSync(`${lock}.start`, "utf-8").split("\n").slice(1).join("\n")).toBe(ownStart);
+      await releaseAgain();
+    },
+  );
 });
