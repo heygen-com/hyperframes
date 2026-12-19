@@ -34,7 +34,7 @@ function studioServerSource() {
       ? [
           {
             find: new RegExp(
-              `^@hyperframes/studio-server${entry.slice(1).replace(/[.-]/g, "\\$&")}$`,
+              `^@hyperframes/studio-server${entry.slice(1).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
             ),
             replacement: resolve(pkg, target.import),
           },
