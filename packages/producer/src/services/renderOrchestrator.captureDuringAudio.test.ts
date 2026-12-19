@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isPageBusyOnly, PageScriptBusyError, resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob, RenderQualityError } from "./renderOrchestrator.js";
+import { checkRenderEta, type RenderTooSlowError } from "./render/renderEtaGuard.js";
 import { AUDIO_STAGE } from "./render/shared.js";
 
 // Entry: executeRenderJob. The audio mix is held open; every capture stage records that it started, then waits for the
@@ -15,6 +16,7 @@ const trace = vi.hoisted(() => ({
   finishCapture: (_error?: Error): void => {},
   assertCaptureActive: (): void => {},
   cpus: 8,
+  calibratedTooSlow: undefined as RenderTooSlowError | undefined,
 }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -30,6 +32,10 @@ vi.mock("./render/shared.js", async (importOriginal) => ({
     peakHeapUsedBytes: () => 0,
     stop: () => {},
   }),
+}));
+vi.mock("./render/renderEtaGuard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./render/renderEtaGuard.js")>()),
+  checkCalibratedRenderEta: () => trace.calibratedTooSlow,
 }));
 vi.mock("./fileServer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./fileServer.js")>()),
@@ -134,6 +140,7 @@ const dirs: string[] = [];
 afterEach(() => {
   trace.events.length = 0;
   trace.cpus = 8;
+  trace.calibratedTooSlow = undefined;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -234,6 +241,26 @@ it("a mix that fails after a busy page stopped the capture is still the render's
   expect(error).toBeInstanceOf(RenderQualityError);
   expect(isPageBusyOnly(error)).toBe(false);
   expect(job.failedStage).toBe(AUDIO_STAGE);
+});
+
+it("a render that calibration called too slow says so even when its mix fails afterwards", async () => {
+  const tooSlow = checkRenderEta("capture_calibration", {
+    maxRenderMs: 1,
+    elapsedMs: 0,
+    framesCompleted: 0,
+    totalFrames: 40,
+    msPerFrame: 1_000,
+  });
+  trace.calibratedTooSlow = tooSlow;
+  const { failure } = startRender();
+  let settled = false;
+  void failure.then(() => (settled = true));
+  expect(await until(() => settled)).toBe(false);
+
+  trace.failAudio(new Error("the mix's FFmpeg exited with code 1"));
+  expect(tooSlow).toBeDefined();
+  expect(await failure).toBe(tooSlow);
+  expect(trace.events).toEqual(["audio started"]);
 });
 
 it("on fewer than 4 CPUs draws frames only after the mix", async () => {

@@ -5013,14 +5013,14 @@ async function executeRenderPipeline(input: {
 
     // No calibration estimate (explicit workers, short or forced-screenshot renders) skips the
     // pre-capture check; the measured-rate guard below still covers capture.
-    const calibratedTooSlow = checkCalibratedRenderEta({
+    tooSlowError = checkCalibratedRenderEta({
       maxRenderMs: job.config.maxRenderMs,
       elapsedMs: Date.now() - pipelineStart,
       totalFrames,
       estimate: captureCalibration?.estimate,
       workerCount,
     });
-    if (calibratedTooSlow) throw calibratedTooSlow;
+    if (tooSlowError) throw tooSlowError;
     execution.defer(
       "stop render ETA guard",
       startRenderEtaGuard({
