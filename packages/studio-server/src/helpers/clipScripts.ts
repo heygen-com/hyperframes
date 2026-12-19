@@ -48,6 +48,14 @@ function hasPlainStart(scene: Element | null): boolean {
   return true;
 }
 
+function cached<K, V>(find: (key: K) => V): (key: K) => V {
+  const found = new Map<K, V>();
+  return (key) => {
+    if (!found.has(key)) found.set(key, find(key));
+    return found.get(key) as V;
+  };
+}
+
 export interface ClipRetime {
   targetSelector: string;
   hfId?: string;
@@ -81,15 +89,20 @@ export function clipRetimesByScript(document: Document) {
     return { ...retime, oldStart: oldStart + by, newStart: newStart + by };
   };
 
-  /** Null where a script registers several timelines: which one an animation is on is not known here. */
-  const countsFrom = (script: Element): Element | null =>
-    registeredIds(script).size > 1 ? null : (scriptScene(script) ?? film);
+  const factsOf = cached((script: Element) => {
+    const scene = scriptScene(script) ?? film;
+    // With several timelines registered, which one an animation is on is not known here.
+    const countsFrom = registeredIds(script).size > 1 ? null : scene;
+    return { scene, countsFrom, root: [scriptQueryRoot(script)] };
+  });
 
-  const clipOf = ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
-    (hfId && matchesIn(roots, byHfId(hfId))[0]) || matchesIn(roots, targetSelector)[0];
+  const clipOf = cached(
+    ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
+      (hfId && matchesIn(roots, byHfId(hfId))[0]) || matchesIn(roots, targetSelector)[0],
+  );
 
-  const nameFor = (script: Element, scene: Element | null, name: string, clip: Element) => {
-    const root = [scriptQueryRoot(script)];
+  const nameFor = (script: Element, name: string, clip: Element) => {
+    const { scene, root } = factsOf(script);
     const unique = byHfId(clip.getAttribute("data-hf-id") ?? "");
     if ((matchesIn(root, unique)[0] ?? clip) !== clip) return undefined;
     const here = matchesIn(root, name);
@@ -101,14 +114,12 @@ export function clipRetimesByScript(document: Document) {
   return <T extends ClipRetime>(retime: T, script: Element): T | null => {
     const { targetSelector: name } = retime;
     if (!name) return retime;
-    const scene = scriptScene(script) ?? film;
+    const { scene, countsFrom } = factsOf(script);
     if (scenes.length < 2) return ifValidSelector(() => scene?.closest(name)) ? null : retime;
     const clip = clipOf(retime);
     if (!clip) return retime;
     if (scene && clip.contains(scene)) return null;
-    const targetSelector = nameFor(script, scene, name, clip);
-    return targetSelector
-      ? inTimeOf(countsFrom(script), { ...retime, targetSelector }, clip)
-      : null;
+    const targetSelector = nameFor(script, name, clip);
+    return targetSelector ? inTimeOf(countsFrom, { ...retime, targetSelector }, clip) : null;
   };
 }
