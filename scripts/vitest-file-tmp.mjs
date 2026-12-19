@@ -24,7 +24,8 @@ afterAll(() => {
     // A child still exiting can hold a file (EBUSY on Windows): try again when the worker exits, never fail the file.
     process.once("exit", () => rmSync(dir, { recursive: true, force: true }));
   }
-});
+  // No limit: vitest cannot stop a synchronous removal, only fail the file once a slow disk let it finish.
+}, 0);
 
 // A timed-out test names what it still waited on (child, file op, socket, timer): Windows lanes time out a different
 // test each week and the error alone never says which.

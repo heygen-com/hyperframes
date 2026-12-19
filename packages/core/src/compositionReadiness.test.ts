@@ -436,6 +436,48 @@ describe("paintAndIdleReadinessInput", () => {
 });
 
 describe("settleCompositionReadiness", () => {
+  it("ignores a queued canplay during the opening seek until the new frame is playable", async () => {
+    const doc = docWith("");
+    const video = doc.body.appendChild(doc.createElement("video"));
+    const settled = vi.fn();
+    settleFirstFrameCompositionReadiness(doc, settled);
+
+    Object.defineProperty(video, "seeking", { value: true, configurable: true });
+    Object.defineProperty(video, "readyState", { value: 1, configurable: true });
+    video.dispatchEvent(new Event("canplay"));
+    await flushMicrotasks();
+    expect(settled).not.toHaveBeenCalled();
+
+    Object.defineProperty(video, "seeking", { value: false });
+    Object.defineProperty(video, "readyState", { value: 2 });
+    video.dispatchEvent(new Event("seeked"));
+    await flushMicrotasks();
+    expect(settled).not.toHaveBeenCalled();
+
+    Object.defineProperty(video, "readyState", { value: 3 });
+    video.dispatchEvent(new Event("canplay"));
+    await flushMicrotasks();
+    expect(settled).toHaveBeenCalledWith({ timedOut: false });
+  });
+
+  it.each(["seeked", "error"])(
+    "settles a buffered opening seek on %s without another canplay",
+    async (event) => {
+      const doc = docWith("");
+      const video = doc.body.appendChild(doc.createElement("video"));
+      Object.defineProperty(video, "readyState", { value: 3 });
+      Object.defineProperty(video, "seeking", { value: true, configurable: true });
+      const settled = vi.fn();
+      settleFirstFrameCompositionReadiness(doc, settled);
+      expect(settled).not.toHaveBeenCalled();
+
+      if (event === "seeked") Object.defineProperty(video, "seeking", { value: false });
+      video.dispatchEvent(new Event(event));
+      await flushMicrotasks();
+      expect(settled).toHaveBeenCalledWith({ timedOut: false });
+    },
+  );
+
   it("does not wait for a later video through the public first-frame path", async () => {
     const doc = docWith(
       '<img id="first" data-start="0" data-duration="5" src="first.png">' +

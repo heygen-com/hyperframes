@@ -1,6 +1,12 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
+import {
+  MAX_PAGE_BYTES,
+  readBoundedText,
+  readBoundedTextSync,
+} from "@hyperframes/core/bounded-text";
 import { stampHfIdsInPlace } from "@hyperframes/parsers/hf-ids";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, openSync, readSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, openSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import {
@@ -20,7 +26,6 @@ import {
   walkDirAsync,
 } from "./safePath.js";
 
-const MAX_STAMP_BYTES = 16 * 1024 * 1024;
 const COMPOSITION_ID_TEXT = /data-composition-id\s*=/i;
 
 // Where a browser stops nesting. The parser has no limit of its own and slows with every level.
@@ -248,11 +253,11 @@ function* stampFile(filePath: string): Pass<string | null> {
     // quote style/whitespace even when no ids were minted.
     const idsBefore = (html.match(/\bdata-hf-id=/g) ?? []).length;
     const idsAfter = (normalized.match(/\bdata-hf-id=/g) ?? []).length;
-    if (writable && idsAfter > idsBefore && Buffer.byteLength(normalized) <= MAX_STAMP_BYTES)
+    if (writable && idsAfter > idsBefore && Buffer.byteLength(normalized) <= MAX_PAGE_BYTES)
       yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
     return normalized;
   } catch (err) {
-    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", err);
+    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", terminalFailure(err));
     return null;
   }
 }
@@ -347,30 +352,15 @@ function openNoFollow(filePath: string, flags: number): number | null {
   }
 }
 
-function* readStamp(stat: Stats, writable: boolean): Generator<Buffer, Opened | null, number> {
-  if (!stat.isFile() || stat.size > MAX_STAMP_BYTES) return null;
-  // One extra byte detects a growing file without following it beyond the limit.
-  const buffer = Buffer.allocUnsafe(stat.size + 1);
-  let offset = 0;
-  while (offset < buffer.length) {
-    const count = yield buffer.subarray(offset);
-    if (count === 0) break;
-    offset += count;
-  }
-  if (offset !== stat.size) return null;
-  return { html: buffer.toString("utf8", 0, offset), mode: stat.mode, writable };
-}
-
 function openSyncForStamp(filePath: string, tryWrite = true): Opened | null {
   let fd = tryWrite ? openNoFollow(filePath, constants.O_RDWR) : null;
   const writable = fd !== null;
   fd ??= openNoFollow(filePath, constants.O_RDONLY);
   if (fd === null) return null;
   try {
-    const reader = readStamp(fstatSync(fd), writable);
-    let part = reader.next();
-    while (!part.done) part = reader.next(readSync(fd, part.value));
-    return part.value;
+    const stat = fstatSync(fd);
+    const html = readBoundedTextSync(fd, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     closeSync(fd);
   }
@@ -390,10 +380,9 @@ async function openAsyncForStamp(filePath: string, tryWrite = true): Promise<Ope
   handle ??= await openNoFollowAsync(filePath, constants.O_RDONLY);
   if (handle === null) return null;
   try {
-    const reader = readStamp(await handle.stat(), writable);
-    let part = reader.next();
-    while (!part.done) part = reader.next((await handle.read(part.value)).bytesRead);
-    return part.value;
+    const stat = await handle.stat();
+    const html = await readBoundedText(handle, stat);
+    return html === null ? null : { html, mode: stat.mode, writable };
   } finally {
     await handle.close();
   }

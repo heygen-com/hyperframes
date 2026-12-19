@@ -5,9 +5,9 @@ import { applyRuntimeStateMessage, type PlaybackState } from "./playback-state.j
 function harness(paused: boolean, extra: Partial<PlaybackState> = {}) {
   const events: string[] = [];
   let state: PlaybackState = { currentTime: 1, duration: 10, paused, lastUpdateMs: 0, ...extra };
-  const apply = (isPlaying: boolean, time = 1, buffering = false) =>
+  const apply = (isPlaying: boolean, time = 1, buffering = false, playSeq?: number) =>
     (state = applyRuntimeStateMessage(
-      { frame: time * 30, currentTime: time, isPlaying, buffering },
+      { frame: time * 30, currentTime: time, isPlaying, buffering, playSeq },
       30,
       state,
       {
@@ -81,6 +81,14 @@ describe("applyRuntimeStateMessage", () => {
   it("announces no wait for a hold the film's end cut short", () => {
     const { events, apply } = harness(false);
     apply(false, 10, true);
+    expect(events).toEqual(["ended"]);
+  });
+
+  it("ignores an end from before a seek but honors the current play's end", () => {
+    const { events, apply } = harness(false, { awaitingPlaySeq: 2 });
+    expect(apply(false, 10, false, 1).currentTime).toBe(1);
+    expect(events).toEqual([]);
+    apply(false, 10, false, 2);
     expect(events).toEqual(["ended"]);
   });
 

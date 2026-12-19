@@ -95,7 +95,8 @@ describe.skipIf(!chrome || !existsSync(chrome))("real browser public transport",
     const page = await capture.browser.newPage();
     try {
       const base = `http://capture-fixture.example.com:${fixture.port}`;
-      await page.goto(base + "/page", { waitUntil: "networkidle0", timeout: 10_000 });
+      // Load waits for the image and iframe to settle even if unrelated requests are still active.
+      await page.goto(base + "/page", { waitUntil: "load", timeout: 10_000 });
       expect(await page.$eval("body", (body) => body.textContent)).toContain("fixture");
       await page
         .goto(base + "/redirect", { waitUntil: "domcontentloaded", timeout: 5_000 })

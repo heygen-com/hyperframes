@@ -35,19 +35,39 @@ const isFolder = (path: string): boolean => {
   }
 };
 
-/** Folders this user's CLI already worked on before the list existed: Studio opened them, or outside files were approved. */
+const OWN_PROJECTS_RULE_SINCE = Date.parse("2026-12-17T05:53:30Z");
+
+const beforeRule = (time: number): boolean =>
+  Number.isFinite(time) && time < OWN_PROJECTS_RULE_SINCE;
+
+const changedBeforeRule = (path: string): boolean => {
+  try {
+    return beforeRule(statSync(path).mtimeMs);
+  } catch {
+    return false;
+  }
+};
+
+/** Folders Studio opened, or outside files were approved for, by a CLI from before the list existed. */
 function foldersSeenBefore(): string[] {
   const opened = readRecordFile(hyperframesConfigDir("studio-opened.json"), isTimestamp);
-  const approved = readRecordFile(hyperframesConfigDir("outside-files.json"), Array.isArray);
-  return [...Object.keys(opened), ...Object.keys(approved)].filter(isFolder);
+  const openedBefore = Object.entries(opened)
+    .filter(([, at]) => beforeRule(Date.parse(at)))
+    .map(([folder]) => folder);
+  const approvalsFile = hyperframesConfigDir("outside-files.json");
+  const approved = changedBeforeRule(approvalsFile)
+    ? Object.keys(readRecordFile(approvalsFile, Array.isArray))
+    : [];
+  return [...openedBefore, ...approved].filter(isFolder);
 }
 
 function readList(): OwnProjects {
   let text: string;
   try {
     text = readFileSync(ownProjectsFile(), "utf-8");
-  } catch {
-    return { saved: {}, projects: {}, writable: true };
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    return { saved: {}, projects: {}, writable: missing };
   }
   let saved: unknown;
   try {
@@ -73,6 +93,11 @@ function readOwnProjects(): OwnProjects {
   list.saved = { ...list.saved, seededAt: at };
   write(list);
   return list;
+}
+
+/** Runs the one-time seed now. Call it before writing a record the seed reads, so that record is never seeded. */
+export function seedOwnProjects(): void {
+  readOwnProjects();
 }
 
 export function isOwnProject(projectDir: string): boolean {

@@ -1,3 +1,4 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import { lstat, readdir, rm, statfs } from "node:fs/promises";
 import { join } from "node:path";
 import { isHistoryId, statOffThread } from "./historyId.js";
@@ -264,7 +265,7 @@ export async function pruneHistoryToGlobalCap(
     dryRun = false,
     capBytes: explicitCap,
     freeBytes,
-    onError = (error) => console.warn("[history] could not cap history:", error),
+    onError = (error) => console.warn("[history] could not cap history:", terminalFailure(error)),
     budgetMs = Infinity,
     stopped = () => false,
   }: GlobalCapOptions = {},

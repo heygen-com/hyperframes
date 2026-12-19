@@ -228,7 +228,7 @@ describe("offloadHeavyMedia", () => {
     },
   );
 
-  it("with no zip budget, uploads every media file a page uses whatever its size, and leaves unused media out", async () => {
+  it("with no zip budget, uploads every media file a page uses whatever its size, and keeps unmatched media in the zip", async () => {
     // A film cut from many short clips: each clip is far under the old 5 MB floor, together over the upload limit.
     const small = (name: string) => honest(name).subarray(0, 64 * 1024);
     const clips = Array.from({ length: 6 }, (_, i) => `assets/clip-${i}.mp4`);
@@ -254,7 +254,11 @@ describe("offloadHeavyMedia", () => {
     expect(report.map((item) => item.path).sort()).toEqual(
       [...clips, "assets/still.png", "assets/bed.mp3"].sort(),
     );
-    expect([...fileMap.keys()].sort()).toEqual(["assets/notes.txt", "index.html"]);
+    expect([...fileMap.keys()].sort()).toEqual([
+      "assets/notes.txt",
+      "assets/unused-take.mp4",
+      "index.html",
+    ]);
   });
 
   it("uploads up to eight files at once", async () => {
@@ -362,10 +366,10 @@ describe("offloadHeavyMedia", () => {
       );
     });
 
-    it("leaves unused media out before uploading anything", async () => {
-      const { upload, zipped } = await offload(11 * 1024);
-      expect(upload).not.toHaveBeenCalled();
-      expect(zipped).not.toContain("assets/unused-take.mp4");
+    it("moves a known reference instead of dropping an unmatched file", async () => {
+      const { uploaded, zipped } = await offload(11 * 1024);
+      expect(uploaded).toEqual(["assets/clip-4.mp4"]);
+      expect(zipped).toContain("assets/unused-take.mp4");
     });
 
     it("keeps frames a script loads by a built path when the zip fits", async () => {
@@ -391,13 +395,18 @@ describe("offloadHeavyMedia", () => {
     });
 
     it("uploads the largest files first, only until the rest fits", async () => {
-      const { uploaded, zipped } = await offload(5 * 1024);
+      const { uploaded, zipped } = await offload(8 * 1024);
       expect(uploaded).toEqual(["assets/clip-3.mp4", "assets/clip-4.mp4"]);
-      expect(zipped).toEqual(["assets/clip-1.mp4", "assets/clip-2.mp4", "index.html"]);
+      expect(zipped).toEqual([
+        "assets/clip-1.mp4",
+        "assets/clip-2.mp4",
+        "assets/unused-take.mp4",
+        "index.html",
+      ]);
     });
   });
 
-  it("leaves heavy files nothing references out of the archive, but keeps one a variable names", async () => {
+  it("keeps unmatched files alongside the rewritten page", async () => {
     const dir = project({
       "index.html": html(`<video src="clip.mp4"></video>`),
       "clip.mp4": HEAVY,
@@ -411,10 +420,10 @@ describe("offloadHeavyMedia", () => {
       apiBaseUrl: "https://api.example",
       upload: fakeUpload(),
       cachePath: cachePath(),
-      variablesText: JSON.stringify({ photo: "assets/plate.png" }),
     });
 
     expect([...fileMap.keys()].sort()).toEqual([
+      "assets/guide.mov",
       "assets/plate.png",
       "assets/small.txt",
       "index.html",
@@ -973,7 +982,7 @@ describe("offloadHeavyMedia", () => {
 
     expect(prepared?.equals(nested)).toBe(true);
     expect(fileMap.has("compositions/logo.gif")).toBe(false);
-    expect(fileMap.has("logo.gif")).toBe(false);
+    expect(fileMap.has("logo.gif")).toBe(true);
   });
 
   it("hashes and encodes media over 4 GiB from disk, never reading it whole", async () => {
@@ -1229,7 +1238,7 @@ describe("offloadHeavyMedia", () => {
     }
   });
 
-  it("keeps a heavy file only a --variables value names, and drops the one nothing names", async () => {
+  it("keeps the alternative clips for a variable video source", async () => {
     const dir = project({
       "index.html": html(`<video data-var-src="clip" src="media/a.mp4"></video>`),
       "media/a.mp4": HEAVY,
@@ -1243,13 +1252,30 @@ describe("offloadHeavyMedia", () => {
       apiBaseUrl: "https://api.example",
       upload,
       cachePath: cachePath(),
-      variablesText: JSON.stringify({ clip: "media/b.mp4" }),
     });
 
     expect(report.map((item) => item.path)).toEqual(["media/a.mp4"]);
     expect(upload).toHaveBeenCalledTimes(1);
     expect(fileMap.has("media/b.mp4")).toBe(true);
-    expect(fileMap.has("media/c.mp4")).toBe(false);
+    expect(fileMap.has("media/c.mp4")).toBe(true);
+  });
+
+  it("keeps a clip whose name a script assembles even above the offload target", async () => {
+    const dir = project({
+      "index.html": html(
+        `<script>const id = ["pat","tern"].join(""); new Audio("assets/" + id + ".mp4");</script>`,
+      ),
+      "assets/pattern.mp4": HEAVY,
+    });
+    truncateSync(join(dir, "assets/pattern.mp4"), 206 * ONE_MIB);
+    const files = stagePublishFiles(dir, OFFLOAD_MIN_BYTES);
+    const report = await offloadHeavyMedia(dir, files, {
+      apiBaseUrl: "https://api.example",
+      cachePath: cachePath(),
+      zipBudgetBytes: 190 * ONE_MIB,
+    });
+    expect(report).toEqual([]);
+    expect(files.has("assets/pattern.mp4")).toBe(true);
   });
 
   it("keeps a heavy file a script builds from split strings in the zip", async () => {

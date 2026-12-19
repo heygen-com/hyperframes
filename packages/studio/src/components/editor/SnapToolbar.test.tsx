@@ -99,6 +99,28 @@ describe("SnapToolbar keyboard shortcuts", () => {
     act(() => root.unmount());
   });
 
+  it("does not toggle snap while a dialog is open", () => {
+    const { root } = renderToolbar();
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    const pressS = () =>
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }),
+        );
+      });
+    const snap = () =>
+      JSON.parse(window.localStorage.getItem("hf-studio-ui-preferences") ?? "{}").snapEnabled;
+    try {
+      const before = snap();
+      pressS();
+      expect(snap()).toBe(before);
+    } finally {
+      dialog.remove();
+      act(() => root.unmount());
+    }
+  });
+
   it("does not toggle snap when another handler already prevented S", () => {
     const { root } = renderToolbar();
     const event = new KeyboardEvent("keydown", {

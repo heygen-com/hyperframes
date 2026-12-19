@@ -298,6 +298,15 @@ export default defineCommand({
       resolution,
     );
 
+    const variables = resolveVariablesAndValidateIfLocal(
+      args.variables,
+      args["variables-file"],
+      args["strict-variables"] ?? false,
+      asJson,
+      project,
+      args.composition,
+    );
+
     const includeOutsideFiles = args["include-outside-files"] === true;
     if (args["dry-run"]) {
       if (project.kind !== "dir") throw new Error("Dry-run project must be a local directory");
@@ -307,14 +316,6 @@ export default defineCommand({
       );
       return;
     }
-
-    const variables = resolveVariablesAndValidateIfLocal(
-      args.variables,
-      args["variables-file"],
-      args["strict-variables"] ?? false,
-      project,
-      args.composition,
-    );
 
     const client = await createCloudClient();
     let uploadedOffloadBytes = 0;
@@ -342,7 +343,6 @@ export default defineCommand({
               uploadedOffloadBytes += uploaded.size_bytes;
               return uploaded;
             },
-            variables && JSON.stringify(variables),
           )
         : undefined;
 
@@ -669,6 +669,7 @@ function resolveVariablesAndValidateIfLocal(
   inline: string | undefined,
   filePath: string | undefined,
   strict: boolean,
+  asJson: boolean,
   source: ProjectInputSource,
   composition: string | undefined,
 ): Record<string, unknown> | undefined {
@@ -682,7 +683,7 @@ function resolveVariablesAndValidateIfLocal(
   const project = resolveProject(source.dir);
   const entryPath = resolvePath(project.dir, composition ?? "index.html");
   const issues = validateVariablesAgainstProject(entryPath, variables);
-  reportVariableIssues(issues, { strict, quiet: false });
+  reportVariableIssues(issues, { strict, quiet: asJson });
   return variables;
 }
 
@@ -701,7 +702,6 @@ export interface ArchiveFileSummary {
 
 interface PreparedLocalArchive {
   project: ProjectDir;
-  /** Absent when the files left on disk alone are over the upload limit: they are never read. */
   archive?: CloudArchive;
   sizeBytes: number;
   sizeBasis: ArchiveSizeBasis;
@@ -726,7 +726,6 @@ async function prepareLocalArchive(
   asJson: boolean,
   includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
-  variablesText?: string,
 ): Promise<PreparedLocalArchive> {
   const project = resolveProject(source.dir);
   if (!asJson) {
@@ -745,7 +744,7 @@ async function prepareLocalArchive(
     fileMap,
   });
   if (swappedFonts.length > 0 && !asJson) console.log(c.dim(describeSwappedFonts(swappedFonts)));
-  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload, variablesText);
+  const offloaded = await offloadMedia(project, fileMap, entryPath, asJson, upload);
 
   const zip = await zipWithinUploadLimit(fileMap);
   const { archive, sizeBytes } = zip;
@@ -882,7 +881,6 @@ async function offloadMedia(
   entryPath: string,
   asJson: boolean,
   upload: OffloadOptions["upload"],
-  variablesText?: string,
 ): Promise<OffloadedMedia[]> {
   let offloaded: OffloadedMedia[];
   try {
@@ -890,7 +888,6 @@ async function offloadMedia(
       apiBaseUrl: resolveCloudBaseUrl(),
       upload,
       entryPath,
-      variablesText,
       zipBudgetBytes: ZIP_BUDGET_BYTES,
       beforeUpload: upload ? assertProjectedArchiveFits : undefined,
       onFile: (item) =>

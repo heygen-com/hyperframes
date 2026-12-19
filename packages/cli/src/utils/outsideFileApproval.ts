@@ -4,6 +4,7 @@ import { realFilePath } from "@hyperframes/studio-server/safe-path";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import * as clack from "../ui/prompts.js";
 import { hyperframesConfigDir } from "./configDir.js";
+import { seedOwnProjects } from "./ownProjects.js";
 import {
   type OnOutsideFile,
   type OutsideFileReference,
@@ -35,6 +36,7 @@ export function approvedOutsideFiles(projectDir: string): Set<string> {
 }
 
 function rememberOutsideFiles(projectDir: string, paths: Iterable<string>): void {
+  seedOwnProjects();
   const approvals = readApprovals();
   const key = projectKey(projectDir);
   approvals[key] = [...new Set([...approvedOutsideFiles(projectDir), ...paths])].sort();

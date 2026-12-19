@@ -109,6 +109,42 @@ test("holds", () => {
   },
 );
 
+// fails without the fix: a disk that stalls during the removal fails a file whose tests all pass.
+test("a temp folder that is slow to remove does not fail the file", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "vitest-file-tmp-fixture-"));
+  const slowed = join(fixture, "slowed.txt");
+  try {
+    writeFileSync(
+      join(fixture, "slow.test.mjs"),
+      `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { test } from "vitest";
+test("passes", () => {
+  const { rmSync } = fs;
+  fs.rmSync = (...args) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+    fs.writeFileSync(${JSON.stringify(slowed)}, "");
+    return rmSync(...args);
+  };
+  syncBuiltinESMExports();
+});
+`,
+    );
+    writeFileSync(
+      join(fixture, "vitest.config.mjs"),
+      `export default { test: { include: ["*.test.mjs"], hookTimeout: 1000, setupFiles: [${JSON.stringify(SETUP)}] } };\n`,
+    );
+    const run = spawnSync(process.execPath, [VITEST, "run", "--root", fixture], {
+      cwd: fixture,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.ok(existsSync(slowed), "the removal was slowed");
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 // fails without the fix: a Windows test that timed out said only "Test timed out", never what it was waiting on.
 test("a test that times out says what it was still waiting on", () => {
   const fixture = mkdtempSync(join(tmpdir(), "vitest-file-tmp-fixture-"));
