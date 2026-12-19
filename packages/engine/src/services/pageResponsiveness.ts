@@ -1,5 +1,5 @@
 import type { CDPSession, Page, Protocol } from "puppeteer-core";
-import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core";
+import { HF_PAGE_PROGRESS_BINDING } from "@hyperframes/core/page-progress";
 import { createStallClock } from "../utils/stallClock.js";
 
 function isPingTimeout(error: unknown): boolean {

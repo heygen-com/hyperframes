@@ -140,6 +140,12 @@
       "types": "./dist/failedResponse.d.ts",
       "environments": ["bun", "node"]
     },
+    "./page-progress": {
+      "source": "./src/pageProgress.ts",
+      "runtime": "./dist/pageProgress.js",
+      "types": "./dist/pageProgress.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./terminal-text": {
       "source": "./src/terminalText.ts",
       "runtime": "./dist/terminalText.js",
