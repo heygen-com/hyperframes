@@ -84,6 +84,18 @@ it("accepts the search-miss line older skills print, and sends only the move wan
   expect(JSON.stringify(mocks.submitCatalogSearchMiss.mock.lastCall)).not.toContain("count");
 });
 
+it("refuses words left over from an unquoted --wanted rather than sending a cut-off move", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  mocks.submitCatalogSearchMiss.mockClear();
+  await expect(
+    runFeedback(["--search-miss", "--wanted", "fade", "in", "--tier", "words"]),
+  ).rejects.toBeInstanceOf(CliUsageError);
+  await expect(
+    runFeedback(["--search-miss", "q", "--wanted", "a", "counter"]),
+  ).rejects.toBeInstanceOf(CliUsageError);
+  expect(mocks.submitCatalogSearchMiss).not.toHaveBeenCalled();
+});
+
 it("refuses a loose word when it is not a search miss", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   mocks.submitFeedback.mockClear();

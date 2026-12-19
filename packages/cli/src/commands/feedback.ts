@@ -289,6 +289,46 @@ function trackFeedback(report: {
   trackRenderFeedback({ rating, comment, ...keys });
 }
 
+/** The older line puts the query straight after the flag; a word anywhere else is a mistake, never a dropped query. */
+function followsSearchMiss(rawArgs: readonly string[], query: string): boolean {
+  const at = rawArgs.indexOf("--search-miss");
+  let words = "";
+  for (let next = at + 1; at >= 0 && next < rawArgs.length && words.length < query.length; next++) {
+    words = words ? `${words} ${rawArgs[next]}` : rawArgs[next]!;
+    if (words === query) return true;
+  }
+  return false;
+}
+
+interface SearchMissArgs {
+  query?: unknown;
+  "search-miss"?: unknown;
+  wanted?: string;
+  tier?: string;
+}
+
+/** Sends a search miss, or refuses a loose word; false when neither applies. */
+async function reportedSearchMiss(
+  args: SearchMissArgs,
+  rawArgs: readonly string[],
+): Promise<boolean> {
+  const query = args.query === undefined ? undefined : String(args.query);
+  // A search miss is a different report from a rating: it names a gap in the
+  // catalog rather than scoring an experience, so it carries no rating and
+  // must not land in the same number.
+  if (args["search-miss"] && (query === undefined || followsSearchMiss(rawArgs, query))) {
+    await reportSearchMiss(args.wanted, args.tier);
+    return true;
+  }
+  if (query === undefined) return false;
+  console.error(
+    c.error(
+      `Unexpected argument '${terminalText(query)}': quote your words, or put them in --comment`,
+    ),
+  );
+  return failUsage();
+}
+
 export default defineCommand({
   meta: { name: "feedback", description: "Submit feedback about your experience" },
   args: {
@@ -347,19 +387,8 @@ export default defineCommand({
       default: false,
     },
   },
-  async run({ args }) {
-    // A search miss is a different report from a rating: it names a gap in the
-    // catalog rather than scoring an experience, so it carries no rating and
-    // must not land in the same number.
-    if (args["search-miss"]) return reportSearchMiss(args.wanted, args.tier);
-    if (args.query !== undefined) {
-      console.error(
-        c.error(
-          `Unexpected argument '${terminalText(String(args.query))}': quote your words, or put them in --comment`,
-        ),
-      );
-      failUsage();
-    }
+  async run({ args, rawArgs }) {
+    if (await reportedSearchMiss(args, rawArgs)) return;
 
     const comment = normalizeComment(args.comment);
     const rating = reportRating(args.rating, comment, args["file-issue"] === true);
