@@ -174,12 +174,17 @@ describe("a page written back", () => {
     expect(document.querySelector("svg title")?.textContent).toBe("x");
   });
 
-  it("keeps the shapes after a foreignObject that holds an empty drawing", () => {
-    const drawing =
-      "<svg><foreignObject><div><svg></svg></div></foreignObject><path/><circle/></svg>";
+  it.each([
+    "<foreignobject><div><svg></svg></div></foreignobject><path /><circle />",
+    "<foreignobject><div></div></foreignobject><path /><circle />",
+    '<foreignobject><div><i class="icon"></i>Hello<br /><b></b></div></foreignobject><path />',
+    "<foreignobject><math><mi></mi><mo>a</mo></math><p>b</p></foreignobject><path />",
+    "<foreignobject><math></math></foreignobject><g><path /></g><circle />",
+  ])("writes %s the same on every save", (inside) => {
+    const drawing = `<svg>${inside}</svg>`;
     const once = saved(page(drawing));
-    const shapes = parseHTML(saved(once)).document.querySelector("svg")?.children;
-    expect(Array.from(shapes ?? [], ({ localName }) => localName)).toHaveLength(3);
+    expect(once).toContain(drawing);
+    expect(saved(saved(once))).toBe(once);
   });
 
   it("keeps the shapes after a foreignObject that lost its only child", () => {

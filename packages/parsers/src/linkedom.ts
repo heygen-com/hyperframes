@@ -91,8 +91,16 @@ function readMarkupSetOnElements(): void {
   });
 }
 
-// linkedom writes an empty one as "<desc />" but reads that as left open, and the shapes after it as its children.
-const CLOSED_BY_END_TAG = new Set(["desc", "foreignobject", "svg", "title"]);
+// linkedom writes any empty element of a drawing as "<x />", but its reader closes only a shape there.
+function closedBySlash(element: Element): boolean {
+  const name = element.localName.toLowerCase();
+  if (VOID.has(name)) return true;
+  return (
+    !FOREIGN.has(name) &&
+    !HTML_TO_HTMLPARSER2.has(name) &&
+    insideForeign(element, HTML_TO_HTMLPARSER2)
+  );
+}
 
 function closeEmptyOnWrite(): void {
   const toString = SVGElement.prototype.toString;
@@ -102,8 +110,8 @@ function closeEmptyOnWrite(): void {
   Object.defineProperty(SVGElement.prototype, "toString", {
     configurable: true,
     get(this: Element) {
-      const empty = CLOSED_BY_END_TAG.has(this.localName?.toLowerCase()) && !this.firstChild;
-      return empty ? withEndTag : toString;
+      const open = this.localName && !this.firstChild && !closedBySlash(this);
+      return open ? withEndTag : toString;
     },
   });
 }
@@ -155,6 +163,13 @@ function escapeTextOnWrite(): void {
 const READ_AS_TEXT = new Set(["title", "style", "script", "textarea", "xmp"]);
 const FOREIGN = new Set(["svg", "math"]);
 const BACK_TO_HTML = new Set(["foreignobject", "desc"]);
+const HTML_TO_HTMLPARSER2 = new Set([
+  ...BACK_TO_HTML,
+  ...["title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"],
+]);
+const VOID = new Set(
+  "area base br col embed hr img input link meta param source track wbr".split(" "),
+);
 const TAG_OR_COMMENT = /<[A-Za-z!/?]/;
 const TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER = new Set([
   "noscript",
@@ -176,10 +191,10 @@ export class HtmlReadUnlikeBrowserError extends Error {
   }
 }
 
-function insideForeign(node: Node): boolean {
+function insideForeign(node: Node, backToHtml = BACK_TO_HTML): boolean {
   for (let up = node.parentElement; up; up = up.parentElement) {
     const name = up.localName.toLowerCase();
-    if (BACK_TO_HTML.has(name)) return false;
+    if (backToHtml.has(name)) return false;
     if (FOREIGN.has(name)) return true;
   }
   return false;
