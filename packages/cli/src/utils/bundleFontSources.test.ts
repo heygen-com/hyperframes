@@ -39,7 +39,7 @@ it.each(["index.html", "scene.html"])(
       <div data-composition-id="root" data-width="320" data-height="180" data-duration="6"
         data-composition-variables='[{"id":"font","type":"string","default":"-apple-system, sans-serif"}]'>
         <div style="font-family: var(--font)">Title</div>
-        <div data-composition-id="scene" data-composition-src="scene.html" data-start="0" data-duration="6"></div>
+        <div data-composition-id="scene" data-composition-src="scene.html" data-variable-values='{"filefont":"system-ui, serif"}' data-start="0" data-duration="6"></div>
         <div data-composition-id="card" data-variable-values='{"hostfont":"system-ui, sans-serif"}'></div>
         <template id="card-template"><div data-composition-id="card">
           <style>.card-title { font-family: serif; }</style>
@@ -63,6 +63,8 @@ it.each(["index.html", "scene.html"])(
       expect(html).toContain("Inter, system-ui");
       if (entryFile === "index.html") {
         expect(html).toMatch(/theme\.css[\s\S]*\.cap\s*\{\s*font-family:\s*Inter/);
+        expect(html).toMatch(/--filefont:\s*Inter, system-ui, serif/);
+        expect(html).not.toMatch(/--filefont:\s*system-ui/);
         expect(html).not.toMatch(/--(?:hostfont|tplfont):\s*Inter/);
         expect(html).toMatch(/--tplfont:\s*-apple-system, serif/);
         expect(html).toMatch(/--accent:\s*tomato/);

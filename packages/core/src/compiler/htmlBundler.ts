@@ -1808,12 +1808,12 @@ export function emitRootCompositionVariableStyles(
         : !options.fontSources.has(source));
     pushRun(runs, runtimeOnly ? "runtime" : undefined, css);
   }
-  for (const { scene, chunks } of runs) {
+  for (const { scene: runtimeOnly, chunks } of runs) {
     const style = document.createElement("style");
     style.setAttribute("data-hf-composition-variables", "");
     style.textContent = chunks.join("\n\n");
     document.head.appendChild(style);
-    if (!scene) options.fontSources?.add(style);
+    if (!runtimeOnly) options.fontSources?.add(style);
   }
   return true;
 }
