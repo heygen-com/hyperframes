@@ -336,8 +336,8 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
+    const { dev, ino } = statSync(path, { bigint: true });
+    return ino === 0n ? undefined : `${dev}:${ino}`;
   } catch {
     return undefined;
   }

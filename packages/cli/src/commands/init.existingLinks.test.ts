@@ -16,6 +16,18 @@ import { join } from "node:path";
 import { runCommand } from "citty";
 
 const prompts = vi.hoisted(() => ({ errors: [] as string[] }));
+// Paths whose file id is set past 2^53, where a JS number can no longer tell neighbouring ids apart.
+const bigIds = vi.hoisted(() => new Map<string, bigint>());
+vi.mock("node:fs", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs")>();
+  const statSync = ((path: string, options?: { bigint?: boolean }) => {
+    const stats = fs.statSync(path, options as never) as { ino: number | bigint };
+    const id = bigIds.get(String(path));
+    if (stats && id !== undefined) stats.ino = options?.bigint ? id : Number(id);
+    return stats;
+  }) as typeof fs.statSync;
+  return { ...fs, statSync, default: { ...fs, statSync } };
+});
 
 // A person at a terminal who answers yes to "already exists and is not empty. Overwrite?".
 vi.mock("../utils/attendedTerminal.js", async (importOriginal) => ({
@@ -124,6 +136,20 @@ describe("init into a folder that already holds links", () => {
       expect(readFileSync(audio, "utf-8")).toBe("the audio");
     },
   );
+
+  it("copies the audio over a different file whose 64-bit file id rounds to the same number", async () => {
+    const audio = join(dir, "track.mp3");
+    writeFileSync(audio, "the audio");
+    writeFileSync(join(project, "track.mp3"), KEPT);
+    bigIds.set(audio, 2n ** 53n);
+    bigIds.set(join(project, "track.mp3"), 2n ** 53n + 1n);
+    try {
+      await runInit(["--audio", audio]);
+    } finally {
+      bigIds.clear();
+    }
+    expect(readFileSync(join(project, "track.mp3"), "utf-8")).toBe("the audio");
+  });
 
   it.skipIf(noSymlinks)(
     "refuses a template folder whose name here is a link to another folder",
