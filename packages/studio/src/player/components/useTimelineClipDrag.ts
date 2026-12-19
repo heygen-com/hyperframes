@@ -71,6 +71,8 @@ interface UseTimelineClipDragInput extends ClipDropOptions {
   trackOrderRef: React.RefObject<number[]>;
   trackInsertLayoutRef?: React.RefObject<TimelineTrackInsertLayout | undefined>;
   rowGeometryRef?: React.RefObject<TimelineRowGeometry>;
+  onGestureStart?: TimelineEditCallbacks["onGestureStart"];
+  onGestureEnd?: TimelineEditCallbacks["onGestureEnd"];
   onMoveElement?: TimelineEditCallbacks["onMoveElement"];
   onMoveElements?: TimelineEditCallbacks["onMoveElements"];
   onResizeElement?: (
@@ -104,6 +106,8 @@ export function useTimelineClipDrag({
   trackOrderRef,
   trackInsertLayoutRef,
   rowGeometryRef,
+  onGestureStart,
+  onGestureEnd,
   onMoveElement,
   onMoveElements,
   onResizeElement,
@@ -233,6 +237,16 @@ export function useTimelineClipDrag({
     };
     gestureSelectedKeysRef.current = new Set(usePlayerStore.getState().selectedElementIds);
   }, []);
+  const notifyGesture = useCallback(
+    (kind: "move" | "resize" | "keyboard") => {
+      if (!onGestureStart && !onGestureEnd) return;
+      // Snapshot the original selection so a mid-drag selection change cannot change the end event.
+      const gesture = { kind, clipIds: [...gestureSelectedKeysRef.current] };
+      lifecycleRef.current.finish = (cancelled) => onGestureEnd?.(gesture, cancelled);
+      onGestureStart?.(gesture);
+    },
+    [onGestureStart, onGestureEnd],
+  );
   const setDraggedClip = useCallback(
     (next: DraggedClipState | null) => {
       if (!next) {
@@ -247,9 +261,10 @@ export function useTimelineClipDrag({
         next.altKey === true,
         isLinkedSelectionOn(),
       );
+      notifyGesture(next.pointerId === null ? "keyboard" : "move");
       publishDraggedClip(next);
     },
-    [beginGesture, publishDraggedClip],
+    [beginGesture, notifyGesture, publishDraggedClip],
   );
   const setResizingClip = useCallback(
     (next: ResizingClipState | null) => {
@@ -270,9 +285,10 @@ export function useTimelineClipDrag({
         elementsRef.current,
         next.edge,
       );
+      notifyGesture("resize");
       publishResizingClip(next);
     },
-    [beginGesture, publishResizingClip],
+    [beginGesture, notifyGesture, publishResizingClip],
   );
 
   const blockedClipRef = useRef<BlockedClipState | null>(null);

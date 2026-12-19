@@ -49,7 +49,14 @@ export type TimelineLinkEdit =
   | { kind: "move-into-sync"; element: TimelineElement; start: number }
   | { kind: "slip-into-sync"; element: TimelineElement; mediaStart: number };
 
+export interface TimelineClipGesture {
+  kind: "move" | "resize" | "keyboard";
+  clipIds: readonly string[];
+}
+
 export interface TimelineEditCallbacks {
+  onGestureStart?: (gesture: TimelineClipGesture) => void;
+  onGestureEnd?: (gesture: TimelineClipGesture, cancelled: boolean) => void;
   onMoveElement?: (
     element: TimelineElement,
     updates: TimelineAtomicMoveUpdates,

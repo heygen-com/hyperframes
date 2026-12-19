@@ -23,6 +23,7 @@ export type TimelineGestureKind = "drag" | "resize";
 type TimelineGesturePhase = "active" | "committing" | "cancelled" | "complete";
 
 export interface TimelineGestureLifecycle {
+  finish?: (cancelled: boolean) => void;
   kind: TimelineGestureKind | null;
   phase: TimelineGesturePhase;
   pointerId: number | null;
@@ -179,6 +180,7 @@ export function mountTimelineClipDragGestureLifecycle({
     lifecycle.kind = null;
     lifecycle.pointerId = null;
     lifecycle.phase = "complete";
+    lifecycle.finish?.(true);
     return true;
   };
   cancelGestureRef.current = cancelGesture;
@@ -352,11 +354,15 @@ export function mountTimelineClipDragGestureLifecycle({
     stopClipDragAutoScrollRef.current();
     clearGestureProjection(true);
     releasePointerCapture(lifecycle.pointerId);
-    if (claimed === "ignored") lifecycle.phase = "complete";
+    if (claimed === "ignored") {
+      lifecycle.phase = "complete";
+      lifecycle.finish?.(true);
+    }
     return claimed;
   };
 
   const commitClaimedGesture = (gesture: TimelineGestureCommit) => {
+    const lifecycle = lifecycleRef.current;
     try {
       if (gesture.kind === "resize" && gesture.resize) {
         commitResizePointerUp(gesture.resize, gesture.groupResize);
@@ -364,10 +370,10 @@ export function mountTimelineClipDragGestureLifecycle({
         commitDragPointerUp(gesture.drag);
       }
     } finally {
-      const lifecycle = lifecycleRef.current;
       lifecycle.kind = null;
       lifecycle.pointerId = null;
       lifecycle.phase = "complete";
+      lifecycle.finish?.(false);
     }
   };
 

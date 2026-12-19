@@ -49,6 +49,8 @@ function mount(order = [0, 1, 2]) {
   const host = document.createElement("div");
   const root = createRoot(host);
   const onMoveElements = vi.fn();
+  const onGestureStart = vi.fn();
+  const onGestureEnd = vi.fn();
   const onBlockedEditAttempt = vi.fn();
   const trackOrderRef = { current: order };
   const trackInsertLayoutRef = { current: buildTimelineTrackInsertLayout(order, groups) };
@@ -69,6 +71,8 @@ function mount(order = [0, 1, 2]) {
       },
       onMoveElement: vi.fn(),
       onMoveElements,
+      onGestureStart,
+      onGestureEnd,
       onBlockedEditAttempt,
       setShowPopover: () => {},
       setRangeSelectionRef: { current: null },
@@ -85,6 +89,8 @@ function mount(order = [0, 1, 2]) {
     key,
     clip,
     onMoveElements,
+    onGestureStart,
+    onGestureEnd,
     onBlockedEditAttempt,
     root,
     elements,
@@ -98,6 +104,19 @@ function mount(order = [0, 1, 2]) {
     },
   };
 }
+
+it.each(["Escape", "Enter"])("pairs keyboard pickup with %s exactly once", (key) => {
+  const view = mount();
+  view.key(" ");
+  const gesture = { kind: "keyboard", clipIds: ["hero"] };
+  expect(view.onGestureStart).toHaveBeenCalledWith(gesture);
+  view.key("ArrowUp");
+  view.key(key);
+  act(() => view.root.unmount());
+  expect(view.onGestureStart).toHaveBeenCalledTimes(1);
+  expect(view.onGestureEnd).toHaveBeenCalledTimes(1);
+  expect(view.onGestureEnd).toHaveBeenCalledWith(gesture, key === "Escape");
+});
 
 function expectCanceledPickup(view: ReturnType<typeof mount>) {
   expect(view.drag).toBeNull();
