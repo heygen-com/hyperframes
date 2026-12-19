@@ -14,6 +14,7 @@ export type HyperframeLintFinding = {
   snippet?: string;
   /** Optional standalone entry that command-specific guidance can act on. */
   suggestedComposition?: string;
+  narrationLine?: string;
 };
 
 /**
