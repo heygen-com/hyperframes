@@ -353,3 +353,82 @@ describe.skipIf(!HAS_FFMPEG)(
     });
   },
 );
+
+describe("slicePcmS16Le48kToStereoWav when its output cannot be written", () => {
+  let dir: string;
+  let uncaught: unknown[];
+  const onUncaught = (error: unknown) => void uncaught.push(error);
+
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-wav-slice-fail-"));
+    uncaught = [];
+    process.on("uncaughtException", onUncaught);
+  });
+
+  afterAll(() => {
+    process.off("uncaughtException", onUncaught);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** A 48 kHz 16-bit mono WAV of `seconds` of a ramp. */
+  async function monoWav(name: string, seconds: number) {
+    const samples = Buffer.alloc(48_000 * seconds * 2);
+    for (let i = 0; i < samples.length / 2; i++) samples.writeInt16LE((i % 2000) - 1000, i * 2);
+    const path = join(dir, name);
+    writeFileSync(
+      path,
+      riff([
+        { id: "fmt ", body: pcmFmt(1, 48_000, 16) },
+        { id: "data", body: samples },
+      ]),
+    );
+    const info = await inspectPcmWavFile(path);
+    if (!info) throw new Error("fixture WAV not sliceable");
+    return { path, info };
+  }
+
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  // fails without the fix: the output stream had no error listener when its open failed, so the failure was an
+  // uncaught exception that ended the whole render server instead of this one slice.
+  it.each([
+    ["a file name past the file-system limit", () => join(dir, `${"a".repeat(300)}-trimmed.wav`)],
+    ["a missing parent folder", () => join(dir, "gone", "out.wav")],
+    ["a path that is a folder", () => dir],
+  ])("returns false for %s, with no uncaught error", async (_name, out) => {
+    const { path, info } = await monoWav("src.wav", 1);
+    await expect(slicePcmS16Le48kToStereoWav(info, path, out(), 0, 0.5)).resolves.toBe(false);
+    await settle();
+    expect(uncaught).toEqual([]);
+  });
+
+  it("does not start once its render is cancelled, and leaves no file", async () => {
+    const { path, info } = await monoWav("src-cancelled.wav", 1);
+    const out = join(dir, "cancelled.wav");
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      slicePcmS16Le48kToStereoWav(info, path, out, 0, 0.5, controller.signal),
+    ).resolves.toBe(false);
+    expect(() => readFileSync(out)).toThrow();
+  });
+
+  it("stops a copy cancelled midway, and leaves no file", async () => {
+    const { path, info } = await monoWav("src-long.wav", 20);
+    const out = join(dir, "midway.wav");
+    const controller = new AbortController();
+    const sliced = slicePcmS16Le48kToStereoWav(info, path, out, 0, 20, controller.signal);
+    setImmediate(() => controller.abort());
+    await expect(sliced).resolves.toBe(false);
+    await settle();
+    expect(() => readFileSync(out)).toThrow();
+    expect(uncaught).toEqual([]);
+  });
+
+  it("still writes a whole slice when nothing fails", async () => {
+    const { path, info } = await monoWav("src-ok.wav", 1);
+    const out = join(dir, "ok.wav");
+    await expect(slicePcmS16Le48kToStereoWav(info, path, out, 0, 0.5)).resolves.toBe(true);
+    expect(readFileSync(out).length).toBe(44 + 24_000 * 4);
+  });
+});

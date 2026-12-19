@@ -26,7 +26,7 @@ if (!endpoint) process.exit(0);
 const { address, token } = endpoint;
 const startDigest = envDigest(token, process.env);
 const exit = process.exit.bind(process);
-const idle = setTimeout(() => exit(0), idleMs);
+let idle: NodeJS.Timeout | undefined;
 registerRootExitRequester(exit);
 let listening = false;
 let served: Socket | undefined;
@@ -136,4 +136,11 @@ server.on("error", (error: NodeJS.ErrnoException) => {
 });
 
 listen();
-void prelaunchBrowserForCheck(checkArgs).catch(() => undefined);
+function startIdleWindowOnceChromeSettles(): void {
+  if (!served) idle = setTimeout(() => exit(0), idleMs);
+}
+
+void prelaunchBrowserForCheck(checkArgs)
+  .then((prelaunched) => prelaunched?.launched)
+  .catch(() => undefined)
+  .then(startIdleWindowOnceChromeSettles);

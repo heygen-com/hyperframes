@@ -1,12 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { canaryBucket, evaluateCanary, parseCanaryOverride, type CanaryInput } from "./canary.js";
 import { CANARIES, canaryEnvVar, findCanary, overdueCanaries } from "./canaryRegistry.js";
-import {
-  CANARY_FEATURE_PREFIX,
-  canaryFeatureKey,
-  canaryFeatureProperties,
-  canaryReasonKey,
-} from "./canary.js";
+import { canaryFeatureKey, canaryFeatureProperties, canaryReasonKey } from "./canary.js";
 
 const base = (over: Partial<CanaryInput> = {}): CanaryInput => ({
   feature: "test-feature",
@@ -347,7 +342,6 @@ describe("PostHog flag-shaped properties", () => {
     // app (e.g. `enable-chat-tab`). Without the `canary-` infix a canary named
     // after a real flag would fight it for the same property.
     expect(canaryFeatureKey("de-parallel-router")).toBe("$feature/canary-de-parallel-router");
-    expect(CANARY_FEATURE_PREFIX.startsWith("$feature/")).toBe(true);
   });
 
   it("emits every canary, not just enrolled ones", () => {
@@ -392,11 +386,9 @@ describe("canary reason property", () => {
   // which is the whole reason the reason gets its own key.
   it("never puts a reason inside the flag namespace", () => {
     const props = canaryFeatureProperties([{ name: "x", enabled: false, reason: "forced_off" }]);
-    for (const [key, value] of Object.entries(props)) {
-      if (key.startsWith(CANARY_FEATURE_PREFIX)) {
-        expect(value).toMatch(/^(true|false)$/);
-      }
-    }
+    const flagEntries = Object.entries(props).filter(([key]) => key.startsWith("$feature/"));
+    expect(flagEntries).toEqual([["$feature/canary-x", "false"]]);
+    expect(props["canary_reason_x"]).toBe("forced_off");
   });
 
   it("separates a forced override from a genuine cohort roll at the same value", () => {

@@ -5,6 +5,7 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
@@ -39,8 +40,10 @@ import { resolveHeadlessShellPath } from "./browserManager.js";
 import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
@@ -268,8 +271,13 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
+
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -441,7 +449,7 @@ export function withParallelWorkerDeadline<T>(
 ): Promise<T> {
   if (signal?.aborted) {
     promise.catch(() => {});
-    return Promise.reject(new Error("Parallel worker cancelled"));
+    return Promise.reject(new Error("Parallel worker cancelled", { cause: signal.reason }));
   }
   return new Promise<T>((resolve, reject) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -451,7 +459,7 @@ export function withParallelWorkerDeadline<T>(
     };
     const onAbort = () => {
       cleanup();
-      reject(new Error("Parallel worker cancelled"));
+      reject(new Error("Parallel worker cancelled", { cause: signal?.reason }));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     if (timeoutMs > 0) {
@@ -492,6 +500,23 @@ function resolveParallelWorkerTimeoutMs(enabled: boolean): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 30_000;
 }
 
+function createStepBoxReader(box: { current?: string }): () => string | undefined {
+  return () => box.current;
+}
+
+function createSessionStepReader(session: CaptureSession): {
+  readStep: () => string | undefined;
+  detach: () => void;
+} {
+  let active: CaptureSession | undefined = session;
+  return {
+    readStep: () => active?.captureStep,
+    detach: () => {
+      active = undefined;
+    },
+  };
+}
+
 // fallow-ignore-next-line complexity
 async function captureFrameRange(
   session: CaptureSession,
@@ -508,6 +533,7 @@ async function captureFrameRange(
   diagnosticFor: (phase: ParallelWorkerPhase, frameIndex?: number) => ParallelWorkerPhaseDiagnostic,
   onWorkerPhase: ((diagnostic: ParallelWorkerPhaseDiagnostic) => void) | undefined,
   onWorkerOperation?: (diagnostic: ParallelWorkerPhaseDiagnostic) => void,
+  readStep?: () => string | undefined,
 ): Promise<number> {
   let framesCaptured = 0;
   const outputOffset = task.outputFrameOffset ?? 0;
@@ -517,7 +543,7 @@ async function captureFrameRange(
     frameIndex: number,
     operation: () => Promise<T>,
   ): Promise<T> => {
-    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep: () => session.captureStep };
+    const diagnostic = { ...diagnosticFor(phase, frameIndex), readStep };
     if (framesCaptured === 0) onWorkerPhase?.(diagnostic);
     onWorkerOperation?.(diagnostic);
     return withParallelWorkerDeadline(operation(), diagnostic, phaseTimeoutMs, signal);
@@ -546,7 +572,7 @@ async function captureFrameRange(
     const dbgWin = 40 * stride;
     let prev: { idx: number; encodeResult: Promise<Buffer> } | null = null;
     for (const i of taskFrameIndices(task)) {
-      if (signal?.aborted) throw new Error("Parallel worker cancelled");
+      if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
       const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
       if (dbg && i < task.startFrame + dbgWin) {
         console.error(`[par:w${task.workerId}] +${Date.now() - dbgT0}ms produce ${i} start`);
@@ -594,7 +620,7 @@ async function captureFrameRange(
     return framesCaptured;
   }
   for (const i of taskFrameIndices(task)) {
-    if (signal?.aborted) throw new Error("Parallel worker cancelled");
+    if (signal?.aborted) throw new Error("Parallel worker cancelled", { cause: signal?.reason });
     const time = (i * captureOptions.fps.den) / captureOptions.fps.num;
     const fileFrameIdx = i - outputOffset;
 
@@ -724,7 +750,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };
@@ -810,6 +836,7 @@ async function executeWorkerTask(
   preparation?: SessionPreparation,
   onCaptureEnded?: () => void,
   dropToOneWorker?: () => boolean,
+  skipGpuCheck?: boolean,
 ): Promise<WorkerResult> {
   const startTime = Date.now();
   let framesCaptured = 0;
@@ -818,6 +845,7 @@ async function executeWorkerTask(
   if (!existsSync(task.outputDir)) mkdirSync(task.outputDir, { recursive: true });
 
   let session: CaptureSession | null = null;
+  let stepReader: ReturnType<typeof createSessionStepReader> | null = null;
   let perf: CapturePerfSummary | undefined;
   let captureMode: CaptureSession["captureMode"] | undefined;
   let frameCaptureMode: CaptureSession["captureMode"] | undefined;
@@ -880,34 +908,34 @@ async function executeWorkerTask(
       "browser_probe",
       async () => (await activeSession.browser?.version?.().catch(() => "unknown")) ?? "unknown",
     );
-    let initStep: string | undefined;
+    const initStep: { current?: string } = {};
     await runPhase(
       "session_init",
       async () => {
         // Worker-0-only SwiftShader assertion — see `shouldVerifyWorkerGpu` and #955.
-        if (shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
-          initStep = "GPU check";
+        if (!skipGpuCheck && shouldVerifyWorkerGpu(task.workerId, workerConfig)) {
+          initStep.current = "GPU check";
           await verifyWorkerGpu(activeSession.page, workerConfig, dropToOneWorker);
         }
-        initStep = "page load";
+        initStep.current = "page load";
         await initializeSession(activeSession);
         captureMode = activeSession.captureMode;
         launchCaptureMode = activeSession.launchCaptureMode;
         if (onLoaded) {
-          initStep = "memory fit";
+          initStep.current = "memory fit";
           await onLoaded(activeSession);
         }
         if (preparation) {
-          initStep = "session preparation";
+          initStep.current = "session preparation";
           await preparation.prepare(activeSession, task.workerId);
         }
         prepared = true;
         if (gate) {
-          initStep = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
+          initStep.current = task.workerId === 0 ? "verify gate" : "waiting for worker 0's check";
           await (task.workerId === 0 ? gate.verify(activeSession) : gate.wait());
         }
       },
-      () => initStep,
+      createStepBoxReader(initStep),
     );
     canvasDrawElement = activeSession.captureMode === "drawelement";
     gpuBackend = activeSession.gpuRenderer ?? "unknown";
@@ -915,6 +943,7 @@ async function executeWorkerTask(
       () =>
         `[par:w${task.workerId}] init done (mode=${session?.captureMode} workerEncode=${session?.workerEncodeEnabled === true})`,
     );
+    stepReader = createSessionStepReader(activeSession);
     framesCaptured = await captureFrameRange(
       activeSession,
       task,
@@ -929,6 +958,7 @@ async function executeWorkerTask(
       diagnosticFor,
       onWorkerPhase,
       onWorkerOperation,
+      stepReader.readStep,
     );
 
     await verifyDiskDrawElementSamples(activeSession, task, Boolean(onFrameBuffer));
@@ -986,6 +1016,7 @@ async function executeWorkerTask(
       failure,
     };
   } finally {
+    stepReader?.detach();
     onCaptureEnded?.();
     if (session) await closeCaptureSession(session).catch(() => {});
   }
@@ -1047,6 +1078,7 @@ export interface ParallelCaptureHooks {
   onSessionUnprepared?: (workerId: number) => void;
   /** Post-draw per-browser RSS already measured during calibration; allows launching workers in parallel. */
   knownBrowserRssMb?: number;
+  knownSoftwareGpuVerified?: boolean;
 }
 
 interface SessionPreparation {
@@ -1290,9 +1322,11 @@ function parallelKnownBrowserRssMb(
   hooks: ParallelCaptureHooks | undefined,
   config: Partial<EngineConfig> | undefined,
 ): number | undefined {
-  return !hooks?.verifyFirstSession && config?.allowNoWebGlFallback !== true
-    ? hooks?.knownBrowserRssMb
-    : undefined;
+  const needsWorker0GpuCheck =
+    config?.allowNoWebGlFallback === true &&
+    shouldVerifyWorkerGpu(0, config) &&
+    hooks?.knownSoftwareGpuVerified !== true;
+  return !hooks?.verifyFirstSession && !needsWorker0GpuCheck ? hooks?.knownBrowserRssMb : undefined;
 }
 
 export async function executeParallelCapture(
@@ -1318,32 +1352,24 @@ export async function executeParallelCapture(
 
   for (const task of tasks) workerProgress.set(task.workerId, 0);
 
+  const reportProgress = (
+    extra: { landedFrame?: LandedFrame; latestWorkerPhase?: ParallelWorkerPhaseDiagnostic } = {},
+  ) =>
+    onProgress?.({
+      totalFrames,
+      capturedFrames: Array.from(workerProgress.values()).reduce((a, b) => a + b, 0),
+      activeWorkers: tasks.length,
+      workerProgress: new Map(workerProgress),
+      ...extra,
+    });
   const onFrameCaptured = (workerId: number, _frameIndex: number, landedFrame?: LandedFrame) => {
     const current = workerProgress.get(workerId) || 0;
     workerProgress.set(workerId, current + 1);
-
-    if (onProgress) {
-      const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-      onProgress({
-        totalFrames,
-        capturedFrames,
-        activeWorkers: tasks.length,
-        workerProgress: new Map(workerProgress),
-        ...(landedFrame && { landedFrame }),
-      });
-    }
+    reportProgress(landedFrame && { landedFrame });
   };
   const onWorkerPhase = (diagnostic: ParallelWorkerPhaseDiagnostic) => {
     workerPhases.set(diagnostic.workerId, diagnostic);
-    if (!onProgress) return;
-    const capturedFrames = Array.from(workerProgress.values()).reduce((a, b) => a + b, 0);
-    onProgress({
-      totalFrames,
-      capturedFrames,
-      activeWorkers: tasks.length,
-      workerProgress: new Map(workerProgress),
-      latestWorkerPhase: diagnostic,
-    });
+    reportProgress({ latestWorkerPhase: diagnostic });
   };
 
   const parallel = tasks.length > 1;
@@ -1414,6 +1440,7 @@ export async function executeParallelCapture(
       () => watchMemory.release(task.workerId),
       // Worker 0 checks the GPU before its peers launch, so the pool can still shrink.
       () => tasks.length === 1 || shrinkTasks(tasks, 1),
+      hooks?.knownSoftwareGpuVerified === true,
     ).then((result) =>
       result.perf ? { ...result, perf: retainCapturePerf(collected, result.perf) } : result,
     );
@@ -1448,7 +1475,8 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
+    const causes = ownFailures(errors, workerSignal);
+    const errorMessages = formatPoolFailure(errors, causes);
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
@@ -1461,6 +1489,10 @@ export async function executeParallelCapture(
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
+      pageBusy:
+        !poolReason &&
+        causes.length > 0 &&
+        causes.every((result) => isPageBusyOnly(result.failure)),
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),

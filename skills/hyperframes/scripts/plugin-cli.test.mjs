@@ -456,6 +456,62 @@ for (const bundle of [
   });
 }
 
+// fails without the fix: a Claude Code source: "./skills" cache puts plugin.json two levels above
+// plugin-cli.mjs, so the launcher dropped its release pin and fell back to standalone mode.
+test(
+  "a Claude Code cache with plugin.json at the skills root keeps its CLI pin",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const base = realpathSync(mkdtempSync(join(tmpdir(), "hf-claude-skills-root-")));
+    t.after(() => rmSync(base, { recursive: true, force: true }));
+    const home = join(base, "home");
+    mkdirSync(home, { mode: 0o700 });
+    const root = join(home, ".claude/plugins/cache/hyperframes/hyperframes/1.2.3");
+    mkdirSync(join(root, ".claude-plugin"), { recursive: true });
+    mkdirSync(join(root, "hyperframes/scripts/lib"), { recursive: true });
+    writeFileSync(
+      join(root, ".claude-plugin/plugin.json"),
+      JSON.stringify({ name: "hyperframes", version: "1.2.3" }),
+    );
+    const launcher = join(root, "hyperframes/scripts/plugin-cli.mjs");
+    copyFileSync(new URL("./plugin-cli.mjs", import.meta.url), launcher);
+    for (const lib of ["main-module.mjs", "windows-exe-search.mjs"]) {
+      copyFileSync(
+        new URL(`./lib/${lib}`, import.meta.url),
+        join(root, "hyperframes/scripts/lib", lib),
+      );
+    }
+    const bin = join(base, "bin");
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(
+      join(bin, "npx"),
+      `#!${process.execPath}\nconst e=process.env;console.log(JSON.stringify({args:process.argv.slice(2),skip:e.HYPERFRAMES_SKIP_SKILLS,noUpdate:e.HYPERFRAMES_NO_UPDATE_CHECK,plugin:e.HYPERFRAMES_PLUGIN_VERSION,pkg:e.HYPERFRAMES_SKILL_PKG_VERSION}));`,
+      { mode: 0o755 },
+    );
+    for (const workRel of ["home", "home/work/project", "elsewhere"]) {
+      const cwd = join(base, workRel);
+      mkdirSync(cwd, { recursive: true });
+      const result = spawnSync(process.execPath, [launcher, "--version"], {
+        cwd,
+        encoding: "utf8",
+        env: runEnv(home, bin),
+      });
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(
+        JSON.parse(result.stdout),
+        {
+          args: ["--yes", "hyperframes@1.2.3", "--version"],
+          skip: "1",
+          noUpdate: "1",
+          plugin: "1.2.3",
+          pkg: "1.2.3",
+        },
+        workRel,
+      );
+    }
+  },
+);
+
 // fails without the fix: a manifest beside a project-level skills install pinned an old CLI and
 // turned off update checks and standalone skill refreshes.
 for (const [layout, bundle, workDir] of [
@@ -466,7 +522,12 @@ for (const [layout, bundle, workDir] of [
   ["the project's skills folder, run from a subfolder", "user project", "user project/sub"],
   ["a monorepo package, run from the monorepo", "user project/packages/video", "user project"],
 ]) {
-  for (const manifest of ["plugin.json", ".claude-plugin/plugin.json", "gemini-extension.json"]) {
+  for (const manifest of [
+    "plugin.json",
+    ".claude-plugin/plugin.json",
+    "skills/.claude-plugin/plugin.json",
+    "gemini-extension.json",
+  ]) {
     test(
       `a ${manifest} beside skills in ${layout} leaves the call as it is without one`,
       { skip: process.platform === "win32" },

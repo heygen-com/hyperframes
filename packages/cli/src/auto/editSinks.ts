@@ -92,14 +92,26 @@ const TWEEN_KEYS = words(
   "duration delay ease repeat repeatDelay repeatRefresh yoyo yoyoEase stagger overwrite immediateRender paused " +
     "reversed runBackwards lazy id callbackScope inherit onStart onComplete onUpdate onRepeat onReverseComplete " +
     "onInterrupt onStartParams onCompleteParams onUpdateParams onRepeatParams onReverseCompleteParams " +
-    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr",
+    "smoothChildTiming autoRemoveChildren modifiers snap motionPath scrollTrigger clearProps attr easeEach data parent " +
+    "stringFilter autoRevert easeReverse",
 );
+
+export const gsapKey = (name: string): boolean => TWEEN_KEYS.has(name);
 
 const TWEEN_NESTED = words("css startAt defaults keyframes");
 
 /** A key whose value is itself a list of a tween's properties: its css, its start, or one of its keyframes. */
-export const nestedKey = (name: string): boolean =>
-  TWEEN_NESTED.has(name) || /^\d+(\.\d+)?%$/.test(name);
+const nestedKey = (name: string): boolean => TWEEN_NESTED.has(name) || /^\d+(\.\d+)?%$/.test(name);
+
+const FRAME_OWN = words("ease easeEach");
+
+const listed = (value: unknown) => isAst(value) && value.type === "ArrayExpression";
+
+export const holdsTweenVars = (name: string, value: unknown, frames: boolean): boolean =>
+  frames ? name !== "" && !FRAME_OWN.has(name) && !listed(value) : nestedKey(name);
+
+export const framesWithin = (name: string, frames: boolean): boolean =>
+  !frames && name === "keyframes";
 
 export const styleSink = (name: string): boolean => !TWEEN_KEYS.has(name) && !quietCss(name);
 
@@ -173,28 +185,29 @@ function setterSink(call: Call, raw: unknown[], into: Sunk): boolean {
 
 const keyOf = (one: Ast) => (one.type === "Property" && !one.computed ? nameOf(one.key) : null);
 
-function entrySinks(one: Ast, into: Sunk): void {
+function entrySinks(one: Ast, into: Sunk, frames: boolean): void {
   const name = keyOf(one);
   if (name === null) into.values.push(one.type === "Property" ? one.value : one);
-  else if (nestedKey(name)) nestedSinks(one.value, into);
+  else if (holdsTweenVars(name, one.value, frames))
+    nestedSinks(one.value, into, framesWithin(name, frames));
   else if (name === "attr" || styleSink(name)) into.values.push(one.value);
 }
 
-function varsSinks(vars: Ast, into: Sunk): void {
-  for (const one of vars.properties as Ast[]) entrySinks(one, into);
+function varsSinks(vars: Ast, into: Sunk, frames = false): void {
+  for (const one of vars.properties as Ast[]) entrySinks(one, into, frames);
 }
 
-const NESTED: Record<string, (node: Ast, into: Sunk) => void> = {
+const NESTED: Record<string, (node: Ast, into: Sunk, frames: boolean) => void> = {
   ObjectExpression: varsSinks,
   ArrayExpression: (node, into) => {
-    for (const one of node.elements as unknown[]) nestedSinks(one, into);
+    for (const one of node.elements as unknown[]) nestedSinks(one, into, false);
   },
 };
 
-function nestedSinks(value: unknown, into: Sunk): void {
+function nestedSinks(value: unknown, into: Sunk, frames: boolean): void {
   if (!isAst(value)) return;
   const nested = NESTED[value.type];
-  if (nested) nested(value, into);
+  if (nested) nested(value, into, frames);
   else into.values.push(value);
 }
 

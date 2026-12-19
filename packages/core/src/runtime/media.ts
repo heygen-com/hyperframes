@@ -4,12 +4,23 @@ import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime, startsSoundOnlyInsideATap } from "./mediaClock";
+import {
+  hasKeptSeek,
+  isWebKit,
+  mediaElementTime,
+  seekMediaElement,
+  startsSoundOnlyInsideATap,
+} from "./mediaClock";
 import { sameInstant } from "../clipFacts";
 import { interpolateVolumeGain } from "./mediaVolumeEnvelope.js";
 import { elementVolumeLaneGain } from "./audioAutomationVolume.js";
 import { fadeGain, NO_FADES, readElementFades } from "../audioFade.js";
-import { readElementPlaybackRate, readElementRateSpec, readMediaStart } from "./playbackRate.js";
+import {
+  parseStrictFiniteTimingNumber,
+  readElementPlaybackRate,
+  readElementRateSpec,
+  readMediaStart,
+} from "./playbackRate.js";
 import { rateAt, sourceTimeAt, timeAtSourceTime } from "../speedRamp.js";
 import type { RuntimeMediaClip } from "./types.js";
 import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
@@ -203,6 +214,8 @@ const lastOffset = new WeakMap<HTMLMediaElement, number>();
 // also covers play/pause and rate changes, a decrease here identifies an actual
 // backward transport seek within an audio clip.
 const lastRelativeTime = new WeakMap<HTMLMediaElement, number>();
+let lastPlayheadSeconds = 0;
+const lastClipWindow = new WeakMap<HTMLMediaElement, { start: number; end: number }>();
 
 const strictDriftSamples = new WeakMap<HTMLMediaElement, number>();
 
@@ -265,6 +278,25 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
   if (!firstPlayAskedAt.has(el)) {
     firstPlayAskedAt.set(el, el.readyState > MEDIA_HAVE_METADATA ? null : performance.now());
   }
+}
+
+const fileOf = (el: HTMLMediaElement): string => el.src || el.currentSrc;
+const refusals = new WeakMap<HTMLMediaElement, { file: string; stopped: boolean }>();
+
+function noteRefusal(el: HTMLMediaElement): void {
+  firstPlayAskedAt.delete(el);
+  if (!startsSoundOnlyInsideATap() || refusals.get(el)?.file === fileOf(el)) return;
+  if (!refusals.has(el)) el.addEventListener("playing", () => refusals.delete(el), { once: true });
+  refusals.set(el, { file: fileOf(el), stopped: false });
+}
+
+// iOS loads no more of a clip it refused to start, so a film held for its data waits for nothing. Once true it
+// stays true until the clip plays: holding again as it loads would pause the player's copy, and iOS refuses again.
+export function stoppedByRefusal(el: HTMLMediaElement): boolean {
+  const refusal = refusals.get(el);
+  if (!refusal || refusal.file !== fileOf(el)) return false;
+  refusal.stopped ||= el.networkState === MEDIA_NETWORK_IDLE;
+  return refusal.stopped;
 }
 
 type Stall = "after its header" | "never started";
@@ -353,6 +385,32 @@ export function sourceTimeAtPlayhead(el: HTMLMediaElement): number | undefined {
   return lastRelativeTime.get(el);
 }
 
+/** The playhead time of the latest media sync tick, in seconds. */
+export function playheadSeconds(): number {
+  return lastPlayheadSeconds;
+}
+
+type MediaStartWindow = Window & {
+  __hfResolveMediaStartSeconds?: (element: Element) => number;
+};
+
+/** Where `el` starts on the composition timeline, in seconds. */
+export function clipStartSeconds(el: HTMLMediaElement): number {
+  const synced = lastClipWindow.get(el);
+  if (synced !== undefined) return synced.start;
+  const resolved =
+    typeof window !== "undefined"
+      ? (window as MediaStartWindow).__hfResolveMediaStartSeconds?.(el)
+      : undefined;
+  if (resolved !== undefined && Number.isFinite(resolved)) return resolved;
+  return parseStrictFiniteTimingNumber(el.getAttribute("data-start")) ?? 0;
+}
+
+/** Where `el` ends on the composition timeline from the latest sync tick, or undefined when unknown. */
+export function clipEndSeconds(el: HTMLMediaElement): number | undefined {
+  return lastClipWindow.get(el)?.end;
+}
+
 /** Test-only seam: whether any per-source sync state is still tracked for `el`. */
 export function hasMediaSyncStateForTest(el: HTMLMediaElement): boolean {
   return (
@@ -366,6 +424,14 @@ export function hasMediaSyncStateForTest(el: HTMLMediaElement): boolean {
 }
 
 export const MEDIA_PRESEEK_SECONDS = 1.5;
+
+function isBufferedAt(el: HTMLMediaElement, time: number): boolean {
+  const buffered = el.buffered;
+  for (let i = 0; i < buffered.length; i++) {
+    if (time >= buffered.start(i) && time <= buffered.end(i)) return true;
+  }
+  return false;
+}
 
 export function mediaSourceTimeAt(clip: RuntimeMediaClip, timeSeconds: number): number {
   const elapsed = Math.max(0, Math.min(timeSeconds, clip.end) - (clip.origin ?? clip.start));
@@ -398,10 +464,11 @@ function prepareUpcomingMedia(
     return;
   const target = mediaSourceTimeAt(clip, clip.start);
   if (!Number.isFinite(target) || target < 0 || Math.abs(el.currentTime - target) <= 0.001) return;
+  if (!isBufferedAt(el, mediaElementTime(target))) return;
   try {
     // A trimmed clip seeked as it opens shows no frame and plays late, then is seeked again while it sounds.
     // Hidden preparation must not hold the visible-frame seek barrier.
-    el.currentTime = mediaElementTime(target);
+    seekMediaElement(el, target);
   } catch (err) {
     swallow("runtime.media.preseek", err);
   }
@@ -556,10 +623,12 @@ export function syncRuntimeMedia(params: {
   getCompositionDuration: () => number;
 }): void {
   const forceMuteAll = !!(params.outputMuted || params.userMuted);
+  lastPlayheadSeconds = params.timeSeconds;
   const startWeight = playheadWasRunning ? 1 : 0.5;
   playheadWasRunning = params.playing && params.clockAdvancing !== false;
   for (const clip of params.clips) {
     const { el } = clip;
+    lastClipWindow.set(el, { start: clip.start, end: clip.end });
     if (!el.isConnected) continue;
     dropSilentAudioTrack(el);
     const clipRate = clip.rate ?? clip.playbackRate;
@@ -613,6 +682,7 @@ export function syncRuntimeMedia(params: {
       (!el.ended || clip.loop || isHeldVideoTail || canSeekEndedMediaBackward);
     if (isActive) {
       lastRelativeTime.set(el, relTime);
+      if (hasKeptSeek(el)) seekMediaElement(el, relTime);
       const userVol = clampVolume(params.userVolume ?? 1);
       const fallbackAuthorVolume = clampAudioGain(clip.volume ?? 1);
       const previousRuntimeVolume = lastRuntimeAppliedVolume.get(el);
@@ -870,19 +940,20 @@ export function syncRuntimeMedia(params: {
         // only exists during render).
         const skipForInjectedVideo = el.tagName === "VIDEO" && !!findInjectedRenderFrame(el);
         if (!skipForInjectedVideo) {
+          let moved = true;
           try {
-            el.currentTime = mediaElementTime(relTime);
+            moved = seekMediaElement(el, relTime);
           } catch (err) {
             swallow("runtime.media.site2", err);
           }
           if (isHeldVideoTail)
             heldTailSeekedTo.set(el, { target: relTime, landed: el.currentTime });
           else heldTailSeekedTo.delete(el);
-          if (Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
+          if (moved && Math.abs(el.currentTime - relTime) > 0.5 && !seekLoadRetried.has(el)) {
             seekLoadRetried.add(el);
             runtimeLoad(el);
             try {
-              el.currentTime = mediaElementTime(relTime);
+              seekMediaElement(el, relTime);
             } catch (err) {
               swallow("runtime.media.site3", err);
             }
@@ -941,7 +1012,7 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            firstPlayAskedAt.delete(el);
+            noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

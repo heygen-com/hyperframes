@@ -1,6 +1,10 @@
 import { delimiter, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
-import { trustedPathDirs } from "@hyperframes/parsers/ff-binaries";
+import {
+  pathBeforeTrustFilter,
+  rememberPathBeforeTrustFilter,
+  trustedPathDirs,
+} from "@hyperframes/parsers/ff-binaries";
 
 const neverCreatedPathFolder = () =>
   fileURLToPath(new URL("no-trusted-path-folder", import.meta.url));
@@ -37,11 +41,10 @@ export function searchOnlyTrustedFolders(
   skipWorkingDirectoryInExeSearch(env, platform);
 }
 
-const pathKeyAtStart = keyOf(process.env, "PATH");
-const PATH_AT_START = (pathKeyAtStart && process.env[pathKeyAtStart]) || "";
-
 export function originalPath(): string {
-  return PATH_AT_START;
+  return pathBeforeTrustFilter();
 }
 
+const pathKeyAtStart = keyOf(process.env, "PATH");
+rememberPathBeforeTrustFilter((pathKeyAtStart && process.env[pathKeyAtStart]) || "");
 searchOnlyTrustedFolders();

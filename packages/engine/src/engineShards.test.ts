@@ -17,6 +17,12 @@ describe("engineShards", () => {
       const load2 = s2.reduce((sum, e) => sum + engineSeconds(e.id), 0);
       expect(Math.abs(load1 - load2)).toBeLessThan(10);
     }
+
+    const u1 = new Set(packByMeasuredTime(unit, 1, 2, (e) => engineSeconds(e.id)).map((e) => e.id));
+    expect(
+      u1.has("src/services/videoFrameExtractor.vfr.test.ts") !==
+        u1.has("src/services/audioFxRender.test.ts"),
+    ).toBe(true);
   });
 
   it("defaults unmeasured files to the median rather than the slowest file", () => {

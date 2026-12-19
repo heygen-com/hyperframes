@@ -7,6 +7,7 @@ export type {
   PreviewShape,
   PreviewSizeBuckets,
   PreviewStuckCause,
+  PreviewUnheardCause,
   PreviewTiming,
   PreviewTrouble,
   RuntimeSeekOptions,
@@ -319,6 +320,7 @@ export {
   HEAVY_BITRATE,
   HEAVY_PIXEL_SHARE,
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   formatProxyPriorityHeader,
@@ -326,6 +328,7 @@ export {
   type ProxyPriorityHint,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  PREVIEW_PROXY_REV_HEADER,
   PREVIEW_PROXY_STILL_PARAM,
   PREVIEW_QUALITY_LEVELS,
   formatPreviewProxyBox,
@@ -410,7 +413,7 @@ export { formatRenderOutputTimestamp } from "./utils/renderOutputTimestamp.js";
 
 // Runtime helpers (composition-side)
 export { getVariables } from "./runtime/getVariables.js";
-export { SCENE_CALLBACK_ERROR_PREFIX } from "./runtime/diagnostics.js";
+export { hasFrameLocation, SCENE_CALLBACK_ERROR_PREFIX } from "./runtime/diagnostics.js";
 export {
   parseStartExpression,
   parseNumeric,
@@ -531,4 +534,5 @@ export {
   type MotionBlurFingerprint,
   type MotionBlurFingerprintField,
 } from "./motionBlurFingerprint.js";
-export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { terminalFailure, terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { HF_PAGE_PROGRESS_BINDING } from "./pageProgress.js";

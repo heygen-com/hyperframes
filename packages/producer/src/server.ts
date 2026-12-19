@@ -14,6 +14,7 @@
  *   GET  /outputs/:token — download rendered MP4
  */
 
+import { answerFailedRoute, responseBody } from "@hyperframes/core/failed-response";
 import {
   isExpectedOutputDimensions,
   type ExpectedOutputDimensions,
@@ -1210,7 +1211,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
     const body = createReadStream("", { fd });
     // Removed once read to the end; a read that stops early leaves it until the token expires.
     if (artifact.serverNamed) body.once("end", () => store.forget(token));
-    return new Response(body as unknown as ReadableStream, {
+    return new Response(responseBody(body), {
       headers: {
         "content-type": "video/mp4",
         "content-length": String(size),
@@ -1312,6 +1313,7 @@ function isDisallowedBrowserHost(c: Context, allowed: ReadonlySet<string>): bool
  */
 export function createProducerApp(options: HandlerOptions = {}): Hono {
   const app = new Hono();
+  app.onError(answerFailedRoute);
   const handlers = createRenderHandlers({
     ...options,
     confineRequests: options.confineRequests ?? true,

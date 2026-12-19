@@ -295,21 +295,22 @@ describe("openProjectHistory: reopen, ownership, and budget", () => {
       "c.html": "c1",
     });
     await history.close();
-    // A file's change time is its ctime, which only the clock sets: the writes are spaced in real time.
-    const lastWriteAt = Date.now();
-    await pause(300);
-    write("a.html", "2");
-    await pause(300);
-    write("b.html", "2"); // 600 ms after the window's last write, but 300 ms after a.html: still the window's
-    await pause(700);
-    write("c.html", "2"); // 700 ms without a write: the window had ended
+    // A write's time is max(mtime, ctime): mtimes an hour ahead and whole seconds apart outlast any coarse timestamp.
+    const lastWriteAt = (Math.ceil(Date.now() / 1000) + 3600) * 1000;
+    const writeAt = (path: string, at: number) => {
+      write(path, "2");
+      utimesSync(join(projectDir, path), at / 1000, at / 1000);
+    };
+    writeAt("a.html", lastWriteAt + 3_000);
+    writeAt("b.html", lastWriteAt + 6_000); // 6 s after the window's last write but 3 s after a.html: the window's
+    writeAt("c.html", lastWriteAt + 13_000); // 7 s without a write: the window had ended
     const closedWindow = {
       ...{ id: "turn-1", who: agent, label: "Turn", startedAt: 1, lastWriteAt },
       lastWriteFileTime: lastWriteAt,
     };
 
     const reopened = await open(projectDir, historyRoot, {
-      closedWindow: { ...closedWindow, idleMs: 400 },
+      closedWindow: { ...closedWindow, idleMs: 4_000 },
     });
     const [turn, outside] = reopened.list();
     expect([turn, outside].map((entry) => entry?.files.map((file) => file.path))).toEqual([

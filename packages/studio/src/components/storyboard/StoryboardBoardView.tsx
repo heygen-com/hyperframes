@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { trackStudioEvent } from "../../utils/studioTelemetry";
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { OpenInDesktopButton } from "../OpenInDesktopButton";
 import { ApproveBoardButton } from "./ApproveBoardButton";
 import { Button, cn } from "../ui";
@@ -243,7 +244,8 @@ function OpenFrame({
   const onKey = useCallback(
     (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      if (target?.closest("input, textarea, [contenteditable='true']")) return;
+      if (target?.closest("input, textarea, [contenteditable='true']") || isModalDialogOpen())
+        return;
       if (e.key === "ArrowLeft") onStep(index - 1);
       else if (e.key === "ArrowRight") onStep(index + 1);
       else if (e.key === "Escape") onClose();

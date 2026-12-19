@@ -1,6 +1,8 @@
+import { timeAtSourceTime } from "@hyperframes/core/speed-ramp";
 import { resolveTimelineMove, resolveTimelineResize } from "./timelineEditing";
 import {
   applyClipStartTrimDelta,
+  clipRateSpec,
   clipStartTrimDeltaBounds,
   resolveTimelineMinDuration,
 } from "./timelineGroupEditing";
@@ -353,8 +355,10 @@ export function computeResizePreview(
     limitingSourceDuration != null
       ? Math.max(
           0,
-          (limitingSourceDuration - (resize.element.playbackStart ?? 0)) /
-            Math.max(resize.element.playbackRate ?? 1, 0.1),
+          timeAtSourceTime(
+            clipRateSpec(resize.element),
+            limitingSourceDuration - (resize.element.playbackStart ?? 0),
+          ),
         )
       : Number.POSITIVE_INFINITY;
   const normalizedTag = resize.element.tag.toLowerCase();
@@ -373,28 +377,18 @@ export function computeResizePreview(
   const growthLimit = Math.min(resize.element.start + sourceRemaining, video?.end ?? Infinity);
   const currentEnd = resize.element.start + resize.element.duration;
   const maxEnd = Math.max(currentEnd, growthLimit);
-  const playbackStart =
-    resize.edge === "start" && canSeedPlaybackStart
-      ? (resize.element.playbackStart ?? 0)
-      : resize.element.playbackStart;
-  const startFloor =
-    resize.element.start +
-    clipStartTrimDeltaBounds(
-      { ...resize.element, playbackStart },
-      minStart,
-      resolveTimelineMinDuration(),
-    ).minDelta;
+  const clip = {
+    start: resize.element.start,
+    duration: resize.element.duration,
+    playbackStart:
+      resize.edge === "start" && canSeedPlaybackStart
+        ? (resize.element.playbackStart ?? 0)
+        : resize.element.playbackStart,
+    playbackRate: resize.element.playbackRate,
+    automation: resize.element.automation,
+  };
   let nextResize = resolveTimelineResize(
-    {
-      start: resize.element.start,
-      duration: resize.element.duration,
-      originClientX: resize.originClientX,
-      pixelsPerSecond: pps,
-      minStart,
-      maxEnd,
-      playbackStart,
-      playbackRate: resize.element.playbackRate,
-    },
+    { ...clip, originClientX: resize.originClientX, pixelsPerSecond: pps, minStart, maxEnd },
     resize.edge,
     effectiveClientX,
   );
@@ -435,9 +429,10 @@ export function computeResizePreview(
       snapSecs,
       gridStep,
     );
-    const clip = { ...nextResize, playbackRate: resize.element.playbackRate };
-    const delta = snapped - nextResize.start;
+    const delta = snapped - clip.start;
     const bounds = clipStartTrimDeltaBounds(clip, minStart, resolveTimelineMinDuration());
+    const startFloor = clip.start + bounds.minDelta;
+    // A limit the pointer has reached wins over a snap back short of it.
     const atLimit =
       effectiveClientX < resize.originClientX &&
       nextResize.start <= startFloor + 0.01 + 1e-6 &&

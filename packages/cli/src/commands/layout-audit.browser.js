@@ -185,16 +185,17 @@
 
   function paintsAnyProbePoint(element, rect) {
     // Probe resolution intentionally treats edge strips narrower than the
-    // nearest probe point as clipped away. That avoids noisy reports for
-    // typewriter pre-reveal states; if a real visible-strip bug appears, add
-    // edge probes here before widening the audit surface.
+    // nearest probe point as clipped away. Use elementsFromPoint when available
+    // so transparent overlays above a revealed clip-path element do not hide it.
     for (const fx of CLIP_PROBE_COLS) {
       for (const fy of CLIP_PROBE_ROWS) {
-        const hit = document.elementFromPoint(
-          rect.left + rect.width * fx,
-          rect.top + rect.height * fy,
-        );
-        if (hit === element || element.contains(hit)) return true;
+        const x = rect.left + rect.width * fx;
+        const y = rect.top + rect.height * fy;
+        const hits =
+          typeof document.elementsFromPoint === "function"
+            ? document.elementsFromPoint(x, y)
+            : [document.elementFromPoint(x, y)];
+        if (hits.some((hit) => hit === element || element.contains(hit))) return true;
       }
     }
     return false;
@@ -347,11 +348,61 @@
     return cropToPainted(element, textClientRects(element, directOnly).map(toRect));
   }
 
+  function establishesFixedContainingBlock(style) {
+    const hasProp = (value) => Boolean(value) && value !== "none";
+    if (
+      hasProp(style.transform) ||
+      hasProp(style.translate) ||
+      hasProp(style.rotate) ||
+      hasProp(style.scale) ||
+      hasProp(style.perspective) ||
+      hasProp(style.filter) ||
+      hasProp(style.backdropFilter || style.webkitBackdropFilter)
+    ) {
+      return true;
+    }
+    if (/\b(paint|layout|strict|content)\b/.test(style.contain || "")) return true;
+    if (
+      /\b(transform|translate|rotate|scale|perspective|filter|backdrop-filter)\b/.test(
+        style.willChange || "",
+      )
+    ) {
+      return true;
+    }
+    return style.containerType === "size" || style.containerType === "inline-size";
+  }
+
+  function containingBlockOf(element, style) {
+    const pos = style.position;
+    let anc = element.parentElement;
+    if (pos !== "absolute" && pos !== "fixed") return anc;
+    while (anc && anc !== document.documentElement) {
+      const acs = getComputedStyle(anc);
+      if (pos === "absolute" && acs.position && acs.position !== "static") return anc;
+      if (establishesFixedContainingBlock(acs)) return anc;
+      anc = anc.parentElement;
+    }
+    return null;
+  }
+
+  function overflowClippingAncestors(element) {
+    const ancestors = new Set();
+    let cur = element;
+    while (cur) {
+      const cb = containingBlockOf(cur, getComputedStyle(cur));
+      if (!cb) break;
+      ancestors.add(cb);
+      cur = cb;
+    }
+    return ancestors;
+  }
+
   function cropToPainted(element, rects) {
+    const overflowClippers = overflowClippingAncestors(element);
     for (let node = element; node && rects.length > 0; node = node.parentElement) {
       const style = getComputedStyle(node);
       const regions = [
-        node === element ? null : overflowRegion(node, style),
+        overflowClippers.has(node) ? overflowRegion(node, style) : null,
         clipPathRegion(node, style),
         maskRegion(node, style),
       ].filter(Boolean);
@@ -908,6 +959,12 @@
     return Array.from(element.children).some(isNowrapTextChild);
   }
 
+  // An absolute child is sized by its own text, so a shrink-to-fit container is not an edge it can overflow.
+  function isAbsoluteOrFixed(element) {
+    const position = getComputedStyle(element).position;
+    return position === "absolute" || position === "fixed";
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -928,6 +985,7 @@
       for (const child of Array.from(container.children)) {
         if (!isVisibleElement(child) || hasAllowOverflowFlag(child)) continue;
         if (!checksEveryChild && !isNowrapTextChild(child)) continue;
+        if (!checksEveryChild && isAbsoluteOrFixed(child)) continue;
         const childRect = toRect(child.getBoundingClientRect());
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
@@ -1511,7 +1569,17 @@
 
   // "opaque" keeps a video's whole box occluding; "matte" judges each point by the decoded
   // frame's alpha; "unread" falls back to opaque and is reported, never guessed.
+  // check draws some videos from FFmpeg: Chrome holds no frame of them, their size is known and none is see-through.
+  function heldFrameSize(video) {
+    return window.__hyperframesHeldVideos?.[window.__hfMediaId?.(video) || video.id];
+  }
+
   function readVideoAlphaFrame(video) {
+    const held = heldFrameSize(video);
+    if (held)
+      return paintedSourceMapping(video, held.width, held.height)
+        ? { kind: "opaque" }
+        : unreadVideoFrame("it is rotated, skewed or transformed in 3D");
     if (video.seeking) return unreadVideoFrame("the seek had not landed");
     if (video.readyState < 2) return unreadVideoFrame("no frame was decoded at this time");
     if (!video.videoWidth || !video.videoHeight)
@@ -2078,14 +2146,15 @@
   function occludedTextIssue(element, time, proseCoverageFloor, matteResults) {
     if (hasAllowOcclusionFlag(element)) return null;
     if (!hasVisibleTextInk(element)) return null;
-    const textRect = textRectFor(element, true);
+    const rawRects = textClientRects(element, true).map(toRect);
+    const fallbackRect = rawRects.length === 0 ? textRectFor(element, true) : null;
+    const sourceRects = rawRects.length > 0 ? rawRects : fallbackRect ? [fallbackRect] : [];
+    if (sourceRects.length === 0) return null;
+    const textRects = cropToPainted(element, sourceRects);
+    const textRect = unionRects(textRects);
     if (!textRect) return null;
-    const textRects = textClientRects(element, true);
     const text = textContentFor(element, true);
-    const { occluder, coveredFraction, mattes } = occlusionCoverage(
-      element,
-      textRects.length > 0 ? textRects : [textRect],
-    );
+    const { occluder, coveredFraction, mattes } = occlusionCoverage(element, textRects);
     if (!occluder) return null;
     if (mattes.length > 0) {
       const result = matteOcclusionIssue(element, time, textRect, text, occluder, mattes);
@@ -2182,7 +2251,8 @@
   // Where the video's whole frame lands after object-fit and object-position (it can spill past
   // the element's box, which crops it), and the part of the box the canvas shows.
   function videoPlacement(video, rootRect) {
-    const mapping = paintedSourceMapping(video, video.videoWidth, video.videoHeight);
+    const size = heldFrameSize(video) ?? { width: video.videoWidth, height: video.videoHeight };
+    const mapping = paintedSourceMapping(video, size.width, size.height);
     if (!mapping) return null;
     const { rect, offsets, paintedWidth, paintedHeight } = mapping;
     const left = Math.max(rect.left, rootRect.left);
@@ -2296,13 +2366,15 @@
   function canvasCoveredIssue(root, rootRect, elements, time) {
     for (const cover of elements) {
       if (cover === root || hasAllowOcclusionFlag(cover) || !spansCanvas(cover, rootRect)) continue;
+      if (isBuried(cover, rootRect)) continue;
       // A buried backdrop is not a lost clip: full-frame b-roll over a background is the film.
       const beneath = elements.filter(
         (element) =>
           element !== cover &&
           !element.contains(cover) &&
           paintsOwnContent(element) &&
-          !spansCanvas(element, rootRect),
+          !spansCanvas(element, rootRect) &&
+          onCanvasRect(element, rootRect) !== null,
       );
       if (
         beneath.length === 0 ||
@@ -3167,17 +3239,39 @@
   function addTextToBlock(blocks, block, element, textRect) {
     const rect = textRect(element);
     if (!rect) return;
-    const entry = blocks.get(block) ?? { rects: [], texts: [] };
+    const entry = blocks.get(block) ?? { rects: [], owners: new Set() };
     entry.rects.push(rect);
-    entry.texts.push(textContentFor(element, true));
+    entry.owners.add(element);
     blocks.set(block, entry);
+  }
+
+  function textInReadingOrder(block, owners) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let text = "";
+    let lastOwner = null;
+    let lineBroken = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        if (breaksLine(node)) lineBroken = true;
+        continue;
+      }
+      const owner = node.parentElement;
+      if (!owners.has(owner) || !/\S/.test(node.textContent || "")) continue;
+      const sameRun =
+        !lineBroken && lastOwner && (lastOwner.contains(owner) || owner.contains(lastOwner));
+      if (lastOwner && !sameRun) text += " ";
+      text += node.textContent;
+      lastOwner = owner;
+      lineBroken = false;
+    }
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function blockCandidates(blocks) {
     return Array.from(blocks, ([block, entry]) => ({
       kind: "block",
       tag: block.tagName.toLowerCase(),
-      text: entry.texts.join(" "),
+      text: textInReadingOrder(block, entry.owners),
       rect: unionRects(entry.rects),
       elementRect: toRect(block.getBoundingClientRect()),
       ...candidateAnchor(block),
@@ -3210,13 +3304,20 @@
     const blocks = new Map();
     const textRect = (element) =>
       painted ? unionRects(visibleTextClientRects(element, true)) : textRectFor(element, true);
+    const blockTextRect = (element) => {
+      const visible = unionRects(visibleTextClientRects(element, true));
+      if (visible) return visible;
+      if (textClientRects(element, true).length > 0) return null;
+      const fallback = textRectFor(element, true);
+      return fallback ? unionRects(cropToPainted(element, [fallback])) : null;
+    };
     for (const element of Array.from(document.querySelectorAll("body *"))) {
       const captionStage = element.closest(CAPTION_STAGES);
       if (captionStage && !includeBlocks) continue;
       const probe = painted && !FRAME_MEDIA_TAGS.has(element.tagName.toUpperCase());
       if (!isVisibleElement(element, 0.05, probe)) continue;
       if (includeBlocks && hasOwnTextCandidate(element, true) && !hasAllowSafeZoneFlag(element)) {
-        addTextToBlock(blocks, captionStage || readingBlock(element, root), element, textRect);
+        addTextToBlock(blocks, captionStage || readingBlock(element, root), element, blockTextRect);
       }
       if (captionStage) continue;
       let elementRect = toRect(element.getBoundingClientRect());

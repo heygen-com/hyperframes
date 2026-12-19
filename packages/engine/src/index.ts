@@ -194,7 +194,9 @@ export { answerPageDialogs } from "./services/openPage.js";
 export {
   CaptureFailure,
   classifyCaptureFailure,
+  isCompositionScriptStartupError,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   isTransientScreenshotRefusal,
   type CaptureFailureKind,
   type CaptureWorkerDiagnostic,
@@ -203,6 +205,7 @@ export {
   PageScriptBusyError,
   isPageScriptBusyError,
   sessionFailure,
+  settlePageResponsivenessFailure,
 } from "./services/pageResponsiveness.js";
 export { createStallClock, type StallClock } from "./utils/stallClock.js";
 export {

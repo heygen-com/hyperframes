@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CaptureFailure,
+  PageScriptBusyError,
   processCompositionAudio,
   type AudioFailureDiagnostic,
 } from "@hyperframes/engine";
@@ -100,6 +101,7 @@ describe("render diagnostic wire", () => {
     expect(line).not.toContain(PRIVATE);
   });
 
+  const BUSY = new PageScriptBusyError(60_000).message;
   it.each([
     [
       new RenderQualityError([
@@ -141,12 +143,46 @@ describe("render diagnostic wire", () => {
       "IMAGE_MISSING_FROM_FRAME",
     ],
     [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') [thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (${PRIVATE})]`,
+      }),
+      "COMPOSITION_SCRIPT_FAILED",
+    ],
+    [
+      new CaptureFailure({
+        kind: "unknown",
+        message: `HyperFrames runtime failed: TypeError: boom ${PRIVATE}`,
+      }),
+      "CAPTURE_UNKNOWN",
+    ],
+    [
       new CaptureFailure({ kind: "authoring", message: PRIVATE, pageErrorLines: [PRIVATE] }),
       "PAGE_ERROR",
     ],
     [
       new CaptureFailure({ kind: "protocol_timeout", message: PRIVATE }),
       "CAPTURE_PROTOCOL_TIMEOUT",
+    ],
+    [new PageScriptBusyError(60_000), "CAPTURE_PAGE_BUSY"],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; diagnostics: ENOENT: no such file, open '${PRIVATE}'; Worker 1: ${BUSY}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: true,
+        pageErrorLines: [PRIVATE],
+      }),
+      "CAPTURE_PAGE_BUSY",
+    ],
+    [
+      new CaptureFailure({
+        kind: "authoring",
+        message: `[Parallel] Capture failed: Worker 0: ${BUSY}; Worker 1: Target closed ${PRIVATE}`,
+        cause: new PageScriptBusyError(60_000),
+        pageBusy: false,
+      }),
+      "CAPTURE_AUTHORING",
     ],
     [new Error(PRIVATE), "RENDER_FAILED"],
     [
@@ -162,6 +198,7 @@ describe("render diagnostic wire", () => {
     [new Error(`Faststart failed: FFmpeg exited with code 1 ${PRIVATE}`), "FASTSTART_FAILED"],
     [new Error(`Audio muxing failed: ${PRIVATE}`), "AUDIO_MUX_FAILED"],
     [new Error(`Encoding failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
+    [new Error(`Streaming encode failed: FFmpeg exited with code 1 ${PRIVATE}`), "ENCODER_EXITED"],
     [new Error(`Segment 2 encode failed: ${PRIVATE}`), "ENCODER_EXITED"],
     [
       new Error(`Streaming encoder exited before frame 0 was written: ${PRIVATE}`),

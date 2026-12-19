@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { CaptureFailure, classifyCaptureFailure, isFatalCaptureFailure } from "./captureFailure.js";
+import {
+  CaptureFailure,
+  classifyCaptureFailure,
+  isFatalCaptureFailure,
+  isPageBusyOnly,
+} from "./captureFailure.js";
 import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("classifyCaptureFailure", () => {
@@ -41,30 +46,42 @@ describe("classifyCaptureFailure", () => {
     expect(classifyCaptureFailure(new Error(message)).kind).toBe(kind);
   });
 
-  it("lets the composed signal authoritatively classify cancellation", () => {
+  it("calls a failure cancelled only when it carries the stop's own reason", () => {
     const controller = new AbortController();
-    controller.abort();
-    expect(
-      classifyCaptureFailure(new Error("Target closed"), { signal: controller.signal }).kind,
-    ).toBe("cancelled");
+    controller.abort(new Error("stalled"));
+    const { signal } = controller;
+    expect(classifyCaptureFailure(new Error("Target closed"), { signal }).kind).toBe(
+      "transient_browser",
+    );
+    const fromStop = new Error("Target closed", { cause: signal.reason });
+    expect(classifyCaptureFailure(fromStop, { signal }).kind).toBe("cancelled");
   });
 
-  it("lets a later cancellation override an already typed transient failure", () => {
+  it("keeps an already typed failure a later stop did not cause, and reclassifies one it did", () => {
     const controller = new AbortController();
-    const transient = new CaptureFailure({
+    const diagnostics = [
+      { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
+    ];
+    controller.abort(new Error("stalled"));
+    const independent = new CaptureFailure({
       kind: "transient_browser",
       message: "Target closed",
-      workerDiagnostics: [
-        { workerId: 1, framesCaptured: 2, startFrame: 0, endFrame: 4, lines: ["Target closed"] },
-      ],
+      workerDiagnostics: diagnostics,
     });
-    controller.abort();
+    expect(classifyCaptureFailure(independent, { signal: controller.signal }).kind).toBe(
+      "transient_browser",
+    );
 
-    const cancelled = classifyCaptureFailure(transient, { signal: controller.signal });
-
+    const caused = new CaptureFailure({
+      kind: "transient_browser",
+      message: "Target closed",
+      cause: controller.signal.reason,
+      workerDiagnostics: diagnostics,
+    });
+    const cancelled = classifyCaptureFailure(caused, { signal: controller.signal });
     expect(cancelled.kind).toBe("cancelled");
-    expect(cancelled.cause).toBe(transient);
-    expect(cancelled.workerDiagnostics).toEqual(transient.workerDiagnostics);
+    expect(cancelled.cause).toBe(caused);
+    expect(cancelled.workerDiagnostics).toEqual(diagnostics);
   });
 
   it("preserves cause and immutable worker diagnostics", () => {
@@ -141,5 +158,92 @@ describe("classifyCaptureFailure page errors", () => {
 describe("a page whose script never returns", () => {
   it("is the composition's failure, not the browser's", () => {
     expect(classifyCaptureFailure(new PageScriptBusyError(45_000)).kind).toBe("authoring");
+  });
+
+  it("is the whole failure only when no other failure stands beside it", () => {
+    const busy = new PageScriptBusyError(45_000);
+    expect(isPageBusyOnly(busy)).toBe(true);
+    expect(isPageBusyOnly(classifyCaptureFailure(busy))).toBe(true);
+    expect(isPageBusyOnly(new Error("Target closed"))).toBe(false);
+    const mixed = new CaptureFailure({
+      kind: "authoring",
+      message: `[Parallel] Capture failed: Worker 0: ${busy.message}; Worker 1: Target closed`,
+      cause: busy,
+      pageBusy: false,
+    });
+    expect(isPageBusyOnly(mixed)).toBe(false);
+    expect(isPageBusyOnly(classifyCaptureFailure(mixed, { workerDiagnostics: [] }))).toBe(false);
+    expect(isPageBusyOnly(new Error("render failed", { cause: mixed }))).toBe(false);
+  });
+
+  it("is not a copy of its sentence, nor a worker stopped after it", () => {
+    const busy = classifyCaptureFailure(new PageScriptBusyError(45_000));
+    expect(isPageBusyOnly(new Error(busy.message))).toBe(false);
+    const stop = new AbortController();
+    stop.abort(busy);
+    const stopped = classifyCaptureFailure(
+      new Error("Parallel worker cancelled", { cause: stop.signal.reason }),
+      { signal: stop.signal },
+    );
+    expect(stopped.kind).toBe("cancelled");
+    expect(isPageBusyOnly(stopped)).toBe(false);
+  });
+});
+
+describe("a composition script throw recorded at runtime startup", () => {
+  it("classifies a startup throw in composition code as authoring", () => {
+    const direct =
+      "HyperFrames runtime failed: TypeError: Cannot set properties of null (setting 'textContent') " +
+      "[thrown at: at Timeline._onUpdate (hyperframes-composition://body:71:50) <- at _callback (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12)]. " +
+      "Check the composition's scripts and window.__timelines entries; if they look right, report this as a HyperFrames bug.";
+    expect(classifyCaptureFailure(new Error(direct)).kind).toBe("authoring");
+    expect(
+      classifyCaptureFailure(new Error(`[Parallel] Capture failed: Worker 0: ${direct}`)).kind,
+    ).toBe("authoring");
+
+    const viaLibrary =
+      "HyperFrames runtime failed: TypeError: Cannot read properties of null " +
+      "[thrown at: at set (https://cdn.jsdelivr.net/npm/gsap@3.14.2/dist/gsap.min.js:10:12) <- at setup (hyperframes-composition://body:18:4)].";
+    expect(classifyCaptureFailure(new Error(viaLibrary)).kind).toBe("authoring");
+  });
+
+  it("keeps runtime startup throws without composition attribution as unknown", () => {
+    expect(
+      classifyCaptureFailure(new Error("HyperFrames runtime failed: TypeError: boom")).kind,
+    ).toBe("unknown");
+    const runtimeFrame =
+      "HyperFrames runtime failed: TypeError: boom " +
+      "[thrown at: at init (hyperframes://injected/0:12:4)]";
+    expect(classifyCaptureFailure(new Error(runtimeFrame)).kind).toBe("unknown");
+    const runtimeTopFrame =
+      "HyperFrames runtime failed: TypeError: boom " +
+      "[thrown at: at seek (http://127.0.0.1:4321/hyperframe.runtime.iife.js:1:99) <- at setup (hyperframes-composition://body:12:4)]";
+    expect(classifyCaptureFailure(new Error(runtimeTopFrame)).kind).toBe("unknown");
+  });
+
+  it("ignores anonymous native top frames and earlier message brackets when checking the top located frame", () => {
+    const nativeOverRuntime =
+      "HyperFrames runtime failed: SyntaxError: Unexpected token " +
+      "[thrown at: at JSON.parse (<anonymous>) <- at parse (hyperframes://runtime.js:12:3) <- at onUpdate (hyperframes-composition://body:10:5)]";
+    expect(classifyCaptureFailure(new Error(nativeOverRuntime)).kind).toBe("unknown");
+
+    const nativeOverComposition =
+      "HyperFrames runtime failed: TypeError: bad item " +
+      "[thrown at: at Array.map (<anonymous>) <- at onUpdate (hyperframes-composition://body:10:5) <- at tick (hyperframes://runtime.js:12:3)]";
+    expect(classifyCaptureFailure(new Error(nativeOverComposition)).kind).toBe("authoring");
+
+    const bracketInMessageBeforeRuntimeStack =
+      "HyperFrames runtime failed: Error: saw [thrown at: at setup (hyperframes-composition://body:1:1)] " +
+      "[thrown at: at seek (hyperframes://runtime.js:12:3) <- at setup (hyperframes-composition://body:10:5)]";
+    expect(classifyCaptureFailure(new Error(bracketInMessageBeforeRuntimeStack)).kind).toBe(
+      "unknown",
+    );
+  });
+
+  it("does not truncate [thrown at: ...] at a closing bracket inside a frame alias like [as onupdate]", () => {
+    const aliasedMethod =
+      "HyperFrames runtime failed: TypeError: bad property " +
+      "[thrown at: at HTMLElement.onUpdate [as onupdate] (hyperframes-composition://body:10:5) <- at seek (hyperframes://runtime.js:12:3)]";
+    expect(classifyCaptureFailure(new Error(aliasedMethod)).kind).toBe("authoring");
   });
 });

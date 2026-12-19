@@ -1,3 +1,6 @@
+import { hasFrameLocation } from "@hyperframes/core";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
+
 export type CaptureFailureKind =
   | "cancelled"
   | "transient_browser"
@@ -24,6 +27,7 @@ export class CaptureFailure extends Error {
   readonly sessionModes: readonly string[];
   readonly frameModes: readonly string[];
   readonly launchModes: readonly string[];
+  readonly pageBusy: boolean;
 
   constructor(input: {
     kind: CaptureFailureKind;
@@ -34,6 +38,7 @@ export class CaptureFailure extends Error {
     sessionModes?: readonly string[];
     frameModes?: readonly string[];
     launchModes?: readonly string[];
+    pageBusy?: boolean;
   }) {
     super(input.message);
     this.name = "CaptureFailure";
@@ -48,6 +53,7 @@ export class CaptureFailure extends Error {
     this.sessionModes = Object.freeze([...(input.sessionModes ?? [])]);
     this.frameModes = Object.freeze([...(input.frameModes ?? [])]);
     this.launchModes = Object.freeze([...(input.launchModes ?? [])]);
+    this.pageBusy = input.pageBusy ?? pageBusyOf(input.kind, input.cause);
     if (input.cause instanceof Error && input.cause.stack) this.stack = input.cause.stack;
   }
 }
@@ -114,6 +120,29 @@ const VERIFICATION_ERROR_PATTERNS = [
   /verification (?:failed|mismatch)/i,
   /blank drawElement frame/i,
 ];
+
+const RUNTIME_STARTUP_PREFIX = "HyperFrames runtime failed:";
+const THROWN_AT_PREFIX = "[thrown at:";
+const COMPOSITION_FRAME_TOKEN = /\bhyperframes-composition:\/\//;
+const RUNTIME_FRAME_TOKEN = /\bhyperframes:\/\/|\bhyperframe\.runtime(?:\.|$)/i;
+
+export function isCompositionScriptStartupError(message: string): boolean {
+  const startupAt = message.indexOf(RUNTIME_STARTUP_PREFIX);
+  if (startupAt < 0) return false;
+  const lineEnd = message.indexOf("\n", startupAt);
+  const startupLine = lineEnd >= 0 ? message.slice(startupAt, lineEnd) : message.slice(startupAt);
+  const thrownAt = startupLine.lastIndexOf(THROWN_AT_PREFIX);
+  if (thrownAt < RUNTIME_STARTUP_PREFIX.length) return false;
+  const closeAt = startupLine.lastIndexOf("]");
+  if (closeAt <= thrownAt + THROWN_AT_PREFIX.length) return false;
+  const frames = startupLine
+    .slice(thrownAt + THROWN_AT_PREFIX.length, closeAt)
+    .split(" <- ")
+    .map((frame) => frame.trim());
+  const firstLocatedFrame = frames.find(hasFrameLocation) ?? "";
+  if (!firstLocatedFrame || RUNTIME_FRAME_TOKEN.test(firstLocatedFrame)) return false;
+  return frames.some((frame) => COMPOSITION_FRAME_TOKEN.test(frame));
+}
 
 const AUTHORING_ERROR_PATTERNS = [
   /Composition has zero duration[\s\S]*Runtime ready: true/i,
@@ -183,15 +212,28 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
     ["verification", (message) => matchesAny(message, VERIFICATION_ERROR_PATTERNS)],
     ["protocol_timeout", (message) => matchesAny(message, PROTOCOL_TIMEOUT_PATTERNS)],
     ["transient_browser", (message) => matchesAny(message, TRANSIENT_BROWSER_ERROR_PATTERNS)],
-    ["authoring", (message) => matchesAny(message, AUTHORING_ERROR_PATTERNS)],
+    [
+      "authoring",
+      (message) =>
+        matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
+    ],
   ];
+
+export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
+  if (!signal?.aborted) return false;
+  for (let at = error, depth = 0; at !== undefined && depth < 8; depth++) {
+    if (at === signal.reason) return true;
+    at = at instanceof Error ? at.cause : undefined;
+  }
+  return false;
+}
 
 function classifyKind(
   error: unknown,
   message: string,
   signal: AbortSignal | undefined,
 ): CaptureFailureKind {
-  if (signal?.aborted || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
+  if (causedByStop(error, signal) || /(?:render|capture)?_?cancelled|AbortError/i.test(message)) {
     return "cancelled";
   }
   const rule = ORDERED_KIND_RULES.find(([, matches]) => matches(message));
@@ -220,6 +262,17 @@ export function classifyCaptureFailure(
     workerDiagnostics: options.workerDiagnostics ?? prior?.workerDiagnostics,
     pageErrorLines: options.pageErrorLines ?? prior?.pageErrorLines,
   });
+}
+
+const pageBusyOf = (kind: CaptureFailureKind, cause: unknown) =>
+  kind !== "cancelled" && isPageBusyOnly(cause);
+
+export function isPageBusyOnly(error: unknown): boolean {
+  for (let at = error, depth = 0; at instanceof Error && depth < 8; at = at.cause, depth++) {
+    if (at instanceof PageScriptBusyError) return true;
+    if (at instanceof CaptureFailure) return at.pageBusy;
+  }
+  return false;
 }
 
 export function isTransientBrowserError(error: unknown): boolean {

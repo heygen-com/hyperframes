@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { isStudioPrivatePath } from "@hyperframes/parsers/private-path";
+import { CREDENTIAL_FOLDERS, isStudioPrivatePath } from "@hyperframes/parsers/private-path";
 import { isStudioPrivatePath as portedRule } from "./lib/received-env.mjs";
 
 const MILLION = 1_000_000;
@@ -19,6 +19,10 @@ const PATHS = [
   "/".repeat(MILLION) + ".hyperframes/studio-motion.json",
   "/".repeat(MILLION) + ".media/take.mp4",
   "a/".repeat(MILLION) + ".hyperframes/studio-motion.json",
+  ...CREDENTIAL_FOLDERS.flatMap((folder) => [
+    `${folder}/logo.png`,
+    `sub/${folder.toUpperCase()}/logo.png`,
+  ]),
 ];
 
 it("the media-use copy of the private-path rule agrees with it, in linear time", () => {

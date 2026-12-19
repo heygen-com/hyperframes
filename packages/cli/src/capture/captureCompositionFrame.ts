@@ -1,3 +1,6 @@
+import { RUNTIME_BOOTSTRAP_ATTR } from "@hyperframes/core/compiler/html-document";
+import { killWithThisProcess } from "../utils/childReaper.js";
+import { windowsImageOf } from "../utils/processTree.js";
 import { oneProcessOverPipe, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { ffmpegCwd } from "@hyperframes/parsers/ff-binaries";
 import { SEEK_SETTLES_BEFORE_PROTOCOL_TIMEOUT_MS } from "./captureTimeout.js";
@@ -326,6 +329,36 @@ export async function installPageFunctionGuard(page: {
   await page.evaluateOnNewDocument("self.__name = self.__name || ((fn) => fn);");
 }
 
+export function reportPlayerThatNeverRan(playerScriptAttribute: string): void {
+  if (window !== window.top) return;
+  const playerScript = `script[${playerScriptAttribute}]`;
+  let firstError = "";
+  let playerScriptMissing = false;
+  window.addEventListener(
+    "error",
+    (event) => {
+      if (event.target instanceof Element)
+        playerScriptMissing ||= event.target.matches(playerScript);
+      else if (typeof event.message === "string")
+        firstError ||= event.message.replace(/\s+/g, " ").slice(0, 300);
+    },
+    true,
+  );
+  window.addEventListener("load", () => {
+    if (!document.querySelector(playerScript)) return;
+    const playerScriptRan = Boolean(Reflect.get(window, "__hyperframes"));
+    const answered =
+      Reflect.get(window, "__renderReady") || Reflect.get(window, "__hfStartupError");
+    if (playerScriptRan || answered) return;
+    const why = playerScriptMissing || !firstError ? "its script did not load" : firstError;
+    Reflect.set(
+      window,
+      "__hfStartupError",
+      `The HyperFrames player never started: ${why}. Waiting longer will not help.`,
+    );
+  });
+}
+
 export async function openSettledCompositionPage(
   html: string,
   url: string,
@@ -347,6 +380,7 @@ export async function openSettledCompositionPage(
     options.onBrowserReady?.();
     const page = await chromeBrowser.newPage();
     await installPageFunctionGuard(page);
+    await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
     const { installMediaRenderIdBridge, forcePreservedDrawingBuffer } =
       await import("@hyperframes/engine");
     await installMediaRenderIdBridge(page);
@@ -884,6 +918,9 @@ export async function runFfmpegOnce(
 ): Promise<FfmpegRunResult> {
   return await new Promise((resolvePromise) => {
     const ff = spawn(ffmpegPath, args, { windowsHide: true, cwd: ffmpegCwd() });
+    const release = ff.pid
+      ? killWithThisProcess(ff.pid, false, windowsImageOf(ff.spawnfile))
+      : undefined;
     let stderr = "";
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -895,6 +932,7 @@ export async function runFfmpegOnce(
       stderr += data.toString();
     });
     ff.on("close", (code) => {
+      release?.();
       clearTimeout(timer);
       resolvePromise({ code, stderr, timedOut });
     });
