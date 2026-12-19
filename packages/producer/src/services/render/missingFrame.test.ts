@@ -33,13 +33,13 @@ describe.skipIf(NO_FFMPEG).each([
   });
 
   it.each([
-    ["last", `gte(n,${FRAMES - 1})`],
-    ["earlier", "eq(n,20)"],
-  ])("finds the %s frame gone after dropping %s", async (missing, dropped) => {
+    ["short_timeline", `gte(n,${FRAMES - 1})`],
+    ["timestamp_gap", "eq(n,20)"],
+  ])("says %s after dropping %s", async (missing, dropped) => {
     const short = file(`without-${dropped.replace(/\W+/g, "-")}`);
     // In presentation order the file's final frame may not be its final packet, so the last one is cut by time.
     const cut =
-      missing === "last"
+      missing === "short_timeline"
         ? ["-frames:v", String(FRAMES - 1), ...encoder]
         : ["-c", "copy", "-bsf:v", `noise=drop='${dropped}'`];
     ffmpeg("-copyts", "-i", source, ...cut, short);
@@ -48,12 +48,19 @@ describe.skipIf(NO_FFMPEG).each([
     ffmpeg("-itsoffset", "1.5", "-i", short, "-c", "copy", "-copyts", late);
     expect(await findMissingFrame(late, FRAMES, fps)).toBe(missing);
   });
+
+  it("says short_timeline when a middle frame is lost before the encoder", async () => {
+    const short = file("lost-before-encode");
+    const renumbered = `select='not(eq(n,20))',setpts=N/(${rate})/TB`;
+    ffmpeg("-i", source, "-vf", renumbered, "-r", rate, ...encoder, short);
+    expect(await findMissingFrame(short, FRAMES, fps)).toBe("short_timeline");
+  });
 });
 
-it.skipIf(NO_FFMPEG)("finds the last frame gone from a video planned as two", async () => {
+it.skipIf(NO_FFMPEG)("says short_timeline for one frame of a planned two", async () => {
   const one = join(dir, "one.mp4");
   ffmpeg("-f", "lavfi", "-i", "testsrc2=size=64x64:rate=30", "-frames:v", "1", one);
-  expect(await findMissingFrame(one, 2, 30)).toBe("last");
+  expect(await findMissingFrame(one, 2, 30)).toBe("short_timeline");
 });
 
 it("says unknown for a file it cannot read, and does not throw", async () => {

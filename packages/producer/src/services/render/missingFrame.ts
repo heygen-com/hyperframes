@@ -1,11 +1,14 @@
 import { runFfprobe } from "@hyperframes/engine";
 
-/** Which frame a video one short of the plan lacks. */
-export type MissingFrame = "last" | "earlier" | "unknown";
+/**
+ * How a video lost its one frame. `short_timeline`: it ends one frame early, so either any frame was lost before
+ * it got a time, or the final one after. `timestamp_gap`: an earlier frame was lost after it got its time.
+ */
+export type MissingFrame = "short_timeline" | "timestamp_gap" | "unknown";
 
 const TAIL_CHARS = 4096;
 
-/** Told by where the final packet sits: at its planned place, an earlier one is gone; one place before it, the last. */
+/** Told by where the final packet sits: at its planned place, or one place before it. */
 export async function findMissingFrame(
   videoPath: string,
   plannedFrames: number,
@@ -29,8 +32,8 @@ export async function findMissingFrame(
     const times = lines.map(parseFloat);
     const start = times.pop() || 0;
     const finalIndex = Math.round((Math.max(...times.filter(Number.isFinite)) - start) * fps);
-    if (finalIndex === plannedFrames - 1) return "earlier";
-    return finalIndex === plannedFrames - 2 ? "last" : "unknown";
+    if (finalIndex === plannedFrames - 1) return "timestamp_gap";
+    return finalIndex === plannedFrames - 2 ? "short_timeline" : "unknown";
   } catch {
     // The video already passed its checks; a failed look at it must not fail the render.
     return "unknown";
