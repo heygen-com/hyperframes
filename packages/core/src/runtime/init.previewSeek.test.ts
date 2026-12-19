@@ -1303,16 +1303,20 @@ it.each(["seek", "pause"])(
   },
 );
 
-it("removes the paused iOS picture if the page removes its video", async () => {
-  const { old, paint } = pausedIOSFilm();
-  window.__player!.play();
-  window.__player!.pause();
-  old.forEach((v) => v.land());
-  paint();
-  const picture = old[0]!.video.previousElementSibling as HTMLCanvasElement;
-  expect(picture.width).toBe(64);
-  old[0]!.video.remove();
-  await Promise.resolve();
-  expect(picture.isConnected).toBe(false);
-  expect(picture.width).toBe(0);
-});
+it.each(["seeking", "emptied", "removal"])(
+  "releases the paused iOS picture on %s",
+  async (event) => {
+    const { old, paint } = pausedIOSFilm();
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const picture = old[0]!.video.previousElementSibling as HTMLCanvasElement;
+    expect(picture.width).toBe(64);
+    if (event === "removal") old[0]!.video.remove();
+    else old[0]!.video.dispatchEvent(new Event(event));
+    await Promise.resolve();
+    expect(picture.isConnected).toBe(false);
+    expect(picture.width).toBe(0);
+  },
+);
