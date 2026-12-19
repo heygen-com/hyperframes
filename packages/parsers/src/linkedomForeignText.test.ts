@@ -75,3 +75,113 @@ describe("parseHTML", () => {
     expect(doc.querySelectorAll("img")).toHaveLength(0);
   });
 });
+
+const saved = (html: string) => parseHTML(html).document.toString();
+
+// fails without the fix: the text came back as a comment that ended at its own -->, and the rest became elements.
+describe("a page written back", () => {
+  it.each([
+    [
+      "<svg><text>Hi <![CDATA[ a --> <img> ]]></text></svg>",
+      "<svg><text>Hi  a --&gt; &lt;img&gt; </text></svg>",
+    ],
+    ["<svg><style><![CDATA[ .a > .b{} ]]></style></svg>", "<svg><style> .a > .b{} </style></svg>"],
+    [
+      "<svg><style>.a &gt; .b{} <![CDATA[/* < &amp; */]]></style></svg>",
+      "<svg><style>.a > .b{} /* <![CDATA[<]]> <![CDATA[&]]>amp; */</style></svg>",
+    ],
+    [
+      "<svg><script>if (a &lt; b && c) d('<![CDATA[</i>]]>')</script></svg>",
+      "<svg><script>if (a <![CDATA[<]]> b && c) d('<![CDATA[<]]>/i>')</script></svg>",
+    ],
+    [
+      "<svg><title><![CDATA[R&D <draft> 1 < 2]]></title></svg>",
+      "<svg><title>R&amp;D <![CDATA[<]]>draft&gt; 1 &lt; 2</title></svg>",
+    ],
+    [
+      "<svg><title><![CDATA[<<Draft>> logo]]> a &amp;lt; b</title></svg>",
+      "<svg><title><![CDATA[<]]><![CDATA[<]]>Draft&gt;&gt; logo a &amp;lt; b</title></svg>",
+    ],
+    [
+      "<template><math><title><![CDATA[a <b>]]></title></math></template>",
+      "<template><math><title>a <![CDATA[<]]>b&gt;</title></math></template>",
+    ],
+    [
+      "<math><style><![CDATA[a > b < c]]></style></math>",
+      "<math><style>a > b <![CDATA[<]]> c</style></math>",
+    ],
+    [
+      "<svg><foreignObject><script>for (; i < 2; ) i++</script></foreignObject></svg>",
+      "<svg><foreignobject><script>for (; i < 2; ) i++</script></foreignobject></svg>",
+    ],
+    [
+      '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
+      '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
+    ],
+    ['<a href="?a=1&b=2&copy=3"></a>', '<a href="?a=1&b=2&copy=3"></a>'],
+    [
+      "<svg><!--[CDATA[ a note ]]--><text><![CDATA[x]]></text></svg>",
+      "<svg><!--[CDATA[ a note ]]--><text>x</text></svg>",
+    ],
+  ])("writes %s as %s, however often it is saved", (body, written) => {
+    const once = saved(page(body));
+    expect(once).toBe(page(written));
+    expect(saved(saved(once))).toBe(once);
+  });
+
+  it("writes no comment that ends before its text does", () => {
+    const { document } = parseHTML(page("<p></p>"));
+    for (const text of ["a --> <img> --!> <b>", "><img>", "-><img>"])
+      document.querySelector("p")!.append(document.createComment(text));
+    expect(document.toString()).toContain(
+      "<p><!--a --&gt; <img> --!&gt; <b>--><!--&gt;<img>--><!---&gt;<img>--></p>",
+    );
+  });
+
+  it("holds a drawing's style and title as a browser reads them", () => {
+    const { document } = parseHTML(
+      page("<svg><title><![CDATA[a <b> c]]></title><style>a &gt; b<![CDATA[ > c]]></style></svg>"),
+    );
+    expect(document.querySelector("svg title")?.textContent).toBe("a <b> c");
+    expect(document.querySelector("svg style")?.textContent).toBe("a > b > c");
+  });
+
+  it.each([
+    ["innerHTML", (at: Element, html: string) => (at.innerHTML = html)],
+    ["outerHTML", (at: Element, html: string) => (at.outerHTML = html)],
+    ["insertAdjacentHTML", (at: Element, html: string) => at.insertAdjacentHTML("beforeend", html)],
+  ])("reads markup set with %s as it reads a page", (_name, set) => {
+    const { document } = parseHTML(page("<svg><g></g></svg><p></p>"));
+    set(
+      document.querySelector("p")!,
+      "<svg><style>a &gt; b</style><text><![CDATA[x --> <i>]]></text></svg>",
+    );
+    document.querySelector("g")!.innerHTML =
+      "<text><![CDATA[y --> <i>]]></text><style>c &gt; d</style>";
+    const html = document.toString();
+    expect(html).toContain("<style>a > b</style><text>x --&gt; &lt;i&gt;</text>");
+    expect(html).toContain("<g><text>y --&gt; &lt;i&gt;</text><style>c > d</style></g>");
+    expect(saved(html)).toBe(html);
+  });
+
+  // linkedom decodes a title before this module sees it, so the escaped marks look like real ones.
+  it("reads a title that spells out CDATA marks as the text inside them", () => {
+    const { document } = parseHTML(page("<svg><title>&lt;![CDATA[x]]&gt;</title></svg>"));
+    expect(document.querySelector("svg title")?.textContent).toBe("x");
+  });
+
+  it("keeps a drawing that is set with innerHTML, as a sub-composition is", () => {
+    const drawing =
+      '<svg fill="&amp;#40;"><style>a <![CDATA[<]]> b > c</style><title>a <![CDATA[<]]>b&gt;</title></svg>';
+    const { document } = parseHTML(page("<p></p>"));
+    document.querySelector("p")!.innerHTML = drawing;
+    expect(document.toString()).toContain(`<p>${drawing}</p>`);
+  });
+
+  it("leaves an svg file read as XML as it was", () => {
+    const file =
+      '<svg id="&lt;a&gt; &amp;amp;"><style>.a &gt; .b{}</style><text><![CDATA[a --> b]]></text></svg>';
+    const doc = new DOMParser().parseFromString(file, "image/svg+xml");
+    expect(doc.documentElement.toString()).toBe(file);
+  });
+});

@@ -65,8 +65,9 @@ function readList(): OwnProjects {
   let text: string;
   try {
     text = readFileSync(ownProjectsFile(), "utf-8");
-  } catch {
-    return { saved: {}, projects: {}, writable: true };
+  } catch (error) {
+    const missing = (error as NodeJS.ErrnoException).code === "ENOENT";
+    return { saved: {}, projects: {}, writable: missing };
   }
   let saved: unknown;
   try {

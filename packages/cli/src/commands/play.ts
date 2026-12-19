@@ -1,3 +1,4 @@
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import { failUsage, setCommandExitCode } from "../utils/commandResult.js";
 import { defineCommand } from "../utils/defineCommand.js";
@@ -192,6 +193,7 @@ export async function buildPlayApp(
 ): Promise<Hono> {
   const { Hono } = await import("hono");
   const app = new Hono();
+  app.onError(answerFailedRoute);
   refuseStrayRequestsInertly(app);
   refuseUnknownHosts(app);
 

@@ -1,3 +1,4 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import type { Hono } from "hono";
 import { HTTPException } from "hono/http-exception";
 import { open, stat } from "node:fs/promises";
@@ -19,7 +20,11 @@ function retryingSharpLoader(adapter: StudioApiAdapter): () => Promise<Sharp> {
   return () =>
     (loaded ??= load().catch((error: unknown) => {
       loaded = undefined;
-      if (!warned) console.warn("[Studio] JPEG thumbnails are off: sharp could not load:", error);
+      if (!warned)
+        console.warn(
+          "[Studio] JPEG thumbnails are off: sharp could not load:",
+          terminalFailure(error),
+        );
       warned = true;
       throw error;
     }));

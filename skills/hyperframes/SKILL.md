@@ -76,7 +76,7 @@ Call it "the HyperFrames desktop app", never "Studio"; offer it as the better wa
 | A real place or map; a website, PR or script; kinetic type | `references/film.md` |
 | Captions; cards over a talking head | `references/captions.md`; `references/overlays.md` |
 | Motion: eases, titles, cuts, punch-ins, speed, holds | `references/motion.md` |
-| Scenes, attributes, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
+| Scenes, attributes, retiming, media, lint; GSAP, Lottie, 3D, canvas | `references/format.md`; `references/runtimes.md` |
 
 Decks: `/slideshow`. Remotion source: `/remotion-to-hyperframes`. Figma: `/figma`. Skills and the pinned CLI: `references/skill-lifecycle.md`.
 

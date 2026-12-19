@@ -271,3 +271,22 @@ describe("Studio's dev server and the catalog", () => {
     });
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "prints no control or direction character of a folder's name when its history cannot open",
+  async () => {
+    const { data, adapter } = fixture();
+    const dir = join(data, "film\u001b[2J\u009b31m\u202egnp");
+    mkdirSync(join(dir, ".hyperframes"), { recursive: true });
+    writeFileSync(join(dir, ".hyperframes", "history-id"), "not an id");
+    const printed: unknown[][] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...line) => void printed.push(line));
+
+    const found = await adapter.history({ id: "demo", dir }).finally(() => warn.mockRestore());
+
+    expect(found).toBeNull();
+    const line = String(printed[0]);
+    expect(line).toContain("history is off for film\\x1b[2J\\x9b31m\\u202egnp: ");
+    expect(line).not.toMatch(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u);
+  },
+);
