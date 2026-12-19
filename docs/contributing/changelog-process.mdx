@@ -73,6 +73,8 @@ The docs changelog lives in `docs/changelog.mdx` and uses Mintlify `<Update>` en
 
 ## Draft regeneration
 
+Automatic drafts, release checks, and published notes count changes since the most recent stable release in the branch history that shipped to npm as `hyperframes`. They need access to the public npm registry and full Git history. Wait for the previous publish run to finish before drafting. If a release was tagged but failed to publish, the next release includes its changes.
+
 Use the lower-level draft command when you need to regenerate changelog copy before review:
 
 ```bash
