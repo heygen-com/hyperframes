@@ -3432,7 +3432,7 @@ async function executeRenderPipeline(input: {
   let captureTotalFrames: number | undefined;
   const perfStages: Record<string, number> = {};
   let videoEncoder: VideoEncoderSettings | undefined;
-  // The audio mix runs while capture sets up; a failure in between still waits for it.
+  // The audio mix runs beside capture; a capture that fails first still waits for it, and a failed mix is the error.
   let pendingAudio: Promise<unknown> | undefined;
   const hdrDiagnostics: HdrDiagnostics = {
     videoExtractionFailures: 0,
@@ -4131,7 +4131,47 @@ async function executeRenderPipeline(input: {
       { audioCount: composition.audios.length },
       () => mix(audioWait.progressed),
     );
-    pendingAudio = audioStage.catch(() => undefined);
+    const audioReady = audioStage.then((audioResult) => {
+      perfStages.audioProcessMs = audioResult.audioProcessMs;
+      recordLimiterAttenuation(job, audioResult.audioLoweredDb);
+      if (audioResult.audioError) {
+        const audioFailures = audioResult.audioFailures ?? [];
+        const failureOwner =
+          audioFailures.length === 0
+            ? undefined
+            : audioFailures.some((failure) => failure.owner === "system")
+              ? "system"
+              : "user";
+        const retryable =
+          audioFailures.length === 0
+            ? undefined
+            : audioFailures.every((failure) => failure.retryable);
+        applyRenderWarningPolicy(
+          job,
+          [
+            {
+              code: "audio_processing_failed",
+              message: `Audio mix failed; output would be video-only: ${audioResult.audioError}`,
+              details: {
+                mediaType: "audio",
+                audioFailures: audioFailureDiagnostics(audioFailures),
+                failureReasons: [...new Set(audioFailures.map((failure) => failure.reason))],
+                failureStages: [...new Set(audioFailures.map((failure) => failure.stage))],
+                failureOwner,
+                retryable,
+              },
+            },
+          ],
+          log,
+        );
+      }
+      return audioResult;
+    });
+    pendingAudio = audioReady.catch((error: unknown) => {
+      if (executionSignal.aborted) return;
+      audioFailure = error;
+      audioFailed.abort(error);
+    });
 
     // ── Stage 4: Frame capture ──────────────────────────────────────────
     const stage4Start = Date.now();
@@ -5445,47 +5485,6 @@ async function executeRenderPipeline(input: {
     const effectiveBitrate = job.config.crf != null ? undefined : job.config.videoBitrate;
 
     // Capture never reads the mix: it starts now, and the first step that needs the mix waits for it.
-    const audioReady = audioStage.then((audioResult) => {
-      perfStages.audioProcessMs = audioResult.audioProcessMs;
-      recordLimiterAttenuation(job, audioResult.audioLoweredDb);
-      if (audioResult.audioError) {
-        const audioFailures = audioResult.audioFailures ?? [];
-        const failureOwner =
-          audioFailures.length === 0
-            ? undefined
-            : audioFailures.some((failure) => failure.owner === "system")
-              ? "system"
-              : "user";
-        const retryable =
-          audioFailures.length === 0
-            ? undefined
-            : audioFailures.every((failure) => failure.retryable);
-        applyRenderWarningPolicy(
-          job,
-          [
-            {
-              code: "audio_processing_failed",
-              message: `Audio mix failed; output would be video-only: ${audioResult.audioError}`,
-              details: {
-                mediaType: "audio",
-                audioFailures: audioFailureDiagnostics(audioFailures),
-                failureReasons: [...new Set(audioFailures.map((failure) => failure.reason))],
-                failureStages: [...new Set(audioFailures.map((failure) => failure.stage))],
-                failureOwner,
-                retryable,
-              },
-            },
-          ],
-          log,
-        );
-      }
-      return audioResult;
-    });
-    audioReady.catch((error: unknown) => {
-      if (executionSignal.aborted) return;
-      audioFailure = error;
-      audioFailed.abort(error);
-    });
     const mixedAudio = () => audioWait.wait(audioReady);
     if (cpuBudget() < MIN_CPUS_TO_CAPTURE_DURING_MIX) await mixedAudio();
 

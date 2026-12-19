@@ -7,7 +7,10 @@ import { createRenderJob, executeRenderJob } from "./renderOrchestrator.js";
 
 // Entry: executeRenderJob. The audio mix is held open; worker resolution (capture setup) records
 // itself and then stops the render, so the test sees what ran while audio was still mixing.
-const trace = vi.hoisted(() => ({ events: [] as string[], releaseAudio: () => {} }));
+const trace = vi.hoisted(() => ({
+  events: [] as string[],
+  releaseAudio: (_result?: object): void => {},
+}));
 
 vi.mock("./render/shared.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/shared.js")>()),
@@ -73,12 +76,13 @@ vi.mock("./render/stages/audioStage.js", () => ({
   runAudioStage: ({ workDir }: { workDir: string }) =>
     new Promise((resolve) => {
       trace.events.push("audio started");
-      trace.releaseAudio = () => {
+      trace.releaseAudio = (result) => {
         trace.events.push("audio done");
         resolve({
           audioOutputPath: join(workDir, "audio.wav"),
           hasAudio: false,
           audioProcessMs: 0,
+          ...result,
         });
       };
     }),
@@ -93,6 +97,7 @@ vi.mock("./render/captureCost.js", async (importOriginal) => ({
 
 const dirs: string[] = [];
 afterEach(() => {
+  trace.events.length = 0;
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -103,7 +108,7 @@ async function until(condition: () => boolean): Promise<boolean> {
   return condition();
 }
 
-it("sets up capture while the audio mixes, and a failure waits for the mix", async () => {
+function startRender() {
   const root = mkdtempSync(join(tmpdir(), "hf-audio-overlap-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -115,18 +120,33 @@ it("sets up capture while the audio mixes, and a failure waits for the mix", asy
     producerConfig: resolveConfig({ enablePageSideCompositing: false }),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
-  let failure: unknown;
+  const seen: { failure?: unknown } = {};
   const render = executeRenderJob(job, root, join(root, "frames")).catch((error: unknown) => {
-    failure = error;
+    seen.failure = error;
   });
+  return { render, seen };
+}
+
+it("sets up capture while the audio mixes, and a failure waits for the mix", async () => {
+  const { render, seen } = startRender();
 
   expect(await until(() => trace.events.includes("workers resolved"))).toBe(true);
   expect(trace.events).toEqual(["audio started", "workers resolved"]);
-  await until(() => failure !== undefined);
-  expect(failure).toBeUndefined();
+  await until(() => seen.failure !== undefined);
+  expect(seen.failure).toBeUndefined();
 
   trace.releaseAudio();
   await render;
   expect(trace.events).toEqual(["audio started", "workers resolved", "audio done"]);
-  expect(String(failure)).toContain("stop after capture setup");
+  expect(String(seen.failure)).toContain("stop after capture setup");
+});
+
+// fails without the fix: the mix's failure was dropped when capture setup had already failed.
+it("a mix that fails after capture setup did is the render's error", async () => {
+  const { render, seen } = startRender();
+  expect(await until(() => trace.events.includes("workers resolved"))).toBe(true);
+
+  trace.releaseAudio({ audioError: "the music track could not be read", audioFailures: [] });
+  await render;
+  expect(String(seen.failure)).toContain("the music track could not be read");
 });

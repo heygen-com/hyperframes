@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig } from "@hyperframes/engine";
+import { isPageBusyOnly, PageScriptBusyError, resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob, RenderQualityError } from "./renderOrchestrator.js";
 import { AUDIO_STAGE } from "./render/shared.js";
 
@@ -12,7 +12,7 @@ const trace = vi.hoisted(() => ({
   events: [] as string[],
   finishAudio: (_result: object): void => {},
   failAudio: (_error: Error): void => {},
-  finishCapture: (): void => {},
+  finishCapture: (_error?: Error): void => {},
   assertCaptureActive: (): void => {},
   cpus: 8,
 }));
@@ -110,7 +110,7 @@ function heldCapture({
   trace.events.push("capture started");
   trace.assertCaptureActive = () => assertNotAborted?.();
   return new Promise((_resolve, reject) => {
-    trace.finishCapture = () => reject(new Error("stop after capture"));
+    trace.finishCapture = (error = new Error("stop after capture")) => reject(error);
     abortSignal?.addEventListener("abort", () => {
       trace.events.push("capture aborted");
       reject(abortSignal.reason);
@@ -210,6 +210,29 @@ it("an audio stage that throws while frames are drawn stops them and fails the r
   expect(trace.events).toContain("capture aborted");
   expect(String(error)).toContain("the mix's FFmpeg exited with code 1");
   expect(job.status).not.toBe("cancelled");
+  expect(job.failedStage).toBe(AUDIO_STAGE);
+});
+
+// fails without the fix: the render read the mix's result one turn too early and said only the page had failed.
+it("a mix that fails after a busy page stopped the capture is still the render's error", async () => {
+  const { job, root, failure } = startRender();
+  expect(await until(() => trace.events.includes("capture started"))).toBe(true);
+
+  trace.finishCapture(new PageScriptBusyError(5_000));
+  let settled = false;
+  void failure.then(() => (settled = true));
+  expect(await until(() => settled)).toBe(false);
+  trace.finishAudio({
+    audioOutputPath: join(root, "audio.wav"),
+    hasAudio: false,
+    audioProcessMs: 0,
+    audioError: "the music track could not be read",
+    audioFailures: [],
+  });
+  const error = await failure;
+
+  expect(error).toBeInstanceOf(RenderQualityError);
+  expect(isPageBusyOnly(error)).toBe(false);
   expect(job.failedStage).toBe(AUDIO_STAGE);
 });
 

@@ -6,7 +6,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { classifyCaptureFailure, isPageBusyOnly, resolveConfig } from "@hyperframes/engine";
-import { createRenderJob, executeRenderJob, isPageScriptBusyError } from "./renderOrchestrator.js";
+import {
+  createRenderJob,
+  executeRenderJob,
+  isPageScriptBusyError,
+  RenderQualityError,
+} from "./renderOrchestrator.js";
 import { resolveCaptureStallTimeoutMs } from "./render/stages/captureStreamingStage.js";
 import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
@@ -80,6 +85,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
   async function renderWith(
     workers: number | undefined,
     limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
+    entryFile?: string,
   ): Promise<{ error: unknown; failedAfterPageClosedMs?: number }> {
     warnings.length = 0;
     // The watchdog warns as it closes the page: time the failure from there, not from browser start-up.
@@ -97,6 +103,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
         fps: 30,
         quality: "draft",
         workers,
+        entryFile,
         producerConfig: resolveConfig({ browserGpuMode: "software" }),
         logger: {
           info() {},
@@ -143,6 +150,21 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
       ).toEqual([]);
     }, 120_000);
   }
+
+  // fails without the fix: calibration met the busy page first, and the render never said its audio had failed too.
+  it("fails on its audio when that could not be read either", async () => {
+    writeFileSync(join(root, "assets", "bad.mp3"), "not an mp3");
+    writeFileSync(
+      join(root, "bad-audio.html"),
+      INDEX.replace(
+        '<div id="box"></div>',
+        '<div id="box"></div><audio id="a" src="assets/bad.mp3" data-start="0" data-duration="4" data-track-index="1"></audio>',
+      ),
+    );
+    const { error } = await renderWith(undefined, undefined, "bad-audio.html");
+    expect(error).toBeInstanceOf(RenderQualityError);
+    expect(isPageBusyOnly(error)).toBe(false);
+  }, 120_000);
 
   // A stall window under the watchdog, as BeginFrame's first-frame deadline sets: the stall check names the page.
   it("fails once as the page's script when the stall check trips before the watchdog", async () => {
