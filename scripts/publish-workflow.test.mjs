@@ -1337,7 +1337,7 @@ if [ "$1" = view ]; then
     while [ "$#" -gt 1 ] && [ "$1" != --cache ]; do shift; done
     [ "$1" = --cache ] && [ -d "$2" ] && mkdir "$2/seen" || exit 1
     echo read >> "${log}.reads"
-    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code E503" >&2; exit 1; }
+    [ "$(grep -c read "${log}.reads")" -gt "\${READS_LOST:-0}" ] || { echo "npm error code \${READ_ERROR:-E503}" >&2; exit 1; }
     [ "$LATEST" != never ] || { echo "npm error code E404" >&2; exit 1; }
     if [ "$name" = "@hyperframes/first" ]; then echo 0.10.8; exit 0; fi
     [ "$name" = "@hyperframes/core" ] && [ -n "$LATEST" ] || exit 1
@@ -1424,6 +1424,10 @@ test("a stable publish reads latest three times before it gives up, and lets a n
   assert.equal(down.status, 1);
   assert.deepEqual(down.events, []);
   assert.match(down.stdout, /E503[^]*Cannot verify @hyperframes\/core@latest/);
+  const strayMissing = publish({ LATEST: "0.10.10", READS_LOST: "2", READ_ERROR: "E404" });
+  assert.equal(strayMissing.status, 1);
+  assert.deepEqual(strayMissing.events, []);
+  assert.match(strayMissing.stdout, /Refusing to move @hyperframes\/core@latest from 0\.10\.10/);
   const added = publish({ LATEST: "never" });
   assert.equal(added.status, 0, added.stdout + added.stderr);
   assert.deepEqual(added.events, ["start core", "end core"]);

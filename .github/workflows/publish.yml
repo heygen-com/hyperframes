@@ -666,16 +666,17 @@ jobs:
           # A delayed approval or retry can arrive after a newer stable release.
           check_latest() {
             # An empty cache prevents npm from falling back to a stale tag when revalidation fails.
-            local current="" cache try
+            local current="" cache try unknown=0
             for try in 1 2 3; do
               cache="$(mktemp -d "$RUNNER_TEMP/npm-latest.XXXXXXXX")" || return 1
-              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --registry https://registry.npmjs.org/ \
+              if current="$(npm view "$1" dist-tags.latest --cache "$cache" --fetch-retries=0 --registry https://registry.npmjs.org/ \
                 2> "$cache/error.txt")"; then break; fi
-              # A package npm has never seen has no latest to move back.
-              if grep -q 'npm error code E404' "$cache/error.txt"; then return 0; fi
               current=""
+              if grep -q 'npm error code E404' "$cache/error.txt"; then unknown=$((unknown + 1)); fi
               [ "$try" = 3 ] || sleep "${NPM_READ_RETRY_SECONDS:-10}"
             done
+            # A package npm has never seen has no latest to move back. One stray 404 does not make it one.
+            if [ "$unknown" = 3 ]; then return 0; fi
             if ! [[ "$current" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               cat "$cache/error.txt"
               echo "::error::Cannot verify $1@latest"
