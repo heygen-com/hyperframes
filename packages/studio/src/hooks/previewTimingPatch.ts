@@ -49,7 +49,6 @@ export function patchIframeDomTiming(
   }
 }
 
-/** A timeline element in a sealed preview: a scene by its composition file, any other clip by its selection. */
 export function findSealedTimelineElement(
   iframe: HTMLIFrameElement,
   element: TimelineElement,

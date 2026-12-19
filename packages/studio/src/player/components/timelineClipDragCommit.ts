@@ -483,9 +483,7 @@ export function commitZMirrorLaneMove(
  * vertical lane change. Projects the drop-intent element set (`candidate`: the
  * dragged clip at its new / fractional-insert lane, others at their current tracks)
  * onto StackingElement using the caller-supplied live z-index reader, then
- * delegates to computeStackingPatches — the moved clip rises (moved up) or sinks
- * (moved down) past the clips it time-overlaps, and where it cannot sink far enough the
- * clips now above it rise instead; all its patches go in one commit, one undo step. No-op unless both z-sync
+ * delegates to computeStackingPatches; all its patches go in one commit, one undo step. No-op unless both z-sync
  * deps are present, and never when the gesture aimed at the clip's OWN current
  * lane (`aimedLane === currentLane` — not a relocation).
  */

@@ -16,7 +16,6 @@ import { readLayerRevealPriorZ } from "../lib/timelineElementHelpers";
 import type { StackingPatch } from "./timelineStackingSync";
 import type { TimelineZIndexReorderCommit } from "../../hooks/useTimelineEditingTypes";
 
-/** A scene: a sub-composition's host on the timeline. */
 const isScene = (el: TimelineElement) => el.kind === "composition" && Boolean(el.compositionSrc);
 
 /** With both set, a lane move restacks the preview's z-index to match the rows; each overrides Studio's own. */
@@ -55,7 +54,7 @@ export function useTimelineStackingSync({
     }),
     [zSyncActiveCompPath],
   );
-  // A scene's host sits in its parent file but the preview reports its own, so it goes by the timeline's resolver.
+  // A scene's host is in its parent file but the preview reports its own: the timeline's resolver finds it.
   const resolveIframeElement = useCallback(
     (el: TimelineElement): HTMLElement | null => {
       const doc = zSyncPreviewIframeRef?.current?.contentDocument ?? null;
