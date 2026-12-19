@@ -92,7 +92,7 @@ function readMarkupSetOnElements(): void {
 }
 
 // linkedom writes an empty one as "<desc />" but reads that as left open, and the shapes after it as its children.
-const CLOSED_BY_END_TAG = new Set(["desc", "foreignobject", "title"]);
+const CLOSED_BY_END_TAG = new Set(["desc", "foreignobject", "svg", "title"]);
 
 function closeEmptyOnWrite(): void {
   const toString = SVGElement.prototype.toString;

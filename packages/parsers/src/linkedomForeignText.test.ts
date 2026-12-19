@@ -174,6 +174,14 @@ describe("a page written back", () => {
     expect(document.querySelector("svg title")?.textContent).toBe("x");
   });
 
+  it("keeps the shapes after a foreignObject that holds an empty drawing", () => {
+    const drawing =
+      "<svg><foreignObject><div><svg></svg></div></foreignObject><path/><circle/></svg>";
+    const once = saved(page(drawing));
+    const shapes = parseHTML(saved(once)).document.querySelector("svg")?.children;
+    expect(Array.from(shapes ?? [], ({ localName }) => localName)).toHaveLength(3);
+  });
+
   it("keeps the shapes after a foreignObject that lost its only child", () => {
     const { document } = parseHTML(
       page("<svg><foreignObject><style>a{}</style></foreignObject><g></g></svg>"),
