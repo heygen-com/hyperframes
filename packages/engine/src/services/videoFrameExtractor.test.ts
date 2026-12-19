@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import {
   parseVideoElements,
+  buildVideoLayerInput,
   hasGradedCanvas,
   parseImageElements,
   extractAllVideoFrames,
@@ -1819,9 +1820,9 @@ describe.skipIf(!HAS_FFMPEG)("a clip stored on a non-square pixel grid", () => {
       "-f",
       "lavfi",
       "-i",
-      "color=c=red:s=64x64:d=1:r=10",
+      "color=c=red:s=84x72:d=1:r=10",
       "-vf",
-      "setsar=1/2",
+      "setsar=9/14",
       "-c:v",
       "libx264",
       "-pix_fmt",
@@ -1867,7 +1868,11 @@ describe.skipIf(!HAS_FFMPEG)("a clip stored on a non-square pixel grid", () => {
       "--",
       result.extracted[0]!.framePaths.get(0)!,
     ]);
-    expect(probe.stdout.toString().trim()).toBe("128,64");
+    expect(probe.stdout.toString().trim()).toBe("112,84");
+    const layer = (width: number, height: number) =>
+      buildVideoLayerInput(rotated, 0, 1, { num: 10, den: 1 }, { width, height }, "contain");
+    expect(await layer(112, 84)).toBeDefined();
+    expect(await layer(110, 84)).toBeUndefined();
   });
 
   it("extracts frames at the shape Chrome displays, not the stored grid", async () => {
@@ -1897,7 +1902,7 @@ describe.skipIf(!HAS_FFMPEG)("a clip stored on a non-square pixel grid", () => {
       "--",
       result.extracted[0]!.framePaths.get(0)!,
     ]);
-    expect(probe.stdout.toString().trim()).toBe("32,64");
+    expect(probe.stdout.toString().trim()).toBe("54,72");
   });
 });
 

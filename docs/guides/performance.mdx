@@ -59,6 +59,12 @@ npx hyperframes render --quality draft --output review.mp4
 
 Use `standard` or `high` for delivery. Draft changes capture and encoder quality; it does not change the composition's timing.
 
+## Skip frame extraction for a full-screen video
+
+If one local video fills the canvas for the whole timeline, try `HF_VIDEO_LAYER_PASSTHROUGH=true` for a software-encoded SDR MP4. FFmpeg can place the video beneath your captions and overlays during encoding.
+
+Keep `object-fit: contain` when the video and canvas share an aspect ratio, such as 1280×720 on a 1920×1080 canvas. If their shapes differ, HyperFrames renders normally to preserve the space around the video.
+
 ## Tune transparent WebM only when needed
 
 WebM uses the CPU-heavy VP9 encoder. The default is suitable for most work. To trade more encoding time for compression quality:

@@ -1368,7 +1368,7 @@ export async function buildVideoLayerInput(
   duration: number,
   fps: Fps,
   canvas: { width: number; height: number },
-  fit: "fill" | "cover" = "fill",
+  fit: "fill" | "cover" | "contain" = "fill",
   signal?: AbortSignal,
 ): Promise<VideoLayerInput | undefined> {
   const metadata = await extractMediaMetadata(videoPath, { signal });
@@ -1382,6 +1382,21 @@ export async function buildVideoLayerInput(
   ) {
     return undefined;
   }
+  const { width, height, rotation = 0 } = metadata;
+  const turned = Math.abs(rotation % 180) === 90;
+  const frameWidth = turned ? height : width;
+  const frameHeight = turned ? width : height;
+  const sar = metadata.rotatedSampleAspectRatio ?? metadata.sampleAspectRatio;
+  const displayWidth = sar ? Math.trunc((frameWidth * sar) / 2) * 2 : frameWidth;
+  if (
+    fit === "contain" &&
+    (rotation % 90 !== 0 ||
+      displayWidth <= 0 ||
+      frameHeight <= 0 ||
+      displayWidth * canvas.height !== frameHeight * canvas.width)
+  ) {
+    return undefined;
+  }
   const chain = videoFilterChain({
     metadata,
     format: "png",
@@ -1391,10 +1406,7 @@ export async function buildVideoLayerInput(
     isHdr: false,
   });
   const filters = chain(startTime);
-  const displayWidth = metadata.sampleAspectRatio
-    ? Math.trunc((metadata.width * metadata.sampleAspectRatio) / 2) * 2
-    : metadata.width;
-  if (displayWidth !== canvas.width || metadata.height !== canvas.height) {
+  if (displayWidth !== canvas.width || frameHeight !== canvas.height) {
     filters.push(
       fit === "cover"
         ? `scale=${canvas.width}:${canvas.height}:force_original_aspect_ratio=increase:flags=bicubic,crop=${canvas.width}:${canvas.height}`

@@ -328,6 +328,7 @@ export interface VideoMetadata {
   colorRange?: string;
   pixelFormat?: string;
   sampleAspectRatio?: number;
+  rotatedSampleAspectRatio?: number;
   rotation?: number;
   /** Decoded frame count from the video stream's `nb_frames`. Omitted when the
    * container does not surface a reliable count (still images, malformed
@@ -1105,9 +1106,19 @@ export function parseFrameRate(frameRateStr: string | undefined): number {
   return rounded > 0 ? rounded : 0.01;
 }
 
-function displayRotation(stream: FFProbeStream): { rotation?: number } {
+function displayGeometry(
+  stream: FFProbeStream,
+): Pick<VideoMetadata, "rotation" | "sampleAspectRatio" | "rotatedSampleAspectRatio"> {
   const rotation = streamRotation(stream);
-  return rotation === undefined ? {} : { rotation };
+  const turn = rotation === undefined ? {} : { rotation };
+  const sampleAspectRatio = parseSampleAspectRatio(stream.sample_aspect_ratio);
+  if (sampleAspectRatio === undefined) return turn;
+  if (rotation && Math.abs(rotation % 180) === 90 && stream.sample_aspect_ratio) {
+    // FFmpeg swaps the fraction before division. Scaling 72 / (9 / 14) down to an even width loses two pixels.
+    const [num, den] = stream.sample_aspect_ratio.split(":");
+    return { rotation, sampleAspectRatio, rotatedSampleAspectRatio: Number(den) / Number(num) };
+  }
+  return { ...turn, sampleAspectRatio };
 }
 
 export function displaySize(
@@ -1238,7 +1249,6 @@ export async function extractMediaMetadata(
     const colorSpace =
       merged.colorTransfer || merged.colorPrimaries || merged.colorSpace ? merged : null;
     const pixelFormat = videoStream.pix_fmt || "";
-    const sampleAspectRatio = parseSampleAspectRatio(videoStream.sample_aspect_ratio);
     const hasAlpha = videoStreamHasAlpha(videoStream);
     const alphaDecoder = alphaDecoderFor(videoStream.codec_name);
     const alphaPlaneDecoded = alphaDecoder
@@ -1306,8 +1316,7 @@ export async function extractMediaMetadata(
       colorSpace,
       colorRange: videoStream.color_range,
       pixelFormat,
-      ...(sampleAspectRatio === undefined ? {} : { sampleAspectRatio }),
-      ...displayRotation(videoStream),
+      ...displayGeometry(videoStream),
       frames,
     };
   })();

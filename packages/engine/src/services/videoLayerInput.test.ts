@@ -27,6 +27,24 @@ describe.skipIf(!HAS_FFMPEG)(
     });
     afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
+    it.each([64, 128])(
+      "uses the uncropped layer for contain on a %i-pixel square",
+      async (size) => {
+        const canvas = { width: size, height: size };
+        const layer = await buildVideoLayerInput(film, 0, 1, toFps(30), canvas, "contain");
+        expect(layer).toBeDefined();
+        expect(layer).toEqual(await buildVideoLayerInput(film, 0, 1, toFps(30), canvas, "fill"));
+      },
+    );
+
+    it.each([
+      [65, 64],
+      [64, 128],
+    ])("leaves contain bars on a %i×%i canvas to the page", async (width, height) => {
+      const layer = await buildVideoLayerInput(film, 0, 1, toFps(30), { width, height }, "contain");
+      expect(layer).toBeUndefined();
+    });
+
     it("accepts it, holds the last frame and leaves the output length to the page frames", async () => {
       const layer = await buildVideoLayerInput(film, 0, 2.4, toFps(30), { width: 64, height: 64 });
       expect(layer).toBeDefined();
@@ -338,6 +356,12 @@ describe.skipIf(!HAS_FFMPEG)(
           ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-y", sarVid],
         ]).status,
       ).toBe(0);
+
+      const contained = (width: number) =>
+        buildVideoLayerInput(sarVid, 0, 0.2, toFps(30), { width, height: 360 }, "contain");
+      expect(await contained(640)).toBeUndefined();
+      expect(await contained(853)).toBeUndefined();
+      expect(await contained(852)).toBeDefined();
 
       const layer = await buildVideoLayerInput(sarVid, 0, 0.2, toFps(30), {
         width: 640,
