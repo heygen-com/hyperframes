@@ -270,18 +270,29 @@ function appendJobLog(projectDir: string, line: Record<string, unknown>): string
 }
 
 function refuseUnlogged(problem: string | undefined): void {
-  if (problem) throw new Fix(problem, "remove that link or file and run the same command again");
+  if (!problem) return;
+  const planted = /link|another file/.test(problem);
+  throw new Fix(
+    problem,
+    `${planted ? "remove that link or file" : "make that folder writable, with space free"}, then run the same command again`,
+  );
 }
 
 const warnUnlogged = (entry: JobLog, record: Record<string, unknown>, at: string | null) => {
-  const problem = log(entry, record, at);
+  const problem = log(entry, record, at, false);
   if (problem)
-    process.stderr.write(`warning: ${terminalText(problem)}; the job's result is still saved\n`);
+    process.stderr.write(`warning: ${terminalText(problem)}; the job goes on without this line\n`);
 };
 
-function log(entry: JobLog, record: Record<string, unknown>, at: string | null) {
+function log(
+  entry: JobLog,
+  record: Record<string, unknown>,
+  at: string | null,
+  mustWrite: boolean,
+) {
   if (!entry.projectDir) return undefined;
   const problem = appendJobLog(entry.projectDir, { what: entry.what, ...record });
+  if (mustWrite) refuseUnlogged(problem);
   if (typeof record.key === "string" && typeof record.credits === "number")
     noteOwn(at, record.key, record.credits);
   return problem;
@@ -327,7 +338,7 @@ function withinLimit(
       `this call is ${about} and the run's credit limit of ${limit} leaves ${Math.max(0, left)}; nothing was made or charged${goneNote(spent)}`,
       fix,
     );
-  refuseUnlogged(log(limitLog, { key: sent, status: "reserved", credits: checked }, at));
+  log(limitLog, { key: sent, status: "reserved", credits: checked }, at, true);
   return true;
 }
 

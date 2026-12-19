@@ -1,10 +1,12 @@
 import {
   appendFileSync,
+  chmodSync,
   linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -797,7 +799,7 @@ describe("a project's job log in place of which a link was planted", () => {
       const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" } });
       expect(job.status).toBe("completed");
       expect(stderr()).toContain(`heygen-jobs.jsonl could not be added to: ${check}`);
-      expect(stderr()).toContain("the job's result is still saved");
+      expect(stderr()).toContain("the job goes on without this line");
       expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(check);
       expect(readFileSync(victim, "utf8")).toBe(VICTIM);
       expect(
@@ -817,11 +819,14 @@ describe("a project's job log in place of which a link was planted", () => {
     return { projectDir, victim };
   };
 
-  it("keeps a paid job's result, naming the hard link, and never appends to it", async () => {
+  it("keeps a waited-for paid job's result, naming the hard link, and never appends to it", async () => {
     const { projectDir, victim } = hardLinked();
     const stderr = warned();
-    completed();
-    const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" } });
+    const answers = ["pending", "completed"].map((status) =>
+      reply(200, { data: { id: "j1", status } }),
+    );
+    vi.stubGlobal("fetch", async () => answers.shift()!);
+    const job = await runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, intervalMs: 1 });
     expect(job.status).toBe("completed");
     expect(stderr()).toContain("could not be added to: it is a hard link");
     expect(() => keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" })).toThrow(
@@ -830,21 +835,68 @@ describe("a project's job log in place of which a link was planted", () => {
     expect(readFileSync(victim, "utf8")).toBe(VICTIM);
   });
 
-  it("refuses before sending when the log a credit limit needs cannot be written", async () => {
-    const { projectDir, victim } = hardLinked();
+  const limited = (projectDir: string) =>
     writeFileSync(
       join(projectDir, ".hyperframes/credit-limit.json"),
       JSON.stringify({ credits: 100 }),
     );
+
+  it("refuses before sending, every time, when the log a credit limit needs cannot be written", async () => {
+    const { projectDir, victim } = hardLinked();
+    limited(projectDir);
     const calls: string[] = [];
     vi.stubGlobal("fetch", async (url: string) => {
       calls.push(url);
       return reply(200, { data: { id: "j1", status: "completed" } });
     });
-    await expect(
-      runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, credits: 10 }),
-    ).rejects.toThrow(/could not be added to: it is a hard link/);
+    for (const _ of [1, 2])
+      await expect(
+        runJob(X, {}, "k1", { log: { projectDir, what: "a line" }, credits: 10 }),
+      ).rejects.toThrow(/could not be added to: it is a hard link/);
     expect(calls).toEqual([]);
     expect(readFileSync(victim, "utf8")).toBe(VICTIM);
   });
+
+  it("passes on HeyGen's refusal, warning, when the log stops taking lines after the reserve", async () => {
+    const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-planted-"));
+    mkdirSync(join(projectDir, ".hyperframes"));
+    limited(projectDir);
+    const victim = join(mkdtempSync(join(tmpdir(), "hf-v3-outside-")), "victim");
+    writeFileSync(victim, VICTIM);
+    const file = join(projectDir, ".hyperframes/heygen-jobs.jsonl");
+    const stderr = warned();
+    vi.stubGlobal("fetch", async () => {
+      rmSync(file);
+      linkSync(victim, file);
+      return reply(400, { error: { code: "invalid_parameter", message: "no" } });
+    });
+    const err = await runJob(X, {}, "k1", {
+      log: { projectDir, what: "a line" },
+      credits: 10,
+    }).catch((e: unknown) => e);
+    expect(`${err}`).not.toContain("could not be added");
+    expect(stderr()).toContain("could not be added to: it is a hard link");
+    expect(readFileSync(victim, "utf8")).toBe(VICTIM);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "names the folder that cannot be made, and how to fix it",
+    () => {
+      const projectDir = mkdtempSync(join(tmpdir(), "hf-v3-readonly-"));
+      chmodSync(projectDir, 0o500);
+      try {
+        const err = (() => {
+          try {
+            keepVoice(projectDir, "en", { voice_id: "v1", name: "Ann" });
+          } catch (e) {
+            return e as Fix;
+          }
+        })();
+        expect(`${err}`).toContain(".hyperframes could not be made (EACCES)");
+        expect(err?.fix).toContain("writable");
+      } finally {
+        chmodSync(projectDir, 0o700);
+      }
+    },
+  );
 });
