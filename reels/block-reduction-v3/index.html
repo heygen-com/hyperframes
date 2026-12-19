@@ -1,0 +1,415 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=1080, height=1920"><title>Block diagram reduction</title>
+<style>@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;background-color:#F3F5FC;
+  background-image:linear-gradient(rgba(110,130,190,.10) 2px,transparent 2px),linear-gradient(90deg,rgba(110,130,190,.10) 2px,transparent 2px),
+    radial-gradient(1080px 1080px at 0% 0%,#FFC6DC 0%,rgba(255,198,220,0) 62%),
+    radial-gradient(972px 1094.3999999999999px at 100% 38%,#B9DCFF 0%,rgba(185,220,255,0) 64%),
+    radial-gradient(1080px 998.4000000000001px at 0% 100%,#D6C7FF 0%,rgba(214,199,255,0) 64%);
+  background-size:60px 60px,60px 60px,100% 100%,100% 100%,100% 100%}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.orb{position:absolute;border-radius:50%}
+.glass{position:absolute;overflow:hidden;
+  background:linear-gradient(135deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.30) 48%,rgba(255,255,255,.44) 100%);
+  -webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7);
+  border:1.5px solid rgba(255,255,255,.78);
+  box-shadow:0 34px 60px -26px rgba(70,80,170,.36),0 10px 22px -10px rgba(70,80,170,.22),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 46px rgba(255,255,255,.28)}
+.glass>i{position:absolute;display:block;pointer-events:none}
+.glass>i.tint{left:0;top:0;right:0;bottom:0;background:rgba(255,255,255,0)}
+.glass>i.sp{left:0;top:0;right:0;bottom:0;background:radial-gradient(120% 70% at 12% -8%,rgba(255,255,255,.75),rgba(255,255,255,0) 58%),radial-gradient(90% 60% at 100% 112%,rgba(255,255,255,.35),rgba(255,255,255,0) 60%)}
+.glass>i.sh{left:0;top:-12%;width:30%;height:124%;background:linear-gradient(100deg,rgba(255,255,255,0),rgba(255,255,255,.7) 50%,rgba(255,255,255,0));transform:translateX(-300%) skewX(-18deg)}
+.chip,.strip{box-shadow:0 18px 30px -16px rgba(70,80,170,.34),0 6px 12px -6px rgba(70,80,170,.2),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 30px rgba(255,255,255,.3)}
+.chip,.strip{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.56) 52%,rgba(255,255,255,.72) 100%)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}</style></head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="23" data-width="1080" data-height="1920" data-fps="60">
+<div id="orbs" data-layout-ignore><div class="orb" id="o1" style="left:-216px;top:76.8px;width:756px;height:756px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
+<div class="orb" id="o2" style="left:594px;top:576px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
+<div class="orb" id="o3" style="left:-259.2px;top:1267.2px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
+<div class="orb" id="o4" style="left:-80px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div></div>
+<style>.glass{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.82) 0%,rgba(255,255,255,.58) 48%,rgba(255,255,255,.68) 100%)}</style><div  class="glass " style="left:40px;top:255px;width:1000px;height:780px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div><div  class="glass " style="left:40px;top:1045px;width:1000px;height:325px;border-radius:44px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="23" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>window.__CFG = {"DUR":23,"COL":{"red":"#FF0044","blue":"#0088FF","purple":"#B026FF","ink":"#14213D"},"BT":"#0072DC","T":{"all":0.18,"snap":1.523,"hend":2.06,"wat":3,"par":3.83,"g34":5.71,"g34e":7.62,"fb":8.62,"gh":10.06,"ghe":12.37,"ser":13.37,"sere":14.89,"outer":15.89,"same":16.93,"samee":17.62,"six":18.72,"tf":19.85,"u1":6.92,"u2":11.67,"u3":14.190000000000001,"u4":16.92,"MD":0.8,"h0":1.263,"HR0":2.4,"HR1":2.8},"SEC":[[0,"ans"],[3.7800000000000002,"c1"],[8.569999999999999,"c2"],[13.319999999999999,"c3"],[15.84,"c4"],[18.669999999999998,"ans"]],"GEO":{"d":{"x":40,"y":255,"w":1000,"h":780},"p":{"x":40,"y":1045,"w":1000,"h":325}},"CAP":{"x":90,"y":1384,"w":900,"h":72},"CAPS":[["All of this...",0,0.791],["is just ONE block.",0.839,2.06],["Watch.",2.9,3.53],["Parallel blocks add:",3.73,5.46],["G3 plus G4.",5.61,7.62],["A feedback loop becomes",8.52,10.06],["G over 1 plus GH.",9.96,12.37],["Series blocks multiply.",13.27,14.89],["Close the outer loop",15.79,16.9],["the same way.",16.83,17.62],["Six blocks.",18.62,19.5],["One transfer function.",19.75,21.09]]};
+// Shared canvas helpers + header / banner / wash / drifting light for the light Liquid Glass reels (inlined into the page).
+// usage in anim.js:  const V = CV({ title, sub, titleSize, banner, stages, sheen });  ...  V.run((t) => { draw content using V.* });
+function CV(opt) {
+  const { DUR, COL, BT } = window.__CFG;
+  const RED = COL.red, BLUE = COL.blue, PURPLE = COL.purple, INK = COL.ink;
+  const TWO_PI = 2 * Math.PI;
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const ez = (x) => (1 - Math.cos(Math.PI * clamp(x))) / 2;
+  const seg = (t, a, b) => ez((t - a) / (b - a));
+  const lerp = (a, b, f) => a + (b - a) * f;
+  const backOut = (x, s = 1.9) => { x = clamp(x); const c = s + 1; return 1 + c * Math.pow(x - 1, 3) + s * Math.pow(x - 1, 2); };
+  const hexA = (hex, al) => "rgba(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(",") + "," + al + ")";
+  const mix = (c0, c1, f) => { const p = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16)); const A = p(c0), B = p(c1); return "rgb(" + A.map((v, j) => Math.round(lerp(v, B[j], f))).join(",") + ")"; };
+  // ---- GSAP: drifting light (periods divide 18 s) + glass sheen
+  const tl = gsap.timeline({ paused: true });
+  const ft = (sel, from, to, at) => tl.fromTo(sel, from, Object.assign({ immediateRender: false }, to), at);
+  for (const [id, dx, dy, ds, P0] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+    const P = P0 * DUR / 18;
+    if (Math.abs(DUR / P - Math.round(DUR / P)) > 1e-9) throw new Error("orb period " + P + " does not divide " + DUR);
+    for (let c = 0; c < DUR / P; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
+  }
+  for (const t0 of [0.02].concat(opt.sheen || [])) ft(".glass > .sh", { xPercent: -300 }, { xPercent: 560, duration: 1.1, ease: "power2.inOut", stagger: 0.05 }, t0);
+  tl.set(".glass > .sh", { xPercent: -300 }, DUR - 0.002);
+  tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
+  // ---- canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR); cvs.height = Math.round(1920 * DPR);
+  const TB = []; window.__TB = TB;
+  function rec(s, x, y, w, h) { TB.push({ s, x0: x - w / 2, x1: x + w / 2, y0: y - h / 2, y1: y + h / 2 }); }
+  function txt(s, x, y, size, color, a = 1, o = {}) {
+    if (a <= 0.002) return 0;
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; ctx.textBaseline = "middle"; ctx.textAlign = o.align || "center";
+    ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`;
+    if (o.shadow) { ctx.shadowColor = o.shadow; ctx.shadowBlur = 22; }
+    ctx.fillText(s, x, y);
+    const w = ctx.measureText(s).width; ctx.restore();
+    const cx = o.align === "left" ? x + w / 2 : o.align === "right" ? x - w / 2 : x;
+    if (!o.noRec) rec(s, cx, y, w * (o.scale || 1), size * (o.scale || 1));
+    return w;
+  }
+  function tw(s, size, o = {}) { ctx.save(); ctx.font = `${o.bold ? "bold " : ""}${o.math ? "italic" : o.upright ? "" : "italic"} ${size}px ${o.math ? "KaTeX_Math, KaTeX_Main" : "KaTeX_Main, KaTeX_Math"}`; const w = ctx.measureText(s).width; ctx.restore(); return w; }
+  function rrect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  function glow(pts, color, w, a, blur, dash) {
+    if (a <= 0.002 || pts.length < 2) return;
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = "round"; ctx.lineJoin = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+    ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]); for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]); ctx.stroke(); ctx.restore();
+  }
+  function dot(x, y, r, color, a, blur = 0) { ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = color; if (blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; } ctx.beginPath(); ctx.arc(x, y, r, 0, TWO_PI); ctx.fill(); ctx.restore(); }
+  // ---- expressions: [ "text", {f:[num, den]}, ... ] centred at (cx, cy); returns the width. Fractions have a bar and two lines.
+  function expr(items, cx, cy, size, color, a = 1, o = {}) {
+    const gap = size * 0.22, fs = size * 0.74;
+    const ws = items.map((it) => (typeof it === "string" ? tw(it, size, { upright: true }) : Math.max(tw(it.f[0], fs, { upright: true }), tw(it.f[1], fs, { upright: true })) + size * 0.3));
+    const total = ws.reduce((s, w) => s + w, 0) + gap * (items.length - 1);
+    let x = o.align === "left" ? cx : cx - total / 2;
+    items.forEach((it, i) => {
+      const w = ws[i];
+      if (typeof it === "string") txt(it, x + w / 2, cy, size, it === "=" || /^[-+×−]/.test(it) ? (o.opColor || color) : color, a, { upright: true, noRec: true });
+      else {
+        const c = it.color || color;
+        txt(it.f[0], x + w / 2, cy - fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        txt(it.f[1], x + w / 2, cy + fs * 0.62, fs, c, a, { upright: true, noRec: true });
+        ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = c; ctx.lineWidth = Math.max(3, size * 0.06); ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x + size * 0.06, cy); ctx.lineTo(x + w - size * 0.06, cy); ctx.stroke(); ctx.restore();
+      }
+      x += w + gap;
+    });
+    rec(items.map((it) => (typeof it === "string" ? it : it.f.join("/"))).join(" "), (o.align === "left" ? cx + total / 2 : cx), cy, total, size * 2 * 0.9);
+    return total;
+  }
+  // ---- header (opening punch: big in frame 0, settles in 0.4 s, swells back at the end of the loop so the seam is closed)
+  function drawHeader(t) {
+    const p = t < 1 ? 1 + 0.1 * (1 - backOut(t / 0.42, 2.2)) : 1 + 0.1 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    const q = 1 + (p - 1) * 2;
+    const yT = opt.titleY || 122, yS = opt.subY || 196;
+    ctx.save(); ctx.translate(540, yT); ctx.scale(p, p); ctx.translate(-540, -yT);
+    txt(opt.title, 540, yT, opt.titleSize || 80, RED, 1, { bold: true, shadow: "rgba(255,0,68,.25)", scale: p });
+    ctx.restore();
+    ctx.save(); ctx.translate(540, yS); ctx.scale(q, q); ctx.translate(-540, -yS);
+    txt(opt.sub, 540, yS, opt.subSize || 38, PURPLE, 1, { scale: q });
+    ctx.restore();
+  }
+  function drawWash(t) {
+    const a = t < 1 ? 0.16 * (1 - ez(t / 0.45)) : 0.16 * ez((t - (DUR - 0.5)) / 0.5) * (t > DUR - 0.5 ? 1 : 0);
+    if (a <= 0.001) return;
+    ctx.save(); ctx.globalAlpha = a * 6.25;
+    const g = ctx.createRadialGradient(540, 420, 0, 540, 420, 1100); g.addColorStop(0, "rgba(255,0,68,.16)"); g.addColorStop(0.55, "rgba(176,38,255,.10)"); g.addColorStop(1, "rgba(0,136,255,0)");
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920); ctx.restore();
+  }
+  // ---- banner: stages [{ t0, l1, l2, c2, big }]; the outgoing text is gone before the incoming one appears
+  function drawBanner(t) {
+    const B = opt.banner, S = opt.stages;
+    let i = 0; for (let k = 0; k < S.length; k++) if (t >= S[k].t0) i = k;
+    const cur = S[i], prev = i > 0 ? S[i - 1] : S[S.length - 1];
+    const u = i > 0 ? t - cur.t0 : t - cur.t0 + 1e9;
+    const cy = B.y + B.h / 2;
+    const draw = (st, a, dy) => {
+      ctx.save(); ctx.translate(0, dy);
+      if (st.big) { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 56, st.c2, a, { bold: true }); }
+      else { txt(st.l1, 540, B.y + B.h * 0.31, 30, "rgba(20,33,61,.84)", a); txt(st.l2, 540, B.y + B.h * 0.71, st.size2 || 42, st.c2, a); }
+      ctx.restore();
+    };
+    const dOut = clamp(u / 0.15), v = u - 0.15;
+    if (dOut < 1) draw(prev, 1 - dOut, -26 * ez(dOut));
+    if (v > 0) draw(cur, ez(v / 0.25), 40 * (1 - backOut(v / 0.65, 1.9)));
+  }
+  let cur = 0;
+  function run(content) {
+    function draw(t) {
+      TB.length = 0;
+      ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, 1080, 1920);
+      drawHeader(t); content(t); drawBanner(t);
+      txt("@MAE.Academy", 540, opt.handleY || 1838, 30, "rgba(20,33,61,.45)", 1);
+      drawWash(t);
+    }
+    window.__SCHED = { DUR }; window.__draw = draw;
+    window.__timelines = window.__timelines || {}; window.__timelines["main"] = tl;
+    window.addEventListener("hf-seek", (ev) => { cur = ev.detail.time; draw(cur); });
+    const fonts = ["italic 40px KaTeX_Main", "40px KaTeX_Main", "bold italic 40px KaTeX_Main", "bold 40px KaTeX_Main", "italic 40px KaTeX_Math"];
+    Promise.all(fonts.map((f) => document.fonts.load(f))).then(() => draw(cur));
+    draw(0);
+  }
+  return { RED, BLUE, PURPLE, INK, BT, DUR, TWO_PI, clamp, ez, seg, lerp, backOut, hexA, mix, txt, tw, rec, rrect, glow, dot, expr, ctx, tl, ft, run };
+}
+
+// BLOCK DIAGRAM REDUCTION: six blocks, two loops, four moves. Every move highlights the part it reduces (colour = the rule: blue parallel,
+// red feedback, purple series), then the parts slide together and become one block; the lower panel shows the rule and the result.
+(function () {
+  const { T, SEC, GEO, CAP, CAPS } = window.__CFG;
+  const V = CV({ title: "", sub: "", titleSize: 54, titleY: 285, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: [{ t0: 0, l1: "", l2: "" }], handleY: 1482, sheen: [T.u1, T.u2, T.u3, T.u4, T.six] });
+  const { RED, BLUE, PURPLE, BT, clamp, ez, seg, lerp, txt, tw, dot, ctx, rrect } = V;
+  const DUR = V.DUR;
+  const INK = "rgba(20,33,61,.9)", INKF = "rgba(20,33,61,.72)", LINE = "#14213D";
+  const win = (t, a, b, e = 0.25) => seg(t, a, a + e) * (1 - seg(t, b, b + e));
+  // ---- geometry (canvas coordinates; the diagram panel is x 40-1040, y 255-1035; the diagram fills it: about 36 % of the frame height)
+  const Y = 600, Y3 = 360, Y4 = 840, YH1 = 715, YH2 = 950;
+  const X = { R: 62, s1: 135, G1: 230, s2: 340, G2: 445, P: 535, S: 585, G3: 680, s3: 790, Q: 880, C: 985 };
+  const INN = { x: 440, w: 260, h: 130 }, PAR = { x: 710, w: 220, h: 130 }, BIG = { x: 495, w: 400, h: 130 }, TT = { x: 530, w: 340, h: 140 };
+  const BW = 100, BH = 84;
+  // ---- text helpers (the alpha is always explicit: txt sets its own globalAlpha)
+  const B = { bold: true };
+  function frac(n, d, cx, cy, size, col, a, nr) {
+    const w = Math.max(tw(n, size, B), tw(d, size, B)) + 14, o = nr ? { bold: true, noRec: true } : B;
+    txt(n, cx, cy - size * 0.62, size, col, a, o); txt(d, cx, cy + size * 0.64, size, col, a, o);
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.lineWidth = Math.max(3, size * 0.07); ctx.lineCap = "round"; ctx.beginPath(); ctx.moveTo(cx - w / 2, cy); ctx.lineTo(cx + w / 2, cy); ctx.stroke(); ctx.restore();
+    return w;
+  }
+  // items: "text" | { f: [num, den] }; one expression centred at (cx, cy), shrunk so that it fits maxW
+  function ex(items, cx, cy, size, col, a, maxW = 880) {
+    const wid = (s) => items.reduce((w, it) => w + (typeof it === "string" ? tw(it, s, B) : Math.max(tw(it.f[0], s, B), tw(it.f[1], s, B)) + 14), 0);
+    while (wid(size) > maxW && size > 34) size -= 2;
+    let x = cx - wid(size) / 2; const x0 = x;
+    items.forEach((it) => {
+      if (typeof it === "string") { txt(it, x, cy, size, col, a, { bold: true, align: "left", noRec: true }); x += tw(it, size, B); }
+      else { const w = frac(it.f[0], it.f[1], x + (Math.max(tw(it.f[0], size, B), tw(it.f[1], size, B)) + 14) / 2, cy, size, col, a); x += w; }
+    });
+    V.rec(items.map((i) => (typeof i === "string" ? i : i.f.join("/"))).join(" "), cx, cy, x - x0, size * 2.2);
+  }
+  // ---- drawing primitives
+  const WIRES = [];      // [pts, colour, alpha] of the frame (the signal pulses ride on them)
+  function wire(pts, col, a, arrow, dots, fade) {
+    if (a <= 0.003) return;
+    ctx.save(); ctx.globalAlpha = a * 0.9; ctx.strokeStyle = LINE; ctx.lineWidth = 4.5; ctx.lineJoin = "round"; ctx.lineCap = "round";
+    ctx.beginPath(); pts.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y))); ctx.stroke();
+    if (arrow) { const [x1, y1] = pts[pts.length - 2], [x2, y2] = pts[pts.length - 1], an = Math.atan2(y2 - y1, x2 - x1); ctx.fillStyle = LINE; ctx.beginPath(); ctx.moveTo(x2, y2); ctx.lineTo(x2 - 15 * Math.cos(an - 0.45), y2 - 15 * Math.sin(an - 0.45)); ctx.lineTo(x2 - 15 * Math.cos(an + 0.45), y2 - 15 * Math.sin(an + 0.45)); ctx.closePath(); ctx.fill(); }
+    ctx.restore();
+    if (dots) WIRES.push([pts, dots, a, fade]);
+  }
+  // signal pulses: 90 px apart, 360 px/s (4 spacings per second, so the seam closes); glowing, so they read as signals racing along the arrows
+  const SPD = 360, GAP = 90;
+  function flow(t) {
+    WIRES.forEach(([pts, col, a, fade]) => {
+      const seglen = pts.slice(1).map((p, i) => Math.hypot(p[0] - pts[i][0], p[1] - pts[i][1])), L = seglen.reduce((s, v) => s + v, 0);
+      for (let d = (t * SPD) % GAP; d < L; d += GAP) {
+        let r = d, k = 0; while (k < seglen.length - 1 && r > seglen[k]) { r -= seglen[k]; k++; }
+        const f = r / seglen[k], x = lerp(pts[k][0], pts[k + 1][0], f), y = lerp(pts[k][1], pts[k + 1][1], f), edge = Math.min(1, Math.min(d, L - d) / 14);
+        const fm = fade ? fade(x) : 1; dot(x, y, 9, col, a * 0.95 * edge * fm, 22 * fm);
+        dot(x, y, 4, "#FFFFFF", a * 0.8 * edge * fm, 0);
+      }
+    });
+    WIRES.length = 0;
+  }
+  function box(cx, cy, w, h, col, a, sc, draw, gl = 0) {
+    if (a <= 0.003) return;
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(sc, sc);
+    ctx.globalAlpha = a; ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = col; ctx.lineWidth = 4.5 + 3 * gl;
+    ctx.shadowColor = gl > 0.01 ? col : "rgba(20,33,61,.22)"; ctx.shadowBlur = 16 + 52 * gl;
+    rrect(-w / 2, -h / 2, w, h, 22); ctx.fill(); ctx.shadowBlur = 0; ctx.stroke(); ctx.restore();
+    ctx.save(); ctx.translate(cx, cy); ctx.scale(sc, sc); draw(a); ctx.restore();
+  }
+  const lab = (s, col = INK, size = 54) => (a) => txt(s, 0, 2, size, col, a, { bold: true, noRec: true });
+  function junction(cx, cy, a, signs) {
+    if (a <= 0.003) return;
+    ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = LINE; ctx.lineWidth = 4.5; ctx.beginPath(); ctx.arc(cx, cy, 24, 0, 2 * Math.PI); ctx.fill(); ctx.stroke();
+    ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(cx - 13, cy); ctx.lineTo(cx + 13, cy); ctx.moveTo(cx, cy - 13); ctx.lineTo(cx, cy + 13); ctx.stroke(); ctx.restore();   // a "+" inside: a summing junction
+    signs.forEach(([s, dx, dy]) => txt(s, cx + dx, cy + dy, 48, "#14213D", a, { upright: true, bold: true, noRec: true }));
+  }
+  // the dashed highlight around the part that is about to be reduced
+  function hl(x, y, w, h, col, a) {
+    if (a <= 0.003) return;
+    ctx.save(); ctx.globalAlpha = a * 0.1; ctx.fillStyle = col; rrect(x, y, w, h, 26); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = col; ctx.lineWidth = 5; ctx.setLineDash([16, 11]); ctx.lineDashOffset = -(window.__t || 0) * 54; ctx.shadowColor = col; ctx.shadowBlur = 10; rrect(x, y, w, h, 26); ctx.stroke(); ctx.restore();
+  }
+  // shock ring where two or more blocks have just snapped into one
+  function ring(B, t, t0, col) {
+    const e = seg(t, t0, t0 + 0.45); if (e <= 0 || e >= 1) return;
+    const k = 14 + 190 * ez(e), kv = 14 + 90 * ez(e);
+    ctx.save(); ctx.globalAlpha = 0.85 * (1 - e) * (1 - e); ctx.strokeStyle = col; ctx.lineWidth = 9 * (1 - e) + 2; ctx.shadowColor = col; ctx.shadowBlur = 24; rrect(B.x - B.w / 2 - k, Y - B.h / 2 - kv, B.w + 2 * k, B.h + 2 * kv, 36 + 30 * e); ctx.stroke(); ctx.restore();
+  }
+  // glow of a block that has just been made: bright when the parts meet (u + 0.7 s), decaying over 1.1 s
+  const lit = (t, u) => ez(seg(t, u + 0.55, u + 0.72)) * (1 - ez(seg(t, u + 0.72, u + 1.9)));
+  // ================= the diagram in a state: u = progress of the four moves (0..1 each, eased); A = overall alpha; x = {gl: glow of T, pop: extra scale of T}
+  function dia(t, u, A, x = {}) {
+    if (A <= 0.003) return;
+    const [u1, u2, u3, u4] = u;
+    const oPar = (1 - u1) * A, par = u1 * (1 - u3) * A, oInn = (1 - u2) * A, inn = u2 * (1 - u3) * A, g1 = (1 - u3) * A, big = u3 * (1 - u4) * A, s1 = (1 - u4) * A, tt = u4 * A;
+    const MAIN = RED, FB = PURPLE;
+    // --- wires (drawn first; the blocks cover them)
+    wire([[82, Y], [111, Y]], 0, s1, true, MAIN);
+    wire([[159, Y], [180, Y]], 0, g1, true, MAIN);
+    wire([[159, Y], [295, Y]], 0, big, true, MAIN);
+    wire([[280, Y], [316, Y]], 0, oInn, true, MAIN);
+    wire([[280, Y], [310, Y]], 0, inn, true, MAIN);
+    wire([[364, Y], [395, Y]], 0, oInn, true, MAIN);
+    wire([[495, Y], [585, Y]], 0, oPar, false, MAIN);
+    wire([[495, Y], [600, Y]], 0, u1 * oInn, true, MAIN);
+    wire([[570, Y], [600, Y]], 0, inn, true, MAIN);
+    wire([[585, Y], [585, Y3], [630, Y3]], 0, oPar, true, MAIN);
+    wire([[585, Y], [585, Y4], [630, Y4]], 0, oPar, true, MAIN);
+    wire([[730, Y3], [790, Y3], [790, Y - 24]], 0, oPar, true, MAIN);
+    wire([[730, Y4], [790, Y4], [790, Y + 24]], 0, oPar, true, MAIN);
+    wire([[814, Y], [880, Y]], 0, oPar, false, MAIN);
+    wire([[820, Y], [880, Y]], 0, par, false, MAIN);
+    wire([[695, Y], [880, Y]], 0, big, false, MAIN);
+    wire([[880, Y], [950, Y]], 0, s1, true, MAIN);
+    wire([[82, Y], [360, Y]], 0, tt, true, 0);
+    wire([[700, Y], [950, Y]], 0, tt, true, 0);
+    // feedback loops (negative): H1 round G2, H2 round everything
+    wire([[535, Y], [535, YH1], [490, YH1]], 0, oInn, false, FB);
+    wire([[390, YH1], [340, YH1], [340, Y + 24]], 0, oInn, true, FB);
+    wire([[880, Y], [880, YH2], [590, YH2]], 0, s1, false, FB);
+    wire([[490, YH2], [135, YH2], [135, Y + 24]], 0, s1, true, FB);
+    flow(t);
+    dot(X.P, Y, 9, LINE, oInn, 0); dot(X.S, Y, 9, LINE, oPar, 0); dot(X.Q, Y, 9, LINE, s1, 0);
+    // --- junctions
+    junction(X.s1, Y, s1, [["+", -24, -42, INK], ["−", 30, 42, INK]]);
+    junction(X.s2, Y, oInn, [["+", -24, -42, INK], ["−", 30, 42, INK]]);
+    junction(X.s3, Y, oPar, [["+", 28, -36, INK], ["+", 28, 44, INK]]);
+    // --- blocks; the parts that merge slide toward their new block while they fade
+    const pop = (u) => 1 + 0.07 * Math.sin(Math.PI * clamp(u * 1.4));
+    const sl = (a, b, u) => lerp(a, b, ez(u));
+    const g = [lit(t, T.u1), lit(t, T.u2), lit(t, T.u3), lit(t, T.u4)];
+    box(sl(680, PAR.x, u1), sl(Y3, Y, u1), BW, BH, LINE, oPar, 1 - 0.15 * u1, lab("G₃"));
+    box(sl(680, PAR.x, u1), sl(Y4, Y, u1), BW, BH, LINE, oPar, 1 - 0.15 * u1, lab("G₄"));
+    box(sl(445, INN.x, u2), Y, BW, BH, LINE, oInn, 1 - 0.15 * u2, lab("G₂"));
+    box(sl(440, INN.x, u2), sl(YH1, Y, u2), BW, BH, LINE, oInn, 1 - 0.15 * u2, lab("H₁", PURPLE));
+    box(sl(230, BIG.x, u3), Y, BW, BH, LINE, g1, 1 - 0.15 * u3, lab("G₁"));
+    box(sl(540, TT.x, u4), sl(YH2, Y, u4), BW, BH, LINE, s1, 1 - 0.15 * u4, lab("H₂", PURPLE));
+    // merged blocks (drawn with their content)
+    box(sl(PAR.x, BIG.x, u3), Y, PAR.w, PAR.h, BLUE, par, pop(u1) * (1 - 0.15 * u3), (a) => txt("G₃ + G₄", 0, 2, 46, BLUE, a, { bold: true, noRec: true }), g[0]);
+    box(sl(INN.x, BIG.x, u3), Y, INN.w, INN.h, RED, inn, pop(u2) * (1 - 0.15 * u3), (a) => frac("G₂", "1 + G₂H₁", 0, 0, 44, RED, a, true), g[1]);
+    box(sl(BIG.x, TT.x, u4), Y, BIG.w, BIG.h, PURPLE, big, pop(u3) * (1 - 0.15 * u4), (a) => frac("G₁G₂(G₃+G₄)", "1 + G₂H₁", 0, 0, 44, PURPLE, a, true), g[2]);
+    const tsc = (x.pop || 1) * pop(u4);
+    box(TT.x, Y, TT.w, TT.h, RED, tt, tsc, () => {}, Math.max(g[3], x.gl || 0));
+    // the pulses run straight through the finished block, the label stays readable on top of them
+    if (tt > 0.003) { WIRES.push([[[82, Y], [950, Y]], MAIN, tt, (px) => (px > TT.x - TT.w / 2 - 20 && px < TT.x + TT.w / 2 + 20 ? 0 : 1)]); flow(t); ctx.save(); ctx.translate(TT.x, Y); ctx.scale(tsc, tsc); txt("T = C/R", 0, 2, 66, RED, tt, { bold: true, noRec: true }); ctx.restore(); }
+  }
+  // ---- lower panel
+  function secA(t, name) {
+    let a = 0;
+    for (let i = 0; i < SEC.length; i++) {
+      if (SEC[i][1] !== name) continue;
+      const s = SEC[i][0], e = i + 1 < SEC.length ? SEC[i + 1][0] : DUR + 1;
+      const fin = s <= 0 ? 1 : seg(t, s + 0.02, s + 0.3), fout = e > DUR ? 1 : 1 - seg(t, e - 0.28, e);
+      if (t >= s - 0.3 && t <= e + 0.3) a = Math.max(a, fin * fout * (t >= s ? 1 : 0));
+    }
+    return a;
+  }
+  const NUM = "G₁G₂(G₃+G₄)", DEN = "1 + G₂H₁ + G₁G₂(G₃+G₄)H₂";
+  function panel(t) {
+    const P = GEO.p, cx = 540; let a;
+    a = secA(t, "ans");
+    if (a > 0.003) {
+      const e = seg(t, T.tf, T.tf + 0.4) * (1 - seg(t, DUR - 0.8, DUR - 0.5));      // the full equation only at the very end
+      txt("6 BLOCKS → 1 BLOCK", cx, lerp(P.y + 165, P.y + 58, ez(e)), 64, RED, a, { upright: true, bold: true });
+      if (e > 0.003) ex(["T = ", { f: [NUM, DEN] }], cx, P.y + 218, 50, INK, a * e, 900);
+    }
+    a = secA(t, "c1");
+    if (a > 0.003) {
+      txt("MOVE 1 · PARALLEL", cx, P.y + 50, 54, BLUE, a, { upright: true, bold: true });
+      txt("same input, outputs add", cx, P.y + 135, 44, INK, a * seg(t, T.par, T.par + 0.3), { upright: true, bold: true });
+      ex(["G₃ + G₄"], cx, P.y + 245, 92, BLUE, a * seg(t, T.g34, T.g34 + 0.3));
+    }
+    a = secA(t, "c2");
+    if (a > 0.003) {
+      txt("MOVE 2 · FEEDBACK LOOP", cx, P.y + 50, 54, RED, a, { upright: true, bold: true });
+      ex([{ f: ["G", "1 + GH"] }], cx - 270, P.y + 215, 54, INK, a * seg(t, T.gh, T.gh + 0.3), 400);
+      txt("→", cx, P.y + 215, 60, RED, a * seg(t, T.u2 - 0.1, T.u2 + 0.3), { upright: true, bold: true });
+      ex([{ f: ["G₂", "1 + G₂H₁"] }], cx + 270, P.y + 215, 54, RED, a * seg(t, T.u2 - 0.1, T.u2 + 0.3), 400);
+    }
+    a = secA(t, "c3");
+    if (a > 0.003) {
+      txt("MOVE 3 · SERIES", cx, P.y + 50, 54, PURPLE, a, { upright: true, bold: true });
+      ex(["G₁ · ", { f: ["G₂", "1 + G₂H₁"] }, " · (G₃ + G₄)"], cx, P.y + 205, 54, INK, a * seg(t, T.ser, T.ser + 0.3), 900);
+    }
+    a = secA(t, "c4");
+    if (a > 0.003) {
+      txt("MOVE 4 · OUTER LOOP", cx, P.y + 50, 54, RED, a, { upright: true, bold: true });
+      ex(["T = ", { f: ["G", "1 + G H₂"] }], cx, P.y + 205, 62, RED, a * seg(t, T.outer + 0.2, T.outer + 0.5), 900);
+    }
+  }
+  // ---- the hook: 0 = the full diagram, 1 = one block T. Contraction 0.26 s ending on the word ONE (the snap), hold, quick rewind.
+  const hook = (t) => { const up = Math.pow(clamp((t - T.h0) / 0.26), 2.2), r = clamp((t - T.HR0) / (T.HR1 - T.HR0)); return up * (1 - (1 - Math.pow(1 - r, 3))); };
+  // ---- sequence of the four moves
+  const mg = (t, t0) => ez((t - t0) / T.MD);
+  function diagram(t) {
+    window.__t = t;       // dash march: 54 px/s over a 27 px period, so it closes with the loop
+    const u = [mg(t, T.u1), mg(t, T.u2), mg(t, T.u3), mg(t, T.u4)];
+    const tf = seg(t, DUR - 0.8, DUR - 0.5), ff = seg(t, DUR - 0.5, DUR - 0.15);
+    const bx = (t0, t1) => win(t, t0, t1, 0.3);
+    hl(555, 290, 295, 620, BLUE, bx(T.par - 0.1, T.u1 + 0.35) * (1 - tf));
+    hl(292, 528, 285, 254, RED, bx(T.fb - 0.1, T.u2 + 0.35) * (1 - tf));
+    hl(160, 530, 675, 140, PURPLE, bx(T.ser - 0.1, T.u3 + 0.35) * (1 - tf));
+    hl(100, 290, 820, 715, RED, bx(T.outer - 0.1, T.u4 + 0.35) * (1 - tf));
+    const hk = hook(t);
+    ring(TT, t, T.snap, RED); ring(TT, t, T.snap + 0.06, PURPLE);       // rings sit behind the blocks, so they never cross a label
+    ring(PAR, t, T.u1 + 0.7, BLUE); ring(INN, t, T.u2 + 0.7, RED); ring(BIG, t, T.u3 + 0.7, PURPLE); ring(TT, t, T.u4 + 0.7, RED);
+    if (hk > 0.003) {
+      const sc = 1 - 0.58 * hk;
+      ctx.save(); ctx.translate(TT.x, Y); ctx.scale(sc, sc); ctx.translate(-TT.x, -Y); dia(t, [0, 0, 0, 0], 1 - hk); ctx.restore();
+      const hold = t < T.HR0 ? 0.35 + 0.65 * (1 - ez(seg(t, T.snap, T.snap + 0.7))) : 0.35;
+      dia(t, [1, 1, 1, 1], hk, { gl: hold * hk, pop: 1 + 0.16 * Math.sin(Math.PI * clamp((t - T.snap) / 0.4)) });
+    } else dia(t, u, 1 - tf);
+    dia(t, [0, 0, 0, 0], ff);
+    txt("R", X.R, Y, 58, INK, 1, B); txt("C", X.C, Y, 58, INK, 1, B);
+    // rewind: a quick glass streak back across the diagram panel
+    const r = seg(t, T.HR0, T.HR1 + 0.1);
+    if (r > 0 && r < 1) { const x0 = 1100 - 1250 * ez(r); ctx.save(); rrect(GEO.d.x, GEO.d.y, GEO.d.w, GEO.d.h, 44); ctx.clip(); const gr = ctx.createLinearGradient(x0 - 200, 0, x0 + 200, 0); gr.addColorStop(0, "rgba(255,255,255,0)"); gr.addColorStop(0.5, "rgba(176,38,255,.28)"); gr.addColorStop(1, "rgba(255,255,255,0)"); ctx.fillStyle = gr; ctx.fillRect(GEO.d.x, GEO.d.y, GEO.d.w, GEO.d.h); ctx.restore(); }
+  }
+  // ---- captions (same pill as the other reels)
+  const KEY = { "parallel": BLUE, "add:": BLUE, "G3": BLUE, "G4": BLUE, "series": PURPLE, "multiply.": PURPLE, "feedback": RED, "loop": RED, "outer": RED, "ONE": RED, "block.": RED, "H1": PURPLE, "H2": PURPLE };
+  const CS = 48, PADX = 44;
+  function captions(t) {
+    let k = -1; for (let j = 0; j < CAPS.length; j++) if (t >= CAPS[j][1] && t < (j + 1 < CAPS.length && CAPS[j + 1][1] - CAPS[j][2] < 0.6 ? CAPS[j + 1][1] : CAPS[j][2] + 0.04)) k = j;
+    if (k < 0) return;
+    const [s, a, b] = CAPS[k], nextGap = k + 1 < CAPS.length ? CAPS[k + 1][1] - b : 9;
+    const pillIn = (k > 0 && a - CAPS[k - 1][2] < 0.6) ? 1 : seg(t, a, a + 0.12), pillOut = nextGap < 0.6 ? 1 : 1 - seg(t, b - 0.04, b + 0.04);
+    const pa = pillIn * pillOut, ta = seg(t, a, a + 0.1) * (nextGap < 0.6 ? 1 : pillOut), dy = 8 * (1 - ez(clamp((t - a) / 0.18)));
+    const cx = CAP.x + CAP.w / 2, cy = CAP.y + CAP.h / 2;
+    ctx.save(); ctx.globalAlpha = pa * 0.9; ctx.fillStyle = "rgba(255,255,255,.94)"; ctx.shadowColor = "rgba(20,33,61,.12)"; ctx.shadowBlur = 18; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 36); ctx.fill(); ctx.restore();
+    ctx.save(); ctx.globalAlpha = pa * 0.55; ctx.strokeStyle = RED; ctx.lineWidth = 3; rrect(CAP.x, CAP.y, CAP.w, CAP.h, 36); ctx.stroke(); ctx.restore();
+    const words = s.split(" "); let size = CS, W;
+    for (;;) { const sp = tw(" ", size, B); W = words.reduce((w, x) => w + tw(x, size, B), 0) + sp * (words.length - 1); if (W <= CAP.w - 2 * PADX || size <= 34) break; size -= 2; }
+    const sp = tw(" ", size, B); let x = cx - W / 2;
+    words.forEach((wd) => { const col = KEY[wd] || KEY[wd.toLowerCase()] || INK; txt(wd, x, cy + 2 + dy, size, col, ta, { bold: true, align: "left" }); x += tw(wd, size, B) + sp; });
+  }
+  // soft glass sweep over both panels (keeps the long explanation alive); its period divides DUR
+  function sweep(t) {
+    const per = DUR / Math.round(DUR / 1.75), x = -300 + 1700 * ((t % per) / per);
+    [GEO.d, GEO.p].forEach((z) => {
+      ctx.save(); rrect(z.x, z.y, z.w, z.h, 44); ctx.clip();
+      const g = ctx.createLinearGradient(x - 150, 0, x + 150, 0); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(0.5, "rgba(255,255,255,.5)"); g.addColorStop(1, "rgba(255,255,255,0)");
+      ctx.fillStyle = g; ctx.fillRect(z.x, z.y, z.w, z.h); ctx.restore();
+    });
+  }
+  V.run((t) => { diagram(t); panel(t); sweep(t); captions(t); });
+})();
+</script></body></html>

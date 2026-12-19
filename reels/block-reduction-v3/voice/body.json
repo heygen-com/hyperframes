@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Watch. Parallel blocks add: G three plus G four. A feedback loop becomes G over one plus G H. Series blocks multiply. Close the outer loop the same way. Six blocks. One transfer function."
+}
