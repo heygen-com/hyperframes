@@ -1514,7 +1514,7 @@ class HyperframesPlayer extends HTMLElement {
 
   private _onMessage(e: MessageEvent) {
     // The iframe window outlives its documents: a late composition message must not reach a video.
-    if (this._videoSource || this.probe.failed) return;
+    if (this._videoSource || this.probe.failed || this.probe.showsLeftPage) return;
     if (e.source !== this.iframe.contentWindow) return;
     if (this._fromLeftDocument(e)) return;
     const data = e.data as Record<string, unknown> | undefined;

@@ -159,8 +159,8 @@ describe("a sealed film whose runtime boots late", () => {
     expect(events).toEqual(["ready", `error ${THROWN}`]);
   });
 
-  // fails without the fix: the page still loading when src changed ended the hold for the page after it.
-  it("loads that film when the page before it finishes loading while the film's own page is being read", async () => {
+  // fails without the fix: the player took the old page's read, error and load as the new film's.
+  it("loads that film when the page before it reports and loads while the film's own page is being read", async () => {
     const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
     const page = new TextEncoder().encode(`<script src="/hyperframe.runtime.iife.js"></script>`);
     vi.spyOn(globalThis, "fetch").mockResolvedValue({
@@ -170,9 +170,25 @@ describe("a sealed film whose runtime boots late", () => {
       arrayBuffer: async () => page.buffer,
     } as unknown as Response);
     player.setAttribute("src", FILM);
+    postStatic({ durationSeconds: 9 });
+    postError("Uncaught Error: the old page's own");
     player._onIframeLoad();
+    expect(events).toEqual([]);
     for (let i = 0; i < 10; i += 1) await Promise.resolve();
     expect(player.iframeElement.getAttribute("src")).toContain(FILM);
+    postStatic();
+    postError(THROWN);
+    postTimeline();
+    player._onIframeLoad();
+    vi.advanceTimersByTime(LIMIT);
+    expect(events).toEqual(["ready"]); // received ["ready", "error ..."]
+  });
+
+  it("loads that film when the page before it finishes loading after the film's src is set", () => {
+    const { player, events, postStatic, postError, postTimeline } = framedPlayer(true, false);
+    player.setAttribute("src-carries-runtime", "");
+    player.setAttribute("src", FILM);
+    player._onIframeLoad();
     postStatic();
     postError(THROWN);
     postTimeline();

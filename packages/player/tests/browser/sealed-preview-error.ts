@@ -56,6 +56,7 @@ async function failure(sealed: boolean, preview: string, settleMs = 0) {
   const page = await browser.newPage();
   await page.setRequestInterception(true);
   page.on("request", (request) => {
+    if (!request.url().startsWith(server.origin)) return void request.continue();
     const path = new URL(request.url()).pathname;
     if (path === RUNTIME) return void request.abort("failed");
     if (path === FILM) return void request.respond({ contentType: "text/html", body: preview });

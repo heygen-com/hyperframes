@@ -152,9 +152,15 @@ export class CompositionProbe {
   }
 
   loadedBeforeRuntime(runtimeAskedAgain: boolean): void {
-    if (runtimeAskedAgain || this._preparedDocumentUnwritten) return;
+    const heardFromPage = this._awaitingRuntime || this._frameError !== null;
+    if (runtimeAskedAgain || !heardFromPage) return;
     this._awaitingLoad = false;
     if (this._awaitingRuntime && this._frameError !== null) this.start();
+  }
+
+  /** The frame still shows the page before the one being prepared. */
+  get showsLeftPage(): boolean {
+    return this._preparedDocumentUnwritten;
   }
 
   markPreparation(): void {
