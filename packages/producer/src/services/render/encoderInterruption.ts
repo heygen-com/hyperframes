@@ -31,9 +31,11 @@ export class EncoderInterruptedError extends Error {
   }
 }
 
+export class EncoderFailure extends Error {}
+
 export function encoderFailureError(prefix: string, result: EncoderFailureResult): Error {
   const message = `${prefix}: ${result.error ?? "unknown encoder failure"}`;
   return result.failureReason === "external_interruption"
     ? new EncoderInterruptedError(prefix, message, result.audioFailures)
-    : new Error(message);
+    : new EncoderFailure(message);
 }
