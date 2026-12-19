@@ -89,4 +89,24 @@
     ease: "power2.out",
     stagger: 0.12,
   }, startTime);
+
+  Sweep over a quoted passage (narration recipe). Sweep 0.4-0.8s depending
+  on the phrase length, and keep the sweep on the beat where the voice
+  reads the line:
+
+    const sweep = tl.to(".hf-inline-highlight", {
+      "--hf-highlight-scale": 1,
+      duration: 0.6,           // 0.4-0.8s: longer phrase, longer sweep
+      ease: "power2.out",
+    }, startTime);
+
+    // Same-beat sibling dim: the line under the pen stays full ink while
+    // the rest of the passage recedes, so the eye follows the sweep.
+    tl.to(".quote-line:not(.hf-quote-active)", { opacity: 0.5, duration: 0.45 }, startTime);
+
+    // A small lift after the sweep lands reads as the line being set down:
+    tl.to(".hf-inline-highlight", { y: -4, duration: 0.3, ease: "power2.out" }, startTime + 0.6);
+
+  Sweep is one duration on one span — the recipe above is copy-paste; the
+  component itself stays a single marker band.
 -->

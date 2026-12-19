@@ -270,12 +270,15 @@
             response: response,
           };
         };
-        window.hwWobbleEllipse = function (cx, cy, rx, ry, seed, wobblePct) {
+        window.hwWobbleEllipse = function (cx, cy, rx, ry, seed, wobblePct, sweepDeg) {
           wobblePct = wobblePct === undefined ? 3 : wobblePct;
-          var N = 14,
+          sweepDeg = sweepDeg === undefined ? 360 : sweepDeg;
+          // sweepDeg past 360 keeps the tail running past the start so a
+          // 1.08 sweep crosses its own opening — the hand-drawn overshoot.
+          var N = Math.max(14, Math.ceil(14 * (sweepDeg / 360))),
             pts = [];
           for (var i = 0; i < N; i++) {
-            var a = (i / N) * Math.PI * 2;
+            var a = (i / N) * ((sweepDeg / 360) * Math.PI * 2);
             var wr = 1 + window.hwHash(i * 13 + 5, seed) * (wobblePct / 100);
             pts.push([cx + Math.cos(a) * rx * wr, cy + Math.sin(a) * ry * wr]);
           }
@@ -444,7 +447,9 @@
             ry = H * 0.36;
 
           var outline = el.querySelector(".hw-co-outline");
-          outline.setAttribute("d", window.hwWobbleEllipse(cx, cy, rx, ry, seed, 4));
+          // 388° of arc: the stroke runs 8% past its own opening, so the
+          // tail crosses the start of the line — the hand-drawn overshoot.
+          outline.setAttribute("d", window.hwWobbleEllipse(cx, cy, rx, ry, seed, 4, 388));
 
           var scr = el.querySelector(".hw-co-scribble");
           if (opts.scribble === false) {
@@ -549,8 +554,21 @@
           ["outline", "scribble", "connector"].forEach(function (k) {
             var rec = co.draw[k];
             if (!rec) return;
-            var dur = k === "scribble" ? 0.55 : k === "connector" ? 0.35 : 0.7;
+            var dur = k === "outline" ? 0.5 : k === "scribble" ? 0.55 : k === "connector" ? 0.35 : 0.7;
             window.hwDrawOn(tl, rec, t, dur);
+            // When the ellipse closes (388° tail crossing the opening),
+            // the drawn shape takes a 1.06→1 punch — the arrival beat that
+            // says "this is the one". It rides the boil wrapper: the deform
+            // layer is owned per-frame by the contact squash below.
+            if (k === "outline") {
+              var boil = el.querySelector(".hw-co-boil");
+              tl.fromTo(
+                boil,
+                { scale: 1.06 },
+                { scale: 1, duration: 0.22, ease: "power2.out", immediateRender: false },
+                t + 0.5,
+              );
+            }
             t += dur * 0.85;
           });
           // label pop: the pop ARRIVES WITH MOMENTUM (accelerating into
