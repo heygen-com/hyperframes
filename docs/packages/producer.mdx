@@ -66,9 +66,12 @@ console.log(result.width, result.height, result.staticDuration);
 ```
 
 Choose a fresh directory under an existing parent for each call. The producer writes
-compiled files and downloads there. Remove it after you finish using its assets,
-including after a failed compile. Pass `entryFile` to change the default `index.html`,
-`variables` for composition overrides and `abortSignal` to cancel.
+compiled files and downloads there. Relative links in the HTML still resolve against
+the original project directory. Keep both directories available while using the result.
+Remove the scratch directory after use, including after a failed compile.
+Pass `entryFile` to change the default `index.html`,
+`variables` for composition overrides and `abortSignal` to cancel. This stage skips
+variable declaration checks. Cancellation checkpoints throw the signal’s reason.
 
 This runs the static stage with system font capture disabled and fails on font
 fetch errors. It skips browser probing, frame capture and encoding. Dynamic timing

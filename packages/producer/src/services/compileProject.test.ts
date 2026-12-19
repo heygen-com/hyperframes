@@ -5,13 +5,13 @@ import { afterEach, expect, it } from "vitest";
 import { compileProject } from "./compileProject.js";
 
 const roots: string[] = [];
-function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "hf-prepare-"));
+function fixture(content = "<p>Example</p>") {
+  const root = mkdtempSync(join(tmpdir(), "hf-compile-project-"));
   roots.push(root);
   writeFileSync(
     join(root, "index.html"),
     `<!doctype html><html><head></head><body>
-    <main data-composition-id="main" data-start="0" data-duration="2" data-width="320" data-height="180"><p>Example</p></main>
+    <main data-composition-id="main" data-start="0" data-duration="2" data-width="320" data-height="180">${content}</main>
     </body></html>`,
   );
   return { root, workDir: join(root, "scratch") };
@@ -34,6 +34,15 @@ it("compiles the entry and returns static metadata without a render plan", async
   expect(result.html).toContain("Example");
   expect(existsSync(join(workDir, "compiled", "index.html"))).toBe(true);
   expect(existsSync(join(workDir, "plan.json"))).toBe(false);
+});
+
+it("returns the media list after filtering out sources outside the project", async () => {
+  const { root, workDir } = fixture(
+    '<video id="outside" src="../outside.mp4" data-start="0" data-duration="2"></video>',
+  );
+  const result = await compileProject(root, { workDir });
+  expect(result.html).toContain("../outside.mp4");
+  expect(result.videos).toEqual([]);
 });
 
 it("honors cancellation before creating scratch files", async () => {

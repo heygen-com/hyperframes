@@ -7,10 +7,12 @@ import type { CompiledComposition } from "./htmlCompiler.js";
 import { runCompileStage } from "./render/stages/compileStage.js";
 
 export interface CompileProjectOptions {
-  /** A new directory owned by the caller. Keep it while using compiled assets. */
+  /** A new directory owned by the caller. Keep it and projectDir while using the result. */
   workDir: string;
   entryFile?: string;
+  /** Overrides are passed through without browser validation. */
   variables?: Record<string, unknown>;
+  /** Cancellation checkpoints throw the signal’s reason. */
   abortSignal?: AbortSignal;
   logger?: ProducerLogger;
 }
