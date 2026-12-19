@@ -1531,6 +1531,11 @@ When the browser never ran (no composition to load, a linter crash, or a
 browser launch failure), `browserSkipped` is `true` and the `layout`, `motion` and `contrast`
 sections are empty, not clean.
 
+The report ends on one verdict line. A failed check names its cause there: each
+section that has errors, with its error count and its most frequent codes
+(`Check failed: Layout 2 errors (content_overlap ×2)`). When only `--strict`
+fails the run, the line says so and names the warnings that count.
+
 Scoped checks add `scope` to the JSON report with the requested range and
 components, hidden-finding count, and scope notes. Component filtering changes
 the returned finding arrays only; section counts, `ok`, and the exit code still

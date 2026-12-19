@@ -47,6 +47,7 @@ import { parseTimeoutMs } from "../utils/timeoutArg.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
 import { recordLastCheck } from "../telemetry/config.js";
 import { failureCodes } from "../utils/checkFailureCodes.js";
+import { checkFailureCause } from "../utils/checkVerdict.js";
 import {
   browserIdentity,
   checkCacheKey,
@@ -810,8 +811,12 @@ function printHumanReport(report: CheckReport): void {
   printSection("Audio", report.audio);
   printSnapshotSection(report);
   console.log();
-  const label = report.ok ? c.success("Check passed") : c.error("Check failed");
-  console.log(`${report.ok ? c.success("◇") : c.error("◇")}  ${label}`);
+  if (report.ok) {
+    console.log(`${c.success("◇")}  ${c.success("Check passed")}`);
+    return;
+  }
+  const cause = checkFailureCause(report);
+  console.log(`${c.error("◇")}  ${c.error(`Check failed${terminalText(cause && `: ${cause}`)}`)}`);
 }
 
 function isEmptySection(section: CheckSection): boolean {
