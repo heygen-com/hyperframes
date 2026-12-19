@@ -282,7 +282,7 @@ const blockEnd = new Map([
 // The /* in url(/assets/*icon.svg) belongs to the path.
 function startsRawUrl(style: string, i: number): boolean {
   if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
-  if (/[\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
+  if (/[#@\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
   let next = i + 1;
   while (/[ \t\n\r\f]/.test(style[next] ?? "")) next++;
   return style[next] !== "'" && style[next] !== '"';
@@ -349,7 +349,8 @@ export function isSingleStyleEntry(prop: string, value: string | null): boolean 
   if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
   if (value === null) return true;
   if (typeof value !== "string") return false;
-  // Trimming an escaped space can leave a backslash that absorbs the next separator.
+  // Escaped function names can turn a normal block into a raw URL.
+  if (/\\(?:[\da-f]{1,6}\s?|.)[\w-]*\(/i.test(value)) return false;
   const trimmed = value.trim();
   return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
 }
