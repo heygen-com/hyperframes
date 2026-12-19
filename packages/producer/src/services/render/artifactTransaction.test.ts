@@ -504,8 +504,9 @@ describe("ArtifactTransaction", () => {
           fps: 30,
           expectedFrames: 120,
         });
-        if (frames >= 119) await expect(validation).resolves.toBeUndefined();
-        else await expect(validation).rejects.toThrow(/truncated.*120 frames.*90 frames/);
+        if (frames === 120) await expect(validation).resolves.toBeUndefined();
+        else
+          await expect(validation).rejects.toThrow(`expected 120 frames, probed ${frames} frames`);
         expect(debug).not.toHaveBeenCalled();
       } finally {
         transaction.rollback();

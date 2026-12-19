@@ -269,7 +269,7 @@ function assertFrameCountWithinTolerance(
   expectedFrames: number,
   probedFrames: number | undefined,
   stagingPath: string,
-  toleranceFrames = 1,
+  toleranceFrames: number,
 ): void {
   if (!hasUsableFrameCount(probedFrames)) {
     return;
@@ -403,7 +403,7 @@ export class ArtifactTransaction {
           `probed 0 frames. Artifact: ${this.stagingPath}`,
       );
     }
-    // PNG counting tolerance stays separate from the one-frame video gate:
+    // PNG counting tolerance stays separate from the exact video gate:
     // https://github.com/heygen-com/hyperframes/pull/3574
     assertFrameCountWithinTolerance(
       expected.expectedFrames,
@@ -447,7 +447,7 @@ export class ArtifactTransaction {
           // A diagnostic sink failure must not change the validation result.
         }
       }
-      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath);
+      assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath, 0);
     }
     assertSizeMatches(expected, probed, probePath);
   }
