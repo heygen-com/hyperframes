@@ -468,6 +468,7 @@ const blocks = (removed: string, added: string) =>
 
 /** A window takes a write within idleMs of its last one; past that it has ended, even before its timer commits it. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+const LATE_TIMER_MS = 2000;
 
 const takesWrite = (window: Group, { at, fileTime }: WrittenAt) => {
   if (window.idleMs === undefined) return true;
@@ -1892,15 +1893,19 @@ class Engine {
     if (window.idleMs === undefined || !Number.isFinite(window.idleMs) || delay === undefined)
       return;
     window.idleTimer = setTimeout(
-      () => {
-        const left = window.idleMs! - (this.now() - (window.lastWriteAt ?? this.now()));
-        if (left > 0) this.endWhenIdle(window, left);
-        // It fires at the deadline, so what its sweep finds was written by then.
-        else this.background(() => this.sweepAndEnd(window, window.lastWriteAt! + window.idleMs!));
-      },
+      () => this.background(() => this.endIfIdle(window)),
       Math.min(delay, MAX_TIMER_MS),
     );
     window.idleTimer.unref?.();
+  }
+
+  /** Run in the queue, maybe well past the limit: what its sweep finds then may be someone's later edit. */
+  async endIfIdle(window: Group): Promise<void> {
+    if (!this.windows.includes(window)) return;
+    const deadline = window.lastWriteAt! + window.idleMs!;
+    const late = this.now() - deadline;
+    if (late < 0) return this.endWhenIdle(window, -late);
+    await this.sweepAndEnd(window, late > LATE_TIMER_MS ? undefined : deadline);
   }
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
