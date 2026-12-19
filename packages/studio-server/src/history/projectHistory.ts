@@ -468,6 +468,7 @@ const blocks = (removed: string, added: string) =>
 
 /** A window takes a write within idleMs of its last one; past that it has ended, even before its timer commits it. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+const LATE_TIMER_MS = 2000;
 
 const takesWrite = (window: Group, { at, fileTime }: WrittenAt) => {
   if (window.idleMs === undefined) return true;
@@ -1904,7 +1905,7 @@ class Engine {
     const deadline = window.lastWriteAt! + window.idleMs!;
     const late = this.now() - deadline;
     if (late < 0) return this.endWhenIdle(window, -late);
-    await this.sweepAndEnd(window, late > RACY_MS ? undefined : deadline);
+    await this.sweepAndEnd(window, late > LATE_TIMER_MS ? undefined : deadline);
   }
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
