@@ -117,6 +117,22 @@ describe("useTimelineFocusCoordinator", () => {
     expect(usePlayerStore.getState().timelineFocus?.nonce).toBe((firstNonce ?? 0) + 1);
   });
 
+  it("keeps the scroll position when tracking a clip focused by a pointer", async () => {
+    await act(async () => root.render(<Harness mountedId={clipId} />));
+    const scroll = host.firstElementChild as HTMLDivElement;
+    const clip = scroll.querySelector<HTMLElement>("[data-timeline-focus-id]")!;
+    scroll.scrollLeft = 420;
+    clip.focus();
+
+    await act(async () =>
+      usePlayerStore.getState().requestTimelineFocus(clipId, { reveal: false }),
+    );
+
+    expect(scroll.scrollLeft).toBe(420);
+    expect(scroll.dataset.focus).toBe("1:hero");
+    expect(document.activeElement).toBe(clip);
+  });
+
   it("focuses the latest request when it replaces an unmounted request", async () => {
     usePlayerStore.getState().requestTimelineFocus(rowId);
     usePlayerStore.getState().requestTimelineFocus(clipId);

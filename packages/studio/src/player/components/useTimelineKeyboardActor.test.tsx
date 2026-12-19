@@ -98,6 +98,7 @@ function Harness({
           ) : (
             <button
               key={target.id}
+              data-clip={target.kind === "clip" ? "true" : undefined}
               data-timeline-focus-id={target.id}
               tabIndex={target.id === keyboard.rovingTargetId ? 0 : -1}
             >
@@ -148,6 +149,27 @@ describe("useTimelineKeyboardActor", () => {
     expect(usePlayerStore.getState().timelineFocus?.id).toBe("track-3");
     act(() => root.unmount());
   });
+
+  it.each([false, true])(
+    "records clip focus and reveals only keyboard focus (%s)",
+    (focusVisible) => {
+      const { host, root } = renderHarness({ focusedTargetId: "track-1" });
+      const clip = host.querySelector<HTMLElement>('[data-timeline-focus-id="clip-1"]')!;
+      const matches = clip.matches.bind(clip);
+      vi.spyOn(clip, "matches").mockImplementation((selector) =>
+        selector === ":focus-visible" ? focusVisible : matches(selector),
+      );
+
+      act(() => clip.focus());
+
+      expect(document.activeElement).toBe(clip);
+      expect(usePlayerStore.getState().timelineFocus).toMatchObject({
+        id: "clip-1",
+        reveal: focusVisible,
+      });
+      act(() => root.unmount());
+    },
+  );
 
   it("requests navigation focus without clicking or seeking", () => {
     const { host, root } = renderHarness({ focusedTargetId: "clip-1" });
