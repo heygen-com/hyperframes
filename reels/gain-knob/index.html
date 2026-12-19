@@ -1,0 +1,589 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>The Damping Knob</title>
+<style>
+@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#0A0A10;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;background:#0A0A10;overflow:hidden;
+  background-image:linear-gradient(#161622 2px,transparent 2px),linear-gradient(90deg,#161622 2px,transparent 2px);background-size:60px 60px}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.panel{position:absolute;border-radius:28px;background:rgba(30,30,46,.55);border:1px solid rgba(255,255,255,.1)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}
+#banner{position:absolute;left:130px;top:1450px;width:820px;height:96px;border-radius:24px;background:rgba(255,0,68,.08);border:2px solid rgba(255,0,68,.55)}
+.ba{position:absolute;left:0;top:0;width:816px;height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;white-space:nowrap}
+.ba .l1{font-size:26px;color:rgba(255,255,255,.88);line-height:1.15}
+.ba .l2{font-size:38px;color:#FF0044;line-height:1.15;margin-top:2px}
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="12" data-width="1080" data-height="1920" data-fps="60">
+
+<div id="h-title" class="t "  style="left:30px;top:135px;width:1020px;height:90px;font-size:54px;color:#FF0044;text-shadow:0 0 22px rgba(255,0,68,.35)"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6861em;"></span><span class="mord text"><span class="mord text"><span class="mord textbf textit">THE DAMPING KNOB</span></span></span></span></span></span></div>
+<div id="h-sub" class="t "  style="left:40px;top:211px;width:1000px;height:50px;font-size:35px;color:#B026FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">FROM ZERO DAMPING TO CRITICAL AND BACK</span></span></span></span></span></div>
+<div id="h-rule" style="position:absolute;left:480px;top:274px;width:120px;height:3px;border-radius:2px;background:linear-gradient(90deg,#FF0044,#B026FF,#0088FF)"></div>
+<div id="wm" class="t wm" data-layout-ignore  style="left:40px;top:700px;width:1000px;height:160px;font-size:130px;color:rgba(255,0,68,.12);"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">@MAE.Academy</span></span></span></span></span></div>
+<div class="panel" style="left:90px;top:330px;width:900px;height:520px"></div>
+<div class="panel" style="left:90px;top:872px;width:900px;height:388px"></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<div id="lPlane" class="t "  style="left:110px;top:346px;width:360px;height:40px;font-size:24px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE CLOSED-LOOP POLES</span></span></span></span></span></div>
+<div id="lK" class="t "  style="left:500px;top:380px;width:300px;height:40px;font-size:22px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">DAMPING RATIO </span></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span></span></span></span></div>
+<div id="lZ" class="t "  style="left:500px;top:500px;width:300px;height:40px;font-size:22px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">OVERSHOOT</span></span></span></span></span></div>
+<div id="lM" class="t "  style="left:500px;top:620px;width:300px;height:40px;font-size:22px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">RINGING FREQUENCY </span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div>
+<div id="lStep" class="t "  style="left:190px;top:884px;width:700px;height:40px;font-size:24px;color:#B026FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE STEP RESPONSE: THE OUTPUT AFTER A JUMP IN THE INPUT</span></span></span></span></span></div>
+<div id="lT" class="t "  style="left:410px;top:1220px;width:300px;height:40px;font-size:22px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">TIME</span></span></span></span></span></div>
+<div id="c1" class="t " data-m="c1" style="left:110px;top:1260px;width:860px;height:90px;font-size:40px;color:#FF0044;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">NO DAMPING: IT NEVER STOPS RINGING</span></span></span></span></span></div><div id="c2" class="t " data-m="c2" style="left:110px;top:1260px;width:860px;height:90px;font-size:36px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">UNDERDAMPED: ZETA = 0.2, LONG RINGING</span></span></span></span></span></div><div id="c3" class="t " data-m="c3" style="left:110px;top:1260px;width:860px;height:90px;font-size:36px;color:#B026FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">UNDERDAMPED: ZETA = 0.5, SHORT RINGING</span></span></span></span></span></div><div id="c4" class="t " data-m="c4" style="left:110px;top:1260px;width:860px;height:90px;font-size:40px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">ZETA = 1: CRITICAL, NO OVERSHOOT</span></span></span></span></span></div><div id="c5" class="t " data-m="c5" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">OVERDAMPED: SLOW AND SMOOTH</span></span></span></span></span></div><div id="c6" class="t " data-m="c6" style="left:110px;top:1260px;width:860px;height:90px;font-size:42px;color:#B026FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">BACK TO UNDERDAMPED, FAST</span></span></span></span></span></div>
+<div id="f1" class="t " data-m="f1" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8056em;vertical-align:-0.0556em;"></span><span class="mord">100%</span></span></span></span></div><div id="f2" class="t " data-m="f2" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.2</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8056em;vertical-align:-0.0556em;"></span><span class="mord">53%</span></span></span></span></div><div id="f3" class="t " data-m="f3" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.5</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8056em;vertical-align:-0.0556em;"></span><span class="mord">16%</span></span></span></span></div><div id="f4" class="t " data-m="f4" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span></div><div id="f5" class="t " data-m="f5" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">&gt;</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span></div><div id="f6" class="t " data-m="f6" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.07378em;">ζ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">↓</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.3669em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.9805em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">↑</span></span></span></span></div>
+<div id="banner"><div id="bn1" class="ba" style="opacity:1"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES SIT ON THE IMAGINARY AXIS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">A PURE OSCILLATION, FOREVER</span></span></span></span></span></div></div>
+<div id="bn2" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES ARE CLOSE TO THE IMAGINARY AXIS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE RINGING DIES OUT SLOWLY</span></span></span></span></span></div></div>
+<div id="bn3" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES MOVE AWAY FROM THE AXIS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">THE RINGING DIES OUT QUICKLY</span></span></span></span></span></div></div>
+<div id="bn4" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES MEET ON THE REAL AXIS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">FASTEST RISE, NO OVERSHOOT</span></span></span></span></span></div></div>
+<div id="bn5" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES SPLIT ALONG THE REAL AXIS</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE SLOW ONE SETS THE PACE</span></span></span></span></span></div></div>
+<div id="bn6" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE POLES RUSH BACK TO THE CIRCLE</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">AND THE LOOP STARTS AGAIN</span></span></span></span></span></div></div></div>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="12" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>
+window.__CFG = {"DUR":12,"SPS":720,"P":1.5,"T0":0.025,"WN":2,"ZMAX":1.5,"ZT":[0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0.0000059495,0.000023797292,0.000053541252,0.000095177842,0.000148702106,0.000214107676,0.00029138677,0.000380530191,0.000481527333,0.000594366178,0.000719033299,0.000855513863,0.001003791629,0.001163848953,0.001335666792,0.001519224699,0.001714500833,0.00192147196,0.00214011345,0.002370399288,0.002612302072,0.002865793019,0.003130841964,0.003407417371,0.003695486329,0.003995014561,0.004305966427,0.004628304925,0.004961991702,0.00530698705,0.005663249921,0.006030737921,0.006409407324,0.006799213072,0.007200108781,0.007612046749,0.008034977959,0.008468852088,0.008913617508,0.009369221296,0.009835609241,0.010312725847,0.010800514341,0.011298916682,0.011807873565,0.012327324429,0.012857207465,0.013397459622,0.013948016614,0.014508812933,0.015079781847,0.015660855419,0.016251964505,0.01685303877,0.017464006692,0.018084795571,0.018715331541,0.019355539573,0.02000534349,0.020664665971,0.021333428563,0.022011551691,0.022698954664,0.023395555688,0.024101271875,0.024816019252,0.025539712771,0.026272266319,0.02701359273,0.027763603794,0.028522210267,0.029289321881,0.03006484736,0.030848694422,0.031640769798,0.032440979238,0.033249227527,0.03406541849,0.034889455009,0.035721239031,0.036560671584,0.037407652782,0.038262081843,0.039123857099,0.039992876008,0.040869035164,0.041752230313,0.042642356365,0.043539307403,0.044442976698,0.045353256724,0.046270039165,0.047193214935,0.048122674184,0.049058306316,0.05,0.050947643184,0.051901123108,0.052860326317,0.053825138676,0.054795445382,0.055771130978,0.056752079367,0.057738173826,0.05872929702,0.059725331014,0.060726157292,0.061731656763,0.062741709786,0.063756196172,0.064774995208,0.065797985667,0.066825045825,0.06785605347,0.068890885923,0.06992942005,0.070971532275,0.072017098597,0.073065994605,0.07411809549,0.075173276063,0.076231410767,0.077292373697,0.078356038606,0.079422278931,0.080490967798,0.081561978046,0.082635182233,0.083710452661,0.084787661381,0.085866680218,0.086947380778,0.08802963447,0.089113312515,0.090198285967,0.091284425725,0.09237160255,0.093459687077,0.094548549836,0.095638061263,0.096728091718,0.097818511497,0.098909190851,0.1,0.101090809149,0.102181488503,0.103271908282,0.104361938737,0.105451450164,0.106540312923,0.10762839745,0.108715574275,0.109801714033,0.110886687485,0.11197036553,0.113052619222,0.114133319782,0.115212338619,0.116289547339,0.117364817767,0.118438021954,0.119509032202,0.120577721069,0.121643961394,0.122707626303,0.123768589233,0.124826723937,0.12588190451,0.126934005395,0.127982901403,0.129028467725,0.13007057995,0.131109114077,0.13214394653,0.133174954175,0.134202014333,0.135225004792,0.136243803828,0.137258290214,0.138268343237,0.139273842708,0.140274668986,0.14127070298,0.142261826174,0.143247920633,0.144228869022,0.145204554618,0.146174861324,0.147139673683,0.148098876892,0.149052356816,0.15,0.150941693684,0.151877325816,0.152806785065,0.153729960835,0.154646743276,0.155557023302,0.156460692597,0.157357643635,0.158247769687,0.159130964836,0.160007123992,0.160876142901,0.161737918157,0.162592347218,0.163439328416,0.164278760969,0.165110544991,0.16593458151,0.166750772473,0.167559020762,0.168359230202,0.169151305578,0.16993515264,0.170710678119,0.171477789733,0.172236396206,0.17298640727,0.173727733681,0.174460287229,0.175183980748,0.175898728125,0.176604444312,0.177301045336,0.177988448309,0.178666571437,0.179335334029,0.17999465651,0.180644460427,0.181284668459,0.181915204429,0.182535993308,0.18314696123,0.183748035495,0.184339144581,0.184920218153,0.185491187067,0.186051983386,0.186602540378,0.187142792535,0.187672675571,0.188192126435,0.188701083318,0.189199485659,0.189687274153,0.190164390759,0.190630778704,0.191086382492,0.191531147912,0.191965022041,0.192387953251,0.192799891219,0.193200786928,0.193590592676,0.193969262079,0.194336750079,0.19469301295,0.195038008298,0.195371695075,0.195694033573,0.196004985439,0.196304513671,0.196592582629,0.196869158036,0.197134206981,0.197387697928,0.197629600712,0.19785988655,0.19807852804,0.198285499167,0.198480775301,0.198664333208,0.198836151047,0.198996208371,0.199144486137,0.199280966701,0.199405633822,0.199518472667,0.199619469809,0.19970861323,0.199785892324,0.199851297894,0.199904822158,0.199946458748,0.199976202708,0.1999940505,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.2,0.20000892425,0.200035695938,0.200080311879,0.200142766763,0.200223053159,0.200321161514,0.200437080154,0.200570795286,0.200722290999,0.200891549267,0.201078549949,0.201283270794,0.201505687443,0.20174577343,0.202003500187,0.202278837048,0.20257175125,0.20288220794,0.203210170175,0.203555598932,0.203918453108,0.204298689528,0.204696262947,0.205111126057,0.205543229494,0.205992521842,0.20645894964,0.206942457388,0.207442987552,0.207960480576,0.208494874882,0.209046106882,0.209614110986,0.210198819608,0.210800163171,0.211418070123,0.212052466939,0.212703278132,0.213370426262,0.214053831945,0.214753413862,0.21546908877,0.216200771512,0.216948375023,0.217711810348,0.218490986644,0.219285811197,0.220096189432,0.220922024922,0.221763219399,0.222619672771,0.223491283128,0.224377946757,0.225279558155,0.226196010037,0.227127193357,0.228072997311,0.22903330936,0.230008015235,0.230996998956,0.232000142845,0.233017327536,0.234048431996,0.235093333532,0.236151907813,0.237224028878,0.238309569156,0.239408399478,0.240520389095,0.241645405691,0.2427833154,0.243933982822,0.245097271039,0.246273041633,0.247461154697,0.248661468858,0.249873841291,0.251098127735,0.252334182513,0.253581858547,0.254841007375,0.256111479172,0.257393122764,0.258685785649,0.259989314011,0.261303552745,0.26262834547,0.263963534547,0.265308961104,0.266664465047,0.268029885086,0.269405058748,0.270789822402,0.272184011276,0.273587459474,0.275,0.276421464776,0.277851684662,0.279290489476,0.280737708015,0.282193168073,0.283656696467,0.28512811905,0.286607260739,0.288093945529,0.289587996521,0.291089235937,0.292597485145,0.294112564678,0.295634294257,0.297162492812,0.298696978501,0.300237568737,0.301784080205,0.303336328884,0.304894130074,0.306457298412,0.308025647895,0.309598991907,0.311177143235,0.312759914094,0.314347116151,0.315938560545,0.317534057909,0.319133418396,0.320736451698,0.322342967069,0.32395277335,0.325565678991,0.327181492072,0.328800020326,0.330421071167,0.332044451704,0.333669968772,0.335297428951,0.336926638588,0.338557403824,0.340189530615,0.341822824754,0.343457091895,0.345092137577,0.346727767245,0.348363786276,0.35,0.351636213724,0.353272232755,0.354907862423,0.356542908105,0.358177175246,0.359810469385,0.361442596176,0.363073361412,0.364702571049,0.366330031228,0.367955548296,0.369578928833,0.371199979674,0.372818507928,0.374434321009,0.37604722665,0.377657032931,0.379263548302,0.380866581604,0.382465942091,0.384061439455,0.385652883849,0.387240085906,0.388822856765,0.390401008093,0.391974352105,0.393542701588,0.395105869926,0.396663671116,0.398215919795,0.399762431263,0.401303021499,0.402837507188,0.404365705743,0.405887435322,0.407402514855,0.408910764063,0.410412003479,0.411906054471,0.413392739261,0.41487188095,0.416343303533,0.417806831927,0.419262291985,0.420709510524,0.422148315338,0.423578535224,0.425,0.426412540526,0.427815988724,0.429210177598,0.430594941252,0.431970114914,0.433335534953,0.434691038896,0.436036465453,0.43737165453,0.438696447255,0.440010685989,0.441314214351,0.442606877236,0.443888520828,0.445158992625,0.446418141453,0.447665817487,0.448901872265,0.450126158709,0.451338531142,0.452538845303,0.453726958367,0.454902728961,0.456066017178,0.4572166846,0.458354594309,0.459479610905,0.460591600522,0.461690430844,0.462775971122,0.463848092187,0.464906666468,0.465951568004,0.466982672464,0.467999857155,0.469003001044,0.469991984765,0.47096669064,0.471927002689,0.472872806643,0.473803989963,0.474720441845,0.475622053243,0.476508716872,0.477380327229,0.478236780601,0.479077975078,0.479903810568,0.480714188803,0.481509013356,0.482288189652,0.483051624977,0.483799228488,0.48453091123,0.485246586138,0.485946168055,0.486629573738,0.487296721868,0.487947533061,0.488581929877,0.489199836829,0.489801180392,0.490385889014,0.490953893118,0.491505125118,0.492039519424,0.492557012448,0.493057542612,0.49354105036,0.494007478158,0.494456770506,0.494888873943,0.495303737053,0.495701310472,0.496081546892,0.496444401068,0.496789829825,0.49711779206,0.49742824875,0.497721162952,0.497996499813,0.49825422657,0.498494312557,0.498716729206,0.498921450051,0.499108450733,0.499277709001,0.499429204714,0.499562919846,0.499678838486,0.499776946841,0.499857233237,0.499919688121,0.499964304062,0.49999107575,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.50001487375,0.50005949323,0.500133853131,0.500237944605,0.500371755265,0.50053526919,0.500728466924,0.500951325477,0.501203818332,0.501485915444,0.501797583248,0.502138784657,0.502509479071,0.502909622383,0.503339166979,0.503798061747,0.504286252084,0.504803679899,0.505350283625,0.50592599822,0.506530755181,0.507164482547,0.507827104911,0.508518543428,0.509238715823,0.509987536404,0.510764916067,0.511570762313,0.512404979254,0.513267467626,0.514158124803,0.515076844804,0.516023518311,0.516998032679,0.518000271952,0.519030116872,0.520087444899,0.52117213022,0.52228404377,0.523423053241,0.524589023103,0.525781814617,0.527001285853,0.528247291705,0.529519683913,0.530818311073,0.532143018662,0.533493649054,0.534870041536,0.536272032332,0.537699454618,0.539152138547,0.540629911262,0.542132596924,0.543660016729,0.545211988928,0.546788328852,0.548388848933,0.550013358725,0.551661664927,0.553333571408,0.555028879227,0.556747386659,0.55848888922,0.560253179688,0.56204004813,0.563849281927,0.565680665797,0.567533981826,0.569409009485,0.571305525666,0.573223304703,0.575162118399,0.577121736054,0.579101924494,0.581102448096,0.583123068818,0.585163546225,0.587223637522,0.589303097578,0.591401678959,0.593519131954,0.595655204607,0.597809642748,0.599982190019,0.602172587909,0.604380575783,0.606605890912,0.608848268506,0.611107441745,0.613383141809,0.615675097913,0.617983037337,0.62030668546,0.62264576579,0.625,0.62736910796,0.62975280777,0.632150815794,0.634562846691,0.636988613456,0.639427827445,0.641880198417,0.644345434565,0.646823242549,0.649313327535,0.651815393229,0.654329141909,0.656854274464,0.659390490429,0.66193748802,0.664494964169,0.667062614562,0.669640133674,0.672227214807,0.674823550124,0.677428830686,0.680042746492,0.682664986512,0.685295238724,0.687933190157,0.690578526918,0.693230934241,0.695890096515,0.698555697327,0.701227419496,0.703904945114,0.706587955583,0.709276131651,0.711969153453,0.714666700544,0.717368451945,0.720074086174,0.722783281287,0.725495714918,0.728211064313,0.730929006374,0.733649217692,0.736371374591,0.739095153159,0.741820229295,0.744546278741,0.747272977126,0.75,0.752727022874,0.755453721259,0.758179770705,0.760904846841,0.763628625409,0.766350782308,0.769070993626,0.771788935687,0.774504285082,0.777216718713,0.779925913826,0.782631548055,0.785333299456,0.788030846547,0.790723868349,0.793412044417,0.796095054886,0.798772580504,0.801444302673,0.804109903485,0.806769065759,0.809421473082,0.812066809843,0.814704761276,0.817335013488,0.819957253508,0.822571169314,0.825176449876,0.827772785193,0.830359866326,0.832937385438,0.835505035831,0.83806251198,0.840609509571,0.843145725536,0.845670858091,0.848184606771,0.850686672465,0.853176757451,0.855654565435,0.858119801583,0.860572172555,0.863011386544,0.865437153309,0.867849184206,0.87024719223,0.87263089204,0.875,0.87735423421,0.87969331454,0.882016962663,0.884324902087,0.886616858191,0.888892558255,0.891151731494,0.893394109088,0.895619424217,0.897827412091,0.900017809981,0.902190357252,0.904344795393,0.906480868046,0.908598321041,0.910696902422,0.912776362478,0.914836453775,0.916876931182,0.918897551904,0.920898075506,0.922878263946,0.924837881601,0.926776695297,0.928694474334,0.930590990515,0.932466018174,0.934319334203,0.936150718073,0.93795995187,0.939746820312,0.94151111078,0.943252613341,0.944971120773,0.946666428592,0.948338335073,0.949986641275,0.951611151067,0.953211671148,0.954788011072,0.956339983271,0.957867403076,0.959370088738,0.960847861453,0.962300545382,0.963727967668,0.965129958464,0.966506350946,0.967856981338,0.969181688927,0.970480316087,0.971752708295,0.972998714147,0.974218185383,0.975410976897,0.976576946759,0.97771595623,0.97882786978,0.979912555101,0.980969883128,0.981999728048,0.983001967321,0.983976481689,0.984923155196,0.985841875197,0.986732532374,0.987595020746,0.988429237687,0.989235083933,0.990012463596,0.990761284177,0.991481456572,0.992172895089,0.992835517453,0.993469244819,0.99407400178,0.994649716375,0.995196320101,0.995713747916,0.996201938253,0.996660833021,0.997090377617,0.997490520929,0.997861215343,0.998202416752,0.998514084556,0.998796181668,0.999048674523,0.999271533076,0.99946473081,0.999628244735,0.999762055395,0.999866146869,0.99994050677,0.99998512625,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1.00001487375,1.00005949323,1.000133853131,1.000237944605,1.000371755265,1.00053526919,1.000728466924,1.000951325477,1.001203818332,1.001485915444,1.001797583248,1.002138784657,1.002509479071,1.002909622383,1.003339166979,1.003798061747,1.004286252084,1.004803679899,1.005350283625,1.00592599822,1.006530755181,1.007164482547,1.007827104911,1.008518543428,1.009238715823,1.009987536404,1.010764916067,1.011570762313,1.012404979254,1.013267467626,1.014158124803,1.015076844804,1.016023518311,1.016998032679,1.018000271952,1.019030116872,1.020087444899,1.02117213022,1.02228404377,1.023423053241,1.024589023103,1.025781814617,1.027001285853,1.028247291705,1.029519683913,1.030818311073,1.032143018662,1.033493649054,1.034870041536,1.036272032332,1.037699454618,1.039152138547,1.040629911262,1.042132596924,1.043660016729,1.045211988928,1.046788328852,1.048388848933,1.050013358725,1.051661664927,1.053333571408,1.055028879227,1.056747386659,1.05848888922,1.060253179688,1.06204004813,1.063849281927,1.065680665797,1.067533981826,1.069409009485,1.071305525666,1.073223304703,1.075162118399,1.077121736054,1.079101924494,1.081102448096,1.083123068818,1.085163546225,1.087223637522,1.089303097578,1.091401678959,1.093519131954,1.095655204607,1.097809642748,1.099982190019,1.102172587909,1.104380575783,1.106605890912,1.108848268506,1.111107441745,1.113383141809,1.115675097913,1.117983037337,1.12030668546,1.12264576579,1.125,1.12736910796,1.12975280777,1.132150815793,1.134562846691,1.136988613456,1.139427827445,1.141880198417,1.144345434565,1.146823242549,1.149313327535,1.151815393229,1.154329141909,1.156854274464,1.159390490429,1.16193748802,1.164494964169,1.167062614562,1.169640133674,1.172227214807,1.174823550124,1.177428830686,1.180042746492,1.182664986512,1.185295238724,1.187933190157,1.190578526918,1.193230934241,1.195890096515,1.198555697327,1.201227419496,1.203904945114,1.206587955583,1.209276131651,1.211969153453,1.214666700544,1.217368451945,1.220074086174,1.222783281287,1.225495714918,1.228211064313,1.230929006374,1.233649217692,1.23637137459,1.239095153159,1.241820229295,1.244546278741,1.247272977126,1.25,1.252727022874,1.255453721259,1.258179770705,1.260904846841,1.26362862541,1.266350782308,1.269070993626,1.271788935687,1.274504285082,1.277216718713,1.279925913826,1.282631548055,1.285333299456,1.288030846547,1.290723868349,1.293412044417,1.296095054886,1.298772580504,1.301444302673,1.304109903485,1.306769065759,1.309421473082,1.312066809843,1.314704761276,1.317335013488,1.319957253508,1.322571169314,1.325176449876,1.327772785193,1.330359866326,1.332937385438,1.335505035831,1.33806251198,1.340609509571,1.343145725536,1.345670858091,1.348184606771,1.350686672465,1.353176757451,1.355654565435,1.358119801583,1.360572172555,1.363011386544,1.365437153309,1.367849184206,1.37024719223,1.37263089204,1.375,1.37735423421,1.37969331454,1.382016962663,1.384324902087,1.386616858191,1.388892558255,1.391151731494,1.393394109088,1.395619424217,1.397827412091,1.400017809981,1.402190357252,1.404344795393,1.406480868046,1.408598321041,1.410696902422,1.412776362478,1.414836453775,1.416876931182,1.418897551904,1.420898075506,1.422878263946,1.424837881601,1.426776695297,1.428694474334,1.430590990515,1.432466018174,1.434319334203,1.436150718073,1.43795995187,1.439746820312,1.44151111078,1.443252613341,1.444971120773,1.446666428592,1.448338335073,1.449986641275,1.451611151067,1.453211671148,1.454788011072,1.456339983271,1.457867403076,1.459370088738,1.460847861453,1.462300545382,1.463727967668,1.465129958464,1.466506350946,1.467856981338,1.469181688927,1.470480316087,1.471752708295,1.472998714147,1.474218185383,1.475410976897,1.476576946759,1.47771595623,1.47882786978,1.479912555101,1.480969883128,1.481999728048,1.483001967321,1.483976481689,1.484923155196,1.485841875197,1.486732532374,1.487595020746,1.488429237687,1.489235083933,1.490012463596,1.490761284177,1.491481456572,1.492172895089,1.492835517453,1.493469244819,1.49407400178,1.494649716375,1.495196320101,1.495713747916,1.496201938253,1.496660833021,1.497090377617,1.497490520929,1.497861215343,1.498202416752,1.498514084556,1.498796181668,1.499048674523,1.499271533076,1.49946473081,1.499628244735,1.499762055395,1.499866146869,1.49994050677,1.49998512625,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.5,1.499996357416,1.499985429699,1.499967216955,1.499941719361,1.499908937165,1.499868870685,1.49982152031,1.499766886501,1.499704969787,1.499635770771,1.499559290125,1.499475528591,1.499384486984,1.499286166186,1.499180567155,1.499067690914,1.498947538561,1.498820111263,1.498685410258,1.498543436853,1.498394192429,1.498237678434,1.49807389639,1.497902847886,1.497724534585,1.497538958218,1.497346120588,1.497146023569,1.496938669103,1.496724059206,1.496502195961,1.496273081524,1.49603671812,1.495793108046,1.495542253667,1.49528415742,1.495018821812,1.494746249421,1.494466442895,1.49417940495,1.493885138376,1.49358364603,1.493274930842,1.49295899581,1.492635844002,1.492305478559,1.491967902688,1.491623119669,1.491271132851,1.490911945653,1.490545561564,1.490171984143,1.489791217018,1.489403263889,1.489008128523,1.488605814759,1.488196326505,1.487779667738,1.487355842506,1.486924854925,1.486486709182,1.486041409533,1.485588960302,1.485129365886,1.484662630749,1.484188759423,1.483707756513,1.483219626689,1.482724374695,1.48222200534,1.481712523504,1.481195934136,1.480672242255,1.480141452946,1.479603571366,1.479058602739,1.47850655236,1.47794742559,1.477381227861,1.476807964672,1.476227641592,1.475640264257,1.475045838374,1.474444369717,1.473835864127,1.473220327515,1.472597765862,1.471968185213,1.471331591684,1.470687991459,1.470037390789,1.469379795995,1.468715213464,1.468043649651,1.467365111079,1.46667960434,1.465987136092,1.465287713061,1.464581342042,1.463868029896,1.463147783551,1.462420610005,1.461686516319,1.460945509625,1.460197597121,1.459442786072,1.458681083809,1.457912497731,1.457137035305,1.456354704062,1.455565511601,1.454769465589,1.453966573759,1.453156843908,1.452340283903,1.451516901674,1.450686705221,1.449849702607,1.449005901962,1.448155311483,1.447297939432,1.446433794137,1.445562883993,1.444685217458,1.443800803058,1.442909649383,1.442011765091,1.441107158903,1.440195839605,1.43927781605,1.438353097155,1.437421691902,1.43648360934,1.435538858578,1.434587448796,1.433629389234,1.432664689198,1.431693358059,1.430715405253,1.429730840277,1.428739672698,1.427741912141,1.426737568298,1.425726650927,1.424709169845,1.423685134937,1.42265455615,1.421617443493,1.420573807042,1.419523656933,1.418467003367,1.417403856609,1.416334226984,1.415258124884,1.41417556076,1.413086545128,1.411991088568,1.410889201718,1.409780895283,1.408666180028,1.407545066781,1.406417566432,1.405283689933,1.404143448297,1.402996852602,1.401843913984,1.400684643643,1.399519052838,1.398347152893,1.39716895519,1.395984471174,1.394793712351,1.393596690286,1.392393416608,1.391183903005,1.389968161224,1.388746203076,1.387518040429,1.386283685214,1.385043149421,1.3837964451,1.38254358436,1.381284579371,1.380019442363,1.378748185625,1.377470821505,1.376187362411,1.374897820809,1.373602209227,1.372300540248,1.370992826518,1.369679080737,1.368359315668,1.36703354413,1.365701779001,1.364364033217,1.363020319772,1.361670651719,1.360315042168,1.358953504287,1.3575860513,1.356212696492,1.354833453201,1.353448334825,1.352057354819,1.350660526694,1.349257864019,1.347849380417,1.346435089571,1.345015005218,1.343589141153,1.342157511225,1.340720129341,1.339277009463,1.337828165608,1.336373611851,1.33491336232,1.333447431199,1.331975832727,1.3304985812,1.329015690966,1.327527176429,1.32603305205,1.324533332339,1.323028031866,1.321517165252,1.320000747173,1.318478792359,1.316951315593,1.315418331713,1.313879855609,1.312335902226,1.31078648656,1.309231623662,1.307671328636,1.306105616637,1.304534502874,1.302958002608,1.301376131152,1.299788903872,1.298196336186,1.296598443564,1.294995241526,1.293386745644,1.291772971545,1.290153934902,1.288529651443,1.286900136945,1.285265407236,1.283625478196,1.281980365754,1.28033008589,1.278674654634,1.277014088066,1.275348402316,1.273677613565,1.27200173804,1.270320792021,1.268634791837,1.266943753863,1.265247694526,1.263546630301,1.261840577711,1.260129553328,1.258413573772,1.256692655712,1.254966815863,1.253236070989,1.251500437903,1.249759933464,1.248014574578,1.246264378198,1.244509361325,1.242749541007,1.240984934338,1.239215558459,1.237441430555,1.235662567862,1.233878987657,1.232090707265,1.230297744057,1.22850011545,1.226697838904,1.224890931926,1.223079412067,1.221263296924,1.219442604138,1.217617351394,1.215787556422,1.213953236995,1.212114410932,1.210271096094,1.208423310386,1.206571071757,1.204714398198,1.202853307744,1.200987818474,1.199117948507,1.197243716008,1.19536513918,1.193482236273,1.191595025575,1.189703525418,1.187807754176,1.185907730263,1.184003472135,1.182094998289,1.180182327263,1.178265477637,1.176344468029,1.174419317099,1.172490043548,1.170556666115,1.168619203581,1.166677674765,1.164732098526,1.162782493763,1.160828879413,1.158871274454,1.156909697899,1.154944168804,1.15297470626,1.151001329398,1.149024057387,1.147042909432,1.145057904778,1.143069062706,1.141076402535,1.13907994362,1.137079705356,1.13507570717,1.133067968529,1.131056508935,1.129041347927,1.127022505078,1.125,1.122973852338,1.120944081772,1.11891070802,1.116873750832,1.114833229995,1.112789165329,1.11074157669,1.108690483966,1.106635907082,1.104577865994,1.102516380693,1.100451471205,1.098383157586,1.096311459926,1.094236398351,1.092157993015,1.090076264108,1.08799123185,1.085902916495,1.083811338327,1.081716517664,1.079618474853,1.077517230275,1.075412804338,1.073305217486,1.071194490189,1.069080642951,1.066963696306,1.064843670814,1.062720587071,1.060594465698,1.058465327348,1.056333192702,1.054198082471,1.052060017394,1.04991901824,1.047775105805,1.045628300914,1.043478624421,1.041326097206,1.039170740178,1.037012574274,1.034851620456,1.032687899716,1.03052143307,1.028352241563,1.026180346266,1.024005768275,1.021828528713,1.019648648729,1.017466149497,1.015281052217,1.013093378114,1.010903148439,1.008710384466,1.006515107494,1.004317338848,1.002117099876,0.99991441195,0.997709296466,0.995501774844,0.993291868525,0.991079598977,0.988864987689,0.986648056171,0.984428825959,0.982207318609,0.9799835557,0.977757558832,0.975529349628,0.973298949732,0.971066380808,0.968831664543,0.966594822645,0.96435587684,0.962114848876,0.959871760523,0.957626633569,0.955379489821,0.953130351107,0.950879239275,0.948626176191,0.946371183741,0.944114283827,0.941855498373,0.939594849319,0.937332358625,0.935068048268,0.932801940241,0.930534056557,0.928264419245,0.925993050351,0.923719971938,0.921445206087,0.919168774892,0.916890700467,0.91461100494,0.912329710454,0.910046839168,0.907762413259,0.905476454915,0.903188986342,0.900900029759,0.8986096074,0.896317741512,0.894024454359,0.891729768216,0.889433705372,0.887136288131,0.884837538809,0.882537479735,0.88023613325,0.877933521709,0.875629667479,0.873324592937,0.871018320475,0.868710872494,0.866402271408,0.864092539642,0.861781699632,0.859469773824,0.857156784675,0.854842754652,0.852527706233,0.850211661905,0.847894644165,0.84557667552,0.843257778486,0.840937975586,0.838617289356,0.836295742336,0.833973357077,0.831650156139,0.829326162087,0.827001397496,0.824675884947,0.82234964703,0.82002270634,0.81769508548,0.815366807061,0.813037893697,0.810708368011,0.808378252631,0.80604757019,0.803716343328,0.801384594689,0.799052346923,0.796719622684,0.794386444631,0.792052835428,0.789718817742,0.787384414246,0.785049647613,0.782714540524,0.78037911566,0.778043395707,0.775707403353,0.773371161289,0.771034692207,0.768698018804,0.766361163776,0.764024149823,0.761686999646,0.759349735947,0.757012381428,0.754674958794,0.75233749075,0.75,0.74766250925,0.745325041206,0.742987618572,0.740650264053,0.738313000354,0.735975850177,0.733638836224,0.731301981196,0.728965307793,0.726628838711,0.724292596647,0.721956604293,0.71962088434,0.717285459476,0.714950352387,0.712615585754,0.710281182258,0.707947164572,0.705613555369,0.703280377316,0.700947653077,0.698615405311,0.696283656672,0.69395242981,0.691621747369,0.689291631989,0.686962106303,0.684633192939,0.68230491452,0.67997729366,0.67765035297,0.675324115053,0.672998602504,0.670673837913,0.668349843861,0.666026642923,0.663704257664,0.661382710644,0.659062024414,0.656742221514,0.65442332448,0.652105355835,0.649788338095,0.647472293767,0.645157245348,0.642843215325,0.640530226176,0.638218300368,0.635907460358,0.633597728592,0.631289127506,0.628981679525,0.626675407063,0.624370332521,0.622066478291,0.61976386675,0.617462520265,0.615162461191,0.612863711869,0.610566294628,0.608270231784,0.605975545641,0.603682258488,0.6013903926,0.599099970241,0.596811013658,0.594523545085,0.592237586741,0.589953160832,0.587670289546,0.58538899506,0.583109299533,0.580831225108,0.578554793913,0.576280028062,0.574006949649,0.571735580755,0.569465943443,0.567198059759,0.564931951732,0.562667641375,0.560405150681,0.558144501627,0.555885716173,0.553628816259,0.551373823809,0.549120760725,0.546869648893,0.544620510179,0.542373366431,0.540128239477,0.537885151124,0.53564412316,0.533405177355,0.531168335457,0.528933619192,0.526701050268,0.524470650372,0.522242441168,0.5200164443,0.517792681391,0.515571174041,0.513351943829,0.511135012311,0.508920401023,0.506708131475,0.504498225156,0.502290703534,0.50008558805,0.497882900124,0.495682661152,0.493484892506,0.491289615534,0.489096851561,0.486906621886,0.484718947783,0.482533850503,0.480351351271,0.478171471287,0.475994231725,0.473819653734,0.471647758437,0.46947856693,0.467312100284,0.465148379544,0.462987425726,0.460829259822,0.458673902794,0.456521375579,0.454371699086,0.452224894195,0.45008098176,0.447939982606,0.445801917529,0.443666807298,0.441534672652,0.439405534302,0.437279412929,0.435156329186,0.433036303694,0.430919357049,0.428805509811,0.426694782514,0.424587195662,0.422482769725,0.420381525147,0.418283482336,0.416188661673,0.414097083505,0.41200876815,0.409923735892,0.407842006985,0.405763601649,0.403688540074,0.401616842414,0.399548528795,0.397483619307,0.395422134006,0.393364092918,0.391309516034,0.38925842331,0.387210834671,0.385166770005,0.383126249168,0.38108929198,0.379055918228,0.377026147662,0.375,0.372977494922,0.370958652073,0.368943491065,0.366932031471,0.36492429283,0.362920294644,0.36092005638,0.358923597465,0.356930937294,0.354942095222,0.352957090568,0.350975942613,0.348998670602,0.34702529374,0.345055831196,0.343090302101,0.341128725546,0.339171120587,0.337217506237,0.335267901474,0.333322325235,0.331380796419,0.329443333885,0.327509956452,0.325580682901,0.323655531971,0.321734522363,0.319817672737,0.317905001711,0.315996527865,0.314092269737,0.312192245824,0.310296474582,0.308404974425,0.306517763727,0.30463486082,0.302756283992,0.300882051493,0.299012181526,0.297146692256,0.295285601802,0.293428928243,0.291576689614,0.289728903906,0.287885589068,0.286046763005,0.284212443578,0.282382648606,0.280557395862,0.278736703076,0.276920587933,0.275109068074,0.273302161096,0.27149988455,0.269702255943,0.267909292735,0.266121012343,0.264337432138,0.262558569445,0.260784441541,0.259015065662,0.257250458993,0.255490638675,0.253735621802,0.251985425422,0.250240066536,0.248499562097,0.246763929011,0.245033184137,0.243307344288,0.241586426228,0.239870446672,0.238159422289,0.236453369699,0.234752305474,0.233056246137,0.231365208163,0.229679207979,0.22799826196,0.226322386435,0.224651597684,0.222985911934,0.221325345366,0.21966991411,0.218019634246,0.216374521804,0.214734592764,0.213099863055,0.211470348557,0.209846065098,0.208227028455,0.206613254356,0.205004758474,0.203401556436,0.201803663814,0.200211096128,0.198623868848,0.197041997392,0.195465497126,0.193894383363,0.192328671364,0.190768376338,0.18921351344,0.187664097774,0.186120144391,0.184581668287,0.183048684407,0.181521207641,0.179999252827,0.178482834748,0.176971968134,0.175466667661,0.17396694795,0.172472823571,0.170984309034,0.1695014188,0.168024167273,0.166552568801,0.16508663768,0.163626388149,0.162171834392,0.160722990537,0.159279870659,0.157842488775,0.156410858847,0.154984994782,0.153564910429,0.152150619583,0.150742135981,0.149339473306,0.147942645181,0.146551665175,0.145166546799,0.143787303508,0.1424139487,0.141046495713,0.139684957832,0.138329348281,0.136979680228,0.135635966783,0.134298220999,0.13296645587,0.131640684332,0.130320919263,0.129007173482,0.127699459752,0.126397790773,0.125102179191,0.123812637589,0.122529178495,0.121251814375,0.119980557637,0.118715420629,0.11745641564,0.1162035549,0.114956850579,0.113716314786,0.112481959571,0.111253796924,0.110031838776,0.108816096995,0.107606583392,0.106403309714,0.105206287649,0.104015528826,0.10283104481,0.101652847107,0.100480947162,0.099315356357,0.098156086016,0.097003147398,0.095856551703,0.094716310067,0.093582433568,0.092454933219,0.091333819972,0.090219104717,0.089110798282,0.088008911432,0.086913454872,0.08582443924,0.084741875116,0.083665773016,0.082596143391,0.081532996633,0.080476343067,0.079426192958,0.078382556507,0.07734544385,0.076314865063,0.075290830155,0.074273349073,0.073262431702,0.072258087859,0.071260327302,0.070269159723,0.069284594747,0.068306641941,0.067335310802,0.066370610766,0.065412551204,0.064461141422,0.06351639066,0.062578308098,0.061646902845,0.06072218395,0.059804160395,0.058892841097,0.057988234909,0.057090350617,0.056199196942,0.055314782542,0.054437116007,0.053566205863,0.052702060568,0.051844688517,0.050994098038,0.050150297393,0.049313294779,0.048483098326,0.047659716097,0.046843156092,0.046033426241,0.045230534411,0.044434488399,0.043645295938,0.042862964695,0.042087502269,0.041318916191,0.040557213928,0.039802402879,0.039054490375,0.038313483681,0.037579389995,0.036852216449,0.036131970104,0.035418657958,0.034712286939,0.034012863908,0.03332039566,0.032634888921,0.031956350349,0.031284786536,0.030620204005,0.029962609211,0.029312008541,0.028668408316,0.028031814787,0.027402234138,0.026779672485,0.026164135873,0.025555630283,0.024954161626,0.024359735743,0.023772358408,0.023192035328,0.022618772139,0.02205257441,0.02149344764,0.020941397261,0.020396428634,0.019858547054,0.019327757745,0.018804065864,0.018287476496,0.01777799466,0.017275625305,0.016780373311,0.016292243487,0.015811240577,0.015337369251,0.014870634114,0.014411039698,0.013958590467,0.013513290818,0.013075145075,0.012644157494,0.012220332262,0.011803673495,0.011394185241,0.010991871477,0.010596736111,0.010208782982,0.009828015857,0.009454438436,0.009088054347,0.008728867149,0.008376880331,0.008032097312,0.007694521441,0.007364155998,0.00704100419,0.006725069158,0.00641635397,0.006114861624,0.00582059505,0.005533557105,0.005253750579,0.004981178188,0.00471584258,0.004457746333,0.004206891954,0.00396328188,0.003726918476,0.003497804039,0.003275940794,0.003061330897,0.002853976431,0.002653879412,0.002461041782,0.002275465415,0.002097152114,0.00192610361,0.001762321566,0.001605807571,0.001456563147,0.001314589742,0.001179888737,0.001052461439,0.000932309086,0.000819432845,0.000713833814,0.000615513016,0.000524471409,0.000440709875,0.000364229229,0.000295030213,0.000233113499,0.00017847969,0.000131129315,0.000091062835,0.000058280639,0.000032783045,0.000014570301,0.000003642584,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0],"EV":[[0.172262,1],[0.466786,1],[0.761311,1],[1.065504,1],[1.396956,2],[1.694566,2],[1.995164,2],[2.295761,2],[2.596359,2],[2.896956,2],[3.200766,2],[3.591813,3],[3.9319,3],[4.271989,3],[4.751727,3],[5.091813,3],[5.553899,4],[5.636709,4],[10.264034,6],[10.307684,6],[10.374445,6],[10.461909,6],[10.705385,6],[10.969981,1],[11.261311,1],[11.555835,1],[11.850359,1]],"SWAPS":[[1.1,2],[3.3,3],[5.5,4],[7.7,5],[9.8,6],[10.9,1]],"CUES":[[1.1,"click","#bn2"],[1.3,"snap","#c2"],[3.3,"click","#bn3"],[3.5,"snap","#c3"],[5.5,"click","#bn4"],[5.7,"snap","#c4"],[7.7,"click","#bn5"],[7.9,"snap","#c5"],[9.8,"click","#bn6"],[10,"snap","#c6"],[10.9,"click","#bn1"],[11.1,"snap","#c1"]],"PA":[90,330,900,520],"PB":[90,872,900,388],"SP":{"ox":350,"oy":610,"s":48},"PL":{"x0":190,"x1":860,"y0":1215,"ys":110,"tmax":8},"TAU":8};
+// Timeline for "THE DAMPING KNOB: FROM NO DAMPING TO CRITICAL AND BACK TO ZERO" (18.0 s, a seamless loop).
+// T(s) = wn^2 / (s^2 + 2 zeta wn s + wn^2), wn = 2. zeta(t) comes from the table ZT (the same one the build asserts); the s-plane, the
+// knob, the readouts and the step response are drawn on a canvas from the time alone (hf-seek protocol); the captions are GSAP.
+(function () {
+  const CFG = window.__CFG;
+  const { DUR, SPS, P, T0, ZT, EV, SWAPS, SP, PL, TAU, WN } = CFG;
+  const NN = Math.round(DUR * SPS);
+  const tl = gsap.timeline({ paused: true });
+  const ft = (target, from, to, at) =>
+    tl.fromTo(target, from, Object.assign({ immediateRender: false }, to), at);
+  const CUES = CFG.CUES.map((c) => [c[0], c[1]]);
+  const EXPORT = [];
+  const used = new Set();
+  function hit(t, kind, sel) {
+    const i = CUES.findIndex((c) => c[0] === t && c[1] === kind);
+    if (i < 0) throw new Error(`visual event at ${t}s (${kind}) has no CUES entry`);
+    used.add(i);
+    EXPORT.push({ t, kind, sel });
+    return t;
+  }
+  let curBanner = "#bn1",
+    curCount = "#c1",
+    curForm = "#f1";
+  function bnSwap(n, t) {
+    ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, t + 0.08);
+    curBanner = n;
+  }
+  function cswap(n, t) {
+    ft(curCount, { opacity: 1 }, { opacity: 0, duration: 0.12, ease: "power1.in" }, t);
+    ft(
+      n,
+      { opacity: 0, scale: 1.12 },
+      { opacity: 1, scale: 1, duration: 0.4, ease: "power3.out" },
+      t,
+    );
+    curCount = n;
+  }
+  function fswap(n, t) {
+    ft(curForm, { opacity: 1 }, { opacity: 0, duration: 0.18, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, t + 0.08);
+    curForm = n;
+  }
+  for (const [t, g] of SWAPS) {
+    hit(t, "click", "#bn" + g);
+    bnSwap("#bn" + g, t);
+    const tc = Math.round((t + 0.2) * 10) / 10;
+    hit(tc, "snap", "#c" + g);
+    cswap("#c" + g, tc);
+    fswap("#f" + g, tc + 0.3);
+  }
+  tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
+  if (used.size !== CUES.length) throw new Error("some CUES entries have no visual event");
+  window.__CUES = EXPORT.sort((a, b) => a.t - b.t || a.kind.localeCompare(b.kind));
+
+  // ================================================================ canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR);
+  cvs.height = Math.round(1920 * DPR);
+  const BLUE = "#0088FF",
+    RED = "#FF0044",
+    PURPLE = "#B026FF",
+    WHITE = "#FFFFFF";
+  const TWO_PI = 2 * Math.PI;
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  // blue (0) to red (1), smoothly: the meter ball changes colour without a jump when the output crosses the target
+  const mixCol = (w) =>
+    `rgb(${Math.round(0 + 255 * w)},${Math.round(136 * (1 - w) + 0 * w)},${Math.round(255 * (1 - w) + 68 * w)})`;
+
+  function line(pts, color, width, alpha, blur, dash) {
+    if (pts.length < 2 || alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function dot(x, y, r, color, alpha, blur) {
+    if (alpha <= 0.001 || r <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = blur === undefined ? 14 : blur;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TWO_PI);
+    ctx.fill();
+    ctx.restore();
+  }
+  function cross(x, y, r, color, alpha) {
+    line(
+      [
+        [x - r, y - r],
+        [x + r, y + r],
+      ],
+      color,
+      6,
+      alpha,
+      12,
+    );
+    line(
+      [
+        [x - r, y + r],
+        [x + r, y - r],
+      ],
+      color,
+      6,
+      alpha,
+      12,
+    );
+  }
+  function numText(num, unit, x, y, size, color, a, align) {
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 8;
+    ctx.font = `${size}px KaTeX_Main`;
+    const wn = ctx.measureText(num).width;
+    let wu = 0;
+    if (unit) {
+      ctx.font = `italic ${size * 0.8}px KaTeX_Math`;
+      wu = ctx.measureText(unit).width + size * 0.2;
+    }
+    const total = wn + wu;
+    const x0 = align === "right" ? x - total : align === "left" ? x : x - total / 2;
+    ctx.textAlign = "left";
+    ctx.font = `${size}px KaTeX_Main`;
+    ctx.fillText(num, x0, y);
+    if (unit) {
+      ctx.font = `italic ${size * 0.8}px KaTeX_Math`;
+      ctx.fillText(unit, x0 + wn + size * 0.2, y);
+    }
+    ctx.restore();
+  }
+  function glyph(ch, x, y, size, color, a) {
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    ctx.font = `italic ${size}px KaTeX_Math`;
+    ctx.fillText(ch, x, y);
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- the maths (the same as the build)
+  const Zt = (t) => {
+    const f = (((t % DUR) + DUR) % DUR) * SPS,
+      i = Math.min(NN - 1, Math.floor(f));
+    return ZT[i] + (ZT[i + 1] - ZT[i]) * (f - i);
+  };
+  const lapU = (t) => (((((t - T0) / P) % 1) + 1) % 1) * TAU;
+  function step(z, t) {
+    if (Math.abs(z - 1) < 1e-9) return 1 - (1 + WN * t) * Math.exp(-WN * t);
+    if (z > 1) {
+      const r = Math.sqrt(z * z - 1),
+        p1 = WN * (-z + r),
+        p2 = WN * (-z - r);
+      return 1 + (p2 * Math.exp(p1 * t) - p1 * Math.exp(p2 * t)) / (p1 - p2);
+    }
+    const sq = Math.sqrt(1 - z * z),
+      wd = WN * sq;
+    return 1 - Math.exp(-z * WN * t) * (Math.cos(wd * t) + (z / sq) * Math.sin(wd * t));
+  }
+  const poles = (z) => {
+    if (z < 1) {
+      const im = WN * Math.sqrt(1 - z * z);
+      return [
+        [-z * WN, im],
+        [-z * WN, -im],
+      ];
+    }
+    const r = Math.sqrt(z * z - 1);
+    return [
+      [WN * (-z + r), 0],
+      [WN * (-z - r), 0],
+    ];
+  };
+  const SX = (re) => SP.ox + SP.s * re,
+    SY = (im) => SP.oy - SP.s * im;
+  const PX = (u) => PL.x0 + ((PL.x1 - PL.x0) * u) / TAU,
+    PY = (y) => PL.y0 - PL.ys * y;
+
+  function drawPlane(t) {
+    const z = Zt(t);
+    line(
+      [
+        [SX(-5.4), SY(0)],
+        [SX(1.0), SY(0)],
+      ],
+      WHITE,
+      3,
+      0.45,
+      0,
+    );
+    line(
+      [
+        [SX(0), SY(-2.7)],
+        [SX(0), SY(2.7)],
+      ],
+      WHITE,
+      3,
+      0.45,
+      0,
+    );
+    // the root locus: the circle |s| = wn in the left half-plane for zeta < 1, then the real axis
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = PURPLE;
+    ctx.lineWidth = 6;
+    ctx.setLineDash([14, 10]);
+    ctx.beginPath();
+    ctx.arc(SX(0), SY(0), WN * SP.s, Math.PI / 2, (3 * Math.PI) / 2);
+    ctx.stroke();
+    ctx.restore();
+    line(
+      [
+        [SX(-5.2), SY(0)],
+        [SX(-WN), SY(0)],
+      ],
+      PURPLE,
+      6,
+      0.3,
+      0,
+    );
+    glyph("σ", SX(1.0) - 4, SY(0) - 22, 26, WHITE, 0.8);
+    glyph("jω", SX(0) + 34, SY(2.7) - 2, 26, WHITE, 0.8);
+    const [p1, p2] = poles(z);
+    const af = clamp01((1 - z) / 0.12);
+    if (af > 0) {
+      line(
+        [
+          [SX(0), SY(0)],
+          [SX(p1[0]), SY(p1[1])],
+        ],
+        WHITE,
+        3,
+        0.55 * af,
+        0,
+        [8, 8],
+      );
+      const ang = Math.atan2(p1[1], -p1[0]);
+      ctx.save();
+      ctx.globalAlpha = 0.85 * af;
+      ctx.strokeStyle = WHITE;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(SX(0), SY(0), 46, Math.PI, Math.PI + ang, false);
+      ctx.stroke();
+      ctx.restore();
+    }
+    for (let m = 14; m >= 1; m--) {
+      const tt = t - m * 0.03,
+        [a, b] = poles(Zt(tt));
+      dot(SX(a[0]), SY(a[1]), 7 * (1 - m / 16), RED, 0.35 * (1 - m / 15), 0);
+      dot(SX(b[0]), SY(b[1]), 7 * (1 - m / 16), BLUE, 0.35 * (1 - m / 15), 0);
+    }
+    cross(SX(p1[0]), SY(p1[1]), 13, RED, 1);
+    cross(SX(p2[0]), SY(p2[1]), 13, BLUE, 1);
+  }
+
+  function drawKnob(t) {
+    const z = Zt(t),
+      cx = 880,
+      cy = 546,
+      R = 62;
+    const f = (zz) => zz / 1.5;
+    const aOf = (fr) => ((-225 + 270 * fr) * Math.PI) / 180;
+    ctx.save();
+    ctx.strokeStyle = "rgba(255,255,255,.35)";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R + 14, aOf(0), aOf(1));
+    ctx.stroke();
+    ctx.restore();
+    for (const [k, col] of [
+      [0.5, PURPLE],
+      [1, BLUE],
+    ]) {
+      const a = aOf(f(k));
+      line(
+        [
+          [cx + (R + 6) * Math.cos(a), cy + (R + 6) * Math.sin(a)],
+          [cx + (R + 24) * Math.cos(a), cy + (R + 24) * Math.sin(a)],
+        ],
+        col,
+        5,
+        1,
+        8,
+      );
+    }
+    dot(cx, cy, R, "#1E1E2E", 1, 0);
+    ctx.save();
+    ctx.strokeStyle = WHITE;
+    ctx.globalAlpha = 0.7;
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(cx, cy, R, 0, TWO_PI);
+    ctx.stroke();
+    ctx.restore();
+    const a = aOf(f(z));
+    line(
+      [
+        [cx + 12 * Math.cos(a), cy + 12 * Math.sin(a)],
+        [cx + (R - 8) * Math.cos(a), cy + (R - 8) * Math.sin(a)],
+      ],
+      RED,
+      8,
+      1,
+      12,
+    );
+  }
+
+  function drawStep(t) {
+    const z = Zt(t);
+    line(
+      [
+        [PX(0), PY(0)],
+        [PX(TAU), PY(0)],
+      ],
+      WHITE,
+      3,
+      0.5,
+      0,
+    );
+    line(
+      [
+        [PX(0), PY(-0.05)],
+        [PX(0), PY(2.15)],
+      ],
+      WHITE,
+      3,
+      0.5,
+      0,
+    );
+    line(
+      [
+        [PX(0), PY(1)],
+        [PX(TAU), PY(1)],
+      ],
+      WHITE,
+      3,
+      0.5,
+      0,
+      [12, 10],
+    );
+    glyph("1", PL.x0 - 28, PY(1), 28, WHITE, 0.85);
+    // ghosts: the responses of the last moments (smaller and smaller alpha) show the curve being reshaped by the knob
+    for (let g = 4; g >= 1; g--) {
+      const Kg = Zt(t - g * 0.35),
+        gp = [];
+      for (let i = 0; i <= 160; i++) {
+        const u = (TAU * i) / 160;
+        gp.push([PX(u), PY(step(Kg, u))]);
+      }
+      line(gp, g % 2 ? PURPLE : BLUE, 4, 0.22 * (1 - g / 5), 0);
+    }
+    const pts = [];
+    for (let i = 0; i <= 320; i++) {
+      const u = (TAU * i) / 320;
+      pts.push([PX(u), PY(step(z, u))]);
+    }
+    // the overshoot, filled: the area above the target is the ringing
+    ctx.save();
+    ctx.fillStyle = RED;
+    ctx.globalAlpha = 0.3;
+    ctx.beginPath();
+    let open = false;
+    for (let i = 0; i <= 320; i++) {
+      const yy = step(z, (TAU * i) / 320);
+      const py = Math.min(pts[i][1], PY(1));
+      if (yy > 1) {
+        if (!open) {
+          ctx.moveTo(pts[i][0], PY(1));
+          open = true;
+        }
+        ctx.lineTo(pts[i][0], py);
+      } else if (open) {
+        ctx.lineTo(pts[i][0], PY(1));
+        ctx.closePath();
+        open = false;
+      }
+    }
+    if (open) {
+      ctx.lineTo(pts[320][0], PY(1));
+      ctx.closePath();
+    }
+    ctx.fill();
+    ctx.restore();
+    line(pts, BLUE, 12, 0.14, 0);
+    line(pts, BLUE, 5, 1, 12);
+    const pf = clamp01((1 - z) / 0.15);
+    if (pf > 0) {
+      const tp = Math.PI / (WN * Math.sqrt(Math.max(1e-9, 1 - z * z)));
+      if (tp < TAU) {
+        const yp = step(z, tp);
+        line(
+          [
+            [PX(tp), PY(0)],
+            [PX(tp), PY(yp)],
+          ],
+          RED,
+          2,
+          0.4 * pf,
+          0,
+          [6, 8],
+        );
+        dot(PX(tp), PY(yp), 9, RED, pf, 12);
+      }
+    }
+    const u = lapU(t),
+      y = step(z, u);
+    const fr = Math.min(1, u / 1.4, (TAU - u) / 1.4),
+      fade = fr * fr * (3 - 2 * fr);
+    line(
+      [
+        [PX(u), PY(0)],
+        [PX(u), PY(y)],
+      ],
+      WHITE,
+      2,
+      0.22 * fade,
+      0,
+      [6, 8],
+    );
+    for (let m = 12; m >= 1; m--) {
+      const tt = t - m * 0.012,
+        uu = lapU(tt);
+      if (uu > u) continue;
+      dot(PX(uu), PY(step(Zt(tt), uu)), 11 * (1 - m / 14), WHITE, 0.45 * (1 - m / 13) * fade, 0);
+    }
+    // the output meter: a ball that rides the same height (this is what the ear follows too)
+    const gx = 925;
+    line(
+      [
+        [gx, PY(0)],
+        [gx, PY(2.15)],
+      ],
+      WHITE,
+      4,
+      0.45,
+      0,
+    );
+    line(
+      [
+        [gx - 16, PY(1)],
+        [gx + 16, PY(1)],
+      ],
+      WHITE,
+      3,
+      0.7,
+      0,
+    );
+    line(
+      [
+        [PX(u), PY(y)],
+        [gx, PY(y)],
+      ],
+      WHITE,
+      2,
+      0.25 * fade,
+      0,
+      [4, 8],
+    );
+    dot(gx, PY(y), 17 + 6 * Math.max(0, y - 1), mixCol(clamp01((y - 0.9) / 0.4)), fade, 22);
+    dot(gx, PY(y), 7, WHITE, fade, 0);
+    dot(PX(u), PY(y), 14, WHITE, fade, 16);
+    dot(PX(u), PY(y), 7, RED, fade, 0);
+  }
+
+  function drawRings(t) {
+    for (const [te] of EV) {
+      for (const off of [0, -DUR]) {
+        const age = t - (te + off);
+        if (age < 0 || age > 0.22) continue;
+        const f = 1 - age / 0.22;
+        const px = PX(lapU(te)),
+          py = PY(1);
+        ctx.save();
+        ctx.globalAlpha = 0.7 * f * Math.min(1, age / 0.05);
+        ctx.strokeStyle = WHITE;
+        ctx.lineWidth = 3;
+        ctx.shadowColor = WHITE;
+        ctx.shadowBlur = 12;
+        ctx.beginPath();
+        ctx.arc(px, py, 14 + 22 * (1 - f), 0, TWO_PI);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawNumbers(t) {
+    const z = Zt(t);
+    const mp = z < 1 ? Math.exp((-Math.PI * z) / Math.sqrt(1 - z * z)) : 0;
+    const wd = z < 1 ? WN * Math.sqrt(1 - z * z) : 0;
+    numText(z.toFixed(2), "", 650, 452, 46, WHITE, 1);
+    numText(Math.round(mp * 100) + " %", "", 650, 572, 46, RED, 1);
+    numText(wd.toFixed(2), "", 650, 692, 46, PURPLE, 1);
+  }
+
+  function draw(t) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, 1080, 1920);
+    drawPlane(t);
+    drawKnob(t);
+    drawNumbers(t);
+    drawStep(t);
+    drawRings(t);
+  }
+
+  window.__SCHED = { DUR };
+  window.__draw = draw;
+  window.__timelines = window.__timelines || {};
+  window.__timelines["main"] = tl;
+  window.addEventListener("hf-seek", (ev) => draw(ev.detail.time));
+  draw(0);
+})();
+
+</script>
+</body>
+</html>

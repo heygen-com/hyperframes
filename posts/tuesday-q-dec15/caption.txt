@@ -1,0 +1,13 @@
+TUESDAY QUESTION (medium): find C/R 🧠
+
+Ever wonder what happens when two feedback loops sit in series? Here is a block diagram with G1 = 3, H1 = 1, G2 = 4 and H2 = 0.5. H1 feeds back from the G1 output to sum 1, and H2 feeds back from C to sum 2.
+
+What is C/R?
+A) 2
+B) 3/4
+C) 1
+D) 12
+
+Answer in the comments, then swipe for the solution 👉
+
+#controlsystems #masonsrule #blockdiagram #feedback #engineering #mechatronics

@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Six thyristors fire in turn, one every sixty degrees, and the output rides the highest line voltage. With an inductor in the load, the current stays smooth, and the average voltage falls with cosine of alpha. Past sixty degrees, the voltage even dips below zero, yet the current keeps flowing. Swap the inductor for a capacitor: now the voltage stays flat, close to the peak, and the current arrives in sharp spikes. The inductor smooths the current. The capacitor smooths the voltage."
+}

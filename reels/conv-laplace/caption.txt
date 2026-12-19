@@ -1,0 +1,19 @@
+Convolution vs Laplace: One Red Kernel, Five Blue Shapes 🔁
+
+Ever wonder what convolution really does when the same kernel walks through different signals while the camera follows it?
+
+Here is how it unfolds step by step:
+
+1. Impulse: a spike of area 1 leaves only the kernel itself, e^(-t). In the s-domain X(s) = 1, so Y(s) = 1/(s + 1).
+2. Narrow pulse: a quick, small bump. X(s) = (1 - e^(-0.6s))/s.
+3. Wide pulse: the output charges for longer before it decays. X(s) = (1 - e^(-1.5s))/s.
+4. Triangle: a smooth, delayed hump, every edge rounded. X(s) = (1 - e^(-s))^2 / s^2.
+5. Two pulses: two bumps add up, the second riding the first tail. A delay is just a factor e^(-0.9s).
+
+The camera holds each scene while the red kernel crosses it, then the whole graph slides on to the next one. In every case the purple overlap area from the sliding integral matches the dashed white curve you get by multiplying X(s) by H(s) = 1/(s + 1) and inverting: the two numbers on screen agree at every instant.
+
+That is why engineers move to the s-domain: an integral that slides becomes a plain product.
+
+Pop quiz: what does the output look like if the red kernel decays twice as fast? 👇
+
+#convolution #laplacetransform #controlsystems #signalsandsystems #engineering

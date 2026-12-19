@@ -1,0 +1,15 @@
+Why does one pure tone smear across the whole spectrum? 📉
+
+Ever wonder why a single clean tone shows up in an FFT as a pile of bars instead of one sharp line?
+
+Here is how it unfolds step by step:
+1. One pure tone: 32 samples of a cosine go through the DFT. With exactly 4 whole cycles in the window you get a single line at bin 4 and nothing anywhere else.
+2. Between two bins the line smears: let the tone slide from 4 to 5 cycles. At 4.5 it sits between bins and its energy spills into every bin, the far bins only about 19 dB below the peak.
+3. The ends of the window miss each other: the DFT treats the window as repeating end to end. At 4.5 cycles the join jumps by 2 (from 1 to -1). That jump is the leak, and it vanishes again at whole cycles.
+4. Taper the ends: a Hann window brings both ends to zero. The jump becomes 0 and the far leaks drop to about -42 dB, even while the tone keeps sliding.
+
+Leakage is why windows exist in every spectrum analyzer, vibration test and audio FFT.
+
+Pop quiz: with 32 samples, how many cycles of a tone would give a single clean line at bin 7? 👇
+
+#SignalsAndSystems #DSP #FFT #EngineeringStudent #MAEAcademy

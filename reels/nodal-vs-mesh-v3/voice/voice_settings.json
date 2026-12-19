@@ -1,0 +1,20 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Speak as a warm, confident engineering tutor explaining at a whiteboard: natural conversational pace, human, relaxed, not an announcer. Say exactly this text: ",
+ "lines": [
+  "Same circuit, two methods. One needs three equations. The other needs one.",
+  "Mesh first. Three windows, so three loop currents.",
+  "Loop one: its own resistors, two plus six, give eight i-one. The six ohm is shared with loop two, so minus six i-two. The twelve volt source drives it: equals twelve.",
+  "Loop two: six plus four, ten i-two. Minus six i-one, minus four i-three for the shared ones. The two volt source pushes against it: minus two.",
+  "Loop three: four plus six, ten i-three, minus four i-two. Now that same source helps: plus two.",
+  "Solve all three together: i-one is three amps, i-two two, i-three one. V is six times i-one minus i-two: six volts.",
+  "Now nodal. One unknown, the top node voltage. Every branch current leaves that node, and they all add to zero.",
+  "V minus twelve over two, plus V over six, plus V minus two over four, plus V over six, equals zero. Times twelve: thirteen V equals seventy-eight. V is six volts.",
+  "Same answer. So count first: nodes minus one, or one per window. Here, one beats three."
+ ],
+ "note": "gemini-2.5-pro-preview-tts returned 429 (free tier limit 0 for this key); gemini-2.5-flash-preview-tts used instead",
+ "files": "lineN.wav = raw API output (24 kHz mono PCM16); tN.wav = same, leading/trailing silence trimmed (-45 dB), the ones placed in the video",
+ "mix": "each trimmed line levelled to the same speech RMS, 80 Hz high-pass, placed at its start time (0.4 s gaps); music+SFX bed ducked 13 dB under speech (250 ms hold, 120 ms release); limiter, -14 LUFS, TP -2.2 dBFS (AAC measure: -14.1 LUFS / -1.9 dBFS)",
+ "video": "x264 crf 35 preset slow, 2160x3840 60 fps, 84 s"
+}

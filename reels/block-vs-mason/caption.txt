@@ -1,0 +1,15 @@
+Block diagram vs Mason's rule: same system, two routes, one answer 🏁
+
+Ever wonder whether reducing a block diagram or applying Mason's rule gets you to the transfer function faster?
+
+Here is how the race unfolds step by step:
+1. One system: R goes through sum 1 (minus H2·C), G1, sum 2 (plus the G1 output, minus H1·C, plus G3·R) and G2 to C. G1 = 4, G2 = 2, G3 = 1, H1 = 0.5, H2 = 0.25.
+2. The diagram becomes a signal flow graph: every block turns into a branch gain and every sum into a node.
+3. The race. Route A (top), the block diagram in 3 steps: the inner loop G2/(1 + G2H1) = 2/(1 + 1) = 1, then C = 1·[G1(R - H2·C) + G3·R] = 5R - C, then 2C = 5R. Route B (bottom), Mason's rule in 4 steps: forward paths P1 = G1G2 = 8 and P2 = G3G2 = 2, loops L1 = -G2H1 = -1 and L2 = -G1G2H2 = -2, the loops touch so Δ = 1 + 1 + 2 = 4 and Δ1 = Δ2 = 1, then T = (8 + 2)/4.
+4. Both land on C/R = 2.5.
+
+Same system, two routes, one answer: reduction took 3 steps here and Mason took 4, but either way you get 2.5.
+
+Pop quiz: remove H1 from the system. What is C/R now? 👇
+
+#controlsystems #masonsrule #blockdiagram #signalflowgraph #engineering #mechatronics

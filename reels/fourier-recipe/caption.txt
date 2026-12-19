@@ -1,0 +1,16 @@
+Fourier series: any repeating wave is a recipe of sines 🎛️
+
+Ever wonder how a sharp square wave can be built from nothing but smooth sine waves?
+
+Here is how it unfolds step by step:
+1. One sine is the simplest wave. A Fourier series says any repeating wave is a sum of sines, and the rows of sines add up to the wave on top.
+2. Add sines at 3 times, 5 times, 7 times the frequency, with sizes 1, 1/3, 1/5 and no even ones, and every new sine sharpens the corners of a square wave.
+3. Keep the same sines but change their sizes (they fall as 1 over k squared) and the sum becomes a triangle: 15 sines leave only 0.6% error.
+4. Add the even sines too and you get a sawtooth. Sharp corners need many sines: the error with 15 sines is still 19.8%.
+5. Take sines away and the corners fade, until one plain sine is left.
+
+Compression, audio equalizers and signal analysis all rely on this idea: smooth waves need few sines, sharp corners need many.
+
+Pop quiz: why does the square wave keep an error of 15.9% with 15 sines while the triangle has only 0.6%? 👇
+
+#fourierseries #signalsandsystems #engineering #mathematics #mechatronics

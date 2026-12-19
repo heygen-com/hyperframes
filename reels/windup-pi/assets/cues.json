@@ -1,0 +1,72 @@
+[
+  {
+    "t": 1,
+    "kind": "click",
+    "sel": "#bn6"
+  },
+  {
+    "t": 1.2,
+    "kind": "snap",
+    "sel": "#c6"
+  },
+  {
+    "t": 2.4,
+    "kind": "click",
+    "sel": "#bn7"
+  },
+  {
+    "t": 2.6,
+    "kind": "snap",
+    "sel": "#c7"
+  },
+  {
+    "t": 4.6,
+    "kind": "click",
+    "sel": "#bn1"
+  },
+  {
+    "t": 4.8,
+    "kind": "snap",
+    "sel": "#c1"
+  },
+  {
+    "t": 7,
+    "kind": "click",
+    "sel": "#bn2"
+  },
+  {
+    "t": 7.2,
+    "kind": "snap",
+    "sel": "#c2"
+  },
+  {
+    "t": 10.4,
+    "kind": "click",
+    "sel": "#bn3"
+  },
+  {
+    "t": 10.6,
+    "kind": "snap",
+    "sel": "#c3"
+  },
+  {
+    "t": 15,
+    "kind": "click",
+    "sel": "#bn4"
+  },
+  {
+    "t": 15.2,
+    "kind": "snap",
+    "sel": "#c4"
+  },
+  {
+    "t": 17,
+    "kind": "click",
+    "sel": "#bn5"
+  },
+  {
+    "t": 17.2,
+    "kind": "snap",
+    "sel": "#c5"
+  }
+]

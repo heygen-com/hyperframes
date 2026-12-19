@@ -1,0 +1,16 @@
+A signal chasing its own tail: the self-loop of a signal flow graph 🔁
+
+Ever wonder why a feedback loop settles on 1/(1−L), or blows up when the loop gain reaches 1?
+
+Here is how it unfolds step by step:
+1. A signal chasing its own tail: a node feeds itself through a loop of gain L, so y_n = r_n + L·y_(n−1) and every lap is L times the last.
+2. The laps add up, head to tail: each arc on the number line is one lap, and the end of the last arc is the running sum.
+3. When |L| < 1 the sum settles at 1/(1−L): the arcs shrink and land on the dashed line.
+4. When |L| ≥ 1 the arcs grow and there is no sum: the loop is unstable.
+5. The same answer as Mason's rule: C/R = 1/Δ with Δ = 1 − L, stable exactly when |L| < 1.
+
+Three loops, one gain knob: watch which ones settle and which ones run away.
+
+Pop quiz: for L = 0.5, what does the sum settle at? 👇
+
+#signalflowgraph #controlsystems #feedback #engineering #masonsrule

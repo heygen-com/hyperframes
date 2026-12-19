@@ -1,0 +1,16 @@
+The rotating field: three pulsating coils make one spinning arrow 🧲
+
+Ever wonder how a three-phase motor spins with no moving magnet inside the stator? Each of its three coils only pulsates along its own axis, yet together they push a single arrow around in a circle.
+
+Here is how it unfolds step by step:
+1. Three coils, three currents: the coils sit 120 degrees apart and their currents lag each other by 0, 120 and 240 degrees.
+2. The sum is one spinning arrow: add the three pulses head to tail and you get one arrow of constant length 3/2 that turns once per cycle.
+3. Swap two phases: when the lags of b and c trade places, the circle flattens into a thin ellipse and the field only pulsates for a moment.
+4. It spins the other way: the arrow comes back at the same length, now turning clockwise.
+5. Swap back: the lags return to 120 and 240 degrees and the motor reverses again.
+
+Swapping any two of the three supply wires is exactly how a three-phase motor is reversed.
+
+Pop quiz: what happens to the field length if one phase is disconnected? Is it still a circle? 👇
+
+#ThreePhase #ElectricalEngineering #RotatingMagneticField #ElectricMotors #MAEAcademy

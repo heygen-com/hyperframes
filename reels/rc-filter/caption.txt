@@ -1,0 +1,16 @@
+The RC Filter: How a Square Wave Loses Its Corners 🔌
+
+Ever wonder what a single resistor and a single capacitor do to a square wave?
+
+Here is how it unfolds step by step:
+
+1. No filtering (time constant = 0.02 of the period): the output follows the input, and only the edges are rounded. The cutoff is about 8 times the square wave's frequency.
+2. Time constant = 0.1 T: every edge becomes a charge curve of the capacitor, which cannot jump. The output still swings about 99 percent of the input.
+3. Time constant = 0.3 T: the input switches before the capacitor is full, so the flat tops are gone and the swing falls to about 68 percent.
+4. Time constant = T and then 3 T: the cutoff drops below the square wave, only the fundamental survives, the swing shrinks to 24 and then 8 percent, and the output becomes a triangle: the RC stage is integrating. Then the time constant falls fast and the corners come back.
+
+The cutoff is f_c = 1 / (2 pi RC), and the output is the capacitor voltage, which follows v = V (1 - e^(-t/RC)) in each half period.
+
+Pop quiz: what happens to the output swing if the time constant is made 10 times larger than the period? 👇
+
+#electronics #circuits #filters #electricalengineering #signalprocessing

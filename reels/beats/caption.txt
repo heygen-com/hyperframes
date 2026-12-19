@@ -1,0 +1,15 @@
+What are beats? Two almost equal turns make one breathing sum 🎧
+
+Ever wonder why two guitar strings that are almost in tune make the sound swell and fade, again and again? Nothing mysterious: it is two spinning arrows adding up.
+
+Here is how it unfolds step by step:
+1. Two arrows, almost the same speed: the red one turns at 1 revolution per second, the blue one at 1.388, just a bit faster.
+2. Their sum breathes, these are beats: when the arrows line up they add, when they oppose they cancel, and the length of the sum is 2 times the absolute value of cos(theta/2), where theta is the angle between them.
+3. Farther apart, faster beats: when the blue arrow speeds up to 1.969 revolutions per second the gap grows to 0.969 and the swells come about 2.5 times as often.
+4. Closer again, slower beats: the gap shrinks back to 0.388 and the swells slow down.
+
+The beat frequency is simply the difference of the two frequencies, which is how musicians tune by ear and how engineers read slow oscillations hiding inside two fast signals.
+
+Pop quiz: how many beats per second do you hear from tones at 440 Hz and 443 Hz? 👇
+
+#Beats #Physics #Waves #EngineeringStudent #MAEAcademy

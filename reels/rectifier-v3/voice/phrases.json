@@ -1,0 +1,86 @@
+{
+ "take": "take.wav",
+ "len": 35.53,
+ "phrases": [
+  [
+   "Same rectifier.",
+   0.06,
+   1.18
+  ],
+  [
+   "Two loads. Completely different output.",
+   1.46,
+   3.69
+  ],
+  [
+   "Six thyristors fire in turn,",
+   4.21,
+   6.61
+  ],
+  [
+   "one every sixty degrees,",
+   6.76,
+   8.56
+  ],
+  [
+   "and the output rides the highest line voltage.",
+   8.74,
+   11.17
+  ],
+  [
+   "With an inductor in the load,",
+   11.63,
+   13.09
+  ],
+  [
+   "the current stays smooth,",
+   13.27,
+   14.79
+  ],
+  [
+   "and the average voltage falls with cos \u03b1.",
+   14.93,
+   17.71
+  ],
+  [
+   "Past sixty degrees, the voltage even dips below zero,",
+   18.13,
+   22.01
+  ],
+  [
+   "yet the current keeps flowing.",
+   22.2,
+   23.51
+  ],
+  [
+   "Swap the inductor for a capacitor:",
+   23.93,
+   26.01
+  ],
+  [
+   "now the voltage stays flat,",
+   26.19,
+   27.83
+  ],
+  [
+   "close to the peak,",
+   28.04,
+   29.02
+  ],
+  [
+   "and the current arrives in sharp spikes.",
+   29.23,
+   31.33
+  ],
+  [
+   "The inductor smooths the current.",
+   31.8,
+   33.33
+  ],
+  [
+   "The capacitor smooths the voltage.",
+   33.7,
+   35.43
+  ]
+ ]
+}

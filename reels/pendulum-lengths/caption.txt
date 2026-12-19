@@ -1,0 +1,17 @@
+The physics of the pendulum wave: why the lengths follow 1/n² 🌊
+
+Ever wonder how eight pendulums can start in line, drift into a wave and snap back together, and why you cannot build one by simply cutting the strings in equal steps?
+
+Here is how it unfolds step by step:
+1. Eight pendulums, eight lengths: a longer string swings more slowly, T = 2π√(L/g), so the row is in line only at the ends.
+2. One more swing each: pendulum i makes 15 + i swings in 18 seconds, which means periods from 1.20 s down to 0.82 s.
+3. The length falls as 1/n²: since T goes as √L, the lengths run from 35.8 cm down to 16.6 cm along a 1/n² curve.
+4. Equal steps in length, no reunion: with the same first and last pendulum but evenly spaced lengths, the swing counts are no longer whole numbers and the row never lines up again.
+
+The film uses small swings, where the period depends only on the length. The pendulum motion is drawn from the ideal model, not recorded.
+
+That is the design rule behind every pendulum wave: choose the lengths so that the swing counts are consecutive whole numbers.
+
+Pop quiz: if the first pendulum makes 20 swings in a minute, how long is its string? 👇
+
+#physics #pendulumwave #oscillations #engineering #mechanics

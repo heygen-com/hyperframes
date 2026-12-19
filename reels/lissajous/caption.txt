@@ -1,0 +1,19 @@
+Two signals, one picture: Lissajous Figures! 〰️
+
+Ever wonder how an oscilloscope can read the frequency ratio of two signals just by looking at the shape on its screen? Feed one signal to the horizontal input and another to the vertical input, and the beam traces a Lissajous figure: a closed curve whose shape is set by the frequency ratio and the phase shift between them.
+
+Here is how to read it, step by step:
+
+1. Equal speeds (1:1): With the same frequency on both axes, the figure is a line, an ellipse or a circle. The phase shift between the signals decides which one: 0 degrees gives a straight line, 90 degrees gives a perfect circle.
+
+2. Count the touches (1:2, 1:3): The curve touches the edges of its box. The number of touches on the side edge equals the frequency of x, and the number of touches on the top edge equals the frequency of y. One on the side and two on the top means f_y = 2 f_x.
+
+3. Knots (2:3, 3:4, 4:5): Larger ratios draw denser knots. For coprime numbers a and b, the figure crosses itself 2ab - a - b times: 7 crossings for 2:3, 17 for 3:4, 31 for 4:5.
+
+4. One loop, six figures: As the phase shift keeps drifting, every figure keeps morphing, yet the touch counts never change. That is why a single glance at the screen reads the ratio.
+
+Engineers have used this trick for decades to compare frequencies and measure phase on an oscilloscope, and the same figures show up in vibration analysis and signal processing.
+
+Pop quiz: if the curve touches the side edge 3 times and the top edge 5 times, what is the frequency ratio of x to y? Let's hear your answers in the comments! 👇
+
+#Physics #EngineeringStudent #VisualMath #Oscilloscope #SignalProcessing

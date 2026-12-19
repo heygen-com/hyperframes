@@ -1,0 +1,19 @@
+Eight pendulums, one travelling wave: The Pendulum Wave! 🌊
+
+Ever wonder how eight pendulums of slightly different lengths can start in sync, twist into travelling waves, and magically snap back into alignment? It is not magic; it is differential oscillation frequencies, phase-step progression, and harmonic wave recurrence in action.
+
+Here is how a pendulum wave unfolds step by step:
+
+1. In-Step Release (s = 0): Eight pendulums with progressively shorter lengths (3 to 10 swings per cycle) are released together, starting in phase with a near-zero phase step between neighbors.
+
+2. Drifting into Sine Waves (s = 1/8 to 1/4): Because each pendulum swings at its own pace, phase differences accumulate along the row, bending the line of bobs into a smooth travelling wave whose wavelength tightens as the phase step grows (s = 1/4 gives a shorter wave).
+
+3. Maximum Alternation (s = 1/2): At a half-turn phase step between neighbors, adjacent pendulums swing in opposite directions (left, right, left, right), the tightest spatial alternation the row can show.
+
+4. Reverse Unwinding and Re-Synchronization (s = 1): Past halfway, the phase shifts unwind in reverse, tracing the same shapes back until all eight pendulums are in step once again!
+
+It is one of the most captivating visual demonstrations of phase dynamics, wave propagation, and periodic recurrence in physics and engineering.
+
+Pop quiz: if two adjacent pendulums have a phase difference of 0.5 turns (180 degrees), what happens to their motion relative to each other at any instant? Let's hear your answers in the comments! 👇
+
+#Physics #EngineeringStudent #VisualMath #WaveMechanics #Dynamics

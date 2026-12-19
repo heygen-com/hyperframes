@@ -1,0 +1,14 @@
+Spot the mistake: one step of this block-diagram reduction is wrong 🔍
+
+A cascade G1 = 2 feeds an inner loop (G2 = 3 with feedback H1 = 1), and the whole thing sits inside unity negative feedback. A reduction is shown in three steps, and one of them is wrong.
+
+The correct reduction:
+1. Inner loop: G2 / (1 + G2 H1) = 3 / (1 + 3) = 3/4. Negative feedback adds in the denominator. Writing 3 / (1 - 3) = -3/2 flips the sign, and every later step inherits the error.
+2. In series the gains multiply: 2 x 3/4 = 3/2.
+3. Outer unity feedback: T / (1 + T) = (3/2) / (5/2) = 3/5.
+
+So C/R = 3/5. As a check, the whole diagram in one equation gives G1 G2 / (1 + G2 H1 + G1 G2) = 6/10 = 3/5.
+
+Which step was wrong? 👇
+
+#ControlSystems #BlockDiagram #EngineeringStudent #MAEAcademy #Engineering

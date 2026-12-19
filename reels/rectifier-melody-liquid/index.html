@@ -1,0 +1,1002 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>3-Phase Rectifier (light)</title>
+<style>
+@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#F3F5FC;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;overflow:hidden;background-color:#F3F5FC;
+  background-image:linear-gradient(rgba(110,130,190,.10) 2px,transparent 2px),linear-gradient(90deg,rgba(110,130,190,.10) 2px,transparent 2px),
+    radial-gradient(1080px 1080px at 0% 0%,#FFC6DC 0%,rgba(255,198,220,0) 62%),
+    radial-gradient(972px 1094.3999999999999px at 100% 38%,#B9DCFF 0%,rgba(185,220,255,0) 64%),
+    radial-gradient(1080px 998.4000000000001px at 0% 100%,#D6C7FF 0%,rgba(214,199,255,0) 64%);
+  background-size:60px 60px,60px 60px,100% 100%,100% 100%,100% 100%}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.orb{position:absolute;border-radius:50%}
+.glass{position:absolute;overflow:hidden;
+  background:linear-gradient(135deg,rgba(255,255,255,.66) 0%,rgba(255,255,255,.30) 48%,rgba(255,255,255,.44) 100%);
+  -webkit-backdrop-filter:blur(26px) saturate(1.7);backdrop-filter:blur(26px) saturate(1.7);
+  border:1.5px solid rgba(255,255,255,.78);
+  box-shadow:0 34px 60px -26px rgba(70,80,170,.36),0 10px 22px -10px rgba(70,80,170,.22),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 46px rgba(255,255,255,.28)}
+.glass>i{position:absolute;display:block;pointer-events:none}
+.glass>i.tint{left:0;top:0;right:0;bottom:0;background:rgba(255,255,255,0)}
+.glass>i.sp{left:0;top:0;right:0;bottom:0;background:radial-gradient(120% 70% at 12% -8%,rgba(255,255,255,.75),rgba(255,255,255,0) 58%),radial-gradient(90% 60% at 100% 112%,rgba(255,255,255,.35),rgba(255,255,255,0) 60%)}
+.glass>i.sh{left:0;top:-12%;width:30%;height:124%;background:linear-gradient(100deg,rgba(255,255,255,0),rgba(255,255,255,.7) 50%,rgba(255,255,255,0));transform:translateX(-300%) skewX(-18deg)}
+.chip,.strip{box-shadow:0 18px 30px -16px rgba(70,80,170,.34),0 6px 12px -6px rgba(70,80,170,.2),inset 0 2px 0 rgba(255,255,255,.95),inset 0 -2px 0 rgba(255,255,255,.35),inset 0 0 30px rgba(255,255,255,.3)}
+.chip,.strip{-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84) 0%,rgba(255,255,255,.56) 52%,rgba(255,255,255,.72) 100%)}
+
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}
+#banner{border-radius:30px;border:2px solid rgba(255,0,68,.5);-webkit-backdrop-filter:none;backdrop-filter:none;background:linear-gradient(135deg,rgba(255,255,255,.84),rgba(255,255,255,.56) 52%,rgba(255,255,255,.72))}
+.ba{position:absolute;left:0;top:0;width:816px;height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#14213D;white-space:nowrap}
+.ba .l1{font-size:30px;color:rgba(20,33,61,.84);line-height:1.15}
+.ba .l2{font-size:38px;color:#FF0044;line-height:1.15;margin-top:2px}
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="18" data-width="1080" data-height="1920" data-fps="60">
+<div id="orbs" data-layout-ignore><div class="orb" id="o1" style="left:-216px;top:76.8px;width:756px;height:756px;background:radial-gradient(closest-side,rgba(255,150,196,.95),rgba(255,150,196,0))"></div>
+<div class="orb" id="o2" style="left:594px;top:576px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(120,190,255,.95),rgba(120,190,255,0))"></div>
+<div class="orb" id="o3" style="left:-259.2px;top:1267.2px;width:810px;height:810px;background:radial-gradient(closest-side,rgba(190,165,255,.95),rgba(190,165,255,0))"></div>
+<div class="orb" id="o4" style="left:-80px;top:1380px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(255,70,120,.55),rgba(255,70,120,0))"></div>
+<div class="orb" id="o5" style="left:-120px;top:700px;width:620px;height:620px;background:radial-gradient(closest-side,rgba(0,136,255,.45),rgba(0,136,255,0))"></div>
+<div class="orb" id="o6" style="left:640px;top:60px;width:600px;height:600px;background:radial-gradient(closest-side,rgba(176,38,255,.38),rgba(176,38,255,0))"></div></div>
+
+<div id="h-title" class="t "  style="left:30px;top:135px;width:1020px;height:90px;font-size:52px;color:#FF0044;text-shadow:0 2px 18px rgba(255,0,68,.22)"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6861em;"></span><span class="mord text"><span class="mord text"><span class="mord textbf textit">3-PHASE RECTIFIER</span></span></span></span></span></span></div>
+<div id="h-sub" class="t "  style="left:40px;top:211px;width:1000px;height:50px;font-size:35px;color:#B026FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">SIX THYRISTORS, ONE MELODY</span></span></span></span></span></div>
+<div id="h-rule" style="position:absolute;left:480px;top:274px;width:120px;height:3px;border-radius:2px;background:linear-gradient(90deg,#FF0044,#B026FF,#0072DC)"></div>
+<div id="wm" class="t wm" data-layout-ignore  style="left:40px;top:700px;width:1000px;height:160px;font-size:130px;color:rgba(255,0,68,.06);"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">@MAE.Academy</span></span></span></span></span></div>
+<div  class="glass " style="left:90px;top:318px;width:900px;height:812px;border-radius:40px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
+<div  class="glass chip" style="left:90px;top:1142px;width:900px;height:118px;border-radius:36px;"><i class="tint"></i><i class="sp"></i><i class="sh"></i></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<div id="lK" class="t "  style="left:95px;top:1146px;width:290px;height:40px;font-size:24px;color:#14213D;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span><span class="mord text"><span class="mord textit"> FIRING ANGLE</span></span></span></span></span></div>
+<div id="lSg" class="t "  style="left:395px;top:1146px;width:290px;height:40px;font-size:24px;color:#FF0044;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord">/</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span><span class="mord mtight">0</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord text"><span class="mord textit"> AVERAGE</span></span></span></span></span></div>
+<div id="lMg" class="t "  style="left:695px;top:1146px;width:290px;height:40px;font-size:24px;color:#14213D;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0361em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">v</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">o</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord">/</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">LL</span><span class="mpunct mtight">,</span><span class="mord mathnormal mtight">p</span><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mord text"><span class="mord textit"> NOW</span></span></span></span></span></div>
+<div id="cn1" class="t " data-m="cn1" style="left:110px;top:1260px;width:860px;height:90px;font-size:33px;color:#FF0044;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A 3-PHASE THYRISTOR BRIDGE</span></span></span></span></span></div><div id="cn2" class="t " data-m="cn2" style="left:110px;top:1260px;width:860px;height:90px;font-size:34px;color:#0072DC;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">ONE GATE PULSE EVERY 60°</span></span></span></span></span></div><div id="cn3" class="t " data-m="cn3" style="left:110px;top:1260px;width:860px;height:90px;font-size:28px;color:#B026FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE OUTPUT RIDES THE HIGHEST LINE VOLTAGE</span></span></span></span></span></div><div id="cn4" class="t " data-m="cn4" style="left:110px;top:1260px;width:860px;height:90px;font-size:28px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">DELAY EVERY PULSE BY </span></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span><span class="mord text"><span class="mord textit">: THE AVERAGE FALLS</span></span></span></span></span></div>
+<div id="f1" class="t " data-m="f1" style="left:100px;top:1340px;width:880px;height:100px;font-size:54px;color:#0072DC;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">LL</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.1933em;vertical-align:-0.2861em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.9072em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord">3</span></span></span><span style="top:-2.8672em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1328em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">p</span><span class="mord mathnormal mtight">h</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span></div><div id="f2" class="t " data-m="f2" style="left:100px;top:1340px;width:880px;height:100px;font-size:46px;color:#0072DC;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">1</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">3</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">4</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">5</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">6</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="f3" class="t " data-m="f3" style="left:100px;top:1340px;width:880px;height:100px;font-size:56px;color:#0072DC;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">v</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">o</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mop">max</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">v</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">LL</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="f4" class="t " data-m="f4" style="left:100px;top:1340px;width:880px;height:100px;font-size:50px;color:#0072DC;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.383em;vertical-align:-0.345em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.038em;"><span style="top:-2.655em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.03588em;">π</span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.399em;"><span class="pstrut" style="height:3em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">3</span><span class="mord sqrt mtight"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.9128em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mtight" style="padding-left:0.833em;"><span class="mord mtight">3</span></span></span><span style="top:-2.8728em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail mtight" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1272em;"><span></span></span></span></span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.345em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">m</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop">cos</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span></span></span></div>
+<div id="banner" class="glass" style="left:130px;top:1450px;width:820px;height:96px"><i class="tint" style="background:rgba(255,0,68,.10)"></i><i class="sp"></i><i class="sh"></i><div id="bn1" class="ba" style="opacity:1"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SIX SWITCHES FEED ONE DC LOAD</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">EACH PULSE IS ONE NOTE</span></span></span></span></span></div></div>
+<div id="bn2" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">FIRING ORDER 1-2-3-4-5-6</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SIX NOTES PER CYCLE</span></span></span></span></span></div></div>
+<div id="bn3" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SIX HUMPS PER CYCLE</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">RIPPLE AT 6f = 300 HZ</span></span></span></span></span></div></div>
+<div id="bn4" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">AT </span></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">6</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.6741em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">∘</span></span></span></span></span></span></span></span></span><span class="mord text"><span class="mord textit"> THE AVERAGE IS HALF</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE MELODY SWINGS LATE</span></span></span></span></span></div></div></div>
+<div id="wash" data-layout-ignore style="position:absolute;left:0;top:0;width:1080px;height:1920px;pointer-events:none;opacity:1;background:radial-gradient(90% 60% at 50% 22%,rgba(255,0,68,.16),rgba(176,38,255,.10) 55%,rgba(0,136,255,.0))"></div>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="18" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>
+window.__CFG = {"DUR":18,"SWAPS":[[3.5,2],[7.25,3],[11,4],[16.5,1]],"CUES":[[3.5,"click","#bn2"],[3.7,"snap","#cn2"],[7.25,"click","#bn3"],[7.5,"snap","#cn3"],[11,"click","#bn4"],[11.2,"snap","#cn4"],[16.5,"click","#bn1"],[16.7,"snap","#cn1"]],"PA":[90,318,900,812],"PB":[90,1142,900,118]};
+// Shared maths of the film: loaded by build.mjs (asserted) and inlined into the page (drawn). Pure functions of the time.
+// A 3-phase fully controlled bridge (6 thyristors, resistive load, firing angle alpha <= 60 degrees: continuous output).
+// Phase voltages v_k = sin(theta - 120 k deg), k = a, b, c, theta = w t. Thyristors: T1 a+, T2 c-, T3 b+, T4 a-, T5 c+, T6 b-.
+// T_n is fired n * 60 deg after T1, and T1 at 30 deg + alpha (alpha counted from the natural point). Between the firing of T_n and T_(n+1)
+// the pair (top, bottom) conducts and v_o = v_top - v_bottom (a line voltage).
+// oxlint-disable-next-line no-unused-vars
+var MM = (function () {
+  const DUR = 18.0;
+  const TWO_PI = 2 * Math.PI;
+  const D2R = Math.PI / 180;
+  const ez = (x) => (1 - Math.cos(Math.PI * Math.min(1, Math.max(0, x)))) / 2;
+  const ss = (x) => {
+    const u = Math.min(1, Math.max(0, x));
+    return u * u * (3 - 2 * u);
+  };
+  const wrap = (t) => ((t % DUR) + DUR) % DUR;
+  const kf = (t, keys) => {
+    const x = wrap(t);
+    for (let i = 1; i < keys.length; i++) {
+      if (x <= keys[i][0]) {
+        const [a, va] = keys[i - 1],
+          [b, vb] = keys[i];
+        if (b === a) return vb;
+        return va + (vb - va) * ez((x - a) / (b - a));
+      }
+    }
+    return keys[keys.length - 1][1];
+  };
+  // ------------------------------------------------------------ the supply (50 Hz shown 150 times slower: one cycle in 3 s)
+  const CYCLE = 3.0;
+  const CYCLES = DUR / CYCLE; // 6
+  const OMEGA = TWO_PI / CYCLE;
+  const F_REAL = 50;
+  const SLOW = F_REAL * CYCLE; // 150
+  const PH_NAMES = ["a", "b", "c"];
+  const theta = (t) => OMEGA * wrap(t); // the supply phase, 0 .. 6 turns over the film
+  const vph = (k, th) => Math.sin(th - k * 120 * D2R); // phase voltage (amplitude 1)
+  // ------------------------------------------------------------ the firing angle: the load of the film
+  const ALPHA_KEYS = [
+    [0, 0],
+    [10.6, 0],
+    [13.2, 60],
+    [14.0, 60],
+    [16.4, 0],
+    [DUR, 0],
+  ];
+  const alphaDeg = (t) => kf(t, ALPHA_KEYS);
+  // ------------------------------------------------------------ the conduction pairs
+  const TOP_PH = [0, 0, 1, 1, 2, 2]; // phase of the upper conducting thyristor in segment s
+  const BOT_PH = [1, 2, 2, 0, 0, 1]; // phase of the lower conducting thyristor
+  const TOP_T = [0, 0, 2, 2, 4, 4]; // index (0-based) of the upper thyristor: T1 T1 T3 T3 T5 T5
+  const BOT_T = [5, 1, 1, 3, 3, 5]; // lower: T6 T2 T2 T4 T4 T6
+  const FIRED = [0, 1, 2, 3, 4, 5]; // the thyristor fired at the start of segment s: T1 .. T6
+  // segment of the output at the supply phase th (rad) for the firing angle al (deg): 0..5, plus the position inside it
+  const seg = (th, al) => {
+    let u = (th / D2R - 30 - al) % 360;
+    if (u < 0) u += 360;
+    return [Math.floor(u / 60) % 6, (u % 60) / 60];
+  };
+  const vo = (th, al) => {
+    const s = seg(th, al)[0];
+    return vph(TOP_PH[s], th) - vph(BOT_PH[s], th);
+  };
+  // closed form of the average (amplitude 1): (3 sqrt(3) / pi) cos(alpha)
+  const VDC = (al) => ((3 * Math.sqrt(3)) / Math.PI) * Math.cos(al * D2R);
+  // the six line voltages as sinusoids (for the faint lines): pair s
+  const vLine = (s, th) => vph(TOP_PH[s], th) - vph(BOT_PH[s], th);
+  // ------------------------------------------------------------ the gate pulses: T_n fires when w t = 30 + 60 n + alpha(t) (degrees)
+  const pulseTime = (n) => {
+    let lo = 0,
+      hi = DUR + 1;
+    const f = (t) => OMEGA * t - (30 + 60 * n + alphaDeg(t)) * D2R;
+    for (let i = 0; i < 80; i++) {
+      const m = (lo + hi) / 2;
+      if (f(m) < 0) lo = m;
+      else hi = m;
+    }
+    return (lo + hi) / 2;
+  };
+  const PULSES = [];
+  for (let n = 0; n < 6 * CYCLES; n++)
+    PULSES.push({ t: pulseTime(n), thy: n % 6, cyc: Math.floor(n / 6), n });
+  // ------------------------------------------------------------ the music: an original six-note hook, one note per thyristor
+  // D major pentatonic arch: D F# A B A F#; chords D Bm G A G A (the last A leads back to the D at the start)
+  const MEL = [587.33, 739.99, 880.0, 987.77, 880.0, 739.99];
+  const NOTE_NAMES = ["D", "F#", "A", "B", "A", "F#"];
+  const CHORDS = ["D", "Bm", "G", "A", "G", "A"];
+  // ------------------------------------------------------------ the stages (caption swaps) and the windows of the overlays
+  const SWAPS = [
+    [3.5, 2],
+    [7.25, 3],
+    [11.0, 4],
+    [16.5, 1],
+  ];
+  const WIN = {
+    ticks: [3.9, 7.2], // gate-pulse labels T1..T6 with their notes
+    line: [7.7, 10.8], // the faint line voltages and the bracket "6 humps"
+    alpha: [11.3, 16.2], // the angle alpha and the average
+  };
+  return {
+    DUR,
+    TWO_PI,
+    D2R,
+    ez,
+    ss,
+    wrap,
+    kf,
+    CYCLE,
+    CYCLES,
+    OMEGA,
+    F_REAL,
+    SLOW,
+    PH_NAMES,
+    theta,
+    vph,
+    ALPHA_KEYS,
+    alphaDeg,
+    TOP_PH,
+    BOT_PH,
+    TOP_T,
+    BOT_T,
+    FIRED,
+    seg,
+    vo,
+    VDC,
+    vLine,
+    pulseTime,
+    PULSES,
+    MEL,
+    NOTE_NAMES,
+    CHORDS,
+    SWAPS,
+    WIN,
+  };
+})();
+
+// Timeline for "3-PHASE RECTIFIER" (18.0 s, a seamless loop).
+// A 2D canvas drawn from the time alone (hf-seek protocol): the bridge, the conduction path, the gate pulses (one note each) and the output wave;
+// the captions are GSAP. The shared maths is MM (maths.js).
+(function () {
+  const CFG = window.__CFG;
+  const { DUR, SWAPS, PA } = CFG;
+  const M = MM;
+  const tl = gsap.timeline({ paused: true });
+  const ft = (target, from, to, at) =>
+    tl.fromTo(target, from, Object.assign({ immediateRender: false }, to), at);
+  const CUES = CFG.CUES.map((c) => [c[0], c[1]]);
+  const EXPORT = [];
+  const used = new Set();
+  function hit(t, kind, sel) {
+    const i = CUES.findIndex((c) => c[0] === t && c[1] === kind);
+    if (i < 0) throw new Error(`visual event at ${t}s (${kind}) has no CUES entry`);
+    used.add(i);
+    EXPORT.push({ t, kind, sel });
+    return t;
+  }
+  const STAGECOL = { 1: "#FF0044", 2: "#0072DC", 3: "#B026FF", 4: "#FF0044" };
+  const rgba = (hex, al) => "rgba(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(",") + "," + al + ")";
+  let curBanner = "#bn1",
+    curCount = "#cn1",
+    curForm = "#f1",
+    curCol = STAGECOL[1];
+  function bnSwap(n, t, col) {
+    ft(curBanner, { opacity: 1, y: 0, filter: "blur(0px)" }, { opacity: 0, y: -26, filter: "blur(8px)", duration: 0.2, ease: "power2.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.22, ease: "power1.out" }, t + 0.2); // the outgoing text is gone before the incoming one appears
+    ft(n, { y: 46, scale: 0.92, filter: "blur(14px)" }, { y: 0, scale: 1, filter: "blur(0px)", duration: 0.7, ease: "back.out(1.9)" }, t + 0.2);
+    ft("#banner", { borderColor: rgba(curCol, 0.5) }, { borderColor: rgba(col, 0.5), duration: 0.35, ease: "power1.inOut" }, t);
+    ft("#banner .tint", { backgroundColor: rgba(curCol, 0.1) }, { backgroundColor: rgba(col, 0.1), duration: 0.35, ease: "power1.inOut" }, t);
+    curBanner = n;
+  }
+  function cswap(n, t) {
+    ft(curCount, { opacity: 1, y: 0, scale: 1, filter: "blur(0px)" }, { opacity: 0, y: -44, scale: 1.06, filter: "blur(10px)", duration: 0.2, ease: "power2.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, t + 0.2);
+    ft(n, { y: 56, scale: 0.8, filter: "blur(16px)" }, { y: 0, scale: 1, filter: "blur(0px)", duration: 0.75, ease: "back.out(2.3)" }, t + 0.2);
+    curCount = n;
+  }
+  function fswap(n, t) {
+    ft(curForm, { opacity: 1, y: 0, filter: "blur(0px)" }, { opacity: 0, y: -22, filter: "blur(8px)", duration: 0.18, ease: "power2.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.22, ease: "power1.out" }, t + 0.2);
+    ft(n, { y: 34, scale: 0.9, filter: "blur(10px)" }, { y: 0, scale: 1, filter: "blur(0px)", duration: 0.6, ease: "back.out(1.7)" }, t + 0.2);
+    curForm = n;
+  }
+  // the drifting light: every orb moves and breathes all the way through the film (whole cycles in the loop)
+  for (const [id, dx, dy, ds, P] of [["#o1", 190, 140, 1.14, 6], ["#o2", -170, -120, 0.9, 6], ["#o3", 160, -170, 1.16, 18], ["#o4", -150, -110, 1.12, 6], ["#o5", 150, 120, 1.18, 3], ["#o6", -130, 150, 0.88, 9]]) {
+    for (let c = 0; c < DUR / P; c++) {
+      ft(id, { x: 0, y: 0, scale: 1 }, { x: dx, y: dy, scale: ds, duration: P / 2, ease: "sine.inOut" }, c * P);
+      ft(id, { x: dx, y: dy, scale: ds }, { x: 0, y: 0, scale: 1, duration: P / 2, ease: "sine.inOut" }, c * P + P / 2);
+    }
+  }
+  // the opening punch: the title and the subtitle are big in the first frame and settle in 0.4 s; at the end of the loop they swell back (closed seam)
+  tl.fromTo("#h-sub", { scale: 1.45, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.42, ease: "back.out(2.2)" }, 0);
+  tl.fromTo("#h-title", { scale: 1.15, transformOrigin: "50% 50%" }, { scale: 1, duration: 0.42, ease: "back.out(2.2)" }, 0);
+  ft("#h-sub", { scale: 1 }, { scale: 1.45, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  ft("#h-title", { scale: 1 }, { scale: 1.15, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  ft("#wash", { opacity: 0 }, { opacity: 1, duration: 0.5, ease: "power2.in" }, DUR - 0.5);
+  tl.fromTo("#wash", { opacity: 1 }, { opacity: 0, duration: 0.45, ease: "power2.out" }, 0);
+  ft(".glass > .sh", { xPercent: -300 }, { xPercent: 560, duration: 1.1, ease: "power2.inOut", stagger: 0.05 }, 0.02);
+  for (const [t, g] of SWAPS) {
+    hit(t, "click", "#bn" + g);
+    bnSwap("#bn" + g, t, STAGECOL[g]);
+    ft(".glass > .sh", { xPercent: -300 }, { xPercent: 560, duration: 1.1, ease: "power2.inOut", stagger: 0.05 }, t + 0.02);
+    const tc = Math.round((t + 0.2) * 10) / 10;
+    hit(tc, "snap", "#cn" + g);
+    cswap("#cn" + g, tc);
+    fswap("#f" + g, tc);
+    curCol = STAGECOL[g];
+  }
+  tl.set(".t[data-m], .ba", { y: 0, scale: 1 }, DUR - 0.002);
+  tl.set(".t[data-m], .ba", { filter: "none" }, DUR - 0.002);
+  tl.set(".glass > .sh", { xPercent: -300 }, DUR - 0.002);
+  tl.to({}, { duration: 0.0001 }, DUR - 0.0001);
+  if (used.size !== CUES.length) throw new Error("some CUES entries have no visual event");
+  window.__CUES = EXPORT.sort((a, b) => a.t - b.t || a.kind.localeCompare(b.kind));
+
+  // ================================================================ canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR);
+  cvs.height = Math.round(1920 * DPR);
+  const BLUE = "#0072DC",
+    RED = "#FF0044",
+    PURPLE = "#B026FF",
+    WHITE = "#14213D";
+  const TWO_PI = 2 * Math.PI;
+
+  function line(pts, color, width, alpha, blur, dash) {
+    if (pts.length < 2 || alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur && color !== WHITE) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+    }
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function dot(x, y, r, color, alpha, blur) {
+    if (alpha <= 0.001 || r <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = color === WHITE ? 0 : blur === undefined ? 14 : blur;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TWO_PI);
+    ctx.fill();
+    ctx.restore();
+  }
+  function numText(num, unit, x, y, size, color, a, align) {
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.shadowColor = color;
+    ctx.shadowBlur = color === WHITE ? 0 : 8;
+    ctx.font = `${size}px KaTeX_Main`;
+    const wn = ctx.measureText(num).width;
+    let wu = 0;
+    if (unit) {
+      ctx.font = `italic ${size * 0.8}px KaTeX_Math`;
+      wu = ctx.measureText(unit).width + size * 0.2;
+    }
+    const total = wn + wu;
+    const x0 = align === "right" ? x - total : align === "left" ? x : x - total / 2;
+    ctx.textAlign = "left";
+    ctx.font = `${size}px KaTeX_Main`;
+    ctx.fillText(num, x0, y);
+    if (unit) {
+      ctx.font = `italic ${size * 0.8}px KaTeX_Math`;
+      ctx.fillText(unit, x0 + wn + size * 0.2, y);
+    }
+    ctx.restore();
+  }
+
+  function glyph(ch, x, y, size, color, a) {
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    ctx.font = `italic ${size}px KaTeX_Math`;
+    ctx.fillText(ch, x, y);
+    ctx.restore();
+  }
+
+  const rect = (x0, y0, x1, y1, color, width, alpha, blur, dash) =>
+    line(
+      [
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+        [x0, y0],
+      ],
+      color,
+      width,
+      alpha,
+      blur,
+      dash,
+    );
+  const glyphL = (str, x, y, size, color, a) => {
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = color;
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    ctx.font = `italic ${size}px KaTeX_Math`;
+    ctx.fillText(str, x, y);
+    ctx.restore();
+  };
+
+  const smoothstep = M.ss;
+  const winf = (t, a, b, r = 0.3) => smoothstep((t - a) / r) * smoothstep((b - t) / r);
+  // a window that wraps over the loop point (caption 1 is on screen at both ends of the film): on for t < a and for t > b
+  const winWrap = (t, a, b, r = 0.3) =>
+    t <= DUR / 2 ? smoothstep((a - t) / r) : smoothstep((t - b) / r);
+  const D2R = M.D2R;
+  const PHC = [RED, BLUE, PURPLE];
+  const NOTE = M.NOTE_NAMES;
+
+  // ================================================================ geometry of the circuit
+  const WX = 165,
+    WY = [480, 565, 650],
+    WR = 34; // the three phase wheels
+  const LEGX = [340, 480, 620]; // the three legs (a, b, c)
+  const YT = 372,
+    YB = 752; // the rails
+  const TY_TOP = 425,
+    TY_BOT = 700; // centres of the upper and lower thyristors
+  const LX = 780,
+    LY0 = 450,
+    LY1 = 670; // the load
+  const THY = [
+    [0, 1], // T1: leg a, upper
+    [2, 0], // T2: leg c, lower
+    [1, 1], // T3: leg b, upper
+    [0, 0], // T4: leg a, lower
+    [2, 1], // T5: leg c, upper
+    [1, 0], // T6: leg b, lower
+  ];
+  const thyPos = (i) => [LEGX[THY[i][0]], THY[i][1] ? TY_TOP : TY_BOT];
+  const thyPhase = (i) => THY[i][0];
+
+  // polylines of the current for a segment s: source -> upper thyristor -> load -> lower thyristor -> source
+  const pathFor = (s) => {
+    const pt = M.TOP_PH[s],
+      pb = M.BOT_PH[s];
+    const a = [
+      [WX + WR, WY[pt]],
+      [LEGX[pt], WY[pt]],
+      [LEGX[pt], TY_TOP + 28],
+      [LEGX[pt], TY_TOP - 28],
+      [LEGX[pt], YT],
+      [LX, YT],
+      [LX, LY0],
+    ];
+    const b = [
+      [LX, LY1],
+      [LX, YB],
+      [LEGX[pb], YB],
+      [LEGX[pb], TY_BOT + 28],
+      [LEGX[pb], TY_BOT - 28],
+      [LEGX[pb], WY[pb]],
+      [WX + WR, WY[pb]],
+    ];
+    return { a, b, pt, pb };
+  };
+  const plen = (pts) => {
+    let L = 0;
+    for (let i = 1; i < pts.length; i++)
+      L += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+    return L;
+  };
+  const pointAt = (pts, d) => {
+    for (let i = 1; i < pts.length; i++) {
+      const L = Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      if (d <= L || i === pts.length - 1) {
+        const f = Math.min(1, d / L);
+        return [
+          pts[i - 1][0] + (pts[i][0] - pts[i - 1][0]) * f,
+          pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * f,
+        ];
+      }
+      d -= L;
+    }
+    return pts[pts.length - 1];
+  };
+  const PATHS = [0, 1, 2, 3, 4, 5].map(pathFor);
+
+  // ================================================================ the state at time t
+  // output as seen by the eye: averaged over the last 5 degrees so firing steps glide
+  function smoothVo(th, al) {
+    let s = 0;
+    for (let k = 0; k < 6; k++) s += M.vo(th - k * 1.0 * D2R, al);
+    return s / 6;
+  }
+
+  function stateAt(t) {
+    const x = M.wrap(t);
+    const th = M.theta(x);
+    const al = M.alphaDeg(x);
+    const [s, pos] = M.seg(th, al);
+    const posDeg = pos * 60;
+    const aCur = smoothstep(posDeg / 14);
+    const w = [0, 0, 0, 0, 0, 0];
+    w[s] += aCur;
+    w[(s + 5) % 6] += 1 - aCur;
+    const inten = [0, 0, 0, 0, 0, 0];
+    for (let q = 0; q < 6; q++) {
+      inten[M.TOP_T[q]] += w[q];
+      inten[M.BOT_T[q]] += w[q];
+    }
+    // the gate pulses: age of the last pulse of every thyristor
+    const age = [9, 9, 9, 9, 9, 9];
+    for (const p of M.PULSES) {
+      let d = x - p.t;
+      if (d < -DUR / 2) d += DUR;
+      if (d > DUR / 2) d -= DUR;
+      if (d >= 0 && d < age[p.thy]) age[p.thy] = d;
+    }
+    return { x, th, al, s, w, inten, age, vo: smoothVo(th, al) };
+  }
+
+  // ================================================================ drawing
+  function drawWheels(S) {
+    for (let k = 0; k < 3; k++) {
+      const cx = WX,
+        cy = WY[k];
+      const phi = S.th - k * 120 * D2R;
+      ctx.save();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = PHC[k];
+      ctx.lineWidth = 3;
+      ctx.shadowColor = PHC[k];
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(cx, cy, WR, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+      const tip = [cx + (WR - 6) * Math.cos(phi), cy - (WR - 6) * Math.sin(phi)];
+      line([[cx, cy], tip], PHC[k], 3.5, 1, 8);
+      dot(tip[0], tip[1], 5.5, PHC[k], 1, 12);
+      // the instantaneous voltage as a dot that slides on a small vertical rule at the left of the wheel
+      const vv = Math.sin(phi);
+      line(
+        [
+          [cx - WR - 22, cy - WR + 4],
+          [cx - WR - 22, cy + WR - 4],
+        ],
+        PHC[k],
+        1.5,
+        0.35,
+        0,
+      );
+      dot(cx - WR - 22, cy - (WR - 4) * vv, 5, PHC[k], 1, 12);
+      glyph(M.PH_NAMES[k], cx - WR - 46, cy, 30, PHC[k], 1);
+    }
+  }
+  function wire(pts, color, alpha) {
+    line(pts, color, 3, alpha, 0);
+  }
+  function thyristor(i, S) {
+    const [x, y] = thyPos(i);
+    const col = PHC[thyPhase(i)];
+    const on = Math.min(1, S.inten[i]);
+    const att = smoothstep(S.age[i] / 0.07);
+    const fl = Math.exp(-S.age[i] / 0.16) * (S.age[i] < 0.9 ? 1 : 0) * att;
+    const a = 0.45 + 0.55 * on;
+    ctx.save();
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = `rgba(255,255,255,.92)`;
+    ctx.beginPath();
+    ctx.moveTo(x - 18, y + 20);
+    ctx.lineTo(x + 18, y + 20);
+    ctx.lineTo(x, y - 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = 0.18 * on;
+    ctx.fillStyle = col;
+    ctx.beginPath();
+    ctx.moveTo(x - 18, y + 20);
+    ctx.lineTo(x + 18, y + 20);
+    ctx.lineTo(x, y - 18);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = on > 0.05 ? col : WHITE;
+    ctx.lineWidth = 3;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = 16 * on;
+    ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(x - 18, y + 20);
+    ctx.lineTo(x + 18, y + 20);
+    ctx.lineTo(x, y - 18);
+    ctx.closePath();
+    ctx.moveTo(x - 22, y - 20);
+    ctx.lineTo(x + 22, y - 20);
+    ctx.stroke();
+    ctx.restore();
+    // the gate: a stub with a terminal, and the spark of its pulse
+    const gx = x + 46,
+      gy = y + 8;
+    line(
+      [
+        [x + 9, y + 6],
+        [x + 22, y + 8],
+        [gx, gy],
+      ],
+      WHITE,
+      2,
+      0.5 + 0.5 * fl,
+      0,
+    );
+    dot(gx, gy, 5, fl > 0.05 ? col : WHITE, 0.45 + 0.5 * fl, 8 + 14 * fl);
+    if (S.age[i] < 0.5) {
+      const f = S.age[i] / 0.5;
+      ctx.save();
+      ctx.globalAlpha = (1 - f) * 0.9 * att;
+      ctx.strokeStyle = col;
+      ctx.lineWidth = 3;
+      ctx.shadowColor = col;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 7 + 40 * f, 0, TWO_PI);
+      ctx.stroke();
+      ctx.restore();
+      // the note it plays
+      glyphL(NOTE[i], gx + 18, gy - 26 - 18 * f, 30, WHITE, (1 - f * f) * 0.95);
+    }
+    glyphL("T" + (i + 1), x - 62, y, 24, col, 0.85);
+  }
+  function drawCircuit(S, aS1) {
+    // wires of the bridge
+    for (let k = 0; k < 3; k++) {
+      wire(
+        [
+          [WX + WR, WY[k]],
+          [LEGX[k], WY[k]],
+        ],
+        WHITE,
+        0.28,
+      );
+      wire(
+        [
+          [LEGX[k], TY_TOP + 20],
+          [LEGX[k], TY_BOT - 20],
+        ],
+        WHITE,
+        0.28,
+      );
+      wire(
+        [
+          [LEGX[k], YT],
+          [LEGX[k], TY_TOP - 20],
+        ],
+        WHITE,
+        0.28,
+      );
+      wire(
+        [
+          [LEGX[k], TY_BOT + 20],
+          [LEGX[k], YB],
+        ],
+        WHITE,
+        0.28,
+      );
+      dot(LEGX[k], WY[k], 5, PHC[k], 0.9, 6);
+    }
+    wire(
+      [
+        [LEGX[0], YT],
+        [LX, YT],
+        [LX, LY0],
+      ],
+      WHITE,
+      0.28,
+    );
+    wire(
+      [
+        [LX, LY1],
+        [LX, YB],
+        [LEGX[0], YB],
+      ],
+      WHITE,
+      0.28,
+    );
+    // the load: a resistor, filled by the output voltage
+    const zz = [[LX, LY0]];
+    for (let q = 0; q < 6; q++)
+      zz.push([LX + (q % 2 ? 16 : -16), LY0 + 18 + (q * (LY1 - LY0 - 36)) / 5]);
+    zz.push([LX, LY1]);
+    const vn = Math.max(0, S.vo) / 1.8;
+    line(zz, WHITE, 3.5, 0.4 + 0.6 * Math.min(1, vn * 1.6), 10 * vn);
+    glyph("R", LX + 52, (LY0 + LY1) / 2, 30, WHITE, 0.9);
+    // the output voltage as a bar next to the load
+    const bh = (LY1 - LY0) * vn;
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = PHC[M.TOP_PH[S.s]];
+    ctx.shadowColor = PHC[M.TOP_PH[S.s]];
+    ctx.shadowBlur = 10;
+    ctx.fillRect(LX + 84, LY1 - bh, 14, bh);
+    ctx.restore();
+    rect(LX + 84, LY0, LX + 98, LY1, WHITE, 1.2, 0.3, 0);
+    glyph("v", LX + 91, LY0 - 18, 26, WHITE, 0.9);
+    // the path of the current: the commutating pair fades in, the one before it fades out
+    for (let q = 0; q < 6; q++) {
+      const wq = S.w[q];
+      if (wq < 0.01) continue;
+      const P = PATHS[q];
+      line(P.a, PHC[P.pt], 4, 0.85 * wq, 12 * wq);
+      line(P.b, PHC[P.pb], 4, 0.85 * wq, 12 * wq);
+      // moving charges
+      const la = plen(P.a),
+        lb = plen(P.b),
+        tot = la + lb + 120;
+      // n equal gaps round the closed path; 52 laps per film, so the flow closes at the loop point
+      const nq = Math.round(tot / 52),
+        gap = tot / nq;
+      for (let j = 0; j < nq; j++) {
+        const u = (j * gap + (S.x / M.DUR) * 52 * gap) % tot;
+        let p, c;
+        if (u < la) {
+          p = pointAt(P.a, u);
+          c = PHC[P.pt];
+        } else if (u < la + 120) {
+          p = [LX, LY0 + (u - la) * ((LY1 - LY0) / 120)];
+          c = WHITE;
+        } else {
+          p = pointAt(P.b, u - la - 120);
+          c = PHC[P.pb];
+        }
+        dot(p[0], p[1], 5, c, wq, 10);
+      }
+    }
+    for (let i = 0; i < 6; i++) thyristor(i, S);
+    drawWheels(S);
+    // the labels of the first stage (they wrap over the loop point)
+    if (aS1 > 0.01) {
+      glyphL("3-PHASE SOURCE", WX - 66, 404, 24, WHITE, aS1);
+      line(
+        [
+          [WX, 410],
+          [WX, 440],
+        ],
+        WHITE,
+        1.5,
+        0.5 * aS1,
+        0,
+      );
+      glyphL("SIX THYRISTORS", LEGX[0] - 10, 342, 24, WHITE, aS1);
+      glyphL("DC LOAD", LX - 52, 408, 24, WHITE, aS1);
+    }
+    glyphL("50 HZ SHOWN 150 TIMES SLOWER", PA[0] + PA[2] - 20 - 372, 352, 18, WHITE, 0.55);
+    void aS1;
+  }
+
+  // ---------------------------------------------------------------- the plot: the output over one supply cycle
+  const PX0 = 130,
+    PX1 = 915, // leaves room on the right for the V_dc label and keeps the T6 label inside the panel
+    PY0 = 1082, // the degree labels sit 15 px above the panel's bottom edge
+    PK = 112; // v_o reaches sqrt(3) = 1.73: the top of the curves is at y = 888, below every label
+  const X = (deg) => PX0 + (deg * (PX1 - PX0)) / 360;
+  const Y = (v) => PY0 - v * PK;
+  function drawPlot(S, aTick, aLine, aAl) {
+    // axes
+    line(
+      [
+        [PX0, PY0],
+        [PX1, PY0],
+      ],
+      WHITE,
+      1.5,
+      0.45,
+      0,
+    );
+    line(
+      [
+        [PX0, PY0 + 4],
+        [PX0, Y(1.9)],
+      ],
+      WHITE,
+      1.5,
+      0.3,
+      0,
+    );
+    for (let q = 0; q <= 6; q++) {
+      const xx = X(q * 60);
+      line(
+        [
+          [xx, PY0],
+          [xx, PY0 + 8],
+        ],
+        WHITE,
+        1.5,
+        0.5,
+        0,
+      );
+      numText(String(q * 60), "°", xx, PY0 + 24, 18, WHITE, 0.6);
+    }
+    glyphL("v_o", PX0 + 6, Y(1.95), 22, WHITE, 0.8);
+    // the six line voltages (faint): the output is the top of them
+    for (let s = 0; s < 6; s++) {
+      const pts = [];
+      for (let d = 0; d <= 360; d += 4) pts.push([X(d), Y(M.vLine(s, d * D2R))]);
+      line(pts, PHC[M.TOP_PH[s]], 1.6, 0.12 + 0.5 * aLine, 0);
+    }
+    // the output (thick), by segment, the live one brighter
+    const al = S.al;
+    let cur = null,
+      pts = [];
+    const flush = () => {
+      if (cur !== null && pts.length > 1) {
+        const wq = S.w[cur];
+        // fill
+        ctx.save();
+        ctx.globalAlpha = 0.07 + 0.14 * wq;
+        ctx.fillStyle = PHC[M.TOP_PH[cur]];
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], PY0);
+        pts.forEach((p) => ctx.lineTo(p[0], p[1]));
+        ctx.lineTo(pts[pts.length - 1][0], PY0);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+        line(pts, PHC[M.TOP_PH[cur]], 4.5, 0.55 + 0.45 * wq, 4 + 12 * wq);
+      }
+      pts = [];
+    };
+    for (let d = 0; d <= 360; d += 0.2) {
+      const th = d * D2R;
+      const [s] = M.seg(th, al);
+      if (s !== cur) {
+        const lastP = pts.length ? pts[pts.length - 1] : null;
+        flush();
+        cur = s;
+        if (lastP) pts.push(lastP);
+      }
+      pts.push([X(d), Y(M.vo(th, al))]);
+    }
+    flush();
+    // the average
+    const yv = Y(M.VDC(al));
+    line(
+      [
+        [PX0, yv],
+        [PX1, yv],
+      ],
+      WHITE,
+      2.5,
+      0.9,
+      6,
+      [14, 9],
+    );
+    glyphL("V_dc", PX1 + 12, yv, 24, WHITE, 0.95);
+    // the gate pulses on the axis: a tick at 30 + alpha + 60 n, labelled with the thyristor and its note
+    for (let n = 0; n < 6; n++) {
+      let dg = 30 + al + 60 * n;
+      if (dg >= 360) dg -= 360; // the pulse of the next cycle: shown at the left, faded near the ends so it never pops or leaves the plot
+      const edge = Math.max(0, Math.min(1, dg / 14, (360 - dg) / 14));
+      const xx = X(dg);
+      const col = PHC[thyPhase(n)];
+      const fl = S.age[n] < 0.9 ? Math.exp(-S.age[n] / 0.2) * smoothstep(S.age[n] / 0.07) : 0;
+      line(
+        [
+          [xx, PY0],
+          [xx, 892],
+        ],
+        col,
+        1.5,
+        edge * (0.12 + 0.3 * aTick + 0.6 * fl),
+        0,
+        [5, 6],
+      );
+      line(
+        [
+          [xx, 836],
+          [xx, 810],
+        ],
+        col,
+        4,
+        edge * (0.5 + 0.5 * Math.max(aTick, fl)),
+        6 * fl,
+      );
+      glyph("T" + (n + 1), xx, 798, 24, col, edge * (0.5 + 0.5 * Math.max(aTick, fl)));
+      if (aTick > 0.01 || fl > 0.02) glyph(NOTE[n], xx, 776, 28, WHITE, edge * Math.max(aTick * 0.9, fl));
+    }
+    // the cursor
+    const dc = (((S.th / D2R) % 360) + 360) % 360;
+    const cxp = X(dc);
+    const ce = Math.min(1, Math.min(dc, 360 - dc) / 14);
+    line(
+      [
+        [cxp, PY0 + 2],
+        [cxp, Y(1.85)],
+      ],
+      WHITE,
+      2,
+      0.5 * ce,
+      4,
+    );
+    dot(cxp, Y(S.vo), 8, WHITE, ce, 16);
+    // alpha: the delay of the pulses, from the natural point (30 deg)
+    if (aAl > 0.01 && al > 0.5) {
+      line(
+        [
+          [X(30), 858],
+          [X(30 + al), 858],
+        ],
+        WHITE,
+        3,
+        aAl,
+        6,
+      );
+      line(
+        [
+          [X(30), 848],
+          [X(30), 868],
+        ],
+        WHITE,
+        2,
+        aAl * 0.8,
+        0,
+      );
+      glyphL("α = " + Math.round(al) + "°", X(30 + al) + 14, 858, 26, WHITE, aAl);
+    }
+  }
+
+  function draw(t) {
+    const S = stateAt(t);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, 1080, 1920);
+    const x = S.x;
+    const aS1 = winWrap(x, 3.4, 16.6, 0.3);
+    const aTick = winf(x, M.WIN.ticks[0], M.WIN.ticks[1], 0.35);
+    const aLine = winf(x, M.WIN.line[0], M.WIN.line[1], 0.35);
+    const aAl = winf(x, M.WIN.alpha[0], M.WIN.alpha[1], 0.35);
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(PA[0] + 2, PA[1] + 2, PA[2] - 4, PA[3] - 4);
+    ctx.clip();
+    // the camera never rests: a push-in every 6 s, a drift between the circuit and the plot every 9 s, a small punch on every gate pulse
+    // (all periodic in the loop; zoom 1 and no pan at t = 0; the stage-1 labels sit near the window edge, so they limit the push)
+    const bob = 0.5 - 0.5 * Math.cos((TWO_PI * x) / 6);
+    const drift = Math.sin((TWO_PI * x) / 9);
+    const free = 1 - aS1;
+    let kick = 0;
+    for (let i = 0; i < 6; i++)
+      kick = Math.max(
+        kick,
+        smoothstep(S.age[i] / 0.2) * Math.exp(-S.age[i] / 0.3) * (S.age[i] < 1.2 ? 1 : 0),
+      );
+    const zoom = 1; // no push-in: it cropped the wheels and T6 at the panel edges (the content moves, the frame does not)
+    const cy = 724;
+    // the left edge of the wheels stays inside the window: the pan follows the push, plus a slow sway; the drift moves the scene down only
+    const px = 0;
+    const dy = 0;
+    ctx.translate(540 + px, cy + dy);
+    ctx.scale(zoom, zoom);
+    ctx.translate(-540, -cy);
+    drawCircuit(S, aS1);
+    drawPlot(S, aTick, aLine, aAl);
+    // the bracket "6 humps" in stage 3
+    if (aLine > 0.01) {
+      line(
+        [
+          [X(30), 842],
+          [X(30), 836],
+          [X(360), 836],
+        ],
+        WHITE,
+        0,
+        0,
+        0,
+      );
+      glyph("6 HUMPS = 6 PULSES", PX0 + 300, 861, 24, WHITE, aLine);
+    }
+    ctx.restore();
+    // readouts
+    numText(String(Math.round(S.al)), "°", 240, 1226, 46, WHITE, 1);
+    numText(Math.cos(S.al * D2R).toFixed(2), "", 540, 1226, 46, RED, 1);
+    numText((Math.max(0, S.vo) / Math.sqrt(3)).toFixed(2), "", 840, 1226, 46, PURPLE, 1);
+  }
+
+  window.__state = (t) => ({ al: M.alphaDeg(t) });
+  window.__SCHED = { DUR };
+  window.__draw = draw;
+  window.__timelines = window.__timelines || {};
+  window.__timelines["main"] = tl;
+  window.addEventListener("hf-seek", (ev) => draw(ev.detail.time));
+  draw(0);
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,16 @@
+The PLC scan cycle: why a short button press can be missed ⚙️
+
+Ever wonder how a PLC keeps a motor running after you release the START button, and why a very quick STOP press can sometimes do nothing at all?
+
+Here is how it unfolds step by step:
+1. One rung, asked every scan: Q0.0 = (I0.0 + Q0.0) and not I0.1. Start OR the motor itself, AND NOT stop.
+2. The coil holds itself (seal-in): once Q0.0 is on, its own contact keeps the rung closed, so releasing START does not stop the motor.
+3. STOP opens the rung: the normally closed I0.1 contact opens, the seal-in breaks and Q0.0 goes off.
+4. Inputs are snapshots, one per scan: the PLC copies the inputs once at the start of each scan and the program only sees that copy. A real scan takes milliseconds; here it is slowed down so you can watch it.
+5. A press shorter than a scan is missed: if it falls between two snapshots it never reaches the program, so a STOP pressed that briefly leaves the motor running.
+
+That is why safety stops are hard-wired or use fast interrupt inputs instead of relying on one ordinary scan.
+
+Pop quiz: your scan takes 10 ms. What is the shortest STOP press that is always caught? 👇
+
+#plc #ladderlogic #siemens #automation #mechatronics

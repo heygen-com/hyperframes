@@ -1,0 +1,117 @@
+[
+[
+"Same rectifier.",
+0.06,
+1.18
+],
+[
+"Two loads.",
+1.46,
+2.213
+],
+[
+"Completely different output.",
+2.213,
+3.69
+],
+[
+"Six thyristors fire in turn,",
+4.21,
+6.61
+],
+[
+"one every sixty degrees,",
+6.76,
+8.56
+],
+[
+"and the output rides",
+8.74,
+9.776
+],
+[
+"the highest line voltage.",
+9.776,
+11.17
+],
+[
+"With an inductor in the load,",
+11.63,
+13.09
+],
+[
+"the current stays smooth,",
+13.27,
+14.79
+],
+[
+"and the average voltage",
+14.93,
+16.549
+],
+[
+"falls with cos α.",
+16.549,
+17.71
+],
+[
+"Past sixty degrees,",
+18.13,
+19.727
+],
+[
+"the voltage even dips",
+19.727,
+21.128
+],
+[
+"below zero,",
+21.128,
+22.01
+],
+[
+"yet the current keeps flowing.",
+22.2,
+23.51
+],
+[
+"Swap the inductor",
+23.93,
+24.79
+],
+[
+"for a capacitor:",
+24.79,
+26.01
+],
+[
+"now the voltage stays flat,",
+26.19,
+27.83
+],
+[
+"close to the peak,",
+28.04,
+29.02
+],
+[
+"and the current arrives",
+29.23,
+30.669
+],
+[
+"in sharp spikes.",
+30.669,
+31.33
+],
+[
+"The inductor smooths the current.",
+31.8,
+33.33
+],
+[
+"The capacitor smooths the voltage.",
+33.7,
+35.43
+]
+]

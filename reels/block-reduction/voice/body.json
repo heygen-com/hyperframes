@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Read this aloud like a real engineering tutor talking to one student across the desk: warm, relaxed, genuinely conversational, natural rhythm, a short natural breath between sentences, steady pace, not rushed, not an announcer, no dramatic emphasis. Text: ",
+ "text": "Move one: parallel blocks add. G three plus G four. Move two: a feedback loop becomes G over one plus G H. Here, G two with H one. Move three: series blocks multiply. Move four: close the outer loop the same way, with H two. Six blocks, one transfer function. Parallel adds. Series multiplies. Feedback divides by one plus the loop gain."
+}

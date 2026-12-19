@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1080, height=1920">
+<title>The Brushless DC Motor</title>
+<style>
+@font-face{font-family:KaTeX_AMS;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_AMS-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Caligraphic-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Caligraphic;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Caligraphic-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Fraktur-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Fraktur;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Fraktur-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_Main-Bold.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Main-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Main-Italic.woff2) format("woff2")}@font-face{font-family:KaTeX_Main;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Main-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:700;src:url(assets/fonts/KaTeX_Math-BoldItalic.woff2) format("woff2")}@font-face{font-family:KaTeX_Math;font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_Math-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:700;src:url(assets/fonts/KaTeX_SansSerif-Bold.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:italic;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Italic.woff2) format("woff2")}@font-face{font-family:"KaTeX_SansSerif";font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_SansSerif-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Script;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Script-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size1;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size1-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size2;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size2-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size3;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size3-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Size4;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Size4-Regular.woff2) format("woff2")}@font-face{font-family:KaTeX_Typewriter;font-style:normal;font-weight:400;src:url(assets/fonts/KaTeX_Typewriter-Regular.woff2) format("woff2")}.katex{font:normal 1.21em KaTeX_Main,Times New Roman,serif;line-height:1.2;text-indent:0;text-rendering:auto}.katex *{-ms-high-contrast-adjust:none!important;border-color:currentColor}.katex .katex-version:after{content:"0.16.11"}.katex .katex-mathml{clip:rect(1px,1px,1px,1px);border:0;height:1px;overflow:hidden;padding:0;position:absolute;width:1px}.katex .katex-html>.newline{display:block}.katex .base{position:relative;white-space:nowrap;width:-webkit-min-content;width:-moz-min-content;width:min-content}.katex .base,.katex .strut{display:inline-block}.katex .textbf{font-weight:700}.katex .textit{font-style:italic}.katex .textrm{font-family:KaTeX_Main}.katex .textsf{font-family:KaTeX_SansSerif}.katex .texttt{font-family:KaTeX_Typewriter}.katex .mathnormal{font-family:KaTeX_Math;font-style:italic}.katex .mathit{font-family:KaTeX_Main;font-style:italic}.katex .mathrm{font-style:normal}.katex .mathbf{font-family:KaTeX_Main;font-weight:700}.katex .boldsymbol{font-family:KaTeX_Math;font-style:italic;font-weight:700}.katex .amsrm,.katex .mathbb,.katex .textbb{font-family:KaTeX_AMS}.katex .mathcal{font-family:KaTeX_Caligraphic}.katex .mathfrak,.katex .textfrak{font-family:KaTeX_Fraktur}.katex .mathboldfrak,.katex .textboldfrak{font-family:KaTeX_Fraktur;font-weight:700}.katex .mathtt{font-family:KaTeX_Typewriter}.katex .mathscr,.katex .textscr{font-family:KaTeX_Script}.katex .mathsf,.katex .textsf{font-family:KaTeX_SansSerif}.katex .mathboldsf,.katex .textboldsf{font-family:KaTeX_SansSerif;font-weight:700}.katex .mathitsf,.katex .textitsf{font-family:KaTeX_SansSerif;font-style:italic}.katex .mainrm{font-family:KaTeX_Main;font-style:normal}.katex .vlist-t{border-collapse:collapse;display:inline-table;table-layout:fixed}.katex .vlist-r{display:table-row}.katex .vlist{display:table-cell;position:relative;vertical-align:bottom}.katex .vlist>span{display:block;height:0;position:relative}.katex .vlist>span>span{display:inline-block}.katex .vlist>span>.pstrut{overflow:hidden;width:0}.katex .vlist-t2{margin-right:-2px}.katex .vlist-s{display:table-cell;font-size:1px;min-width:2px;vertical-align:bottom;width:2px}.katex .vbox{align-items:baseline;display:inline-flex;flex-direction:column}.katex .hbox{width:100%}.katex .hbox,.katex .thinbox{display:inline-flex;flex-direction:row}.katex .thinbox{max-width:0;width:0}.katex .msupsub{text-align:left}.katex .mfrac>span>span{text-align:center}.katex .mfrac .frac-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline,.katex .hline,.katex .mfrac .frac-line,.katex .overline .overline-line,.katex .rule,.katex .underline .underline-line{min-height:1px}.katex .mspace{display:inline-block}.katex .clap,.katex .llap,.katex .rlap{position:relative;width:0}.katex .clap>.inner,.katex .llap>.inner,.katex .rlap>.inner{position:absolute}.katex .clap>.fix,.katex .llap>.fix,.katex .rlap>.fix{display:inline-block}.katex .llap>.inner{right:0}.katex .clap>.inner,.katex .rlap>.inner{left:0}.katex .clap>.inner>span{margin-left:-50%;margin-right:50%}.katex .rule{border:0 solid;display:inline-block;position:relative}.katex .hline,.katex .overline .overline-line,.katex .underline .underline-line{border-bottom-style:solid;display:inline-block;width:100%}.katex .hdashline{border-bottom-style:dashed;display:inline-block;width:100%}.katex .sqrt>.root{margin-left:.2777777778em;margin-right:-.5555555556em}.katex .fontsize-ensurer.reset-size1.size1,.katex .sizing.reset-size1.size1{font-size:1em}.katex .fontsize-ensurer.reset-size1.size2,.katex .sizing.reset-size1.size2{font-size:1.2em}.katex .fontsize-ensurer.reset-size1.size3,.katex .sizing.reset-size1.size3{font-size:1.4em}.katex .fontsize-ensurer.reset-size1.size4,.katex .sizing.reset-size1.size4{font-size:1.6em}.katex .fontsize-ensurer.reset-size1.size5,.katex .sizing.reset-size1.size5{font-size:1.8em}.katex .fontsize-ensurer.reset-size1.size6,.katex .sizing.reset-size1.size6{font-size:2em}.katex .fontsize-ensurer.reset-size1.size7,.katex .sizing.reset-size1.size7{font-size:2.4em}.katex .fontsize-ensurer.reset-size1.size8,.katex .sizing.reset-size1.size8{font-size:2.88em}.katex .fontsize-ensurer.reset-size1.size9,.katex .sizing.reset-size1.size9{font-size:3.456em}.katex .fontsize-ensurer.reset-size1.size10,.katex .sizing.reset-size1.size10{font-size:4.148em}.katex .fontsize-ensurer.reset-size1.size11,.katex .sizing.reset-size1.size11{font-size:4.976em}.katex .fontsize-ensurer.reset-size2.size1,.katex .sizing.reset-size2.size1{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size2.size2,.katex .sizing.reset-size2.size2{font-size:1em}.katex .fontsize-ensurer.reset-size2.size3,.katex .sizing.reset-size2.size3{font-size:1.1666666667em}.katex .fontsize-ensurer.reset-size2.size4,.katex .sizing.reset-size2.size4{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size2.size5,.katex .sizing.reset-size2.size5{font-size:1.5em}.katex .fontsize-ensurer.reset-size2.size6,.katex .sizing.reset-size2.size6{font-size:1.6666666667em}.katex .fontsize-ensurer.reset-size2.size7,.katex .sizing.reset-size2.size7{font-size:2em}.katex .fontsize-ensurer.reset-size2.size8,.katex .sizing.reset-size2.size8{font-size:2.4em}.katex .fontsize-ensurer.reset-size2.size9,.katex .sizing.reset-size2.size9{font-size:2.88em}.katex .fontsize-ensurer.reset-size2.size10,.katex .sizing.reset-size2.size10{font-size:3.4566666667em}.katex .fontsize-ensurer.reset-size2.size11,.katex .sizing.reset-size2.size11{font-size:4.1466666667em}.katex .fontsize-ensurer.reset-size3.size1,.katex .sizing.reset-size3.size1{font-size:.7142857143em}.katex .fontsize-ensurer.reset-size3.size2,.katex .sizing.reset-size3.size2{font-size:.8571428571em}.katex .fontsize-ensurer.reset-size3.size3,.katex .sizing.reset-size3.size3{font-size:1em}.katex .fontsize-ensurer.reset-size3.size4,.katex .sizing.reset-size3.size4{font-size:1.1428571429em}.katex .fontsize-ensurer.reset-size3.size5,.katex .sizing.reset-size3.size5{font-size:1.2857142857em}.katex .fontsize-ensurer.reset-size3.size6,.katex .sizing.reset-size3.size6{font-size:1.4285714286em}.katex .fontsize-ensurer.reset-size3.size7,.katex .sizing.reset-size3.size7{font-size:1.7142857143em}.katex .fontsize-ensurer.reset-size3.size8,.katex .sizing.reset-size3.size8{font-size:2.0571428571em}.katex .fontsize-ensurer.reset-size3.size9,.katex .sizing.reset-size3.size9{font-size:2.4685714286em}.katex .fontsize-ensurer.reset-size3.size10,.katex .sizing.reset-size3.size10{font-size:2.9628571429em}.katex .fontsize-ensurer.reset-size3.size11,.katex .sizing.reset-size3.size11{font-size:3.5542857143em}.katex .fontsize-ensurer.reset-size4.size1,.katex .sizing.reset-size4.size1{font-size:.625em}.katex .fontsize-ensurer.reset-size4.size2,.katex .sizing.reset-size4.size2{font-size:.75em}.katex .fontsize-ensurer.reset-size4.size3,.katex .sizing.reset-size4.size3{font-size:.875em}.katex .fontsize-ensurer.reset-size4.size4,.katex .sizing.reset-size4.size4{font-size:1em}.katex .fontsize-ensurer.reset-size4.size5,.katex .sizing.reset-size4.size5{font-size:1.125em}.katex .fontsize-ensurer.reset-size4.size6,.katex .sizing.reset-size4.size6{font-size:1.25em}.katex .fontsize-ensurer.reset-size4.size7,.katex .sizing.reset-size4.size7{font-size:1.5em}.katex .fontsize-ensurer.reset-size4.size8,.katex .sizing.reset-size4.size8{font-size:1.8em}.katex .fontsize-ensurer.reset-size4.size9,.katex .sizing.reset-size4.size9{font-size:2.16em}.katex .fontsize-ensurer.reset-size4.size10,.katex .sizing.reset-size4.size10{font-size:2.5925em}.katex .fontsize-ensurer.reset-size4.size11,.katex .sizing.reset-size4.size11{font-size:3.11em}.katex .fontsize-ensurer.reset-size5.size1,.katex .sizing.reset-size5.size1{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size5.size2,.katex .sizing.reset-size5.size2{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size5.size3,.katex .sizing.reset-size5.size3{font-size:.7777777778em}.katex .fontsize-ensurer.reset-size5.size4,.katex .sizing.reset-size5.size4{font-size:.8888888889em}.katex .fontsize-ensurer.reset-size5.size5,.katex .sizing.reset-size5.size5{font-size:1em}.katex .fontsize-ensurer.reset-size5.size6,.katex .sizing.reset-size5.size6{font-size:1.1111111111em}.katex .fontsize-ensurer.reset-size5.size7,.katex .sizing.reset-size5.size7{font-size:1.3333333333em}.katex .fontsize-ensurer.reset-size5.size8,.katex .sizing.reset-size5.size8{font-size:1.6em}.katex .fontsize-ensurer.reset-size5.size9,.katex .sizing.reset-size5.size9{font-size:1.92em}.katex .fontsize-ensurer.reset-size5.size10,.katex .sizing.reset-size5.size10{font-size:2.3044444444em}.katex .fontsize-ensurer.reset-size5.size11,.katex .sizing.reset-size5.size11{font-size:2.7644444444em}.katex .fontsize-ensurer.reset-size6.size1,.katex .sizing.reset-size6.size1{font-size:.5em}.katex .fontsize-ensurer.reset-size6.size2,.katex .sizing.reset-size6.size2{font-size:.6em}.katex .fontsize-ensurer.reset-size6.size3,.katex .sizing.reset-size6.size3{font-size:.7em}.katex .fontsize-ensurer.reset-size6.size4,.katex .sizing.reset-size6.size4{font-size:.8em}.katex .fontsize-ensurer.reset-size6.size5,.katex .sizing.reset-size6.size5{font-size:.9em}.katex .fontsize-ensurer.reset-size6.size6,.katex .sizing.reset-size6.size6{font-size:1em}.katex .fontsize-ensurer.reset-size6.size7,.katex .sizing.reset-size6.size7{font-size:1.2em}.katex .fontsize-ensurer.reset-size6.size8,.katex .sizing.reset-size6.size8{font-size:1.44em}.katex .fontsize-ensurer.reset-size6.size9,.katex .sizing.reset-size6.size9{font-size:1.728em}.katex .fontsize-ensurer.reset-size6.size10,.katex .sizing.reset-size6.size10{font-size:2.074em}.katex .fontsize-ensurer.reset-size6.size11,.katex .sizing.reset-size6.size11{font-size:2.488em}.katex .fontsize-ensurer.reset-size7.size1,.katex .sizing.reset-size7.size1{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size7.size2,.katex .sizing.reset-size7.size2{font-size:.5em}.katex .fontsize-ensurer.reset-size7.size3,.katex .sizing.reset-size7.size3{font-size:.5833333333em}.katex .fontsize-ensurer.reset-size7.size4,.katex .sizing.reset-size7.size4{font-size:.6666666667em}.katex .fontsize-ensurer.reset-size7.size5,.katex .sizing.reset-size7.size5{font-size:.75em}.katex .fontsize-ensurer.reset-size7.size6,.katex .sizing.reset-size7.size6{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size7.size7,.katex .sizing.reset-size7.size7{font-size:1em}.katex .fontsize-ensurer.reset-size7.size8,.katex .sizing.reset-size7.size8{font-size:1.2em}.katex .fontsize-ensurer.reset-size7.size9,.katex .sizing.reset-size7.size9{font-size:1.44em}.katex .fontsize-ensurer.reset-size7.size10,.katex .sizing.reset-size7.size10{font-size:1.7283333333em}.katex .fontsize-ensurer.reset-size7.size11,.katex .sizing.reset-size7.size11{font-size:2.0733333333em}.katex .fontsize-ensurer.reset-size8.size1,.katex .sizing.reset-size8.size1{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size8.size2,.katex .sizing.reset-size8.size2{font-size:.4166666667em}.katex .fontsize-ensurer.reset-size8.size3,.katex .sizing.reset-size8.size3{font-size:.4861111111em}.katex .fontsize-ensurer.reset-size8.size4,.katex .sizing.reset-size8.size4{font-size:.5555555556em}.katex .fontsize-ensurer.reset-size8.size5,.katex .sizing.reset-size8.size5{font-size:.625em}.katex .fontsize-ensurer.reset-size8.size6,.katex .sizing.reset-size8.size6{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size8.size7,.katex .sizing.reset-size8.size7{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size8.size8,.katex .sizing.reset-size8.size8{font-size:1em}.katex .fontsize-ensurer.reset-size8.size9,.katex .sizing.reset-size8.size9{font-size:1.2em}.katex .fontsize-ensurer.reset-size8.size10,.katex .sizing.reset-size8.size10{font-size:1.4402777778em}.katex .fontsize-ensurer.reset-size8.size11,.katex .sizing.reset-size8.size11{font-size:1.7277777778em}.katex .fontsize-ensurer.reset-size9.size1,.katex .sizing.reset-size9.size1{font-size:.2893518519em}.katex .fontsize-ensurer.reset-size9.size2,.katex .sizing.reset-size9.size2{font-size:.3472222222em}.katex .fontsize-ensurer.reset-size9.size3,.katex .sizing.reset-size9.size3{font-size:.4050925926em}.katex .fontsize-ensurer.reset-size9.size4,.katex .sizing.reset-size9.size4{font-size:.462962963em}.katex .fontsize-ensurer.reset-size9.size5,.katex .sizing.reset-size9.size5{font-size:.5208333333em}.katex .fontsize-ensurer.reset-size9.size6,.katex .sizing.reset-size9.size6{font-size:.5787037037em}.katex .fontsize-ensurer.reset-size9.size7,.katex .sizing.reset-size9.size7{font-size:.6944444444em}.katex .fontsize-ensurer.reset-size9.size8,.katex .sizing.reset-size9.size8{font-size:.8333333333em}.katex .fontsize-ensurer.reset-size9.size9,.katex .sizing.reset-size9.size9{font-size:1em}.katex .fontsize-ensurer.reset-size9.size10,.katex .sizing.reset-size9.size10{font-size:1.2002314815em}.katex .fontsize-ensurer.reset-size9.size11,.katex .sizing.reset-size9.size11{font-size:1.4398148148em}.katex .fontsize-ensurer.reset-size10.size1,.katex .sizing.reset-size10.size1{font-size:.2410800386em}.katex .fontsize-ensurer.reset-size10.size2,.katex .sizing.reset-size10.size2{font-size:.2892960463em}.katex .fontsize-ensurer.reset-size10.size3,.katex .sizing.reset-size10.size3{font-size:.337512054em}.katex .fontsize-ensurer.reset-size10.size4,.katex .sizing.reset-size10.size4{font-size:.3857280617em}.katex .fontsize-ensurer.reset-size10.size5,.katex .sizing.reset-size10.size5{font-size:.4339440694em}.katex .fontsize-ensurer.reset-size10.size6,.katex .sizing.reset-size10.size6{font-size:.4821600771em}.katex .fontsize-ensurer.reset-size10.size7,.katex .sizing.reset-size10.size7{font-size:.5785920926em}.katex .fontsize-ensurer.reset-size10.size8,.katex .sizing.reset-size10.size8{font-size:.6943105111em}.katex .fontsize-ensurer.reset-size10.size9,.katex .sizing.reset-size10.size9{font-size:.8331726133em}.katex .fontsize-ensurer.reset-size10.size10,.katex .sizing.reset-size10.size10{font-size:1em}.katex .fontsize-ensurer.reset-size10.size11,.katex .sizing.reset-size10.size11{font-size:1.1996142719em}.katex .fontsize-ensurer.reset-size11.size1,.katex .sizing.reset-size11.size1{font-size:.2009646302em}.katex .fontsize-ensurer.reset-size11.size2,.katex .sizing.reset-size11.size2{font-size:.2411575563em}.katex .fontsize-ensurer.reset-size11.size3,.katex .sizing.reset-size11.size3{font-size:.2813504823em}.katex .fontsize-ensurer.reset-size11.size4,.katex .sizing.reset-size11.size4{font-size:.3215434084em}.katex .fontsize-ensurer.reset-size11.size5,.katex .sizing.reset-size11.size5{font-size:.3617363344em}.katex .fontsize-ensurer.reset-size11.size6,.katex .sizing.reset-size11.size6{font-size:.4019292605em}.katex .fontsize-ensurer.reset-size11.size7,.katex .sizing.reset-size11.size7{font-size:.4823151125em}.katex .fontsize-ensurer.reset-size11.size8,.katex .sizing.reset-size11.size8{font-size:.578778135em}.katex .fontsize-ensurer.reset-size11.size9,.katex .sizing.reset-size11.size9{font-size:.6945337621em}.katex .fontsize-ensurer.reset-size11.size10,.katex .sizing.reset-size11.size10{font-size:.8336012862em}.katex .fontsize-ensurer.reset-size11.size11,.katex .sizing.reset-size11.size11{font-size:1em}.katex .delimsizing.size1{font-family:KaTeX_Size1}.katex .delimsizing.size2{font-family:KaTeX_Size2}.katex .delimsizing.size3{font-family:KaTeX_Size3}.katex .delimsizing.size4{font-family:KaTeX_Size4}.katex .delimsizing.mult .delim-size1>span{font-family:KaTeX_Size1}.katex .delimsizing.mult .delim-size4>span{font-family:KaTeX_Size4}.katex .nulldelimiter{display:inline-block;width:.12em}.katex .delimcenter,.katex .op-symbol{position:relative}.katex .op-symbol.small-op{font-family:KaTeX_Size1}.katex .op-symbol.large-op{font-family:KaTeX_Size2}.katex .accent>.vlist-t,.katex .op-limits>.vlist-t{text-align:center}.katex .accent .accent-body{position:relative}.katex .accent .accent-body:not(.accent-full){width:0}.katex .overlay{display:block}.katex .mtable .vertical-separator{display:inline-block;min-width:1px}.katex .mtable .arraycolsep{display:inline-block}.katex .mtable .col-align-c>.vlist-t{text-align:center}.katex .mtable .col-align-l>.vlist-t{text-align:left}.katex .mtable .col-align-r>.vlist-t{text-align:right}.katex .svg-align{text-align:left}.katex svg{fill:currentColor;stroke:currentColor;fill-rule:nonzero;fill-opacity:1;stroke-width:1;stroke-linecap:butt;stroke-linejoin:miter;stroke-miterlimit:4;stroke-dasharray:none;stroke-dashoffset:0;stroke-opacity:1;display:block;height:inherit;position:absolute;width:100%}.katex svg path{stroke:none}.katex img{border-style:none;max-height:none;max-width:none;min-height:0;min-width:0}.katex .stretchy{display:block;overflow:hidden;position:relative;width:100%}.katex .stretchy:after,.katex .stretchy:before{content:""}.katex .hide-tail{overflow:hidden;position:relative;width:100%}.katex .halfarrow-left{left:0;overflow:hidden;position:absolute;width:50.2%}.katex .halfarrow-right{overflow:hidden;position:absolute;right:0;width:50.2%}.katex .brace-left{left:0;overflow:hidden;position:absolute;width:25.1%}.katex .brace-center{left:25%;overflow:hidden;position:absolute;width:50%}.katex .brace-right{overflow:hidden;position:absolute;right:0;width:25.1%}.katex .x-arrow-pad{padding:0 .5em}.katex .cd-arrow-pad{padding:0 .55556em 0 .27778em}.katex .mover,.katex .munder,.katex .x-arrow{text-align:center}.katex .boxpad{padding:0 .3em}.katex .fbox,.katex .fcolorbox{border:.04em solid;box-sizing:border-box}.katex .cancel-pad{padding:0 .2em}.katex .cancel-lap{margin-left:-.2em;margin-right:-.2em}.katex .sout{border-bottom-style:solid;border-bottom-width:.08em}.katex .angl{border-right:.049em solid;border-top:.049em solid;box-sizing:border-box;margin-right:.03889em}.katex .anglpad{padding:0 .03889em}.katex .eqn-num:before{content:"(" counter(katexEqnNo) ")";counter-increment:katexEqnNo}.katex .mml-eqn-num:before{content:"(" counter(mmlEqnNo) ")";counter-increment:mmlEqnNo}.katex .mtr-glue{width:50%}.katex .cd-vert-arrow{display:inline-block;position:relative}.katex .cd-label-left{display:inline-block;position:absolute;right:calc(50% + .3em);text-align:left}.katex .cd-label-right{display:inline-block;left:calc(50% + .3em);position:absolute;text-align:right}.katex-display{display:block;margin:1em 0;text-align:center}.katex-display>.katex{display:block;text-align:center;white-space:nowrap}.katex-display>.katex>.katex-html{display:block;position:relative}.katex-display>.katex>.katex-html>.tag{position:absolute;right:0}.katex-display.leqno>.katex>.katex-html>.tag{left:0;right:auto}.katex-display.fleqn>.katex{padding-left:2em;text-align:left}body{counter-reset:katexEqnNo mmlEqnNo}
+
+.katex{font-size:1em !important;text-rendering:geometricPrecision}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{background:#0A0A10;width:1080px;height:1920px;overflow:hidden}
+#root{position:absolute;left:0;top:0;width:1080px;height:1920px;background:#0A0A10;overflow:hidden;
+  background-image:linear-gradient(#161622 2px,transparent 2px),linear-gradient(90deg,#161622 2px,transparent 2px);background-size:60px 60px}
+#flash0{position:absolute;left:0;top:0;width:1080px;height:700px;background:radial-gradient(ellipse at 50% 22%,rgba(255,0,68,.5),transparent 65%);opacity:0}
+.t{position:absolute;display:flex;align-items:center;justify-content:center;white-space:nowrap;line-height:1}
+.panel{position:absolute;border-radius:28px;background:rgba(30,30,46,.55);border:1px solid rgba(255,255,255,.1)}
+#cv{position:absolute;left:0;top:0;width:1080px;height:1920px}
+#banner{position:absolute;left:130px;top:1450px;width:820px;height:96px;border-radius:24px;background:rgba(255,0,68,.08);border:2px solid rgba(255,0,68,.55)}
+.ba{position:absolute;left:0;top:0;width:816px;height:92px;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#fff;white-space:nowrap}
+.ba .l1{font-size:26px;color:rgba(255,255,255,.88);line-height:1.15}
+.ba .l2{font-size:38px;color:#FF0044;line-height:1.15;margin-top:2px}
+#card{position:absolute;border-radius:36px;background:rgba(30,30,46,.55);border:2px solid rgba(255,0,68,.5);overflow:hidden}
+</style>
+</head>
+<body>
+<div id="root" data-composition-id="main" data-start="0" data-duration="23.6" data-width="1080" data-height="1920" data-fps="60">
+
+<div id="flash0"></div>
+<div id="h-title" class="t "  style="left:30px;top:135px;width:1020px;height:90px;font-size:58px;color:#FF0044;text-shadow:0 0 22px rgba(255,0,68,.35)"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6861em;"></span><span class="mord text"><span class="mord text"><span class="mord textbf textit">THE BRUSHLESS DC MOTOR</span></span></span></span></span></span></div>
+<div id="h-sub" class="t "  style="left:40px;top:211px;width:1000px;height:50px;font-size:35px;color:#B026FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">NO BRUSHES, NO SPARKS</span></span></span></span></span></div>
+<div id="h-rule" style="position:absolute;left:480px;top:274px;width:120px;height:3px;border-radius:2px;background:linear-gradient(90deg,#FF0044,#B026FF,#0088FF)"></div>
+<div id="wm" class="t wm" data-layout-ignore  style="left:40px;top:720px;width:1000px;height:160px;font-size:130px;color:rgba(255,0,68,.12);"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">@MAE.Academy</span></span></span></span></span></div>
+<div id="glow" style="position:absolute;left:90px;top:340px;width:900px;height:890px;border-radius:40px;background:radial-gradient(ellipse at center,rgba(176,38,255,.35),transparent 70%);opacity:0"></div>
+<div id="rw" style="position:absolute;left:90px;top:340px;width:900px;height:890px;border-radius:40px;background:radial-gradient(ellipse at center,rgba(255,0,68,.30),transparent 75%);opacity:0"></div>
+<canvas id="cv" data-layout-allow-overflow data-layout-ignore></canvas>
+<div id="lslow" class="t "  style="left:655px;top:343px;width:330px;height:38px;font-size:24px;color:#FFFFFF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7667em;vertical-align:-0.0833em;"></span><span class="mord text"><span class="mord textit">SLOW MOTION </span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">50</span></span></span></span></div><div id="l3brush" class="t "  style="left:425px;top:631px;width:230px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">CARBON BRUSH</span></span></span></span></span></div><div id="l3comm" class="t "  style="left:430px;top:631px;width:220px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">COMMUTATOR</span></span></span></span></span></div><div id="l3spark" class="t "  style="left:455px;top:631px;width:170px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SPARKS</span></span></span></span></span></div><div id="l3stator" class="t "  style="left:415px;top:631px;width:250px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">STATOR COILS</span></span></span></span></span></div><div id="l3rotor" class="t "  style="left:400px;top:631px;width:280px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">MAGNET ROTOR</span></span></span></span></span></div><div id="l3hall" class="t "  style="left:415px;top:631px;width:250px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">HALL SENSOR</span></span></span></span></span></div><div id="lmN" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:34px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lmS" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:34px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lbp" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:34px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6667em;vertical-align:-0.0833em;"></span><span class="mord">+</span></span></span></span></div><div id="lbm" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:34px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6667em;vertical-align:-0.0833em;"></span><span class="mord">−</span></span></span></span></div><div id="lt0" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">A</span></span></span></span></div><div id="lt1" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7519em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">C</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7519em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">′</span></span></span></span></span></span></span></span></span></span></span></span></div><div id="lt2" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05017em;">B</span></span></span></span></div><div id="lt3" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7519em;"></span><span class="mord"><span class="mord mathnormal">A</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7519em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">′</span></span></span></span></span></span></span></span></span></span></span></span></div><div id="lt4" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">C</span></span></span></span></div><div id="lt5" class="t "  style="left:515px;top:631px;width:50px;height:38px;font-size:30px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7519em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7519em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">′</span></span></span></span></span></span></span></span></span></span></span></span></div><div id="lpn0" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lpn1" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lpn2" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lpn3" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lpn4" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lpn5" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lps0" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lps1" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lps2" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lps3" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lps4" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lps5" class="t "  style="left:525px;top:631px;width:30px;height:38px;font-size:24px;color:#0A0A10;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lgA" class="t "  style="left:145px;top:347px;width:140px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">PHASE A</span></span></span></span></span></div><div id="lgB" class="t "  style="left:295px;top:347px;width:140px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">PHASE B</span></span></span></span></span></div><div id="lgC" class="t "  style="left:445px;top:347px;width:140px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">PHASE C</span></span></span></span></span></div><div id="lgG" class="t "  style="left:125px;top:379px;width:300px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">GLOW = CURRENT FLOWS</span></span></span></span></span></div><div id="lgN" class="t "  style="left:445px;top:379px;width:120px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">N POLE</span></span></span></span></span></div><div id="lgS" class="t "  style="left:595px;top:379px;width:120px;height:38px;font-size:22px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">S POLE</span></span></span></span></span></div><div id="lNp" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:40px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span></div><div id="lSp" class="t "  style="left:520px;top:631px;width:40px;height:38px;font-size:40px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span></div><div id="lLegCur" class="t "  style="left:605px;top:991px;width:150px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8095em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">i</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">a</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal">i</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">b</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal">i</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lLegHall" class="t "  style="left:595px;top:991px;width:170px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.08125em;">H</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.0813em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.08125em;">H</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.0813em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">2</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.08125em;">H</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.0813em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">3</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lLegEmf" class="t "  style="left:605px;top:991px;width:150px;height:38px;font-size:28px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">a</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">b</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord"><span class="mord mathnormal">e</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lrp" class="t "  style="left:420px;top:1021px;width:100px;height:38px;font-size:26px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord">+</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lrn" class="t "  style="left:432px;top:1181px;width:40px;height:38px;font-size:26px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0</span></span></span></span></div><div id="lla" class="t "  style="left:201px;top:1103px;width:30px;height:38px;font-size:24px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">a</span></span></span></span></div><div id="llb" class="t "  style="left:301px;top:1103px;width:30px;height:38px;font-size:24px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">b</span></span></span></span></div><div id="llc" class="t "  style="left:401px;top:1103px;width:30px;height:38px;font-size:24px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">c</span></span></span></span></div><div id="lKV1" class="t "  style="left:145px;top:1066px;width:120px;height:38px;font-size:26px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div><div id="lKV2" class="t "  style="left:125px;top:1121px;width:180px;height:38px;font-size:26px;color:#FFFFFF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">e</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mord mathnormal" style="margin-right:0.00773em;">R</span></span></span></span></div>
+<div id="c0" class="t " data-m="c0" style="left:110px;top:1245px;width:860px;height:90px;font-size:54px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A BRUSHED DC MOTOR</span></span></span></span></span></div><div id="c1" class="t " data-m="c1" style="left:110px;top:1245px;width:860px;height:90px;font-size:54px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">SPARKS, WEAR, NOISE</span></span></span></span></span></div><div id="c2" class="t " data-m="c2" style="left:110px;top:1245px;width:860px;height:90px;font-size:54px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">NO SLIDING CONTACT</span></span></span></span></span></div><div id="c3" class="t " data-m="c3" style="left:110px;top:1245px;width:860px;height:90px;font-size:56px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">6</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6741em;"></span><span class="mord">6</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.6741em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">∘</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6741em;"></span><span class="mord">36</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.6741em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">∘</span></span></span></span></span></span></span></span></span></span></span></span></div><div id="c4" class="t " data-m="c4" style="left:110px;top:1245px;width:860px;height:90px;font-size:52px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord">3</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">bits</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">6</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">steps</span></span></span></span></span></div><div id="c5" class="t " data-m="c5" style="left:110px;top:1245px;width:860px;height:90px;font-size:52px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.4</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">1451</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">rpm</span></span></span></span></span></div><div id="c6" class="t " data-m="c6" style="left:110px;top:1245px;width:860px;height:90px;font-size:52px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.7</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">2827</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">rpm</span></span></span></span></span></div><div id="c7" class="t " data-m="c7" style="left:110px;top:1245px;width:860px;height:90px;font-size:52px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">⇒</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">4202</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord textit">rpm</span></span></span></span></span></div><div id="cfin" class="t " data-m="cfin" style="left:110px;top:1245px;width:860px;height:90px;font-size:40px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">A MAGNET, THREE COILS, SIX SWITCHES</span></span></span></span></span></div>
+<div id="fm0" class="t " data-m="fm0" style="left:100px;top:1338px;width:880px;height:100px;font-size:38px;color:#0088FF;"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">BRUSHES RUB THE COMMUTATOR</span></span></span></span></span></div><div id="f1" class="t " data-m="f1" style="left:100px;top:1338px;width:880px;height:100px;font-size:38px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THE BRUSHES RUB EVERY TURN</span></span></span></span></span></div><div id="f2" class="t " data-m="f2" style="left:100px;top:1338px;width:880px;height:100px;font-size:56px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span></span></span></span></div><div id="f3" class="t " data-m="f3" style="left:100px;top:1338px;width:880px;height:100px;font-size:38px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">TWO PHASES ON, ONE FLOATING</span></span></span></span></span></div><div id="f4" class="t " data-m="f4" style="left:100px;top:1338px;width:880px;height:100px;font-size:44px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">101</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">100</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">110</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">010</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">011</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">001</span></span></span></span></div><div id="f5" class="t " data-m="f5" style="left:100px;top:1338px;width:880px;height:100px;font-size:44px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.1963em;vertical-align:-0.836em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">e</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.00773em;">R</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.836em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></div><div id="f6" class="t " data-m="f6" style="left:100px;top:1338px;width:880px;height:100px;font-size:56px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">e</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">e</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span></span></span></span></div><div id="f7" class="t " data-m="f7" style="left:100px;top:1338px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7667em;vertical-align:-0.0833em;"></span><span class="mord text"><span class="mord textit">SLOWED DOWN </span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">50</span></span></span></span></div><div id="f8" class="t " data-m="f8" style="left:100px;top:1338px;width:880px;height:100px;font-size:50px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord mathnormal">e</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">e</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span></span></span></span></div>
+<div id="banner"><div id="bn0" class="ba" style="opacity:1"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">HOW DOES A MOTOR SPIN WITHOUT BRUSHES?</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">ELECTRONICS SWITCH THE COILS</span></span></span></span></span></div></div>
+<div id="bn1" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">A BRUSHED MOTOR: BRUSHES RUB THE COMMUTATOR</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">SPARKS, WEAR, NOISE</span></span></span></span></span></div></div>
+<div id="bn2" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SWAP THE ROLES</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">MAGNETS SPIN, COILS STAY STILL</span></span></span></span></span></div></div>
+<div id="bn3" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">ELECTRONICS REPLACE THE BRUSHES</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9418em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord text"><span class="mord textit">SIX SWITCHES, SIX STEPS OF 60</span></span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7473em;"><span style="top:-3.1362em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">∘</span></span></span></span></span></span></span></span></span></span></span></span></div></div>
+<div id="bn4" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">THREE HALL SENSORS READ THE ROTOR</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">3 BITS = 6 STEPS</span></span></span></span></span></div></div>
+<div id="bn5" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">MORE DUTY, MORE SPEED</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">ω</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">d</span><span class="mord mathnormal mtight">c</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="mclose">)</span><span class="mord">/</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0715em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">e</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></div></div>
+<div id="bnF" class="ba" style="opacity:0"><div class="l1"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">A MAGNET, THREE COILS, SIX SWITCHES</span></span></span></span></span></div><div class="l2"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">NO BRUSHES TO WEAR OUT</span></span></span></span></span></div></div></div>
+<div id="card" style="left:90px;top:1430px;width:900px;height:230px;opacity:0">
+  <div id="ctaglow" style="position:absolute;left:100px;top:80px;width:700px;height:110px;border-radius:55px;background:radial-gradient(ellipse at center,rgba(0,136,255,.45),transparent 70%);opacity:0"></div>
+  <div id="ct1" class="t" style="left:0;top:12px;width:900px;height:60px;font-size:42px;color:#FF0044;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord textit">SAVE THIS</span></span></span></span></span><svg width="34" height="44" viewBox="0 0 24 32" style="margin-left:14px;flex:none"><path d="M3 2h18v28l-9-7-9 7z" fill="#FF0044"/></svg></div>
+  <div id="ct2" class="t "  style="left:10px;top:74px;width:880px;height:52px;font-size:35px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">WHAT IF A HALL SENSOR FAILS?</span></span></span></span></span></div>
+  <div id="ct2b" class="t "  style="left:10px;top:128px;width:880px;height:44px;font-size:32px;color:#0088FF;opacity:0"><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord textit">COMMENT BELOW </span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">↓</span></span></span></span></div>
+  <div id="ct3" class="t" style="left:0;top:180px;width:900px;height:44px;font-size:30px;color:rgba(255,255,255,.7);opacity:0"><svg width="30" height="30" viewBox="0 0 24 24" style="margin-right:14px;flex:none"><rect x="3" y="3" width="18" height="18" rx="5.5" fill="none" stroke="#fff" stroke-width="2"/><circle cx="12" cy="12" r="4.2" fill="none" stroke="#fff" stroke-width="2"/><circle cx="17.2" cy="6.8" r="1.2" fill="#fff"/></svg><span class="katex"><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord text"><span class="mord textit">@MAE.ACADEMY</span></span></span></span></span></div>
+</div>
+<audio id="sfx" class="clip" src="assets/sfx.wav" data-start="0" data-duration="23.6" data-track-index="2" data-volume="1"></audio>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
+<script>
+window.__CFG = {"T":{"t0":2,"st":[1.8,3.8,6.4,9,11.6],"sw":[2,4,6.6,9.2,11.8,13.2,15],"asm":[4.6,5,5.5],"lock":17.2,"banF":18.2,"card":19.6,"pulse":22},"PAT":330,"PB1":[90,985,440,245],"PB2":[550,985,440,245],"PLOT":{"x0":580,"w":360,"y0":1115,"k":34},"BR":{"xs":[190,290,390],"top":1040,"bot":1200},"VIEW":{"cx":540,"cy":650,"F":1350},"spark":[{"a":4.34417096523208,"d":272.664592564106,"r":4.3842921908944845},{"a":6.168039033937976,"d":349.11211267113686,"r":3.334361238637939},{"a":4.981284058246859,"d":278.39732848107815,"r":5.710558031219989},{"a":3.1082963952612714,"d":264.4811972230673,"r":3.1253298192750663},{"a":6.094765976061005,"d":372.18165323138237,"r":3.370354888495058},{"a":5.19427437270838,"d":383.0428095161915,"r":4.384482313646004},{"a":1.6955838899549305,"d":320.2960416674614,"r":4.674579573795199},{"a":5.8726856928400855,"d":278.8438231498003,"r":5.446670228033327},{"a":5.029644184457371,"d":266.0397884249687,"r":2.7377399670658633},{"a":2.6882315056896626,"d":329.73867908120155,"r":3.0965179038466886},{"a":1.0486574239680633,"d":391.07417836785316,"r":5.966697453404777},{"a":5.394274551015731,"d":375.37720814347267,"r":4.363341664546169},{"a":3.64773328325862,"d":316.2455051392317,"r":5.878390156081878},{"a":1.1845487518616107,"d":317.1544846147299,"r":3.2105895989807323},{"a":1.9128724215801627,"d":371.93592965602875,"r":3.828299753484316},{"a":4.33778055138855,"d":228.4239400923252,"r":3.216555759892799},{"a":3.435558956706271,"d":448.1163815408945,"r":5.516742989537306},{"a":2.840961927684784,"d":182.28115394711494,"r":3.0437759509077296},{"a":3.5327646185122594,"d":418.816973567009,"r":3.0834122989326715},{"a":1.5392662319084571,"d":335.69043919444084,"r":4.29239821783267},{"a":5.353428001318696,"d":450.83443373441696,"r":4.679620784823783},{"a":3.2553351925659504,"d":438.00462678074837,"r":5.1398208542959765},{"a":4.544211234809394,"d":191.22272849082947,"r":5.880887938896194},{"a":5.10685566211105,"d":398.00335317850113,"r":3.2705216098111123},{"a":2.9480385282892807,"d":169.07446384429932,"r":4.928979424876161},{"a":1.6694832897087364,"d":288.4315223991871,"r":5.010068967239931},{"a":5.827886059075517,"d":430.05373917520046,"r":3.8695575126912445},{"a":3.3442332351833968,"d":237.9531916975975,"r":3.3269541196059436}]};
+// The maths of a three-phase brushless DC motor with trapezoidal back-EMF and six-step (120 degree) commutation.
+// Plain JS: build.mjs runs it for the assertions, the page inlines the same text. Angles are electrical degrees (a 2-pole rotor, so they
+// are also mechanical). Ke = Kt = 0.05 (line to line), Vdc = 24 V, Rll = 1 ohm, load torque 0.1 N m.
+globalThis.BLDC = (function () {
+  const VDC = 24,
+    KE = 0.05,
+    RLL = 1.0,
+    TL = 0.1,
+    SLOW = 50; // the picture is slowed down by this factor
+  const DEG = Math.PI / 180;
+  /** normalised trapezoid: +1 for 120 degrees, -1 for 120 degrees, 60 degree ramps between (x in degrees) */
+  function trap(x) {
+    const y = ((((x + 30) % 360) + 360) % 360) - 30; // [-30, 330)
+    if (y < 30) return y / 30;
+    if (y < 150) return 1;
+    if (y < 210) return 1 - (2 * (y - 150)) / 60;
+    return -1;
+  }
+  const emf = (n, th) => trap(th - 120 * n); // phase n = 0 (A), 1 (B), 2 (C): normalised back-EMF of the rotor at angle th
+  // the six steps: [phase connected to +, phase connected to -]; step k covers th in [30 + 60 k, 90 + 60 k)
+  const PAIRS = [
+    [0, 1],
+    [0, 2],
+    [1, 2],
+    [1, 0],
+    [2, 0],
+    [2, 1],
+  ];
+  const stepOf = (th) => Math.floor(((((th - 30) % 360) + 360) % 360) / 60);
+  const ha = (th) => {
+    const x = ((th % 360) + 360) % 360;
+    return x >= 30 && x < 210 ? 1 : 0;
+  };
+  /** the three Hall sensors: 180 degree wide square waves, 120 degrees apart */
+  const hall = (th) => [ha(th), ha(th - 120), ha(th + 120)];
+  /** phase currents (+I, -I, 0) that six-step commutation drives at rotor angle th */
+  function currents(th, I) {
+    const i = [0, 0, 0],
+      p = PAIRS[stepOf(th)];
+    i[p[0]] = I;
+    i[p[1]] = -I;
+    return i;
+  }
+  /** direction (degrees) of the stator field made by those currents: the sum of the three phase axes (0, 120, 240 degrees) weighted by current */
+  function mmfAngle(th) {
+    const i = currents(th, 1);
+    let x = 0,
+      y = 0;
+    for (let n = 0; n < 3; n++) {
+      x += i[n] * Math.cos(120 * n * DEG);
+      y += i[n] * Math.sin(120 * n * DEG);
+    }
+    return Math.atan2(y, x) / DEG;
+  }
+  /** direction of the rotor's north pole when the back-EMF is at angle th */
+  const rotorAngle = (th) => th - 180;
+  /** speed (rad/s) and current (A) in steady state at duty D with a constant load torque */
+  const steadyI = TL / KE;
+  const steadyW = (D) => (D * VDC - steadyI * RLL) / KE;
+  const rpm = (w) => (w * 60) / (2 * Math.PI);
+  const omegaVis = (D) => steadyW(D) / SLOW;
+  /** the switched motor integrated in time: L di/dt = D Vdc - R i - Ke w, J dw/dt = Kt i - TL (PWM averaged) */
+  function simulate(D, T = 0.6) {
+    const L = 1e-3,
+      J = 1e-4,
+      dt = 1e-5;
+    let i = 0,
+      w = 0;
+    for (let k = 0; k < T / dt; k++) {
+      i += (dt * (D * VDC - RLL * i - KE * w)) / L;
+      w += (dt * (KE * i - TL)) / J;
+    }
+    return { i, w };
+  }
+  function mono(keys, t) {
+    const n = keys.length;
+    if (t <= keys[0][0]) return keys[0][1];
+    if (t >= keys[n - 1][0]) return keys[n - 1][1];
+    let i = 0;
+    while (keys[i + 1][0] <= t) i++;
+    const t0 = keys[i][0],
+      t1 = keys[i + 1][0],
+      dt = t1 - t0,
+      u = (t - t0) / dt;
+    const sl = (a, b) => (keys[b][1] - keys[a][1]) / (keys[b][0] - keys[a][0]);
+    const tang = (k) => {
+      if (k === 0 || k === n - 1) return 0;
+      const s0 = sl(k - 1, k),
+        s1 = sl(k, k + 1);
+      return s0 * s1 <= 0 ? 0 : (2 * s0 * s1) / (s0 + s1);
+    };
+    const h00 = (1 + 2 * u) * (1 - u) * (1 - u),
+      h10 = u * (1 - u) * (1 - u),
+      h01 = u * u * (3 - 2 * u),
+      h11 = u * u * (u - 1);
+    return h00 * keys[i][1] + h10 * dt * tang(i) + h01 * keys[i + 1][1] + h11 * dt * tang(i + 1);
+  }
+  // the duty cycle through the reel: 0.4, then up to 0.7 and 1.0
+  const DK = [
+    [0, 0.4],
+    [13.2, 0.4],
+    [14.2, 0.7],
+    [15.0, 0.7],
+    [16.0, 1.0],
+    [40, 1.0],
+  ];
+  const Dat = (t) => mono(DK, t);
+  return {
+    VDC,
+    KE,
+    RLL,
+    TL,
+    SLOW,
+    DEG,
+    trap,
+    emf,
+    PAIRS,
+    stepOf,
+    hall,
+    currents,
+    mmfAngle,
+    rotorAngle,
+    steadyI,
+    steadyW,
+    rpm,
+    omegaVis,
+    simulate,
+    mono,
+    DK,
+    Dat,
+  };
+})();
+
+// Timeline for "THE BRUSHLESS DC MOTOR" (23.6 s): a real-time 3D scene drawn on a canvas from the time alone (hf-seek protocol).
+// A brushed motor (commutator, carbon brushes, sparks) is replaced by a brushless one that assembles part by part: laminated stator with
+// three phases of coils, a magnet rotor, Hall sensors. The stator field turns smoothly through the six commutation steps; the speed follows
+// the duty cycle. Text, counters and cards are GSAP. Everything is a pure function of timeline time: no callbacks, no clocks, no randomness.
+(function () {
+  const CFG = window.__CFG;
+  const { T, PAT, PB1, PB2, PLOT, BR, VIEW } = CFG;
+  const tl = gsap.timeline({ paused: true });
+  const ft = (target, from, to, at) =>
+    tl.fromTo(target, from, Object.assign({ immediateRender: false }, to), at);
+
+  // @CUES-BEGIN
+  const CUES = [
+    [0.0, "thump"], // opening impact on the finished picture
+    [1.8, "click"], // a brushed motor
+    [2.0, "snap"], // sparks, wear, noise
+    [3.8, "click"], // swap the roles
+    [4.0, "snap"], // no sliding contact
+    [6.4, "click"], // electronics replace the brushes
+    [6.6, "snap"], // six steps of 60 degrees
+    [9.0, "click"], // three Hall sensors
+    [9.2, "snap"], // 3 bits = 6 steps
+    [11.6, "click"], // more duty, more speed
+    [11.8, "snap"], // D = 0.4
+    [13.2, "snap"], // D = 0.7
+    [15.0, "snap"], // D = 1
+    [17.2, "thump"], // lock
+    [18.2, "click"], // a magnet, three coils, six switches
+    [19.6, "snap"], // CTA reveal
+    [22.0, "click"], // engagement pulse
+  ];
+  // @CUES-END
+  const EXPORT = [];
+  const used = new Set();
+  /** every cue is tied to the element that visibly appears at that instant (probed by verify.mjs) */
+  function hit(t, kind, sel) {
+    const i = CUES.findIndex((c) => c[0] === t && c[1] === kind);
+    if (i < 0) throw new Error(`visual event at ${t}s (${kind}) has no CUES entry`);
+    used.add(i);
+    EXPORT.push({ t, kind, sel });
+    return t;
+  }
+  let curBanner = "#bn0",
+    curCount = "#c0",
+    curForm = "#fm0";
+  function bnSwap(n, t) {
+    ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power1.out" }, t + 0.08);
+    curBanner = n;
+  }
+  function cswap(n, t, pop) {
+    if (curCount)
+      ft(
+        curCount,
+        { opacity: 1 },
+        { opacity: 0, duration: pop ? 0.12 : 0.05, ease: "power1.in" },
+        t,
+      );
+    ft(
+      n,
+      { opacity: 0, scale: pop ? 1.18 : 1.05 },
+      { opacity: 1, scale: 1, duration: pop ? 0.4 : 0.12, ease: pop ? "power3.out" : "power2.out" },
+      t,
+    );
+    curCount = n;
+  }
+  function fswap(n, t) {
+    if (curForm) ft(curForm, { opacity: 1 }, { opacity: 0, duration: 0.18, ease: "power1.in" }, t);
+    ft(n, { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, t + 0.08);
+    curForm = n;
+  }
+
+  // ---------------------------------------------------------------- 0.0 - 2.2  a sparking DC motor, from the first frame
+  hit(0.0, "thump", "#flash0");
+  ft("#flash0", { opacity: 0.6 }, { opacity: 0, duration: 0.7, ease: "power2.out" }, 0);
+
+  /** one beat: the counter and the formula (the picture moves in the canvas) */
+  function beat(ci, at) {
+    hit(at, "snap", "#c" + ci);
+    cswap("#c" + ci, at, true);
+    fswap("#f" + ci, at + 0.3);
+  }
+  const bannerAt = (k) => {
+    hit(T.st[k], "click", "#bn" + (k + 1));
+    bnSwap("#bn" + (k + 1), T.st[k]);
+  };
+  bannerAt(0);
+  beat(1, T.sw[0]);
+  bannerAt(1);
+  beat(2, T.sw[1]);
+  bannerAt(2);
+  beat(3, T.sw[2]);
+  bannerAt(3);
+  beat(4, T.sw[3]);
+  bannerAt(4);
+  beat(5, T.sw[4]);
+  beat(6, T.sw[5]);
+  beat(7, T.sw[6]);
+
+  // ---------------------------------------------------------------- the lock
+  const LK = T.lock;
+  hit(LK, "thump", "#glow");
+  ft("#glow", { opacity: 0 }, { opacity: 1, duration: 0.2, ease: "power2.out" }, LK);
+  tl.fromTo(
+    "#glow",
+    { opacity: 1 },
+    { opacity: 0, duration: 1.0, ease: "power2.inOut", immediateRender: false },
+    LK + 0.2,
+  );
+  cswap("#cfin", LK + 0.3, true);
+  fswap("#f8", LK + 0.6);
+  hit(T.banF, "click", "#bnF");
+  bnSwap("#bnF", T.banF);
+
+  // ---------------------------------------------------------------- CTA
+  hit(T.card, "snap", "#card");
+  ft(curBanner, { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, T.card - 0.1);
+  ft("#banner", { opacity: 1 }, { opacity: 0, duration: 0.2, ease: "power1.in" }, T.card - 0.1);
+  ft("#card", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power1.out" }, T.card);
+  ft("#ct1", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.1);
+  ft("#ct2", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.4);
+  ft("#ct2b", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 0.7);
+  ft("#ct3", { opacity: 0 }, { opacity: 1, duration: 0.25, ease: "power2.out" }, T.card + 1.1);
+  hit(T.pulse, "click", "#ctaglow");
+  ft("#ctaglow", { opacity: 0 }, { opacity: 0.45, duration: 0.25, ease: "power2.out" }, T.pulse);
+  tl.fromTo(
+    "#ctaglow",
+    { opacity: 0.45 },
+    { opacity: 0, duration: 0.6, ease: "power2.in", immediateRender: false },
+    T.pulse + 0.35,
+  );
+
+  tl.to({}, { duration: 0.0001 }, 23.5999);
+  if (used.size !== CUES.length) throw new Error("some CUES entries have no visual event");
+  window.__CUES = EXPORT.sort((a, b) => a.t - b.t || a.kind.localeCompare(b.kind));
+
+  // ================================================================ canvas
+  const cvs = document.getElementById("cv");
+  const ctx = cvs.getContext("2d");
+  const DPR = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+  cvs.width = Math.round(1080 * DPR);
+  cvs.height = Math.round(1920 * DPR);
+
+  const BLUE = "#0088FF",
+    RED = "#FF0044",
+    PURPLE = "#B026FF",
+    WHITE = "#FFFFFF";
+  const PHC = [RED, BLUE, PURPLE];
+  const PHRGB = [
+    [255, 0, 68],
+    [0, 136, 255],
+    [176, 38, 255],
+  ];
+  const DEG = Math.PI / 180;
+  let gA = 1; // a multiplier on the alpha of everything drawn by the 2D helpers
+  const clamp01 = (v) => Math.max(0, Math.min(1, v));
+  const smooth = (v) => {
+    v = clamp01(v);
+    return v * v * (3 - 2 * v);
+  };
+  const easeOut = (v) => 1 - Math.pow(1 - clamp01(v), 3);
+  const box = (t, a, b, fi, fo) => smooth((t - a) / fi) * (1 - smooth((t - b) / fo));
+
+  function poly2(pts) {
+    ctx.beginPath();
+    ctx.moveTo(pts[0][0], pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+  }
+  function line(pts, color, width, alpha, blur, dash) {
+    if (pts.length < 2 || alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * gA;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    if (dash) ctx.setLineDash(dash);
+    if (blur) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+    }
+    poly2(pts);
+    ctx.stroke();
+    ctx.restore();
+  }
+  function dot(x, y, r, color, alpha, blur) {
+    if (alpha <= 0.001 || r <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * gA;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = blur === undefined ? 14 : blur;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.restore();
+  }
+  const seg = (x1, y1, x2, y2, color, w, a, blur, dash) =>
+    line(
+      [
+        [x1, y1],
+        [x2, y2],
+      ],
+      color,
+      w,
+      a,
+      blur,
+      dash,
+    );
+  const rect = (x, y, w, h, color, a, blur) => {
+    if (a <= 0.001 || w <= 0 || h <= 0) return;
+    ctx.save();
+    ctx.globalAlpha = a * gA;
+    ctx.fillStyle = color;
+    if (blur) {
+      ctx.shadowColor = color;
+      ctx.shadowBlur = blur;
+    }
+    ctx.fillRect(x, y, w, h);
+    ctx.restore();
+  };
+  function arrowHead(x, y, ang, color, alpha, size) {
+    if (alpha <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = alpha * gA;
+    ctx.fillStyle = color;
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 12;
+    ctx.translate(x, y);
+    ctx.rotate(ang);
+    ctx.beginPath();
+    ctx.moveTo(size, 0);
+    ctx.lineTo(-size * 0.8, -size * 0.7);
+    ctx.lineTo(-size * 0.8, size * 0.7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+  function panel(x, y, w, h, a) {
+    if (a <= 0.001) return;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 28);
+    ctx.fillStyle = "rgba(30,30,46,.55)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,.10)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ---------------------------------------------------------------- the rotor angle: the integral of a speed that follows the duty cycle
+  const DT = 0.001,
+    NT = Math.ceil(23.6 / DT) + 5;
+  const THETA = new Float64Array(NT);
+  {
+    let acc = 100 * DEG;
+    for (let i = 0; i < NT; i++) {
+      THETA[i] = acc;
+      const tt = i * DT,
+        mul = 1 + 1.6 * (1 - smooth((tt - (T.st[1] - 0.2)) / 0.4));
+      acc += BLDC.omegaVis(BLDC.Dat(tt)) * mul * DT;
+    }
+  }
+  const thetaDeg = (t) => {
+    const f = Math.max(0, t) / DT,
+      i = Math.min(NT - 2, Math.floor(f)),
+      u = f - i;
+    return ((THETA[i] + (THETA[i + 1] - THETA[i]) * u) / DEG) % 360;
+  };
+  const thetaUnwrapped = (t) => {
+    const f = Math.max(0, t) / DT,
+      i = Math.min(NT - 2, Math.floor(f)),
+      u = f - i;
+    return (THETA[i] + (THETA[i + 1] - THETA[i]) * u) / DEG;
+  };
+  const norm180 = (d) => (((d % 360) + 540) % 360) - 180;
+
+  // commutation, smoothed: a real commutation takes a short, finite time
+  const BW = 10;
+  function blendCur(th) {
+    const x = (((th - 30) % 360) + 360) % 360,
+      k = Math.floor(x / 60),
+      s = x - 60 * k;
+    const cur = BLDC.currents(30 + 60 * k + 0.01, 1),
+      prev = BLDC.currents(30 + 60 * (k - 1) + 0.01, 1);
+    const w = s < BW ? smooth(s / BW) : 1;
+    return { i: cur.map((v, n) => prev[n] * (1 - w) + v * w), w, k };
+  }
+  const HC = [120, 240, 0];
+  const hallSoft = (th, n) => 1 - smooth((Math.abs(norm180(th - HC[n])) - 87) / 6);
+
+  // multi-column monotone cubic keyframes (the camera)
+  function monoEval(keys, t) {
+    const n = keys.length,
+      m = keys[0].length - 1;
+    if (t <= keys[0][0]) return keys[0].slice(1);
+    if (t >= keys[n - 1][0]) return keys[n - 1].slice(1);
+    let i = 0;
+    while (keys[i + 1][0] <= t) i++;
+    const t0 = keys[i][0],
+      t1 = keys[i + 1][0],
+      dt = t1 - t0,
+      u = (t - t0) / dt;
+    const h00 = (1 + 2 * u) * (1 - u) * (1 - u),
+      h10 = u * (1 - u) * (1 - u),
+      h01 = u * u * (3 - 2 * u),
+      h11 = u * u * (u - 1);
+    const out = [];
+    for (let c = 1; c <= m; c++) {
+      const sl = (a, b) => (keys[b][c] - keys[a][c]) / (keys[b][0] - keys[a][0]);
+      const tang = (k) => {
+        if (k === 0 || k === n - 1) return 0;
+        const s0 = sl(k - 1, k),
+          s1 = sl(k, k + 1);
+        return s0 * s1 <= 0 ? 0 : (2 * s0 * s1) / (s0 + s1);
+      };
+      out.push(
+        h00 * keys[i][c] + h10 * dt * tang(i) + h01 * keys[i + 1][c] + h11 * dt * tang(i + 1),
+      );
+    }
+    return out;
+  }
+
+  // ================================================================ the 3D engine: a camera, polygons, a light, painter's order
+  const cam = {
+    yaw: 0,
+    pitch: 0,
+    dist: 8,
+    tx: 0,
+    ty: 0,
+    tz: 0.4,
+    cx: VIEW.cx,
+    cy: VIEW.cy,
+    F: VIEW.F,
+  };
+  // [t, yaw, pitch, camera distance, target z]
+  const CAMK = [
+    [0.0, 36, 15, 6.6, 0.8],
+    [2.0, 20, 14, 7.0, 0.8],
+    [3.8, 56, 18, 7.2, 0.8],
+    [4.0, -30, 22, 10.2, 0.3],
+    [5.6, -12, 22, 9.4, 0.3],
+    [6.6, 18, 18, 8.6, 0.4],
+    [9.0, -20, 30, 7.8, 0.5],
+    [11.6, 34, 16, 8.8, 0.4],
+    [15.0, 56, 14, 10.2, 0.4],
+    [16.6, 26, 18, 8.6, 0.4],
+    [23.6, -22, 20, 9.2, 0.4],
+  ];
+  function setCam(t, cy) {
+    const k = monoEval(CAMK, t);
+    cam.yaw = k[0] * DEG;
+    cam.pitch = k[1] * DEG;
+    cam.dist = k[2];
+    cam.tz = k[3];
+    cam.cy = cy;
+  }
+  function toView(p) {
+    const x = p[0] - cam.tx,
+      y = p[1] - cam.ty,
+      z = p[2] - cam.tz;
+    const cyw = Math.cos(cam.yaw),
+      syw = Math.sin(cam.yaw),
+      cp = Math.cos(cam.pitch),
+      sp = Math.sin(cam.pitch);
+    const x1 = x * cyw + z * syw,
+      z1 = -x * syw + z * cyw;
+    return [x1, y * cp - z1 * sp, y * sp + z1 * cp];
+  }
+  function rotN(n) {
+    const cyw = Math.cos(cam.yaw),
+      syw = Math.sin(cam.yaw),
+      cp = Math.cos(cam.pitch),
+      sp = Math.sin(cam.pitch);
+    const x1 = n[0] * cyw + n[2] * syw,
+      z1 = -n[0] * syw + n[2] * cyw;
+    return [x1, n[1] * cp - z1 * sp, n[1] * sp + z1 * cp];
+  }
+  const proj = (v) => {
+    const s = cam.F / (cam.dist - v[2]);
+    return [cam.cx + v[0] * s, cam.cy - v[1] * s];
+  };
+  const screenOf = (p) => proj(toView(p));
+  const LIGHT = (() => {
+    const l = [-0.38, 0.62, 0.7],
+      n = Math.hypot(l[0], l[1], l[2]);
+    return [l[0] / n, l[1] / n, l[2] / n];
+  })();
+  const HALF = (() => {
+    const h = [LIGHT[0], LIGHT[1], LIGHT[2] + 1],
+      n = Math.hypot(h[0], h[1], h[2]);
+    return [h[0] / n, h[1] / n, h[2] / n];
+  })();
+
+  // ---- model building: polygons in a part's local coordinates (z is the motor axis, +z towards the viewer)
+  const mkPart = () => ({ polys: [], rot: 0, off: [0, 0, 0], alpha: 1, sc: 1 });
+  const addPoly = (part, v, n, c, sp, tag) =>
+    part.polys.push({ v, n, c, sp: sp || 0, em: 0, emc: null, tag: tag === undefined ? -1 : tag });
+  const pol = (r, a, z) => [r * Math.cos(a * DEG), r * Math.sin(a * DEG), z];
+  function sideSurf(part, r, z0, z1, a0, a1, da, col, sp, inward, tag) {
+    for (let a = a0; a < a1 - 1e-9; a += da) {
+      const b = Math.min(a + da, a1),
+        m = ((a + b) / 2) * DEG,
+        sg = inward ? -1 : 1;
+      addPoly(
+        part,
+        [pol(r, a, z0), pol(r, b, z0), pol(r, b, z1), pol(r, a, z1)],
+        [sg * Math.cos(m), sg * Math.sin(m), 0],
+        typeof col === "function" ? col((a + b) / 2) : col,
+        sp,
+        tag,
+      );
+    }
+  }
+  function annulus(part, r0, r1, z, a0, a1, da, nz, col, sp, tag) {
+    for (let a = a0; a < a1 - 1e-9; a += da) {
+      const b = Math.min(a + da, a1);
+      addPoly(
+        part,
+        [pol(r0, a, z), pol(r1, a, z), pol(r1, b, z), pol(r0, b, z)],
+        [0, 0, nz],
+        typeof col === "function" ? col((a + b) / 2) : col,
+        sp,
+        tag,
+      );
+    }
+  }
+  const scaleC = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
+  function sectorBlock(part, r0, r1, a0, a1, z0, z1, col, o) {
+    const strips = (o && o.strips) || 1,
+      sp = (o && o.sp) || 0,
+      tag = o && o.tag !== undefined ? o.tag : -1;
+    const na = Math.max(4, Math.ceil((a1 - a0) / 2)),
+      da = (a1 - a0) / na;
+    for (let s = 0; s < strips; s++) {
+      const ra = r0 + ((r1 - r0) * s) / strips,
+        rb = r0 + ((r1 - r0) * (s + 1)) / strips,
+        c = scaleC(col, s % 2 ? 0.8 : 1);
+      const v = [];
+      for (let j = 0; j <= na; j++) v.push(pol(rb, a0 + da * j, z1));
+      for (let j = na; j >= 0; j--) v.push(pol(ra, a0 + da * j, z1));
+      addPoly(part, v, [0, 0, 1], c, sp, tag);
+    }
+    sideSurf(part, r1, z0, z1, a0, a1, da, col, sp, false, tag);
+    sideSurf(part, r0, z0, z1, a0, a1, da, scaleC(col, 0.7), sp, true, tag);
+    const sa = a0 * DEG,
+      sb = a1 * DEG;
+    addPoly(
+      part,
+      [pol(r0, a0, z0), pol(r1, a0, z0), pol(r1, a0, z1), pol(r0, a0, z1)],
+      [Math.sin(sa), -Math.cos(sa), 0],
+      scaleC(col, 0.85),
+      sp,
+      tag,
+    );
+    addPoly(
+      part,
+      [pol(r1, a1, z0), pol(r0, a1, z0), pol(r0, a1, z1), pol(r1, a1, z1)],
+      [-Math.sin(sb), Math.cos(sb), 0],
+      scaleC(col, 0.85),
+      sp,
+      tag,
+    );
+  }
+  function boxPart(part, cx, cy, cz, hx, hy, hz, rotZ, col, sp, tag) {
+    const cr = Math.cos(rotZ * DEG),
+      sr = Math.sin(rotZ * DEG);
+    const P = (x, y, z) => [cx + x * cr - y * sr, cy + x * sr + y * cr, cz + z];
+    const N = (x, y, z) => [x * cr - y * sr, x * sr + y * cr, z];
+    const f = (a, b, c, d, n) => addPoly(part, [a, b, c, d], n, col, sp, tag);
+    f(P(-hx, -hy, hz), P(hx, -hy, hz), P(hx, hy, hz), P(-hx, hy, hz), N(0, 0, 1));
+    f(P(-hx, -hy, -hz), P(-hx, hy, -hz), P(hx, hy, -hz), P(hx, -hy, -hz), N(0, 0, -1));
+    f(P(hx, -hy, -hz), P(hx, hy, -hz), P(hx, hy, hz), P(hx, -hy, hz), N(1, 0, 0));
+    f(P(-hx, -hy, -hz), P(-hx, -hy, hz), P(-hx, hy, hz), P(-hx, hy, -hz), N(-1, 0, 0));
+    f(P(-hx, hy, -hz), P(-hx, hy, hz), P(hx, hy, hz), P(hx, hy, -hz), N(0, 1, 0));
+    f(P(-hx, -hy, -hz), P(hx, -hy, -hz), P(hx, -hy, hz), P(-hx, -hy, hz), N(0, -1, 0));
+  }
+
+  const STEEL = [74, 78, 100],
+    STEELD = [46, 48, 66],
+    STEELL = [150, 154, 172],
+    COPPER = [196, 104, 74],
+    CARBON = [30, 30, 42];
+  const TOOTH = [
+    [0, 1],
+    [2, -1],
+    [1, 1],
+    [0, -1],
+    [2, 1],
+    [1, -1],
+  ]; // tooth at 60 k degrees: [phase, winding sense]
+
+  // ---- the brushless motor: stator (yoke, teeth, three phases of coils), Hall boards, magnet rotor with its shaft
+  const stator = mkPart(),
+    rotor = mkPart(),
+    hall = mkPart();
+  for (let s = 0; s < 8; s++) {
+    const z0 = -0.7 + (1.4 * s) / 8,
+      z1 = -0.7 + (1.4 * (s + 1)) / 8;
+    sideSurf(
+      stator,
+      1.95,
+      z0,
+      z1,
+      0,
+      360,
+      2.5,
+      (a) => scaleC(STEEL, (s % 2 ? 0.86 : 1) * (0.9 + 0.1 * Math.cos(a * DEG * 3))),
+      0.3,
+      false,
+    );
+  }
+  sideSurf(stator, 2.12, -0.98, -0.7, 0, 360, 2, STEELD, 0.25, false);
+  annulus(stator, 1.95, 2.12, -0.7, 0, 360, 2, 1, STEELD, 0.25);
+  annulus(stator, 1.5, 1.95, 0.7, 0, 360, 2, 1, STEEL, 0.25);
+  sideSurf(stator, 1.5, -0.7, 0.7, 0, 360, 2, STEELD, 0, true);
+  for (let k = 0; k < 6; k++) {
+    const a = 60 * k,
+      n = TOOTH[k][0];
+    sectorBlock(stator, 1.05, 1.5, a - 10, a + 10, -0.7, 0.7, STEEL, { sp: 0.2 });
+    sectorBlock(stator, 1.05, 1.14, a - 17, a + 17, -0.7, 0.7, STEEL, { sp: 0.2 });
+    sectorBlock(stator, 1.17, 1.47, a - 15.5, a + 15.5, -0.86, 0.86, scaleC(PHRGB[n], 0.55), {
+      strips: 4,
+      sp: 0.15,
+      tag: k,
+    });
+  }
+  // the rotor: a permanent magnet (north half red, south half blue) on a steel shaft; its local angle 0 is the north pole
+  sideSurf(rotor, 0.95, -0.6, 0.6, -90, 90, 2, [235, 20, 70], 0.55, false);
+  sideSurf(rotor, 0.95, -0.6, 0.6, 90, 270, 2, [20, 120, 235], 0.55, false);
+  annulus(rotor, 0.3, 0.95, 0.6, -90, 90, 2, 1, [255, 60, 100], 0.45);
+  annulus(rotor, 0.3, 0.95, 0.6, 90, 270, 2, 1, [40, 150, 255], 0.45);
+  annulus(rotor, 0, 0.3, 0.64, 0, 360, 4, 1, STEELL, 0.8);
+  sideSurf(rotor, 0.22, 0.6, 1.9, 0, 360, 6, STEELL, 0.85, false);
+  sideSurf(rotor, 0.22, -1.4, -0.6, 0, 360, 6, STEELL, 0.85, false);
+  annulus(rotor, 0, 0.22, 1.9, 0, 360, 6, 1, [215, 218, 232], 0.9);
+  // three Hall boards on the front of the stator, between the teeth; each carries a sensor chip that lights up when it reads 1
+  [30, 150, 270].forEach((a, i) => {
+    const c = pol(1.32, a, 0),
+      cr = Math.cos(a * DEG),
+      sr = Math.sin(a * DEG);
+    boxPart(hall, c[0], c[1], 0.74, 0.17, 0.12, 0.035, a, [26, 30, 50], 0.2);
+    boxPart(
+      hall,
+      c[0] + cr * 0.02,
+      c[1] + sr * 0.02,
+      0.84,
+      0.11,
+      0.11,
+      0.07,
+      a,
+      [200, 204, 222],
+      0.3,
+      10 + i,
+    );
+  });
+
+  // ---- the brushed motor: magnets in a housing, an armature with copper windings, a commutator, two carbon brushes
+  const bHouse = mkPart(),
+    bRotor = mkPart(),
+    bBrush = mkPart();
+  sideSurf(bHouse, 1.75, -0.8, 0.8, 0, 360, 2, STEELD, 0.25, false);
+  annulus(bHouse, 1.55, 1.75, 0.8, 0, 360, 2, 1, STEEL, 0.25);
+  sectorBlock(bHouse, 1.1, 1.55, -48, 48, -0.7, 0.7, [235, 20, 70], { sp: 0.5 });
+  sectorBlock(bHouse, 1.1, 1.55, 132, 228, -0.7, 0.7, [20, 120, 235], { sp: 0.5 });
+  sideSurf(bRotor, 0.98, -0.6, 0.6, 0, 360, 2, STEELD, 0.3, false);
+  for (let k = 0; k < 6; k++)
+    annulus(bRotor, 0.44, 0.98, 0.6, 60 * k, 60 * k + 60, 2, 1, k % 2 ? STEEL : COPPER, 0.4);
+  for (let k = 0; k < 6; k++) {
+    sideSurf(bRotor, 0.42, 0.6, 1.15, 60 * k + 3, 60 * k + 57, 2, [214, 124, 90], 0.7, false);
+    sideSurf(bRotor, 0.42, 0.6, 1.15, 60 * k + 57, 60 * k + 63, 2, [14, 14, 24], 0, false);
+  }
+  annulus(bRotor, 0, 0.42, 1.15, 0, 360, 4, 1, [24, 24, 38], 0.3);
+  sideSurf(bRotor, 0.16, 1.15, 1.75, 0, 360, 6, STEELL, 0.85, false);
+  sideSurf(bRotor, 0.16, -1.2, -0.6, 0, 360, 6, STEELL, 0.85, false);
+  annulus(bRotor, 0, 0.16, 1.75, 0, 360, 6, 1, [215, 218, 232], 0.9);
+  boxPart(bBrush, 0, 0.66, 0.88, 0.17, 0.26, 0.26, 0, CARBON, 0.1);
+  boxPart(bBrush, 0, -0.66, 0.88, 0.17, 0.26, 0.26, 0, CARBON, 0.1);
+  boxPart(bBrush, 0, 1.06, 0.88, 0.24, 0.14, 0.32, 0, STEELL, 0.5);
+  boxPart(bBrush, 0, -1.06, 0.88, 0.24, 0.14, 0.32, 0, STEELL, 0.5);
+
+  /** draw a list of parts: transform, cull the faces that look away, shade, sort far to near, fill */
+  function drawParts(list) {
+    const items = [];
+    for (const part of list) {
+      if (part.alpha <= 0.003) continue;
+      const cr = Math.cos(part.rot * DEG),
+        sr = Math.sin(part.rot * DEG),
+        sc = part.sc;
+      for (const pl of part.polys) {
+        const vv = [];
+        let mx = 0,
+          my = 0,
+          mz = 0;
+        for (const v of pl.v) {
+          const w = [
+            (v[0] * cr - v[1] * sr) * sc + part.off[0],
+            (v[0] * sr + v[1] * cr) * sc + part.off[1],
+            v[2] * sc + part.off[2],
+          ];
+          const vw = toView(w);
+          vv.push(vw);
+          mx += vw[0];
+          my += vw[1];
+          mz += vw[2];
+        }
+        const nv = vv.length;
+        mx /= nv;
+        my /= nv;
+        mz /= nv;
+        const n = rotN([pl.n[0] * cr - pl.n[1] * sr, pl.n[0] * sr + pl.n[1] * cr, pl.n[2]]);
+        const toCam = [-mx, -my, cam.dist - mz];
+        if (n[0] * toCam[0] + n[1] * toCam[1] + n[2] * toCam[2] <= 0) continue;
+        // light: ambient + diffuse + a specular highlight for the metals and the magnets
+        const d = Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
+        const k = 0.36 + 0.72 * d;
+        let r = pl.c[0] * k,
+          g = pl.c[1] * k,
+          b = pl.c[2] * k;
+        if (pl.sp > 0) {
+          const s =
+            Math.pow(Math.max(0, n[0] * HALF[0] + n[1] * HALF[1] + n[2] * HALF[2]), 28) *
+            pl.sp *
+            255;
+          r += s;
+          g += s;
+          b += s;
+        }
+        if (pl.em > 0.01) {
+          r += pl.emc[0] * pl.em;
+          g += pl.emc[1] * pl.em;
+          b += pl.emc[2] * pl.em;
+        }
+        items.push({
+          d: mz,
+          pts: vv.map(proj),
+          col: `rgb(${Math.min(255, r) | 0},${Math.min(255, g) | 0},${Math.min(255, b) | 0})`,
+          a: part.alpha,
+          glow: pl.em > 0.45 ? pl.emc : null,
+        });
+      }
+    }
+    items.sort((p, q) => p.d - q.d);
+    ctx.lineJoin = "round";
+    ctx.lineWidth = 0.9;
+    for (const it of items) {
+      ctx.globalAlpha = it.a;
+      ctx.fillStyle = it.col;
+      ctx.strokeStyle = it.col;
+      if (it.glow) {
+        ctx.shadowColor = `rgb(${it.glow[0]},${it.glow[1]},${it.glow[2]})`;
+        ctx.shadowBlur = 16;
+      }
+      ctx.beginPath();
+      ctx.moveTo(it.pts[0][0], it.pts[0][1]);
+      for (let i = 1; i < it.pts.length; i++) ctx.lineTo(it.pts[i][0], it.pts[i][1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      if (it.glow) ctx.shadowBlur = 0;
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------------------------------------------------------------- the labels that follow the parts (DOM, moved by transform; opacity set here)
+  const EL = {};
+  [
+    "l3brush",
+    "l3comm",
+    "l3stator",
+    "l3rotor",
+    "l3hall",
+    "lNp",
+    "lSp",
+    "lmN",
+    "lmS",
+    "lbp",
+    "lbm",
+    "lgA",
+    "lgB",
+    "lgC",
+    "lgG",
+    "lgN",
+    "lgS",
+    ...[0, 1, 2, 3, 4, 5].flatMap((k) => ["lt" + k, "lpn" + k, "lps" + k]),
+    "lLegCur",
+    "lLegHall",
+    "lLegEmf",
+    "lrp",
+    "lrn",
+    "lla",
+    "llb",
+    "llc",
+    "lKV1",
+    "lKV2",
+  ].forEach((id) => (EL[id] = document.getElementById(id)));
+  const setOp = (id, v) => {
+    if (EL[id]) EL[id].style.opacity = String(Math.max(0, Math.min(1, v)));
+  };
+  /** annotate a part: a dot on it, a leader line, the label at the end of the line */
+  function annotate(id, anchor, off, a) {
+    setOp(id, a);
+    const p = screenOf(anchor),
+      q = [p[0] + off[0], p[1] + off[1]];
+    if (EL[id])
+      EL[id].style.transform =
+        `translate(${(q[0] - VIEW.cx).toFixed(1)}px,${(q[1] - VIEW.cy).toFixed(1)}px)`;
+    if (a > 0.01) {
+      const e = [q[0] - Math.sign(off[0]) * 8, q[1] + (off[1] > 0 ? -22 : 22)];
+      line([p, [e[0], e[1]]], WHITE, 2, 0.8 * a, 6);
+      dot(p[0], p[1], 5, WHITE, a, 10);
+    }
+  }
+  function tagLabel(id, world, a) {
+    setOp(id, a);
+    if (EL[id]) {
+      const p = screenOf(world);
+      EL[id].style.transform =
+        `translate(${(p[0] - VIEW.cx).toFixed(1)}px,${(p[1] - VIEW.cy).toFixed(1)}px)`;
+    }
+  }
+
+  // ================================================================ the scene at time t
+  function drawScene(t, th, bl, aLow, panelH) {
+    const phi = BLDC.rotorAngle(th);
+    // ---- visibility and the assembly of the brushless motor
+    const aBrushed = 1 - smooth((t - T.st[1]) / 0.5);
+    const part = (a, b, dz0) => {
+      const u = easeOut((t - a) / (b - a));
+      return { dz: dz0 * (1 - u), al: smooth((t - a) / 0.4) };
+    };
+    const ps = part(T.st[1] + 0.3, T.asm[0], -3.6),
+      ph = part(T.asm[0] - 0.4, T.asm[1], 3.2),
+      pr = part(T.asm[1] - 0.4, T.asm[2], 5.6);
+    stator.off = [0, 0, ps.dz];
+    stator.alpha = ps.al;
+    hall.off = [0, 0, ph.dz];
+    hall.alpha = ph.al;
+    rotor.off = [0, 0, pr.dz];
+    rotor.alpha = pr.al;
+    rotor.rot = phi;
+    bRotor.rot = phi;
+    bHouse.alpha = bRotor.alpha = bBrush.alpha = aBrushed;
+    const sc = 1 - 0.1 * (1 - aBrushed);
+    bHouse.sc = bRotor.sc = bBrush.sc = sc;
+    // ---- the coils glow with their currents, the Hall chips with their signals
+    const aOn = smooth((t - T.sw[2]) / 0.5),
+      aHs = smooth((t - T.sw[3]) / 0.5);
+    for (const pl of stator.polys)
+      if (pl.tag >= 0) {
+        const [n, s] = TOOTH[pl.tag],
+          on = Math.abs(s * bl.i[n]);
+        pl.em = 0.85 * on * aOn;
+        pl.emc = PHRGB[n];
+      }
+    for (const pl of hall.polys)
+      if (pl.tag >= 10) {
+        pl.em = 0.9 * hallSoft(th, pl.tag - 10) * aHs;
+        pl.emc = [255, 255, 255];
+      }
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(90, PAT, 900, panelH, 28);
+    ctx.clip();
+    const gc = screenOf([0, 0, 0.2]),
+      sc0 = cam.F / cam.dist;
+    const halo = ctx.createRadialGradient(gc[0], gc[1], 30, gc[0], gc[1], 3.4 * sc0);
+    halo.addColorStop(0, "rgba(176,38,255,0.20)");
+    halo.addColorStop(0.55, "rgba(0,136,255,0.07)");
+    halo.addColorStop(1, "rgba(176,38,255,0)");
+    ctx.fillStyle = halo;
+    ctx.fillRect(90, PAT, 900, panelH);
+    const gs = screenOf([0, -2.35, 0.2]);
+    ctx.save();
+    ctx.translate(gs[0], gs[1]);
+    ctx.scale(1, 0.16);
+    const sh = ctx.createRadialGradient(0, 0, 10, 0, 0, 2.3 * sc0);
+    sh.addColorStop(0, "rgba(0,0,0,0.55)");
+    sh.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = sh;
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.3 * sc0, 0, 2 * Math.PI);
+    ctx.fill();
+    ctx.restore();
+    drawParts([bHouse, stator, hall, bRotor, rotor, bBrush]);
+    // ---- the brushed motor: where a gap of the commutator passes under a brush the current is cut: an arc, rays and embers
+    if (aBrushed > 0.01) {
+      const pu = thetaUnwrapped(t) - 180,
+        w = Math.max(20, (thetaUnwrapped(t + 0.01) - thetaUnwrapped(t)) / 0.01); // degrees per second
+      [90, 270].forEach((b) => {
+        const cp = [0, 0.43 * Math.sin(b * DEG), 0.88],
+          p0 = screenOf(cp);
+        for (let k = 0; k < 6; k++) {
+          const gu = pu + 60 * k + 60 - b,
+            mm = Math.round(gu / 360),
+            s = gu - 360 * mm,
+            age = s / w; // seconds since the gap left the brush (negative: it is about to)
+          const id = k * 1000 + mm * 7 + (b === 90 ? 0 : 3);
+          const core = Math.max(0, 1 - Math.abs(age) / 0.07);
+          if (core > 0.02) {
+            const gl = ctx.createRadialGradient(p0[0], p0[1], 4, p0[0], p0[1], 170);
+            gl.addColorStop(0, `rgba(255,120,120,${(0.35 * core * aBrushed).toFixed(3)})`);
+            gl.addColorStop(1, "rgba(255,0,68,0)");
+            ctx.fillStyle = gl;
+            ctx.fillRect(p0[0] - 170, p0[1] - 170, 340, 340);
+            dot(p0[0], p0[1], 20 * core, WHITE, core * aBrushed, 40);
+            dot(p0[0], p0[1], 46 * core, RED, 0.6 * core * aBrushed, 54);
+            // the arc across the gap
+            const q = screenOf([0.22 * (b === 90 ? 1 : -1), 0.43 * Math.sin(b * DEG), 0.9]);
+            line([p0, q], WHITE, 3, core * aBrushed, 12);
+          }
+          if (age > -0.02 && age < 0.75) {
+            for (let j = 0; j < 22; j++) {
+              const hsh = Math.sin((id * 12.9898 + j * 78.233) * 43758.5453),
+                h2 = Math.sin((id * 4.1414 + j * 19.19) * 24634.6345),
+                ang = (hsh - Math.floor(hsh)) * 2 * Math.PI,
+                sp = 220 + 520 * (h2 - Math.floor(h2)),
+                tt = Math.max(0, age),
+                x1 = p0[0] + Math.cos(ang) * sp * tt,
+                y1 = p0[1] + Math.sin(ang) * sp * tt + 520 * tt * tt;
+              const tp = Math.max(0, tt - 0.035),
+                x0 = p0[0] + Math.cos(ang) * sp * tp,
+                y0 = p0[1] + Math.sin(ang) * sp * tp + 520 * tp * tp;
+              const fade = Math.pow(clamp01(1 - tt / 0.75), 1.2) * aBrushed;
+              line(
+                [
+                  [x0, y0],
+                  [x1, y1],
+                ],
+                tt < 0.22 ? WHITE : RED,
+                4.2 * (1 - tt),
+                fade,
+                14,
+              );
+              if (j % 2 === 0) dot(x1, y1, 3.6 * (1 - tt), WHITE, fade, 12);
+            }
+          }
+        }
+      });
+      // the current path: in at the + brush, across the commutator, out at the - brush
+      const aCur2 = aBrushed * smooth((t - 0.6) / 0.5) * (1 - smooth((t - (T.st[1] - 0.3)) / 0.3));
+      if (aCur2 > 0.01) {
+        const path = [
+          screenOf([0, 1.25, 0.9]),
+          screenOf([0, 0.92, 0.9]),
+          screenOf([0, 0.5, 1.18]),
+          screenOf([0, -0.5, 1.18]),
+          screenOf([0, -0.92, 0.9]),
+          screenOf([0, -1.25, 0.9]),
+        ];
+        ctx.save();
+        ctx.setLineDash([12, 10]);
+        ctx.lineDashOffset = -t * 90;
+        line(path, RED, 4, 0.9 * aCur2, 10, [12, 10]);
+        ctx.restore();
+      }
+    }
+    // ---- the stator field (white) is the sum of the phase axes weighted by the currents; the rotor's north pole is the red arrow
+    let vx = 0,
+      vy = 0;
+    for (let n = 0; n < 3; n++) {
+      vx += bl.i[n] * Math.cos(120 * n * DEG);
+      vy += bl.i[n] * Math.sin(120 * n * DEG);
+    }
+    const m = Math.atan2(vy, vx) / DEG,
+      len = (1.5 * Math.hypot(vx, vy)) / 1.7321;
+    const aArrow = aOn * pr.al;
+    if (aArrow > 0.01) {
+      const z = 1.0 + ps.dz * 0,
+        o = screenOf([0, 0, z]);
+      const tip = screenOf([len * Math.cos(m * DEG), len * Math.sin(m * DEG), z]);
+      line([o, tip], WHITE, 7, aArrow, 16);
+      arrowHead(tip[0], tip[1], Math.atan2(tip[1] - o[1], tip[0] - o[0]), WHITE, aArrow, 15);
+      const rtip = screenOf([1.0 * Math.cos(phi * DEG), 1.0 * Math.sin(phi * DEG), z]);
+      line([o, rtip], RED, 5, aArrow * 0.9, 10);
+      arrowHead(
+        rtip[0],
+        rtip[1],
+        Math.atan2(rtip[1] - o[1], rtip[0] - o[0]),
+        RED,
+        aArrow * 0.9,
+        11,
+      );
+    }
+    ctx.restore();
+    // ---- annotations
+    const aS1 = box(t, 0.7, T.st[1], 0.4, 0.3),
+      aS2 = box(t, T.asm[1] + 0.3, T.sw[2] - 0.1, 0.4, 0.3),
+      aS4 = box(t, T.sw[3] + 0.1, T.st[4], 0.4, 0.3);
+    annotate("l3brush", [0, 0.88, 0.9], [150, -70], aS1);
+    annotate("l3comm", [0.36, -0.1, 1.15], [-150, 80], aS1);
+    annotate("l3stator", pol(1.32, 60, 0.88), [170, -90], aS2);
+    annotate("l3rotor", pol(0.8, -50, 0.64), [-185, 92], aS2);
+    annotate("l3hall", pol(1.3, 150, 0.84), [-170, -80], aS4);
+    const aNS = smooth((t - T.asm[2] - 0.3) / 0.4);
+    tagLabel(
+      "lNp",
+      [0.62 * Math.cos(phi * DEG), 0.62 * Math.sin(phi * DEG), 0.7 + rotor.off[2]],
+      aNS,
+    );
+    tagLabel(
+      "lSp",
+      [0.62 * Math.cos((phi + 180) * DEG), 0.62 * Math.sin((phi + 180) * DEG), 0.7 + rotor.off[2]],
+      aNS,
+    );
+    // ---- the colours around the poles, explained: poles of the brushed motor, phase letters and N / S polarity of every stator pole
+    const badge = (id, world, color, al, r) => {
+      const p = screenOf(world);
+      if (al > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = al;
+        ctx.fillStyle = color;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 16;
+        ctx.beginPath();
+        ctx.arc(p[0], p[1], r, 0, 2 * Math.PI);
+        ctx.fill();
+        ctx.strokeStyle = WHITE;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+      tagLabel(id, world, al);
+    };
+    const aMag = box(t, 0.8, T.st[1], 0.4, 0.3);
+    badge("lmN", [1.34, 0, 0.8], RED, aMag, 19);
+    badge("lmS", [-1.34, 0, 0.8], BLUE, aMag, 19);
+    badge("lbp", [0, 1.32, 0.95], RED, aMag, 17);
+    badge("lbm", [0, -1.32, 0.95], BLUE, aMag, 17);
+    const aLet = smooth((t - T.asm[2] - 0.2) / 0.4);
+    for (let k = 0; k < 6; k++) {
+      const [n, s] = TOOTH[k],
+        pl = s * bl.i[n],
+        a = 60 * k;
+      const lp = screenOf(pol(2.38, a, 0.3 + ps.dz)),
+        inside =
+          lp[0] > 115 &&
+          lp[0] < 960 &&
+          lp[1] > PAT + 28 &&
+          lp[1] < PAT + panelH - 28 &&
+          !(lp[1] < PAT + 100 && lp[0] < 740) &&
+          !(lp[1] < PAT + 70 && lp[0] > 640);
+      tagLabel("lt" + k, pol(2.38, a, 0.3 + ps.dz), inside ? aLet : 0);
+      const front = pol(1.32, a, 0.97 + ps.dz);
+      badge("lpn" + k, front, RED, clamp01((pl - 0.15) / 0.6) * aOn * aLet, 17);
+      badge("lps" + k, front, BLUE, clamp01((-pl - 0.15) / 0.6) * aOn * aLet, 17);
+    }
+    // the legend of the colours (phases, glow, poles)
+    const aLeg = smooth((t - T.sw[2]) / 0.5);
+    [
+      ["lgA", 130, 366, PHC[0]],
+      ["lgB", 280, 366, PHC[1]],
+      ["lgC", 430, 366, PHC[2]],
+      ["lgG", 132, 398, WHITE],
+      ["lgN", 438, 398, RED],
+      ["lgS", 588, 398, BLUE],
+    ].forEach(([id, x, y, c]) => {
+      setOp(id, aLeg);
+      dot(x, y, id === "lgG" ? 8 : 9, c, aLeg, id === "lgG" ? 18 : 10);
+    });
+  }
+
+  // ================================================================ the 2D insets
+  const X0 = PLOT.x0,
+    PW = PLOT.w,
+    Y0 = PLOT.y0,
+    K = PLOT.k;
+  const xU = (u) => X0 + (PW * u) / 360;
+  function drawWaves(t, th, D, bl, aLow) {
+    const aCur = box(t, T.sw[2], T.sw[3], 0.4, 0.3) * aLow;
+    const aHall = box(t, T.sw[3], T.sw[4], 0.3, 0.3) * aLow;
+    const aEmf = smooth((t - T.sw[4]) / 0.4) * aLow;
+    seg(X0, Y0, X0 + PW, Y0, WHITE, 2, 0.3 * Math.max(aCur, aHall, aEmf));
+    const U = [];
+    for (let u = 0; u <= 360; u += 3) U.push(u);
+    if (aCur > 0.001)
+      for (let n = 0; n < 3; n++)
+        line(
+          U.map((u) => [xU(u), Y0 - K * BLDC.currents(30 + u + 0.01, 1)[n] + (n - 1) * 2.5]),
+          PHC[n],
+          4,
+          aCur,
+          8,
+        );
+    if (aHall > 0.001)
+      for (let n = 0; n < 3; n++) {
+        const yb = Y0 - 26 + n * 26;
+        line(
+          U.map((u) => [xU(u), yb - 17 * BLDC.hall(30 + u + 0.01)[n]]),
+          PHC[n],
+          4,
+          aHall,
+          8,
+        );
+        seg(X0, yb, X0 + PW, yb, WHITE, 1, 0.15 * aHall);
+      }
+    const ratio = BLDC.steadyW(D) / BLDC.steadyW(1);
+    if (aEmf > 0.001) {
+      for (let n = 0; n < 3; n++)
+        line(
+          U.map((u) => [xU(u), Y0 - 48 * ratio * BLDC.emf(n, 30 + u)]),
+          PHC[n],
+          4,
+          aEmf,
+          8,
+        );
+      line(
+        U.map((u) => [xU(u), Y0 - 30 * BLDC.currents(30 + u + 0.01, 1)[0]]),
+        WHITE,
+        3,
+        0.9 * aEmf,
+        6,
+        [9, 6],
+      );
+    }
+    const swA = Math.max(aCur, aHall, aEmf);
+    [0, 1, 2].forEach((n) => seg(562 + 18 * n, 1010, 575 + 18 * n, 1010, PHC[n], 4, swA));
+    const u = (((th - 30) % 360) + 360) % 360,
+      xc = xU(u);
+    seg(xc, PB2[1] + 14, xc, PB2[1] + PB2[3] - 14, WHITE, 2, 0.4 * Math.max(swA, 0));
+    for (let n = 0; n < 3; n++) {
+      if (aEmf > 0.001) dot(xc, Y0 - 48 * ratio * BLDC.emf(n, th), 5, PHC[n], aEmf, 10);
+      if (aCur > 0.001) dot(xc, Y0 - K * bl.i[n] + (n - 1) * 2.5, 5, PHC[n], aCur, 10);
+    }
+    setOp("lLegCur", aCur);
+    setOp("lLegHall", aHall);
+    setOp("lLegEmf", aEmf);
+  }
+  function drawBridge(bl, a) {
+    setOp("lrp", a);
+    setOp("lrn", a);
+    ["lla", "llb", "llc"].forEach((id) => setOp(id, a));
+    if (a <= 0.001) return;
+    gA = a;
+    seg(135, BR.top, 430, BR.top, WHITE, 3, 0.7);
+    seg(150, BR.top - 16, 150, BR.top, WHITE, 3, 0.7);
+    seg(130, BR.top - 16, 170, BR.top - 16, WHITE, 3, 0.7);
+    seg(135, BR.bot, 430, BR.bot, WHITE, 3, 0.7);
+    seg(150, BR.bot, 150, BR.bot + 14, WHITE, 3, 0.7);
+    seg(130, BR.bot + 14, 170, BR.bot + 14, WHITE, 3, 0.7);
+    BR.xs.forEach((x, n) => {
+      const up = clamp01(bl.i[n]),
+        lo = clamp01(-bl.i[n]);
+      const sw = (cy, on) => {
+        ctx.save();
+        ctx.globalAlpha = gA * (0.35 * (1 - on));
+        ctx.strokeStyle = WHITE;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x - 16, cy - 18, 32, 36);
+        ctx.globalAlpha = gA * on;
+        ctx.fillStyle = PHC[n];
+        ctx.shadowColor = PHC[n];
+        ctx.shadowBlur = 16;
+        ctx.fillRect(x - 16, cy - 18, 32, 36);
+        ctx.restore();
+      };
+      const wire = (y0, y1, on) => {
+        seg(x, y0, x, y1, WHITE, 3, 0.35);
+        seg(x, y0, x, y1, PHC[n], 3, on);
+      };
+      wire(BR.top, 1058, up);
+      sw(1076, up);
+      wire(1094, 1122, up);
+      wire(1122, 1148, lo);
+      sw(1166, lo);
+      wire(1184, BR.bot, lo);
+      dot(x, 1122, 6, up + lo > 0.2 ? PHC[n] : WHITE, up + lo > 0.2 ? 1 : 0.5, 10);
+    });
+    gA = 1;
+  }
+  function drawKV(D, a) {
+    setOp("lKV1", a);
+    setOp("lKV2", a);
+    if (a <= 0.001) return;
+    const sx = 330,
+      k = 6.5,
+      vin = D * BLDC.VDC,
+      ir = BLDC.steadyI * BLDC.RLL,
+      ke = vin - ir;
+    rect(sx, 1072, vin * k, 26, RED, 0.95 * a, 12);
+    rect(sx, 1127, ke * k, 26, BLUE, 0.95 * a, 12);
+    rect(sx + ke * k, 1127, ir * k, 26, WHITE, 0.95 * a, 8);
+    seg(sx + vin * k, 1062, sx + vin * k, 1165, WHITE, 2, 0.4 * a, 0, [6, 5]);
+  }
+
+  function drawLock(t) {
+    const u = t - T.lock;
+    if (u < 0 || u > 1.3) return;
+    const cx = 540,
+      cy = 790;
+    if (u < 0.5) {
+      const g = ctx.createRadialGradient(cx, cy, 20, cx, cy, 700);
+      g.addColorStop(0, "rgba(176,38,255," + (0.3 * (1 - u / 0.5)).toFixed(3) + ")");
+      g.addColorStop(1, "rgba(176,38,255,0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 1080, 1920);
+    }
+    if (u < 0.6) {
+      const x = 90 + 900 * easeOut(u / 0.55);
+      ctx.save();
+      ctx.globalAlpha = 1 - smooth((u - 0.45) / 0.15);
+      ctx.shadowColor = PURPLE;
+      ctx.shadowBlur = 22;
+      ctx.beginPath();
+      ctx.moveTo(x, 330);
+      ctx.lineTo(x, 1230);
+      ctx.strokeStyle = PURPLE;
+      ctx.lineWidth = 7;
+      ctx.lineCap = "round";
+      ctx.stroke();
+      ctx.restore();
+    }
+    [
+      [90, 330],
+      [990, 330],
+      [90, 1230],
+      [990, 1230],
+    ].forEach(([x, y], i) => {
+      const v = clamp01((u - 0.1 - i * 0.05) / 0.5);
+      if (v <= 0 || v >= 1) return;
+      const r = 20 * Math.sin(Math.PI * v) + 4;
+      ctx.save();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 4;
+      ctx.lineCap = "round";
+      ctx.shadowColor = "#fff";
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(x - r, y);
+      ctx.lineTo(x + r, y);
+      ctx.moveTo(x, y - r);
+      ctx.lineTo(x, y + r);
+      ctx.stroke();
+      ctx.restore();
+    });
+    [
+      [PURPLE, 660, 0, 0.7],
+      [RED, 520, 0.1, 0.6],
+    ].forEach(([c, R, d0, dur]) => {
+      const v = clamp01((u - d0) / dur);
+      if (v <= 0 || v >= 1) return;
+      ctx.save();
+      ctx.globalAlpha = 1 - v;
+      ctx.strokeStyle = c;
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 10 + R * easeOut(v), 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+    });
+    CFG.spark.forEach((sp, i) => {
+      const v = clamp01((u - 0.05) / 0.8);
+      if (v <= 0 || v >= 1) return;
+      ctx.save();
+      ctx.globalAlpha = 1 - v;
+      ctx.fillStyle = i % 3 === 0 ? RED : i % 3 === 1 ? PURPLE : "#fff";
+      ctx.beginPath();
+      ctx.arc(
+        cx + Math.cos(sp.a) * sp.d * easeOut(v),
+        cy + Math.sin(sp.a) * sp.d * easeOut(v),
+        sp.r,
+        0,
+        2 * Math.PI,
+      );
+      ctx.fill();
+      ctx.restore();
+    });
+  }
+
+  function draw(t) {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, 1080, 1920);
+    const D = BLDC.Dat(t),
+      th = thetaDeg(t),
+      bl = blendCur(th);
+    // the lower panels slide in when the electronics are introduced; the 3D panel gives them room
+    const aLow = smooth((t - T.st[2]) / 0.5);
+    const panelH = 640 + (1 - aLow) * 260;
+    panel(90, PAT, 900, panelH, 1);
+    panel(PB1[0], PB1[1], PB1[2], PB1[3], aLow);
+    panel(PB2[0], PB2[1], PB2[2], PB2[3], aLow);
+    setCam(t, PAT + panelH / 2);
+    drawScene(t, th, bl, aLow, panelH);
+    drawWaves(t, th, D, bl, aLow);
+    const aBridge = box(t, T.sw[2], T.st[4], 0.4, 0.3) * aLow;
+    const aKV = smooth((t - T.sw[4]) / 0.4) * aLow;
+    drawBridge(bl, aBridge);
+    drawKV(D, aKV);
+    drawLock(t);
+  }
+
+  window.__SCHED = T;
+  window.__draw = draw;
+  window.__timelines = window.__timelines || {};
+  window.__timelines["main"] = tl;
+  window.addEventListener("hf-seek", (ev) => draw(ev.detail.time));
+  draw(0);
+})();
+
+</script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+Convolve a box with itself 3 times and watch what happens. 📦
+
+Flip it, slide it, add up the overlap: box → triangle → quadratic → a near-perfect bell curve. The dashed Gaussian has the same variance (n/12), and the gap shrinks every pass. That is the central limit theorem, drawn.
+
+Why does the bell curve show up everywhere? 👇
+
+#signalprocessing #convolution #centrallimittheorem #engineering #mechatronics

@@ -1,0 +1,9 @@
+Count the non-touching loops. 🔁
+
+A cascade with three self-loops: L1 = −1, L2 = −2, L3 = −3. No two share a node, so every pair and the triple count:
+Δ = 1 − ΣL + ΣLiLj − L1L2L3 = 1 + 6 + 11 + 6 = 24.
+With forward gain P = 12, T = P/Δ = 1/2.
+
+How many non-touching pairs would there be if L2 and L3 shared a node? 👇
+
+#controlsystems #masonsrule #signalflowgraph #engineering #mechatronics
