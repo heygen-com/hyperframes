@@ -97,8 +97,12 @@ async function idleStudio() {
   const options = { projectDir: dir, historyRoot };
   const kept = createHeldHistory(options);
   cleanup.push(() => kept.close());
-  const startHost = () =>
-    render(dir, { history: () => kept.get(), historyState: () => kept.state() });
+  const startHost = async () => {
+    const host = await render(dir, { history: () => kept.get(), historyState: () => kept.state() });
+    // The initial canUndo is false even before the first read starts the polling interval.
+    await vi.waitFor(() => expect(host.hook().loaded).toBe(true));
+    return host;
+  };
   return { options, kept, startHost };
 }
 
