@@ -1,6 +1,6 @@
 import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
-import { lstat, mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
+import { mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
 import { pinProjectRecord } from "../helpers/safePath.js";
 import { fileTimeOf, statOf } from "./trackedFiles.js";
 
@@ -14,11 +14,9 @@ function recordPath(projectDir: string, relativePath: string): string | null {
   return pinProjectRecord(projectDir, relativePath) === own ? own : null;
 }
 
-/** A new file at `path`; none where a link or a folder stands there, and a link is never followed. */
-async function freshFile(path: string): Promise<FileHandle | null> {
+/** A new file at `path`: what stands there, a link included, is removed and never followed, and a folder there fails the call. */
+async function freshFile(path: string): Promise<FileHandle> {
   await mkdir(dirname(path), { recursive: true });
-  const found = await lstat(path).catch(() => undefined);
-  if (found && !found.isFile()) return null;
   await rm(path, { force: true });
   return open(path, "wx");
 }
@@ -26,7 +24,6 @@ async function freshFile(path: string): Promise<FileHandle | null> {
 async function stampThenStat(clock: string, absPath: string): Promise<[Stats, Stats] | null> {
   try {
     const handle = await freshFile(clock);
-    if (!handle) return null;
     try {
       await handle.writeFile(`${process.pid} ${performance.now()}`);
     } finally {
@@ -45,7 +42,6 @@ const AN_HOUR_MS = 3_600_000;
 /** True where a same-size write through an open file moves its modification and change times at once, and putting the modification time back leaves the change time where it is. */
 async function datesWritesPromptly(probe: string): Promise<boolean> {
   const handle = await freshFile(probe);
-  if (!handle) return false;
   try {
     await handle.write("a", 0);
     const first = await stat(probe);
