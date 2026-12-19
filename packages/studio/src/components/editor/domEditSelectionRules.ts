@@ -122,11 +122,9 @@ export function timelineElementLookup(
         ? `[data-composition-id="${escapedElementId}"]`
         : undefined);
 
-  const hostHfId = compositionSource ? element.hfId : undefined;
   const target =
-    selector || element.domId || hostHfId
+    selector || element.domId
       ? {
-          hfId: hostHfId,
           id: element.domId ?? undefined,
           selector,
           selectorIndex: element.selectorIndex,

@@ -925,42 +925,6 @@ describe("resolveDomEditSelection", () => {
     ).toBe("scene");
   });
 
-  it("finds the host a timeline row came from when two hosts of one scene have no id", () => {
-    const document = createDocument(`
-      <div data-hf-id="hf-a" data-composition-id="scene" data-composition-file="compositions/scene.html"></div>
-      <div data-hf-id="hf-b" data-composition-id="scene" data-composition-file="compositions/scene.html"></div>
-    `);
-
-    expect(
-      findElementForTimelineElement(
-        document,
-        { id: "scene", hfId: "hf-b", compositionSrc: "compositions/scene.html" },
-        { activeCompositionPath: null, isMasterView: true },
-      )?.getAttribute("data-hf-id"),
-    ).toBe("hf-b");
-  });
-
-  it("finds a clip in the second use of a scene by its index, though both uses share its hf-id", () => {
-    const document = createDocument(`
-      <div data-composition-file="compositions/card.html"><p class="t" data-hf-id="hf-t">one</p></div>
-      <div data-composition-file="compositions/card.html"><p class="t" data-hf-id="hf-t">two</p></div>
-    `);
-
-    expect(
-      findElementForTimelineElement(
-        document,
-        {
-          id: "t",
-          hfId: "hf-t",
-          selector: ".t",
-          selectorIndex: 1,
-          sourceFile: "compositions/card.html",
-        },
-        { activeCompositionPath: null, isMasterView: true },
-      )?.textContent,
-    ).toBe("two");
-  });
-
   it("resolves generated timeline ids without throwing", () => {
     const document = createDocument(`
       <div data-composition-id="hook">

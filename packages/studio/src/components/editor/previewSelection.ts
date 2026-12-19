@@ -100,7 +100,6 @@ const GESTURE_START_ATTRS = [
   STUDIO_ORIGINAL_TRANSLATE_ATTR,
   STUDIO_ORIGINAL_INLINE_TRANSLATE_ATTR,
 ];
-const ATTRS_SAVES_NAME_IT_BY = ["data-hf-id"];
 const standIns = new WeakMap<EditingPortClient, Map<string, HTMLElement>>();
 const savedOnStandIn = new WeakMap<Element, Set<string>>();
 
@@ -135,7 +134,7 @@ export function standInFor(iframe: HTMLIFrameElement, element: PreviewElement): 
       const value = element.inlineStyles[name];
       if (value && !mayBeCut(value)) standIn.style.setProperty(name, value);
     }
-    for (const name of [...GESTURE_START_ATTRS, ...ATTRS_SAVES_NAME_IT_BY]) {
+    for (const name of GESTURE_START_ATTRS) {
       const value = attr(element, name);
       if (value !== null && !mayBeCut(value)) standIn.setAttribute(name, value);
     }

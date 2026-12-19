@@ -139,7 +139,6 @@ export interface DomEditViewport {
 
 export interface TimelineElementDomTarget {
   id?: string;
-  hfId?: string;
   domId?: string;
   selector?: string;
   selectorIndex?: number;

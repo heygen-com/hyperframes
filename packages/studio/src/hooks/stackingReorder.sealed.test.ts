@@ -137,24 +137,20 @@ it("puts a sealed restack back when its save fails", async () => {
   watch.disconnect();
 });
 
-it("reads and restacks a scene's host in a sealed preview, each of two uses of one scene by its own host", async () => {
-  const host = (hfId: string, z: number) =>
-    `<div data-hf-id="${hfId}" data-composition-id="morning" data-composition-src="compositions/morning.html" data-composition-file="compositions/morning.html" style="position: absolute; z-index: ${z}"></div>`;
-  document.body.innerHTML = `<div data-composition-id="main">${host("hf-a", 4)}${host("hf-b", 7)}</div>`;
-  const scene = (hfId: string): TimelineElement => ({
+it("reads and restacks a scene's host in a sealed preview", async () => {
+  document.body.innerHTML = `<div data-composition-id="main"><div id="morning" data-composition-id="morning" data-composition-src="compositions/morning.html" data-composition-file="compositions/morning.html" style="position: absolute; z-index: 4"></div></div>`;
+  const scene: TimelineElement = {
     ...clip("morning", 0, 0),
-    key: `index.html#${hfId}`,
-    hfId,
-    domId: undefined,
+    key: "index.html#morning",
     kind: "composition",
     compositionSrc: "compositions/morning.html",
-  });
+  };
   const commit = vi.fn<TimelineZIndexReorderCommit>(async () => undefined);
   const iframe = sealedPreviewFrame().iframe;
   let sync!: ReturnType<typeof useTimelineStackingSync>;
   function Harness() {
     sync = useTimelineStackingSync({
-      expandedElementsRef: { current: [scene("hf-a"), scene("hf-b")] },
+      expandedElementsRef: { current: [scene] },
       previewIframeRef: { current: iframe },
       onZIndexReorder: commit,
     });
@@ -163,14 +159,12 @@ it("reads and restacks a scene's host in a sealed preview, each of two uses of o
   const root = mountReactHarness(createElement(Harness));
   unmounts.push(() => root.unmount());
 
-  await expect(sync.readClipZIndex(scene("hf-a"))).resolves.toBe(4);
-  await expect(sync.readClipZIndex(scene("hf-b"))).resolves.toBe(7);
+  await expect(sync.readClipZIndex(scene)).resolves.toBe(4);
   await act(() =>
-    sync.applyStackingPatches([{ key: "index.html#hf-b", zIndex: 8 }], "clip-lane-move:2"),
+    sync.applyStackingPatches([{ key: "index.html#morning", zIndex: 5 }], "clip-lane-move:2"),
   );
   expect(commit).toHaveBeenCalledOnce();
   expect(commit.mock.calls[0]![0]).toMatchObject([
-    { zIndex: 8, key: "index.html#hf-b", sourceFile: "index.html" },
+    { zIndex: 5, id: "morning", key: "index.html#morning", sourceFile: "index.html" },
   ]);
-  expect(commit.mock.calls[0]![0][0]!.element.getAttribute("data-hf-id")).toBe("hf-b");
 });
