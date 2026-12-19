@@ -666,7 +666,8 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
   });
 
   it("ignores playback keys while a native dialog is open", () => {
-    const document = stubStudioDocument(`<dialog open></dialog>`);
+    const document = stubStudioDocument(`<dialog></dialog>`);
+    document.querySelector("dialog")!.showModal();
     for (const code of ["Space", "KeyL", "KeyM"]) {
       expect(
         shouldIgnorePlaybackShortcutEvent(mockKeyboardEvent(code, { target: document.body })),
@@ -677,6 +678,7 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
   it("keeps playback keys for dialogs that are hidden, inert or not modal", () => {
     for (const markup of [
       `<dialog></dialog>`,
+      `<dialog open></dialog>`,
       `<div role="dialog" aria-modal="true" hidden></div>`,
       `<div inert><div role="dialog" aria-modal="true"></div></div>`,
       `<div role="dialog"></div>`,
@@ -707,7 +709,8 @@ describe("shouldIgnorePlaybackShortcutEvent while a modal dialog is open", () =>
   });
 
   it("counts a native dialog over fullscreen, which the browser draws above it", () => {
-    const document = stubStudioDocument(`<div id="stage"></div><dialog open></dialog>`);
+    const document = stubStudioDocument(`<div id="stage"></div><dialog></dialog>`);
+    document.querySelector("dialog")!.showModal();
     Object.defineProperty(document, "fullscreenElement", {
       configurable: true,
       value: document.getElementById("stage"),

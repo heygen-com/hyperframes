@@ -102,7 +102,7 @@ describe("SnapToolbar keyboard shortcuts", () => {
   it("does not toggle snap while a dialog is open", () => {
     const { root } = renderToolbar();
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
     const pressS = () =>
       act(() => {
         document.dispatchEvent(

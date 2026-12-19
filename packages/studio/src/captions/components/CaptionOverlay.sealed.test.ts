@@ -290,7 +290,7 @@ it("leaves a caption's selection and position to an open dialog", async () => {
   const press = (key: string) =>
     act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key })));
   const dialog = document.body.appendChild(document.createElement("dialog"));
-  dialog.setAttribute("open", "");
+  dialog.showModal();
   try {
     press("Escape");
     expect(selected()).toBe(1);

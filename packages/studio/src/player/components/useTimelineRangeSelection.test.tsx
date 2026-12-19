@@ -303,7 +303,7 @@ describe("useTimelineRangeSelection", () => {
     const escape = () =>
       act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
 
     try {
       escape();

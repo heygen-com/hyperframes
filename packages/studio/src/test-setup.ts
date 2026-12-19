@@ -1,3 +1,4 @@
+import { Element as DomElement, HTMLDialogElement } from "happy-dom";
 import { allowPortStandInsForTests } from "../../core/src/runtime/runtimePort";
 
 if (typeof globalThis.CSS === "undefined") {
@@ -18,3 +19,16 @@ if (typeof globalThis.confirm !== "function") {
 (globalThis as Record<string, unknown>).BASE_UI_ANIMATIONS_DISABLED = true;
 
 allowPortStandInsForTests();
+
+// happy-dom answers `:modal` false for every dialog; a browser answers true for one shown with showModal().
+const shownModal = new WeakSet<object>();
+const { showModal } = HTMLDialogElement.prototype;
+HTMLDialogElement.prototype.showModal = function (this: HTMLDialogElement) {
+  showModal.call(this);
+  shownModal.add(this);
+};
+const { matches } = DomElement.prototype;
+DomElement.prototype.matches = function (this: DomElement, selector: string) {
+  if (selector !== ":modal") return matches.call(this, selector);
+  return shownModal.has(this) && this.hasAttribute("open");
+};

@@ -223,7 +223,7 @@ describe("useAutomationSelectionKeyboard", () => {
       .setAutomationSelection(wholeAxis({ elementKey: "bgm", target: "volume", t0: 1, t1: 3 }));
     const { onCommit } = setup({});
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
     try {
       key("Delete");
     } finally {

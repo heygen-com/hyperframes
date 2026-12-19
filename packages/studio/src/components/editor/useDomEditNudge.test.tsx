@@ -348,7 +348,7 @@ describe("useDomEditNudge carries the route its press chose", () => {
         vi.advanceTimersByTime(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS + 10);
       });
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
     try {
       press();
       dialog.remove();

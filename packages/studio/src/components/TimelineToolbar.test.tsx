@@ -234,7 +234,7 @@ describe("TimelineToolbar snap key", () => {
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
 
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
     try {
       pressN(document.body);
     } finally {

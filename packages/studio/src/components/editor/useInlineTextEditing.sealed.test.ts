@@ -109,7 +109,7 @@ it("leaves Enter to an open dialog, when the host takes presses", async () => {
     return event.defaultPrevented;
   };
   const dialog = document.body.appendChild(document.createElement("dialog"));
-  dialog.setAttribute("open", "");
+  dialog.showModal();
   try {
     expect(enter()).toBe(false);
   } finally {

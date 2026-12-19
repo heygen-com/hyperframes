@@ -104,7 +104,7 @@ describe("keyframe shortcuts", () => {
   it("leaves K alone while a dialog is open", () => {
     const onAddKeyframe = mountKeyframeKeyboard(true);
     const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.setAttribute("open", "");
+    dialog.showModal();
     try {
       press("k");
     } finally {
