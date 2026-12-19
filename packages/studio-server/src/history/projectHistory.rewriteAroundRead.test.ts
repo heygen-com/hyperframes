@@ -205,21 +205,31 @@ it("an undo does not take a small video's arrival back when it is rewritten whil
 });
 
 describe.each([
-  ["as it dates them", 0, true],
+  ["as it dates them", 0, !process.env.HF_TEST_TMP_BASE],
   ["rounded to 2 s steps, as exFAT writes through an open file", 2000, false],
-])("the proof of a read on file times %s", (_, stepMs, proven) => {
+])("the proof of a read on file times %s", (_, stepMs, mustBeMade) => {
   beforeEach(() => void (drive.stepMs = stepMs));
 
-  it(proven ? "is handed to the next process" : "is not made", async () => {
-    const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
-    const video = join(first.projectDir, "take.mp4");
-    writeFileSync(video, Buffer.alloc(SIZE, 4));
-    await vi.waitFor(async () => {
-      await first.history.checkpoint();
-      expect(readOf(first.historyRoot, "take.mp4") !== undefined).toBe(proven);
-    });
-    expect(named(first.history, "take.mp4")).toBe(onDisk(video));
-  });
+  it(
+    mustBeMade
+      ? "is handed to the next process"
+      : stepMs
+        ? "is not made"
+        : "is handed on only if the drive's own times earn it",
+    async () => {
+      const first = await project({ "take.mp4": Buffer.alloc(SIZE, 1) }, OPTIONS);
+      const video = join(first.projectDir, "take.mp4");
+      writeFileSync(video, Buffer.alloc(SIZE, 4));
+      await vi.waitFor(async () => {
+        await first.history.checkpoint();
+        expect(named(first.history, "take.mp4")).toBe(onDisk(video));
+      });
+      const handedOn = readOf(first.historyRoot, "take.mp4");
+      if (mustBeMade) expect(handedOn).toBeDefined();
+      if (!stepMs && handedOn) expect(handedOn).toBe(statOf(statSync(video)));
+      if (stepMs) expect(handedOn).toBeUndefined();
+    },
+  );
 });
 
 it("a rewrite right after the read, with the old modification time put back, is read again", async () => {
