@@ -3,9 +3,20 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { extractAllVideoFrames, parseVideoElements } from "@hyperframes/engine";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeVideoFrameCoverage, isVideoFrameCoverageError } from "./videoFrameCoverage.js";
 import { assertVideoFrameCoverageNamingDecodeStops } from "./videoSourceDecodeStop.js";
+
+const straightReads = vi.hoisted(() => [] as string[][]);
+
+vi.mock("@hyperframes/engine", async (importOriginal) => {
+  const engine = await importOriginal<typeof import("@hyperframes/engine")>();
+  const runFfmpeg: typeof engine.runFfmpeg = (args, ...rest) => {
+    straightReads.push([...args]);
+    return engine.runFfmpeg(args, ...rest);
+  };
+  return { ...engine, runFfmpeg };
+});
 
 const FPS = 30;
 const THRESHOLD = 0.95;
@@ -137,6 +148,20 @@ describe("assertVideoFrameCoverageNamingDecodeStops", () => {
     expect(String(failure)).toMatch(
       /Video "clip" stops playing at [78]\.\d s of its 12\.0 s \(2\d\d of 300 frames delivered\): the file is damaged after that point\. Re-export or re-upload it\.$/,
     );
+  }, 120_000);
+
+  // Guards: the read past the stop opening the source with formats the frame extraction does not read.
+  it("reads past the stop with the same input formats the frame extraction reads", async () => {
+    straightReads.length = 0;
+    await gateFor("stops-late.mp4").catch(() => undefined);
+    expect(straightReads).toHaveLength(1);
+    const [read] = straightReads;
+    const source = join(assets, "stops-late.mp4");
+    const formats = read!.indexOf("-format_whitelist");
+    expect(formats).toBeGreaterThan(-1);
+    expect(read![formats + 1]!.split(",")).not.toContain("lavfi");
+    expect(formats).toBeLessThan(read!.indexOf(source));
+    expect(read![read!.indexOf(source) - 1]).toBe("-i");
   }, 120_000);
 
   // Guards: a clip at or under the share a fresh extraction re-measures and passes being failed for good.

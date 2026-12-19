@@ -1,3 +1,4 @@
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import {
   MAX_PAGE_BYTES,
   readBoundedText,
@@ -256,7 +257,7 @@ function* stampFile(filePath: string): Pass<string | null> {
       yield { kind: "replace", path: filePath, expected: html, content: normalized, mode };
     return normalized;
   } catch (err) {
-    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", err);
+    console.warn("[hyperframes] stampFileHfIds: failed to stamp ids:", terminalFailure(err));
     return null;
   }
 }

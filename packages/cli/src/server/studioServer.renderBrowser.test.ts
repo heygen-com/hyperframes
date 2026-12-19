@@ -36,8 +36,8 @@ vi.mock("./studioRenderTelemetry.js", () => ({
 const dirs: string[] = [];
 let server: StudioServer | undefined;
 
-afterEach(() => {
-  server?.watcher.close();
+afterEach(async () => {
+  await server?.shutdown();
   server = undefined;
   delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
   vi.clearAllMocks();
@@ -209,7 +209,7 @@ describe("Studio render of a received composition", () => {
 
     const lines = warn.mock.calls
       .map(([line]) => String(line))
-      .filter((l) => l.startsWith("[studio]"));
+      .filter((l) => l.startsWith("[studio]") && !l.includes("Project history"));
     warn.mockRestore();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("/pic.png?\\x1b[2K\\x1b[1A");

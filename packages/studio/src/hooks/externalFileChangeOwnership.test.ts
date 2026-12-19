@@ -74,4 +74,22 @@ describe("external file-change subscription ownership", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("passes on that the server gave the project's history away", () => {
+    const source = new EventTarget();
+    class FakeEventSource {
+      addEventListener = source.addEventListener.bind(source);
+      close = vi.fn();
+    }
+    vi.stubGlobal("EventSource", FakeEventSource);
+    const dispatched = vi.fn();
+    vi.stubGlobal("dispatchEvent", dispatched);
+    try {
+      sseFileChangeChannel(vi.fn(), vi.fn());
+      source.dispatchEvent(new Event("history-away"));
+      expect(dispatched.mock.calls.map(([event]) => event.type)).toEqual(["history-away"]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
