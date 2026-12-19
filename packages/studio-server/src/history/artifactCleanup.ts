@@ -1,4 +1,4 @@
-import { sameFile } from "@hyperframes/core/file-id";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { createHash } from "node:crypto";
 import {
   closeSync,
@@ -162,7 +162,7 @@ function stillPendingAfterUnlink(item: PendingArtifactCleanup): boolean {
     if (!stat.isFile() || stat.isSymbolicLink()) return false;
     const hash = createHash("sha256").update(readFileSync(descriptor)).digest("hex");
     if (hash !== item.hash) return false;
-    if (!sameFile(lstatSync(item.path, { bigint: true }), stat)) return false;
+    if (compareFiles(lstatSync(item.path, { bigint: true }), stat) === "different") return false;
     unlinkSync(item.path);
     return false;
   } catch (error) {

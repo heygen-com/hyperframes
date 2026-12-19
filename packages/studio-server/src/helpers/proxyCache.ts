@@ -1,4 +1,4 @@
-import { sameFile as sameFileId } from "@hyperframes/core/file-id";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { lstat, readdir, stat } from "node:fs/promises";
 import { lstatSync, statSync, unlinkSync, type BigIntStats, type Stats } from "node:fs";
 import { dirname, extname, join } from "node:path";
@@ -169,7 +169,7 @@ type Folder = { path: string; found: BigIntStats };
 
 const isSameFolder = ({ path, found }: Folder): boolean => {
   const now = lstatSync(path, { bigint: true, throwIfNoEntry: false });
-  return !!now?.isDirectory() && sameFileId(now, found);
+  return !!now?.isDirectory() && compareFiles(now, found) !== "different";
 };
 
 /** The last checks and the removal run as one synchronous step, so nothing can change between them. */

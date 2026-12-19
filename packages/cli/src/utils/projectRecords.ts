@@ -1,4 +1,4 @@
-import { sameFile } from "@hyperframes/core/file-id";
+import { compareFiles } from "@hyperframes/core/file-id";
 import {
   closeSync,
   constants,
@@ -62,7 +62,9 @@ const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 function plainFileAt(fd: number, path: string) {
   const stats = fstatSync(fd, { bigint: true });
   const named = lstatSync(path, { bigint: true });
-  return stats.isFile() && named.isFile() && sameFile(named, stats) ? stats : null;
+  return stats.isFile() && named.isFile() && compareFiles(named, stats) !== "different"
+    ? stats
+    : null;
 }
 
 const readPlainTail = plainTailSync;

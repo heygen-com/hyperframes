@@ -11,7 +11,7 @@ const RAW = /\.ino\b|[{,]\s*ino\s*[,}:]/g;
 const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 
 export const isShippedSource = (path) =>
-  /\.(m?[jt]sx?)$/.test(path) && !/\.test[.-]|__tests__|\.d\.ts$/.test(path);
+  /\.(m?[jt]sx?)$/.test(path) && !/\.test[.-]|__tests__/.test(path) && !path.endsWith(".d.ts");
 
 export const rawFileIdUses = (source) =>
   source

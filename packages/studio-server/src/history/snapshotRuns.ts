@@ -1,4 +1,5 @@
 import {
+  type BigIntStats,
   type Stats,
   closeSync,
   constants,
@@ -14,7 +15,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { fileId } from "@hyperframes/core/file-id";
+import { compareFiles } from "@hyperframes/core/file-id";
 import type { ArtifactRecord, VideoState } from "./videoState.js";
 
 const SNAPSHOT_RUNS_TO_KEEP = 10;
@@ -219,7 +220,7 @@ export function planSnapshotCleanup(
     if (keep.has(path) || now - Number(stat.mtimeMs) < SNAPSHOT_GRACE_MS || liveOwner(path))
       continue;
     try {
-      const run = { path, id: fileId(stat), mtimeNs: stat.mtimeNs };
+      const run = { path, stat };
       if (!unchangedRun(project, run)) continue;
       pending.push(run);
       retireReferences(records, root, path);
@@ -243,16 +244,14 @@ function unchangedRun(project: string, run: SnapshotRun): boolean {
   const current = lstatSync(run.path, { bigint: true });
   return (
     current.isDirectory() &&
-    run.id !== null &&
-    fileId(current) === run.id &&
-    current.mtimeNs === run.mtimeNs
+    compareFiles(current, run.stat) !== "different" &&
+    current.mtimeNs === run.stat.mtimeNs
   );
 }
 
 export interface SnapshotRun {
   path: string;
-  id: string | null;
-  mtimeNs: bigint;
+  stat: BigIntStats;
 }
 
 /** Retire references durably before calling this. Failed removals are selected again next time. */

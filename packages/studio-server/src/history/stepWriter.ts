@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { sameFile } from "@hyperframes/core/file-id";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
 import { DELETED_VERSION, hashVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -202,7 +202,8 @@ const fileAt = (dir: string, path: string): BigIntStats | undefined => {
 };
 
 const unchangedFile = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
-  (!a && !b) || (sameFile(a, b) && a?.size === b?.size && a?.mtimeNs === b?.mtimeNs);
+  (!a && !b) ||
+  (compareFiles(a, b) !== "different" && a?.size === b?.size && a?.mtimeNs === b?.mtimeNs);
 
 interface Written {
   change: HistoryFileChange;

@@ -1,11 +1,15 @@
 import type { BigIntStats } from "node:fs";
 
-/** A file's exact identity, or null when the disk reports none (id 0). A number `ino` rounds past 2^53 on Windows. */
+/** Exact identity, or null when the disk reports id 0: then compareFiles says "unknown" and other checks decide. */
 export function fileId(stats: BigIntStats): string | null {
   return stats.ino === 0n ? null : `${stats.dev}:${stats.ino}`;
 }
 
-export function sameFile(a: BigIntStats | undefined, b: BigIntStats | undefined): boolean {
-  const id = a && fileId(a);
-  return !!id && !!b && id === fileId(b);
+export type FileMatch = "same" | "different" | "unknown";
+
+export function compareFiles(a: BigIntStats | undefined, b: BigIntStats | undefined): FileMatch {
+  if (!a || !b) return "different";
+  const [first, second] = [fileId(a), fileId(b)];
+  if (first === null || second === null) return "unknown";
+  return first === second ? "same" : "different";
 }
