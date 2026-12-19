@@ -6,6 +6,7 @@ import { trackStudioEvent } from "./studioTelemetry";
 import { patchOpsToSdkEditOps } from "./sdkOpMapping";
 import { recordResolverParity, recordAnimationResolverParity } from "./sdkResolverShadow";
 import {
+  hasSeveralTimelines,
   isResolverDisagreement,
   sdkCutoverIneligibleReason,
   shouldDeclineTextCutoverForTarget,
@@ -149,6 +150,8 @@ export async function sdkTimingPersist(
     return declinedCutover("wrong_composition_file", "timing");
   try {
     const serializedBefore = sdkSession.serialize();
+    if (hasSeveralTimelines(serializedBefore))
+      return declinedCutover("several_timeline_scripts", "timing");
     const result = await persistSdkCandidateMutation(
       sdkSession,
       targetPath,
@@ -198,6 +201,8 @@ export async function sdkTimingBatchPersist(
   const edited = { hfId: changes[0]?.hfId ?? null, opCount: changes.length };
   try {
     const serializedBefore = sdkSession.serialize();
+    if (hasSeveralTimelines(serializedBefore))
+      return declinedCutover("several_timeline_scripts", "timing");
     const result = await persistSdkCandidateMutation(
       sdkSession,
       targetPath,
