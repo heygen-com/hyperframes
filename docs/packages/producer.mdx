@@ -220,8 +220,10 @@ import { HF_BRIDGE_SCRIPT } from "@hyperframes/producer/bridge";
 ```
 
 Set `window.__HF_RENDER_CAPTURE_MODE = true` before loading the runtime. Include
-the bridge as an inline script at the end of the composition body. Wait until
-`window.__hf?.duration` is positive, then run this in the page for each frame.
+the bridge as an inline script at the end of the composition body. Wait for
+`window.__renderReady` and a positive `window.__hf?.duration`. Stop on timeout or
+if `window.__hfStartupError` is a string, even if the page reports readiness.
+Run this in the page for each frame.
 
 ```js
 window.__hf.seek(frameIndex / captureFps, { exact: true });
@@ -231,7 +233,10 @@ await window.__hf.colorGrading?.waitForActiveLuts?.();
 ```
 
 `exact` prevents rounding to the composition frame rate when the capture rate
-differs. The bridge alone leaves browser clocks and timers running. For content
+differs. For motion blur and shaders, capture at the composition frame rate
+because these effects still use it to compute their output.
+
+The bridge alone leaves browser clocks and timers running. For content
 driven by `Date.now`, timers or animation frames, use the producer's render
 pipeline to install its virtual clock.
 
