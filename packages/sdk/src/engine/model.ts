@@ -384,7 +384,7 @@ function keepsStyleSeparator(value: string): boolean {
 /** Serialize camelCase style map → style attribute string. */
 function serializeStyleAttr(styles: Record<string, string>): string {
   const entries = Object.entries(styles);
-  const trailing = entries.findIndex(([, value]) => endsInEscape(value));
+  const trailing = entries.findIndex(([, value]) => !keepsStyleSeparator(value));
   if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
   return entries.map(([k, v]) => `${toKebab(k)}: ${v}`).join("; ");
 }

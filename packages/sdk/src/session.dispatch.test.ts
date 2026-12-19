@@ -45,10 +45,13 @@ function expectGsapScriptPatch(id: string, events: PatchEvent[]): void {
 
 describe("dispatch emits patch event", () => {
   it.each([
+    "--label: (open",
+    "--label: a /* open",
+    "--label: 'open",
     "--label: end\\\\; color: red",
     "--label: end\\",
     "font-family: My\\ Font\\ ; color: red",
-  ])("keeps a saved escape in %s separate from a later style edit", async (style) => {
+  ])("keeps the saved style %s separate from a later style edit", async (style) => {
     const comp = await openComposition(BASE_HTML.replace("opacity: 0.5", style));
     const beforeStyles = comp.getElement("hf-sub")?.inlineStyles;
     const before = comp.serialize();
