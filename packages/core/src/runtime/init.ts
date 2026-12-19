@@ -134,6 +134,7 @@ import {
   syncRuntimeMedia,
   MEDIA_PRESEEK_SECONDS,
   type RuntimeMediaClip,
+  stoppedByRefusal,
 } from "./media";
 import {
   PREVIEW_QUALITY_LEVELS,
@@ -6671,6 +6672,7 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
+              !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&

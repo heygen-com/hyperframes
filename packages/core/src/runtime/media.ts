@@ -274,6 +274,25 @@ function noteFirstPlayAsk(el: HTMLMediaElement): void {
   }
 }
 
+const fileOf = (el: HTMLMediaElement): string => el.src || el.currentSrc;
+const refusals = new WeakMap<HTMLMediaElement, { file: string; stopped: boolean }>();
+
+function noteRefusal(el: HTMLMediaElement): void {
+  firstPlayAskedAt.delete(el);
+  if (!startsSoundOnlyInsideATap() || refusals.get(el)?.file === fileOf(el)) return;
+  if (!refusals.has(el)) el.addEventListener("playing", () => refusals.delete(el), { once: true });
+  refusals.set(el, { file: fileOf(el), stopped: false });
+}
+
+// iOS loads no more of a clip it refused to start, so a film held for its data waits for nothing. Once true it
+// stays true until the clip plays: holding again as it loads would pause the player's copy, and iOS refuses again.
+export function stoppedByRefusal(el: HTMLMediaElement): boolean {
+  const refusal = refusals.get(el);
+  if (!refusal || refusal.file !== fileOf(el)) return false;
+  refusal.stopped ||= el.networkState === MEDIA_NETWORK_IDLE;
+  return refusal.stopped;
+}
+
 type Stall = "after its header" | "never started";
 
 // Safari can leave a video "loading" with no request ever sent; a slow fetch still delivers bytes (progress).
@@ -985,7 +1004,7 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            firstPlayAskedAt.delete(el);
+            noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

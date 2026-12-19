@@ -53,7 +53,13 @@ function audio(id: string, duration: number, readyState: { value: number; buffer
   return el;
 }
 
-function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDuration = 4) {
+function playPodcast(
+  voiceStart = 0,
+  voiceTag = "audio",
+  extraHtml = "",
+  voiceDuration = 4,
+  prepareVoice?: (voice: HTMLMediaElement) => void,
+) {
   resetRuntimeFixtureDom();
   document.body.innerHTML =
     '<div data-composition-id="main" data-root="true" data-duration="10">' +
@@ -65,6 +71,7 @@ function playPodcast(voiceStart = 0, voiceTag = "audio", extraHtml = "", voiceDu
   const musicReady = { value: 4 };
   const music = audio("music", 10, musicReady);
   const voice = audio("voice", voiceDuration, voiceReady);
+  prepareVoice?.(voice);
   window.__timelines = { main: createMockTimeline(10) };
 
   let now = 0;
@@ -107,6 +114,87 @@ it("a track not ready pauses everything with Buffering, and resumes when it can 
   expect(music.paused).toBe(false);
   expect(voice.paused).toBe(false);
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+const IPHONE =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148";
+const CHROME =
+  "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
+const IDLE = 1;
+const LOADING = 2;
+
+async function playRefusedVideo(networkState: number, userAgent = IPHONE) {
+  vi.stubGlobal("navigator", { userAgent, maxTouchPoints: 0 });
+  const network = { value: networkState };
+  const allowed = { value: false };
+  const film = playPodcast(0, "video", "", 10, (voice) => {
+    const play = voice.play;
+    Object.defineProperty(voice, "networkState", { get: () => network.value, configurable: true });
+    voice.play = vi.fn(() =>
+      allowed.value ? play() : Promise.reject(new DOMException("refused", "NotAllowedError")),
+    );
+  });
+  // A refusal lands between frames.
+  const playRefusedFor = async (seconds: number) => {
+    for (let ms = 0; ms < seconds * 1000; ms += 1000 / 60) {
+      await Promise.resolve();
+      film.step(1000 / 60);
+    }
+    await Promise.resolve();
+  };
+  const held = () => film.states.at(-1)!.buffering;
+  return { ...film, network, allowed, held, playFor: playRefusedFor };
+}
+
+it("on iPhone a refused video that stopped loading does not hold the film until it has played", async () => {
+  const { voice, voiceReady, network, allowed, held, playFor } = await playRefusedVideo(IDLE);
+  await playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.9);
+  expect(held()).toBe(false);
+
+  allowed.value = true;
+  network.value = LOADING;
+  await playFor(0.5);
+  expect(voice.paused).toBe(false);
+  expect(held()).toBe(false);
+
+  voiceReady.value = 4;
+  voice.dispatchEvent(new Event("playing"));
+  await playFor(0.5);
+  voiceReady.value = 1;
+  await playFor(0.5);
+  expect(held()).toBe(true);
+});
+
+it("on iPhone a refused video holds the film while it loads, and no longer once it stops", async () => {
+  const { network, held, playFor } = await playRefusedVideo(LOADING);
+  await playFor(1);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(held()).toBe(true);
+
+  network.value = IDLE;
+  await playFor(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(0.9);
+  expect(held()).toBe(false);
+});
+
+it("on iPhone a refused video that gets a new file holds the film for that file", async () => {
+  const { voice, network, allowed, held, playFor } = await playRefusedVideo(IDLE);
+  await playFor(1);
+  expect(held()).toBe(false);
+
+  allowed.value = true;
+  network.value = LOADING;
+  voice.src = "/other.mp4";
+  await playFor(0.5);
+  expect(held()).toBe(true);
+});
+
+it("in other browsers a refused video holds the film", async () => {
+  const { held, playFor } = await playRefusedVideo(IDLE, CHROME);
+  await playFor(1);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+  expect(held()).toBe(true);
 });
 
 it("a clip that gets no data for 8 s stops holding the film, which plays on without it", () => {
@@ -609,6 +697,7 @@ it("counts a scene start that waits on media as that scene's hold in previewtimi
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.mocked(playsItsFileUntilCopy).mockReset();
   resetRuntimeFixtureDom();
 });
