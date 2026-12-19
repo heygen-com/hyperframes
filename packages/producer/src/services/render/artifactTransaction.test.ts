@@ -38,7 +38,7 @@ describe("ArtifactTransaction", () => {
     vi.mocked(mkdirSync).mockClear();
     const transaction = new ArtifactTransaction(join(dir, "render.mp4"), "file");
 
-    expect(vi.mocked(mkdirSync).mock.calls.map(([path]) => String(path))).not.toContain(dir);
+    expect(mkdirSync).not.toHaveBeenCalled();
     transaction.rollback();
   });
 
