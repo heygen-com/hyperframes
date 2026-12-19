@@ -26,9 +26,8 @@ export const TRANSACTION_BACKUP = "backup";
 export const RENDER_JOB_DIR = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
 export function ensureOutputFolder(dir: string): void {
-  const long = toWin32LongPath(dir);
-  if (!statSync(long, { throwIfNoEntry: false })?.isDirectory())
-    mkdirSync(long, { recursive: true });
+  if (statSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  mkdirSync(toWin32LongPath(dir), { recursive: true });
 }
 
 /** A render's private temp dir, stamped with the process that owns it so a later sweep can tell it was abandoned. */
