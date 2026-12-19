@@ -32,7 +32,7 @@ import { generateWaveformCache } from "./waveform";
 const ffmpeg = findFfBinary("ffmpeg");
 const readsOpenFiles = process.platform === "linux" && Boolean(ffmpeg && findFfBinary("ffprobe"));
 
-/** Twelve days of silence, in a file that takes no room: no ffmpeg reads it to the end before a test's time is up. */
+/** Twelve days of sound, in a file that takes no room: no ffmpeg reads it to the end before a test's time is up. */
 function endlessSound(path: string): void {
   const bytes = 4_000_000_000;
   const header = Buffer.alloc(44);
@@ -271,17 +271,18 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
   }, 30_000);
 
   it.each([
-    ["peaks", "peaks/bed.wav", undefined, 500],
-    ["waveform", "waveform/bed.wav", undefined, 500],
+    ["peaks", "peaks/bed.wav", undefined, 500, "failed to decode audio"],
+    ["waveform", "waveform/bed.wav", undefined, 500, "failed to decode audio"],
     [
       "loudness",
       "loudness/normalize",
       { method: "POST", body: JSON.stringify({ src: "bed.wav" }) },
       422,
+      "Command failed", // killed: left alone it ends by filling its output limit, which says so
     ],
   ])(
     "closes a clip read for its %s",
-    async (_name, path, init, status) => {
+    async (_name, path, init, status, said) => {
       const { dir, bed, ask } = soundProject();
       const asked = ask(path, init);
       await ffmpegReads(bed);
@@ -289,7 +290,8 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
       await releaseProjectFiles(dir);
 
       expect(openIn(dir)).toEqual([]);
-      expect((await asked).status).toBe(status);
+      const answer = await asked;
+      expect([answer.status, await answer.text()]).toEqual([status, expect.stringContaining(said)]);
       expect(readdirSync(dir)).not.toContain(".waveform-cache");
     },
     30_000,
