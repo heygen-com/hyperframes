@@ -849,6 +849,7 @@ export interface ExtractionResult {
   success: boolean;
   extracted: ExtractedFrames[];
   errors: VideoExtractionFailure[];
+  videoIdsWithoutOutputFrames?: string[];
   totalFramesExtracted: number;
   durationMs: number;
   phaseBreakdown: ExtractionPhaseBreakdown;
@@ -2710,7 +2711,7 @@ export async function extractAllVideoFrames(
   type PreparedExtractionResult =
     | { work: PreparedExtraction }
     | { error: VideoExtractionFailure }
-    | { skipped: true };
+    | { skipped: string };
 
   type ExtractionOutcome = { result: ExtractedFrames } | { error: VideoExtractionFailure };
 
@@ -3072,7 +3073,7 @@ export async function extractAllVideoFrames(
         );
         const videoDuration = window.durationSeconds;
         if (videoDuration <= 0) {
-          return { skipped: true };
+          return { skipped: video.id };
         }
         rebaseVideoToWindow(video, window);
         const keyInput = cacheKeyInputs[index];
@@ -3156,8 +3157,12 @@ export async function extractAllVideoFrames(
   }
 
   const results: ExtractionOutcome[] = [];
+  const videoIdsWithoutOutputFrames: string[] = [];
   for (const prepared of preparedExtractions) {
-    if ("skipped" in prepared) continue;
+    if ("skipped" in prepared) {
+      videoIdsWithoutOutputFrames.push(prepared.skipped);
+      continue;
+    }
     if ("error" in prepared) {
       results.push(prepared);
       continue;
@@ -3216,6 +3221,7 @@ export async function extractAllVideoFrames(
   return {
     success: errors.length === 0,
     extracted,
+    videoIdsWithoutOutputFrames,
     errors: errors.map((failure) => {
       const src = srcById.get(failure.videoId);
       return src === undefined

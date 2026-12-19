@@ -631,6 +631,8 @@ export async function runExtractVideosStage(
     throwIfHostFailure(extractionResult);
     failureToEnforce = applyVideoExtractionFailurePolicy(extractionResult, extractionPolicy, log);
     logShortenedVideoDurations(extractionResult, log);
+    const unseen = new Set(extractionResult.videoIdsWithoutOutputFrames);
+    composition.videos = composition.videos.filter((video) => !unseen.has(video.id));
 
     await materializeExtractedFramesForCompiledDir(extractionResult.extracted, compiledDir, {
       materializeSymlinks,
