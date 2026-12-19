@@ -1065,7 +1065,11 @@ function cssCompatChange(
     setElementStyles(root, { [cssVar]: newVal });
     return scalarChange(stylePath(rootId, cssVar), oldCssValue, newVal);
   }
-  if (oldCssValue === null) return null;
+  if (oldCssValue === null) {
+    if (typeof value !== "string") return null;
+    const clearHostCopy = patchRemove(stylePath(rootId, cssVar));
+    return { forward: clearHostCopy, inverse: clearHostCopy };
+  }
   setElementStyles(root, { [cssVar]: null });
   return scalarDelete(stylePath(rootId, cssVar), oldCssValue);
 }

@@ -152,8 +152,7 @@ export function syncedStyleOp(
   return entries.length ? { ...op, styles: Object.fromEntries(entries) } : null;
 }
 
-// Clear a saved copy in the session too. A later text edit may emit no
-// style patch, leaving the old copy to reappear on the next open.
+// Keep the session and iframe replay in sync on open.
 function normalizeVariableMirrors(rootId: string | null, overrides: OverrideSet): OverrideSet {
   const normalized = { ...overrides };
   if (!rootId) return normalized;
