@@ -107,6 +107,14 @@ function reapplyStepsInAuthoredOrder(
 
 type GsapRenderState = { _initted?: number };
 
+// Timelines whose starting state was already rendered while binding; another startup seek at 0
+// to the same inert position shows that state and needs no redraw.
+const startingStateRendered = new WeakSet<object>();
+
+export function markGsapStartingStateRendered(timeline: object): void {
+  startingStateRendered.add(timeline);
+}
+
 function gsapNeverRendered(timeline: RuntimeTimelineLike): boolean {
   const own = timeline as { _first?: { parent?: unknown } | null };
   const [child] =
@@ -361,9 +369,11 @@ export function seekGsapTimeline(
       landOn(timeline, time, suppressEvents, version);
     }
   }
+  const startingRendered = startingStateRendered.has(timeline);
+  if (startingRendered && t !== 0) startingStateRendered.delete(timeline);
   const from = landOn(timeline, t, suppressEvents, version);
   if (t < from && structure) reapplyStepsInAuthoredOrder(timeline, structure, t);
-  if (from !== t || !gsapNeverRendered(timeline)) return false;
+  if (from !== t || startingRendered || !gsapNeverRendered(timeline)) return false;
   redrawGsapTimelineAt(timeline, t, structure);
   return true;
 }
