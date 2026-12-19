@@ -3,6 +3,7 @@ import { constants, createReadStream, createWriteStream, type Stats } from "node
 import {
   chmod,
   copyFile,
+  lstat,
   mkdir,
   open,
   readdir,
@@ -28,11 +29,16 @@ export interface BlobStore {
   reference(absPath: string): Promise<string>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
-  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. */
-  writeTo(hash: string, root: string, path: string, beforeReplace?: () => void): Promise<void>;
+  /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. Returns the file as it was when it took its place, or null where that is not known. */
+  writeTo(
+    hash: string,
+    root: string,
+    path: string,
+    beforeReplace?: () => void,
+  ): Promise<Stats | null>;
   bytes(): number;
   size(hash: string): number;
-  keep(path: string, absPath: string, remove: boolean): Promise<void>;
+  keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
   release(held: Iterable<readonly [hash: string, path: string]>): Promise<void>;
   prune(keep: ReadonlySet<string>): Promise<void>;
   drop(hashes: Iterable<string>): Promise<void>;
@@ -120,7 +126,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<void> {
+): Promise<Stats | null> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -131,9 +137,11 @@ async function cloneOrCopy(
     assertLandedIn(folder, temp);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
+    let placed: Stats | null = null;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
+          placed = await lstat(from);
           beforeReplace?.();
           assertStillWithin(folder);
           await rename(from, to);
@@ -141,8 +149,11 @@ async function cloneOrCopy(
       });
     } catch (error) {
       if (!isWindowsHold(error)) throw error;
+      beforeReplace?.();
+      placed = null;
       await writeInPlace(temp, folder, to, servedAs, hash);
     }
+    return placed;
   } finally {
     await rm(temp, { force: true });
   }
@@ -323,12 +334,14 @@ export async function openBlobStore(
         if (holds.get(hash)?.size === 0) await forgetAside(hash);
       }
     },
-    async keep(path, absPath, remove) {
-      const hash = await hashFile(absPath, onBytes);
-      if (sizes.has(hash)) return;
+    async keep(path, absPath, remove, hash) {
+      const before = await stat(absPath);
+      const same = async () => unchanged(before, await stat(absPath));
+      if ((await hashFile(absPath, onBytes)) !== hash || !(await same())) return "changed";
+      if (sizes.has(hash)) return "kept";
       if (asideSizes.has(hash)) {
         holds.get(hash)!.add(path);
-        return;
+        return "kept";
       }
       const to = blobPath(asideDir, hash);
       await mkdir(dirname(to), { recursive: true });
@@ -344,12 +357,17 @@ export async function openBlobStore(
           await rm(temp, { force: true });
           throw error;
         });
+        if (!(await same())) {
+          await rm(temp, { force: true });
+          return "changed";
+        }
         await renameWithRetryAsync(temp, to);
       }
       const size = (await stat(to)).size;
       asideSizes.set(hash, size);
       total += size;
       holds.set(hash, new Set([path]));
+      return "kept";
     },
     bytes: () => total,
     size: (hash) => sizes.get(hash) ?? 0,

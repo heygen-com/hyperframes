@@ -5,10 +5,11 @@ import {
   mkdtempSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as clack from "@clack/prompts";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -686,6 +687,105 @@ describe("startup lint", () => {
       lint.worker.mockReset();
       killOrphanedProcesses.mockClear();
     }
+  });
+
+  it("starts the background preview on the project's full path, however it was typed", async () => {
+    lint.worker.mockImplementation(neverSettles);
+    const start = vi
+      .spyOn(previewLifecycle, "startBackgroundPreview")
+      .mockRejectedValue(new Error("not started"));
+    vi.spyOn(clack.log, "error").mockImplementation(() => {});
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    const typed = relative(process.cwd(), dir);
+    try {
+      await runCommand(previewCommand, { rawArgs: ["--port", "3003", typed, "--background"] });
+
+      expect(start.mock.calls[0]?.[2]?.argv?.slice(1)).toEqual([
+        "preview",
+        "--port",
+        "3003",
+        resolve(typed),
+        "--background",
+      ]);
+    } finally {
+      lint.worker.mockReset();
+      killOrphanedProcesses.mockClear();
+    }
+  });
+
+  describe("a background preview started from the current folder", () => {
+    async function startedFrom(folder: string, pwd: string) {
+      lint.worker.mockImplementation(neverSettles);
+      const start = vi
+        .spyOn(previewLifecycle, "startBackgroundPreview")
+        .mockRejectedValue(new Error("not started"));
+      vi.spyOn(clack.log, "error").mockImplementation(() => {});
+      vi.spyOn(process, "cwd").mockReturnValue(folder);
+      vi.stubEnv("PWD", pwd);
+      try {
+        await runCommand(previewCommand, { rawArgs: ["--background"] });
+        return {
+          argv: start.mock.calls[0]?.[2]?.argv?.slice(1),
+          name: start.mock.calls[0]?.[2]?.projectName,
+        };
+      } finally {
+        lint.worker.mockReset();
+        killOrphanedProcesses.mockClear();
+        vi.unstubAllEnvs();
+      }
+    }
+
+    it("names the real folder when the inherited PWD is another folder", async () => {
+      const dir = realpathSync(tempProject());
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      const other = realpathSync(tempProject());
+
+      expect(await startedFrom(dir, other)).toEqual({
+        argv: ["preview", dir, "--background"],
+        name: basename(dir),
+      });
+    });
+
+    it("starts the child on the real path and hands it the shell's name when PWD is a link", async () => {
+      const dir = realpathSync(tempProject());
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      const link = join(realpathSync(tempProject()), "linked");
+      symlinkSync(dir, link);
+
+      expect(await startedFrom(dir, link)).toEqual({
+        argv: ["preview", dir, "--background"],
+        name: "linked",
+      });
+    });
+
+    it("does not take a flag's value for the folder however the flag is spelled", async () => {
+      const dir = realpathSync(tempProject());
+      writeFileSync(join(dir, "index.html"), "<html></html>");
+      lint.worker.mockImplementation(neverSettles);
+      const start = vi
+        .spyOn(previewLifecycle, "startBackgroundPreview")
+        .mockRejectedValue(new Error("not started"));
+      vi.spyOn(clack.log, "error").mockImplementation(() => {});
+      vi.spyOn(process, "cwd").mockReturnValue(dir);
+      vi.stubEnv("PWD", dir);
+      try {
+        await runCommand(previewCommand, {
+          rawArgs: ["--browserPath", "/opt/chrome", "--background"],
+        });
+        expect(start.mock.calls[0]?.[2]?.argv?.slice(1)).toEqual([
+          "preview",
+          dir,
+          "--browserPath",
+          "/opt/chrome",
+          "--background",
+        ]);
+      } finally {
+        lint.worker.mockReset();
+        killOrphanedProcesses.mockClear();
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   it("prints a lint failure with control characters as visible escapes", async () => {

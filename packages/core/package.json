@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.48",
+  "version": "0.10.49",
   "description": "",
   "repository": {
     "type": "git",
@@ -145,6 +145,12 @@
       "node": "./dist/missingPath.js",
       "import": "./src/missingPath.ts",
       "types": "./src/missingPath.ts"
+    },
+    "./failed-response": {
+      "bun": "./src/failedResponse.ts",
+      "node": "./dist/failedResponse.js",
+      "import": "./src/failedResponse.ts",
+      "types": "./src/failedResponse.ts"
     },
     "./terminal-text": {
       "bun": "./src/terminalText.ts",
@@ -919,6 +925,11 @@
         "import": "./dist/missingPath.js",
         "types": "./dist/missingPath.d.ts",
         "default": "./dist/missingPath.js"
+      },
+      "./failed-response": {
+        "import": "./dist/failedResponse.js",
+        "types": "./dist/failedResponse.d.ts",
+        "default": "./dist/failedResponse.js"
       },
       "./terminal-text": {
         "import": "./dist/terminalText.js",

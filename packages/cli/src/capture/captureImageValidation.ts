@@ -1,5 +1,6 @@
 import { DOMParser } from "@hyperframes/parsers/linkedom";
 import { parse, walk } from "css-tree";
+import { type DefaultTreeAdapterMap, parseFragment } from "parse5";
 import { loadSharp } from "../utils/optionalPackages.js";
 
 const SVG_ELEMENTS = new Set(
@@ -47,36 +48,98 @@ function passiveCss(
   }
 }
 
+type PageNode = DefaultTreeAdapterMap["childNode"];
+type PageElement = DefaultTreeAdapterMap["element"];
+type BesideRoot = "comments" | "nothing";
+
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
+const MAX_SVG_ELEMENTS = 10000;
+
+function passiveSvgElement(
+  name: string,
+  attributes: Array<[string, string]>,
+  text: () => string,
+  embedded: Set<string>,
+): boolean {
+  if (!SVG_ELEMENTS.has(name.toLowerCase())) return false;
+  if (name === "style" && !passiveCss(text(), "stylesheet", embedded)) return false;
+  return attributes.every(([attribute, value]) =>
+    passiveSvgAttribute(attribute.toLowerCase(), value, embedded),
+  );
+}
+
+function isPageElement(node: PageNode): node is PageElement {
+  return "tagName" in node;
+}
+
+function pageText(element: PageElement): string {
+  return element.childNodes.map((node) => ("value" in node ? node.value : "")).join("");
+}
+
+function pageElements(root: PageElement): PageElement[] {
+  const elements = [root];
+  for (let i = 0; i < elements.length && elements.length <= MAX_SVG_ELEMENTS; i++)
+    elements.push(...elements[i]!.childNodes.filter(isPageElement));
+  return elements;
+}
+
+function allowedBesideRoot(node: PageNode, besideRoot: BesideRoot): boolean {
+  if (node.nodeName === "#text") return "value" in node && node.value.trim() === "";
+  return besideRoot === "comments" && node.nodeName === "#comment";
+}
+
+/** The same text as a page reads it once it is pasted into HTML, where it must still be only the drawing. */
+function passiveSvgInPage(source: string, embedded: Set<string>, besideRoot: BesideRoot): boolean {
+  const top = parseFragment(source).childNodes;
+  const roots = top.filter(isPageElement);
+  const root = roots[0];
+  if (roots.length !== 1 || !root || root.tagName !== "svg") return false;
+  if (!top.every((node) => node === root || allowedBesideRoot(node, besideRoot))) return false;
+  const elements = pageElements(root);
+  if (elements.length > MAX_SVG_ELEMENTS) return false;
+  return elements.every(
+    (element) =>
+      element.namespaceURI === SVG_NAMESPACE &&
+      passiveSvgElement(
+        element.tagName,
+        element.attrs.map((attr) => [
+          attr.prefix ? `${attr.prefix}:${attr.name}` : attr.name,
+          attr.value,
+        ]),
+        () => pageText(element),
+        embedded,
+      ),
+  );
+}
+
 /** Accept passive SVG without reserializing it or losing theme-dependent paint. */
-function passiveSvg(bytes: Buffer, embedded: Set<string>): boolean {
+function passiveSvg(
+  bytes: Buffer,
+  embedded: Set<string>,
+  besideRoot: BesideRoot = "comments",
+): boolean {
   const source = bytes.toString("utf8");
   if (/<!DOCTYPE|<!ENTITY|<\?xml-stylesheet/i.test(source)) return false;
   const document = new DOMParser().parseFromString(source, "image/svg+xml");
   const root = document.documentElement;
   if (root?.localName !== "svg") return false;
   const elements = [root, ...Array.from(root.querySelectorAll("*"))];
-  if (elements.length > 10000) return false;
-  return elements.every((element) => {
-    if (!SVG_ELEMENTS.has(element.localName.toLowerCase())) return false;
-    if (
-      element.localName === "style" &&
-      !passiveCss(element.textContent ?? "", "stylesheet", embedded)
-    )
-      return false;
-    return element
-      .getAttributeNames()
-      .every((attribute: string) =>
-        passiveSvgAttribute(
-          attribute.toLowerCase(),
-          element.getAttribute(attribute) ?? "",
-          embedded,
-        ),
-      );
-  });
+  if (elements.length > MAX_SVG_ELEMENTS) return false;
+  const passive = elements.every((element) =>
+    passiveSvgElement(
+      element.localName,
+      element
+        .getAttributeNames()
+        .map((attribute: string) => [attribute, element.getAttribute(attribute) ?? ""]),
+      () => element.textContent ?? "",
+      embedded,
+    ),
+  );
+  return passive && passiveSvgInPage(source, embedded, besideRoot);
 }
 
 export function passiveInlineSvg(markup: string): boolean {
-  return passiveSvg(Buffer.from(markup, "utf8"), new Set());
+  return passiveSvg(Buffer.from(markup, "utf8"), new Set(), "nothing");
 }
 
 function passiveSvgAttribute(name: string, value: string, embedded: Set<string>): boolean {

@@ -5,12 +5,12 @@
  * providing a CLI-specific adapter for single-project, in-process rendering.
  */
 
+import { answerFailedRoute } from "@hyperframes/core/failed-response";
 import { PREVIEW_NONCE_HEADER, previewProof, previewToken } from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
 import { streamSSE } from "hono/streaming";
-import { realpath, terminalLines, terminalText } from "@hyperframes/core";
-import { stackOrMessage } from "../utils/errorMessage.js";
+import { realpath, terminalFailure, terminalText } from "@hyperframes/core";
 import {
   createReadStream,
   existsSync,
@@ -54,13 +54,12 @@ import {
   previewAllowedHostsFromEnv,
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
+import { mountHistoryRelease } from "./historyReleaseRoute.js";
+import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
-import {
-  outsideAssetsAllowed,
-  outsideAssetsAllowedOff,
-  outsideAssetsDecisionOff,
-} from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOff, outsideAssetsDecisionOff } from "../utils/receivedRender.js";
+import { outsideAssetsAllowedOrWarn } from "../utils/renderOutsideFiles.js";
 import { inputsUnchanged } from "../utils/fsSteps.js";
 import { insideHostApp } from "../utils/desktopApp.js";
 import { runRenderSetupWorker } from "../utils/cancellableProcess.js";
@@ -91,9 +90,6 @@ import {
   type BackgroundRemovalRender,
   DEFAULT_HISTORY_ROOT,
   openProjectHistory,
-  HistoryBusyError,
-  HistoryClosedError,
-  historyCache,
   carriesOAuthReturn,
   inertRefusal,
   refuseOAuthReturn,
@@ -548,39 +544,18 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     return cachedProjectSignature;
   };
 
-  // Opened on first use, so a server that never serves Studio's history never writes one. A failed open stays off
-  // for this run; one another process was holding is tried again on the next request, which no write waits for.
-  let ownerWaitMs: number | undefined;
-  const historyUrl = () => {
-    const origin = options.origin?.();
-    return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
-  };
-  const histories = historyCache(() =>
-    openProjectHistory({
-      projectDir,
-      historyRoot:
-        options.historyRoot ??
-        resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
-      ownerWaitMs,
-      ownerUrl: historyUrl(),
-    })
-      .then((history) => {
-        ownerWaitMs = undefined;
-        return history;
-      })
-      .catch((error: unknown) => {
-        console.warn(`[studio] Project history is off: ${terminalText(String(error))}`);
-        if (error instanceof HistoryBusyError) ownerWaitMs = 0;
-        if (error instanceof HistoryBusyError || error instanceof HistoryClosedError)
-          histories.forget(projectDir);
-        return null;
-      }),
-  );
-  const projectHistory = () => histories.get(projectDir);
-  const hostAppOwnsHistory = insideHostApp();
-  watcher.addListener((changedPath) => {
-    void histories.peek(projectDir)?.then((opened) => opened?.noteChange(changedPath));
+  const history = createPreviewHistory({
+    openHistory: openProjectHistory,
+    projectDir,
+    historyRoot:
+      options.historyRoot ?? resolve(process.env.HYPERFRAMES_HISTORY_ROOT || DEFAULT_HISTORY_ROOT),
+    ownerUrl: () => {
+      const origin = options.origin?.();
+      return origin && `${origin}/api/projects/${encodeURIComponent(projectId)}/history`;
+    },
   });
+  const hostAppOwnsHistory = insideHostApp();
+  if (!hostAppOwnsHistory) watcher.addListener(history.noteChange);
 
   const inFlightRenders = new Map<AbortController, Promise<void>>();
   // Set synchronously by shutdown() before any await, so a render or
@@ -611,7 +586,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   };
 
   const adapter: PreviewApiAdapter = {
-    history: () => (hostAppOwnsHistory ? null : projectHistory()),
+    history: () => (hostAppOwnsHistory ? null : history.get()),
+    beginWrite: history.beginWrite,
+    historyState: () => (hostAppOwnsHistory ? null : history.state()),
     loadSharp: () => loadSharpInBackground("image thumbnails"),
     // Explicit option wins (preview's resolved --proxy/--no-proxy + config);
     // otherwise honor the project's hyperframes.json media.autoProxy so every
@@ -644,7 +621,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
       } catch (err) {
         const { isCompositionTooLargeError } = await import("@hyperframes/core/compiler");
         if (isCompositionTooLargeError(err)) throw err;
-        console.error("[studio] Bundle failed:", terminalLines(stackOrMessage(err)));
+        console.error("[studio] Bundle failed:", terminalFailure(err));
         return null;
       }
     },
@@ -765,10 +742,9 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
             process.env.PRODUCER_HEADLESS_SHELL_PATH = browser.executablePath;
           }
 
-          const allowOutsideProjectAssets = outsideAssetsAllowed(
+          const allowOutsideProjectAssets = outsideAssetsAllowedOrWarn(
             opts.project.dir,
             opts.composition,
-            (line) => console.warn(`[studio] ${line}`),
           );
           const manifestContent = readStudioManualEditManifestContent(opts.project.dir);
           const manualEditsRenderScript = createStudioManualEditsRenderBodyScript(manifestContent);
@@ -1024,6 +1000,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // ── Build the Hono app ─────────────────────────────────────────────────
 
   const app = new Hono();
+  app.onError(answerFailedRoute);
   // Extra hosts from HYPERFRAMES_PREVIEW_ALLOWED_HOSTS (Codespaces, tunnels).
   const allowedHosts = previewAllowedHostsFromEnv();
 
@@ -1075,6 +1052,8 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     };
     return serve();
   });
+
+  mountHistoryRelease(app, history.release);
 
   // CLI-specific routes (before shared API)
   app.get("/api/runtime.js", (c) => {
@@ -1179,7 +1158,11 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
         if (shouldWatchProjectFile(changedPath)) listener(changedPath);
       };
       watcher.addListener(wrappedListener);
-      if (!stream.aborted) await new Promise<void>((tabClosed) => stream.onAbort(tabClosed));
+      const tabClosed = history.tabOpened(() => {
+        stream.writeSSE({ event: "history-away", data: "" }).catch(() => {});
+      });
+      if (!stream.aborted) await new Promise<void>((aborted) => stream.onAbort(aborted));
+      tabClosed();
       watcher.removeListener(wrappedListener);
     });
   });
@@ -1249,6 +1232,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
     sandboxDirectOpens: true,
     refuseOtherSitesPlainFileLoads: true,
   });
+  api.onError(answerFailedRoute);
   app.all("/api/*", async (c) => {
     const url = new URL(c.req.url);
     url.pathname = url.pathname.replace(/^\/[^/]*/, ""); // Strip the "/api" segment however it is spelled
@@ -1389,7 +1373,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const shutdown = async (): Promise<void> => {
     shuttingDown = true;
     // Commits any open edit window; bounded with the renders below, so a history still opening cannot hold exit.
-    const closeHistory = histories.closeAll().catch(() => {});
+    const closeHistory = history.close().catch(() => {});
     const renders = [...inFlightRenders];
     for (const [abortController] of renders) abortController.abort();
     const { killTrackedProcesses, closeBrowserPool } = await import("@hyperframes/engine");

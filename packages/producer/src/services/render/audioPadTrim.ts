@@ -268,8 +268,7 @@ export async function padOrTrimAudioToVideoFrameCount(
       : (audioPath: string, signal?: AbortSignal) =>
           measureTruePeakDbfs(audioPath, { timeoutMs, signal }));
 
-  // Probe video and audio in parallel — the two ffprobe invocations are
-  // independent and account for most of this function's wall-clock time.
+  // The two ffprobe invocations are independent and dominate this function's wall-clock time.
   const [videoResult, audioResult] = await Promise.allSettled([
     probeVideo(input.videoPath),
     probeAudio(input.audioPath, input.signal),
@@ -717,6 +716,7 @@ function toStepResult(result: RunFfmpegResult, timeoutMs: number): StepResult {
 
 // ── ffprobe JSON runner (shared between fast/slow video probe paths) ─────
 
+// TODO(#10252): spawns outside the engine ffprobe slots and shared probes, so a stop cannot share them.
 export function runFfprobeJson<T>(args: string[], signal?: AbortSignal): Promise<T> {
   return retrySpawnWhileLocked(getFfprobeBinary(), () => runFfprobeJsonOnce<T>(args, signal));
 }

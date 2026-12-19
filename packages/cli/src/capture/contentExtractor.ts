@@ -414,6 +414,8 @@ export async function captionImagesWithGemini(
             headers: {
               Authorization: `Bearer ${openRouterKey}`,
               "Content-Type": "application/json",
+              "HTTP-Referer": "https://hyperframes.heygen.com",
+              "X-Title": "HyperFrames",
             },
             signal,
             body: JSON.stringify({
