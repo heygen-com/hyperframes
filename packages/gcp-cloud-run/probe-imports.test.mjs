@@ -17,7 +17,7 @@ export function probes(dockerfile) {
     if (copy) copied.push(...copy[1].split(/\s+/));
     const entry =
       /^RUN bun -e '[^']*?from "\.\/([^"]+)"/.exec(line)?.[1] ??
-      /^RUN bun (packages\/\S+\.ts)/.exec(line)?.[1];
+      /^(?:RUN|\s*&&) bun (packages\/\S+\.ts)/.exec(line)?.[1];
     if (entry) found.push({ entry, copied: [...copied] });
   }
   return found;
