@@ -297,6 +297,26 @@ describe("override-set replay on open", () => {
     expect((await openComposition(saved)).serialize()).toBe(saved);
   });
 
+  it.each([
+    ["style", `<style>.a{font-family:"&lt;![CDATA[&lt;/style>&lt;img src=x>]]&gt;"}</style>`],
+    ["title", "<title>&lt;![CDATA[&lt;![CDATA[&lt;/title>&lt;img src=x>]]&gt;]]&gt;</title>"],
+  ])(
+    "adds no element a drawing's %s only spells out, also after undo and redo",
+    async (_, inner) => {
+      const comp = await openComposition(BASE_HTML);
+      const id = comp.addElement("hf-stage", 1, `<svg viewBox="0 0 9 9">${inner}<path/></svg>`);
+      const added = comp.serialize();
+      comp.undo();
+      comp.redo();
+      expect(comp.serialize()).toBe(added);
+      comp.removeElement(id);
+      comp.undo();
+      expect(comp.serialize()).toBe(added);
+      expect((await openComposition(added)).serialize()).toBe(added);
+      expect(added.match(/<img/g)).toHaveLength(1); // the page's own logo
+    },
+  );
+
   it("restores added elements and their later edits from the stored override set", async () => {
     const comp = await openComposition(BASE_HTML, { overrides: {} });
     const id = comp.addElement("hf-stage", 1, "<p>Available today</p>");

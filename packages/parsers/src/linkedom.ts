@@ -39,20 +39,26 @@ const aroundCdata = (
     .map((part, i) => (i % 2 ? section(part) : outside(part)))
     .join("");
 
+const inSection = (write: (held: string) => string) => (marked: string) =>
+  write(marked.slice(9, -3));
+
 // Written so that linkedom, which decodes neither, and a browser read the same text back.
+// What a section holds is written again too: copied, a "</style>" in it ends the style when linkedom reads it.
+const markCode = (text: string) => text.replace(/[<&]/g, "<![CDATA[$&]]>");
 const writeForeignCode = (text: string) =>
-  aroundCdata(text, (part) =>
-    part.replace(decodeHTML(part) === part ? /</g : /[<&]/g, "<![CDATA[$&]]>"),
+  aroundCdata(
+    text,
+    (part) => (decodeHTML(part) === part ? part.replace(/</g, "<![CDATA[<]]>") : markCode(part)),
+    inSection(markCode),
   );
 // linkedom decodes a title, so an escaped "<b" would look like the markup this module refuses.
-const writeForeignTitle = (text: string) =>
-  aroundCdata(text, (part) =>
-    part
-      .replace(/&/g, "&amp;")
-      .replace(/>/g, "&gt;")
-      .replace(/<(?!<*[A-Za-z!/?])/g, "&lt;")
-      .replace(/</g, "<![CDATA[<]]>"),
-  );
+const markTitle = (text: string) =>
+  text
+    .replace(/&/g, "&amp;")
+    .replace(/>/g, "&gt;")
+    .replace(/<(?!<*[A-Za-z!/?])/g, "&lt;")
+    .replace(/</g, "<![CDATA[<]]>");
+const writeForeignTitle = (text: string) => aroundCdata(text, markTitle, inSection(markTitle));
 
 function writeText(text: globalThis.Text, written: string): string {
   const parent = text.parentElement;
@@ -75,7 +81,7 @@ function writeAttribute({ name, value }: globalThis.Attr, written: string): stri
 const writeComment = (comment: globalThis.Comment) =>
   `<!--${comment.data.replace(/^-?>|--!?>/g, (end) => `${end.slice(0, -1)}&gt;`)}-->`;
 
-/** Markup set on an element is read like a page's; outerHTML and insertAdjacentHTML set it here too. */
+/** Markup set on an element is read like a page's. outerHTML and insertAdjacentHTML set it here, on a loose element. */
 function readMarkupSetOnElements(): void {
   const native = Object.getOwnPropertyDescriptor(LinkedomElement.prototype, "innerHTML")!;
   Object.defineProperty(LinkedomElement.prototype, "innerHTML", {
@@ -201,7 +207,7 @@ function holdAsRead(element: Element): void {
   if (!FOREIGN_TEXT.has(name) || !insideForeign(element)) return;
   const text = element.textContent ?? "";
   const outside = CODE.has(name) ? decodeHTML : (part: string) => part;
-  const read = aroundCdata(text, outside, (marked) => marked.slice(9, -3));
+  const read = aroundCdata(text, outside, inSection(asRead));
   if (read !== text) element.textContent = read;
 }
 
