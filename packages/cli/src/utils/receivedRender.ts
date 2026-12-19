@@ -285,9 +285,9 @@ const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project."
 
 function renderWithOutsideFiles(projectDir: string, entryFile: string | undefined): string {
   const folder = shellArg(projectDir);
-  const page = entryFile === undefined ? "" : shellArg(entryFile);
+  const page = entryFile === undefined ? "" : shellArg(`./${entryFile}`);
   if (folder === null || page === null)
-    return "your render from the project folder with --include-outside-files";
+    return "hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder";
   return `hyperframes render ${folder}${page && ` --composition ${page}`} --include-outside-files`;
 }
 

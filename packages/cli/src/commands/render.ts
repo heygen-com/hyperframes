@@ -361,8 +361,9 @@ export default defineCommand({
     "include-outside-files": {
       type: "boolean",
       description:
-        "Also run .js and .mjs scripts the project references from outside its folder. Without it they are left out " +
-        "with a warning; images, video, audio, fonts and CSS outside the folder are always included.",
+        "Also run .js and .mjs scripts the project references from outside its folder, bring in its other outside files " +
+        "even when the project is not your own, and list it as your own. A received project whose record lists more " +
+        "than media, fonts and images, and a --docker render, leave outside files out either way.",
       default: false,
     },
     "refuse-outside-files": {
