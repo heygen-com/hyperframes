@@ -120,20 +120,24 @@ function closeEmptyOnWrite(): void {
 interface Reader {
   htmlMode: boolean;
   tagname: string;
+  stack: string[];
   foreignContext: boolean[];
   onselfclosingtag(end: number): void;
 }
 
-// A browser closes "<desc />" in a drawing, and "<svg />" anywhere; htmlparser2 keeps the context each one opened.
+// htmlparser2 asks its own count of drawings whether a slash closes a tag, and loses count at "<svg />", "<desc />" and
+// stray end tags. The elements that are open say it right.
 function closeSelfClosedOnRead(): void {
   const reader = Parser.prototype as unknown as Reader;
   const native = reader.onselfclosingtag;
-  reader.onselfclosingtag = function (this: Reader, end: number) {
-    const drawing = this.htmlMode && FOREIGN.has(this.tagname);
-    const leaves = this.htmlMode && HTML_TO_HTMLPARSER2.has(this.tagname);
-    if (leaves && this.foreignContext[1]) this.foreignContext.shift();
+  reader.onselfclosingtag = function (this: Reader, end) {
+    if (this.htmlMode) {
+      const around = this.stack
+        .slice(1)
+        .find((name) => FOREIGN.has(name) || HTML_TO_HTMLPARSER2.has(name));
+      this.foreignContext = [FOREIGN.has(this.tagname) || FOREIGN.has(around ?? "")];
+    }
     native.call(this, end);
-    if (drawing) this.foreignContext.shift();
   };
 }
 

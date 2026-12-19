@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { Parser } from "htmlparser2";
 import { DOMParser, parseHTML } from "./linkedom.js";
 
 const READ_UNLIKE_BROWSER = /can't be read the way a browser reads them/;
@@ -197,6 +198,9 @@ describe("a page written back", () => {
     "<g><foreignObject/></g><path/><circle/>",
     "<foreignObject><div><svg/>a<math/></div></foreignObject><path/><circle/>",
     "<foreignObject><math><mi/><mo>a</mo></math></foreignObject><path/><circle/>",
+    "<desc/></desc><path/><circle/>",
+    "<math/></math><path/><circle/>",
+    "<g></desc></g><path/><circle/>",
   ])("reads the shapes after %s beside it, as a browser does", (inside) => {
     const { document } = parseHTML(page(`<svg>${inside}</svg>`));
     const names = Array.from(document.querySelector("svg")?.children ?? [], (el) => el.localName);
@@ -210,7 +214,9 @@ describe("a page written back", () => {
     "<svg><foreignObject><math/><div/>a</foreignObject></svg>",
     "<svg><foreignObject><desc/>b</desc><div/>a</foreignObject></svg>",
   ])("leaves the div in %s open, as a browser ignores its slash", (body) => {
-    expect(parseHTML(page(body)).document.querySelector("div")?.textContent).toBe("a");
+    const { document } = parseHTML(page(body));
+    expect(document.querySelector("div")?.textContent).toBe("a");
+    expect(document.querySelector("svg > div, math > div")).toBeNull();
   });
 
   it("keeps the shapes after a foreignObject that lost its only child", () => {
@@ -228,6 +234,15 @@ describe("a page written back", () => {
     const { document } = parseHTML(page("<p></p>"));
     document.querySelector("p")!.innerHTML = drawing;
     expect(document.toString()).toContain(`<p>${drawing}</p>`);
+  });
+
+  it("leaves htmlparser2's own XML reading as it was", () => {
+    const closed: string[] = [];
+    parseHTML(page(""));
+    const onclosetag = (name: string) => closed.push(name);
+    const parser = new Parser({ onclosetag }, { xmlMode: true, recognizeSelfClosing: false });
+    parser.end("<a><b/><c/></a>");
+    expect(closed).toEqual(["b", "c", "a"]);
   });
 
   it("leaves an svg file read as XML as it was", () => {
