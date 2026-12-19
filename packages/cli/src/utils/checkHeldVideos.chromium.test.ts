@@ -9,14 +9,14 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import puppeteer from "puppeteer-core";
+import type { Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { findFFmpeg } from "../browser/ffmpeg.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { openSettledCompositionPage } from "../capture/captureCompositionFrame.js";
 import { createPageDriver } from "./checkBrowser.js";
 import { framePixels } from "./framePixels.js";
-import { holdUnplayableVideos } from "./checkHeldVideos.js";
+import { holdUnplayableVideos, type HeldVideos } from "./checkHeldVideos.js";
 import { DEFAULT_CHECK_OPTIONS, runCheckPipeline } from "./checkPipeline.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 
@@ -24,10 +24,9 @@ const ffmpeg = findFFmpeg();
 const chrome = [process.env.HYPERFRAMES_BROWSER_PATH, process.env.PUPPETEER_EXECUTABLE_PATH].find(
   (path) => path && existsSync(path),
 );
-const chromePath = chrome ?? findSystemBrowser()?.executablePath;
 const runs =
   !!ffmpeg &&
-  !!chromePath &&
+  !!(chrome ?? findSystemBrowser()) &&
   (process.platform !== "win32" || process.env.HYPERFRAMES_BROWSER_TESTS === "1");
 
 // MPEG-4 Part 2: a codec no Chrome decodes and every FFmpeg encodes. The clip is white, the page behind it black.
@@ -40,6 +39,25 @@ const film = (video: string) => `<!doctype html><html><body style="margin:0;back
 <script>
   window.__timelines = { main: { pause() {}, time: () => 0, duration: () => 4, seek() {} } };
 </script></body></html>`;
+
+/** Runs `use` on the film in `dir`, opened as check opens it, with its unplayable clip held. */
+async function onHeldPage(dir: string, use: (held: HeldVideos, page: Page) => Promise<void>) {
+  const html = film('id="clip"');
+  const held = (await holdUnplayableVideos(dir, html, async () => 4))!;
+  const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
+  const { browser, page } = await openSettledCompositionPage(html, server.url, {
+    renderReadyTimeoutMs: 1_000,
+    renderReadyWarningSuffix: "",
+    beforeNavigate: held.beforeNavigate,
+    onLoaded: held.onLoaded,
+  });
+  try {
+    await use(held, page);
+  } finally {
+    await browser.close();
+    await server.close();
+  }
+}
 
 describe.runIf(runs)("a video Chrome cannot play", () => {
   let dir = "";
@@ -66,19 +84,10 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
   }, 120_000);
 
   it("is on the page only while a picture is taken", async () => {
-    const html = film('id="clip"');
-    const held = await holdUnplayableVideos(dir, html, async () => 4);
-    const server = await serveStaticProjectHtml(dir, html, undefined, [], false);
-    const { browser, page } = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: 1_000,
-      renderReadyWarningSuffix: "",
-      beforeNavigate: held!.beforeNavigate,
-      onLoaded: held!.onLoaded,
-    });
-    try {
+    await onHeldPage(dir, async (held, page) => {
       const markup = () => page.evaluate(() => document.getElementById("root")!.innerHTML);
       const before = await markup();
-      const shot = await held!.shoot(page, 1, () => page.screenshot({ encoding: "base64" }));
+      const shot = await held.shoot(page, 1, () => page.screenshot({ encoding: "base64" }));
       expect([...framePixels(shot).data.subarray(0, 3)].every((value) => value > 230)).toBe(true);
       expect(await markup()).toBe(before);
       // fails without the fix: the rule that hides all but the scope hid the drawn frame with its <video>.
@@ -86,11 +95,8 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
       await driver.seek(1, true);
       const scoped = framePixels(await driver.captureFrame("#clip")).data;
       expect([...scoped.subarray(0, 4)].every((value) => value > 230)).toBe(true);
-      expect(held!.unread()).toEqual([]);
-    } finally {
-      await browser.close();
-      await server.close();
-    }
+      expect(held.unread()).toEqual([]);
+    });
   }, 120_000);
 
   const checked = async (name: string, html: string, clips: Record<string, string>) => {
@@ -143,16 +149,10 @@ describe.runIf(runs)("a video Chrome cannot play", () => {
     expect(spawnSync(ffmpeg!, [...copied, whole]).status).toBe(0);
     const bytes = readFileSync(whole);
     writeFileSync(join(own, "clip.mp4"), bytes.subarray(0, bytes.indexOf("mdat") + 4));
-    const held = await holdUnplayableVideos(own, film('id="clip"'), async () => 4);
-    const browser = await puppeteer.launch({ headless: true, executablePath: chromePath! });
-    try {
-      const page = await browser.newPage();
-      await page.setContent(film('id="clip"').replace("clip.mp4", "http://localhost/clip.mp4"));
-      await held!.shoot(page, 1, async () => undefined);
-      expect(held!.unread().map(({ time }) => time)).toEqual([1]);
-    } finally {
-      await browser.close();
-    }
+    await onHeldPage(own, async (held, page) => {
+      await held.shoot(page, 1, async () => undefined);
+      expect(held.unread().map(({ time }) => time)).toEqual([1]);
+    });
   }, 120_000);
 
   it("keeps its browser copy when nothing names it for the drawing", async () => {
