@@ -8,16 +8,25 @@ import {
   readlinkSync,
   realpathSync,
   symlinkSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { findFfBinary } from "@hyperframes/parsers/ff-binaries";
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { registerFreezeFrameRoutes } from "../routes/freezeFrame";
+import { registerLoudnessRoutes } from "../routes/loudness";
+import { registerPcmRoutes } from "../routes/pcm";
+import { registerPeakRoutes } from "../routes/peaks";
 import { registerPreviewRoutes } from "../routes/preview";
 import { registerRenderRoutes } from "../routes/render";
 import { stubAdapter } from "../routes/stubAdapter.test-helpers";
+import { registerWaveformRoutes } from "../routes/waveform";
+import { AUDIO_DECODE_LIMIT } from "./audioDecodes";
+import { fileContentVersion } from "./fileVersion";
 import { releaseProjectFiles, resolveProxy, resolveStill } from "./proxyTranscoder";
+import { generateWaveformCache } from "./waveform";
 
 const ffmpeg = findFfBinary("ffmpeg");
 const readsOpenFiles = process.platform === "linux" && Boolean(ffmpeg && findFfBinary("ffprobe"));
@@ -49,6 +58,7 @@ const openIn = (dir: string): string[] =>
 
 const tmp = () => realpathSync(mkdtempSync(join(tmpdir(), "release-files-")));
 let clip = "";
+let sound = "";
 function project(dir = tmp()): { dir: string; video: string } {
   const video = join(dir, "video.mp4");
   cpSync(clip, video);
@@ -76,6 +86,9 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
     const source = ["-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=14"];
     const encode = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "12", "-g", "999"];
     execFileSync(ffmpeg!, ["-v", "error", ...source, ...encode, "--", clip]);
+    sound = join(tmp(), "sound.flac"); // 3 hours: every read of it below is still running when it is ended
+    const tone = ["-f", "lavfi", "-i", "sine=f=440:r=8000:d=10800"];
+    execFileSync(ffmpeg!, ["-v", "error", ...tone, "-compression_level", "0", "--", sound]);
   }, 60_000);
 
   it("ends a project's copy and closes its files, and leaves another project's running", async () => {
@@ -195,4 +208,113 @@ describe.runIf(readsOpenFiles)("releaseProjectFiles", () => {
 
     expect(openIn(dir)).toEqual([]);
   });
+
+  function soundProject() {
+    const { dir } = project();
+    const bed = join(dir, "bed.flac");
+    cpSync(sound, bed);
+    const app = new Hono();
+    registerPcmRoutes(app, stubAdapter(dir));
+    registerPeakRoutes(app, stubAdapter(dir));
+    registerWaveformRoutes(app, stubAdapter(dir));
+    registerLoudnessRoutes(app, stubAdapter(dir));
+    const ask = async (path: string, init?: RequestInit) =>
+      app.request(`/projects/demo/${path}`, init);
+    return { dir, bed, ask };
+  }
+
+  const reads = (dir: string, file: string, count = 1) =>
+    vi.waitFor(() => expect(openIn(dir).filter((open) => open === file)).toHaveLength(count), {
+      timeout: 15_000,
+      interval: 5,
+    });
+
+  it("closes a clip whose sound is being streamed, and fails the stream", async () => {
+    const { dir, ask } = soundProject();
+    const response = await ask("pcm/bed.flac?rate=48000");
+    const reader = response.body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    expect(openIn(dir)).not.toEqual([]);
+
+    await releaseProjectFiles(dir);
+
+    expect(openIn(dir)).toEqual([]);
+    const toTheEnd = async () => {
+      while (!(await reader.read()).done);
+    };
+    await expect(toTheEnd()).rejects.toThrow();
+  }, 30_000);
+
+  it.each([
+    ["peaks", "peaks/bed.flac", undefined, 500],
+    ["waveform", "waveform/bed.flac", undefined, 500],
+    [
+      "loudness",
+      "loudness/normalize",
+      { method: "POST", body: JSON.stringify({ src: "bed.flac" }) },
+      422,
+    ],
+  ])(
+    "closes a clip read for its %s",
+    async (_name, path, init, status) => {
+      const { dir, bed, ask } = soundProject();
+      const asked = ask(path, init);
+      await reads(dir, bed);
+
+      await releaseProjectFiles(dir);
+
+      expect(openIn(dir)).toEqual([]);
+      expect((await asked).status).toBe(status);
+      expect(readdirSync(dir)).not.toContain(".waveform-cache");
+    },
+    30_000,
+  );
+
+  it("closes an added sound whose waveform is being drawn", async () => {
+    const { dir, bed } = soundProject();
+    const drawn = outcome(generateWaveformCache(dir, "bed.flac"));
+    await reads(dir, bed);
+
+    await releaseProjectFiles(dir);
+
+    expect(openIn(dir)).toEqual([]);
+    expect(await drawn).toBe("ended");
+  }, 30_000);
+
+  it("ends the sound reads still waiting for a slot", async () => {
+    const { dir, bed, ask } = soundProject();
+    const asked = Array.from({ length: AUDIO_DECODE_LIMIT + 2 }, () =>
+      ask("pcm/bed.flac?rate=48000"),
+    );
+    const answers = asked.map((one) => one.then(({ status }) => status));
+    await reads(dir, bed, AUDIO_DECODE_LIMIT);
+
+    await releaseProjectFiles(dir);
+
+    expect((await Promise.all(answers)).sort()).toEqual([200, 200, 200, 200, 499, 499]);
+    expect(openIn(dir)).toEqual([]);
+  }, 30_000);
+
+  it("closes a clip a freeze frame is being taken from, and leaves no picture behind", async () => {
+    const { dir, video } = project();
+    const page = `<video id="v" class="clip" src="video.mp4" data-start="0" data-duration="14"></video>`;
+    writeFileSync(join(dir, "index.html"), page);
+    const app = new Hono();
+    registerFreezeFrameRoutes(app, stubAdapter(dir));
+    const body = JSON.stringify({
+      path: "index.html",
+      expectedVersion: fileContentVersion(page),
+      target: { id: "v" },
+      playhead: 13.5,
+    });
+    const url = "/projects/demo/file-mutations/freeze-frame";
+    const asked = Promise.resolve(app.request(url, { method: "POST", body }));
+    await reads(dir, video);
+
+    await releaseProjectFiles(dir);
+
+    expect(openIn(dir)).toEqual([]);
+    expect((await asked).status).toBe(500);
+    expect(readdirSync(join(dir, "assets", "freeze"))).toEqual([]);
+  }, 30_000);
 });

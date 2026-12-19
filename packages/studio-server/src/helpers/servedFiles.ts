@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import type { ReadStream } from "node:fs";
 import { resolve, sep } from "node:path";
 
@@ -22,10 +23,42 @@ export const isServing = (path: string): boolean => serving.has(keyOf(path));
 export const stopServingAndClose = (path: string): Promise<void> =>
   closeReads([...(serving.get(keyOf(path)) ?? [])]);
 
-export const stopServingFolder = (dir: string): Promise<void> =>
-  closeReads(
-    [...serving].flatMap(([key, reads]) => (key.startsWith(keyOf(dir) + sep) ? [...reads] : [])),
-  );
+export async function stopServingFolder(dir: string): Promise<void> {
+  const inside = (key: string) => key.startsWith(keyOf(dir) + sep);
+  const ending = [...processReads].filter(({ key }) => inside(key));
+  for (const { stop } of ending) stop.abort();
+  await Promise.allSettled([
+    ...ending.map(({ closed }) => closed),
+    closeReads([...serving].flatMap(([key, reads]) => (inside(key) ? [...reads] : []))),
+  ]);
+}
+
+const processReads = new Set<{ key: string; stop: AbortController; closed: Promise<unknown> }>();
+
+/** Runs `read`, whose ffmpeg reads the file at `path`. It must settle only once that ffmpeg has closed: letting go of
+ * the folder aborts its signal and waits for it. */
+export async function readWhileOpen<T>(
+  path: string,
+  read: (signal: AbortSignal) => Promise<T>,
+  asked?: AbortSignal,
+): Promise<T> {
+  const stop = new AbortController();
+  const closed = read(asked ? AbortSignal.any([asked, stop.signal]) : stop.signal);
+  const entry = { key: keyOf(path), stop, closed };
+  processReads.add(entry);
+  try {
+    return await closed;
+  } finally {
+    processReads.delete(entry);
+  }
+}
+
+/** For a `readWhileOpen` child: spawn's own `signal` option reports the abort before the child has closed its files. */
+export function endOnAbort(child: ChildProcess, signal: AbortSignal | undefined): void {
+  const end = () => child.kill("SIGKILL");
+  if (signal?.aborted) end();
+  else signal?.addEventListener("abort", end, { once: true });
+}
 
 async function closeReads(reads: ReadStream[]): Promise<void> {
   await Promise.all(
