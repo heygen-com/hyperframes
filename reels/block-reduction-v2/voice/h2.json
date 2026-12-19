@@ -1,0 +1,6 @@
+{
+ "model": "gemini-2.5-flash-preview-tts",
+ "voice": "Charon",
+ "style": "Say this like a confident engineering creator opening a short video to a friend: punchy, energetic, clear, a slight smile in the voice, natural human delivery, quick pace, not shouting, not a movie-trailer announcer. Text: ",
+ "text": "All of this... is just ONE block."
+}
