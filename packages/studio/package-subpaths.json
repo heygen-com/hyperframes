@@ -55,6 +55,12 @@
       "types": null,
       "environments": ["browser"]
     },
+    "./aurora-pill.css": {
+      "source": "./src/styles/aurora-pill.css",
+      "runtime": "./src/styles/aurora-pill.css",
+      "types": null,
+      "environments": ["browser"]
+    },
     "./styles.css": {
       "source": "./src/styles/studio.css",
       "runtime": "./dist/styles.css",

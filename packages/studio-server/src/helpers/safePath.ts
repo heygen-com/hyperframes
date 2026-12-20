@@ -15,6 +15,7 @@ import {
   type EntryKind,
 } from "@hyperframes/core/safe-path";
 import { RENDER_TEMP_DIR } from "@hyperframes/core/project-folders";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 
 // `isSafePath` lives at the package root so non-studio-api layers (compiler,
 // CLI, engine) can share it without a backwards dependency on studio-api.
@@ -35,6 +36,14 @@ export {
 export function resolveWithinProject(base: string, relativePath: string): string | null {
   const resolved = resolveInProject(base, relativePath);
   return resolved && !isPrivateProjectFile(base, resolved) ? resolved : null;
+}
+
+export async function resolveWithinProjectAnyForm(
+  base: string,
+  relativePath: string,
+): Promise<string | null> {
+  const asWritten = resolveWithinProject(base, relativePath);
+  return asWritten && resolveWithinProject(base, await fileInAnyUnicodeFormOff(base, asWritten));
 }
 
 /** A path inside the project spelled one way: relative to `base`, `/`-separated, no `.` or `..` segments. */

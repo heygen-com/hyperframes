@@ -234,7 +234,7 @@ describe("the set-aside store beside the blobs", () => {
 
   it("keeps a copied blob of the same bytes when the set-aside copy is released", async () => {
     const { home, source, blobs, hash } = await stores();
-    await blobs.keep("join.mp4", source, false);
+    await blobs.keep("join.mp4", source, false, hash);
     const copy = join(home, "backup.txt");
     writeFileSync(copy, readFileSync(source));
 
@@ -247,7 +247,7 @@ describe("the set-aside store beside the blobs", () => {
 
   it("counts set-aside bytes in bytes() until released, while size() stays copied-blob only", async () => {
     const { source, blobs, hash } = await stores();
-    await blobs.keep("join.mp4", source, true);
+    await blobs.keep("join.mp4", source, true, hash);
 
     expect([blobs.has(hash), blobs.bytes(), blobs.size(hash)]).toEqual([true, 2 * MiB, 0]);
     expect(existsSync(source)).toBe(false);
@@ -258,7 +258,7 @@ describe("the set-aside store beside the blobs", () => {
 
   it("leaves only the finished copy in the set-aside folder", async () => {
     const { home, source, blobs, hash } = await stores();
-    await blobs.keep("join.mp4", source, false);
+    await blobs.keep("join.mp4", source, false, hash);
 
     const aside = join(home, "aside");
     expect(readdirSync(aside)).toEqual([hash.slice(0, 2)]);
@@ -267,7 +267,7 @@ describe("the set-aside store beside the blobs", () => {
 
   it("opens past a temp file a crash left mid-copy, and clears it", async () => {
     const { home, source, blobs, hash } = await stores();
-    await blobs.keep("join.mp4", source, false);
+    await blobs.keep("join.mp4", source, false, hash);
     const leftovers = [join(home, "blobs", "incoming-1234"), join(home, "aside", "incoming-5678")];
     for (const leftover of leftovers) writeFileSync(leftover, "half a copy");
 

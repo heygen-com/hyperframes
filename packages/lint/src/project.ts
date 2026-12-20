@@ -47,6 +47,7 @@ import {
   resolveProjectRelativeSrc,
   srcOnAnotherNetworkRoot,
   readTextFile,
+  projectAssetExists,
 } from "@hyperframes/parsers/asset-resolution";
 import { encodeUrlPath } from "@hyperframes/parsers";
 import {
@@ -409,7 +410,7 @@ function resolveCssAssetCandidates(
   if (htmlCompSrcPath) {
     return resolveLocalAssetCandidates(
       projectDir,
-      rewriteAssetPath(htmlCompSrcPath, url, (path) => existsSync(join(projectDir, path))),
+      rewriteAssetPath(htmlCompSrcPath, url, projectAssetExists(projectDir)),
     );
   }
   return resolveLocalAssetCandidates(projectDir, url);
@@ -701,7 +702,7 @@ function lintAudioSrcNotFound(
       if (/^(https?:|data:|blob:)/i.test(src)) continue;
       if (isUnresolvedAssetPlaceholder(src)) continue;
       const rootRelative = compSrcPath
-        ? rewriteAssetPath(compSrcPath, src, (path) => existsSync(join(projectDir, path)))
+        ? rewriteAssetPath(compSrcPath, src, projectAssetExists(projectDir))
         : src;
       if (srcOnAnotherNetworkRoot(projectDir, rootRelative)) continue;
       if (!existsSync(resolveProjectRelativeSrc(rootRelative, projectDir))) {
@@ -760,7 +761,7 @@ function lintMissingLocalAsset(
       if (!src) continue;
       if (isRemoteOrInlineUrl(src)) continue;
       const rootRelative = compSrcPath
-        ? rewriteAssetPath(compSrcPath, src, (path) => existsSync(join(projectDir, path)))
+        ? rewriteAssetPath(compSrcPath, src, projectAssetExists(projectDir))
         : src;
       const resolvedAsset = resolveExistingLocalAsset(projectDir, rootRelative);
       if (resolvedAsset || localAbsoluteAssetFile(projectDir, rootRelative)) continue;
@@ -769,7 +770,7 @@ function lintMissingLocalAsset(
       const safe = urlSafeSrcOf(
         projectDir,
         compSrcPath
-          ? rewriteAssetPath(compSrcPath, rawRoot, (path) => existsSync(join(projectDir, path)))
+          ? rewriteAssetPath(compSrcPath, rawRoot, projectAssetExists(projectDir))
           : rawRoot,
       );
       if (safe) urlSafe.set(src, safe);

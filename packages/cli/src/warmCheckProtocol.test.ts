@@ -30,6 +30,17 @@ describe.skipIf(process.platform === "win32")("the warm check endpoint", () => {
     expect(warmCheckEndpoint({ XDG_RUNTIME_DIR: runtime })).toEqual(endpoint);
   });
 
+  // fails without the fix: a snapshot could reach a warm process left by another command or CLI version.
+  it("gives each command and CLI version its own socket in the same private directory", () => {
+    const env = { XDG_RUNTIME_DIR: base() };
+    const check = warmCheckEndpoint(env)!;
+    const snapshot = warmCheckEndpoint(env, "snapshot")!;
+    expect(snapshot.address.startsWith(join(env.XDG_RUNTIME_DIR, "hyperframes-warm"))).toBe(true);
+    expect(snapshot.token).toBe(check.token);
+    expect(snapshot.address).not.toBe(check.address);
+    expect(warmCheckEndpoint(env, "snapshot", "0.0.0-other")!.address).not.toBe(snapshot.address);
+  });
+
   it("refuses a directory others can write to, or one that is a symlink", () => {
     const open = base();
     mkdirSync(join(open, "hyperframes-warm"));
@@ -118,13 +129,21 @@ describe("frameForwarder", () => {
 // fails without the fix: a caller running several renders at once could not tell whose warm check server was whose.
 describe("the warm server's command line", () => {
   it("names the caller's owner and hands the check its own args back", () => {
-    const argv = warmServerArgs(["--json", "./film"], { HYPERFRAMES_OWNER: "run-7" });
+    const argv = warmServerArgs("snapshot", ["--json", "./film"], { HYPERFRAMES_OWNER: "run-7" });
     expect(argv).toContain("--hyperframes-owner=run-7");
-    expect(parseWarmServerArgs(argv)).toEqual({ idleMs: 300_000, checkArgs: ["--json", "./film"] });
+    expect(parseWarmServerArgs(argv)).toEqual({
+      idleMs: 300_000,
+      command: "snapshot",
+      commandArgs: ["--json", "./film"],
+    });
   });
 
   it("names no owner when the caller sets none or one that is not a plain id", () => {
     for (const owner of [undefined, "", "a b", "x".repeat(65)])
-      expect(warmServerArgs(["."], { HYPERFRAMES_OWNER: owner })).toEqual(["300000", "."]);
+      expect(warmServerArgs("check", ["."], { HYPERFRAMES_OWNER: owner })).toEqual([
+        "300000",
+        "check",
+        ".",
+      ]);
   });
 });

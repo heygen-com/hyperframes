@@ -100,8 +100,19 @@ async function noticeWith(opts: {
 describe("manual CLI update commands", () => {
   it("starts npm in the home folder on both shell families", () => {
     expect(homeCliCommand("beta", "update", "linux")).toBe("(cd ~ && npx hyperframes@beta update)");
-    expect(homeCliCommand("0.9.63", "", "win32")).toBe(
-      'powershell.exe -NoProfile -Command "Set-Location ~ -ErrorAction Stop; npx.cmd hyperframes@0.9.63"',
+    expect(homeCliCommand("0.9.63", "", "win32", "C:\\Users\\o'neil")).toBe(
+      'powershell.exe -NoProfile -Command "Set-Location ~ -ErrorAction Stop; ' +
+        "if (Get-Item -Force -ErrorAction Ignore -LiteralPath " +
+        "'C:\\Users\\node_modules','C:\\Users\\package.json','C:\\Users\\.npmrc'," +
+        "'C:\\node_modules','C:\\package.json','C:\\.npmrc') " +
+        "{ throw 'Remove the node_modules, package.json or .npmrc above your home folder first.' }; " +
+        'npx.cmd hyperframes@0.9.63"',
+    );
+  });
+
+  it("checks no folder on Windows when home is a drive root", () => {
+    expect(homeCliCommand("latest", "update", "win32", "D:\\")).toBe(
+      'powershell.exe -NoProfile -Command "Set-Location ~ -ErrorAction Stop; npx.cmd hyperframes@latest update"',
     );
   });
 });

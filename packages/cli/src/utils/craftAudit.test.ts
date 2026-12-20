@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   auditCraft,
   detectDeadStretches,
@@ -201,6 +201,41 @@ describe("line_unread", () => {
     expect(findings.map((finding) => finding.selector)).toEqual(["#t2"]);
     expect(findings[0]?.floorSeconds).toBe(2);
     expect(findings[0]?.message).toContain("last line");
+  });
+
+  // Fails without the fix: seven chunks of one closing card produced seven findings.
+  it("reports a closing card of seven lines as one finding, anchored on its longest line", async () => {
+    const shown: Shown[] = [
+      { key: 1, text: "설계자", from: 4.5, to: 6 },
+      { key: 2, text: "코드는 코덱스", from: 4.5, to: 6 },
+      { key: 3, text: 'UNTIL A 2ND ALERT SAID "FALSE ALARM"', from: 4.5, to: 6 },
+      { key: 4, text: "38", from: 4.5, to: 6 },
+      { key: 5, text: "MINUTES", from: 4.5, to: 6 },
+      { key: 6, text: "SENT 8:07 A.M. · CORRECTED 8:45 A.M. · FCC", from: 4.5, to: 6 },
+      { key: 7, text: "— 간고", from: 4.5, to: 6 },
+    ];
+    const findings = await detectLineUnread(film(6, shown), 6, CANVAS, probeFor(shown));
+    expect(findings).toHaveLength(1);
+    const [finding] = findings;
+    expect(finding).toMatchObject({ code: "line_unread", floorSeconds: 2.85 });
+    expect(finding?.message).toContain("closing card (7 lines)");
+    expect(finding?.message).toContain("its longest line");
+    expect(finding?.elements).toHaveLength(7);
+    expect(finding?.elements?.map((element) => element.words)).toEqual([11, 1, 2, 7, 1, 1, 1]);
+  });
+
+  it("keeps a line that arrives later than the closing card as its own finding", async () => {
+    const shown: Shown[] = [
+      { key: 1, text: "Headline words here now", from: 4.5, to: 6 },
+      { key: 2, text: "More card words here", from: 4.5, to: 6 },
+      { key: 3, text: "Signature", from: 5.2, to: 6 },
+    ];
+    const findings = await detectLineUnread(film(6, shown), 6, CANVAS, probeFor(shown));
+    expect(findings).toHaveLength(2);
+    const [card, single] = [...findings].sort((a, b) => a.time - b.time);
+    expect(card?.message).toContain("closing card (2 lines)");
+    expect(single?.message).toContain("last line");
+    expect(single?.selector).toBe("#t3");
   });
 
   it("reads a headline split into inline word spans as one line", async () => {
@@ -615,8 +650,10 @@ describe("text_below_floor", () => {
 });
 
 describe("first_frame_empty", () => {
-  it("warns when frame 0 paints nothing but the background", () => {
-    const findings = detectFirstFrameEmpty([
+  const sees = (look: "stage" | "plain" | "content") => vi.fn(async () => look);
+
+  it("warns when frame 0 paints nothing but the background", async () => {
+    const findings = await detectFirstFrameEmpty([
       frameAt(0, [], { painted: false }),
       frameAt(0.125, []),
     ]);
@@ -625,15 +662,40 @@ describe("first_frame_empty", () => {
     expect(findings[0]?.message).toContain("references/review.md");
   });
 
-  it("names the element covering frame 0, even when content is painted beneath it", () => {
-    const findings = detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
+  it("names the element covering frame 0, even when content is painted beneath it", async () => {
+    const findings = await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#bg-rect" })]);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.message).toContain("covered by #bg-rect");
   });
 
-  it("does not warn when the title is already on screen at 0 s", () => {
-    expect(detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
-    expect(detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  it("does not warn when the title is already on screen at 0 s", async () => {
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })])).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0.5, [], { painted: false })])).toEqual([]);
+  });
+
+  it("lets the rendered frame 0 overrule the page sample when it shows content", async () => {
+    const look = sees("content");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], look)).toEqual([]);
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { coveredBy: "#shade" })], look)).toEqual(
+      [],
+    );
+    expect(look).toHaveBeenCalledWith(0);
+  });
+
+  it("still warns when the rendered frame 0 is the bare stage or a plain backdrop", async () => {
+    const bare = await detectFirstFrameEmpty([frameAt(0, [], { painted: false })], sees("stage"));
+    expect(bare[0]?.message).toContain("only the background");
+    const flat = await detectFirstFrameEmpty(
+      [frameAt(0, [], { coveredBy: "#card" })],
+      sees("plain"),
+    );
+    expect(flat[0]?.message).toContain("covered by #card");
+  });
+
+  it("reads no frame when the page sample already shows content", async () => {
+    const look = sees("stage");
+    expect(await detectFirstFrameEmpty([frameAt(0, [], { painted: true })], look)).toEqual([]);
+    expect(look).not.toHaveBeenCalled();
   });
 });
 
