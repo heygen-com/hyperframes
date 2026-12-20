@@ -24,6 +24,7 @@ describe("saveProjectFilesWithHistory", () => {
       label: "Move layer",
       coalesceKey: undefined,
       files: { "index.html": { before: "before", after: "after" } },
+      editIds: [],
     });
   });
 

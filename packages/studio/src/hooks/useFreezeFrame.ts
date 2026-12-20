@@ -6,6 +6,7 @@ import { buildProjectApiPath } from "../utils/projectRouting";
 import { markStudioWriteToken } from "../utils/studioFileVersion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import type { RecordEditInput } from "../utils/studioFileHistory";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { heldFileWordsOf, withStatus } from "../utils/studioSaveDiagnostics";
 
@@ -106,6 +107,7 @@ export function useFreezeFrame(options: UseFreezeFrameOptions) {
     const projectId = opts.projectId;
     if (!projectId) return;
     const path = element.sourceFile || opts.activeCompPath || "index.html";
+    const editIds = currentStudioEditIds();
     try {
       await serializeStudioFileMutations(opts.writeProjectFile, [path], async () => {
         const result = await requestFreezeFrame({ projectId, path, element, playhead });
@@ -113,6 +115,7 @@ export function useFreezeFrame(options: UseFreezeFrameOptions) {
           label: "Freeze frame",
           files: { [path]: { before: result.before, after: result.after } },
           created: [result.stillPath],
+          editIds,
         });
         opts.observeProjectFileVersion?.(path, result.version);
       });

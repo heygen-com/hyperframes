@@ -36,6 +36,7 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { setCompositionDurationToContent } from "../utils/timelineAssetDrop";
 import { rootCompositionDurationOf } from "../utils/rootDuration";
 import { readFileContent } from "./timelineTimingSync";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import {
   findElementForSelection,
   findElementForTimelineElement,
@@ -300,6 +301,7 @@ export interface PersistTimelineEditInput {
   pendingTimelineEditPathRef: React.MutableRefObject<Set<string>>;
   coalesceKey?: string;
   coalesceMs?: number;
+  editIds?: string[];
 }
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
@@ -324,6 +326,7 @@ export async function persistTimelineEdit(input: PersistTimelineEditInput): Prom
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -389,6 +392,7 @@ export interface PersistTimelineBatchEditInput {
   coalesceKey?: string;
   /** Per-entry undo coalesce window override (ms) — see EditHistoryEntry.coalesceMs. */
   coalesceMs?: number;
+  editIds?: string[];
 }
 
 export async function persistTimelineBatchEdit(
@@ -423,6 +427,7 @@ export async function persistTimelineBatchEdit(
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -471,14 +476,7 @@ export interface PersistElementAttributeInput {
   onFileRead: (value: string | null) => void;
 }
 
-/**
- * One attribute, persisted to source and optimistically patched onto the
- * live preview, with a revert on save failure. The shared core behind
- * `setAudioGroupAttribute` (a group id addressed by its own DOM id) and
- * `useSetElementAttribute` (an arbitrary timeline clip) — same shape, only
- * how the live node is found and where the patch target resolves to differs,
- * which is exactly what `patchLive`/`patchTarget` parameterize.
- */
+// One attribute saved to source and patched onto the live preview, reverted on a failed save.
 export async function persistElementAttribute({
   projectId,
   targetPath,
@@ -492,6 +490,7 @@ export async function persistElementAttribute({
   patchLive,
   onFileRead,
 }: PersistElementAttributeInput): Promise<string[]> {
+  const editIds = currentStudioEditIds();
   // Joins the file's mutation queue before reading, so saves land in the order they start
   // and each patches what the save before it wrote. Resolve the target before patching
   // the live DOM, so an unresolvable target never leaves an unsaved preview.
@@ -518,6 +517,7 @@ export async function persistElementAttribute({
         readFile: async () => before,
         writeFile: writeProjectFile,
         recordEdit,
+        editIds,
       });
     } catch (error) {
       // The optimistic live write already ran; unwind it on a save failure so

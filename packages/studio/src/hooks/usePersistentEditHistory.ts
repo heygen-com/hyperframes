@@ -168,10 +168,6 @@ function refusedStep(
   return { ok: false, reason: "failed", message: posted.error };
 }
 
-async function cantUndo(paths: string[] | undefined): Promise<ApplyResult> {
-  return { ok: false, reason: "content-mismatch", paths: paths ?? [] };
-}
-
 function unionPaths(...lists: Array<readonly string[] | undefined>): string[] {
   return [...new Set(lists.flatMap((list) => list ?? []))];
 }
@@ -381,27 +377,28 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
   }, [projectId, refresh]);
 
   const recordEdit = useCallback(
-    async ({ label, coalesceKey, coalesceMs, files, targets, created = [] }: RecordEditInput) => {
+    async ({ files, created = [], ...edit }: RecordEditInput) => {
       if (!projectId) return;
       const paths = [...Object.keys(files), ...created];
       own.overtake();
       await claimsAfterTheClose.current;
       const reply = await post(historyUrl(projectId, "/claim"), {
-        label,
+        label: edit.label,
         paths,
-        ...(targets?.length && { targets }),
+        editIds: edit.editIds,
+        ...(edit.targets?.length && { targets: edit.targets }),
         overwrote: await overwroteVersions(files),
-        ...(coalesceKey && {
-          coalesceKey: claimKey(coalesceKey),
-          idleMs: coalesceMs ?? DEFAULT_COALESCE_MS,
+        ...(edit.coalesceKey && {
+          coalesceKey: claimKey(edit.coalesceKey),
+          idleMs: edit.coalesceMs ?? DEFAULT_COALESCE_MS,
         }),
       });
-      const claimed = claimHeld(reply, label);
+      const claimed = claimHeld(reply, edit.label);
       if (claimed) {
         own.remember(claimed, files);
         own.noteClaim(claimed);
       }
-      heldClaimRef.current = claimed && coalesceKey ? { paths, at: Date.now() } : null;
+      heldClaimRef.current = claimed && edit.coalesceKey ? { paths, at: Date.now() } : null;
       await refresh();
     },
     [projectId, refresh, own, claimKey],
@@ -458,9 +455,11 @@ export function usePersistentEditHistory({ projectId }: UsePersistentEditHistory
           ),
         };
       };
-      const run = () => {
+      const run = async (): Promise<ApplyResult> => {
         const target = own.targetFor(candidate, pressedAt);
-        return target === false ? cantUndo(stepPaths) : attempt(target);
+        if (target === false)
+          return { ok: false, reason: "content-mismatch", paths: stepPaths ?? [] };
+        return attempt(target);
       };
       return callbacks.serialize ? callbacks.serialize(paths, run) : run();
     },

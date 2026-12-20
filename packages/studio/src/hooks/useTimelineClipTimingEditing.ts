@@ -22,6 +22,7 @@ import {
   timingGestureStep,
 } from "./timelineTimingSync";
 import { cutoverCommittedOrThrow, sdkTimingPersist, type CutoverResult } from "../utils/sdkCutover";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 type SdkCommit = Extract<CutoverResult, { status: "committed" }>;
 import type { TimelineMoveUpdates, UseTimelineEditingOptions } from "./useTimelineEditingTypes";
@@ -79,7 +80,7 @@ export function useTimelineClipTimingEditing({
       element: TimelineElement,
       label: string,
       buildPatches: PersistTimelineEditInput["buildPatches"],
-      step: ReturnType<typeof timingGestureStep>,
+      step: ReturnType<typeof timingGestureStep> & { editIds: string[] },
       {
         ifEarlierRefused,
         trySdk,
@@ -170,7 +171,7 @@ export function useTimelineClipTimingEditing({
             track,
           );
         };
-        const step = timingGestureStep("timeline-move");
+        const step = { ...timingGestureStep("timeline-move"), editIds: currentStudioEditIds() };
         const shown = shownPreview(editQueueRef, {
           iframeRef: previewIframeRef,
           reloadPreview,
@@ -190,6 +191,7 @@ export function useTimelineClipTimingEditing({
             writeProjectFile,
             edit: { kind: "shift", delta: updates.start - element.start },
             sdkGsap,
+            editIds: step.editIds,
           }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
         const hfId = element.hfId;
         // SDK setTiming writes start only; a lane change needs the fallback's track patch.
@@ -282,7 +284,7 @@ export function useTimelineClipTimingEditing({
       // positions/durations on the server, then soft-reload with the rewritten
       // script (timing-only resize) — same no-flash path as move; full reload is
       // the fallback.
-      const step = timingGestureStep("timeline-resize");
+      const step = { ...timingGestureStep("timeline-resize"), editIds: currentStudioEditIds() };
       const shown = shownPreview(editQueueRef, {
         iframeRef: previewIframeRef,
         reloadPreview,
@@ -305,6 +307,7 @@ export function useTimelineClipTimingEditing({
             to: { start: toCompositionTime(element, updates.start), duration: updates.duration },
           },
           sdkGsap,
+          editIds: step.editIds,
         }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
       const hfId = element.hfId;
       const sdkResize =

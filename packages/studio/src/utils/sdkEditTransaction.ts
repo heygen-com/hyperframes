@@ -1,4 +1,5 @@
-import type { EditContextTarget } from "./studioFileHistory";
+import type { EditContextTarget, RecordEditInput } from "./studioFileHistory";
+import { currentStudioEditIds } from "./studioPendingEdits";
 import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
 import { studioApiFetch } from "./studioApiFetch";
@@ -31,13 +32,7 @@ export type PublishSdkSession = (publication: SdkSessionPublication) => SdkSessi
 
 export interface CutoverDeps {
   editHistory: {
-    recordEdit: (entry: {
-      label: string;
-      targets?: EditContextTarget[];
-      coalesceKey?: string;
-      coalesceMs?: number;
-      files: Record<string, { before: string; after: string }>;
-    }) => Promise<void>;
+    recordEdit: (entry: RecordEditInput) => Promise<void>;
   };
   /**
    * Must be bound to one project. Its identity plus path scopes the shared
@@ -66,6 +61,7 @@ export interface CutoverOptions {
   /** Coalesce window (ms); Infinity folds across a slow round-trip. */
   coalesceMs?: number;
   skipRefresh?: boolean;
+  editIds?: string[];
 }
 
 interface CandidateEdit {
@@ -289,12 +285,15 @@ async function rollbackWrite(
   }
 }
 
-function historyEntryOptions(options?: CutoverOptions) {
+type RecordedCutoverOptions = CutoverOptions & { editIds: string[] };
+
+function historyEntryOptions(options: RecordedCutoverOptions) {
   return {
-    label: options?.label ?? "Edit layer",
-    ...(options?.targets && { targets: options.targets }),
-    ...(options?.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
-    ...(options?.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    label: options.label ?? "Edit layer",
+    ...(options.targets && { targets: options.targets }),
+    ...(options.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
+    ...(options.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    editIds: options.editIds,
   };
 }
 
@@ -303,7 +302,7 @@ async function writeAndRecord(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<Error | null> {
   markSelfWrite(targetPath, after);
   try {
@@ -337,7 +336,7 @@ async function commitCandidateEdit(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<CutoverResult> {
   const writeError = await writeAndRecord(edit.after, targetPath, originalContent, deps, options);
   if (writeError) {
@@ -386,6 +385,7 @@ export async function persistSdkCandidateMutation(
   options?: CutoverOptions,
   sourceSnapshot?: string,
 ): Promise<CutoverResult> {
+  const editIds = options?.editIds ?? currentStudioEditIds();
   return serializeStudioFileMutation(
     deps.writeProjectFile,
     targetPath,
@@ -406,7 +406,10 @@ export async function persistSdkCandidateMutation(
       const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
       const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
       if (isCutoverResult(candidate)) return candidate;
-      return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, options);
+      return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, {
+        ...options,
+        editIds,
+      });
     },
   );
 }
@@ -419,11 +422,15 @@ export async function persistSdkSerialize(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<void> {
+  const editIds = options?.editIds ?? currentStudioEditIds();
   await serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
     const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
     const after = await buildAfter(onDiskBefore);
     if (after === onDiskBefore) return;
-    const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, options);
+    const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, {
+      ...options,
+      editIds,
+    });
     if (error) throw error;
     refreshCommittedEdit(after, deps, options);
   });

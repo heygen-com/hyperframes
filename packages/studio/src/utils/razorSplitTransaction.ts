@@ -8,6 +8,7 @@ import { markStudioWriteToken } from "./studioFileVersion";
 import { resolveElementTrack } from "./studioHelpers";
 import { studioApiFetch } from "./studioApiFetch";
 import { serverWhyOf, StudioSaveHttpError } from "./studioSaveDiagnostics";
+import { currentStudioEditIds } from "./studioPendingEdits";
 
 type ProjectFileWriter = (path: string, content: string, expectedContent?: string) => Promise<void>;
 
@@ -187,13 +188,14 @@ interface RunAtomicCutInput {
 /** One coordinator owns request, history registration, safe rollback, and resync. */
 export function runAtomicCutTransaction(input: RunAtomicCutInput): Promise<AtomicCutResult> {
   const paths = input.intents.map((intent) => intent.path);
+  const editIds = currentStudioEditIds();
   return serializeStudioFileMutations(input.writeProjectFile, paths, async () => {
     const result = await requestAtomicCut(input.projectId, input.intents);
     const snapshots = Object.fromEntries(
       result.files.map((file) => [file.path, { before: file.before, after: file.after }]),
     );
     try {
-      await input.recordEdit({ label: input.label, files: snapshots });
+      await input.recordEdit({ label: input.label, files: snapshots, editIds });
     } catch (error) {
       try {
         await rollbackUnrecordedCut(result.files, input.writeProjectFile);

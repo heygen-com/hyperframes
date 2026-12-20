@@ -23,6 +23,7 @@ import {
 } from "./useDomEditCommitsHelpers";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import { encodeUrlPath } from "@hyperframes/parsers";
 
 export interface UseDomEditCommitsParams extends Pick<
@@ -59,7 +60,7 @@ export interface UseDomEditCommitsParams extends Pick<
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options?: { label?: string; coalesceKey?: string; skipRefresh?: boolean },
+    options: { label?: string; coalesceKey?: string; skipRefresh?: boolean; editIds: string[] },
   ) => Promise<CutoverResult>;
   /** Stage 7 §3.1: called before the server-side delete path. */
   onTrySdkDelete?: (
@@ -135,6 +136,7 @@ export function useDomEditCommits({
     (batches, options) => {
       const expectedProjectId = projectIdRef.current;
       if (!expectedProjectId) return Promise.reject(new Error("No active project"));
+      const editIds = currentStudioEditIds();
       return queueDomEditSave(
         // One queued transaction owns validation, persistence, history, reload,
         // and its durable result; splitting those phases risks partial commits.
@@ -177,6 +179,7 @@ export function useDomEditCommits({
                   coalesceKey: options.coalesceKey,
                   coalesceMs: options.coalesceMs,
                   files,
+                  editIds,
                   targets: batches
                     .filter((batch) => Object.hasOwn(files, batch.sourceFile))
                     .flatMap((batch) =>

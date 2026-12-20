@@ -354,6 +354,7 @@ describe("useDomEditCommits z-index reorder persistence", () => {
             { file: "index.html", id: "b" },
             { file: "index.html", id: "c" },
           ],
+          editIds: [],
         });
         // FIX: a z-only reorder must NOT remount the preview iframe ("the blink").
         // The live DOM + store already hold the final state and the server matched

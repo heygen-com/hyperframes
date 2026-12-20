@@ -76,7 +76,7 @@ describe("studio pending edit flush", () => {
     const remove = addStudioPendingEditFlushListener(persist);
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
       expect(persist).toHaveBeenCalledTimes(1);
     } finally {
       remove();
@@ -92,7 +92,7 @@ describe("studio pending edit flush", () => {
     });
     input.focus();
 
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
 
     expect(document.activeElement).not.toBe(input);
     expect(persist).toHaveBeenCalledOnce();
@@ -132,7 +132,7 @@ describe("studio pending edit flush", () => {
     input.focus();
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
 
       expect(persist).toHaveBeenCalledOnce();
     } finally {
@@ -149,7 +149,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "failed",
         error: failure,
       });
@@ -170,7 +170,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "conflict",
         error: conflict,
       });
@@ -195,7 +195,7 @@ describe("studio pending edit flush", () => {
     });
 
     try {
-      await expect(flushStudioPendingEdits()).resolves.toEqual({
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({
         status: "conflict",
         error: conflict,
       });
@@ -251,7 +251,7 @@ describe("a drain that meets a conflict", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(drained).toBe(false);
     finish();
-    await expect(drain).resolves.toEqual({ status: "conflict", error: conflict });
+    await expect(drain).resolves.toMatchObject({ status: "conflict", error: conflict });
     expect(laterSaved).toBe(true);
   });
 });
@@ -390,7 +390,7 @@ describe("trackedStudioEdit", () => {
     const drain = flushStudioPendingEdits();
     fail();
     await expect(saved).rejects.toThrow("The save failed.");
-    await expect(drain).resolves.toEqual({ status: "failed", error: failure });
+    await expect(drain).resolves.toMatchObject({ status: "failed", error: failure });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
@@ -441,7 +441,7 @@ describe("a pending edit undo can paint back", () => {
     paintBackNewestStudioPendingEdit();
     expect(shown).toEqual(["move undone"]);
     saved();
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
@@ -454,7 +454,7 @@ describe("a pending edit whose start throws", () => {
         throw new Error("The commit threw.");
       }),
     ).toThrow("The commit threw.");
-    await expect(flushStudioPendingEdits()).resolves.toEqual({ status: "clean" });
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
     expect(hasStudioPendingEdits()).toBe(false);
   });
 });
