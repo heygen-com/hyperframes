@@ -215,6 +215,15 @@ describe("a preview started with a Studio key", () => {
     expect(await response.json()).toMatchObject({ protocol: 1 });
   });
 
+  it("leaves the named undo request to its own proof, without the key", async () => {
+    const response = await send("/__hyperframes_history/undo", {
+      method: "POST",
+      headers: { host: "127.0.0.1:3002", "x-hyperframes-history-undo": "1" },
+      body: JSON.stringify({ historyId: "any", holderPid: 1, entryId: "x" }),
+    });
+    expect(await response.json()).toMatchObject({ protocol: 1 });
+  });
+
   it("lets an opaque frame load project files only through its frame token", async () => {
     const keyed = { host: "localhost:3002", "x-hyperframes-studio-key": KEY };
     const { token } = (await (await send(project("/frame-token"), { headers: keyed })).json()) as {

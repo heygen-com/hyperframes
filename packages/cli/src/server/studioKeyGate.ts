@@ -11,6 +11,7 @@ const FRAME_TOKEN_PATH = /^\/api\/projects\/[^/]+\/preview\/~[\w-]{43}(\/|$)/;
 const KEYLESS_PATHS = new Set([
   "/__hyperframes_config",
   "/__hyperframes_history/release",
+  "/__hyperframes_history/undo",
   "/api/runtime.js",
   "/favicon.svg",
 ]);
