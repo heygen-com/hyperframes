@@ -272,13 +272,18 @@ export function createPausedPictures() {
     let verified = false;
     let capturedTime: number | undefined;
     let settlingTime: number | undefined;
+    const observeParent = () => {
+      observer.disconnect();
+      observer.observe(video.parentNode!, { childList: true });
+    };
     const observer = new MutationObserver(() => {
-      if (
-        canvas &&
-        (canvas.parentNode !== video.parentNode ||
-          (!stepping && video.previousElementSibling !== canvas))
-      )
-        clear();
+      if (!canvas) return;
+      if (!video.isConnected || !canvas.parentNode) return clear();
+      if (canvas.parentNode !== video.parentNode) {
+        video.before(canvas);
+        observeParent();
+        if (!borrowed) refresh();
+      } else if (!stepping && video.previousElementSibling !== canvas) clear();
     });
     const cancelCapture = () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -320,13 +325,13 @@ export function createPausedPictures() {
     };
     const position = (picture: HTMLCanvasElement, css: CSSStyleDeclaration) => {
       positionFrame(video, picture, css);
-      observer.disconnect();
-      observer.observe(video.parentNode!, { childList: true });
+      observeParent();
     };
     const waiting = () => signal.aborted || stepping || video.seeking;
     const capture = () => {
       frame = undefined;
       if (waiting() || !hasFrame(video)) return;
+      settlingTime = undefined;
       if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
@@ -365,17 +370,11 @@ export function createPausedPictures() {
       },
       { signal },
     );
-    video.addEventListener(
-      "seeked",
-      () => {
-        settlingTime = undefined;
-        schedule();
-      },
-      { signal },
-    );
+    video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
     const beginSeek = () => {
       if (
+        verified &&
         !borrowed &&
         (frame !== undefined || capturedTime !== video.currentTime) &&
         hasFrame(video) &&
