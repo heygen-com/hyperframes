@@ -1,3 +1,9 @@
+import {
+  newPreviewNonce,
+  PREVIEW_NONCE_HEADER,
+  provesPreviewOwner,
+  studioKeyHeaders,
+} from "@hyperframes/core/preview-proof";
 import type { Context, Hono } from "hono";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
 import { createWriteToken } from "../helpers/fileVersion.js";
@@ -174,17 +180,35 @@ function ownerRoute(c: Context, error: unknown): string | null {
   return `${owner.href.replace(/\/$/, "")}${rest}${new URL(c.req.url).search}`;
 }
 
+async function ownerProvesItself(owner: URL, signal: AbortSignal): Promise<boolean> {
+  const nonce = newPreviewNonce();
+  try {
+    const reply = await fetch(`${owner.origin}/__hyperframes_config`, {
+      headers: { [PREVIEW_NONCE_HEADER]: nonce },
+      signal,
+    });
+    if (!reply.ok) return false;
+    const config = (await reply.json()) as Record<string, unknown>;
+    return provesPreviewOwner(nonce, { address: owner.hostname, port: Number(owner.port) }, config);
+  } catch {
+    return false;
+  }
+}
+
 async function forward(c: Context, target: string): Promise<Response> {
   const token = c.req.header("X-Hyperframes-Write-Token");
+  const signal = AbortSignal.timeout(FORWARD_DEADLINE_MS);
+  const key = (await ownerProvesItself(new URL(target), signal)) ? studioKeyHeaders() : {};
   const reads = c.req.method === "GET" || c.req.method === "HEAD";
   const reply = await fetch(target, {
     method: c.req.method,
     headers: {
+      ...key,
       "content-type": c.req.header("content-type") ?? "application/json",
       ...(token && { "X-Hyperframes-Write-Token": token }),
     },
     ...(!reads && { body: await c.req.arrayBuffer() }),
-    signal: AbortSignal.timeout(FORWARD_DEADLINE_MS),
+    signal,
   });
   const type = reply.headers.get("content-type") ?? "application/json";
   return new Response(await reply.arrayBuffer(), {
