@@ -12,6 +12,7 @@ import type { Composition } from "@hyperframes/sdk";
 import type { UseSlideshowPersistParams } from "../hooks/useSlideshowPersist";
 import type { AddMediaOverlayHandler } from "./editor/propertyPanelTypes";
 import type { ToggleHiddenHandler } from "../utils/studioHelpers";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 export interface StudioRightPanelsProps extends StudioEditPersistenceProps {
   activeBlockParams?: {
@@ -43,10 +44,7 @@ export interface StudioRightPanelsProps extends StudioEditPersistenceProps {
    */
   forceReloadSdkSession?: () => void;
   reloadPreview: () => void;
-  recordEdit: (entry: {
-    label: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
   onToggleElementHidden?: ToggleHiddenHandler;
   onAutoGroupCarveSources?: (clipIds: readonly string[], groupId: string) => Promise<void>;
   onAddMediaOverlay?: AddMediaOverlayHandler;

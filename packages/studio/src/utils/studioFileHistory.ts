@@ -5,7 +5,6 @@ import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
 import { createStudioSaveHttpError, type StudioToastFailure } from "./studioSaveDiagnostics";
 import { studioApiFetch } from "./studioApiFetch";
 import type { PatchTarget } from "./sourcePatcher";
-import { currentStudioEditIds } from "./studioPendingEdits";
 
 export type EditContextTarget = HistoryTarget;
 
@@ -30,7 +29,7 @@ export interface RecordEditInput {
   coalesceMs?: number;
   files: Record<string, { before: string; after: string }>;
   created?: string[];
-  editIds?: string[];
+  editIds: string[];
 }
 
 export interface DomEditCommitBaseParams {
@@ -57,7 +56,7 @@ interface SaveProjectFilesWithHistoryInput {
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   // What a path holds on disk when a server rewrite already moved it past the history's "before".
   diskContent?: Record<string, string>;
-  editIds?: string[];
+  editIds: string[];
 }
 
 export async function readProjectFileContent(pid: string, path: string): Promise<string> {
@@ -77,9 +76,8 @@ export async function readProjectFileContent(pid: string, path: string): Promise
 export async function saveProjectFilesWithHistory(
   input: SaveProjectFilesWithHistoryInput,
 ): Promise<string[]> {
-  const editIds = input.editIds ?? currentStudioEditIds();
   return serializeStudioFileMutations(input.writeFile, Object.keys(input.files), () =>
-    writeProjectFilesWithHistoryInQueue({ ...input, editIds }),
+    writeProjectFilesWithHistoryInQueue(input),
   );
 }
 
@@ -93,10 +91,9 @@ export async function saveServerRewriteWithHistory(input: {
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   rewrite: (original: string) => Promise<{ disk: string; after?: string } | null>;
-  editIds?: string[];
+  editIds: string[];
 }): Promise<boolean> {
   const { projectId, path, writeFile } = input;
-  const editIds = input.editIds ?? currentStudioEditIds();
   return serializeStudioFileMutations(writeFile, [path], async () => {
     const original = await readProjectFileContent(projectId, path);
     const result = await input.rewrite(original);
@@ -106,7 +103,7 @@ export async function saveServerRewriteWithHistory(input: {
       files: { [path]: () => result.after ?? result.disk },
       readFile: async () => original,
       diskContent: { [path]: result.disk },
-      editIds,
+      editIds: input.editIds,
     });
     return true;
   });
@@ -122,7 +119,7 @@ export async function writeProjectFilesWithHistoryInQueue({
   writeFile,
   recordEdit,
   diskContent,
-  editIds = currentStudioEditIds(),
+  editIds,
 }: SaveProjectFilesWithHistoryInput): Promise<string[]> {
   const snapshots: Record<string, { before: string; after: string }> = {};
   for (const [path, build] of Object.entries(files)) {

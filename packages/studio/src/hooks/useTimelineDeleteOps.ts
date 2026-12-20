@@ -44,6 +44,7 @@ import {
   toastFailure,
   type StudioToastFailure,
 } from "../utils/studioSaveDiagnostics";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 /** Apply already-resolved ripple changes to the surviving elements for the
  *  optimistic store update after a delete. Pure — no IO. */
@@ -147,6 +148,7 @@ export function useTimelineDeleteOps({
       alsoUnlink: readonly TimelineElement[] = [],
       onSettled?: (ok: boolean) => void,
     ) => {
+      const editIds = currentStudioEditIds();
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         onSettled?.(false);
@@ -216,6 +218,7 @@ export function useTimelineDeleteOps({
             ...step,
             writeFile: writeProjectFile,
             recordEdit,
+            editIds,
             rewrite: async (originalContent) => {
               // One request removes every selected element and rewrites the file once, so a
               // large selection is a single round trip and a single history entry.

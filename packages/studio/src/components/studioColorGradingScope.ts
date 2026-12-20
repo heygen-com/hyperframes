@@ -4,6 +4,8 @@ import {
   patchMediaColorGradingInHtml,
 } from "./editor/colorGradingScopePatch";
 import { hasRelativeLutSource } from "./studioMediaJobs";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 export type ColorGradingScope = "source-file" | "project";
 export type ColorGradingScopeResult = { changedFiles: number; changedElements: number };
@@ -11,10 +13,7 @@ export type ColorGradingScopeResult = { changedFiles: number; changedElements: n
 type ProjectFileReader = (path: string) => Promise<string>;
 type ProjectFileWriter = (path: string, content: string) => Promise<void>;
 type ShowToast = (message: string, tone?: "error" | "info") => void;
-type RecordEdit = (entry: {
-  label: string;
-  files: Record<string, { before: string; after: string }>;
-}) => Promise<void>;
+type RecordEdit = (entry: RecordEditInput) => Promise<void>;
 
 export const EMPTY_COLOR_GRADING_SCOPE_RESULT: ColorGradingScopeResult = {
   changedFiles: 0,
@@ -57,6 +56,7 @@ export async function applyColorGradingScopeUpdate({
   reloadPreview,
   showToast,
 }: ApplyColorGradingScopeOptions): Promise<ColorGradingScopeResult> {
+  const editIds = currentStudioEditIds();
   await waitForPendingDomEditSaves();
   const copied = value ? keepKnownColorGradingValues(value) : null;
   if (value && copied === null) {
@@ -85,6 +85,7 @@ export async function applyColorGradingScopeUpdate({
     readFile: readProjectFile,
     writeFile: writeProjectFile,
     recordEdit,
+    editIds,
   });
   if (changedPaths.length === 0) {
     showToast("No color grading changed", "info");

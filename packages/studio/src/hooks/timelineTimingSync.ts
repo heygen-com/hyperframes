@@ -10,7 +10,6 @@ import {
   settleNestedReads,
 } from "../utils/gsapSoftReload";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import {
   GsapOwnershipProtocolError,
   GsapPreviewConvergenceError,
@@ -311,12 +310,11 @@ export function foldGsapMutationIntoHistory(
   input: Omit<Parameters<typeof foldGsapMutationInQueue>[0], "editIds"> & {
     writeFile: StudioProjectFileWriter;
     paths: readonly string[];
-    editIds?: string[];
+    editIds: string[];
   },
 ): Promise<GsapMutationStatus> {
-  const editIds = input.editIds ?? currentStudioEditIds();
   return serializeStudioFileMutations(input.writeFile, input.paths, () =>
-    foldGsapMutationInQueue({ ...input, editIds }),
+    foldGsapMutationInQueue(input),
   );
 }
 

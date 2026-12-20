@@ -18,6 +18,7 @@ import {
 import type { TimelineElement } from "../player";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { heldFileWordsOf, withStatus } from "../utils/studioSaveDiagnostics";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 interface UseGroupCommitsParams extends DomEditCommitBaseParams {
   /** Resync the SDK session after a server-side write (the wrapper/unwrap changes
@@ -117,6 +118,7 @@ async function commitStructuralMutation(
   route: "wrap-elements" | "unwrap-elements",
   body: unknown,
   label: string,
+  editIds: string[],
   deps: Pick<
     UseGroupCommitsParams,
     | "writeProjectFile"
@@ -133,6 +135,7 @@ async function commitStructuralMutation(
     label,
     writeFile: deps.writeProjectFile,
     recordEdit: deps.editHistory.recordEdit,
+    editIds,
     rewrite: async (originalContent) => {
       const mutateResponse = await studioApiFetch(
         buildProjectApiPath(pid, `/file-mutations/${route}/${encodeURIComponent(targetPath)}`),
@@ -170,6 +173,7 @@ export function useGroupCommits(params: UseGroupCommitsParams) {
 
   const groupSelection = useCallback(
     async (members: DomEditSelection[]): Promise<string | null> => {
+      const editIds = currentStudioEditIds();
       const pid = projectIdRef.current;
       if (!pid || members.length === 0) return null;
 
@@ -193,6 +197,7 @@ export function useGroupCommits(params: UseGroupCommitsParams) {
           "wrap-elements",
           { targets, groupId, bbox, rebases },
           "Group elements",
+          editIds,
           params,
         );
         return data.groupId ?? groupId;
@@ -206,6 +211,7 @@ export function useGroupCommits(params: UseGroupCommitsParams) {
 
   const ungroupSelection = useCallback(
     async (group: DomEditSelection): Promise<void> => {
+      const editIds = currentStudioEditIds();
       const pid = projectIdRef.current;
       if (!pid) return;
       const targetPath = group.sourceFile || activeCompPath || "index.html";
@@ -218,6 +224,7 @@ export function useGroupCommits(params: UseGroupCommitsParams) {
           "unwrap-elements",
           { target: buildDomEditPatchTarget(group), childTracks },
           "Ungroup elements",
+          editIds,
           params,
         );
       } catch (error) {

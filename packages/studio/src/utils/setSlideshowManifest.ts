@@ -56,10 +56,11 @@ export interface PersistSlideshowArgs {
    * (e.g. per-keystroke notes changes) collapse to a single undo entry.
    */
   coalesceKey?: string;
+  editIds: string[];
 }
 
 export async function persistSlideshowManifest(args: PersistSlideshowArgs): Promise<void> {
-  const { manifest, originalContent, targetPath, deps, label, coalesceKey } = args;
+  const { manifest, originalContent, targetPath, deps, label, coalesceKey, editIds } = args;
 
   const islandHtml = buildSlideshowIslandHtml(manifest);
 
@@ -89,6 +90,7 @@ export async function persistSlideshowManifest(args: PersistSlideshowArgs): Prom
     deps,
     {
       label: label ?? "Edit slideshow",
+      editIds,
       ...(coalesceKey ? { coalesceKey } : {}),
     },
   );

@@ -33,6 +33,7 @@ import { cutoverCommittedOrThrow, type CutoverResult } from "../utils/sdkCutover
 import { studioWriteHeaders } from "../utils/studioFileVersion";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { deletedNotice } from "../utils/studioHelpers";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
   /** Route delete through SDK when session resolves the hf-id. */
@@ -98,6 +99,7 @@ export function useElementLifecycleOps({
   const handleDomEditElementsDelete = useCallback(
     // fallow-ignore-next-line complexity
     async (selections: DomEditSelection[]): Promise<DomEditCommitOutcome> => {
+      const editIds = currentStudioEditIds();
       const pid = projectIdRef.current;
       if (!pid) return domEditCommitDeclined("no-project");
       const [selection] = selections;
@@ -161,6 +163,7 @@ export function useElementLifecycleOps({
           label: "Delete element",
           writeFile: writeProjectFile,
           recordEdit: editHistory.recordEdit,
+          editIds,
           rewrite: async (originalContent) => {
             const removeResponse = await studioApiFetch(
               buildProjectApiPath(

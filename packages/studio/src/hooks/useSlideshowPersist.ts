@@ -3,16 +3,15 @@ import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import { persistSlideshowManifest } from "../utils/setSlideshowManifest";
+import type { RecordEditInput } from "../utils/studioFileHistory";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 export interface UseSlideshowPersistParams {
   sdkSession: Composition | null;
   activeCompPath: string | null;
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  recordEdit: (entry: {
-    label: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
   reloadPreview: () => void;
   /** Publish a fully persisted candidate SDK session. */
   publishSdkSession?: PublishSdkSession;
@@ -38,6 +37,7 @@ export function useSlideshowPersist({
   return useCallback(
     async (manifest: SlideshowManifest) => {
       if (!sdkSession) return;
+      const editIds = currentStudioEditIds();
       const path = activeCompPath ?? "index.html";
       const originalContent = await readProjectFile(path);
       await persistSlideshowManifest({
@@ -52,6 +52,7 @@ export function useSlideshowPersist({
           publishSession: publishSdkSession,
         },
         coalesceKey,
+        editIds,
       });
     },
     [

@@ -8,14 +8,10 @@ import {
   trackStudioSaveFailure,
   type StudioSaveDrainResult,
 } from "../utils/studioSaveDiagnostics";
+import type { RecordEditInput } from "../utils/studioFileHistory";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 const FAILURE_BURST_MS = 5_000;
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 interface UseEditorSaveOptions {
   editingPathRef: React.RefObject<string | undefined>;
@@ -106,6 +102,7 @@ export function useEditorSave({
 
   const persistCandidate = useCallback(
     (candidate: EditorSaveCandidate): Promise<EditorSaveDrainResult> => {
+      const editIds = currentStudioEditIds();
       const task = saveProjectFilesWithHistory({
         projectId: candidate.projectId,
         label: "Edit source",
@@ -114,6 +111,7 @@ export function useEditorSave({
         readFile: readProjectFile,
         writeFile: writeProjectFile,
         recordEdit,
+        editIds,
       })
         .then<EditorSaveDrainResult>(() => {
           if (pendingCandidateRef.current === candidate) pendingCandidateRef.current = null;

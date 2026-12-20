@@ -29,6 +29,7 @@ import {
   type UseTimelineElementVisibilityEditingInput,
 } from "./timelineTrackVisibility";
 import { countOf } from "../utils/countOf";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 interface AudioGroupCarveInput extends UseTimelineElementVisibilityEditingInput {
   checkEditable?: (elements: readonly TimelineElement[]) => boolean;
@@ -236,6 +237,7 @@ export async function createAudioGroupAndAssignMembers({
   recordEdit,
   pendingTimelineEditPathRef,
 }: CreateAudioGroupAndAssignMembersInput): Promise<string[]> {
+  const editIds = currentStudioEditIds();
   // Throws rather than returning empty: the carve's auto-group awaits this and
   // then persists `sources: [groupId]` on success, so a quiet no-op leaves the
   // carve aimed at a group that does not exist.
@@ -284,6 +286,7 @@ export async function createAudioGroupAndAssignMembers({
       readFile: (path) => readFileContent(projectId, path),
       writeFile: writeProjectFile,
       recordEdit,
+      editIds,
     });
     for (const element of elements) {
       usePlayerStore.getState().updateElement(element.key ?? element.id, { audioGroup: groupId });

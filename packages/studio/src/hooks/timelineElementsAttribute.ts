@@ -11,6 +11,7 @@ import {
 } from "./timelineEditingHelpers";
 import type { UseTimelineElementVisibilityEditingInput } from "./timelineTrackVisibility";
 import { projectForTimelineSave, type TimelineEditOutcome } from "./timelineEditPermission";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 type ElementAttributeEdits = Parameters<
   NonNullable<TimelineEditCallbacks["onSetElementsAttributeQuiet"]>
@@ -65,6 +66,7 @@ export function useSetElementsAttribute({
       attr: string,
       label: string,
     ): Promise<TimelineEditOutcome> => {
+      const editIds = currentStudioEditIds();
       const projectId = projectForTimelineSave(
         isRecordingRef?.current,
         projectIdRef.current,
@@ -88,6 +90,7 @@ export function useSetElementsAttribute({
           readFile: (path) => readFileContent(projectId, path),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         });
         patchLive(previewIframeRef.current, edits, attr, activeCompPath);
         return { status: "saved" };

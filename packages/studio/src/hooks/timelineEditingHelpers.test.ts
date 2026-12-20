@@ -261,6 +261,7 @@ describe("persistTimelineBatchEdit", () => {
   function batchInput(changes: PersistTimelineBatchChange[], writes: Array<[string, string]>) {
     return {
       projectId: "p1",
+      editIds: [] as string[],
       activeCompPath: "index.html",
       label: "Move timeline clips",
       changes,
@@ -330,6 +331,7 @@ describe("persistTimelineBatchEdit", () => {
     stubReadFileContent(SOURCE);
     const recordEdit = vi.fn(async () => {});
     await persistTimelineBatchEdit({
+      editIds: [],
       ...batchInput([moveMember("a", 3, 0, 0), moveMember("b", 4, 1, 1)], []),
       recordEdit,
     });
@@ -416,6 +418,7 @@ describe("persistTimelineEdit", () => {
     const pending = new Set<string>();
     const element = el({ id, tag: "video", domId: id, start: 1, duration: 3 });
     const done = persistTimelineEdit({
+      editIds: [],
       projectId: "p1",
       element,
       activeCompPath: "index.html",
@@ -463,6 +466,7 @@ describe("persistTimelineEdit", () => {
     const recordEdit = vi.fn(async () => {});
     const element = el({ id: "a", tag: "video", domId: "a", start: 1, duration: 3 });
     await persistTimelineEdit({
+      editIds: [],
       projectId: "p1",
       element,
       activeCompPath: "index.html",

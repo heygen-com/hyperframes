@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { openComposition, type Composition, type CompositionVariable } from "@hyperframes/sdk";
 import { persistSdkSerialize } from "../utils/sdkCutover";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** Records an edit into the studio's undo history (label + per-file before/after). */
-export type RecordEditFn = (entry: {
-  label: string;
-  files: Record<string, { before: string; after: string }>;
-}) => Promise<void>;
+export type RecordEditFn = (entry: RecordEditInput) => Promise<void>;
 
 export interface CompositionVariableGroup {
   /** Project-relative file path, e.g. "compositions/frames/02-problem.html". */
@@ -98,6 +97,7 @@ export function useEditVariablesInFile(deps: EditVariablesDeps) {
   const { readProjectFile, writeProjectFile, recordEdit, reloadPreview } = deps;
   return useCallback(
     async (path: string, label: string, mutate: (session: Composition) => void): Promise<void> => {
+      const editIds = currentStudioEditIds();
       const originalContent = await readProjectFile(path);
       await persistSdkSerialize(
         async (onDiskBefore) => {
@@ -118,7 +118,7 @@ export function useEditVariablesInFile(deps: EditVariablesDeps) {
           compositionPath: path,
           readProjectFile,
         },
-        { label },
+        { label, editIds },
       );
     },
     [readProjectFile, writeProjectFile, recordEdit, reloadPreview],

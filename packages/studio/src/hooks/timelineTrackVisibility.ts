@@ -21,6 +21,7 @@ import {
   readFileContent,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 export interface MutableRef<T> {
   current: T;
@@ -180,6 +181,7 @@ async function setElementsHidden({
   pendingTimelineEditPathRef,
 }: SetElementsHiddenInput): Promise<string[]> {
   if (elements.length === 0) return [];
+  const editIds = currentStudioEditIds();
 
   const undoLive = patchLiveHiddenState(previewIframe, elements, hidden, activeCompPath);
   reseekPreviewRuntime(previewIframe);
@@ -209,6 +211,7 @@ async function setElementsHidden({
       readFile: (path) => readFileContent(projectId, path),
       writeFile: writeProjectFile,
       recordEdit,
+      editIds,
     });
     for (const element of elements) {
       usePlayerStore.getState().updateElement(element.key ?? element.id, { hidden });

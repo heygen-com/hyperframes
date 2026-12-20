@@ -7,6 +7,7 @@ import { saveProjectFilesWithHistory, type RecordEditInput } from "../utils/stud
 import { getStudioSaveErrorMessage } from "../utils/studioSaveDiagnostics";
 import { readFileContent } from "./timelineEditingHelpers";
 import { clipsToUnlink, planLinkEdit } from "./timelineLinkEditPlan";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 interface UseTimelineLinkEditingOptions {
   projectIdRef: MutableRefObject<string | null>;
@@ -68,6 +69,7 @@ export function useTimelineLinkEditing({
 }: UseTimelineLinkEditingOptions) {
   const handleLinkEdit = useCallback(
     async (edit: TimelineLinkEdit) => {
+      const editIds = currentStudioEditIds();
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return;
@@ -94,6 +96,7 @@ export function useTimelineLinkEditing({
           readFile: (filePath) => readFileContent(pid, filePath),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         }),
       );
       editQueueRef.current = queued.then(

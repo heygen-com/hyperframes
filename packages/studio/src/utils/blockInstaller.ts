@@ -8,12 +8,13 @@ import {
 import { collectHtmlIds } from "./studioHelpers";
 import { generateId } from "./generateId";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
-import { saveProjectFilesWithHistory } from "./studioFileHistory";
+import { saveProjectFilesWithHistory, type RecordEditInput } from "./studioFileHistory";
 import { serializeStudioFileMutation } from "./studioFileMutationCoordinator";
 import { extendRootDurationInSource } from "./rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { studioApiFetch } from "./studioApiFetch";
 import { previewRequest } from "../player/lib/previewChannel";
+import { currentStudioEditIds } from "./studioPendingEdits";
 
 async function previewMaxZIndex(iframe: HTMLIFrameElement | null): Promise<number> {
   const zIndex = iframe ? (await previewRequest(iframe, "max-z-index", {}))?.zIndex : undefined;
@@ -31,11 +32,7 @@ interface AddBlockOptions {
   timelineElements: TimelineElement[];
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  recordEdit: (entry: {
-    label: string;
-    coalesceKey?: string;
-    files: Record<string, { before: string; after: string }>;
-  }) => Promise<void>;
+  recordEdit: (entry: RecordEditInput) => Promise<void>;
   refreshFileTree: () => Promise<void>;
   reloadPreview: () => void;
   showToast: (msg: string) => void;
@@ -183,6 +180,7 @@ export async function addBlockToProject(
     reloadPreview,
     showToast,
   } = opts;
+  const editIds = currentStudioEditIds();
 
   try {
     const installed = await installRegistryItem({ projectId, blockName, showToast });
@@ -234,6 +232,7 @@ export async function addBlockToProject(
       readFile: readProjectFile,
       writeFile: writeProjectFile,
       recordEdit,
+      editIds,
     });
 
     await refreshFileTree();

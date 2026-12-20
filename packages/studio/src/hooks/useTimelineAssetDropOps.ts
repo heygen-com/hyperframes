@@ -30,6 +30,7 @@ import { commitTimelineCompositionInsertion } from "../utils/timelineComposition
 import { extendRootDurationInSource } from "../utils/rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { selectAndRevealTimelineElement } from "../player/components/timelineDropReveal";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 /** The first uploaded file opens the new track (if asked); each next one aims right after the previous. */
 function fileDropPlacement(
@@ -99,6 +100,7 @@ export function useTimelineAssetDropOps({
       durationOverride?: number,
       gesture: DropGesture = { placed: [], onNewTrack: false },
     ): Promise<TimelineElement | undefined> => {
+      const editIds = currentStudioEditIds();
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return undefined;
@@ -185,6 +187,7 @@ export function useTimelineAssetDropOps({
           readFile: (path) => readFileContent(pid, path),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         });
 
         selectAndRevealTimelineElement(deriveTimelineStoreKeyForDomId(newId, targetPath));
@@ -281,6 +284,7 @@ export function useTimelineAssetDropOps({
 
   const handleTimelineCompositionDrop = useCallback(
     async (sourcePath: string, placement: Pick<TimelineElement, "start" | "track">) => {
+      const editIds = currentStudioEditIds();
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return;
@@ -300,6 +304,7 @@ export function useTimelineAssetDropOps({
           track: placement.track,
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
           observeVersion: observeProjectFileVersion,
           selectHost: selectAndRevealTimelineElement,
           resync: forceReloadSdkSession,

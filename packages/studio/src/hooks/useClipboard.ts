@@ -27,6 +27,8 @@ import {
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/clipboardMarkup";
 import { knownCompositionFile } from "../components/editor/domEditingDom";
+import type { RecordEditInput } from "../utils/studioFileHistory";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 type InPlace = { inPlace?: boolean };
 
@@ -47,12 +49,6 @@ const pasteWords = (payload: ClipboardPayload) =>
         toast: clipToast("Pasted", payload.clips.length),
       }
     : { label: "Paste element", toast: "Pasted element" };
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 export interface UseClipboardOptions {
   projectId: string | null;
@@ -373,6 +369,7 @@ export function useClipboard({
   // fallow-ignore-next-line complexity
   const handlePaste = useCallback(
     async (options?: InPlace) => {
+      const editIds = currentStudioEditIds();
       const payload = await clipboardRef.current;
       if (!payload) {
         showToast("Nothing to paste.", "info");
@@ -411,6 +408,7 @@ export function useClipboard({
           readFile: (path) => readFileContent(pid, path),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         });
 
         // CapCut: the pasted clip(s) become the selection; the playhead does not
@@ -436,6 +434,7 @@ export function useClipboard({
   // selection's end or start here, the playhead or the copy's own time there).
   const handleDuplicate = useCallback(
     async (options?: InPlace): Promise<boolean> => {
+      const editIds = currentStudioEditIds();
       const selected = getSelectedElements();
       const pid = projectIdRef.current;
       const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
@@ -482,6 +481,7 @@ export function useClipboard({
           readFile: (path) => readFileContent(pid, path),
           writeFile: writeProjectFile,
           recordEdit,
+          editIds,
         });
 
         // The duplicate becomes the selection, mirroring CapCut's own paste

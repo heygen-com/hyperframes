@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
+import { trackedStudioEdit } from "../utils/studioPendingEdits";
 
 function project(files: Record<string, string>) {
   const showToast = vi.fn();
@@ -47,5 +48,22 @@ describe("applyColorGradingScopeUpdate", () => {
     await applyColorGradingScopeUpdate({ ...options, scope: "project", value: "not json" });
     expect(files["index.html"]).toBe(before);
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("could not be read"), "error");
+  });
+
+  it("claims with the edit ids of the press that started it, even after waiting on saves", async () => {
+    const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
+    const recordEdit = vi.fn(async () => {});
+    await trackedStudioEdit(() =>
+      applyColorGradingScopeUpdate({
+        ...options,
+        recordEdit,
+        waitForPendingDomEditSaves: () => new Promise((resolve) => setTimeout(resolve, 0)),
+        scope: "project",
+        value: JSON.stringify({ adjust: { exposure: 0.2 } }),
+      }),
+    )();
+    expect(recordEdit).toHaveBeenCalledOnce();
+    const [claim] = recordEdit.mock.calls[0] as unknown as [{ editIds: string[] }];
+    expect(claim.editIds).toHaveLength(1);
   });
 });

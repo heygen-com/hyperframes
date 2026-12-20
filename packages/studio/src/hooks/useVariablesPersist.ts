@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import { cutoverCommittedOrThrow, persistSdkCandidateMutation } from "../utils/sdkCutover";
 import type { UseSlideshowPersistParams } from "./useSlideshowPersist";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 /** Same single-writer dependency set the slideshow persist path uses. */
 export type UseVariablesPersistParams = Omit<UseSlideshowPersistParams, "coalesceKey">;
@@ -28,6 +29,7 @@ export function useVariablesPersist({
   return useCallback(
     async (label: string, mutate: (session: Composition) => void) => {
       if (!sdkSession) return false;
+      const editIds = currentStudioEditIds();
       const path = activeCompPath ?? "index.html";
       const originalContent = await readProjectFile(path);
       const result = await persistSdkCandidateMutation(
@@ -43,7 +45,7 @@ export function useVariablesPersist({
           publishSession: publishSdkSession,
         },
         mutate,
-        { label },
+        { label, editIds },
       );
       return cutoverCommittedOrThrow(result);
     },
