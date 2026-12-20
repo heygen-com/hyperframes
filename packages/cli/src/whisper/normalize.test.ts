@@ -240,6 +240,32 @@ How are you
     ]);
   });
 
+  it.each(["   ", "\t", " \t "])("separates VTT cues across %j without dropping text", (pad) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "첫 번째 줄",
+      pad,
+      "continued",
+      pad,
+      "00:04.000 --> 00:06.000 align:start",
+      "두 번째 줄",
+      pad,
+      "third",
+      "00:07.000 --> 00:08.000",
+      "끝",
+    ].join("\r\n");
+    const { words } = loadTranscript(tmpFile("padded.vtt", source));
+    expect(
+      words.map(({ text, start, end }) => [text.trim().replace(/\s+/g, " "), start, end]),
+    ).toEqual([
+      ["첫 번째 줄 continued", 1, 3],
+      ["두 번째 줄", 4, 6],
+      ["끝", 7, 8],
+    ]);
+  });
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 

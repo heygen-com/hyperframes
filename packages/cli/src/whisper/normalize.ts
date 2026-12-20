@@ -269,7 +269,9 @@ function decodeVttText(text: string): string {
 function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
   // VTT is structurally similar to SRT (without numeric indices)
-  const blocks = body.trim().split(/\n\n+/);
+  const blocks = body
+    .trim()
+    .split(/\n(?:\n+|[ \t]+\n(?=(?:[^\n]+\n)?[ \t]*(?:\d+:)?\d{2}:\d{2}\.\d{3}[ \t]+-->))/);
   const words: Word[] = [];
 
   for (const block of blocks) {
