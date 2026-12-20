@@ -308,7 +308,7 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
 
     expect(result.status).toBe(1);
     const { error } = JSON.parse(result.stdout) as {
-      error: { code: string; details: Record<string, number | string> };
+      error: { code: string; hint: string; details: Record<string, number | string> };
     };
     expect(error.code).toBe("archive_too_large");
     expect(error.details.files_limit_bytes).toBe(3_200_739_328);

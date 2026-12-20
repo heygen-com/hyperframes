@@ -9,6 +9,62 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.58"
+  description="Released - 2026-12-20"
+  tags={["Release", "CLI", "Producer", "Engine"]}
+>
+Use `--background-output plate.png` when removing a still image’s background to save the cutout and background separately. The background has a transparent hole where the subject was so you can layer text behind the subject.
+
+## Fixes
+
+- **CLI:** Export a PNG background plate alongside a still cutout ([a784bad052](https://github.com/heygen-com/hyperframes/commit/a784bad052dde4912725867c09f490ff6160881c), [#10560](https://github.com/heygen-com/hyperframes/pull/10560)).
+- **CLI:** Keep VTT cues separate across padded blank lines ([d80272f2a8](https://github.com/heygen-com/hyperframes/commit/d80272f2a8d8053245dc0f438dc50d1488ac0523), [#10559](https://github.com/heygen-com/hyperframes/pull/10559)).
+- **Producer:** Keep a fade-in from silencing the whole clip ([5be6ced461](https://github.com/heygen-com/hyperframes/commit/5be6ced46189a618305cc5d54c3705baf53038d8), [#10557](https://github.com/heygen-com/hyperframes/pull/10557)).
+
+## Internal
+
+- **Engine:** Keep mock capture sessions offline ([1bdf01f41c](https://github.com/heygen-com/hyperframes/commit/1bdf01f41ccef250a623749bc37160789a627c18), [#10545](https://github.com/heygen-com/hyperframes/pull/10545)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.57...v0.10.58).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.57"
+  description="Released - 2026-12-20"
+  tags={["Release", "Core", "CLI"]}
+>
+On iOS, jumping to the end of a paused clip could leave the screen black. The player now restarts loading if the first frame stalls.
+
+## Fixes
+
+- **Core:** Resume loading on iOS if a paused video has loaded only its metadata when you seek ([9efb869036](https://github.com/heygen-com/hyperframes/commit/9efb86903641a8e0c18a3874bdf3659e1bf30106), [#10544](https://github.com/heygen-com/hyperframes/pull/10544)).
+- **CLI:** Show large sizes in GB. Use MB when rounding would make an oversized upload look the same size as the limit ([a06b2f699b](https://github.com/heygen-com/hyperframes/commit/a06b2f699b83fe53d987c3158f31c94f91ee1a5c), [#10543](https://github.com/heygen-com/hyperframes/pull/10543)).
+
+## Docs & Examples
+
+- Document the 2 GB direct upload limit for cloud projects ([c28af4456f](https://github.com/heygen-com/hyperframes/commit/c28af4456f7b83746b27e0d858bd3c3ccd4e6fda), [#10542](https://github.com/heygen-com/hyperframes/pull/10542)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.56...v0.10.57).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.56"
+  description="Released - 2026-12-20"
+  tags={["Release", "Core", "Studio Server"]}
+>
+On iOS, the picture stays visible as you step through a paused clip and when playback ends.
+
+## Fixes
+
+- **Core:** Keep the current frame visible on iOS until the next or previous frame is ready ([14c2fe8afd](https://github.com/heygen-com/hyperframes/commit/14c2fe8afdcccb983931e715e537f392cc127f9b), [#10535](https://github.com/heygen-com/hyperframes/pull/10535)).
+- **Studio Server:** Record external edits in project history after you replace a project folder and when you run Studio with Vite ([0d3311732f](https://github.com/heygen-com/hyperframes/commit/0d3311732fed7533ec5594e64daf9b20efc52fae), [#10537](https://github.com/heygen-com/hyperframes/pull/10537)).
+- **Core:** Apply motion blur to moving inline SVG graphics when motion blur is enabled ([6979e749d7](https://github.com/heygen-com/hyperframes/commit/6979e749d7ad8fc1bd45819f3c3afbaf20badd39), [#10532](https://github.com/heygen-com/hyperframes/pull/10532)).
+- **Core:** Keep the last frame visible when playback ends on iOS ([d48f4622f2](https://github.com/heygen-com/hyperframes/commit/d48f4622f22542a1f20e76ad808de9d431f65e45), [#10531](https://github.com/heygen-com/hyperframes/pull/10531)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.55...v0.10.56).
+</Update>
+
+<Update
   label="HyperFrames v0.10.55"
   description="Released - 2026-12-20"
   tags={["Release", "Core", "SDK", "CLI"]}
