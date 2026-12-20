@@ -227,15 +227,22 @@ describe("loadTranscript", () => {
     ["<i>{\\pos(20,40)\\b1}Hello{\\b0}</i> {world}", "Hello {world}"],
     ["{\\an8 unfinished", "{\\an8 unfinished"],
     ["{\\an8}2 < 3 &amp; 4", "2 < 3 &amp; 4"],
-    ["x<{\\i1}y{\\i0} and z>0", "x<y and z>0"],
-    ["<{\\i1}Hello{\\i0}>", "<Hello>"],
-    ["2 <{\\i1}x{\\i0} && y > 3", "2 <x && y > 3"],
   ])("removes complete ASS override blocks from SRT text %j", (payload, expected) => {
     const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
     expect(loadTranscript(tmpFile("overrides.srt", source)).words).toEqual([
       { id: "w0", text: expected, start: 1, end: 3 },
     ]);
   });
+
+  it.each(["x<{\\i1}y{\\i0} and z>0", "<{\\i1}Hello{\\i0}>", "2 <{\\i1}x{\\i0} && y > 3"])(
+    "preserves %j when removing overrides would create markup",
+    (payload) => {
+      const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+      const { words } = loadTranscript(tmpFile("literal.srt", source));
+      expect(words[0]?.text).toBe(payload);
+      expect(loadTranscript(tmpFile("again.srt", formatSrt(words))).words).toEqual(words);
+    },
+  );
 
   it("parses SRT files", () => {
     const srt = `1
