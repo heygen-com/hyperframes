@@ -7,7 +7,22 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = Math.round((bytes / 1024) * 10) / 10;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = Math.round((bytes / 1024 ** 2) * 10) / 10;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function formatSizeOverLimit(
+  sizeBytes: number,
+  limitBytes: number,
+): { size: string; limit: string } {
+  const size = formatBytes(sizeBytes);
+  const limit = formatBytes(limitBytes);
+  if (size !== limit) return { size, limit };
+  return {
+    size: `${(sizeBytes / 1024 ** 2).toFixed(1)} MB`,
+    limit: `${(limitBytes / 1024 ** 2).toFixed(1)} MB`,
+  };
 }
 
 export function formatDuration(ms: number): string {
@@ -17,15 +32,6 @@ export function formatDuration(ms: number): string {
   return `${minutes}m ${((tenths - minutes * 600) / 10).toFixed(1)}s`;
 }
 
-/**
- * Build the detail portion of the render-complete summary (everything after the
- * file size). The output video length is shown as the primary figure, with the
- * wall-clock render time explicitly labeled "rendered in" so the two are never
- * confused (users were comparing the render time to ffprobe's media duration).
- * Directory (png-sequence) output has no single muxed video, so it shows a frame
- * count instead, or just the render time when neither is known. An HLS playlist
- * directory does play as one continuous video, so it reports a duration.
- */
 export function formatRenderSummaryDetail(input: {
   elapsedMs: number;
   outputDurationSeconds?: number;
@@ -95,10 +101,6 @@ export function formatRenderPipelineDetail(input: {
   return parts.length > 0 ? parts.join(" · ") : undefined;
 }
 
-/**
- * Why a Linux render stayed on screenshot after automatic or hardware GPU selection.
- * Silent when software was requested (--docker, --no-browser-gpu) or off Linux.
- */
 export function formatScreenshotFallbackHint(input: {
   captureMode?: string;
   browserGpuMode?: BrowserGpuMode | string;
