@@ -1,6 +1,6 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
 import { isUnplayable, mediaSourceTimeAt } from "./media";
-import { hasKeptSeek } from "./mediaClock";
+import { freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
 import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
 import { isVideoElement } from "./domRealm";
@@ -309,6 +309,7 @@ export function createPreviewSeek(host: SeekHost) {
       // iOS can stop at metadata even with preload=auto. The seek waits for loadeddata,
       // so restart only an idle fetch, once even if load() sends metadata and suspend again.
       for (const { el } of current) {
+        if (!live()) return;
         if (
           waitingForFirstPicture(el) &&
           !host.frames?.skipped?.(el) &&
@@ -351,10 +352,19 @@ export function createPreviewSeek(host: SeekHost) {
       preparing = false;
       check();
     };
-    const listeners = clips.map(({ el }) => {
+    const listeners = clips.map((clip) => {
+      const { el } = clip;
+      // A previous first-picture seek may still be landing when we return to this video.
+      // Preparation skips seeking videos at metadata, so retry once it has landed.
+      const landed = () => {
+        if (!nativeReady(clip, time)) metadata();
+      };
+      if (el.seeking && freezesIfSoughtBeforeFirstPicture(el))
+        el.addEventListener("seeked", landed, { once: true });
       for (const type of EVENTS)
         el.addEventListener(type, type === "loadedmetadata" ? metadata : check, type === "error");
       return () => {
+        el.removeEventListener("seeked", landed);
         for (const type of EVENTS)
           el.removeEventListener(
             type,

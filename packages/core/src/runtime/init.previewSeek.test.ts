@@ -1112,10 +1112,27 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   expect(window.__player!.getTime()).toBe(10);
 });
 
-it.each(["before", "after"])(
-  "uses the latest iOS target when data arrives %s returning to a clip",
+it("stops waking idle iOS videos when a load handler switches clips", async () => {
+  const { old, next, main } = safariPlayerFilm(true);
+  for (const clip of next) {
+    clip.metadataAt(0);
+    Object.defineProperty(clip.video, "networkState", { value: 1 });
+  }
+  vi.mocked(next[0]!.video.load).mockImplementationOnce(() => {
+    void window.__player!.seek(1);
+  });
+  const seek = window.__player!.seek(10);
+  expect(next[0]!.video.load).toHaveBeenCalledTimes(1);
+  expect(next[1]!.video.load).not.toHaveBeenCalled();
+  for (const clip of old) clip.land();
+  await seek;
+  expect(main.time?.()).toBe(1);
+});
+
+it.each(["landed", "seeking", "waiting"])(
+  "uses the latest iOS target when returning to a clip with the first seek %s",
   async (arrival) => {
-    const { old, next, main } = safariPlayerFilm(true);
+    const { old, next } = safariPlayerFilm(true);
     const idle = next[0]!;
     idle.metadataAt(0);
     Object.defineProperty(idle.video, "networkState", { value: 1 });
@@ -1124,27 +1141,27 @@ it.each(["before", "after"])(
     const back = window.__player!.seek(1);
     for (const clip of old) clip.land();
     await Promise.all([first, back]);
-    expect(main.time?.()).toBe(1);
+    expect(window.__player!.getTime()).toBe(1);
     idle.video.dispatchEvent(new Event("suspend"));
     expect(idle.video.load).toHaveBeenCalledTimes(1);
     const deliver = () => {
       idle.presentAt(0);
       idle.video.dispatchEvent(new Event("loadeddata"));
     };
-    if (arrival === "before") {
+    if (arrival !== "waiting") {
       deliver();
-      idle.land();
-      expect(main.time?.()).toBe(1);
+      if (arrival === "landed") idle.land();
       expect(window.__player!.getTime()).toBe(1);
     }
     const latest = window.__player!.seek(7);
     next[1]!.presentAt(0);
     next[1]!.video.dispatchEvent(new Event("loadeddata"));
-    if (arrival === "after") deliver();
+    if (arrival === "waiting") deliver();
+    if (arrival === "seeking") idle.land();
     expect(idle.seeks.at(-1)).toBeCloseTo(2);
     for (const clip of next) clip.land();
     await latest;
-    expect(main.time?.()).toBe(7);
+    expect(window.__player!.getTime()).toBe(7);
   },
 );
 
