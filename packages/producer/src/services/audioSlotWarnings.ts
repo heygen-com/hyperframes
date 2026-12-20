@@ -9,10 +9,7 @@ export interface ShortenedAudioSlot {
 
 const NAMED_IDS = 3;
 
-/**
- * One warning per source and slot length. A sound effect placed on 52 clips used to print 52
- * near-identical lines; it now prints one that names the first clips and counts the rest.
- */
+/** One warning per source and slot length, naming the first clips and counting the rest. */
 export function shortenedAudioSlotWarnings(slots: ShortenedAudioSlot[]): string[] {
   const groups = new Map<string, ShortenedAudioSlot[]>();
   for (const slot of slots) {
