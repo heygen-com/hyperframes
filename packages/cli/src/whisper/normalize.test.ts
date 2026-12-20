@@ -222,6 +222,18 @@ describe("loadTranscript", () => {
     ]);
   });
 
+  it.each([
+    ["{\\an8}위쪽 자막", "위쪽 자막"],
+    ["<i>{\\pos(20,40)\\b1}Hello{\\b0}</i> {world}", "Hello {world}"],
+    ["{\\an8 unfinished", "{\\an8 unfinished"],
+    ["{\\an8}2 < 3 &amp; 4", "2 < 3 &amp; 4"],
+  ])("removes complete ASS override blocks from SRT text %j", (payload, expected) => {
+    const source = ["1", "00:00:01,000 --> 00:00:03,000", payload].join("\n");
+    expect(loadTranscript(tmpFile("overrides.srt", source)).words).toEqual([
+      { id: "w0", text: expected, start: 1, end: 3 },
+    ]);
+  });
+
   it("parses SRT files", () => {
     const srt = `1
 00:00:01,000 --> 00:00:03,500
