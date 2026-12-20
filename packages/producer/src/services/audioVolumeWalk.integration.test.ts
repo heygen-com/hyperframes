@@ -478,22 +478,57 @@ describe("audio volume sampling with clips that share a walk", () => {
     },
   );
 
-  it.each([0, 1])("keeps the voice audible before a delayed %ds mute", async (duration) => {
+  it.each([
+    [0, ["a"]],
+    [1, ["a"]],
+    [0, ["b", "a"]],
+    [1, ["b", "a"]],
+  ] as const)(
+    "keeps the voice audible before a delayed %ds mute with order %j",
+    async (duration, ids) => {
+      const page = await openFixture(
+        browser,
+        `gsap.timeline({ paused: true }).to("#a", { volume: 0, duration: ${duration} }, 2)`,
+        SAME_WINDOW,
+        {},
+      );
+      try {
+        await page.evaluate(() => {
+          const voice = document.querySelector<HTMLAudioElement>("#a")!;
+          voice.dataset.fadeIn = "0.03";
+          voice.volume = 0;
+        });
+        const tracks = await discoverAudioVolumeAutomationFromTimeline(
+          page,
+          [...ids],
+          DURATION,
+          FPS,
+        );
+        const voice = tracks.find((track) => track.id === "a");
+        expect(voice?.keyframes[0]).toEqual({ time: 0, volume: 1 });
+        expect(voice?.keyframes.at(-1)).toEqual({ time: 4, volume: 0 });
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
+  it("preserves an immediate opening mute before a later ramp", async () => {
     const page = await openFixture(
       browser,
-      `gsap.timeline({ paused: true }).to("#a", { volume: 0, duration: ${duration} }, 2)`,
+      `gsap.timeline({ paused: true })
+        .set("#a", { volume: 0, immediateRender: true }, 0)
+        .to("#a", { volume: 1, duration: 1 }, 2)`,
       SAME_WINDOW,
       {},
     );
     try {
       await page.evaluate(() => {
-        const voice = document.querySelector<HTMLAudioElement>("#a")!;
-        voice.dataset.fadeIn = "0.03";
-        voice.volume = 0;
+        document.querySelector<HTMLAudioElement>("#a")!.dataset.fadeIn = "0.03";
       });
       const [voice] = await discoverAudioVolumeAutomationFromTimeline(page, ["a"], DURATION, FPS);
-      expect(voice?.keyframes[0]).toEqual({ time: 0, volume: 1 });
-      expect(voice?.keyframes.at(-1)).toEqual({ time: 4, volume: 0 });
+      expect(voice?.keyframes[0]).toEqual({ time: 0, volume: 0 });
+      expect(voice?.keyframes.at(-1)).toEqual({ time: 4, volume: 1 });
     } finally {
       await page.close();
     }

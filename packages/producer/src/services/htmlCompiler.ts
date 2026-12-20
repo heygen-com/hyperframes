@@ -3470,19 +3470,24 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
         if (Number.isFinite(initialVolumeAttr)) {
           clip.el.volume = clampGain(initialVolumeAttr);
-        } else if (
-          clip.sampleStart === 0 &&
-          clip.el.volume === 0 &&
-          Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0 &&
-          !tl
-            .getTweensOf?.(clip.el)
-            .some(
-              ({ vars }) =>
-                "volume" in vars && (vars.startAt != null || vars.runBackwards === true),
-            )
-        ) {
-          clip.el.volume = 1;
         }
+      };
+      const restoreOpeningFade = (clip: Sampled) => {
+        if (
+          clip.sampleStart !== 0 ||
+          clip.el.volume !== 0 ||
+          !(Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0) ||
+          Number.isFinite(Number.parseFloat(clip.el.dataset.volume ?? ""))
+        )
+          return;
+        const hasAuthoredStart = tl
+          .getTweensOf?.(clip.el)
+          .some(
+            ({ vars }) =>
+              "volume" in vars &&
+              (vars.immediateRender === true || vars.startAt != null || vars.runBackwards === true),
+          );
+        if (!hasAuthoredStart) clip.el.volume = 1;
       };
       const record = (clip: Sampled, t: number) => {
         const rawVolume = Number(clip.el.volume);
@@ -3537,6 +3542,7 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       const restoreFailures: unknown[] = [];
       try {
         for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
+        for (const clip of sampled) restoreOpeningFade(clip);
         walkEveryClip();
         seekTl(0);
       } finally {
