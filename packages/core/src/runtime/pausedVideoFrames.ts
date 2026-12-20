@@ -326,7 +326,7 @@ export function createPausedPictures() {
       for (const picture of pictures.values()) picture.cancelCapture();
     },
     holding(video: HTMLVideoElement) {
-      return pictures.get(video)?.holding();
+      return pictures.get(video)?.holding() ?? false;
     },
     update(videos: HTMLVideoElement[]) {
       stepping = false;

@@ -1304,6 +1304,31 @@ it.each(["seek", "pause"])(
   },
 );
 
+it("holds both paused iOS videos through a retarget and refreshes their position", async () => {
+  const { old, paint, tick } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const first = window.__player!.seek(0.1);
+  const second = window.__player!.seek(0.2);
+  old.forEach((v) => v.land());
+  old.forEach((v) => v.video.dispatchEvent(new Event("seeking")));
+  tick();
+  expect(video.previousElementSibling).toBe(picture);
+  old[0]!.land();
+  tick();
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  video.style.left = "84px";
+  old[1]!.land();
+  await Promise.all([first, second]);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  expect(video.previousElementSibling).toBe(picture);
+  expect(picture.style.left).toBe("84px");
+});
+
 it("keeps a picture on every paint through paused iOS steps in both directions", async () => {
   const { old, next, paint, tick, drawImage } = pausedIOSFilm();
   window.__player!.play();

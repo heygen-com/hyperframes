@@ -5511,13 +5511,15 @@ export function initSandboxRuntimeModular(): void {
         });
       },
     },
-    videosToHold: () =>
-      withTimingResolver(() =>
+    hasPicture: pausedPictures.holding,
+    videosToHold: () => {
+      pausedPictures.beginSeek();
+      return withTimingResolver(() =>
         (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? [])
           .map(({ el }) => el)
-          .filter(isVideoElement)
-          .filter((video) => !pausedPictures.holding(video)),
-      ),
+          .filter(isVideoElement),
+      );
+    },
     scenesReadyAt: (time) =>
       !windowScenes.some(
         ({ name, start, end }) => start <= time && time <= end && parkedNames.has(name),
@@ -5575,7 +5577,6 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
-    pausedPictures.beginSeek();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
