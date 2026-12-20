@@ -7,6 +7,7 @@
  * layout reads only; no paint.
  */
 
+import { isGraphic, type Mover } from "./mover";
 export interface Affine {
   a: number;
   b: number;
@@ -274,7 +275,7 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
   };
 
   return {
-    pose: matrixOf as (el: HTMLElement) => Affine,
+    pose: (el: Mover) => (isGraphic(el) ? graphicPose(el, scene) : matrixOf(el)),
     reset(): void {
       positions = new Map();
       matrices = new Map();
@@ -282,6 +283,28 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
     newFrame(): void {
       staticOwn = new Map();
     },
+  };
+}
+
+function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
+  let m = el.getScreenCTM();
+  if (!m) return IDENTITY;
+  // The outer SVG filter works in CSS pixels. Undo the viewBox mapping only there.
+  if (!el.ownerSVGElement) {
+    const viewport = el.getCTM();
+    if (viewport && viewport.a * viewport.d !== viewport.b * viewport.c)
+      m = m.multiply(viewport.inverse());
+  }
+  const rect = scene.getBoundingClientRect();
+  const sx = rect.width ? scene.offsetWidth / rect.width : 1;
+  const sy = rect.height ? scene.offsetHeight / rect.height : 1;
+  return {
+    a: m.a * sx,
+    b: m.b * sy,
+    c: m.c * sx,
+    d: m.d * sy,
+    e: (m.e - rect.left) * sx,
+    f: (m.f - rect.top) * sy,
   };
 }
 

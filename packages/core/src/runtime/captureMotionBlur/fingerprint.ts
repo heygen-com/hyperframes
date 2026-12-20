@@ -1,3 +1,4 @@
+import type { Mover } from "./mover";
 import {
   emptyMotionBlurFingerprint,
   type MotionBlurFingerprint,
@@ -78,7 +79,7 @@ function pseudoPokesOut(el: HTMLElement): boolean {
 
 const MAX_SAMPLES = 24;
 
-function coveredAtCentre(el: HTMLElement, root: HTMLElement): boolean {
+function coveredAtCentre(el: Mover, root: HTMLElement): boolean {
   if (typeof el.checkVisibility === "function" && !el.checkVisibility({ visibilityProperty: true }))
     return false;
   if (getComputedStyle(el).pointerEvents === "none") return false;
@@ -93,8 +94,8 @@ function coveredAtCentre(el: HTMLElement, root: HTMLElement): boolean {
 }
 
 export function coverageSampler(root: HTMLElement) {
-  const covered = new Set<HTMLElement>();
-  const sample = (step: number, steps: number, fast: ReadonlySet<HTMLElement>): void => {
+  const covered = new Set<Mover>();
+  const sample = (step: number, steps: number, fast: ReadonlySet<Mover>): void => {
     if (
       step % Math.ceil(steps / MAX_SAMPLES) !== 0 ||
       typeof root.ownerDocument.elementsFromPoint !== "function"
@@ -105,19 +106,20 @@ export function coverageSampler(root: HTMLElement) {
   return { covered, sample };
 }
 
-function tallyMover(el: HTMLElement, fp: MotionBlurFingerprint): void {
+function tallyMover(el: Mover, fp: MotionBlurFingerprint): void {
   const cs = getComputedStyle(el);
   const backdrop = cs.backdropFilter || cs.getPropertyValue("-webkit-backdrop-filter");
   if (!isNone(backdrop) && (!cs.mixBlendMode || cs.mixBlendMode === "normal")) fp.blendMode++;
-  if (pokesOut(el)) fp.overflowingMover++;
   if (holdsFixedChild(el)) fp.fixedInMover++;
+  if (!isHtmlElement(el)) return;
+  if (pokesOut(el)) fp.overflowingMover++;
   if (pseudoPokesOut(el)) fp.pseudoOutside++;
 }
 
 export function compositionFingerprint(
   root: HTMLElement,
-  movers: readonly HTMLElement[],
-  covered: ReadonlySet<HTMLElement> = new Set(),
+  movers: readonly Mover[],
+  covered: ReadonlySet<Mover> = new Set(),
 ): MotionBlurFingerprint {
   const fp = emptyMotionBlurFingerprint();
   tallyCanvases(root, fp);

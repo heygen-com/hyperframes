@@ -1,5 +1,6 @@
 /** How far a mover's own paint reaches past its box: shadows, glows, outlines and filters. */
 
+import { isGraphic, type Mover } from "./mover";
 import { isHtmlElement } from "../domRealm";
 
 const MAX_PAD = 256;
@@ -64,6 +65,7 @@ function nodeReach(el: Element): number {
   const outline =
     cs.outlineStyle !== "none" ? parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset) : 0;
   return Math.max(
+    isGraphic(el) && cs.stroke !== "none" ? parseFloat(cs.strokeWidth) || 0 : 0,
     shadowReach(cs.boxShadow),
     shadowReach(cs.textShadow),
     filterReach(cs.filter),
@@ -72,12 +74,13 @@ function nodeReach(el: Element): number {
 }
 
 /** Px the mover's ink extends beyond its box in its own space, from it and its first descendants. */
-export function inkPad(el: HTMLElement): number {
+export function inkPad(el: Mover): number {
+  const svg = isGraphic(el);
   let reach = nodeReach(el);
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
   for (let n = 0; n < NODE_LIMIT && walker.nextNode(); n++) {
     const node = walker.currentNode;
-    if (isHtmlElement(node)) reach = Math.max(reach, nodeReach(node));
+    if (isHtmlElement(node) || (svg && isGraphic(node))) reach = Math.max(reach, nodeReach(node));
   }
   return Math.min(MAX_PAD, Math.ceil(reach));
 }

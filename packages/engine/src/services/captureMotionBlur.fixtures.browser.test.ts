@@ -8,7 +8,7 @@ import {
   openFixture,
   type BlurWindow,
 } from "./__fixtures__/motionBlur/blurPage.js";
-import { FIXTURES, ROTATING_CARD } from "./__fixtures__/motionBlur/fixtures.js";
+import { fixture, FIXTURES, ROTATING_CARD } from "./__fixtures__/motionBlur/fixtures.js";
 import type { Rgba } from "./__fixtures__/blurDifferential.js";
 
 // A fixture with no `moving` times still slides its card in at 0.2 s: that is where blur on and blur off must differ.
@@ -23,6 +23,87 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
     ({ browser, supported } = await launch());
   }, 30_000);
   afterAll(() => closeTestChrome(browser));
+
+  it.each(["auto", "capture"] as const)(
+    "smears moving SVG roots, groups and paths (%s)",
+    async (tier, ctx) => {
+      if (!supported) ctx.skip();
+      const size = { width: 640, height: 300 };
+      const d = "M12 8 L34 25 12 42 M28 8 L50 25 28 42";
+      const f = fixture({
+        ...size,
+        name: "svg",
+        captureTier: false,
+        cardStyle: "display:none",
+        style:
+          "svg {display:block;fill:none;stroke-width:5} label {position:absolute;left:32px;font:20px monospace;color:#ddd;line-height:100px}",
+        extra: `<label>svg</label><svg id="outer" width="120" height="100" viewBox="0 0 60 50" stroke="#65eedd"><path d="${d}"/></svg>
+        <label>g</label><svg width="640" height="100" viewBox="0 0 320 50" stroke="#ffc564"><g id="group"><path d="${d}"/></g></svg>
+        <label>path</label><svg width="640" height="100" viewBox="0 0 320 50" stroke="#ff87af"><path id="line" d="${d}"/></svg>`,
+        script:
+          'tl.to("#outer",{x:600,duration:0.4,ease:"none"},0.8).to("#group,#line",{x:300,duration:0.4,ease:"none"},0.8);',
+      });
+      for (const blur of ["off", "on"] as const) {
+        const page = await openFixture(
+          browser,
+          f.html(blur, tier === "auto" ? undefined : tier),
+          1,
+          size,
+        );
+        try {
+          const frame = await captureFrame(page, 1);
+          if (blur === "on") {
+            const report = await page.evaluate(() =>
+              (window as BlurWindow).__hfMotionBlur?.report(),
+            );
+            expect(report?.tier).toBe(tier === "auto" ? "filter" : "capture");
+          }
+          // The sharp chevrons span x=321..407. Both ends of each smear must survive the filter region.
+          for (const top of [0, 100, 200]) {
+            const green = (x: number, y: number) =>
+              frame.data[((y + top) * frame.width + x) * 4 + 1] ?? 0;
+            expect.soft(green(314, 18) > 35).toBe(blur === "on");
+            expect.soft(green(412, 50) > 35).toBe(blur === "on");
+            expect.soft(green(398, 50)).toBeGreaterThan(35);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  it(
+    "blurs a vertical SVG stroke animated by CSS and respects its sibling's opt-out",
+    async (ctx) => {
+      if (!supported) ctx.skip();
+      const f = fixture({
+        name: "svg-css",
+        cssMotion: true,
+        captureTier: false,
+        cardStyle: "display:none",
+        style:
+          "@keyframes pan {from{transform:translateX(0)} to{transform:translateX(300px)}} line {animation:pan 0.4s linear 0.8s both paused}",
+        extra:
+          '<svg width="320" height="180" stroke="white" stroke-width="4"><line y1="20" y2="80"/><line y1="100" y2="160" data-motion-blur="off"/></svg>',
+      });
+      const page = await openFixture(browser, f.html("on"), 1, {
+        width: f.width,
+        height: f.height,
+      });
+      try {
+        const frame = await captureFrame(page, 1);
+        const red = (x: number, y: number) => frame.data[(y * frame.width + x) * 4];
+        expect(red(155, 50)).toBeGreaterThan(35);
+        expect(red(155, 130)).toBe(16);
+        expect(red(150, 130)).toBe(255);
+      } finally {
+        await page.close();
+      }
+    },
+    CASE_TIMEOUT_MS,
+  );
 
   it("covers every failure class with a distinct fixture", () => {
     expect(new Set(FIXTURES.map((f) => f.name)).size).toBe(FIXTURES.length);
