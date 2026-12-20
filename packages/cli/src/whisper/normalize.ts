@@ -271,7 +271,9 @@ function parseVtt(content: string): Word[] {
   // VTT is structurally similar to SRT (without numeric indices)
   const blocks = body
     .trim()
-    .split(/\n(?:\n+|[ \t]+\n(?=(?:[^\n]+\n)?[ \t]*(?:\d+:)?\d{2}:\d{2}\.\d{3}[ \t]+-->))/);
+    .split(
+      /\n(?:\n+|[ \t]+\n(?=(?:[^\n]+\n)?[ \t]*(?:\d+:)?\d{2}:\d{2}\.\d{3}[ \t]+-->[ \t]+(?:\d+:)?\d{2}:\d{2}\.\d{3}(?=[ \t\n]|$)))/,
+    );
   const words: Word[] = [];
 
   for (const block of blocks) {

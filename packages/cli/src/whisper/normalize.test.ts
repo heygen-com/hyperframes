@@ -266,6 +266,22 @@ How are you
     ]);
   });
 
+  it.each(["", "next"])("keeps incomplete VTT timing lines ending in %j as text", (end) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 --> " + end,
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("incomplete.vtt", source));
+    expect(words).toHaveLength(1);
+    expect(words[0]?.text).toContain("00:04.000 -->");
+    expect(words[0]?.text).toMatch(/B$/);
+  });
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 
