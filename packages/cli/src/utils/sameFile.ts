@@ -8,7 +8,6 @@ export function sameFile(out: string, file: string): boolean {
     // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
     return realpathSync.native(out) === realpathSync.native(file);
   }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
   const realDir = (p: string) =>
     existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
   return (
