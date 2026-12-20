@@ -14,6 +14,7 @@ import {
 import type { PersistDomEditOperations } from "./domEditCommitTypes";
 import { jsonResponse, requestUrl } from "./fetchStubTestUtils";
 import { useDomEditPersist, type UseDomEditPersistParams } from "./useDomEditPersist";
+import { UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 const trackStudioEvent = vi.fn();
 const reseekPreviewRuntime = vi.fn();
@@ -124,7 +125,7 @@ describe("useDomEditPersist", () => {
           selectorIndex: 0,
         },
       ],
-      editIds: [expect.any(String)],
+      editIds: [expect.stringMatching(UUID_PATTERN)],
     });
     expect(params.forceReloadSdkSession).toHaveBeenCalledTimes(1);
     expect(params.reloadPreview).toHaveBeenCalledTimes(1);
@@ -204,7 +205,7 @@ describe("useDomEditPersist", () => {
       label: "Recolor",
       coalesceKey: undefined,
       skipRefresh: undefined,
-      editIds: [expect.any(String)],
+      editIds: [expect.stringMatching(UUID_PATTERN)],
     });
     expect(patchPosts(fetchMock)).toHaveLength(0);
     expect(params.reloadPreview).not.toHaveBeenCalled();

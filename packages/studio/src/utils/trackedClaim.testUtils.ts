@@ -2,6 +2,8 @@ import { vi } from "vitest";
 import type { RecordEditInput } from "./studioFileHistory";
 import { flushStudioPendingEdits } from "./studioPendingEdits";
 
+export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 function deferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
   const promise = new Promise<T>((res) => (resolve = res));
