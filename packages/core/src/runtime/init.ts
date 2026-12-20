@@ -46,7 +46,11 @@ import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
-import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
+import {
+  createPausedVideoFrames,
+  keepPausedPictures,
+  releasePausedVideoFrame,
+} from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
 import {
   installRuntimeControlBridge,
@@ -59,7 +63,7 @@ import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { freezesIfSoughtBeforeFirstPicture, isWebKit, seekMediaElement } from "./mediaClock";
+import { freezesIfSoughtBeforeFirstPicture, isIOS, isWebKit, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -5351,6 +5355,27 @@ export function initSandboxRuntimeModular(): void {
     heldSeek = null;
     return held?.apply();
   };
+  let clearPictures: (() => void) | undefined;
+  const keepPictures = () => {
+    if (
+      !playerFrame ||
+      studioPreview ||
+      !isIOS() ||
+      !isWebKit() ||
+      state.nativeMediaSyncDisabled ||
+      isExportRenderDrivingFrames() ||
+      window.__HF_EXPORT_RENDER_SEEK_CONFIG
+    )
+      return;
+    clearPictures?.();
+    clearPictures = keepPausedPictures(
+      previewVideoClipsAt(state.currentTime)
+        .map(({ el }) => el)
+        .filter(isVideoElement),
+    );
+  };
+  runtimeCleanupCallbacks.push(() => clearPictures?.());
+
   const applySeek = (quantized: number, options?: { keepPlaying?: boolean }) => {
     webAudio.stopAll();
     clock.detachAudioSource();
@@ -5379,6 +5404,7 @@ export function initSandboxRuntimeModular(): void {
     paintVfx(state.currentTime);
     const blurred = paintCaptureMotionBlur(state.currentTime);
     if (blurred) registerSeekCompletion(blurred, "motion-blur");
+    keepPictures();
     postState(true);
   };
 
@@ -5399,6 +5425,7 @@ export function initSandboxRuntimeModular(): void {
     colorGrading.redraw();
     // Paused: back to plain DOM so Studio can select inside the composition.
     void paintCaptureMotionBlur(state.currentTime);
+    if (!starved) keepPictures();
     postState(true);
   };
 
@@ -5532,6 +5559,7 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
+    clearPictures?.();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
@@ -5605,6 +5633,7 @@ export function initSandboxRuntimeModular(): void {
       const destination = previewSeek?.time;
       previewSeek?.cancel();
       if (destination !== undefined) applySeek(destination);
+      clearPictures?.();
       const resumingStarved = bufferingFor.length > 0;
       bufferingFor = [];
       const tl = state.capturedTimeline;
@@ -5703,6 +5732,7 @@ export function initSandboxRuntimeModular(): void {
       return landed;
     },
     renderSeek: (timeSeconds, options) => {
+      clearPictures?.();
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);

@@ -1081,9 +1081,9 @@ it("keeps the native-only complete picture when Play interrupts an unresolved sc
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
 
-function safariPlayerFilm() {
+function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
-    "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+    (ios ? "iPhone " : "") + "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
   );
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
@@ -1263,4 +1263,106 @@ it("forwards drag vs commit seekMode and quantized display maxWidth through paus
   expect(decodeSpy).toHaveBeenCalledTimes(4);
   expect(decodeSpy.mock.calls[3]![0][0]).toMatchObject({ seekMode: "commit" });
   pending.pop()!();
+});
+
+function pausedIOSFilm() {
+  const film = safariPlayerFilm(true);
+  for (const { video } of [...film.old, ...film.next]) video.style.position = "absolute";
+  const frames: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((fn) => frames.push(fn));
+  const paint = () => {
+    for (let i = 0; i < 3; i++) frames.splice(0).forEach((fn) => fn(performance.now()));
+  };
+  return { ...film, paint };
+}
+
+it.each(["seek", "pause"])(
+  "keeps a single picture behind each paused iOS video after %s",
+  async (action) => {
+    const { old, next, drawImage, paint } = pausedIOSFilm();
+    if (action === "seek") {
+      next.forEach((v) => v.presentAt(0));
+      const landed = window.__player!.seek(6);
+      next.forEach((v) => v.land());
+      await landed;
+    } else {
+      window.__player!.play();
+      window.__player!.pause();
+      old.forEach((v) => v.land());
+    }
+    drawImage.mockClear();
+    paint();
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    for (const { video } of action === "seek" ? next : old) {
+      expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+      expect(getComputedStyle(video).visibility).not.toBe("hidden");
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+    window.__player!.play();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it.each(["seeking", "emptied", "removal"])(
+  "releases the paused iOS picture on %s",
+  async (event) => {
+    const { old, paint } = pausedIOSFilm();
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const picture = old[0]!.video.previousElementSibling as HTMLCanvasElement;
+    expect(picture.width).toBe(64);
+    if (event === "removal") old[0]!.video.remove();
+    else old[0]!.video.dispatchEvent(new Event(event));
+    await Promise.resolve();
+    expect(picture.isConnected).toBe(false);
+    expect(picture.width).toBe(0);
+  },
+);
+
+it("does not double a blended or translucent iOS video on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  old[0]!.video.style.mixBlendMode = "multiply";
+  old[1]!.video.style.opacity = "0.5";
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("keeps the opaque video alone when the other has alpha", () => {
+  const { old, paint } = pausedIOSFilm();
+  vi.stubGlobal("__HF_MEDIA_SOURCE_FACTS__", {
+    "/matte.mp4": { width: 64, height: 36, bitDepth: 8, bitrate: 10000, hasAlpha: true },
+  });
+  try {
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    expect(old[0]!.video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+    expect(old[1]!.video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("skips a static iOS video sharing a grid cell with a caption on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  const video = old[0]!.video;
+  video.parentElement!.style.display = "grid";
+  video.style.position = "static";
+  video.style.gridArea = "1 / 1";
+  const caption = document.createElement("span");
+  caption.textContent = "Caption";
+  caption.style.gridArea = "1 / 1";
+  video.after(caption);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
 });
