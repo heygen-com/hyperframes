@@ -15,15 +15,17 @@ const OPEN = { state: "open", entries: [], back: null, forward: null };
 
 async function historyWithHeldClaims() {
   const claims: Array<{ body: { editIds?: string[] }; answer: () => void }> = [];
+  let claimArrived: () => void = () => {};
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
     if (!url.endsWith("/history/claim")) return Promise.resolve(Response.json(OPEN));
-    return new Promise<Response>((resolve) =>
+    return new Promise<Response>((resolve) => {
       claims.push({
         body: JSON.parse(String(init?.body)),
         answer: () => resolve(Response.json({ claimed: { id: `entry-${claims.length}` } })),
-      }),
-    );
+      });
+      claimArrived();
+    });
   });
   let hook!: ReturnType<typeof usePersistentEditHistory>;
   function Harness() {
@@ -32,14 +34,21 @@ async function historyWithHeldClaims() {
   }
   const root = createRoot(document.createElement("div"));
   await act(async () => root.render(createElement(Harness)));
-  return { recordEdit: () => hook.recordEdit, claims, unmount: () => act(() => root.unmount()) };
+  const nextClaim = () =>
+    claims.length ? Promise.resolve() : new Promise<void>((resolve) => (claimArrived = resolve));
+  return {
+    recordEdit: () => hook.recordEdit,
+    claims,
+    nextClaim,
+    unmount: () => act(() => root.unmount()),
+  };
 }
 
 it("sends the caller's edit ids in the history claim", async () => {
   const history = await historyWithHeldClaims();
   const files = { "index.html": { before: "A", after: "B" } };
   const recorded = history.recordEdit()({ label: "Move", files, editIds: ["edit-a"] });
-  await vi.waitFor(() => expect(history.claims).toHaveLength(1));
+  await history.nextClaim();
   history.claims[0]!.answer();
   await recorded;
 
@@ -57,8 +66,7 @@ it("ends a flush only once the flushed edit's claim is answered", async () => {
   void edit();
   let flushed = false;
   const flushing = flushStudioPendingEdits().then((result) => ((flushed = true), result));
-  await vi.waitFor(() => expect(history.claims).toHaveLength(1));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await history.nextClaim();
   const flushedBeforeTheAnswer = flushed;
   history.claims[0]!.answer();
   const { editIds } = await flushing;

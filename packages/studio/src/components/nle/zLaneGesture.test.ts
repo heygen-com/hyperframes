@@ -4,7 +4,7 @@ import {
   currentStudioEditIds,
   paintBackNewestStudioPendingEdit,
   setStudioPendingEditsSettled,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
 } from "../../utils/studioPendingEdits";
 import { runLaneZGesture, runZLaneGesture } from "./zLaneGesture";
 
@@ -206,8 +206,8 @@ describe("one undo step per gesture", () => {
       const secondWrite = deferred<boolean>();
       try {
         const done = gesture(
-          () => trackStudioPendingEdit(Promise.resolve()) as Promise<void>,
-          () => trackStudioPendingEdit(secondWrite.promise) as Promise<boolean>,
+          () => startStudioPendingEdit(() => Promise.resolve()) as Promise<void>,
+          () => startStudioPendingEdit(() => secondWrite.promise) as Promise<boolean>,
         );
         await new Promise((resolve) => setTimeout(resolve, 0));
         expect(settled).not.toHaveBeenCalled();

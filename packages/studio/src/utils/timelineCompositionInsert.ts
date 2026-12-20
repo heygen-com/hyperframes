@@ -5,6 +5,7 @@ import { buildProjectApiPath } from "./projectRouting";
 import { studioWriteHeaders } from "./studioFileVersion";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { studioApiFetch } from "./studioApiFetch";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 interface TimelineCompositionInsertionResult {
   path: string;
@@ -64,7 +65,7 @@ export async function commitTimelineCompositionInsertion(input: {
   track: number;
   writeFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
-  editIds: string[];
+  editIds: StudioEditIds;
   observeVersion?: (path: string, version: string | null) => void;
   selectHost: (key: string) => void;
   resync?: () => void;

@@ -1,0 +1,27 @@
+import { vi } from "vitest";
+import type { RecordEditInput } from "./studioFileHistory";
+import { flushStudioPendingEdits } from "./studioPendingEdits";
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((res) => (resolve = res));
+  return { promise, resolve };
+}
+
+export async function claimIdsSeenByFlush(
+  start: (recordEdit: (entry: RecordEditInput) => Promise<void>) => Promise<unknown>,
+): Promise<{ claimed: string[]; flushed: string[] }> {
+  const claimSeen = deferred<RecordEditInput>();
+  const answer = deferred();
+  const recordEdit = vi.fn(async (entry: RecordEditInput) => {
+    claimSeen.resolve(entry);
+    await answer.promise;
+  });
+  const running = start(recordEdit);
+  const { editIds: claimed } = await claimSeen.promise;
+  const flushing = flushStudioPendingEdits();
+  answer.resolve();
+  const { editIds: flushed } = await flushing;
+  await running;
+  return { claimed, flushed };
+}

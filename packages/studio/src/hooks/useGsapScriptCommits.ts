@@ -59,6 +59,7 @@ import {
 import { requestGsapMutation } from "./gsapMutationClient";
 import { studioFileRevision } from "../utils/studioFileVersion";
 import { whileScriptWrites } from "../player/previewReloading";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 async function mutateGsapScript(
   projectId: string,
@@ -357,7 +358,7 @@ function instantPatchesFor(
   ];
 }
 
-type RecordedCommitOptions = CommitMutationOptions & { editIds: string[] };
+type RecordedCommitOptions = CommitMutationOptions & { editIds: StudioEditIds };
 
 // oxfmt-ignore
 // fallow-ignore-next-line complexity

@@ -31,6 +31,7 @@ import { createStudioSaveHttpError } from "../utils/studioSaveDiagnostics";
 import { moveLiveTweens } from "../utils/gsapLiveRetime";
 import { rebindIframeTiming } from "./sealedTimingQueue";
 import { escapeCssString } from "../components/editor/domEditingDom";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export async function readFileContent(projectId: string, targetPath: string): Promise<string> {
   if (targetPath.includes("\0") || targetPath.includes("..")) {
@@ -240,7 +241,7 @@ async function foldGsapMutationInQueue(input: {
   recordEdit: (edit: RecordEditInput) => Promise<void>;
   gsapMutation: (runOwnedMutation: OwnedMutationRunner) => Promise<GsapMutationStatus>;
   onRollbackError: (error: unknown) => void;
-  editIds: string[];
+  editIds: StudioEditIds;
 }): Promise<GsapMutationStatus> {
   const ownedSteps: OwnedMutationStep[] = [];
   const runOwnedMutation: OwnedMutationRunner = async (path, mutation) => {
@@ -310,7 +311,7 @@ export function foldGsapMutationIntoHistory(
   input: Omit<Parameters<typeof foldGsapMutationInQueue>[0], "editIds"> & {
     writeFile: StudioProjectFileWriter;
     paths: readonly string[];
-    editIds: string[];
+    editIds: StudioEditIds;
   },
 ): Promise<GsapMutationStatus> {
   return serializeStudioFileMutations(input.writeFile, input.paths, () =>
@@ -422,7 +423,7 @@ export function finishClipTimingFallback(input: {
   writeProjectFile: StudioProjectFileWriter;
   edit: SingleClipGsapEdit;
   sdkGsap?: GsapMutationStatus | null;
-  editIds: string[];
+  editIds: StudioEditIds;
 }): Promise<void> {
   const { projectId, targetPath, clip, edit, sdkGsap } = input;
   const timingChanged =
@@ -485,7 +486,7 @@ export async function finishGroupTimingGsapFallback<C extends { element: Timelin
   /** The change's GSAP mutation; null skips a change with no timing delta. */
   mutationFor: (change: C) => Record<string, unknown> | null;
   sdkGsap?: GsapMutationStatus | null;
-  editIds: string[];
+  editIds: StudioEditIds;
 }): Promise<void> {
   const activePath = input.activeCompPath || "index.html";
   const otherFileChanged = input.changes.some(

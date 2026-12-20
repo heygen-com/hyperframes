@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
-import { trackedStudioEdit } from "../utils/studioPendingEdits";
+import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 
 function project(files: Record<string, string>) {
   const showToast = vi.fn();
@@ -50,20 +50,23 @@ describe("applyColorGradingScopeUpdate", () => {
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("could not be read"), "error");
   });
 
-  it("claims with the edit ids of the press that started it, even after waiting on saves", async () => {
+  it("claims under an edit a flush waits on, even after waiting on pending saves", async () => {
     const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
-    const recordEdit = vi.fn(async () => {});
-    await trackedStudioEdit(() =>
-      applyColorGradingScopeUpdate({
+    let savesDone!: () => void;
+    const waitForPendingDomEditSaves = () => new Promise<void>((resolve) => (savesDone = resolve));
+    const seen = claimIdsSeenByFlush((recordEdit) => {
+      const applying = applyColorGradingScopeUpdate({
         ...options,
         recordEdit,
-        waitForPendingDomEditSaves: () => new Promise((resolve) => setTimeout(resolve, 0)),
+        waitForPendingDomEditSaves,
         scope: "project",
         value: JSON.stringify({ adjust: { exposure: 0.2 } }),
-      }),
-    )();
-    expect(recordEdit).toHaveBeenCalledOnce();
-    const [claim] = recordEdit.mock.calls[0] as unknown as [{ editIds: string[] }];
-    expect(claim.editIds).toHaveLength(1);
+      });
+      savesDone();
+      return applying;
+    });
+    const { claimed, flushed } = await seen;
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed[0]);
   });
 });

@@ -5,6 +5,7 @@ import { serializeStudioFileMutations } from "./studioFileMutationCoordinator";
 import { createStudioSaveHttpError, type StudioToastFailure } from "./studioSaveDiagnostics";
 import { studioApiFetch } from "./studioApiFetch";
 import type { PatchTarget } from "./sourcePatcher";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type EditContextTarget = HistoryTarget;
 
@@ -29,7 +30,7 @@ export interface RecordEditInput {
   coalesceMs?: number;
   files: Record<string, { before: string; after: string }>;
   created?: string[];
-  editIds: string[];
+  editIds: StudioEditIds;
 }
 
 export interface DomEditCommitBaseParams {
@@ -56,7 +57,7 @@ interface SaveProjectFilesWithHistoryInput {
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   // What a path holds on disk when a server rewrite already moved it past the history's "before".
   diskContent?: Record<string, string>;
-  editIds: string[];
+  editIds: StudioEditIds;
 }
 
 export async function readProjectFileContent(pid: string, path: string): Promise<string> {
@@ -91,7 +92,7 @@ export async function saveServerRewriteWithHistory(input: {
   writeFile: ProjectFileWriter;
   recordEdit: (entry: RecordEditInput) => Promise<void>;
   rewrite: (original: string) => Promise<{ disk: string; after?: string } | null>;
-  editIds: string[];
+  editIds: StudioEditIds;
 }): Promise<boolean> {
   const { projectId, path, writeFile } = input;
   return serializeStudioFileMutations(writeFile, [path], async () => {

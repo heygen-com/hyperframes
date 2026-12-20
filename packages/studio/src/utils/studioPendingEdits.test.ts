@@ -12,7 +12,7 @@ import {
   isStudioEditSaving,
   paintBackNewestStudioPendingEdit,
   setStudioWaitingPressCancel,
-  trackStudioPendingEdit,
+  startStudioPendingEdit,
   trackedStudioEdit,
 } from "./studioPendingEdits";
 import { StudioFileConflictError } from "./studioSaveDiagnostics";
@@ -88,7 +88,7 @@ describe("studio pending edit flush", () => {
     document.body.append(input);
     const persist = vi.fn(async () => undefined);
     input.addEventListener("blur", () => {
-      trackStudioPendingEdit(persist());
+      startStudioPendingEdit(() => persist());
     });
     input.focus();
 
@@ -208,7 +208,7 @@ describe("studio pending edit flush", () => {
   it("waits for edits already started by unmounted panels", async () => {
     const steps: string[] = [];
     let resolvePersist!: () => void;
-    trackStudioPendingEdit(
+    startStudioPendingEdit(() =>
       new Promise<void>((resolve) => {
         resolvePersist = resolve;
       }).then(() => {
@@ -238,9 +238,9 @@ describe("a drain that meets a conflict", () => {
     });
     let finish!: () => void;
     let laterSaved = false;
-    trackStudioPendingEdit(
+    startStudioPendingEdit(() =>
       Promise.resolve().then(() => {
-        trackStudioPendingEdit(
+        startStudioPendingEdit(() =>
           new Promise<void>((resolve) => (finish = resolve)).then(() => (laterSaved = true)),
         );
         throw conflict;
@@ -422,7 +422,7 @@ describe("a pending edit undo can paint back", () => {
     shown.length = 0;
     const move = edit("move");
     let saved!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (saved = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (saved = resolve)));
     expect(paintBackNewestStudioPendingEdit()).toBeNull();
     expect(shown).toEqual([]);
     saved();
@@ -435,7 +435,7 @@ describe("a pending edit undo can paint back", () => {
     const move = edit("move");
     let saved!: () => void;
     const save = move.adopt(() =>
-      trackStudioPendingEdit(new Promise<void>((resolve) => (saved = resolve))),
+      startStudioPendingEdit(() => new Promise<void>((resolve) => (saved = resolve))),
     );
     move.settle(save);
     paintBackNewestStudioPendingEdit();
@@ -480,11 +480,11 @@ describe("a drain of only the current edits", () => {
   it("ends once the edits pending at its start land, without waiting for one started after", async () => {
     let landFirst!: () => void;
     let landLater!: () => void;
-    trackStudioPendingEdit(new Promise<void>((resolve) => (landFirst = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (landFirst = resolve)));
     let drained = false;
     const drain = flushStudioPendingEdits({ onlyCurrent: true }).then(() => (drained = true));
     await Promise.resolve();
-    trackStudioPendingEdit(new Promise<void>((resolve) => (landLater = resolve)));
+    startStudioPendingEdit(() => new Promise<void>((resolve) => (landLater = resolve)));
     landFirst();
     await drain;
     expect(drained).toBe(true);

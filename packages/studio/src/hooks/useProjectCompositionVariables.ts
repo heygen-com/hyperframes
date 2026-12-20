@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState, useMemo } from "react";
 import { openComposition, type Composition, type CompositionVariable } from "@hyperframes/sdk";
 import { persistSdkSerialize } from "../utils/sdkCutover";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 
 /** Records an edit into the studio's undo history (label + per-file before/after). */
@@ -95,32 +95,39 @@ interface EditVariablesDeps {
  */
 export function useEditVariablesInFile(deps: EditVariablesDeps) {
   const { readProjectFile, writeProjectFile, recordEdit, reloadPreview } = deps;
-  return useCallback(
-    async (path: string, label: string, mutate: (session: Composition) => void): Promise<void> => {
-      const editIds = currentStudioEditIds();
-      const originalContent = await readProjectFile(path);
-      await persistSdkSerialize(
-        async (onDiskBefore) => {
-          const comp = await openComposition(onDiskBefore, { history: false });
-          try {
-            mutate(comp);
-            return comp.serialize();
-          } finally {
-            comp.dispose();
-          }
+  return useMemo(
+    () =>
+      trackedStudioEdit(
+        async (
+          path: string,
+          label: string,
+          mutate: (session: Composition) => void,
+        ): Promise<void> => {
+          const editIds = currentStudioEditIds();
+          const originalContent = await readProjectFile(path);
+          await persistSdkSerialize(
+            async (onDiskBefore) => {
+              const comp = await openComposition(onDiskBefore, { history: false });
+              try {
+                mutate(comp);
+                return comp.serialize();
+              } finally {
+                comp.dispose();
+              }
+            },
+            path,
+            originalContent,
+            {
+              editHistory: { recordEdit },
+              writeProjectFile,
+              reloadPreview,
+              compositionPath: path,
+              readProjectFile,
+            },
+            { label, editIds },
+          );
         },
-        path,
-        originalContent,
-        {
-          editHistory: { recordEdit },
-          writeProjectFile,
-          reloadPreview,
-          compositionPath: path,
-          readProjectFile,
-        },
-        { label, editIds },
-      );
-    },
+      ),
     [readProjectFile, writeProjectFile, recordEdit, reloadPreview],
   );
 }

@@ -59,17 +59,19 @@ export function adoptingStudioPendingEdit(): StudioEditInFlight | null {
   return adopting;
 }
 
-export function currentStudioEditIds(): string[] {
-  return editing ? [editing] : [];
+export type StudioEditIds = [string, ...string[]];
+
+export function openStudioEditId(): string | null {
+  return editing;
 }
 
-export function currentOrNewStudioEditIds(): string[] {
-  return editing ? [editing] : [generateId()];
+// The open edit's id, or a new one when none is open, so a claim always names an edit.
+export function currentStudioEditIds(): StudioEditIds {
+  return [editing ?? generateId()];
 }
 
-export function inStudioEdit<T>(editIds: readonly string[], run: () => T): T {
-  const [editId] = editIds;
-  return editId ? asEdit(editId, run) : run();
+export function inStudioEdit<T>(editIds: StudioEditIds, run: () => T): T {
+  return asEdit(editIds[0], run);
 }
 
 function asEdit<T>(editId: string, run: () => T): T {
@@ -151,9 +153,7 @@ export function afterStudioPendingEdits(run: () => void): () => void {
   };
 }
 
-export function trackStudioPendingEdit(
-  result: Promise<unknown> | unknown,
-): Promise<unknown> | undefined {
+function trackStudioPendingEdit(result: Promise<unknown> | unknown): Promise<unknown> | undefined {
   return register(result, editing ?? generateId());
 }
 
@@ -179,10 +179,15 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
-export function startStudioPendingEdit(start: () => unknown): Promise<unknown> | undefined {
-  if (adopting) return trackStudioPendingEdit(start());
+export function startStudioPendingEdit(
+  start: (editIds: StudioEditIds) => unknown,
+): Promise<unknown> | undefined {
+  if (adopting) return trackStudioPendingEdit(start(currentStudioEditIds()));
   const editId = editing ?? generateId();
-  return register(asEdit(editId, start), editId);
+  return register(
+    asEdit(editId, () => start([editId])),
+    editId,
+  );
 }
 
 function startEdit(start: () => unknown): Promise<unknown> | undefined {

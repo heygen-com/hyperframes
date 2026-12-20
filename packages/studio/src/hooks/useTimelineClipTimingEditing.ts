@@ -40,6 +40,7 @@ import {
   whileShown,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 type UseTimelineClipTimingEditingOptions = Pick<
   UseTimelineEditingOptions,
@@ -80,7 +81,7 @@ export function useTimelineClipTimingEditing({
       element: TimelineElement,
       label: string,
       buildPatches: PersistTimelineEditInput["buildPatches"],
-      step: ReturnType<typeof timingGestureStep> & { editIds: string[] },
+      step: ReturnType<typeof timingGestureStep> & { editIds: StudioEditIds },
       {
         ifEarlierRefused,
         trySdk,

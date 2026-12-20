@@ -33,7 +33,7 @@ describe("commitTimelineCompositionInsertion", () => {
     const refresh = vi.fn();
 
     await commitTimelineCompositionInsertion({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "launch#demo",
       targetPath: "index.html",
       sourcePath: "headline.html",
@@ -81,7 +81,7 @@ describe("commitTimelineCompositionInsertion", () => {
 
     await expect(
       commitTimelineCompositionInsertion({
-        editIds: [],
+        editIds: ["edit-id"],
         projectId: "demo",
         targetPath: "index.html",
         sourcePath: "headline.html",
@@ -119,7 +119,7 @@ describe("commitTimelineCompositionInsertion", () => {
 
     await expect(
       commitTimelineCompositionInsertion({
-        editIds: [],
+        editIds: ["edit-id"],
         projectId: "demo",
         targetPath: "index.html",
         sourcePath: "headline.html",

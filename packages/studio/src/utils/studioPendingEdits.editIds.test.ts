@@ -6,6 +6,9 @@ import {
   beginStudioPendingEdit,
   currentStudioEditIds,
   flushStudioPendingEdits,
+  inStudioEdit,
+  openStudioEditId,
+  startStudioPendingEdit,
   trackedStudioEdit,
   type StudioEditInFlight,
 } from "./studioPendingEdits";
@@ -26,7 +29,31 @@ describe("a pending edit's id", () => {
     expect(retry).toEqual(firstTry);
     expect(other).toHaveLength(1);
     expect(other).not.toEqual(firstTry);
-    expect(currentStudioEditIds()).toEqual([]);
+    expect(openStudioEditId()).toBeNull();
+  });
+
+  it("is minted on demand when no edit is open, so a claim always names one", () => {
+    expect(currentStudioEditIds()).toHaveLength(1);
+    expect(currentStudioEditIds()).not.toEqual(currentStudioEditIds());
+  });
+
+  it("is shared by a tracked edit started inside another, and by a scope re-entered later", async () => {
+    let inner: string[] = [];
+    let reentered: string[] = [];
+    let outer: string[] = [];
+    let done!: () => void;
+    const held = new Promise<void>((resolve) => (done = resolve));
+    void startStudioPendingEdit((ids) => {
+      outer = ids;
+      trackedStudioEdit(() => (inner = currentStudioEditIds()))();
+      void held.then(() => inStudioEdit(ids, () => (reentered = currentStudioEditIds())));
+      return held;
+    });
+    const flushing = flushStudioPendingEdits();
+    done();
+    const { editIds } = await flushing;
+    expect([inner, reentered]).toEqual([outer, outer]);
+    expect(editIds).toEqual(outer);
   });
 });
 

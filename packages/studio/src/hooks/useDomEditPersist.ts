@@ -24,6 +24,7 @@ import { editContextTarget, readProjectFileContent } from "../utils/studioFileHi
 import { currentStudioEditIds } from "../utils/studioPendingEdits";
 
 import type { RecordEditInput } from "../utils/studioFileHistory";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 export type { RecordEditInput } from "../utils/studioFileHistory";
 
 export interface UseDomEditPersistParams {
@@ -41,7 +42,12 @@ export interface UseDomEditPersistParams {
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options: { label?: string; coalesceKey?: string; skipRefresh?: boolean; editIds: string[] },
+    options: {
+      label?: string;
+      coalesceKey?: string;
+      skipRefresh?: boolean;
+      editIds: StudioEditIds;
+    },
   ) => Promise<CutoverResult>;
 }
 
@@ -68,7 +74,7 @@ export function useDomEditPersist({
       operations: PatchOperation[],
       options: Parameters<PersistDomEditOperations>[2],
       expectedProjectId: string,
-      editIds: string[],
+      editIds: StudioEditIds,
     ) => {
       if (projectIdRef.current !== expectedProjectId) {
         throw new Error("Active project changed before the edit could be saved");

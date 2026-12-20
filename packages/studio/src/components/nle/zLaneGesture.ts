@@ -1,9 +1,6 @@
 import type { DomEditPatchBatchesResult } from "../../hooks/domEditCommitTypes";
-import {
-  currentStudioEditIds,
-  inStudioEdit,
-  startStudioPendingEdit,
-} from "../../utils/studioPendingEdits";
+import { inStudioEdit, startStudioPendingEdit } from "../../utils/studioPendingEdits";
+import type { StudioEditIds } from "../../utils/studioPendingEdits";
 
 /**
  * Run one COMPLETE z→lane gesture — the z-index persist followed by its
@@ -35,9 +32,9 @@ type InEdit = <T>(phase: () => T) => T;
 function serializeZLaneGesture<Result>(run: (inEdit: InEdit) => Promise<Result>): Promise<Result> {
   const previous = gestureTail;
   let release!: () => void;
-  let editIds: string[] = [];
-  startStudioPendingEdit(() => {
-    editIds = currentStudioEditIds();
+  let editIds!: StudioEditIds;
+  startStudioPendingEdit((ids) => {
+    editIds = ids;
     return new Promise<void>((resolve) => (release = resolve));
   });
   const inEdit: InEdit = (phase) => inStudioEdit(editIds, phase);

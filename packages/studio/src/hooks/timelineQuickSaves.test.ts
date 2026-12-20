@@ -59,7 +59,7 @@ function clip(id: string): TimelineElement {
 
 const shared = (project: Project) => ({
   projectId: "p1",
-  editIds: [] as string[],
+  editIds: ["edit-id"] as string[],
   activeCompPath: "index.html",
   writeProjectFile: project.writeProjectFile,
   recordEdit: async () => {},
@@ -176,7 +176,7 @@ describe("two quick timeline saves on one file", () => {
   it("lands a move started while the previous move's GSAP rewrite is in flight", async () => {
     const project = fakeProject();
     const shiftA = finishClipTimingFallback({
-      editIds: [],
+      editIds: ["edit-id"],
       iframe: null,
       reloadPreview: () => {},
       projectId: "p1",

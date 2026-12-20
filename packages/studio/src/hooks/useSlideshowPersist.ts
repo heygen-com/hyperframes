@@ -1,10 +1,10 @@
-import { useCallback } from "react";
+import { useMemo } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import { persistSlideshowManifest } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
 
 export interface UseSlideshowPersistParams {
   sdkSession: Composition | null;
@@ -34,27 +34,28 @@ export function useSlideshowPersist({
   publishSdkSession,
   coalesceKey,
 }: UseSlideshowPersistParams): (manifest: SlideshowManifest) => Promise<void> {
-  return useCallback(
-    async (manifest: SlideshowManifest) => {
-      if (!sdkSession) return;
-      const editIds = currentStudioEditIds();
-      const path = activeCompPath ?? "index.html";
-      const originalContent = await readProjectFile(path);
-      await persistSlideshowManifest({
-        manifest,
-        originalContent,
-        targetPath: path,
-        deps: {
-          editHistory: { recordEdit },
-          writeProjectFile,
-          reloadPreview,
-          readProjectFile,
-          publishSession: publishSdkSession,
-        },
-        coalesceKey,
-        editIds,
-      });
-    },
+  return useMemo(
+    () =>
+      trackedStudioEdit(async (manifest: SlideshowManifest) => {
+        if (!sdkSession) return;
+        const editIds = currentStudioEditIds();
+        const path = activeCompPath ?? "index.html";
+        const originalContent = await readProjectFile(path);
+        await persistSlideshowManifest({
+          manifest,
+          originalContent,
+          targetPath: path,
+          deps: {
+            editHistory: { recordEdit },
+            writeProjectFile,
+            reloadPreview,
+            readProjectFile,
+            publishSession: publishSdkSession,
+          },
+          coalesceKey,
+          editIds,
+        });
+      }),
     [
       sdkSession,
       activeCompPath,

@@ -135,7 +135,7 @@ describe("runAtomicCutTransaction", () => {
     expect(recordEdit).toHaveBeenCalledWith({
       label: "Split timeline clip",
       files: { "index.html": { before: "before", after: "after" } },
-      editIds: [],
+      editIds: ["edit-id"],
     });
     expect(observe).toHaveBeenCalledWith("index.html", '"v1"');
     expect(synchronize).toHaveBeenCalledTimes(1);

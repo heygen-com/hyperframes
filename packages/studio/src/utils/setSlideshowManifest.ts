@@ -25,6 +25,7 @@ import {
 } from "@hyperframes/core/slideshow";
 import type { CutoverDeps } from "./sdkCutover";
 import { persistSdkSerialize } from "./sdkCutover";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 // Matches ALL <script type="application/hyperframes-slideshow+json"> ... </script>
 // blocks (global + case-insensitive) so we can strip every stale island in one pass.
@@ -56,7 +57,7 @@ export interface PersistSlideshowArgs {
    * (e.g. per-keystroke notes changes) collapse to a single undo entry.
    */
   coalesceKey?: string;
-  editIds: string[];
+  editIds: StudioEditIds;
 }
 
 export async function persistSlideshowManifest(args: PersistSlideshowArgs): Promise<void> {

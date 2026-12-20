@@ -135,7 +135,7 @@ const selfText: DomEditTextField = {
 
 const moveClip = (project: Project) =>
   persistTimelineEdit({
-    editIds: [],
+    editIds: ["edit-id"],
     projectId: "p1",
     activeCompPath: "index.html",
     element: {

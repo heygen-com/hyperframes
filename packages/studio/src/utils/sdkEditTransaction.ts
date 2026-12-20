@@ -1,5 +1,5 @@
 import type { EditContextTarget, RecordEditInput } from "./studioFileHistory";
-import { currentOrNewStudioEditIds } from "./studioPendingEdits";
+import { currentStudioEditIds } from "./studioPendingEdits";
 import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
 import { studioApiFetch } from "./studioApiFetch";
@@ -11,6 +11,7 @@ import {
   StudioSaveHttpError,
   StudioSaveNetworkError,
 } from "./studioSaveDiagnostics";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type CutoverResult =
   | { status: "declined"; reason: string }
@@ -61,7 +62,7 @@ export interface CutoverOptions {
   /** Coalesce window (ms); Infinity folds across a slow round-trip. */
   coalesceMs?: number;
   skipRefresh?: boolean;
-  editIds?: string[];
+  editIds?: StudioEditIds;
 }
 
 interface CandidateEdit {
@@ -285,7 +286,7 @@ async function rollbackWrite(
   }
 }
 
-type RecordedCutoverOptions = CutoverOptions & { editIds: string[] };
+type RecordedCutoverOptions = CutoverOptions & { editIds: StudioEditIds };
 
 function historyEntryOptions(options: RecordedCutoverOptions) {
   return {
@@ -385,7 +386,7 @@ export async function persistSdkCandidateMutation(
   options?: CutoverOptions,
   sourceSnapshot?: string,
 ): Promise<CutoverResult> {
-  const editIds = options?.editIds ?? currentOrNewStudioEditIds();
+  const editIds = options?.editIds ?? currentStudioEditIds();
   return serializeStudioFileMutation(
     deps.writeProjectFile,
     targetPath,
@@ -422,7 +423,7 @@ export async function persistSdkSerialize(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<void> {
-  const editIds = options?.editIds ?? currentOrNewStudioEditIds();
+  const editIds = options?.editIds ?? currentStudioEditIds();
   await serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
     const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
     const after = await buildAfter(onDiskBefore);

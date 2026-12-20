@@ -48,6 +48,7 @@ import {
   type TimelineEditQueue,
 } from "./timelineEditQueue";
 import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export interface TimelineGroupMoveChange {
   element: TimelineElement;
@@ -162,7 +163,7 @@ export function useTimelineGroupEditing({
       projectId: string,
       label: string,
       batchChanges: PersistTimelineBatchChange[],
-      step: { coalesceKey: string; coalesceMs?: number; editIds: string[] },
+      step: { coalesceKey: string; coalesceMs?: number; editIds: StudioEditIds },
     ) => {
       await persistTimelineBatchEdit({
         projectId,
@@ -205,7 +206,7 @@ export function useTimelineGroupEditing({
       label: string;
       coalesceKey: string;
       coalesceMs?: number;
-      editIds: string[];
+      editIds: StudioEditIds;
     }): Promise<{ sdkGsap: GsapMutationStatus | null } | null> => {
       const sharedPath = allChangesSharePath(input.changes, activeCompPath);
       const canUseSdk =

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { previewRequest } from "../player/lib/previewChannel";
 import { addBlockToProject } from "./blockInstaller";
-import { trackedStudioEdit } from "./studioPendingEdits";
+import { claimIdsSeenByFlush } from "./trackedClaim.testUtils";
 
 vi.mock("../player/lib/previewChannel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../player/lib/previewChannel")>();
@@ -104,10 +104,11 @@ describe("addBlockToProject", () => {
     }
   });
 
-  it("claims with the edit ids of the press that started the install, after the install request", async () => {
-    const recordEdit = vi.fn().mockResolvedValue(undefined);
-    await trackedStudioEdit(() => addHud({ recordEdit }))();
-    expect(recordEdit).toHaveBeenCalledOnce();
-    expect(recordEdit.mock.calls[0]?.[0].editIds).toHaveLength(1);
+  it("claims under an edit a flush waits on, after the install request", async () => {
+    const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+      await addHud({ recordEdit });
+    });
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed[0]);
   });
 });

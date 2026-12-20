@@ -3,12 +3,7 @@ import { sanitizeRichTextChildren } from "@hyperframes/core/rich-text-sanitize";
 import { usePreviewReadOnly } from "../components/editor/previewReadOnlyContext";
 import { usePlayerStore } from "../player/store/playerStore";
 import { holdSealedFrameKeyboard } from "../player/lib/sealedFrameKeyboard";
-import {
-  currentStudioEditIds,
-  inStudioEdit,
-  settleOnDrain,
-  startStudioPendingEdit,
-} from "../utils/studioPendingEdits";
+import { inStudioEdit, settleOnDrain, startStudioPendingEdit } from "../utils/studioPendingEdits";
 import { sealedTextEditAway } from "./textEditAway";
 import {
   isTextTargetWriting,
@@ -34,6 +29,7 @@ import {
   takePlainTextOnly,
 } from "@hyperframes/core/runtime/editing-port";
 import { isImeComposing } from "../utils/imeComposition";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 /**
  * Editing an element's text where it sits, in the composition itself.
@@ -420,8 +416,7 @@ export function useInlineTextEdit({
 
   const endSealed = useCallback(
     (open: InlineTextEditSession, keep: boolean) =>
-      startStudioPendingEdit(() => {
-        const editIds = currentStudioEditIds();
+      startStudioPendingEdit((editIds) => {
         const sealed = open.sealed!;
         const order = nextTextSaveOrder();
         // A session the frame already closed (a blur) posted its outcome ahead of this end's reply.
@@ -467,9 +462,9 @@ export function useInlineTextEdit({
     if (html === open.original) return void teardown();
     // Counted and pending before the edit closes, so a reload waits for the save, not the mark.
     let settle: (saving: unknown) => void = () => {};
-    let editIds: string[] = [];
-    const saving = startStudioPendingEdit(() => {
-      editIds = currentStudioEditIds();
+    let editIds!: StudioEditIds;
+    const saving = startStudioPendingEdit((ids) => {
+      editIds = ids;
       return new Promise((resolve) => (settle = resolve));
     });
     const commitText = () => {

@@ -14,7 +14,7 @@ import { extendRootDurationInSource } from "./rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { studioApiFetch } from "./studioApiFetch";
 import { previewRequest } from "../player/lib/previewChannel";
-import { currentStudioEditIds } from "./studioPendingEdits";
+import { currentStudioEditIds, trackedStudioEdit } from "./studioPendingEdits";
 
 async function previewMaxZIndex(iframe: HTMLIFrameElement | null): Promise<number> {
   const zIndex = iframe ? (await previewRequest(iframe, "max-z-index", {}))?.zIndex : undefined;
@@ -163,7 +163,7 @@ function buildSubCompositionHtml({
   ].join("\n");
 }
 
-export async function addBlockToProject(
+export const addBlockToProject = trackedStudioEdit(async function addBlockToProject(
   opts: AddBlockOptions,
 ): Promise<{ block: RegistryItem; compositionPath: string; hostKey: string } | null> {
   const {
@@ -248,4 +248,4 @@ export async function addBlockToProject(
     showToast(message);
     return null;
   }
-}
+});

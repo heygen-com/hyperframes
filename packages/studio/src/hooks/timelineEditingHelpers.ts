@@ -41,6 +41,7 @@ import {
   findElementForSelection,
   findElementForTimelineElement,
 } from "../components/editor/domEditingElement";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 export { deleteSelectedKeyframes } from "./deleteSelectedKeyframes";
 export { readFileContent };
 export function extendRootDurationIfNeeded(newEnd: number): boolean {
@@ -301,7 +302,7 @@ export interface PersistTimelineEditInput {
   pendingTimelineEditPathRef: React.MutableRefObject<Set<string>>;
   coalesceKey?: string;
   coalesceMs?: number;
-  editIds: string[];
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
@@ -392,7 +393,7 @@ export interface PersistTimelineBatchEditInput {
   coalesceKey?: string;
   /** Per-entry undo coalesce window override (ms) — see EditHistoryEntry.coalesceMs. */
   coalesceMs?: number;
-  editIds: string[];
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineBatchEdit(

@@ -107,7 +107,7 @@ async function studio() {
     await act(() =>
       history.recordEdit({
         label: "Move layer",
-        editIds: [],
+        editIds: ["edit-id"],
         files: { "index.html": { before: BEFORE, after: AFTER } },
       }),
     );
@@ -229,7 +229,7 @@ function queuedNudgeSave(s: Awaited<ReturnType<typeof studio>>) {
     writeFileSync(s.path, NUDGED);
     await s.history().recordEdit({
       label: "Move layer",
-      editIds: [],
+      editIds: ["edit-id"],
       files: { "index.html": { before: AFTER, after: NUDGED } },
     });
   });

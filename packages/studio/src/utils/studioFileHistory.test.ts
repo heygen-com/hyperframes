@@ -9,7 +9,7 @@ describe("saveProjectFilesWithHistory", () => {
     const recordEdit = vi.fn();
 
     await saveProjectFilesWithHistory({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "project-1",
       label: "Move layer",
       files: { "index.html": () => "after" },
@@ -25,7 +25,7 @@ describe("saveProjectFilesWithHistory", () => {
       label: "Move layer",
       coalesceKey: undefined,
       files: { "index.html": { before: "before", after: "after" } },
-      editIds: [],
+      editIds: ["edit-id"],
     });
   });
 
@@ -40,7 +40,7 @@ describe("saveProjectFilesWithHistory", () => {
     const recordEdit = vi.fn();
 
     await saveProjectFilesWithHistory({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "project-1",
       label: "Delete timeline clip",
       files: { "index.html": () => "removed+shrunk" },
@@ -65,7 +65,7 @@ describe("saveProjectFilesWithHistory", () => {
   it("still expects the undo baseline when nothing says otherwise", async () => {
     const expectations: Record<string, string | undefined> = {};
     await saveProjectFilesWithHistory({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "project-1",
       label: "Move layer",
       files: { "index.html": () => "after" },
@@ -83,7 +83,7 @@ describe("saveProjectFilesWithHistory", () => {
     const recordEdit = vi.fn();
 
     const changedPaths = await saveProjectFilesWithHistory({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "project-1",
       label: "Edit layer",
       files: { "index.html": () => "same" },
@@ -107,7 +107,7 @@ describe("saveProjectFilesWithHistory", () => {
 
     await expect(
       saveProjectFilesWithHistory({
-        editIds: [],
+        editIds: ["edit-id"],
         projectId: "project-1",
         label: "Move layer",
         files: {
@@ -142,7 +142,7 @@ describe("saveProjectFilesWithHistory", () => {
 
     await expect(
       saveProjectFilesWithHistory({
-        editIds: [],
+        editIds: ["edit-id"],
         projectId: "project-1",
         label: "Move layer",
         files: {
@@ -176,7 +176,7 @@ describe("saveProjectFilesWithHistory", () => {
 
     await expect(
       saveProjectFilesWithHistory({
-        editIds: [],
+        editIds: ["edit-id"],
         projectId: "project-1",
         label: "Move layer",
         files: {
@@ -221,7 +221,7 @@ describe("saveProjectFilesWithHistory", () => {
     const recordEdit = vi.fn();
 
     const save = saveProjectFilesWithHistory({
-      editIds: [],
+      editIds: ["edit-id"],
       projectId: "project-1",
       label: "Edit source",
       files: { "index.html": (current) => `${current}+editor` },

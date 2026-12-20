@@ -25,6 +25,7 @@ import type { CutoverResult } from "../utils/sdkCutover";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import { encodeUrlPath } from "@hyperframes/parsers";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export interface UseDomEditCommitsParams extends Pick<
   UseDomEditPersistParams,
@@ -60,7 +61,12 @@ export interface UseDomEditCommitsParams extends Pick<
     operations: PatchOperation[],
     originalContent: string,
     targetPath: string,
-    options: { label?: string; coalesceKey?: string; skipRefresh?: boolean; editIds: string[] },
+    options: {
+      label?: string;
+      coalesceKey?: string;
+      skipRefresh?: boolean;
+      editIds: StudioEditIds;
+    },
   ) => Promise<CutoverResult>;
   /** Stage 7 §3.1: called before the server-side delete path. */
   onTrySdkDelete?: (
