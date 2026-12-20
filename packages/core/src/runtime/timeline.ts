@@ -220,7 +220,9 @@ function filenameFromAssetUrl(url: string | null): string | null {
 function textPreview(node: Element): string | null {
   const text = node.textContent?.replace(/\s+/g, " ").trim();
   if (!text) return null;
-  return text.length > 32 ? `${text.slice(0, 31)}...` : text;
+  // Cut between graphemes: slicing UTF-16 units splits an emoji at the edge into a lone surrogate.
+  const graphemes = [...new Intl.Segmenter().segment(text)].map(({ segment }) => segment);
+  return graphemes.length > 32 ? `${graphemes.slice(0, 31).join("")}...` : text;
 }
 
 function humanizeTimelineToken(value: string): string {
@@ -230,7 +232,8 @@ function humanizeTimelineToken(value: string): string {
     .replace(/\s+/g, " ")
     .trim();
   if (!normalized) return value;
-  return normalized.replace(/\b\w/g, (char) => char.toUpperCase());
+  // \b and \w are ASCII-only: "música" became "MúSica", with the letter after "ú" taken as a word start.
+  return normalized.replace(/(?<![\p{L}\p{N}])\p{L}/gu, (char) => char.toUpperCase());
 }
 
 function authoredCompositionId(node: Element): string | null {
