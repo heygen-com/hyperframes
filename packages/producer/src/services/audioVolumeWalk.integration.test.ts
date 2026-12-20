@@ -478,6 +478,27 @@ describe("audio volume sampling with clips that share a walk", () => {
     },
   );
 
+  it.each([0, 1])("keeps the voice audible before a delayed %ds mute", async (duration) => {
+    const page = await openFixture(
+      browser,
+      `gsap.timeline({ paused: true }).to("#a", { volume: 0, duration: ${duration} }, 2)`,
+      SAME_WINDOW,
+      {},
+    );
+    try {
+      await page.evaluate(() => {
+        const voice = document.querySelector<HTMLAudioElement>("#a")!;
+        voice.dataset.fadeIn = "0.03";
+        voice.volume = 0;
+      });
+      const [voice] = await discoverAudioVolumeAutomationFromTimeline(page, ["a"], DURATION, FPS);
+      expect(voice?.keyframes[0]).toEqual({ time: 0, volume: 1 });
+      expect(voice?.keyframes.at(-1)).toEqual({ time: 4, volume: 0 });
+    } finally {
+      await page.close();
+    }
+  });
+
   it("gives the per-clip walk's keyframes on generated pages the per-clip walk can finish", async () => {
     const random = seededRandom(20261207);
     let sharedWalks = 0;

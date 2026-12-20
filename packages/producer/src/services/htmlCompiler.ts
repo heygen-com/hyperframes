@@ -3474,7 +3474,12 @@ export async function discoverAudioVolumeAutomationFromTimeline(
           clip.sampleStart === 0 &&
           clip.el.volume === 0 &&
           Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0 &&
-          !tl.getTweensOf?.(clip.el).some((tween) => "volume" in tween.vars)
+          !tl
+            .getTweensOf?.(clip.el)
+            .some(
+              ({ vars }) =>
+                "volume" in vars && (vars.startAt != null || vars.runBackwards === true),
+            )
         ) {
           clip.el.volume = 1;
         }
