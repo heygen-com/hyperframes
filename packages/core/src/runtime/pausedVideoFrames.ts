@@ -264,20 +264,16 @@ export function createPausedPictures() {
       cancelCapture();
       discard();
     };
-    const redraw = () => {
+    const redrawOverLastPicture = () => {
       if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
         discard();
       }
-      if (canvas) {
-        // Leave the last decoded pixels in place if WebKit supplies a transparent frame.
-        try {
-          canvas.getContext("2d")?.drawImage(video, 0, 0);
-        } catch {
-          // The native picture is still in front.
-        }
-        return true;
+      if (!canvas) return;
+      try {
+        canvas.getContext("2d")?.drawImage(video, 0, 0);
+      } catch {
+        return;
       }
-      return false;
     };
     const waiting = () => signal.aborted || stepping || video.seeking;
     const capture = () => {
@@ -286,7 +282,8 @@ export function createPausedPictures() {
       if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
-      if (redraw()) return;
+      redrawOverLastPicture();
+      if (canvas) return;
       const bytes = video.videoWidth * video.videoHeight * 4;
       if (bytes > remaining) return clear();
       canvas = drawNativeFrame(video, false);
@@ -325,8 +322,6 @@ export function createPausedPictures() {
   }
   return {
     beginSeek() {
-      // A paused step can leave the native layer empty even after seeked.
-      // Keep its backing through commit and restart the two-paint wait there.
       stepping = true;
       for (const picture of pictures.values()) picture.cancelCapture();
     },
