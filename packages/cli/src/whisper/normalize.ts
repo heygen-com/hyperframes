@@ -268,8 +268,14 @@ function decodeVttText(text: string): string {
 
 function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
-  const timing =
-    /^[ \t]*(?:\d+:)?\d{2}:\d{2}\.\d{3}[ \t]+-->[ \t]+(?:\d+:)?\d{2}:\d{2}\.\d{3}(?:[ \t]|$)/;
+  function isTimingLine(line: string): boolean {
+    const match =
+      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t].*)?$/.exec(
+        line,
+      );
+    if (!match || line.indexOf("-->") !== line.lastIndexOf("-->")) return false;
+    return parseVttTimestamp(match[2]!) > parseVttTimestamp(match[1]!);
+  }
   // Treat padded lines as separators only before a cue, optionally with an identifier.
   const blocks = body
     .trim()
@@ -278,7 +284,9 @@ function parseVtt(content: string): Word[] {
       if (!/^[ \t]+$/.test(line)) return line;
       const next = lines[index + 1] ?? "";
       const isIdentifier = next.trim() !== "" && !next.includes("-->");
-      return timing.test(next) || (isIdentifier && timing.test(lines[index + 2] ?? "")) ? "" : line;
+      return isTimingLine(next) || (isIdentifier && isTimingLine(lines[index + 2] ?? ""))
+        ? ""
+        : line;
     })
     .join("\n")
     .split(/\n\n+/);

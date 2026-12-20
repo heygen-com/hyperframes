@@ -297,6 +297,24 @@ How are you
     expect(words.map(({ text }) => text).join(" ")).toMatch(/B$/);
   });
 
+  it.each(["00:05.000 --> 00:06.000", "00:60.000", "61:00.000", "00:01.000"])(
+    "keeps continuation text before invalid VTT end %j",
+    (end) => {
+      const source = [
+        "WEBVTT",
+        "",
+        "00:01.000 --> 00:03.000",
+        "A",
+        "  ",
+        "continued",
+        "00:04.000 --> " + end,
+        "B",
+      ].join("\n");
+      const { words } = loadTranscript(tmpFile("invalid-end.vtt", source));
+      expect(words[0]?.text).toContain("continued");
+    },
+  );
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 
