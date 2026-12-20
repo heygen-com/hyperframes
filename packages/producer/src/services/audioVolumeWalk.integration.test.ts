@@ -442,6 +442,42 @@ describe("audio volume sampling with clips that share a walk", () => {
     }
   });
 
+  it.each([0, 2])(
+    "preserves a volume ramp starting at %ds and a later mute during fades",
+    async (start) => {
+      const clips = [
+        { id: "voice", start: 0, end: 4 },
+        { id: "later", start: 1, end: 3 },
+      ];
+      const page = await openFixture(
+        browser,
+        `gsap.timeline({ paused: true })
+          .fromTo("#voice", { volume: 0 }, { volume: 0.7, duration: 2, ease: "none" }, ${start})
+          .set("#later", { volume: 0 }, 0.5)`,
+        clips,
+        {},
+      );
+      try {
+        await page.evaluate(() => {
+          for (const el of document.querySelectorAll("audio")) el.dataset.fadeIn = "0.03";
+        });
+        const [voice, later] = await discoverAudioVolumeAutomationFromTimeline(
+          page,
+          ["voice", "later"],
+          DURATION,
+          FPS,
+        );
+        expect.soft(voice?.keyframes[0]).toEqual({ time: 0, volume: 0 });
+        expect.soft(later?.keyframes).toEqual([
+          { time: 1, volume: 0 },
+          { time: 3, volume: 0 },
+        ]);
+      } finally {
+        await page.close();
+      }
+    },
+  );
+
   it("gives the per-clip walk's keyframes on generated pages the per-clip walk can finish", async () => {
     const random = seededRandom(20261207);
     let sharedWalks = 0;

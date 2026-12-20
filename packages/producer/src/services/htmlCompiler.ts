@@ -3426,6 +3426,7 @@ export async function discoverAudioVolumeAutomationFromTimeline(
 
       const tl = timelines[compId] as
         | {
+            getTweensOf?: (el: HTMLMediaElement) => { vars: Record<string, unknown> }[];
             totalTime?: (t: number, suppressEvents?: boolean) => unknown;
             seek?: (t: number, suppressEvents?: boolean) => unknown;
           }
@@ -3469,7 +3470,12 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
         if (Number.isFinite(initialVolumeAttr)) {
           clip.el.volume = clampGain(initialVolumeAttr);
-        } else if (Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0) {
+        } else if (
+          clip.sampleStart === 0 &&
+          clip.el.volume === 0 &&
+          Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0 &&
+          !tl.getTweensOf?.(clip.el).some((tween) => "volume" in tween.vars)
+        ) {
           clip.el.volume = 1;
         }
       };
