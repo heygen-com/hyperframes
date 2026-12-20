@@ -7,7 +7,6 @@ import {
   currentStudioEditIds,
   flushStudioPendingEdits,
   inStudioEdit,
-  openStudioEditId,
   startStudioPendingEdit,
   trackedStudioEdit,
   type StudioEditInFlight,
@@ -29,7 +28,6 @@ describe("a pending edit's id", () => {
     expect(retry).toEqual(firstTry);
     expect(other).toHaveLength(1);
     expect(other).not.toEqual(firstTry);
-    expect(openStudioEditId()).toBeNull();
   });
 
   it("is minted on demand when no edit is open, so a claim always names one", () => {

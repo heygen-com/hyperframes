@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
+import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
 import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 
 function project(files: Record<string, string>) {
@@ -50,22 +51,17 @@ describe("applyColorGradingScopeUpdate", () => {
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("could not be read"), "error");
   });
 
-  it("claims under an edit a flush waits on, even after waiting on pending saves", async () => {
+  it("waits for pending saves without waiting on itself, then claims under a tracked edit", async () => {
     const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
-    let savesDone!: () => void;
-    const waitForPendingDomEditSaves = () => new Promise<void>((resolve) => (savesDone = resolve));
-    const seen = claimIdsSeenByFlush((recordEdit) => {
-      const applying = applyColorGradingScopeUpdate({
+    const { claimed, flushed } = await claimIdsSeenByFlush((recordEdit) =>
+      applyColorGradingScopeUpdate({
         ...options,
         recordEdit,
-        waitForPendingDomEditSaves,
+        waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
         scope: "project",
         value: JSON.stringify({ adjust: { exposure: 0.2 } }),
-      });
-      savesDone();
-      return applying;
-    });
-    const { claimed, flushed } = await seen;
+      }),
+    );
     expect(claimed).toHaveLength(1);
     expect(flushed).toContain(claimed[0]);
   });

@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
+import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
@@ -48,4 +49,23 @@ it("gives a debounced edit armed outside any edit an id when the timer fires", (
   expect(seen).toHaveLength(1);
   expect(seen[0]).toHaveLength(1);
   unmount();
+});
+
+it("registers the write under the id its claim carries", async () => {
+  const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+    const commit = async () =>
+      recordEdit({ label: "Edit GSAP x", files: {}, editIds: currentStudioEditIds() });
+    let ops!: ReturnType<typeof useGsapPropertyDebounce>;
+    function Probe() {
+      ops = useGsapPropertyDebounce(commit as never, undefined);
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(React.createElement(Probe)));
+    ops.updateGsapProperty(selection, "tw-1", "x", 5);
+    await vi.advanceTimersByTimeAsync(1000);
+    act(() => root.unmount());
+  });
+  expect(claimed).toHaveLength(1);
+  expect(flushed).toEqual(claimed);
 });

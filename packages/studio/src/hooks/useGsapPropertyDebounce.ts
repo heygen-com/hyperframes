@@ -13,7 +13,6 @@ import { PROPERTY_DEFAULTS } from "./gsapScriptCommitHelpers";
 import {
   currentStudioEditIds,
   inStudioEdit,
-  openStudioEditId,
   startStudioPendingEdit,
 } from "../utils/studioPendingEdits";
 import type { SafeGsapCommitMutation } from "./gsapScriptCommitTypes";
@@ -130,13 +129,11 @@ export function useGsapPropertyDebounce(
 
   const flushPendingPropertyEdit = useCallback(() => {
     const pending = pendingPropertyEditRef.current;
-    if (!pending) return Promise.resolve();
+    if (!pending) return undefined;
     pendingPropertyEditRef.current = null;
-    const flushing = openStudioEditId();
-    const ids: StudioEditIds = flushing ? [flushing] : pending.editIds;
-    return Promise.resolve(
-      startStudioPendingEdit(() => inStudioEdit(ids, () => persistPendingPropertyEdit(pending))),
-    ).then(() => undefined);
+    return inStudioEdit(pending.editIds, () =>
+      startStudioPendingEdit(() => persistPendingPropertyEdit(pending)),
+    );
   }, [persistPendingPropertyEdit]);
 
   const updateGsapProperty = useCallback(

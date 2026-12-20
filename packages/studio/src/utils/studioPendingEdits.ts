@@ -61,11 +61,6 @@ export function adoptingStudioPendingEdit(): StudioEditInFlight | null {
 
 export type StudioEditIds = [string, ...string[]];
 
-export function openStudioEditId(): string | null {
-  return editing;
-}
-
-// The open edit's id, or a new one when none is open, so a claim always names an edit.
 export function currentStudioEditIds(): StudioEditIds {
   return [editing ?? generateId()];
 }
