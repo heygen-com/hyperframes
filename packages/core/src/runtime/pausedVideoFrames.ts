@@ -233,6 +233,10 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   return css;
 }
 
+export type BorrowPicture = (
+  video: HTMLVideoElement,
+) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
+
 export function createPausedPictures() {
   const pictures = new Map<
     HTMLVideoElement,
@@ -240,6 +244,7 @@ export function createPausedPictures() {
       clear(): void;
       refresh(): void;
       beginSeek(): void;
+      borrow: BorrowPicture;
     }
   >();
   let remaining = SURFACE_BUDGET;
@@ -250,6 +255,7 @@ export function createPausedPictures() {
     const { signal } = controller;
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
+    let borrowed = false;
     const observer = new MutationObserver(() => {
       if (
         canvas &&
@@ -265,8 +271,10 @@ export function createPausedPictures() {
     const discard = () => {
       if (!canvas) return;
       remaining += canvas.width * canvas.height * 4;
-      canvas.remove();
-      canvas.width = canvas.height = 0;
+      if (!borrowed) {
+        canvas.remove();
+        canvas.width = canvas.height = 0;
+      }
       canvas = null;
     };
     const clear = () => {
@@ -276,13 +284,16 @@ export function createPausedPictures() {
       cancelCapture();
       discard();
     };
-    const redrawOverLastPicture = () => {
+    const redraw = () => {
       if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
         discard();
       }
       if (!canvas) return;
       try {
-        canvas.getContext("2d")?.drawImage(video, 0, 0);
+        const context = canvas.getContext("2d");
+        if (!context) return;
+        context.globalCompositeOperation = "copy";
+        context.drawImage(video, 0, 0);
       } catch {
         return;
       }
@@ -294,7 +305,7 @@ export function createPausedPictures() {
       if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
-      redrawOverLastPicture();
+      redraw();
       if (canvas) return positionFrame(video, canvas, css);
       const bytes = video.videoWidth * video.videoHeight * 4;
       if (bytes > remaining) return clear();
@@ -331,12 +342,35 @@ export function createPausedPictures() {
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
     const beginSeek = () => {
-      if (frame !== undefined && hasFrame(video) && !video.seeking) redrawOverLastPicture();
+      if (frame !== undefined && hasFrame(video) && !video.seeking) redraw();
       cancelCapture();
     };
-    pictures.set(video, { clear, refresh, beginSeek });
+    const borrow = () => {
+      if (!canvas || video.previousElementSibling !== canvas) return;
+      const held = canvas;
+      try {
+        if (!held.getContext("2d")?.getImageData(held.width >> 1, held.height >> 1, 1, 1).data[3])
+          return null;
+      } catch {
+        return null;
+      }
+      borrowed = true;
+      return {
+        canvas: held,
+        release() {
+          borrowed = false;
+          if (canvas === held) return;
+          held.remove();
+          held.width = held.height = 0;
+        },
+      };
+    };
+    pictures.set(video, { clear, refresh, beginSeek, borrow });
   }
   return {
+    borrow(video: HTMLVideoElement) {
+      return pictures.get(video)?.borrow(video);
+    },
     beginSeek() {
       stepping = true;
       for (const picture of pictures.values()) picture.beginSeek();

@@ -5511,6 +5511,7 @@ export function initSandboxRuntimeModular(): void {
         });
       },
     },
+    borrowPicture: pausedPictures.borrow,
     videosToHold: () => {
       pausedPictures.beginSeek();
       return withTimingResolver(() =>

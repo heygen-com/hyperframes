@@ -1365,6 +1365,7 @@ it("keeps the verified seek hold if the outgoing iOS video unloads", async () =>
   paint();
   next.forEach((v) => v.presentAt(0));
   const cut = window.__player!.seek(6);
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
   old.forEach((v) => v.video.dispatchEvent(new Event("emptied")));
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
   next.forEach((v) => v.land());
@@ -1404,6 +1405,22 @@ it("holds both paused iOS videos through a retarget and refreshes their position
   video.style.left = "96px";
   paint();
   expect(picture.style.left).toBe("96px");
+});
+
+it("replaces transparent pixels instead of accumulating paused iOS frames", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const context = document.createElement("canvas").getContext("2d")!;
+  const step = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await step;
+  const modes: GlobalCompositeOperation[] = [];
+  drawImage.mockImplementation(() => modes.push(context.globalCompositeOperation));
+  paint();
+  expect(modes).toEqual(["copy", "copy"]);
 });
 
 it("keeps a picture on every paint through paused iOS steps in both directions", async () => {
