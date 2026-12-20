@@ -350,7 +350,9 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
     const rawProp = decl.slice(0, idx).trim();
-    const value = decl.slice(idx + 1).trim();
+    const raw = decl.slice(idx + 1).trimStart();
+    const trimmed = raw.trimEnd();
+    const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
     if (!rawProp) continue;
     result[toCamel(rawProp)] = value;
   }
@@ -375,9 +377,10 @@ function keepsStyleSeparator(value: string): boolean {
 
 /** Serialize camelCase style map → style attribute string. */
 function serializeStyleAttr(styles: Record<string, string>): string {
-  return Object.entries(styles)
-    .map(([k, v]) => `${toKebab(k)}: ${v}`)
-    .join("; ");
+  const entries = Object.entries(styles);
+  const trailing = entries.findIndex(([, value]) => !keepsStyleSeparator(value));
+  if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
+  return entries.map(([k, v]) => `${toKebab(k)}: ${v}`).join("; ");
 }
 
 export function getElementStyles(el: Element): Record<string, string> {

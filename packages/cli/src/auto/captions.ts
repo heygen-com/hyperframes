@@ -197,7 +197,7 @@ export const looksOf = (style: Style): JsonObject =>
   );
 
 /** A caption template as one layer over the whole clip: without its footage, its values and fonts written in. */
-export function captionPage(
+export function captionTemplate(
   template: string,
   id: string,
   params: JsonObject,
@@ -212,16 +212,20 @@ export function captionPage(
   const style = bare("style").join("\n");
   const script = bare("script").at(-1) ?? "";
   const values = JSON.stringify(params).replace(/</g, "\\u003c");
+  return `      <style>${style.replace(/url\("fonts\/([^"]+)"\)/g, (_, name: string) => `url("${font(name)}")`)}</style>
+      <div id="${id}-root" data-composition-id="${id}" data-start="0" data-duration="${numberText(clip.seconds)}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0">
+        <div id="${id}-layer"></div>
+      </div>
+      <script>${script.replace("window.__EFFECT_PARAMS || {}", () => values).replace('__timelines["main"]', `__timelines["${id}"]`)}</script>`;
+}
+
+export function captionPage(content: string): string {
   return `<!doctype html>
 <html>
   <head><meta charset="UTF-8" /></head>
   <body>
     <template>
-      <style>${style.replace(/url\("fonts\/([^"]+)"\)/g, (_, name: string) => `url("${font(name)}")`)}</style>
-      <div id="${id}-root" data-composition-id="${id}" data-start="0" data-duration="${numberText(clip.seconds)}" data-width="${clip.width}" data-height="${clip.height}" style="position: absolute; inset: 0">
-        <div id="${id}-layer"></div>
-      </div>
-      <script>${script.replace("window.__EFFECT_PARAMS || {}", () => values).replace('__timelines["main"]', `__timelines["${id}"]`)}</script>
+${content}
     </template>
   </body>
 </html>
