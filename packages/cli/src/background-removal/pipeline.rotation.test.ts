@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const { spawnMock, probeMock, processFrameMock, closeSessionMock } = vi.hoisted(() => ({
   spawnMock: vi.fn(),
   probeMock: vi.fn(),
-  processFrameMock: vi.fn(async () => ({ fg: Buffer.alloc(24), bg: null })),
+  processFrameMock: vi.fn(async () => ({ fg: Buffer.alloc(24), bg: null as Buffer | null })),
   closeSessionMock: vi.fn(async () => undefined),
 }));
 
@@ -59,6 +59,26 @@ describe("background-removal decoded orientation", () => {
   });
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it("encodes both PNGs from one inference on a still", async () => {
+    const outputPath = join(dir, "cutout.png");
+    const backgroundOutputPath = join(dir, "plate.png");
+    processFrameMock.mockResolvedValueOnce({ fg: Buffer.alloc(24), bg: Buffer.alloc(24, 255) });
+    spawnMock.mockImplementationOnce((_, args: string[]) =>
+      fakeFfmpeg(Readable.from([]), args.at(-1)),
+    );
+    const result = await render({
+      inputPath: join(dir, "photo.jpg"),
+      outputPath,
+      backgroundOutputPath,
+    });
+    expect(processFrameMock).toHaveBeenCalledTimes(1);
+    expect(processFrameMock).toHaveBeenCalledWith(rgb, 3, 2, true);
+    expect(result).toMatchObject({ outputPath, backgroundOutputPath, framesProcessed: 1 });
+    for (const path of [outputPath, backgroundOutputPath]) {
+      expect(readFileSync(path, "utf8")).toBe("encoded frame");
+    }
+  });
 
   it.each([
     { rotation: 90, width: 2, height: 3 },

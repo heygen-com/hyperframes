@@ -16,7 +16,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { renameSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join } from "node:path";
+import { basename, dirname, extname, join, relative } from "node:path";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
@@ -51,13 +51,8 @@ export interface RenderOptions {
   inputPath: string;
   outputPath: string;
   /**
-   * Optional second output: an inverse-alpha background plate (same source
-   * RGB, transparent where the subject was). Only valid for video inputs and
-   * .webm/.mov outputs — not allowed alongside a .png output. The plate's
-   * format is inferred from this path independently of the foreground's.
-   *
-   * NOTE: this is a hole-cut plate, not an inpainted clean plate. Composite
-   * something opaque (graphics, blur, scene) under it to fill the hole.
+   * Inverse-alpha plate with the subject region transparent.
+   * Use PNG for stills and WebM or MOV for video.
    */
   backgroundOutputPath?: string;
   device?: Device;
@@ -307,16 +302,15 @@ export function resolveRenderTargets(
 
   let bgFormat: OutputFormat | undefined;
   if (backgroundOutputPath) {
-    if (inputKind === "image") {
-      throw new Error(
-        "--background-output is not supported for image inputs. Use a video input (mp4/mov/webm) to produce both a cutout and a background plate.",
-      );
-    }
     bgFormat = inferOutputFormat(backgroundOutputPath);
-    if (bgFormat === "png") {
-      throw new Error(
-        "--background-output must be .webm or .mov; .png is only valid for single-image inputs.",
-      );
+    if (inputKind === "image" && bgFormat !== "png") {
+      throw new Error("--background-output must be .png for image inputs.");
+    }
+    if (inputKind === "video" && bgFormat === "png") {
+      throw new Error("--background-output must be .webm or .mov for video inputs.");
+    }
+    if (!relative(inputPath, backgroundOutputPath) || !relative(outputPath, backgroundOutputPath)) {
+      throw new Error("--background-output must use a different path from the input and cutout.");
     }
   }
 
