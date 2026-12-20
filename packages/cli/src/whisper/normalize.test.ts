@@ -240,6 +240,81 @@ How are you
     ]);
   });
 
+  it.each(["   ", "\t", " \t "])("separates VTT cues across %j without dropping text", (pad) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "첫 번째 줄",
+      pad,
+      "continued",
+      pad,
+      "00:04.000 --> 00:06.000 align:start",
+      "두 번째 줄",
+      pad,
+      "third",
+      "00:07.000 --> 00:08.000",
+      "끝",
+    ].join("\r\n");
+    const { words } = loadTranscript(tmpFile("padded.vtt", source));
+    expect(
+      words.map(({ text, start, end }) => [text.trim().replace(/\s+/g, " "), start, end]),
+    ).toEqual([
+      ["첫 번째 줄 continued", 1, 3],
+      ["두 번째 줄", 4, 6],
+      ["끝", 7, 8],
+    ]);
+  });
+
+  it.each(["", "next"])("keeps incomplete VTT timing lines ending in %j as text", (end) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 --> " + end,
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("incomplete.vtt", source));
+    expect(words).toHaveLength(1);
+    expect(words[0]?.text).toContain("00:04.000 -->");
+    expect(words[0]?.text).toMatch(/B$/);
+  });
+
+  it("does not mistake an incomplete timing line for a VTT cue identifier", () => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 -->",
+      "00:07.000 --> 00:08.000",
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("invalid-id.vtt", source));
+    expect(words.map(({ text }) => text).join(" ")).toMatch(/B$/);
+  });
+
+  it.each(["00:05.000 --> 00:06.000", "00:60.000", "61:00.000", "00:01.000"])(
+    "keeps continuation text before invalid VTT end %j",
+    (end) => {
+      const source = [
+        "WEBVTT",
+        "",
+        "00:01.000 --> 00:03.000",
+        "A",
+        "  ",
+        "continued",
+        "00:04.000 --> " + end,
+        "B",
+      ].join("\n");
+      const { words } = loadTranscript(tmpFile("invalid-end.vtt", source));
+      expect(words[0]?.text).toContain("continued");
+    },
+  );
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 
