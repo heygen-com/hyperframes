@@ -1,6 +1,7 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
 import { isUnplayable, mediaSourceTimeAt } from "./media";
 import { freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
+import { currentSrcValue } from "./mediaSourceLookup";
 import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
 import { isVideoElement } from "./domRealm";
@@ -128,7 +129,7 @@ export function createPreviewSeek(host: SeekHost) {
     native: boolean;
     settled: boolean;
     seekMode: "drag" | "commit";
-    reloaded?: WeakSet<HTMLMediaElement>;
+    reloaded?: WeakMap<HTMLMediaElement, Set<string>>;
     deadline?: ReturnType<typeof wallSetTimeout>;
     decoderRelease?: Promise<void> | null;
     force: () => void;
@@ -310,14 +311,14 @@ export function createPreviewSeek(host: SeekHost) {
       // so restart only an idle fetch, once even if load() sends metadata and suspend again.
       for (const { el } of current) {
         if (!live()) return;
-        if (
-          waitingForFirstPicture(el) &&
-          !host.frames?.skipped?.(el) &&
-          !request.reloaded?.has(el)
-        ) {
-          (request.reloaded ??= new WeakSet()).add(el);
-          runtimeLoad(el);
-        }
+        if (!waitingForFirstPicture(el) || host.frames?.skipped?.(el)) continue;
+        const source = currentSrcValue(el);
+        const reloaded = (request.reloaded ??= new WeakMap());
+        const sources = reloaded.get(el) ?? new Set<string>();
+        if (sources.has(source)) continue;
+        sources.add(source);
+        reloaded.set(el, sources);
+        runtimeLoad(el);
       }
     };
     const check = () => {
@@ -336,9 +337,11 @@ export function createPreviewSeek(host: SeekHost) {
       // preparation skips seeking videos at metadata, so retry once it lands.
       if (!el.seeking || !freezesIfSoughtBeforeFirstPicture(el)) return;
       const landed = () => {
+        if (el.seeking) return;
+        el.removeEventListener("seeked", landed);
         if (!nativeReady(clip, time)) metadata();
       };
-      el.addEventListener("seeked", landed, { once: true });
+      el.addEventListener("seeked", landed);
       listeners.push(() => el.removeEventListener("seeked", landed));
     };
     const native = () => {

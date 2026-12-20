@@ -1102,6 +1102,10 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   idle.reload();
   idle.video.dispatchEvent(new Event("suspend"));
   expect(idle.video.load).toHaveBeenCalledTimes(1);
+  idle.video.src = "/replacement.mp4";
+  idle.reload();
+  idle.video.dispatchEvent(new Event("suspend"));
+  expect(idle.video.load).toHaveBeenCalledTimes(2);
   for (const clip of next) {
     clip.presentAt(0);
     clip.video.dispatchEvent(new Event("loadeddata"));

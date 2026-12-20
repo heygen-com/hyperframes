@@ -358,6 +358,8 @@ it("retries a prior iOS seek that started while the frame provider was preparing
   pending[0]!.resolve(null);
   await Promise.resolve();
   expect(native).toHaveBeenCalledTimes(1);
+  video.dispatchEvent(new Event("seeked"));
+  expect(native).toHaveBeenCalledTimes(1);
   seeking = false;
   video.dispatchEvent(new Event("seeked"));
   expect(native).toHaveBeenCalledTimes(2);
