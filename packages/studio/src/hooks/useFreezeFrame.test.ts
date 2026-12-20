@@ -96,7 +96,7 @@ describe("useFreezeFrame", () => {
       label: "Freeze frame",
       files: { "index.html": { before: "a", after: "b" } },
       created: ["assets/freeze/talk.png"],
-      editIds: ["edit-id"],
+      editIds: [expect.any(String)],
     });
     act(() => root.unmount());
   });

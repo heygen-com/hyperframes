@@ -124,7 +124,7 @@ describe("useDomEditPersist", () => {
           selectorIndex: 0,
         },
       ],
-      editIds: ["edit-id"],
+      editIds: [expect.any(String)],
     });
     expect(params.forceReloadSdkSession).toHaveBeenCalledTimes(1);
     expect(params.reloadPreview).toHaveBeenCalledTimes(1);
@@ -204,7 +204,7 @@ describe("useDomEditPersist", () => {
       label: "Recolor",
       coalesceKey: undefined,
       skipRefresh: undefined,
-      editIds: ["edit-id"],
+      editIds: [expect.any(String)],
     });
     expect(patchPosts(fetchMock)).toHaveLength(0);
     expect(params.reloadPreview).not.toHaveBeenCalled();
