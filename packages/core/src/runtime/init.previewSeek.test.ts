@@ -1341,6 +1341,7 @@ it("keeps watching a paused iOS picture after a slow step times out", async () =
   const step = window.__player!.seek(0.1);
   await vi.advanceTimersByTimeAsync(5100);
   await step;
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
   old.forEach((v) => v.land());
   paint();
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
@@ -1400,6 +1401,9 @@ it("holds both paused iOS videos through a retarget and refreshes their position
   expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
   expect(video.previousElementSibling).toBe(picture);
   expect(picture.style.left).toBe("84px");
+  video.style.left = "96px";
+  paint();
+  expect(picture.style.left).toBe("96px");
 });
 
 it("keeps a picture on every paint through paused iOS steps in both directions", async () => {

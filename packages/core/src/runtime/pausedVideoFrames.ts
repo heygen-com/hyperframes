@@ -129,12 +129,20 @@ function videoFrameOf(video: HTMLVideoElement): VideoFrame | null {
 }
 
 export function nativeSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  if (!hasFrame(video)) return null;
+  return visibleSnapshotStyle(video);
+}
+
+function hasFrame(video: HTMLVideoElement) {
+  return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
+function visibleSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   if (getPausedVideoFrame(video)) return null;
   // Its grading canvas already holds the picture; hiding the source would retire that canvas on refresh.
   if (video.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) return null;
   const css = getComputedStyle(video);
-  if (css.display === "none" || css.visibility === "hidden" || video.readyState < 2) return null;
-  if (!video.videoWidth || !video.videoHeight) return null;
+  if (css.display === "none" || css.visibility === "hidden") return null;
   return css;
 }
 
@@ -213,7 +221,7 @@ function positionFrame(
 }
 
 function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
-  const css = nativeSnapshotStyle(video);
+  const css = visibleSnapshotStyle(video);
   if (
     !css ||
     css.position === "static" ||
@@ -282,12 +290,12 @@ export function createPausedPictures() {
     const waiting = () => signal.aborted || stepping || video.seeking;
     const capture = () => {
       frame = undefined;
-      if (waiting()) return;
+      if (waiting() || !hasFrame(video)) return;
       if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
       redrawOverLastPicture();
-      if (canvas) return;
+      if (canvas) return positionFrame(video, canvas, css);
       const bytes = video.videoWidth * video.videoHeight * 4;
       if (bytes > remaining) return clear();
       canvas = drawNativeFrame(video, false);
@@ -306,7 +314,6 @@ export function createPausedPictures() {
     const refresh = () => {
       if (canvas) {
         const css = opaqueSnapshotStyle(video);
-        if (video.readyState < 2) return discard();
         if (!css || video.previousElementSibling !== canvas) return clear();
         positionFrame(video, canvas, css);
       }
@@ -324,7 +331,7 @@ export function createPausedPictures() {
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
     const beginSeek = () => {
-      if (frame !== undefined && video.readyState >= 2 && !video.seeking) redrawOverLastPicture();
+      if (frame !== undefined && hasFrame(video) && !video.seeking) redrawOverLastPicture();
       cancelCapture();
     };
     pictures.set(video, { clear, refresh, beginSeek });
