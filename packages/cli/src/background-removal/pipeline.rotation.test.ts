@@ -38,6 +38,16 @@ vi.mock("@hyperframes/engine", async (importOriginal) => ({
 
 import { render } from "./pipeline.js";
 
+async function simulateZeroInodes() {
+  const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+
+  vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike, options?: fs.StatOptions) => {
+    const entry = actual.lstatSync(path, options);
+    if (entry && typeof entry.ino === "bigint") entry.ino = 0n;
+    return entry;
+  }) as typeof fs.lstatSync);
+}
+
 function fakeFfmpeg(stdout: Readable, output?: string) {
   const proc = Object.assign(new EventEmitter(), {
     stdout,
@@ -121,16 +131,7 @@ describe("background-removal decoded orientation", () => {
   it.each([false, true])(
     "restores the prior cutout on plate failure (zero inode %s)",
     async (zero) => {
-      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-      if (zero)
-        vi.mocked(fs.lstatSync).mockImplementation(((
-          path: fs.PathLike,
-          options?: fs.StatOptions,
-        ) => {
-          const entry = actual.lstatSync(path, options);
-          if (entry && typeof entry.ino === "bigint") entry.ino = 0n;
-          return entry;
-        }) as typeof fs.lstatSync);
+      if (zero) await simulateZeroInodes();
       const outputPath = join(dir, "cutout.png");
       const backgroundOutputPath = join(dir, "plate.png");
       writeFileSync(outputPath, "original");
@@ -144,28 +145,32 @@ describe("background-removal decoded orientation", () => {
     },
   );
 
-  it("does not roll back a newer render when the second rename fails", async () => {
-    const outputPath = join(dir, "cutout.png");
-    const backgroundOutputPath = join(dir, "plate.png");
-    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
-    writeFileSync(outputPath, "old");
-    const newer = join(dir, "new.png");
-    writeFileSync(newer, "newer");
-    spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
-    const rename = vi.mocked(fs.renameSync);
-    rename.mockImplementation((from, to) => {
-      if (to === backgroundOutputPath) actual.renameSync(newer, outputPath);
-      actual.renameSync(from, to);
-    });
-    try {
-      await expect(
-        render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
-      ).rejects.toThrow();
-      expect(readFileSync(outputPath, "utf8")).toBe("newer");
-    } finally {
-      rename.mockImplementation(actual.renameSync);
-    }
-  });
+  it.each([false, true])(
+    "keeps a newer render after plate failure (zero inode %s)",
+    async (zero) => {
+      if (zero) await simulateZeroInodes();
+      const outputPath = join(dir, "cutout.png");
+      const backgroundOutputPath = join(dir, "plate.png");
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      writeFileSync(outputPath, "old");
+      const newer = join(dir, "new.png");
+      writeFileSync(newer, "newer content");
+      spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
+      const rename = vi.mocked(fs.renameSync);
+      rename.mockImplementation((from, to) => {
+        if (to === backgroundOutputPath) actual.renameSync(newer, outputPath);
+        actual.renameSync(from, to);
+      });
+      try {
+        await expect(
+          render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
+        ).rejects.toThrow();
+        expect(readFileSync(outputPath, "utf8")).toBe("newer content");
+      } finally {
+        rename.mockImplementation(actual.renameSync);
+      }
+    },
+  );
 
   it.runIf(process.platform === "linux").each(["movie.mp4", "SUBJECT.webm"])(
     "allows distinct case-sensitive output names with %s",

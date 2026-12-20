@@ -16,10 +16,11 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, rmdirSync, renameSync, rmSync } from "node:fs";
-import { basename, dirname, extname, join, relative } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
+import { sha256File } from "../whisper/modelFile.js";
 import { sameFile } from "../utils/sameFile.js";
 import { readFrames } from "./frameReader.js";
 import { createSession, type Session } from "./inference.js";
@@ -310,7 +311,8 @@ export function resolveRenderTargets(
     if (inputKind === "video" && bgFormat === "png") {
       throw new Error("--background-output must be .webm or .mov for video inputs.");
     }
-    if (!relative(inputPath, backgroundOutputPath) || !relative(outputPath, backgroundOutputPath)) {
+    const plate = resolve(backgroundOutputPath);
+    if (resolve(inputPath) === plate || resolve(outputPath) === plate) {
       throw new Error("--background-output must use a different path from the input and cutout.");
     }
   }
@@ -361,11 +363,11 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
       ffmpegPath,
     );
     const { inputPath, outputPath, backgroundOutputPath } = options;
-    withOutputLock(outputPath, () => {
+    await withOutputLock(outputPath, async () => {
       if (background && backgroundOutputPath) {
-        withOutputLock(backgroundOutputPath, () => {
+        await withOutputLock(backgroundOutputPath, async () => {
           validatePlatePaths(inputPath, outputPath, backgroundOutputPath);
-          publishPair(output, outputPath, background, backgroundOutputPath);
+          await publishPair(output, outputPath, background, backgroundOutputPath);
         });
       } else {
         renameSync(output, outputPath);
@@ -390,7 +392,7 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
   }
 }
 
-function withOutputLock(path: string, publish: () => void): void {
+async function withOutputLock(path: string, publish: () => Promise<void>): Promise<void> {
   const lock = path + ".hf-publish.lock";
   try {
     mkdirSync(lock);
@@ -403,7 +405,7 @@ function withOutputLock(path: string, publish: () => void): void {
     throw error;
   }
   try {
-    publish();
+    await publish();
   } finally {
     rmdirSync(lock);
   }
@@ -420,8 +422,14 @@ function validatePlatePaths(input: string, cutout: string, plate: string): void 
   }
 }
 
-function publishPair(output: string, cutout: string, background: string, plate: string): void {
+async function publishPair(
+  output: string,
+  cutout: string,
+  background: string,
+  plate: string,
+): Promise<void> {
   const encoded = lstatSync(output, { bigint: true });
+  const digest = encoded.ino === 0n ? await sha256File(output) : undefined;
   const previous = lstatSync(cutout, { throwIfNoEntry: false }) && tempBeside(cutout);
   if (previous) renameSync(cutout, previous);
   try {
@@ -433,7 +441,12 @@ function publishPair(output: string, cutout: string, background: string, plate: 
     renameSync(background, plate);
   } catch (error) {
     const current = lstatSync(cutout, { bigint: true, throwIfNoEntry: false });
-    const owned = current && current.ino === encoded.ino && current.dev === encoded.dev;
+    const owned =
+      current?.isFile() &&
+      current.ino === encoded.ino &&
+      current.dev === encoded.dev &&
+      (digest === undefined ||
+        (current.size === encoded.size && (await sha256File(cutout)) === digest));
     if (previous && (!current || owned)) renameSync(previous, cutout);
     else if (previous) rmSync(previous, { force: true });
     else if (owned) rmSync(cutout, { force: true });
