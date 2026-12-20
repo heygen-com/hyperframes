@@ -81,7 +81,7 @@ const WATCH_MS = 15 * 60_000;
  * at SLOW_POLL_MS, while its project stays open. */
 const HELD_WATCH_MS = 24 * 60 * 60_000;
 /** The backend's limits, checked before hashing or uploading anything. */
-const MAX_BYTES = 2 * 1024 ** 3;
+const MAX_BYTES = 3 * 1024 ** 3;
 const MAX_SECONDS = 30 * 60;
 
 const run$ = runFile;
@@ -463,7 +463,7 @@ async function sendCreate(r, id, pending, kept) {
 /** @param {ReviewSent | undefined} mark */
 const cleanupOnly = (mark) => mark && { since: mark.since };
 
-/** Bytes sent, reported when the whole percent moves, not per chunk (a 2 GiB file is ~32k chunks).
+/** Bytes sent, reported when the whole percent moves, not per chunk (a 3 GiB file is ~48k chunks).
  * @param {number} size @param {(progress: ReviewExportProgress) => void} report */
 function uploadReporter(size, report) {
   let shown = -1;
