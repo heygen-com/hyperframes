@@ -307,8 +307,6 @@ export function createPreviewSeek(host: SeekHost) {
       }
     };
     const wakeIdleVideos = (current: RuntimeMediaClip[]) => {
-      // iOS can stop at metadata even with preload=auto. The seek waits for loadeddata,
-      // so restart only an idle fetch, once even if load() sends metadata and suspend again.
       for (const { el } of current) {
         if (!live()) return;
         if (!waitingForFirstPicture(el) || host.frames?.skipped?.(el)) continue;
@@ -333,8 +331,6 @@ export function createPreviewSeek(host: SeekHost) {
     };
     const retryPendingSeek = (clip: RuntimeMediaClip) => {
       const { el } = clip;
-      // A previous first-picture seek can start during frame preparation. Native
-      // preparation skips seeking videos at metadata, so retry once it lands.
       if (!el.seeking || !freezesIfSoughtBeforeFirstPicture(el)) return;
       const landed = () => {
         if (el.seeking) return;
