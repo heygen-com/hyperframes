@@ -5,6 +5,7 @@ import { isVideoElement } from "./domRealm";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
+  type BorrowPicture,
   nativeSnapshotStyle,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
@@ -33,10 +34,12 @@ function stopItsTransition(video: HTMLVideoElement): () => void {
 }
 
 /** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
-function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
+function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): (() => void) | undefined {
   const css = nativeSnapshotStyle(video);
   if (!css) return;
-  const canvas = captureNativeVideoFrame(video);
+  const picture = borrow?.(video);
+  if (picture === null) return;
+  const canvas = picture ? picture.canvas : captureNativeVideoFrame(video);
   if (!canvas) return;
   for (const name of Array.from(css)) canvas.style.setProperty(name, css.getPropertyValue(name));
   applyNativeVideoLook(canvas, video, css.filter || "none");
@@ -45,13 +48,15 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   canvas.style.setProperty("pointer-events", "none", "important");
   canvas.setAttribute("data-layout-ignore", "");
   canvas.setAttribute("aria-hidden", "true");
-  video.before(canvas);
+  if (!picture) video.before(canvas);
   const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return () => {
+    picture?.release();
     video.removeAttribute(HELD_VIDEO_ATTR);
     void getComputedStyle(video).visibility;
     giveTransitionBack();
+    if (picture) return;
     canvas.remove();
     canvas.width = canvas.height = 0;
   };
@@ -67,8 +72,8 @@ function keepHoldSheetFirstInHead(): void {
   if (document.head.firstElementChild !== holdSheet) document.head.prepend(holdSheet);
 }
 
-function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
-  const restore = videos.map(holdVideoFrame);
+function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): () => void {
+  const restore = videos.map((video) => holdVideoFrame(video, borrow));
   if (restore.some(Boolean)) keepHoldSheetFirstInHead();
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
@@ -80,6 +85,7 @@ function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
 type SeekHost = {
   clipsAt: (time: number) => RuntimeMediaClip[];
   videosToHold: () => HTMLVideoElement[];
+  borrowPicture?: BorrowPicture;
   scenesReadyAt: (time: number) => boolean;
   prepare: (clips: RuntimeMediaClip[], time: number) => void;
   commit: (time: number) => void;
@@ -163,7 +169,7 @@ export function createPreviewSeek(host: SeekHost) {
     const videos = host.videosToHold();
     const release = host.frames?.hold?.(videos);
     if (release) frameHolds.push(release);
-    releasePicture ??= holdVideoFrames(videos);
+    releasePicture ??= holdVideoFrames(videos, host.borrowPicture);
   };
   const cancel = (keepPicture = false) => {
     const request = pending ?? recovery;

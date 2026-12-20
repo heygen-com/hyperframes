@@ -1081,9 +1081,9 @@ it("keeps the native-only complete picture when Play interrupts an unresolved sc
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
 
-function safariPlayerFilm() {
+function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
-    "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+    (ios ? "iPhone " : "") + "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
   );
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
@@ -1120,6 +1120,59 @@ it.each([
     expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
   },
 );
+
+function playerAtSecondClip() {
+  const frame = document.createElement("iframe");
+  frame.setAttribute(PLAYER_FRAME_ATTR, "");
+  vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+  const { main, old, next } = film(false, false);
+  void window.__player!.seek(6);
+  for (const video of next) video.land();
+  for (const video of old) video.metadataAt(3);
+  return { main, old, next };
+}
+
+it("holds the picture when a standalone player returns to a released video", async () => {
+  const { main, old } = playerAtSecondClip();
+  const returned = window.__player!.seek(0);
+  expect(main.time?.()).toBe(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  old[0]!.land();
+  expect(main.time?.()).toBe(6);
+  old[1]!.land();
+  await returned;
+  expect(main.time?.()).toBe(0);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
+it("holds a returning picture when Play immediately follows seek", async () => {
+  const { main, old } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  window.__player!.play();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(true);
+  expect(main.time?.()).toBe(0);
+});
+
+it("holds the picture when reversing a pending return seek", async () => {
+  const { main, old, next } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  for (const video of next) video.metadataAt(3);
+  const reversed = window.__player!.seek(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  for (const video of next) video.land();
+  await reversed;
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(false);
+  expect(main.time?.()).toBe(6);
+});
 
 it("retains an explicit unmarked provider handoff before its first picture", async () => {
   const { main, old, next } = safariPlayerFilm();
@@ -1210,4 +1263,720 @@ it("forwards drag vs commit seekMode and quantized display maxWidth through paus
   expect(decodeSpy).toHaveBeenCalledTimes(4);
   expect(decodeSpy.mock.calls[3]![0][0]).toMatchObject({ seekMode: "commit" });
   pending.pop()!();
+});
+
+function pausedIOSFilm(opaque = false) {
+  const film = safariPlayerFilm(true);
+  const context = document.createElement("canvas").getContext("2d")!;
+  context.getImageData = vi.fn(
+    () => ({ data: [0, 0, 0, opaque ? 255 : 0] }) as unknown as ImageData,
+  );
+  for (const { video } of [...film.old, ...film.next]) video.style.position = "absolute";
+  let sequence = 0;
+  const frames = new Map<number, FrameRequestCallback>();
+  vi.mocked(window.requestAnimationFrame).mockImplementation((fn) => {
+    frames.set(++sequence, fn);
+    return sequence;
+  });
+  vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+    frames.delete(id);
+  });
+  const tick = () => {
+    for (const id of [...frames.keys()]) {
+      const fn = frames.get(id);
+      frames.delete(id);
+      fn?.(performance.now());
+    }
+  };
+  const paint = () => {
+    for (let i = 0; i < 3; i++) tick();
+  };
+  return { ...film, paint, tick };
+}
+
+function pauseFilm(old: ReturnType<typeof pausedIOSFilm>["old"], paint: () => void) {
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+}
+
+function pixelFilm() {
+  const film = pausedIOSFilm();
+  const pixels = new WeakMap<HTMLCanvasElement, number | undefined>();
+  let blank = false;
+  let unreadable = false;
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
+    function (this: HTMLCanvasElement) {
+      return {
+        drawImage: (source: HTMLCanvasElement | HTMLVideoElement) =>
+          pixels.set(
+            this,
+            source instanceof HTMLVideoElement
+              ? blank
+                ? undefined
+                : source.currentTime
+              : pixels.get(source),
+          ),
+        getImageData: () => {
+          if (unreadable) throw new DOMException("tainted", "SecurityError");
+          return { data: [0, 0, 0, pixels.get(this) === undefined ? 0 : 255] };
+        },
+      } as unknown as CanvasRenderingContext2D;
+    },
+  );
+  return {
+    ...film,
+    failRead: () => {
+      unreadable = true;
+    },
+    blank: (value: boolean) => {
+      blank = value;
+    },
+    pixel: (video: HTMLVideoElement) =>
+      pixels.get(video.previousElementSibling as HTMLCanvasElement),
+  };
+}
+
+it.each(["blank", "readback", "transparent"])(
+  "recovers from delayed %s failure without another seek",
+  async (failure) => {
+    const { old, paint, tick, pixel, blank, failRead } = pixelFilm();
+    pauseFilm(old, paint);
+    const video = old[0]!.video;
+    const previous = pixel(video);
+    const first = window.__player!.seek(0.1);
+    old.forEach((v) => v.land());
+    await first;
+    if (failure !== "readback") blank(true);
+    else failRead();
+    tick();
+    tick();
+    expect(pixel(video)).toBe(previous);
+    blank(failure === "transparent");
+    tick();
+    if (failure === "transparent") expect(pixel(video)).toBeUndefined();
+    else expect(pixel(video)).toBeCloseTo(0.1);
+  },
+);
+
+it("retries a readable empty backing on an intermediate iOS landing", async () => {
+  const { old, paint, pixel, blank } = pixelFilm();
+  blank(true);
+  pauseFilm(old, paint);
+  const first = window.__player!.seek(0.1);
+  const next = window.__player!.seek(0.2);
+  for (const { video } of old) expect(pixel(video)).toBeUndefined();
+  blank(false);
+  old.forEach((v) => v.land());
+  for (const { video } of old) expect(pixel(video)).toBeCloseTo(0.1);
+  old.forEach((v) => v.land());
+  await Promise.all([first, next]);
+  paint();
+  for (const { video } of old) expect(pixel(video)).toBeCloseTo(0.2);
+});
+
+it.each([true, false])("handles exchanged backing sizes (grow first %s)", async (grow) => {
+  const { old, paint } = pausedIOSFilm(true);
+  const size = (first: boolean) =>
+    old.forEach(({ video }, i) =>
+      Object.defineProperties(video, {
+        videoWidth: { value: 4096, configurable: true },
+        videoHeight: { value: first === (i === 0) ? 2048 : 6144, configurable: true },
+      }),
+    );
+  size(grow);
+  pauseFilm(old, paint);
+  const step = window.__player!.seek(0.1);
+  size(!grow);
+  old.forEach((v) => v.land());
+  await step;
+  paint();
+  for (const { video } of old)
+    expect((video.previousElementSibling as HTMLCanvasElement)?.height).toBe(video.videoHeight);
+});
+
+it.each(["seek", "pause"])(
+  "keeps a single picture behind each paused iOS video after %s",
+  async (action) => {
+    const { old, next, drawImage, paint } = pausedIOSFilm();
+    if (action === "seek") {
+      next.forEach((v) => v.presentAt(0));
+      const landed = window.__player!.seek(6);
+      next.forEach((v) => v.land());
+      await landed;
+    } else {
+      window.__player!.play();
+      window.__player!.pause();
+      old.forEach((v) => v.land());
+    }
+    drawImage.mockClear();
+    paint();
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    for (const { video } of action === "seek" ? next : old) {
+      expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+      expect(getComputedStyle(video).visibility).not.toBe("hidden");
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+    window.__player!.play();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it.each(["stop-media", "set-native-media-sync-disabled"])(
+  "retires a pending iOS picture when the parent cancels with %s",
+  async (action) => {
+    const { old, paint, drawImage } = pausedIOSFilm();
+    pauseFilm(old, paint);
+    const step = window.__player!.seek(0.1);
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action, disabled: true },
+      }),
+    );
+    await step;
+    drawImage.mockClear();
+    old.forEach((v) => v.land());
+    paint();
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it("keeps watching a paused iOS picture after a slow step times out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { old, paint, drawImage } = pausedIOSFilm();
+  pauseFilm(old, paint);
+  const step = window.__player!.seek(0.1);
+  await vi.advanceTimersByTimeAsync(5100);
+  await step;
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  old.forEach(({ video }) => video.dispatchEvent(new Event("seeking")));
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  const drawn: [HTMLVideoElement, number][] = [];
+  drawImage.mockImplementation((video: HTMLVideoElement) => drawn.push([video, video.currentTime]));
+  old.forEach((v) => v.land());
+  paint();
+  expect(drawn).toEqual(old.map(({ video }) => [video, expect.closeTo(0.1, 3)]));
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+});
+
+it.each(["transparent", "tainted"])("keeps the native layer for a %s WebKit picture", (kind) => {
+  const { old, paint } = pausedIOSFilm();
+  pauseFilm(old, paint);
+  if (kind === "tainted") {
+    const context = document.createElement("canvas").getContext("2d")!;
+    vi.mocked(context.getImageData).mockImplementation(() => {
+      throw new DOMException("tainted", "SecurityError");
+    });
+  }
+  void window.__player!.seek(0.1);
+  expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(false);
+  expect(getComputedStyle(old[0]!.video).visibility).not.toBe("hidden");
+});
+
+it.each([
+  [false, false],
+  [true, false],
+  [true, true],
+])(
+  "follows a paused iOS move until removal (pending %s, verified %s)",
+  async (pending, verified) => {
+    const { old, paint } = pausedIOSFilm(verified);
+    pauseFilm(old, paint);
+    const video = old[0]!.video;
+    const picture = video.previousElementSibling as HTMLCanvasElement;
+    const parent = document.createElement("div");
+    video.after(parent);
+    const step = window.__player!.seek(0.1);
+    parent.append(video);
+    if (pending) {
+      await Promise.resolve();
+      expect(video.previousElementSibling).toBe(picture);
+    }
+    old.forEach((v) => v.land());
+    await step;
+    paint();
+    expect(video.previousElementSibling).toBe(picture);
+    video.remove();
+    await Promise.resolve();
+    expect(picture.isConnected).toBe(false);
+    expect(picture.width).toBe(0);
+  },
+);
+
+it.each([false, true, "retry"])(
+  "retires late iOS recovery if stop-media follows timeout (landed %s)",
+  async (landed) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { old, paint, tick, drawImage } = pausedIOSFilm(true);
+    pauseFilm(old, paint);
+    const step = window.__player!.seek(0.1);
+    await vi.advanceTimersByTimeAsync(5100);
+    await step;
+    if (landed) old.forEach((v) => v.land());
+    if (landed === "retry") {
+      drawImage.mockImplementation(() => {
+        throw new Error("failed capture");
+      });
+      tick();
+      tick();
+    }
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action: "stop-media" },
+      }),
+    );
+    drawImage.mockClear();
+    old.forEach((v) => v.land());
+    paint();
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it("refreshes both verified iOS pictures when no staging surface fits", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  for (const { video } of old)
+    Object.defineProperties(video, {
+      videoWidth: { value: 4096, configurable: true },
+      videoHeight: { value: 4096, configurable: true },
+    });
+  pauseFilm(old, paint);
+  const first = window.__player!.seek(0.1);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  old.forEach((v) => v.land());
+  await first;
+  drawImage.mockClear();
+  paint();
+  for (const { video } of old) expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+  const next = window.__player!.seek(0.2);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  old.forEach((v) => v.land());
+  await next;
+});
+
+it("retires verified iOS pictures before the first paint of a partly transparent frame", async () => {
+  const { old, paint, tick } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  const first = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await first;
+  const context = document.createElement("canvas").getContext("2d")!;
+  vi.mocked(context.getImageData).mockImplementation(
+    () => ({ data: [0, 0, 0, 255, 0, 0, 0, 0] }) as unknown as ImageData,
+  );
+  tick();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+it("recovers an empty cached iOS picture once the video becomes readable", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  vi.mocked(picture.getContext("2d")!.getImageData).mockReturnValueOnce({
+    data: [0, 0, 0, 0],
+  } as unknown as ImageData);
+  const step = window.__player!.seek(0.1);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  expect(video.previousElementSibling).toBe(picture);
+  old.forEach((v) => v.land());
+  await step;
+});
+
+it("keeps verified pixels through a blank WebKit draw on a rapid step", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const step = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await step;
+  const context = picture.getContext("2d")!;
+  const overwrite = vi.fn();
+  Object.defineProperty(picture, "getContext", {
+    value: () => ({
+      ...context,
+      drawImage: overwrite,
+    }),
+  });
+  vi.mocked(context.getImageData).mockImplementation(
+    (_x, _y, w) =>
+      ({
+        data: [
+          0,
+          0,
+          0,
+          w === 8 && drawImage.mock.lastCall?.[0] instanceof HTMLVideoElement ? 255 : 0,
+        ],
+      }) as unknown as ImageData,
+  );
+  drawImage.mockClear();
+  const next = window.__player!.seek(0.2);
+  expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+  expect(overwrite).not.toHaveBeenCalled();
+  expect(video.previousElementSibling).toBe(picture);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  old.forEach((v) => v.land());
+  await next;
+});
+
+it("retires a hidden or translucent backing before an iOS step can paint", async () => {
+  const { old, paint } = pausedIOSFilm();
+  pauseFilm(old, paint);
+  const pictures = old.map(({ video }) => video.previousElementSibling as HTMLCanvasElement);
+  old[0]!.video.style.visibility = "hidden";
+  old[1]!.video.style.opacity = "0.4";
+  const step = window.__player!.seek(0.1);
+  for (const picture of pictures) expect(picture.isConnected).toBe(false);
+  old.forEach((v) => v.land());
+  await step;
+});
+
+it("retires an external seek even when a paused iOS video moves in the same task", async () => {
+  const { old, paint } = pausedIOSFilm();
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const parent = document.createElement("div");
+  video.after(parent);
+  video.currentTime = 0.5;
+  parent.append(video);
+  await Promise.resolve();
+  video.dispatchEvent(new Event("seeking"));
+  expect(picture.isConnected).toBe(false);
+});
+
+it("leaves a verified foreign picture intact if readback becomes unavailable", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  const video = old[0]!.video;
+  Object.defineProperty(video, "currentSrc", {
+    configurable: true,
+    value: "https://other.example/clip.mp4",
+  });
+  video.crossOrigin = "anonymous";
+  pauseFilm(old, paint);
+  const picture = video.previousElementSibling;
+  const first = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await first;
+  video.removeAttribute("crossorigin");
+  drawImage.mockClear();
+  const next = window.__player!.seek(0.2);
+  expect(drawImage).not.toHaveBeenCalledWith(video, 0, 0);
+  expect(video.previousElementSibling).toBe(picture);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  old.forEach((v) => v.land());
+  await next;
+});
+
+it("restores a detached borrowed iOS picture during a step", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling!;
+  const step = window.__player!.seek(0.1);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  picture.remove();
+  await Promise.resolve();
+  expect(video.previousElementSibling).toBe(picture);
+  old.forEach((v) => v.land());
+  await step;
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+it.each([true, false])(
+  "keeps verified pixels through a failed iOS resolution change (rapid %s)",
+  async (rapid) => {
+    const { old, paint, drawImage } = pausedIOSFilm(true);
+    pauseFilm(old, paint);
+    const video = old[0]!.video;
+    const picture = video.previousElementSibling as HTMLCanvasElement;
+    const step = window.__player!.seek(0.1);
+    video.style.objectFit = "contain";
+    Object.defineProperties(video, {
+      videoWidth: { value: 36, configurable: true },
+      videoHeight: { value: 64, configurable: true },
+    });
+    old.forEach((v) => v.land());
+    await step;
+    drawImage.mockImplementation((el: unknown) => {
+      if (el === video) throw new Error("no pixels");
+    });
+    if (!rapid) paint();
+    expect(picture.style.visibility).toBe("hidden");
+    const next = window.__player!.seek(0.2);
+    expect(picture.isConnected).toBe(true);
+    expect(picture.width).toBe(64);
+    expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+    drawImage.mockReset();
+    old.forEach((v) => v.land());
+    await next;
+    paint();
+    const replacement = video.previousElementSibling as HTMLCanvasElement;
+    expect([replacement.width, replacement.height]).toEqual([36, 64]);
+    expect(replacement.style.objectFit).toBe("contain");
+    expect(replacement.style.visibility).not.toBe("hidden");
+    expect(picture.width).toBe(0);
+  },
+);
+
+it("repositions a paused iOS picture after a sibling arrives during a step", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling;
+  const step = window.__player!.seek(0.1);
+  video.before(document.createElement("span"));
+  await Promise.resolve();
+  old.forEach((v) => v.land());
+  await step;
+  expect(video.previousElementSibling).toBe(picture);
+  drawImage.mockClear();
+  paint();
+  expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+});
+
+it("keeps the verified seek hold if the outgoing iOS video unloads", async () => {
+  const { old, next, paint } = pausedIOSFilm(true);
+  pauseFilm(old, paint);
+  next.forEach((v) => v.presentAt(0));
+  const cut = window.__player!.seek(6);
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  old.forEach((v) => v.video.dispatchEvent(new Event("emptied")));
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  next.forEach((v) => v.land());
+  await cut;
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("skips readback for foreign iOS videos without crossorigin", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  for (const { video } of old)
+    Object.defineProperty(video, "currentSrc", {
+      configurable: true,
+      value: "https://other.example/clip.mp4",
+    });
+  pauseFilm(old, paint);
+  const context = document.createElement("canvas").getContext("2d")!;
+  vi.mocked(context.getImageData).mockClear();
+  const picture = old[0]!.video.previousElementSibling;
+  drawImage.mockClear();
+  const step = window.__player!.seek(0.1);
+  const next = window.__player!.seek(0.2);
+  old.forEach((v) => v.land());
+  expect(old[0]!.video.previousElementSibling).toBe(picture);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(context.getImageData).not.toHaveBeenCalled();
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  old.forEach((v) => v.land());
+  await Promise.all([step, next]);
+  paint();
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  expect(context.getImageData).not.toHaveBeenCalled();
+});
+
+it.each([true, false])(
+  "retries a failed iOS redraw and hides native video only on success (%s)",
+  async (recovers) => {
+    const { old, paint, tick, drawImage } = pausedIOSFilm(true);
+    pauseFilm(old, paint);
+    const step = window.__player!.seek(0.1);
+    old.forEach((v) => v.land());
+    await step;
+    tick();
+    drawImage.mockImplementationOnce(() => {
+      throw new Error("no frame");
+    });
+    tick();
+    drawImage.mockClear();
+    if (!recovers)
+      drawImage.mockImplementationOnce(() => {
+        throw new Error("still no frame");
+      });
+    const next = window.__player!.seek(0.2);
+    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0);
+    expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(recovers);
+    expect(old[1]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
+    old.forEach((v) => v.land());
+    await next;
+  },
+);
+
+it("holds both paused iOS videos through a retarget and refreshes their position", async () => {
+  const { old, paint, tick, drawImage } = pausedIOSFilm(true);
+  old[0]!.video.style.position = "relative";
+  const draws: number[] = [];
+  drawImage.mockImplementation((v: HTMLVideoElement) => draws.push(v.currentTime));
+  pauseFilm(old, paint);
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const released: string[] = [];
+  const remove = video.removeAttribute.bind(video);
+  vi.spyOn(video, "removeAttribute").mockImplementation((name) => {
+    if (name === "data-hf-seek-video") released.push(picture.style.position);
+    remove(name);
+  });
+  const first = window.__player!.seek(0.1);
+  const second = window.__player!.seek(0.2);
+  old.forEach((v) => v.land());
+  expect(released).toEqual(["absolute"]);
+  old.forEach((v) => v.video.dispatchEvent(new Event("seeking")));
+  tick();
+  expect(draws).toContainEqual(expect.closeTo(0.1, 3));
+  expect((video.previousElementSibling as HTMLCanvasElement).style.position).toBe("relative");
+  expect(picture.isConnected).toBe(true);
+  old[0]!.land();
+  tick();
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  video.style.position = "absolute";
+  video.style.left = "84px";
+  old[1]!.land();
+  await Promise.all([first, second]);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  expect(video.previousElementSibling).toBe(picture);
+  expect(picture.style.left).toBe("84px");
+  video.style.left = "96px";
+  paint();
+  expect(picture.style.left).toBe("96px");
+});
+
+it("replaces transparent pixels instead of accumulating paused iOS frames", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm();
+  pauseFilm(old, paint);
+  const context = document.createElement("canvas").getContext("2d")!;
+  const step = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await step;
+  const modes: GlobalCompositeOperation[] = [];
+  drawImage.mockImplementation(() => modes.push(context.globalCompositeOperation));
+  paint();
+  expect(modes).toEqual(["copy", "copy"]);
+});
+
+it("keeps a picture on every paint through paused iOS steps in both directions", async () => {
+  const { old, next, paint, tick, pixel } = pixelFilm();
+  pauseFilm(old, paint);
+  let expected = old[0]!.video.currentTime;
+  const check = () => {
+    for (const { video } of old) {
+      const picture = video.previousElementSibling as HTMLCanvasElement;
+      expect(picture).toBeInstanceOf(HTMLCanvasElement);
+      expect(pixel(video)).toBeCloseTo(expected);
+    }
+  };
+  for (const time of [0.1, 0.2, 0.1]) {
+    const step = window.__player!.seek(time);
+    old.forEach(({ video }) => video.dispatchEvent(new Event("seeking")));
+    tick();
+    check();
+    old.forEach((v) => v.land());
+    await step;
+
+    check();
+    for (let i = 0; i < 3; i++) {
+      if (i === 1) expected = old[0]!.video.currentTime;
+      tick();
+      check();
+    }
+
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  }
+  next.forEach((v) => v.presentAt(0));
+  const cut = window.__player!.seek(6);
+  next.forEach((v) => v.land());
+  await cut;
+  paint();
+  for (const { video } of old)
+    expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+});
+
+it.each(["seeking", "emptied", "error", "removal"])(
+  "releases the paused iOS picture on %s",
+  async (event) => {
+    const { old, paint } = pausedIOSFilm();
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const picture = old[0]!.video.previousElementSibling as HTMLCanvasElement;
+    expect(picture.width).toBe(64);
+    if (event === "removal") old[0]!.video.remove();
+    else old[0]!.video.dispatchEvent(new Event(event));
+    await Promise.resolve();
+    expect(picture.isConnected).toBe(false);
+    expect(picture.width).toBe(0);
+  },
+);
+
+it("does not double a blended or translucent iOS video on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  old[0]!.video.style.mixBlendMode = "multiply";
+  old[1]!.video.style.opacity = "0.5";
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("keeps the opaque video alone when the other has alpha", () => {
+  const { old, paint } = pausedIOSFilm();
+  vi.stubGlobal("__HF_MEDIA_SOURCE_FACTS__", {
+    "/matte.mp4": { width: 64, height: 36, bitDepth: 8, bitrate: 10000, hasAlpha: true },
+  });
+  try {
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    expect(old[0]!.video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+    expect(old[1]!.video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("skips a static iOS video sharing a grid cell with a caption on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  const video = old[0]!.video;
+  video.parentElement!.style.display = "grid";
+  video.style.position = "static";
+  video.style.gridArea = "1 / 1";
+  const caption = document.createElement("span");
+  caption.textContent = "Caption";
+  caption.style.gridArea = "1 / 1";
+  video.after(caption);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+});
+
+it("keeps the final iOS picture when a host tick ends playback", () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { next, paint } = pausedIOSFilm();
+  window.__player!.play();
+  for (let i = 0; i < 40; i++) {
+    now += 250;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action: "tick" },
+      }),
+    );
+  }
+  expect(window.__player!.isPlaying()).toBe(false);
+  next.forEach((v) => v.land());
+  paint();
+  for (const { video } of next)
+    expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
 });

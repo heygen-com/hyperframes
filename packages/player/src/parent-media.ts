@@ -9,6 +9,7 @@
  * See the class-level JSDoc on `HyperframesPlayer` for the full ownership model.
  */
 
+import { HF_AUDIO_GROUP_ATTR } from "@hyperframes/core/audio-groups";
 import { selectMediaObserverTargets } from "./mediaObserverScope.js";
 import { isRealmElement, isRealmHtmlMediaElement } from "./media-element-guards.js";
 import { isInClipWindow } from "@hyperframes/core/runtime/clip-window";
@@ -378,11 +379,15 @@ export class ParentMediaManager {
    * install a MutationObserver for media added later (sub-composition activation).
    */
   setupFromIframe(iframeDoc: Document): void {
+    this._syncIframeMedia(iframeDoc);
+    this._observeDynamicMedia(iframeDoc);
+  }
+
+  private _syncIframeMedia(iframeDoc: Document): void {
     const mediaEls = iframeDoc.querySelectorAll("audio[data-start], video[data-start]");
     for (const iframeEl of mediaEls) {
       if (isRealmHtmlMediaElement(iframeEl)) this._adoptIframeMedia(iframeEl);
     }
-    this._observeDynamicMedia(iframeDoc);
   }
 
   /**
@@ -530,8 +535,12 @@ export class ParentMediaManager {
   }
 
   private _adoptIframeMedia(iframeEl: HTMLMediaElement): void {
-    if (this._entries.some((m) => m.source === iframeEl)) return;
     const copy = parentCopyOf(iframeEl);
+    const existing = this._entries.find((m) => m.source === iframeEl);
+    if (existing) {
+      if (!copy) this._removeEntry(existing);
+      return;
+    }
     if (copy) this._copyAdded(this._createEntry(copy, iframeEl));
   }
 
@@ -578,8 +587,11 @@ export class ParentMediaManager {
     this.teardownObserver();
     if (typeof MutationObserver === "undefined" || !doc.body) return;
 
+    const visibilityAttributes = ["data-hidden", HF_AUDIO_GROUP_ATTR];
     // fallow-ignore-next-line complexity
     const obs = new MutationObserver((mutations) => {
+      if (mutations.some((m) => visibilityAttributes.includes(m.attributeName ?? "")))
+        this._syncIframeMedia(doc);
       for (const m of mutations) {
         if (m.type === "attributes" && m.attributeName === "src") {
           const target = m.target;
@@ -644,6 +656,11 @@ export class ParentMediaManager {
       attributeFilter: ["preload", "src"],
     };
 
+    obs.observe(doc.documentElement, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: visibilityAttributes,
+    });
     const targets = selectMediaObserverTargets(doc);
     for (const target of targets) {
       obs.observe(target, observeOpts);
