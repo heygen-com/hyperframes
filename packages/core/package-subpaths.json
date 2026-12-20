@@ -92,6 +92,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./page-progress": {
+      "source": "./src/pageProgress.ts",
+      "runtime": "./dist/pageProgress.js",
+      "types": "./dist/pageProgress.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./bounded-text": {
       "source": "./src/boundedText.ts",
       "runtime": "./dist/boundedText.js",
@@ -132,6 +138,12 @@
       "source": "./src/missingPath.ts",
       "runtime": "./dist/missingPath.js",
       "types": "./dist/missingPath.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./failed-response": {
+      "source": "./src/failedResponse.ts",
+      "runtime": "./dist/failedResponse.js",
+      "types": "./dist/failedResponse.d.ts",
       "environments": ["bun", "node"]
     },
     "./terminal-text": {

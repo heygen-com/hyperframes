@@ -1,10 +1,10 @@
 // Shared scaffolding for the lightweight composition servers used by `play` and
 // `present`: locating the built runtime/player/slideshow bundles, serving
 // composition asset files, and binding to a free port.
+import { responseBody } from "@hyperframes/core/failed-response";
 import { createHash } from "node:crypto";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { resolve, dirname } from "node:path";
-import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { getMimeType, openRangeEnd, refuseServiceWorkerScripts } from "@hyperframes/studio-server";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
@@ -152,9 +152,7 @@ export function buildRangeResponse(
   const match = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null;
 
   const body = (start: number, end: number): ReadableStream<Uint8Array> | null =>
-    size === 0
-      ? null
-      : (Readable.toWeb(createReadStream(filePath, { start, end })) as ReadableStream<Uint8Array>);
+    size === 0 ? null : responseBody(createReadStream(filePath, { start, end }));
 
   if (!match) {
     return new Response(body(0, last), {

@@ -202,6 +202,8 @@ export class CheckDeadline {
     this.abort.abort(error);
   }
 
+  progress = (): void => this.rearm();
+
   stop = (signal: string): void => {
     if (this.expired || this.phase === "closed") return;
     this.expire(new CheckStoppedError(signal));

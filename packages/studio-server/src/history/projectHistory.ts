@@ -33,6 +33,8 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { DriveTimes } from "./driveTimes.js";
+import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
 import {
   START,
@@ -75,6 +77,8 @@ export interface ProjectHistoryOptions {
   /** A sweep or commit that a watcher or timer started failed. */
   onError?: (error: unknown) => void;
   onHashProgress?: (bytesHashedSinceOpen: number) => void;
+  /** How long after a proven read the file is read once more (default 2 s). */
+  confirmAfterMs?: number;
   /** How long an open waits for another process to close the same history (default 5 s). */
   ownerWaitMs?: number;
   reclaimOwnLock?: boolean;
@@ -191,11 +195,6 @@ export interface ProjectHistory {
 const OUTSIDE: HistoryWho = { kind: "outside", name: "Outside" };
 const OUTSIDE_LABEL = "Changed outside the app";
 
-interface Tracked {
-  hash: string;
-  stat: string;
-}
-
 interface Group {
   targets?: HistoryTarget[];
   id: string;
@@ -213,13 +212,7 @@ interface Group {
   wentAheadOf?: Set<string>;
 }
 
-/** Longer than any file system's time step (FAT's 2 s): a same-size rewrite inside one keeps its stat. */
-const RACY_MS = 2000;
 const NAMED_SWEEP_MAX = 512;
-const statOf = (file: { size: number; mtimeMs: number; ctimeMs: number }) =>
-  `${file.size}:${file.mtimeMs}:${file.ctimeMs}`;
-const fileTimeOf = (file: { mtimeMs: number; ctimeMs: number }) =>
-  Math.max(file.mtimeMs, file.ctimeMs);
 
 /** When a write happened: `at` on history's clock, `fileTime` on the drive's (none for a removal). Never compared. */
 interface WrittenAt {
@@ -227,10 +220,14 @@ interface WrittenAt {
   fileTime?: number;
 }
 
+/** In an open and an undo a large file still being written is left for a later sweep; elsewhere it is read whole. */
+type WhileWriting = "read" | "leave";
+
 type Copied =
   | {
       hash: string;
       referenced?: true;
+      read?: string;
       release?: () => void;
       readAfterStep?: true;
       /** Save receipts heard by the moment of the read: after hash to the hash it replaced. */
@@ -471,6 +468,7 @@ const blocks = (removed: string, added: string) =>
 
 /** A window takes a write within idleMs of its last one; past that it has ended, even before its timer commits it. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
+const LATE_TIMER_MS = 2000;
 
 const takesWrite = (window: Group, { at, fileTime }: WrittenAt) => {
   if (window.idleMs === undefined) return true;
@@ -534,28 +532,9 @@ function keepTargetsOfItsFiles(entry: HistoryEntry): HistoryEntry {
   return entry;
 }
 
-/** The tracked files; any change owes the project's video-state.json a rewrite. */
-class TrackedFiles extends Map<string, Tracked> {
-  constructor(
-    private readonly changed: () => void,
-    private readonly seen: (path: string, hash: string) => void,
-  ) {
-    super();
-  }
-  override set(path: string, file: Tracked): this {
-    const was = super.get(path);
-    if (was?.hash !== file.hash || was.stat !== file.stat) this.changed();
-    this.seen(path, file.hash);
-    return super.set(path, file);
-  }
-  override delete(path: string): boolean {
-    this.changed();
-    return super.delete(path);
-  }
-}
-
 class Engine {
   readonly dir: string;
+  readonly driveTimes: DriveTimes;
   readonly foldsCase: boolean;
   readonly folder: FolderIdentity & { dev: number; mount?: string };
   folderNow: "here" | "gone" | "replaced" = "here";
@@ -591,6 +570,7 @@ class Engine {
   owesAdoptionSave = false;
   listeners = new Set<(entry: HistoryEntry) => void>();
   tail: Promise<unknown> = Promise.resolve();
+  confirming: Promise<void> = Promise.resolve();
   closed = false;
   closing: Promise<void> | undefined;
 
@@ -646,6 +626,7 @@ class Engine {
     { folder, id, foldsCase, recorded, mount }: OpenedFolder,
   ) {
     this.dir = resolve(options.projectDir);
+    this.driveTimes = new DriveTimes(this.dir);
     this.home = join(options.historyRoot, projectId);
     this.foldsCase = foldsCase;
     // Read after the ownership wait, so a folder swapped for a copy meanwhile is refused.
@@ -778,12 +759,7 @@ class Engine {
     this.compactGrownLog();
     await this.reclaimUncopied();
     if (!this.log.keepsLedger) await this.takeInUnnamedLedger();
-    const cache = await this.readStatCache();
-    const last = this.log.entries.at(-1)?.id ?? START;
-    for (const [path, hash] of manifestAt(this.log, last) ?? []) {
-      const cached = cache.get(path);
-      this.tracked.set(path, { hash, stat: cached?.hash === hash ? cached.stat : "" });
-    }
+    this.trackAsLogged(await this.readStatCache());
     const left = await this.readAdopting();
     const files = await this.historyFiles();
     const wentAhead = await this.readJson<WentAhead>("went-ahead.json", {
@@ -796,7 +772,22 @@ class Engine {
     const unadopted = (file: { path: string }) =>
       left.has(file.path) && !this.tracked.has(file.path);
     this.adoptMediaInBackground(files.filter(unadopted), this.now());
-    await this.settleAll();
+    await this.settleAll("leave");
+  }
+
+  trackAsLogged(cache: Map<string, Tracked>): void {
+    for (const [path, hash] of manifestAt(this.log, this.log.entries.at(-1)?.id ?? START) ?? [])
+      this.trackLogged(path, hash, cache.get(path));
+  }
+
+  trackLogged(path: string, hash: string, cached: Tracked | undefined): void {
+    if (cached?.hash !== hash) return void this.tracked.set(path, { hash, stat: "" });
+    this.trackRead(path, hash, cached.stat, cached.read);
+  }
+
+  trackRead(path: string, hash: string, stat: string, read: string | undefined): void {
+    this.tracked.set(path, read ? { hash, stat, read } : { hash, stat });
+    if (read && read !== stat) this.confirmLater(path, read);
   }
 
   /** Pruning keeps only what this log names, so the log on disk must not name more than the one in memory. */
@@ -1228,6 +1219,7 @@ class Engine {
     asItStands: "every" | ReadonlySet<string> = new Set(),
     foundBy = Infinity,
     reads: "named" | "all" = "all",
+    whileWriting: WhileWriting = "read",
   ): Promise<void> {
     // A folder moved or removed was not emptied, and another project at its path is none of this history's.
     if ((await this.folderAnswer()) !== "here") {
@@ -1237,7 +1229,7 @@ class Engine {
     const sweptAt = this.now();
     const { scope, listed } = await this.sweepListing(asItStands, reads);
     try {
-      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt);
+      const waiting = await this.takeIn(scope, listed, asItStands, foundBy, sweptAt, whileWriting);
       this.keepUntrusted(listed, waiting);
     } catch (error) {
       this.nextSweepReadsAll = true;
@@ -1251,6 +1243,7 @@ class Engine {
     asItStands: "every" | ReadonlySet<string>,
     foundBy: number,
     sweptAt: number,
+    whileWriting: WhileWriting,
   ): Promise<boolean> {
     const seen = listed.filter((file) => !this.adopting.has(file.path));
     const at = Math.min(sweptAt, foundBy);
@@ -1294,7 +1287,8 @@ class Engine {
       }
       if (file) {
         this.emptied.delete(path);
-        changed = (await this.observe(path, this.statKey(file, sweptAt), when)) || changed;
+        changed =
+          (await this.observe(file, this.statKey(file, sweptAt), when, whileWriting)) || changed;
         continue;
       }
       const known = this.tracked.get(path)!;
@@ -1312,7 +1306,7 @@ class Engine {
     let racy = false;
     if (this.options.watchesChanges)
       for (const file of listed) {
-        if (this.tracked.get(file.path)?.stat === statOf(file)) continue;
+        if (this.standsAsRead(file, statOf(file))) continue;
         this.namedSinceLastSweep.add(file.path);
         racy ||= !this.adopting.has(file.path);
       }
@@ -1321,31 +1315,32 @@ class Engine {
   }
 
   /** The file's hash once copied in, or why there is none: gone, or still changing through every read. */
-  storeIfPresent(path: string, pin = false): Promise<Copied> {
+  storeIfPresent(path: string, pin = false, whileWriting?: WhileWriting): Promise<Copied> {
     const before = this.reading.get(path) ?? Promise.resolve();
-    const read = before.catch(() => {}).then(() => this.storeNow(path, pin));
+    const read = before.catch(() => {}).then(() => this.storeNow(path, pin, whileWriting));
     const turn = read.catch(() => {});
     this.reading.set(path, turn);
     void turn.then(() => this.reading.get(path) === turn && this.reading.delete(path));
     return read;
   }
 
-  async storeNow(path: string, pin = false): Promise<Copied> {
+  async storeNow(path: string, pin: boolean, whileWriting?: WhileWriting): Promise<Copied> {
     try {
       const abs = join(this.dir, path);
       const { size } = await stat(abs);
       let readAfterStep: true | undefined;
       let heardAtRead: Map<string, string> | undefined;
-      const read = () => {
+      const noteRead = () => {
         readAfterStep = this.wentAhead.has(path) || undefined;
         heardAtRead = new Map(this.overwritten.get(path));
       };
       if (isUncopied(path, size)) {
-        const hash = await this.blobs.reference(abs);
-        read();
-        return { hash, referenced: true, readAfterStep, heardAtRead };
+        const referenced = await this.referenceNow(abs, whileWriting);
+        if (!referenced) return "changing";
+        noteRead();
+        return { ...referenced, referenced: true, readAfterStep, heardAtRead };
       }
-      const hash = await this.blobs.put(abs, pin, read);
+      const hash = await this.blobs.put(abs, pin, noteRead);
       if (hash === null) return "changing";
       const release = pin ? { release: () => this.blobs.unpin(hash) } : {};
       return { hash, ...release, readAfterStep, heardAtRead };
@@ -1355,17 +1350,70 @@ class Engine {
     }
   }
 
-  async observe(path: string, stat: string, when: WrittenAt): Promise<boolean> {
-    const known = this.tracked.get(path) ?? { hash: null, stat: null };
-    if (stat && known.stat === stat) return false;
+  async referenceNow(
+    abs: string,
+    whileWriting?: WhileWriting,
+  ): Promise<{ hash: string; read?: string } | null> {
+    const proven = whileWriting && (await this.driveTimes.provenStat(abs));
+    const hash =
+      whileWriting === "leave"
+        ? await this.blobs.referenceUnlessWriting(abs)
+        : await this.blobs.reference(abs);
+    if (hash === null) return null;
+    const after = proven && (await stat(abs).catch(() => undefined));
+    return after && statOf(after) === proven ? { hash, read: proven } : { hash };
+  }
+
+  standsAsRead(file: ListedFile, stat: string): boolean {
+    const known = this.tracked.get(file.path);
+    return (stat !== "" && known?.stat === stat) || known?.read === statOf(file);
+  }
+
+  async observe(
+    file: ListedFile,
+    stat: string,
+    when: WrittenAt,
+    whileWriting: WhileWriting,
+  ): Promise<boolean> {
+    const { path } = file;
+    if (this.standsAsRead(file, stat)) return false;
+    const known = this.tracked.get(path) ?? { hash: null, stat: null, read: undefined };
     const heard = this.overwritten.get(path);
-    const copied = await this.storeIfPresent(path);
+    const copied = await this.storeIfPresent(path, false, whileWriting);
     if (typeof copied === "string" || (await this.folderAnswer()) !== "here") return false;
-    const { hash } = copied;
-    this.tracked.set(path, { hash, stat });
+    const { hash, read } = copied;
+    this.trackRead(path, hash, stat, read);
     this.forgetWritesBefore(path, hash, heard);
     if (known.hash !== hash) await this.record(path, known.hash, hash, when);
-    return known.hash !== hash || known.stat !== stat;
+    return known.hash !== hash || known.stat !== stat || known.read !== read;
+  }
+
+  /** Reads a file trusted on a proven read once more, RACY_MS later and outside the queue, as the 2 s rule did. */
+  confirmLater(path: string, read: string): void {
+    const timer = setTimeout(() => {
+      this.confirming = this.confirming.then(() => this.confirm(path, read));
+    }, this.options.confirmAfterMs ?? RACY_MS);
+    timer.unref?.();
+  }
+
+  async confirm(path: string, read: string): Promise<void> {
+    for (let tail = this.tail; ; tail = this.tail) {
+      await tail.catch(() => {});
+      if (tail === this.tail) break;
+    }
+    if (this.closing || this.tracked.get(path)?.read !== read) return;
+    const hash = await this.blobs.reference(join(this.dir, path)).catch(() => null);
+    this.background(async () => {
+      const known = this.tracked.get(path);
+      if (known?.read !== read) return;
+      if (known.hash === hash) this.tracked.set(path, { hash, stat: read });
+      else {
+        this.tracked.set(path, { hash: known.hash, stat: "" });
+        this.namedSinceLastSweep.add(path);
+        this.sweepIn(0);
+      }
+      this.saveStatCache();
+    });
   }
 
   async record(
@@ -1709,8 +1757,8 @@ class Engine {
   }
 
   /** Before an operation or a window: every write is filed and every pending change committed, in write order. */
-  async settle(): Promise<void> {
-    await this.sweep("every");
+  async settle(whileWriting: WhileWriting = "read"): Promise<void> {
+    await this.sweep("every", Infinity, "all", whileWriting);
     await this.commitClaim();
     await this.commitPending();
   }
@@ -1845,15 +1893,19 @@ class Engine {
     if (window.idleMs === undefined || !Number.isFinite(window.idleMs) || delay === undefined)
       return;
     window.idleTimer = setTimeout(
-      () => {
-        const left = window.idleMs! - (this.now() - (window.lastWriteAt ?? this.now()));
-        if (left > 0) this.endWhenIdle(window, left);
-        // It fires at the deadline, so what its sweep finds was written by then.
-        else this.background(() => this.sweepAndEnd(window, window.lastWriteAt! + window.idleMs!));
-      },
+      () => this.background(() => this.endIfIdle(window)),
       Math.min(delay, MAX_TIMER_MS),
     );
     window.idleTimer.unref?.();
+  }
+
+  /** Run in the queue, maybe well past the limit: what its sweep finds then may be someone's later edit. */
+  async endIfIdle(window: Group): Promise<void> {
+    if (!this.windows.includes(window)) return;
+    const deadline = window.lastWriteAt! + window.idleMs!;
+    const late = this.now() - deadline;
+    if (late < 0) return this.endWhenIdle(window, -late);
+    await this.sweepAndEnd(window, late > LATE_TIMER_MS ? undefined : deadline);
   }
 
   async sweepAndEnd(window: Group, foundBy?: number): Promise<HistoryEntry | null> {
@@ -1872,8 +1924,8 @@ class Engine {
   }
 
   /** Every pending write, open window and outside group, committed: for flush and close. */
-  async settleAll(): Promise<void> {
-    await this.sweep();
+  async settleAll(whileWriting: WhileWriting = "read"): Promise<void> {
+    await this.sweep(new Set(), Infinity, "all", whileWriting);
     await this.commitClaim();
     for (const window of [...this.windows]) await this.endWindow(window);
     await this.commitOutside();
@@ -1893,7 +1945,7 @@ class Engine {
     try {
       await writeStep(this, changes);
     } catch (error) {
-      if (error instanceof ChangedMeanwhileError) await this.settle();
+      if (error instanceof ChangedMeanwhileError) await this.settle("leave");
       throw error;
     }
     const spelled = await this.asSpelledOnDisk(changes);
@@ -1921,7 +1973,7 @@ class Engine {
       }
       throw error;
     }
-    await this.sweep();
+    await this.sweep(new Set(), Infinity, "all", "leave");
     return entry;
   }
 
@@ -2098,7 +2150,7 @@ class Engine {
   /** Settles, then runs `task` with its writes labelled `writeToken`. */
   operation<T>(writeToken: string | undefined, task: () => Promise<T>): Promise<T> {
     return this.queue(async () => {
-      await this.settle();
+      await this.settle("leave");
       this.writeToken = writeToken;
       try {
         return await task();

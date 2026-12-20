@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HELD_ELSEWHERE_MESSAGE, openProjectHistory } from "@hyperframes/studio-server/history";
@@ -114,3 +114,29 @@ it("still opens the history on the plain history read, which other apps rely on"
   expect((await list()).status).toBe(200);
   expect(lock.opens).toBe(1);
 }, 15_000);
+
+it.skipIf(platform === "win32")(
+  "prints no control or direction character of a folder's name when its history cannot open",
+  async () => {
+    const named = join(root, "film\u001b[2J\u009b31m\u202egnp");
+    mkdirSync(join(named, ".hyperframes"), { recursive: true });
+    writeFileSync(join(named, "index.html"), "A");
+    writeFileSync(join(named, ".hyperframes", "history-id"), "not an id");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const opened = createStudioServer({
+      projectDir: named,
+      projectName: "p",
+      historyRoot: `${root}-history`,
+    });
+    try {
+      await opened.app.request("http://localhost/api/projects/p/history");
+      const lines = warn.mock.calls.map((call) => call.join(" "));
+      expect(lines.join()).toContain("history is off for film\\x1b[2J\\x9b31m\\u202egnp: ");
+      expect(lines.filter((line) => /[\p{Cc}\u2028-\u202e\u2066-\u2069]/u.test(line))).toEqual([]);
+    } finally {
+      warn.mockRestore();
+      opened.watcher.close();
+      await opened.shutdown();
+    }
+  },
+);

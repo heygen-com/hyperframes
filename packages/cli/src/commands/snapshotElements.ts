@@ -8,7 +8,7 @@ import { accessSync, constants, mkdirSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import type { Page } from "puppeteer-core";
 import { CliUsageError } from "../utils/commandResult.js";
-import { parseGeometryCandidate } from "../utils/checkBrowser.js";
+import { parseGeometryCandidate } from "../utils/checkGeometryParse.js";
 import type { CheckGeometryCandidate, GeometryCandidateRequest } from "../utils/checkTypes.js";
 import type { LayoutRect } from "../utils/layoutAudit.js";
 import { loadBrowserScript } from "./browserScript.js";

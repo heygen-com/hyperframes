@@ -37,7 +37,10 @@ function devApiPlugin(): Plugin {
 // Stands in for the studio-server module so an allowed /api/ request has something to reach.
 function fakeStudioServerModule(): Record<string, unknown> {
   return {
-    createStudioApi: () => ({ fetch: async () => Response.json({ ok: true }) }),
+    createStudioApi: () => ({
+      fetch: async () => Response.json({ ok: true }),
+      onError: () => {},
+    }),
     previewAllowedHostsFromEnv: () => [],
     identifyFileWrite: () => null,
     fileContentVersion: () => "v",

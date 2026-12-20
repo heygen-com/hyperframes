@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createStudioServer, type StudioServer } from "./studioServer.js";
 import { terminalText } from "@hyperframes/core";
+import { addOwnProject } from "../utils/ownProjects.js";
 
 const mocks = vi.hoisted(() => ({
   resolveRenderBrowser: vi.fn(),
@@ -40,6 +41,7 @@ afterEach(async () => {
   await server?.shutdown();
   server = undefined;
   delete process.env.PRODUCER_HEADLESS_SHELL_PATH;
+  vi.unstubAllEnvs();
   vi.clearAllMocks();
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -174,8 +176,7 @@ describe("Studio render of a received composition", () => {
       files: ["other.html"],
       allowed: false,
     },
-    { name: "a record listing no files", extra: {}, files: [], allowed: true },
-    { name: "no received-files record", extra: {}, files: undefined, allowed: true },
+    { name: "a record listing no files", extra: {}, files: [], allowed: false },
   ])("brings in outside files for $name: $allowed", async ({ extra, files, allowed }) => {
     mocks.resolveRenderBrowser.mockResolvedValue({
       executablePath: "/opt/chrome",
@@ -190,6 +191,50 @@ describe("Studio render of a received composition", () => {
     expect(mocks.createRenderJob).toHaveBeenCalledWith(
       expect.objectContaining({ allowOutsideProjectAssets: allowed }),
     );
+  });
+
+  it("leaves out the outside files of a folder with no record until it is the person's own", async () => {
+    mocks.resolveRenderBrowser.mockResolvedValue({
+      executablePath: "/opt/chrome",
+      source: "cache",
+    });
+    const root = mkdtempSync(join(tmpdir(), "hf-studio-render-own-"));
+    dirs.push(root);
+    vi.stubEnv("HYPERFRAMES_CONFIG_DIR", join(root, "config"));
+    const dir = join(root, "downloaded");
+    mkdirSync(dir);
+    mkdirSync(join(root, "outside"));
+    writeFileSync(join(root, "outside", "photo.png"), "png");
+    writeFileSync(join(dir, "index.html"), `<img src="../outside/photo.png">`);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { app } = (server = createStudioServer({ projectDir: dir, projectName: "film" }));
+    const render = async () => {
+      mocks.createRenderJob.mockClear();
+      const answer = await app.request("/api/projects/film/render", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ format: "mp4" }),
+      });
+      expect(answer.status).toBe(200);
+      await vi.waitFor(() => expect(mocks.createRenderJob).toHaveBeenCalledTimes(1), {
+        timeout: 10_000,
+      });
+    };
+
+    await render();
+    expect(mocks.createRenderJob).toHaveBeenCalledWith(
+      expect.objectContaining({ allowOutsideProjectAssets: false }),
+    );
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("../outside/photo.png"));
+
+    warn.mockClear();
+    expect(addOwnProject(dir)).toBe(true);
+    await render();
+    expect(mocks.createRenderJob).toHaveBeenCalledWith(
+      expect.objectContaining({ allowOutsideProjectAssets: true }),
+    );
+    expect(warn).not.toHaveBeenCalledWith(expect.stringContaining("../outside/photo.png"));
+    warn.mockRestore();
   });
 
   it("logs the references it leaves out without their control characters", async () => {
@@ -209,7 +254,7 @@ describe("Studio render of a received composition", () => {
 
     const lines = warn.mock.calls
       .map(([line]) => String(line))
-      .filter((l) => l.startsWith("[studio]") && !l.includes("Project history"));
+      .filter((l) => l.includes("/pic.png"));
     warn.mockRestore();
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("/pic.png?\\x1b[2K\\x1b[1A");
