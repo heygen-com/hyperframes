@@ -256,6 +256,7 @@ export function createPausedPictures() {
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
     let borrowed = false;
+    let capturedTime: number | undefined;
     const observer = new MutationObserver(() => {
       if (
         canvas &&
@@ -285,6 +286,7 @@ export function createPausedPictures() {
       discard();
     };
     const redraw = () => {
+      capturedTime = undefined;
       if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
         discard();
       }
@@ -294,6 +296,7 @@ export function createPausedPictures() {
         if (!context) return;
         context.globalCompositeOperation = "copy";
         context.drawImage(video, 0, 0);
+        capturedTime = video.currentTime;
       } catch {
         return;
       }
@@ -311,6 +314,7 @@ export function createPausedPictures() {
       if (bytes > remaining) return clear();
       canvas = drawNativeFrame(video, false);
       if (!canvas) return;
+      capturedTime = video.currentTime;
       remaining -= bytes;
       markFrameCanvas(canvas);
       positionFrame(video, canvas, css);
@@ -325,7 +329,7 @@ export function createPausedPictures() {
     const refresh = () => {
       if (canvas) {
         const css = opaqueSnapshotStyle(video);
-        if (!css || video.previousElementSibling !== canvas) return clear();
+        if (!css || !video.isConnected) return clear();
         positionFrame(video, canvas, css);
       }
       schedule();
@@ -347,6 +351,7 @@ export function createPausedPictures() {
     };
     const borrow = () => {
       if (!canvas || video.previousElementSibling !== canvas) return;
+      if (capturedTime !== video.currentTime) return null;
       const held = canvas;
       try {
         if (!held.getContext("2d")?.getImageData(held.width >> 1, held.height >> 1, 1, 1).data[3])
@@ -354,12 +359,16 @@ export function createPausedPictures() {
       } catch {
         return null;
       }
+      const backingStyle = held.style.cssText;
       borrowed = true;
       return {
         canvas: held,
         release() {
           borrowed = false;
-          if (canvas === held) return;
+          if (canvas === held) {
+            held.style.cssText = backingStyle;
+            return;
+          }
           held.remove();
           held.width = held.height = 0;
         },

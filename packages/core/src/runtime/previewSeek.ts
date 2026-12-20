@@ -52,10 +52,11 @@ function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): (() =>
   const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return () => {
+    picture?.release();
     video.removeAttribute(HELD_VIDEO_ATTR);
     void getComputedStyle(video).visibility;
     giveTransitionBack();
-    if (picture) return picture.release();
+    if (picture) return;
     canvas.remove();
     canvas.width = canvas.height = 0;
   };
