@@ -762,8 +762,15 @@ export function syncRuntimeMedia(params: {
       // it), so preview matches. Folded into the per-tick volume, not
       // el.muted (RULES trap: el.muted is the transport's ownership flag).
       const effectiveVolume = isSilencedByHidden(el) ? 0 : clampVolume(authorVolume * userVol);
-      if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
-      lastRuntimeAppliedVolume.set(el, effectiveVolume);
+      const preserveProbeVolume =
+        unfadedVolume !== authorVolume &&
+        typeof window !== "undefined" &&
+        (window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG !=
+          null;
+      if (!preserveProbeVolume) {
+        if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
+        lastRuntimeAppliedVolume.set(el, effectiveVolume);
+      }
       if (unfadedVolume === authorVolume)
         params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain);
       else params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain, unfadedVolume);
