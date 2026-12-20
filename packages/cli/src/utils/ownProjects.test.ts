@@ -157,9 +157,9 @@ describe("the own-projects list", () => {
   });
 
   it("does not take a different folder made later at a listed project's path for it", () => {
-    const made = folder("made");
+    const made = folder("made", BEFORE_RULE);
     expect(addOwnProject(made)).toBe(true);
-    replace(made);
+    replace(made, AFTER_RULE);
     expect(isOwnProject(made)).toBe(false);
   });
 
@@ -203,10 +203,12 @@ describe("the own-projects list", () => {
         seededAt: BEFORE_RULE,
       }),
     );
+    inodes.set(byApp, 7n);
     expect(isOwnProject(byApp)).toBe(true);
     expect(isOwnProject(later)).toBe(false);
 
     replace(byApp, LONG_BEFORE);
+    inodes.set(byApp, 8n);
     expect(isOwnProject(byApp)).toBe(false);
   });
 
