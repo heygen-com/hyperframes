@@ -74,9 +74,9 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
     CASE_TIMEOUT_MS,
   );
 
-  it(
-    "blurs a vertical SVG stroke animated by CSS and respects its sibling's opt-out",
-    async (ctx) => {
+  it.each(["filter", "capture"] as const)(
+    "blurs a vertical SVG stroke animated by CSS and respects its sibling's opt-out (%s)",
+    async (tier, ctx) => {
       if (!supported) ctx.skip();
       const f = fixture({
         name: "svg-css",
@@ -88,7 +88,7 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
         extra:
           '<svg width="320" height="180" stroke="white" stroke-width="4"><line y1="20" y2="80"/><line y1="100" y2="160" data-motion-blur="off"/></svg>',
       });
-      const page = await openFixture(browser, f.html("on"), 1, {
+      const page = await openFixture(browser, f.html("on", tier), 1, {
         width: f.width,
         height: f.height,
       });
@@ -100,6 +100,75 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
         expect(red(150, 130)).toBe(255);
       } finally {
         await page.close();
+      }
+    },
+    CASE_TIMEOUT_MS,
+  );
+
+  it.each(["filter", "capture"] as const)(
+    "keeps SVG ink and opaque wipes in %s frames",
+    async (tier, ctx) => {
+      if (!supported) ctx.skip();
+      const size = { width: 480, height: 180 };
+      const cases = [
+        {
+          name: "border",
+          extra:
+            '<svg id="move" width="100" height="100" style="padding:30px;border:10px solid white"></svg>',
+          x: 240,
+          y: 5,
+        },
+        {
+          name: "bottom border",
+          extra:
+            '<svg id="move" width="100" height="100" style="padding:30px;border:10px solid white"></svg>',
+          x: 240,
+          y: 175,
+        },
+        {
+          name: "marker",
+          extra:
+            '<svg width="480" height="180"><defs><marker id="arrow" markerWidth="20" markerHeight="20" refX="10" refY="10"><rect width="20" height="20" fill="white"/></marker></defs><path id="move" d="M10 80 H100" stroke="white" stroke-width="2" marker-end="url(#arrow)"/></svg>',
+          x: 250,
+          y: 65,
+        },
+        {
+          name: "miter",
+          extra:
+            '<svg width="480" height="180"><path id="move" d="M20 60 L100 85 L20 110" stroke="white" fill="none" stroke-width="16"/></svg>',
+          x: 268,
+          y: 85,
+        },
+        {
+          name: "glow",
+          extra:
+            '<svg width="480" height="180"><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter><rect id="move" x="50" y="40" width="100" height="80" fill="white" filter="url(#glow)"/></svg>',
+          x: 250,
+          y: 35,
+        },
+        {
+          name: "wipe",
+          extra:
+            '<svg width="480" height="180"><rect id="move" width="360" height="180" fill="white"/></svg>',
+          x: 145,
+          y: 90,
+        },
+      ];
+      for (const { name, extra, x, y } of cases) {
+        const f = fixture({
+          ...size,
+          name,
+          extra,
+          cardStyle: "display:none",
+          script: 'tl.to("#move",{x:300,duration:0.4,ease:"none"},0.8);',
+        });
+        const page = await openFixture(browser, f.html("on", tier), 1, size);
+        try {
+          const frame = await captureFrame(page, 1);
+          expect.soft(frame.data[(y * frame.width + x) * 4], name).toBeGreaterThan(35);
+        } finally {
+          await page.close();
+        }
       }
     },
     CASE_TIMEOUT_MS,

@@ -7,7 +7,8 @@
  * (a sweep, a light leak) is no mover: its crop would carry the scene beneath it along its path.
  */
 
-import { isMover, isGraphic, type Mover } from "./mover";
+import { isSvgGraphicsElement } from "../domRealm";
+import { isMover, type Mover } from "./mover";
 import { inkPad } from "./ink";
 import { individualIs3d } from "./pose";
 
@@ -54,7 +55,7 @@ type InlinePose = { style: string | null; transform?: string | null };
 
 function inlinePose(el: Mover): InlinePose {
   const style = el.getAttribute("style");
-  return isGraphic(el) ? { style, transform: el.getAttribute("transform") } : { style };
+  return isSvgGraphicsElement(el) ? { style, transform: el.getAttribute("transform") } : { style };
 }
 
 function unchanged(el: Mover, { style, transform }: InlinePose): boolean {
@@ -155,8 +156,19 @@ function seesThrough(el: Mover, scene: Element, hasAlpha: Map<Bitmap, boolean>):
   return !/^(VIDEO|PICTURE)$/.test(el.tagName) && paintSeesThrough(el);
 }
 
+function transparentRect(cs: CSSStyleDeclaration): boolean {
+  return (
+    cs.fill === "none" ||
+    cs.fill.startsWith("url(") ||
+    alphaOf(cs.fill) * parseFloat(cs.fillOpacity) < 0.99 ||
+    cs.clipPath !== "none" ||
+    cs.maskImage !== "none"
+  );
+}
+
 function paintSeesThrough(el: Mover): boolean {
   const cs = getComputedStyle(el);
+  if (isSvgGraphicsElement(el) && el.localName === "rect") return transparentRect(cs);
   if (alphaOf(cs.backgroundColor) >= 0.99) return false;
   if (cs.backgroundImage === "none") return true;
   return [...cs.backgroundImage.matchAll(/rgba\([^)]*,\s*([\d.]+)\)/g)].some(
@@ -167,7 +179,7 @@ function paintSeesThrough(el: Mover): boolean {
 /** How far a box's farthest-moving edge travelled between two reads; 0 when either is empty. */
 function edgeShift(el: Mover, a: DOMRect | undefined, b: DOMRect | undefined): number {
   if (!a || !b) return 0;
-  if ((!a.width || !b.width) && !(isGraphic(el) && a.height && b.height)) return 0;
+  if ((!a.width || !b.width) && !(isSvgGraphicsElement(el) && a.height && b.height)) return 0;
   return Math.max(
     Math.abs(a.left - b.left),
     Math.abs(a.top - b.top),

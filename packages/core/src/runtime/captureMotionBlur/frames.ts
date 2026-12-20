@@ -1,6 +1,7 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
-import { isGraphic, type Mover } from "./mover";
+import { isSvgGraphicsElement } from "../domRealm";
+import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
 import {
   type Affine,
@@ -131,7 +132,15 @@ function contentBox(el: HTMLElement, reader: PoseReader, scene: HTMLElement, fra
 }
 
 function graphicBox(el: SVGGraphicsElement): Box {
-  if (!el.ownerSVGElement) return [0, 0, el.clientWidth, el.clientHeight];
+  if (!el.ownerSVGElement) {
+    const cs = getComputedStyle(el);
+    return [
+      0,
+      0,
+      el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth),
+      el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth),
+    ];
+  }
   const { x, y, width, height } = el.getBBox();
   return [x, y, x + width, y + height];
 }
@@ -186,7 +195,7 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
   r.reset();
   const frames = visible.map((el, i) => {
     const pad = req.pads?.get(el) ?? 0;
-    const [x0, y0, x1, y1] = isGraphic(el)
+    const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
       ? graphicBox(el)
       : req.scene
         ? contentBox(el, r, req.scene, req.frameW)

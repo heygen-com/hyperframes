@@ -7,7 +7,8 @@
  * layout reads only; no paint.
  */
 
-import { isGraphic, type Mover } from "./mover";
+import { isSvgGraphicsElement } from "../domRealm";
+import type { Mover } from "./mover";
 export interface Affine {
   a: number;
   b: number;
@@ -275,7 +276,7 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
   };
 
   return {
-    pose: (el: Mover) => (isGraphic(el) ? graphicPose(el, scene) : matrixOf(el)),
+    pose: (el: Mover) => (isSvgGraphicsElement(el) ? graphicPose(el, scene) : matrixOf(el)),
     reset(): void {
       positions = new Map();
       matrices = new Map();
@@ -294,6 +295,11 @@ function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
     const viewport = el.getCTM();
     if (viewport && viewport.a * viewport.d !== viewport.b * viewport.c)
       m = m.multiply(viewport.inverse());
+    const cs = getComputedStyle(el);
+    m = m.translate(
+      -el.clientLeft - parseFloat(cs.paddingLeft),
+      -el.clientTop - parseFloat(cs.paddingTop),
+    );
   }
   const rect = scene.getBoundingClientRect();
   const sx = rect.width ? scene.offsetWidth / rect.width : 1;
