@@ -100,10 +100,24 @@ function hasVisiblePixels(canvas: HTMLCanvasElement) {
   return context.getImageData(0, 0, 8, 8).data.some((v, i) => i % 4 === 3 && v > 0);
 }
 
+function hasCenterPixel(
+  canvas: HTMLCanvasElement,
+  context: CanvasRenderingContext2D,
+  onReadFailure?: () => void,
+) {
+  try {
+    return !!context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3];
+  } catch (error) {
+    onReadFailure?.();
+    throw error;
+  }
+}
+
 function drawNativeFrame(
   video: HTMLVideoElement,
   verifyWebKitStill: boolean,
   onTransparency?: () => void,
+  onReadFailure?: () => void,
 ): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
@@ -113,10 +127,7 @@ function drawNativeFrame(
   const frame = videoFrameOf(video);
   try {
     context.drawImage(frame ?? video, 0, 0);
-    if (
-      verifyWebKitStill &&
-      !context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3]
-    ) {
+    if (verifyWebKitStill && !hasCenterPixel(canvas, context, onReadFailure)) {
       if (onTransparency && hasVisiblePixels(canvas)) onTransparency();
       canvas.width = canvas.height = 0;
       return null;
@@ -311,13 +322,17 @@ export function createPausedPictures() {
       cancelCapture();
       discard();
     };
+    const unreadable = () => {
+      verified = false;
+      retryBlank = false;
+    };
     const stage = (prior: HTMLCanvasElement, resize: boolean, verify: boolean) => {
       const bytes = video.videoWidth * video.videoHeight * 4;
       if (bytes > remaining) {
         if (!stepping) discard();
         return false;
       }
-      const next = drawNativeFrame(video, verify, clear);
+      const next = drawNativeFrame(video, verify, clear, unreadable);
       if (!next) return false;
       if (resize) {
         markFrameCanvas(next);
@@ -384,14 +399,17 @@ export function createPausedPictures() {
       if (canvas) return position(canvas, css);
       mount(css);
     };
+    const settle = (retry: boolean) => {
+      const available = remaining;
+      capture();
+      if (remaining > available) for (const ready of [...waitingForSpace]) ready();
+      if (retry && canvas && capturedTime === undefined && !waiting())
+        frame = requestAnimationFrame(() => settle(false));
+    };
     const schedule = () => {
       if (waiting() || frame !== undefined || video.readyState < 2) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(() => {
-          const available = remaining;
-          capture();
-          if (remaining > available) for (const retry of [...waitingForSpace]) retry();
-        });
+        frame = requestAnimationFrame(() => settle(true));
       });
     };
     const reposition = () => {
@@ -436,10 +454,11 @@ export function createPausedPictures() {
       try {
         const context = canvas.getContext("2d");
         if (!context) return null;
-        retryBlank = !context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3];
+        retryBlank = !hasCenterPixel(canvas, context);
         if (retryBlank && !redraw(true)) return null;
         retryBlank = false;
       } catch {
+        unreadable();
         return null;
       }
       const held = canvas;

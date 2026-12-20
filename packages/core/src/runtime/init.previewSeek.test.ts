@@ -1305,6 +1305,7 @@ function pixelFilm() {
   const film = pausedIOSFilm();
   const pixels = new WeakMap<HTMLCanvasElement, number | undefined>();
   let blank = false;
+  let unreadable = false;
   vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(
     function (this: HTMLCanvasElement) {
       return {
@@ -1317,12 +1318,18 @@ function pixelFilm() {
                 : source.currentTime
               : pixels.get(source),
           ),
-        getImageData: () => ({ data: [0, 0, 0, pixels.get(this) === undefined ? 0 : 255] }),
+        getImageData: () => {
+          if (unreadable) throw new DOMException("tainted", "SecurityError");
+          return { data: [0, 0, 0, pixels.get(this) === undefined ? 0 : 255] };
+        },
       } as unknown as CanvasRenderingContext2D;
     },
   );
   return {
     ...film,
+    failRead: () => {
+      unreadable = true;
+    },
     blank: (value: boolean) => {
       blank = value;
     },
@@ -1330,6 +1337,27 @@ function pixelFilm() {
       pixels.get(video.previousElementSibling as HTMLCanvasElement),
   };
 }
+
+it.each(["blank", "readback"])(
+  "recovers from delayed %s failure without another seek",
+  async (failure) => {
+    const { old, paint, tick, pixel, blank, failRead } = pixelFilm();
+    pauseFilm(old, paint);
+    const video = old[0]!.video;
+    const previous = pixel(video);
+    const first = window.__player!.seek(0.1);
+    old.forEach((v) => v.land());
+    await first;
+    if (failure === "blank") blank(true);
+    else failRead();
+    tick();
+    tick();
+    expect(pixel(video)).toBe(previous);
+    blank(false);
+    tick();
+    expect(pixel(video)).toBeCloseTo(0.1);
+  },
+);
 
 it("retries a readable empty backing on an intermediate iOS landing", async () => {
   const { old, paint, pixel, blank } = pixelFilm();
@@ -1747,7 +1775,7 @@ it("skips readback for foreign iOS videos without crossorigin", async () => {
 it.each([true, false])(
   "retries a failed iOS redraw and hides native video only on success (%s)",
   async (recovers) => {
-    const { old, paint, drawImage } = pausedIOSFilm(true);
+    const { old, paint, tick, drawImage } = pausedIOSFilm(true);
     pauseFilm(old, paint);
     const step = window.__player!.seek(0.1);
     old.forEach((v) => v.land());
@@ -1755,7 +1783,8 @@ it.each([true, false])(
     drawImage.mockImplementationOnce(() => {
       throw new Error("no frame");
     });
-    paint();
+    tick();
+    tick();
     drawImage.mockClear();
     if (!recovers)
       drawImage.mockImplementationOnce(() => {
