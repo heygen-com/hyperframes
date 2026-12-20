@@ -202,8 +202,7 @@ function parseOpenAI(data: Record<string, unknown>): Word[] {
     .filter((w) => w.text.length > 0);
 }
 
-function srtCueText(source: string): string {
-  const cue = source.replace(/\{\\[^{}]*\}/g, "");
+function srtCueText(cue: string): string {
   if (!cue.includes("<")) return cue;
 
   // Keep the original text between markup tokens. SRT preserves entity spelling
@@ -247,7 +246,9 @@ function parseSrt(content: string): Word[] {
     const [startStr, endStr] = timeLine.split("-->").map((s) => s.trim());
     if (!startStr || !endStr) continue;
 
-    const text = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
+    const text = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" "))
+      .replace(/\{\\[^{}]*\}/g, "")
+      .trim();
     if (!text) continue;
 
     words.push({
