@@ -77,21 +77,52 @@ export function getPausedExternalVideoFrame(video: HTMLVideoElement): VideoFrame
   return entry.gpuFrame;
 }
 
+function canVerifyStill(video: HTMLVideoElement): boolean {
+  return (
+    video.hasAttribute("crossorigin") ||
+    !/^https?:/.test(video.currentSrc) ||
+    new URL(video.currentSrc).origin === window.origin
+  );
+}
+
 export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
   const verifyWebKitStill = isWebKit();
-  if (
-    verifyWebKitStill &&
-    !video.hasAttribute("crossorigin") &&
-    /^https?:/.test(video.currentSrc)
-  ) {
-    if (new URL(video.currentSrc).origin !== window.origin) return null;
-  }
+  if (verifyWebKitStill && !canVerifyStill(video)) return null;
   return drawNativeFrame(video, verifyWebKitStill);
+}
+
+function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context) return false;
+  try {
+    context.drawImage(canvas, 0, 0, 8, 8);
+    const alpha = context.getImageData(0, 0, 8, 8).data.filter((_, i) => i % 4 === 3);
+    return alpha.some((v) => v > 0) && (!partial || alpha.some((v) => v < 255));
+  } catch {
+    return false;
+  }
+}
+
+function hasCenterPixel(
+  canvas: HTMLCanvasElement,
+  context: CanvasRenderingContext2D,
+  onReadFailure?: () => void,
+) {
+  try {
+    return !!context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3];
+  } catch (error) {
+    onReadFailure?.();
+    throw error;
+  }
 }
 
 function drawNativeFrame(
   video: HTMLVideoElement,
   verifyWebKitStill: boolean,
+  onTransparency?: () => void,
+  onReadFailure?: () => void,
 ): HTMLCanvasElement | null {
   const canvas = document.createElement("canvas");
   canvas.width = video.videoWidth;
@@ -101,10 +132,8 @@ function drawNativeFrame(
   const frame = videoFrameOf(video);
   try {
     context.drawImage(frame ?? video, 0, 0);
-    if (
-      verifyWebKitStill &&
-      !context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3]
-    ) {
+    if (verifyWebKitStill && !hasCenterPixel(canvas, context, onReadFailure)) {
+      if (onTransparency && hasVisiblePixels(canvas)) onTransparency();
       canvas.width = canvas.height = 0;
       return null;
     }
@@ -129,12 +158,20 @@ function videoFrameOf(video: HTMLVideoElement): VideoFrame | null {
 }
 
 export function nativeSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  if (!hasFrame(video)) return null;
+  return visibleSnapshotStyle(video);
+}
+
+function hasFrame(video: HTMLVideoElement) {
+  return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
+}
+
+function visibleSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   if (getPausedVideoFrame(video)) return null;
   // Its grading canvas already holds the picture; hiding the source would retire that canvas on refresh.
   if (video.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) return null;
   const css = getComputedStyle(video);
-  if (css.display === "none" || css.visibility === "hidden" || video.readyState < 2) return null;
-  if (!video.videoWidth || !video.videoHeight) return null;
+  if (css.display === "none" || css.visibility === "hidden") return null;
   return css;
 }
 
@@ -213,7 +250,7 @@ function positionFrame(
 }
 
 function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
-  const css = nativeSnapshotStyle(video);
+  const css = visibleSnapshotStyle(video);
   if (
     !css ||
     css.position === "static" ||
@@ -225,54 +262,270 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   return css;
 }
 
-export function keepPausedPictures(videos: HTMLVideoElement[]): () => void {
-  const controller = new AbortController();
-  const { signal } = controller;
+export type BorrowPicture = (
+  video: HTMLVideoElement,
+) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
+
+export function createPausedPictures() {
+  const pictures = new Map<
+    HTMLVideoElement,
+    {
+      clear(): void;
+      refresh(): void;
+      beginSeek(): void;
+      borrow: BorrowPicture;
+      stopPending(): void;
+    }
+  >();
+  const waitingForSpace = new Set<() => void>();
   let remaining = SURFACE_BUDGET;
-  for (const video of videos) {
+  let stepping = false;
+
+  function watch(video: HTMLVideoElement) {
+    const controller = new AbortController();
+    const { signal } = controller;
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
-    let retired = false;
-    const observer = new MutationObserver(() => {
-      if (canvas && video.previousElementSibling !== canvas) clear();
-    });
-    const clear = () => {
-      retired = true;
+    let borrowed = false;
+    let verified = false;
+    let retryBlank = false;
+    let capturedTime: number | undefined;
+    let settlingTime: number | undefined;
+    const observeParent = () => {
       observer.disconnect();
-      if (frame !== undefined) cancelAnimationFrame(frame);
+      observer.observe(video.parentNode!, { childList: true });
+    };
+    const observer = new MutationObserver(() => {
       if (!canvas) return;
-      canvas.remove();
-      canvas.width = canvas.height = 0;
+      if (!video.isConnected || (!canvas.parentNode && !borrowed)) return clear();
+      if (canvas.parentNode !== video.parentNode) {
+        video.before(canvas);
+        observeParent();
+        reposition();
+      } else if (!stepping && video.previousElementSibling !== canvas) clear();
+    });
+    const cancelCapture = () => {
+      waitingForSpace.delete(capture);
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    const discard = () => {
+      if (!canvas) return;
+      verified = false;
+      retryBlank = false;
+      remaining += canvas.width * canvas.height * 4;
+      if (!borrowed) {
+        canvas.remove();
+        canvas.width = canvas.height = 0;
+      }
       canvas = null;
     };
-    const capture = () => {
-      frame = undefined;
-      if (retired || !video.isConnected || !video.paused || video.seeking) return;
-      const css = opaqueSnapshotStyle(video);
+    const clear = () => {
+      controller.abort();
+      pictures.delete(video);
+      observer.disconnect();
+      cancelCapture();
+      discard();
+    };
+    const unreadable = () => {
+      verified = false;
+      retryBlank = false;
+    };
+    const stage = (prior: HTMLCanvasElement, resize: boolean, verify: boolean) => {
       const bytes = video.videoWidth * video.videoHeight * 4;
-      if (!css || bytes > remaining) return;
+      if (bytes > remaining) {
+        if (!stepping) discard();
+        return false;
+      }
+      const next = drawNativeFrame(video, verify, clear, unreadable);
+      if (!next) return false;
+      if (resize) {
+        markFrameCanvas(next);
+        next.style.cssText = prior.style.cssText;
+        next.style.removeProperty("visibility");
+        prior.replaceWith(next);
+        remaining += prior.width * prior.height * 4 - bytes;
+        prior.width = prior.height = 0;
+        canvas = next;
+        return true;
+      }
+      try {
+        return copy(prior, next);
+      } finally {
+        next.width = next.height = 0;
+      }
+    };
+    const copy = (target: HTMLCanvasElement, source: CanvasImageSource) => {
+      const context = target.getContext("2d");
+      if (!context) return false;
+      context.globalCompositeOperation = "copy";
+      context.drawImage(source, 0, 0);
+      return true;
+    };
+    const redraw = (verify = verified && canVerifyStill(video)) => {
+      capturedTime = undefined;
+      if (!canvas) return false;
+      try {
+        const resize = canvas.width !== video.videoWidth || canvas.height !== video.videoHeight;
+        const drawn = resize || verify ? stage(canvas, resize, verify) : copy(canvas, video);
+        if (drawn) capturedTime = video.currentTime;
+        return drawn;
+      } catch {
+        return false;
+      }
+    };
+    const position = (picture: HTMLCanvasElement, css: CSSStyleDeclaration) => {
+      positionFrame(video, picture, css);
+      const intrinsic = css.objectFit === "none" || css.objectFit === "scale-down";
+      const changed = intrinsic
+        ? picture.width !== video.videoWidth || picture.height !== video.videoHeight
+        : css.objectFit === "contain" &&
+          picture.width * video.videoHeight !== picture.height * video.videoWidth;
+      picture.style.setProperty("visibility", changed ? "hidden" : css.visibility, "important");
+      observeParent();
+    };
+    const waiting = () => signal.aborted || stepping || video.seeking;
+    const mount = (css: CSSStyleDeclaration) => {
+      const bytes = video.videoWidth * video.videoHeight * 4;
+      if (bytes > remaining) {
+        waitingForSpace.add(capture);
+        return;
+      }
       canvas = drawNativeFrame(video, false);
       if (!canvas) return;
+      capturedTime = video.currentTime;
       remaining -= bytes;
       markFrameCanvas(canvas);
-      positionFrame(video, canvas, css);
-      observer.observe(video.parentNode!, { childList: true });
-      video.addEventListener("seeking", clear, { signal });
+      position(canvas, css);
+    };
+    const capture = (verify?: boolean) => {
+      waitingForSpace.delete(capture);
+      frame = undefined;
+      if (waiting() || !hasFrame(video)) return;
+      settlingTime = undefined;
+      if (!video.isConnected || !video.paused) return clear();
+      const css = opaqueSnapshotStyle(video);
+      if (!css) return clear();
+      redraw(verify);
+      if (signal.aborted) return;
+      if (canvas) return position(canvas, css);
+      mount(css);
+    };
+    const needsRetry = () => canvas && capturedTime === undefined && !waiting();
+    const settle = (retry: boolean) => {
+      const available = remaining;
+      capture(!retry && sourceFactsOf(video)?.hasAlpha !== false ? false : undefined);
+      if (remaining > available) for (const ready of [...waitingForSpace]) ready();
+      if (retry && needsRetry()) frame = requestAnimationFrame(() => settle(false));
     };
     const schedule = () => {
-      if (retired || canvas || frame !== undefined || video.seeking || video.readyState < 2) return;
+      if (waiting() || frame !== undefined || video.readyState < 2) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(capture);
+        if (verified && canVerifyStill(video) && hasVisiblePixels(video, true)) return clear();
+        frame = requestAnimationFrame(() => settle(true));
       });
     };
-    signal.addEventListener("abort", clear, { once: true });
+    const reposition = () => {
+      if (!canvas || borrowed) return;
+      const css = opaqueSnapshotStyle(video);
+      if (!css || !video.isConnected) return clear();
+      position(canvas, css);
+    };
+    const refresh = () => {
+      settlingTime = video.seeking ? video.currentTime : undefined;
+      reposition();
+      schedule();
+    };
     video.addEventListener("play", clear, { signal });
     video.addEventListener("emptied", clear, { signal });
+    video.addEventListener("error", clear, { signal });
+    video.addEventListener(
+      "seeking",
+      () => {
+        if (!stepping && canvas && settlingTime !== video.currentTime) clear();
+      },
+      { signal },
+    );
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
-    schedule();
+    const beginSeek = () => {
+      reposition();
+      if (
+        (verified || retryBlank) &&
+        canVerifyStill(video) &&
+        !borrowed &&
+        (frame !== undefined || capturedTime !== video.currentTime) &&
+        hasFrame(video) &&
+        !video.seeking
+      )
+        redraw(true);
+      cancelCapture();
+    };
+    const borrow = () => {
+      if (!canvas || video.previousElementSibling !== canvas) return;
+      if (capturedTime !== video.currentTime || !canVerifyStill(video)) return null;
+      try {
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        retryBlank = !hasCenterPixel(canvas, context);
+        if (retryBlank && !redraw(true)) return null;
+        retryBlank = false;
+      } catch {
+        unreadable();
+        return null;
+      }
+      const held = canvas;
+      const backingStyle = held.style.cssText;
+      verified = true;
+      borrowed = true;
+      return {
+        canvas: held,
+        release() {
+          borrowed = false;
+          if (canvas === held) {
+            held.style.cssText = backingStyle;
+            return;
+          }
+          held.remove();
+          held.width = held.height = 0;
+        },
+      };
+    };
+    const stopPending = () => {
+      if (
+        settlingTime !== undefined ||
+        video.seeking ||
+        (frame !== undefined && capturedTime === undefined)
+      )
+        clear();
+    };
+    pictures.set(video, { clear, refresh, beginSeek, borrow, stopPending });
   }
-  return () => controller.abort();
+  return {
+    stopPending() {
+      for (const picture of pictures.values()) picture.stopPending();
+    },
+    borrow(video: HTMLVideoElement) {
+      return pictures.get(video)?.borrow(video);
+    },
+    beginSeek() {
+      stepping = true;
+      for (const picture of pictures.values()) picture.beginSeek();
+    },
+    update(videos: HTMLVideoElement[]) {
+      stepping = false;
+      const visible = new Set(videos.filter((video) => !video.error));
+      for (const [video, picture] of pictures) if (!visible.has(video)) picture.clear();
+      for (const video of visible) {
+        if (!pictures.has(video)) watch(video);
+        pictures.get(video)?.refresh();
+      }
+    },
+    clear() {
+      stepping = false;
+      for (const picture of pictures.values()) picture.clear();
+    },
+  };
 }
 
 type ReusablePresentation = { entry: Presented; context: CanvasRenderingContext2D };

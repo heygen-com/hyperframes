@@ -48,7 +48,7 @@ import { hasFrozenPicture } from "./frozenPicture";
 import { createPreviewSeek } from "./previewSeek";
 import {
   createPausedVideoFrames,
-  keepPausedPictures,
+  createPausedPictures,
   releasePausedVideoFrame,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
@@ -5355,7 +5355,7 @@ export function initSandboxRuntimeModular(): void {
     heldSeek = null;
     return held?.apply();
   };
-  let clearPictures: (() => void) | undefined;
+  const pausedPictures = createPausedPictures();
   const keepPictures = () => {
     if (
       !playerFrame ||
@@ -5367,14 +5367,13 @@ export function initSandboxRuntimeModular(): void {
       window.__HF_EXPORT_RENDER_SEEK_CONFIG
     )
       return;
-    clearPictures?.();
-    clearPictures = keepPausedPictures(
+    pausedPictures.update(
       previewVideoClipsAt(state.currentTime)
         .map(({ el }) => el)
         .filter(isVideoElement),
     );
   };
-  runtimeCleanupCallbacks.push(() => clearPictures?.());
+  runtimeCleanupCallbacks.push(pausedPictures.clear);
 
   const applySeek = (quantized: number, options?: { keepPlaying?: boolean }) => {
     webAudio.stopAll();
@@ -5512,12 +5511,15 @@ export function initSandboxRuntimeModular(): void {
         });
       },
     },
-    videosToHold: () =>
-      withTimingResolver(() =>
+    borrowPicture: pausedPictures.borrow,
+    videosToHold: () => {
+      pausedPictures.beginSeek();
+      return withTimingResolver(() =>
         (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? [])
           .map(({ el }) => el)
           .filter(isVideoElement),
-      ),
+      );
+    },
     scenesReadyAt: (time) =>
       !windowScenes.some(
         ({ name, start, end }) => start <= time && time <= end && parkedNames.has(name),
@@ -5575,7 +5577,6 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
-    clearPictures?.();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
@@ -5586,6 +5587,7 @@ export function initSandboxRuntimeModular(): void {
       (options?.keepPlaying && playingOrHeldForData()) ||
       !(studioPreview || (playerFrame && isWebKit()) || returnsToShownVideo(time))
     ) {
+      pausedPictures.clear();
       previewSeek?.cancel();
       pausedFrames.clear();
       applySeek(time, options);
@@ -5649,7 +5651,7 @@ export function initSandboxRuntimeModular(): void {
       const destination = previewSeek?.time;
       previewSeek?.cancel();
       if (destination !== undefined) applySeek(destination);
-      clearPictures?.();
+      pausedPictures.clear();
       const resumingStarved = bufferingFor.length > 0;
       bufferingFor = [];
       const tl = state.capturedTimeline;
@@ -5748,7 +5750,7 @@ export function initSandboxRuntimeModular(): void {
       return landed;
     },
     renderSeek: (timeSeconds, options) => {
-      clearPictures?.();
+      pausedPictures.clear();
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
@@ -7189,6 +7191,8 @@ export function initSandboxRuntimeModular(): void {
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
+      if (previewSeek?.targetTime !== undefined) pausedPictures.clear();
+      else pausedPictures.stopPending();
       previewSeek?.cancel();
       bufferingFor = [];
       webAudio.stopAll();
@@ -7249,6 +7253,7 @@ export function initSandboxRuntimeModular(): void {
         nativePlayTime = undefined;
         wallClearTimeout(nativeWarmTimer);
         previewSeek?.cancel();
+        pausedPictures.clear();
         pausedFrames.clear();
         bufferingFor = [];
       }
