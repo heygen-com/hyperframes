@@ -1,7 +1,7 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
 import { isSvgGraphicsElement } from "../domRealm";
-import { MAX_PAD, svgBorderBox } from "./ink";
+import { svgInkMetrics, svgBorderBox } from "./ink";
 import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
 import {
@@ -191,11 +191,7 @@ function cropMetrics(el: Mover, pose: Affine, req: FrameRequest) {
   const pad = req.pads?.get(el) ?? 0;
   if (!req.svgCropInCssPixels || !isSvgGraphicsElement(el))
     return { sx: 1, sy: 1, px: pad, py: pad };
-  const sx = Math.hypot(pose.a, pose.b) || 1;
-  const sy = Math.hypot(pose.c, pose.d) || 1;
-  const px = Math.min(pad, Math.min(MAX_PAD, req.frameW / 2) / sx);
-  const py = Math.min(pad, Math.min(MAX_PAD, req.frameH / 2) / sy);
-  return { sx, sy, px, py };
+  return svgInkMetrics(pad, pose, req.frameW, req.frameH);
 }
 
 export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: MoverFrame[] } {

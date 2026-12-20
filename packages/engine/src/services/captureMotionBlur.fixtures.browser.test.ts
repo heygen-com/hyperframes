@@ -133,6 +133,22 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 50,
         },
         {
+          name: "downscaled thick stroke",
+          extra:
+            '<svg width="480" height="180" viewBox="0 0 4800 1800"><path id="move" d="M600 900 H1400" stroke="white" stroke-width="600"/></svg>',
+          x: 250,
+          y: 118,
+          distance: 3000,
+        },
+        {
+          name: "downscaled group with wider second stroke",
+          extra:
+            '<svg width="480" height="180" viewBox="0 0 4800 1800"><g id="move" stroke="white" stroke-linejoin="round"><path d="M600 900 H800" stroke-width="260"/><path d="M800 900 H1400" stroke-width="600"/></g></svg>',
+          x: 250,
+          y: 118,
+          distance: 3000,
+        },
+        {
           name: "large user coordinates",
           extra:
             '<svg width="480" height="180" viewBox="0 0 4800 1800"><rect id="move" width="1000" height="800" fill="white"/></svg>',

@@ -6,6 +6,8 @@
  */
 
 import type { Mover } from "./mover";
+import { isSvgGraphicsElement } from "../domRealm";
+import { svgInkMetrics } from "./ink";
 import { swallow } from "../diagnostics";
 import { scanMovers, whileCallbacksMuted } from "./discover";
 import { compositionFingerprint, coverageSampler } from "./fingerprint";
@@ -251,7 +253,10 @@ export function createFilterTier(
     read.els.forEach((el, i) => {
       const frame = read.frames[i];
       if (fixedHolders.has(el) && !makesContainingBlock(el)) return;
-      const plan = frame && planFilter(frame, pads.get(el) ?? 0, width);
+      if (!frame) return;
+      const pad = pads.get(el) ?? 0;
+      const ink = isSvgGraphicsElement(el) ? svgInkMetrics(pad, frame.now) : pad;
+      const plan = planFilter(frame, ink, width);
       if (plan) plans.push([el, plan]);
     });
     return plans;

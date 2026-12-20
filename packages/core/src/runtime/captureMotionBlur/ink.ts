@@ -1,10 +1,10 @@
 /** How far a mover's own paint reaches past its box: shadows, glows, outlines and filters. */
 
-import { graphicScreenMatrix, invert, multiply } from "./pose";
+import { type Affine, graphicScreenMatrix, invert, multiply } from "./pose";
 import type { Mover } from "./mover";
 import { isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 
-export const MAX_PAD = 256;
+const MAX_PAD = 256;
 const NODE_LIMIT = 64;
 
 const COLOR = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)/g;
@@ -115,7 +115,7 @@ function filterRegion(el: SVGGraphicsElement, css: string): number {
 
 function graphicReach(el: SVGGraphicsElement, cs: CSSStyleDeclaration): number {
   // The instance tree of <use> is closed. Its paint can differ from the source symbol.
-  if (el.localName === "use") return MAX_PAD;
+  if (el.localName === "use") return Infinity;
   const stroke = parseFloat(cs.strokeWidth) || 0;
   const join = cs.strokeLinejoin === "miter" ? Math.max(1, parseFloat(cs.strokeMiterlimit) / 2) : 1;
   return Math.max(
@@ -140,13 +140,24 @@ function nodeReach(el: Element): number {
   );
 }
 
-/** Px the mover's ink extends beyond its box in its own space, from it and its first descendants. */
+/** Apply the composition-pixel limit at frame time, when the SVG scale is known. */
+export function svgInkMetrics(pad: number, pose: Affine, frameW = Infinity, frameH = Infinity) {
+  const sx = Math.hypot(pose.a, pose.b) || 1;
+  const sy = Math.hypot(pose.c, pose.d) || 1;
+  const px = Math.min(pad, Math.min(MAX_PAD, frameW / 2) / sx);
+  const py = Math.min(pad, Math.min(MAX_PAD, frameH / 2) / sy);
+  return { sx, sy, px, py };
+}
+
+/** Local ink reach. A closed SVG instance requests the full per-frame allowance. */
 export function inkPad(el: Mover): number {
-  const screen = isSvgGraphicsElement(el) && graphicScreenMatrix(el);
+  const svg = isSvgGraphicsElement(el);
+  const limit = svg ? Infinity : MAX_PAD;
+  const screen = svg && graphicScreenMatrix(el);
   const local = screen && invert(screen);
   let reach = nodeReach(el);
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
-  for (let n = 0; reach < MAX_PAD && n < NODE_LIMIT && walker.nextNode(); n++) {
+  for (let n = 0; reach < limit && n < NODE_LIMIT && walker.nextNode(); n++) {
     const node = walker.currentNode;
     if (isHtmlElement(node)) reach = Math.max(reach, nodeReach(node));
     if (local && isSvgGraphicsElement(node)) {
@@ -161,5 +172,5 @@ export function inkPad(el: Mover): number {
       );
     }
   }
-  return Math.min(MAX_PAD, Math.ceil(reach));
+  return Math.min(limit, Math.ceil(reach));
 }
