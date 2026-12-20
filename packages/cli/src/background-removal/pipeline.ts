@@ -15,7 +15,7 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { lstatSync, renameSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, rmdirSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
@@ -360,12 +360,17 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
       bgFormat,
       ffmpegPath,
     );
-    if (background && options.backgroundOutputPath) {
-      validatePlatePaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
-      publishPair(output, options.outputPath, background, options.backgroundOutputPath);
-    } else {
-      renameSync(output, options.outputPath);
-    }
+    const { inputPath, outputPath, backgroundOutputPath } = options;
+    withOutputLock(outputPath, () => {
+      if (background && backgroundOutputPath) {
+        withOutputLock(backgroundOutputPath, () => {
+          validatePlatePaths(inputPath, outputPath, backgroundOutputPath);
+          publishPair(output, outputPath, background, backgroundOutputPath);
+        });
+      } else {
+        renameSync(output, outputPath);
+      }
+    });
     const durationSeconds = (Date.now() - start) / 1000;
     const avgMsPerFrame = framesProcessed ? (durationSeconds * 1000) / framesProcessed : 0;
 
@@ -385,8 +390,27 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
   }
 }
 
+function withOutputLock(path: string, publish: () => void): void {
+  const lock = path + ".hf-publish.lock";
+  try {
+    mkdirSync(lock);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new Error(
+        `Output busy: ${path}. Retry after publication or remove the stale lock at ${lock} if no render is running.`,
+      );
+    }
+    throw error;
+  }
+  try {
+    publish();
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
 function validatePlatePaths(input: string, cutout: string, plate: string): void {
-  if (sameFile(plate, input) || sameFile(plate, cutout, false)) {
+  if (sameFile(plate, input, false) || sameFile(plate, cutout, false)) {
     throw new Error("--background-output must use a different path from the input and cutout.");
   }
   for (const path of [cutout, plate]) {
@@ -409,8 +433,7 @@ function publishPair(output: string, cutout: string, background: string, plate: 
     renameSync(background, plate);
   } catch (error) {
     const current = lstatSync(cutout, { bigint: true, throwIfNoEntry: false });
-    const owned =
-      current && encoded.ino !== 0n && current.ino === encoded.ino && current.dev === encoded.dev;
+    const owned = current && current.ino === encoded.ino && current.dev === encoded.dev;
     if (previous && (!current || owned)) renameSync(previous, cutout);
     else if (previous) rmSync(previous, { force: true });
     else if (owned) rmSync(cutout, { force: true });

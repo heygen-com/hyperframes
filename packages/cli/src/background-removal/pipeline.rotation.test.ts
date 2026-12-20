@@ -15,7 +15,7 @@ const { spawnMock, probeMock, processFrameMock, closeSessionMock } = vi.hoisted(
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+  return { ...actual, lstatSync: vi.fn(actual.lstatSync), renameSync: vi.fn(actual.renameSync) };
 });
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 vi.mock("../browser/ffmpeg.js", async (importOriginal) => ({
@@ -64,7 +64,10 @@ describe("background-removal decoded orientation", () => {
       .mockImplementationOnce((_, args: string[]) => fakeFfmpeg(Readable.from([]), args.at(-1)));
   });
 
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+  afterEach(() => {
+    vi.mocked(fs.lstatSync).mockReset();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   it.each(["photo.png", "cutout.png"])(
     "rejects a plate alias of %s before inference",
@@ -99,18 +102,47 @@ describe("background-removal decoded orientation", () => {
     expect(readFileSync(outputPath, "utf8")).toBe("original");
   });
 
-  it("restores the prior cutout if the plate encoder left no file", async () => {
+  it("releases the cutout lock when another writer holds the plate", async () => {
     const outputPath = join(dir, "cutout.png");
     const backgroundOutputPath = join(dir, "plate.png");
     writeFileSync(outputPath, "original");
-    writeFileSync(backgroundOutputPath, "old plate");
-    spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
+    mkdirSync(backgroundOutputPath + ".hf-publish.lock");
+    spawnMock.mockImplementationOnce((_, args: string[]) =>
+      fakeFfmpeg(Readable.from([]), args.at(-1)),
+    );
     await expect(
       render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    ).rejects.toThrow(/Output busy/);
     expect(readFileSync(outputPath, "utf8")).toBe("original");
-    expect(readFileSync(backgroundOutputPath, "utf8")).toBe("old plate");
+    expect(fs.existsSync(outputPath + ".hf-publish.lock")).toBe(false);
+    expect(fs.existsSync(backgroundOutputPath + ".hf-publish.lock")).toBe(true);
   });
+
+  it.each([false, true])(
+    "restores the prior cutout on plate failure (zero inode %s)",
+    async (zero) => {
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      if (zero)
+        vi.mocked(fs.lstatSync).mockImplementation(((
+          path: fs.PathLike,
+          options?: fs.StatOptions,
+        ) => {
+          const entry = actual.lstatSync(path, options);
+          if (entry && typeof entry.ino === "bigint") entry.ino = 0n;
+          return entry;
+        }) as typeof fs.lstatSync);
+      const outputPath = join(dir, "cutout.png");
+      const backgroundOutputPath = join(dir, "plate.png");
+      writeFileSync(outputPath, "original");
+      writeFileSync(backgroundOutputPath, "old plate");
+      spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
+      await expect(
+        render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(readFileSync(outputPath, "utf8")).toBe("original");
+      expect(readFileSync(backgroundOutputPath, "utf8")).toBe("old plate");
+    },
+  );
 
   it("does not roll back a newer render when the second rename fails", async () => {
     const outputPath = join(dir, "cutout.png");
@@ -135,15 +167,18 @@ describe("background-removal decoded orientation", () => {
     }
   });
 
-  it.runIf(process.platform === "linux")(
-    "allows distinct case-sensitive output names",
-    async () => {
+  it.runIf(process.platform === "linux").each(["movie.mp4", "SUBJECT.webm"])(
+    "allows distinct case-sensitive output names with %s",
+    async (name) => {
       spawnMock.mockImplementationOnce((_, args: string[]) =>
         fakeFfmpeg(Readable.from([]), args.at(-1)),
       );
       const outputPath = join(dir, "Subject.webm");
       const backgroundOutputPath = join(dir, "subject.webm");
-      await render({ inputPath: join(dir, "movie.mp4"), outputPath, backgroundOutputPath });
+      const inputPath = join(dir, name);
+      writeFileSync(inputPath, "input");
+      await render({ inputPath, outputPath, backgroundOutputPath });
+      expect(readFileSync(inputPath, "utf8")).toBe("input");
       expect(fs.statSync(outputPath).ino).not.toBe(fs.statSync(backgroundOutputPath).ino);
     },
   );
