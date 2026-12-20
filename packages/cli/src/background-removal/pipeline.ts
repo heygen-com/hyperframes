@@ -15,11 +15,12 @@
  */
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { renameSync, rmSync } from "node:fs";
+import { lstatSync, renameSync, rmSync } from "node:fs";
 import { basename, dirname, extname, join, relative } from "node:path";
 import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
+import { sameFile } from "../utils/sameFile.js";
 import { readFrames } from "./frameReader.js";
 import { createSession, type Session } from "./inference.js";
 import { type Device, type ModelId } from "./manager.js";
@@ -329,6 +330,8 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
     options.backgroundOutputPath,
   );
 
+  if (options.backgroundOutputPath)
+    validatePlatePaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
   const media = await probeMedia(options.inputPath);
 
   options.onProgress?.({
@@ -357,8 +360,12 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
       bgFormat,
       ffmpegPath,
     );
-    renameSync(output, options.outputPath);
-    if (background) renameSync(background, options.backgroundOutputPath!);
+    if (background && options.backgroundOutputPath) {
+      validatePlatePaths(options.inputPath, options.outputPath, options.backgroundOutputPath);
+      publishPair(output, options.outputPath, background, options.backgroundOutputPath);
+    } else {
+      renameSync(output, options.outputPath);
+    }
     const durationSeconds = (Date.now() - start) / 1000;
     const avgMsPerFrame = framesProcessed ? (durationSeconds * 1000) / framesProcessed : 0;
 
@@ -376,6 +383,33 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
     rmSync(output, { force: true, maxRetries: 3 });
     if (background) rmSync(background, { force: true, maxRetries: 3 });
   }
+}
+
+function validatePlatePaths(input: string, cutout: string, plate: string): void {
+  if (sameFile(plate, input) || sameFile(plate, cutout)) {
+    throw new Error("--background-output must use a different path from the input and cutout.");
+  }
+  for (const path of [cutout, plate]) {
+    const entry = lstatSync(path, { throwIfNoEntry: false });
+    if (entry && !entry.isFile() && !entry.isSymbolicLink())
+      throw new Error(`Expected a file at ${path}`);
+  }
+}
+
+function publishPair(output: string, cutout: string, background: string, plate: string): void {
+  const previous = lstatSync(cutout, { throwIfNoEntry: false }) && tempBeside(cutout);
+  if (previous) renameSync(cutout, previous);
+  let published = false;
+  try {
+    renameSync(output, cutout);
+    published = true;
+    renameSync(background, plate);
+  } catch (error) {
+    if (previous) renameSync(previous, cutout);
+    else if (published) rmSync(cutout, { force: true });
+    throw error;
+  }
+  if (previous) rmSync(previous, { force: true });
 }
 
 /** ffmpeg follows a link planted at its output mid-job; a fresh unguessable name renamed over the output cannot. */

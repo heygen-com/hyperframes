@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
@@ -52,6 +52,7 @@ describe("background-removal decoded orientation", () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), "hf-background-orientation-"));
     vi.clearAllMocks();
+    spawnMock.mockReset();
     probeMock.mockResolvedValue({ stdout: JSON.stringify({ streams: [{}] }), stderr: "" });
     spawnMock
       .mockImplementationOnce(() => fakeFfmpeg(Readable.from([rgb])))
@@ -59,6 +60,52 @@ describe("background-removal decoded orientation", () => {
   });
 
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each(["photo.png", "cutout.png"])(
+    "rejects a plate alias of %s before inference",
+    async (name) => {
+      const alias = join(dir, "alias");
+      symlinkSync(dir, alias, "junction");
+      const inputPath = join(dir, "photo.png");
+      writeFileSync(inputPath, "photo");
+      await expect(
+        render({
+          inputPath,
+          outputPath: join(dir, "cutout.png"),
+          backgroundOutputPath: join(alias, name),
+        }),
+      ).rejects.toThrow(/different path/);
+      expect(processFrameMock).not.toHaveBeenCalled();
+      expect(readFileSync(inputPath, "utf8")).toBe("photo");
+    },
+  );
+
+  it("keeps an existing cutout when the plate cannot be published", async () => {
+    const outputPath = join(dir, "cutout.png");
+    const backgroundOutputPath = join(dir, "plate.png");
+    writeFileSync(outputPath, "original");
+    spawnMock.mockImplementationOnce((_, args: string[]) => {
+      mkdirSync(backgroundOutputPath);
+      return fakeFfmpeg(Readable.from([]), args.at(-1));
+    });
+    await expect(
+      render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
+    ).rejects.toThrow();
+    expect(readFileSync(outputPath, "utf8")).toBe("original");
+  });
+
+  it("restores the prior cutout if the plate encoder left no file", async () => {
+    const outputPath = join(dir, "cutout.png");
+    const backgroundOutputPath = join(dir, "plate.png");
+    writeFileSync(outputPath, "original");
+    writeFileSync(backgroundOutputPath, "old plate");
+    spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
+    await expect(
+      render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
+    ).rejects.toMatchObject({ code: "ENOENT" });
+    expect(readFileSync(outputPath, "utf8")).toBe("original");
+    expect(readFileSync(backgroundOutputPath, "utf8")).toBe("old plate");
+  });
 
   it("encodes both PNGs from one inference on a still", async () => {
     const outputPath = join(dir, "cutout.png");
