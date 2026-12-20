@@ -50,8 +50,8 @@ import {
 } from "@hyperframes/core";
 import {
   DIRECT_UPLOAD_LIMIT_BYTES,
-  RENDER_FILES_LIMIT_BYTES,
-  RENDER_FILES_LIMIT_COUNT,
+  RENDER_POD_UNZIPPED_LIMIT_BYTES,
+  RENDER_POD_FILE_COUNT_LIMIT,
   ZIP_BUDGET_BYTES,
   zipWithinUploadLimit,
   type CloudArchive,
@@ -990,18 +990,18 @@ function assertFilesFit(
   fileCount: number,
   largestFiles: ArchiveFileSummary[],
 ): void {
-  if (fileCount > RENDER_FILES_LIMIT_COUNT) {
+  if (fileCount > RENDER_POD_FILE_COUNT_LIMIT) {
     refuseTooLarge(
-      `The project has ${fileCount} files, over the ${RENDER_FILES_LIMIT_COUNT} the cloud renderer takes.`,
+      `The project has ${fileCount} files, over the ${RENDER_POD_FILE_COUNT_LIMIT} the cloud renderer takes.`,
       largestFiles,
-      { file_count: fileCount, files_limit_count: RENDER_FILES_LIMIT_COUNT },
+      { file_count: fileCount, files_limit_count: RENDER_POD_FILE_COUNT_LIMIT },
     );
   }
-  if (filesBytes <= RENDER_FILES_LIMIT_BYTES) return;
+  if (filesBytes <= RENDER_POD_UNZIPPED_LIMIT_BYTES) return;
   refuseTooLarge(
-    `The unzipped files total ${formatGigabytes(filesBytes, "up")}, over the ${formatGigabytes(RENDER_FILES_LIMIT_BYTES, "down")} the cloud renderer takes.`,
+    `The unzipped files total ${formatGigabytes(filesBytes, "up")}, over the ${formatGigabytes(RENDER_POD_UNZIPPED_LIMIT_BYTES, "down")} the cloud renderer takes.`,
     largestFiles,
-    { files_bytes: filesBytes, files_limit_bytes: RENDER_FILES_LIMIT_BYTES },
+    { files_bytes: filesBytes, files_limit_bytes: RENDER_POD_UNZIPPED_LIMIT_BYTES },
   );
 }
 
@@ -1124,8 +1124,8 @@ function reportLargestFiles(prepared: PreparedLocalArchive): void {
 function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   const { sizeBytes, filesBytes } = prepared;
   const zipOver = sizeBytes > DIRECT_UPLOAD_LIMIT_BYTES;
-  const filesOver = filesBytes > RENDER_FILES_LIMIT_BYTES;
-  const countOver = prepared.fileCount > RENDER_FILES_LIMIT_COUNT;
+  const filesOver = filesBytes > RENDER_POD_UNZIPPED_LIMIT_BYTES;
+  const countOver = prepared.fileCount > RENDER_POD_FILE_COUNT_LIMIT;
   if (asJson) {
     console.log(
       JSON.stringify(
@@ -1137,8 +1137,8 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
             size_basis: prepared.sizeBasis,
             upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES,
             files_bytes: filesBytes,
-            files_limit_bytes: RENDER_FILES_LIMIT_BYTES,
-            files_limit_count: RENDER_FILES_LIMIT_COUNT,
+            files_limit_bytes: RENDER_POD_UNZIPPED_LIMIT_BYTES,
+            files_limit_count: RENDER_POD_FILE_COUNT_LIMIT,
             exceeds_upload_limit: zipOver || filesOver || countOver,
             largest_files: prepared.largestFiles,
             offloaded_media: prepared.offloaded,
@@ -1167,14 +1167,14 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   if (filesOver) {
     console.log(
       c.warn(
-        `   Unzipped files exceed the ${formatGigabytes(RENDER_FILES_LIMIT_BYTES, "down")} the cloud renderer takes.`,
+        `   Unzipped files exceed the ${formatGigabytes(RENDER_POD_UNZIPPED_LIMIT_BYTES, "down")} the cloud renderer takes.`,
       ),
     );
   }
   if (countOver) {
     console.log(
       c.warn(
-        `   The project has more than the ${RENDER_FILES_LIMIT_COUNT} files the cloud renderer takes.`,
+        `   The project has more than the ${RENDER_POD_FILE_COUNT_LIMIT} files the cloud renderer takes.`,
       ),
     );
   }
