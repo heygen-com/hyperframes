@@ -411,8 +411,25 @@ async function withOutputLock(path: string, publish: () => Promise<void>): Promi
   }
 }
 
+function outputNamesAlias(cutout: string, plate: string): boolean {
+  const folded = (path: string) => basename(path).normalize("NFC").toLowerCase();
+  if (folded(cutout) !== folded(plate)) return false;
+  const prefix = randomUUID();
+  const probe = tempBeside(cutout, prefix);
+  mkdirSync(probe);
+  try {
+    return !!lstatSync(tempBeside(plate, prefix), { throwIfNoEntry: false });
+  } finally {
+    rmdirSync(probe);
+  }
+}
+
 function validatePlatePaths(input: string, cutout: string, plate: string): void {
-  if (sameFile(plate, input, false) || sameFile(plate, cutout, false)) {
+  if (
+    sameFile(plate, input, false) ||
+    sameFile(plate, cutout, false) ||
+    outputNamesAlias(cutout, plate)
+  ) {
     throw new Error("--background-output must use a different path from the input and cutout.");
   }
   for (const path of [cutout, plate]) {
@@ -456,8 +473,8 @@ async function publishPair(
 }
 
 /** ffmpeg follows a link planted at its output mid-job; a fresh unguessable name renamed over the output cannot. */
-function tempBeside(path: string): string {
-  return join(dirname(path), `.tmp-${randomUUID()}-${basename(path)}`);
+function tempBeside(path: string, id = randomUUID()): string {
+  return join(dirname(path), `.tmp-${id}-${basename(path)}`);
 }
 
 const RECENT_WINDOW = 30;

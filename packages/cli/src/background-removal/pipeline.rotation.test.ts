@@ -79,6 +79,27 @@ describe("background-removal decoded orientation", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  it.each([
+    ["Cutout.png", "cutout.png"],
+    ["café.png", "cafe\u0301.png"],
+  ])(
+    "rejects %s and %s before inference when the volume treats them as aliases",
+    async (cutout, plate) => {
+      const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+      vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike, options?: fs.StatOptions) =>
+        actual.lstatSync(String(path).replace(plate, cutout), options)) as typeof fs.lstatSync);
+      await expect(
+        render({
+          inputPath: join(dir, "photo.jpg"),
+          outputPath: join(dir, cutout),
+          backgroundOutputPath: join(dir, plate),
+        }),
+      ).rejects.toThrow(/different path/);
+      expect(probeMock).not.toHaveBeenCalled();
+      expect(fs.readdirSync(dir)).toEqual([]);
+    },
+  );
+
   it.each(["photo.png", "cutout.png"])(
     "rejects a plate alias of %s before inference",
     async (name) => {
