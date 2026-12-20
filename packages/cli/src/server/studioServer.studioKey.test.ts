@@ -135,23 +135,27 @@ describe("a preview started with a Studio key", () => {
     expect((await send(project(), { headers: headerOnly })).status).toBe(200);
   });
 
-  it("takes the cookie without fetch metadata only on a LAN address, from this server's pages", async () => {
-    const lan = "192.168.1.5:3002";
-    const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, { headers: { host: lan } });
-    expect(opened.headers.get("referrer-policy")).toBe("origin");
-    const session = /hf_studio_3002=([0-9a-f]{64})/.exec(opened.headers.get("set-cookie") ?? "");
-    const cookie = `hf_studio_3002=${session?.[1]}`;
-    const from = (host: string, extra: Record<string, string>) =>
-      send(project(), { headers: { host, cookie, ...extra } });
-    expect((await from(lan, { referer: `http://${lan}/` })).status).toBe(200);
-    expect((await from(lan, { origin: `http://${lan}` })).status).toBe(200);
-    const shell = await send("/", { headers: { host: lan, cookie, referer: `http://${lan}/` } });
-    expect(shell.status).toBe(200);
-    expect((await from(lan, { referer: "http://192.168.1.5:4000/" })).status).toBe(401);
-    expect((await from(lan, { origin: "http://192.168.1.5:4000" })).status).toBe(401);
-    expect((await from(lan, {})).status).toBe(401);
-    expect((await from("localhost:3002", { referer: "http://localhost:3002/" })).status).toBe(401);
-  });
+  it.each(["192.168.1.5:3002", "localhost:3002", "127.0.0.1:3002"])(
+    "takes the cookie without fetch metadata at %s only from this server's pages",
+    async (address) => {
+      const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, { headers: { host: address } });
+      expect(opened.headers.get("referrer-policy")).toBe("origin");
+      const session = /hf_studio_3002=([0-9a-f]{64})/.exec(opened.headers.get("set-cookie") ?? "");
+      const cookie = `hf_studio_3002=${session?.[1]}`;
+      const from = (extra: Record<string, string>) =>
+        send(project(), { headers: { host: address, cookie, ...extra } });
+      const otherPort = address.replace(":3002", ":4000");
+      expect((await from({ referer: `http://${address}/` })).status).toBe(200);
+      expect((await from({ origin: `http://${address}` })).status).toBe(200);
+      const shell = await send("/", {
+        headers: { host: address, cookie, referer: `http://${address}/` },
+      });
+      expect(shell.status).toBe(200);
+      expect((await from({ referer: `http://${otherPort}/` })).status).toBe(401);
+      expect((await from({ origin: `http://${otherPort}` })).status).toBe(401);
+      expect((await from({})).status).toBe(401);
+    },
+  );
 
   it("ignores a cookie another port set", async () => {
     const opened = await send(`/?hf_key=${studioLinkCode(KEY)}`, {

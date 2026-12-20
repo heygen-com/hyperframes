@@ -6,7 +6,6 @@ import {
   STUDIO_KEY_PARAM,
   studioLinkCodeState,
 } from "@hyperframes/core/preview-proof";
-import { isLoopbackHost } from "@hyperframes/studio-server/request-identity";
 
 const FRAME_TOKEN_PATH = /^\/api\/projects\/[^/]+\/preview\/~[\w-]{43}(\/|$)/;
 const KEYLESS_PATHS = new Set([
@@ -47,12 +46,12 @@ function namesHost(address: string | undefined, host: string): boolean {
   return !!address && URL.canParse(address) && new URL(address).host === host.toLowerCase();
 }
 
-// A browser sends no fetch metadata over plain HTTP to a LAN address; there Origin or Referer must name this server.
+// Over plain HTTP to a LAN address, and in Safari before 16.4 anywhere, a browser sends no fetch metadata; then Origin or Referer must name this server.
 function cookieMayCount(c: Context): boolean {
   const site = c.req.header("sec-fetch-site");
   if (site !== undefined) return FETCH_SITES_THAT_MAY_USE_THE_COOKIE.has(site);
   const host = c.req.header("host") ?? "";
-  if (host === "" || isLoopbackHost(host)) return false;
+  if (host === "") return false;
   return namesHost(c.req.header("origin") ?? c.req.header("referer"), host);
 }
 
