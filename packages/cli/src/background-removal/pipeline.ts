@@ -412,8 +412,6 @@ async function withOutputLock(path: string, publish: () => Promise<void>): Promi
 }
 
 function outputNamesAlias(cutout: string, plate: string): boolean {
-  const folded = (path: string) => basename(path).normalize("NFC").toLowerCase();
-  if (folded(cutout) !== folded(plate)) return false;
   const prefix = randomUUID();
   const probe = tempBeside(cutout, prefix);
   mkdirSync(probe);
@@ -452,7 +450,7 @@ async function publishPair(
   try {
     renameSync(output, cutout);
     // The filesystem can resolve case and Unicode aliases once the cutout exists.
-    if (lstatSync(plate, { throwIfNoEntry: false }) && sameFile(plate, cutout)) {
+    if (lstatSync(plate, { throwIfNoEntry: false }) && sameFile(plate, cutout, false)) {
       throw new Error("--background-output must use a different path from the cutout.");
     }
     renameSync(background, plate);

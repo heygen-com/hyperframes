@@ -81,6 +81,7 @@ describe("background-removal decoded orientation", () => {
 
   it.each([
     ["Cutout.png", "cutout.png"],
+    ["σ.png", "ς.png"],
     ["café.png", "cafe\u0301.png"],
   ])(
     "rejects %s and %s before inference when the volume treats them as aliases",
@@ -193,7 +194,7 @@ describe("background-removal decoded orientation", () => {
     },
   );
 
-  it.runIf(process.platform === "linux").each(["movie.mp4", "SUBJECT.webm"])(
+  it.runIf(process.platform === "linux").each(["movie.mp4", "SUBJECT.webm", "linked.mp4"])(
     "allows distinct case-sensitive output names with %s",
     async (name) => {
       spawnMock.mockImplementationOnce((_, args: string[]) =>
@@ -202,6 +203,7 @@ describe("background-removal decoded orientation", () => {
       const outputPath = join(dir, "Subject.webm");
       const backgroundOutputPath = join(dir, "subject.webm");
       const inputPath = join(dir, name);
+      if (name === "linked.mp4") symlinkSync(join(dir, "missing"), backgroundOutputPath);
       writeFileSync(inputPath, "input");
       await render({ inputPath, outputPath, backgroundOutputPath });
       expect(readFileSync(inputPath, "utf8")).toBe("input");
