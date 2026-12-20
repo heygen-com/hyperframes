@@ -127,14 +127,20 @@ describe("cloud render --dry-run", () => {
           file_count: number;
           size_bytes: number;
           upload_limit_bytes: number;
+          files_bytes: number;
+          files_limit_bytes: number;
           exceeds_upload_limit: boolean;
           size_basis: string;
-          largest_files: Array<{ path: string }>;
+          largest_files: Array<{ path: string; size_bytes: number }>;
         };
       };
       expect(payload.archive.file_count).toBe(2);
       expect(payload.archive.size_bytes).toBeGreaterThan(0);
-      expect(payload.archive.upload_limit_bytes).toBe(2 ** 31);
+      expect(payload.archive.upload_limit_bytes).toBe(3 * 2 ** 30);
+      expect(payload.archive.files_bytes).toBe(
+        payload.archive.largest_files.reduce((sum, file) => sum + file.size_bytes, 0),
+      );
+      expect(payload.archive.files_limit_bytes).toBe(3_200_739_328);
       expect(payload.archive.exceeds_upload_limit).toBe(false);
       expect(payload.archive.size_basis).toBe("zip");
       expect(payload.archive.largest_files.map((file) => file.path)).toContain("asset.bin");
@@ -263,11 +269,15 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
     expect(result.status).toBe(0);
     const { archive } = JSON.parse(result.stdout) as {
       archive: {
+        files_bytes: number;
+        files_limit_bytes: number;
         exceeds_upload_limit: boolean;
         size_basis: string;
         largest_files: Array<{ path: string; size_bytes: number }>;
       };
     };
+    expect(archive.files_bytes).toBeGreaterThan(2 ** 32 + 1);
+    expect(archive.files_limit_bytes).toBe(3_200_739_328);
     expect(archive.exceeds_upload_limit).toBe(true);
     expect(archive.size_basis).toBe("staged_media");
     expect(archive.largest_files[0]).toEqual({ path: "raw/take.mov", size_bytes: 2 ** 32 + 1 });
@@ -301,22 +311,22 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
       error: { code: string; details: Record<string, number | string> };
     };
     expect(error.code).toBe("archive_too_large");
-    expect(error.details.upload_limit_bytes).toBe(2 ** 31);
-    expect(error.details.size_basis).toBe("staged_media");
-    expect(error.details.size_bytes).toBeGreaterThanOrEqual(2 ** 32 + 1);
+    expect(error.details.files_limit_bytes).toBe(3_200_739_328);
+    expect(error.details.files_bytes).toBeGreaterThan(2 ** 32 + 1);
   });
 });
 
 describe("assertArchiveFits", () => {
+  const LIMIT = 3 * 2 ** 30;
   it("reports a stopped zip as a lower bound, not a count of staged files", () => {
-    expect(refusedSize({ sizeBytes: 2 ** 31 + 1, partial: true }, "zip").basis).toBe("partial_zip");
+    expect(refusedSize({ sizeBytes: LIMIT + 1, partial: true }, "zip").basis).toBe("partial_zip");
   });
   it("passes an archive at the limit and fails one over it, naming its largest files", () => {
-    expect(() => assertArchiveFits({ sizeBytes: 2 ** 31, basis: "zip" }, [])).not.toThrow();
+    expect(() => assertArchiveFits({ sizeBytes: LIMIT, basis: "zip" }, [])).not.toThrow();
     const errors = vi.mocked(console.error);
     const logs = vi.mocked(console.log);
     expect(() =>
-      assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis: "zip" }, [
+      assertArchiveFits({ sizeBytes: LIMIT + 1, basis: "zip" }, [
         { path: "data/scan.tiff", size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);
@@ -335,7 +345,7 @@ describe("assertArchiveFits", () => {
       errors.mockClear();
       const refused = (() => {
         try {
-          assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis }, []);
+          assertArchiveFits({ sizeBytes: LIMIT + 1, basis }, []);
         } catch (error) {
           return error;
         }
@@ -346,9 +356,9 @@ describe("assertArchiveFits", () => {
       expect(refused).toMatchObject({
         code: "archive_too_large",
         details: {
-          size_bytes: 2 ** 31 + 1,
+          size_bytes: LIMIT + 1,
           size_basis: basis,
-          upload_limit_bytes: 2 ** 31,
+          upload_limit_bytes: LIMIT,
         },
       });
     },
@@ -367,7 +377,7 @@ describe("assertArchiveFits", () => {
     const errors = vi.mocked(console.error);
     errors.mockClear();
     expect(() =>
-      assertArchiveFits({ sizeBytes: 2 ** 31 + 1, basis: "zip" }, [
+      assertArchiveFits({ sizeBytes: LIMIT + 1, basis: "zip" }, [
         { path: `a${esc}[2J\n  190.0 MB  b.tiff`, size_bytes: 190 * 1024 * 1024 },
       ]),
     ).toThrow(CliRuntimeError);

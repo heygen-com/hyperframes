@@ -176,7 +176,7 @@ command line. These causes have their own, so a script can branch without readin
 | `ffprobe_not_found` | `render` found no FFprobe |
 | `render_locked` | `render --no-wait` while another render holds this account's slot |
 | `node_version_unsupported` | The CLI was started on a Node.js older than 22.19 |
-| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. A refusal by the cloud service is not this code |
+| `archive_too_large` | `cloud render` refused the project zip as over the upload limit, before uploading it. When media is to move to HeyGen assets, it first checks an estimate, then checks the final zip, so media can already be in your assets when the final check refuses. `error.details` has `size_bytes` and `upload_limit_bytes`, in bytes, and `size_basis`: `zip`, the final zip's measured length, the only exact one; `projected_zip`, an estimate, the zip built with placeholder links in place of the media that would move; `partial_zip`, a lower bound from the output when zipping stopped at the limit; `staged_media`, an early refusal when files on disk that the CLI stores without compression already exceed the limit. When the files in the zip total more than the cloud renderer takes unzipped, `error.details` has `files_bytes` and `files_limit_bytes` instead; with more files than it takes (9,998), `file_count` and `files_limit_count`. A refusal by the cloud service is not this code |
 
 **The project `.env`.** The `.env` in the current directory sets only the CLI's own
 settings: `HEYGEN_API_KEY`, `HYPERFRAMES_API_KEY`, `ELEVENLABS_API_KEY`, `FIGMA_TOKEN`, and the
@@ -3389,7 +3389,7 @@ loads outside `.hyperframes/`.
 Above the 190 MiB target, the CLI moves the largest media files it can link to HeyGen
 assets first and rewrites references in the ZIP. It keeps files it cannot match to a
 reference because a script or variable may select them at runtime. If the ZIP still
-exceeds 2 GiB, the CLI stops and lists the largest remaining files. Use
+exceeds 3 GiB, or the files in it exceed 3,200,739,328 bytes unzipped, the CLI stops and lists the largest remaining files. Use
 `.hyperframesignore` for files you have confirmed the project does not need.
 Asset URLs are public and unsigned: anyone who has one can fetch the
 media. Uploads are cached by content, so a re-render uploads only what changed.
@@ -3412,7 +3412,8 @@ file's length cannot be read, `percent` and `total_seconds` are `null` and a lin
 about once a second.
 
 The CLI aims for 190 MiB by moving media to assets. It streams larger projects
-through a temporary ZIP on disk. The ZIP can be up to 2 GiB. Above that the command
+through a temporary ZIP on disk. The ZIP can be up to 3 GiB, and the files in it up to
+3,200,739,328 bytes unzipped (the cloud renderer's cap). Above either the command
 stops before uploading it and names the largest files left. Use `--dry-run`
 first to see which media would upload and the zip's size, without
 authenticating, uploading, or starting anything. The dry run checks `--variables`
@@ -3421,7 +3422,9 @@ Under `--json` that size comes
 with `size_basis`, as in an `archive_too_large` refusal: `zip` when no media
 would move, `projected_zip` (an estimate) when some would, `partial_zip` for the
 lower bound when the zip crossed the limit during writing, or `staged_media` when
-files stored without compression already exceed the limit and no zip was built. If you are over, add only
+files stored without compression already exceed the limit and no zip was built.
+`files_bytes` and `files_limit_bytes` give the unzipped total and its cap, `files_limit_count` the most files
+the cloud renderer takes, and `exceeds_upload_limit` is true when any limit is crossed. If you are over, add only
 paths you have verified are unneeded to `.hyperframesignore`.
 
 A file outside the project folder that a composition points at is copied into
