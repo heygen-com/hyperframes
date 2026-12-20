@@ -261,6 +261,7 @@ export function createPausedPictures() {
       stopPending(): void;
     }
   >();
+  const waitingForSpace = new Set<() => void>();
   let remaining = SURFACE_BUDGET;
   let stepping = false;
 
@@ -271,6 +272,7 @@ export function createPausedPictures() {
     let canvas: HTMLCanvasElement | null = null;
     let borrowed = false;
     let verified = false;
+    let retryBlank = false;
     let capturedTime: number | undefined;
     let settlingTime: number | undefined;
     const observeParent = () => {
@@ -287,12 +289,14 @@ export function createPausedPictures() {
       } else if (!stepping && video.previousElementSibling !== canvas) clear();
     });
     const cancelCapture = () => {
+      waitingForSpace.delete(capture);
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
     };
     const discard = () => {
       if (!canvas) return;
       verified = false;
+      retryBlank = false;
       remaining += canvas.width * canvas.height * 4;
       if (!borrowed) {
         canvas.remove();
@@ -356,7 +360,10 @@ export function createPausedPictures() {
     const waiting = () => signal.aborted || stepping || video.seeking;
     const mount = (css: CSSStyleDeclaration) => {
       const bytes = video.videoWidth * video.videoHeight * 4;
-      if (bytes > remaining) return clear();
+      if (bytes > remaining) {
+        waitingForSpace.add(capture);
+        return;
+      }
       canvas = drawNativeFrame(video, false);
       if (!canvas) return;
       capturedTime = video.currentTime;
@@ -365,6 +372,7 @@ export function createPausedPictures() {
       position(canvas, css);
     };
     const capture = () => {
+      waitingForSpace.delete(capture);
       frame = undefined;
       if (waiting() || !hasFrame(video)) return;
       settlingTime = undefined;
@@ -379,7 +387,11 @@ export function createPausedPictures() {
     const schedule = () => {
       if (waiting() || frame !== undefined || video.readyState < 2) return;
       frame = requestAnimationFrame(() => {
-        frame = requestAnimationFrame(capture);
+        frame = requestAnimationFrame(() => {
+          const available = remaining;
+          capture();
+          if (remaining > available) for (const retry of [...waitingForSpace]) retry();
+        });
       });
     };
     const reposition = () => {
@@ -408,26 +420,25 @@ export function createPausedPictures() {
     const beginSeek = () => {
       reposition();
       if (
-        verified &&
+        (verified || retryBlank) &&
         canVerifyStill(video) &&
         !borrowed &&
         (frame !== undefined || capturedTime !== video.currentTime) &&
         hasFrame(video) &&
         !video.seeking
       )
-        redraw();
+        redraw(true);
       cancelCapture();
     };
     const borrow = () => {
       if (!canvas || video.previousElementSibling !== canvas) return;
       if (capturedTime !== video.currentTime || !canVerifyStill(video)) return null;
       try {
-        if (
-          !canvas.getContext("2d")?.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1)
-            .data[3] &&
-          !redraw(true)
-        )
-          return null;
+        const context = canvas.getContext("2d");
+        if (!context) return null;
+        retryBlank = !context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data[3];
+        if (retryBlank && !redraw(true)) return null;
+        retryBlank = false;
       } catch {
         return null;
       }
