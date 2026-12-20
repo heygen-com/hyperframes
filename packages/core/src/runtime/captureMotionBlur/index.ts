@@ -308,6 +308,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         reads,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: config.samples,
+        svgCropInCssPixels: true,
         pads,
         frameW: width,
         scene: root,

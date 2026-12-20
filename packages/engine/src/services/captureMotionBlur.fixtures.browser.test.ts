@@ -126,6 +126,14 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 175,
         },
         {
+          name: "large user coordinates",
+          extra:
+            '<svg width="480" height="180" viewBox="0 0 4800 1800"><rect id="move" width="1000" height="800" fill="white"/></svg>',
+          x: 145,
+          y: 45,
+          distance: 3000,
+        },
+        {
           name: "scaled stroke",
           extra:
             '<svg width="480" height="180"><g id="move"><path transform="scale(8)" d="M2 10 H18" stroke="white" stroke-width="6" stroke-linejoin="round"/></g></svg>',
@@ -168,13 +176,13 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 90,
         },
       ];
-      for (const { name, extra, x, y } of cases) {
+      for (const { name, extra, x, y, distance = 300 } of cases) {
         const f = fixture({
           ...size,
           name,
           extra,
           cardStyle: "display:none",
-          script: 'tl.to("#move",{x:300,duration:0.4,ease:"none"},0.8);',
+          script: `tl.to("#move",{x:${distance},duration:0.4,ease:"none"},0.8);`,
         });
         const page = await openFixture(browser, f.html("on", tier), 1, size);
         try {

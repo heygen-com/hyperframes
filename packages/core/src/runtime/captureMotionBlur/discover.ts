@@ -178,7 +178,7 @@ function paintSeesThrough(el: Mover): boolean {
   );
 }
 
-/** How far a box's farthest-moving edge travelled between two reads; 0 when either is empty. */
+/** How far a box's farthest-moving edge travelled between two reads, including vertical SVG strokes. */
 function edgeShift(el: Mover, a: DOMRect | undefined, b: DOMRect | undefined): number {
   if (!a || !b) return 0;
   if ((!a.width || !b.width) && !(isSvgGraphicsElement(el) && a.height && b.height)) return 0;

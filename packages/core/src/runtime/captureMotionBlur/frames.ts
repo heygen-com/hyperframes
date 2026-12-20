@@ -159,6 +159,7 @@ export interface FrameRequest {
   taps: number | null;
   /** Px each mover's box grows by on every side (its glow); none for a mover not listed. */
   pads?: ReadonlyMap<Mover, number>;
+  svgCropInCssPixels?: boolean;
   scene?: HTMLElement;
   frameW: number;
   frameH: number;
@@ -174,6 +175,11 @@ export function shutterTimes(
     shutterSeconds,
     phaseSeconds: phaseDeg === null ? -shutterSeconds / 2 : phaseDeg / 360 / fps,
   };
+}
+
+function cropScale(el: Mover, pose: Affine, req: FrameRequest): [number, number] {
+  if (!req.svgCropInCssPixels || !isSvgGraphicsElement(el)) return [1, 1];
+  return [Math.hypot(pose.a, pose.b) || 1, Math.hypot(pose.c, pose.d) || 1];
 }
 
 export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: MoverFrame[] } {
@@ -201,11 +207,16 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
         ? contentBox(el, r, req.scene, req.frameW)
         : [0, 0, el.offsetWidth, el.offsetHeight];
     const pose = r.pose(el);
-    const w = x1 - x0 + 2 * pad;
-    const h = y1 - y0 + 2 * pad;
+    const [sx, sy] = cropScale(el, pose, req);
+    const w = (x1 - x0 + 2 * pad) * sx;
+    const h = (y1 - y0 + 2 * pad) * sy;
     const ox = x0 - pad;
     const oy = y0 - pad;
-    const grow = (m: Affine): Affine => translate(m, ox, oy);
+    const grow = (m: Affine): Affine => {
+      const shifted = translate(m, ox, oy);
+      if (sx === 1 && sy === 1) return shifted;
+      return { ...shifted, a: m.a / sx, b: m.b / sx, c: m.c / sy, d: m.d / sy };
+    };
     const path = (poses[i] ?? [IDENTITY]).map(grow);
     return {
       w,
