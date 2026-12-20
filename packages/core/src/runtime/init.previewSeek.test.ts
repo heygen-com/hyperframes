@@ -1560,17 +1560,17 @@ it("refreshes both verified iOS pictures when no staging surface fits", async ()
   await next;
 });
 
-it("retires verified iOS pictures when a transparent center has visible edges", async () => {
-  const { old, paint } = pausedIOSFilm(true);
+it("retires verified iOS pictures before the first paint of a partly transparent frame", async () => {
+  const { old, paint, tick } = pausedIOSFilm(true);
   pauseFilm(old, paint);
   const first = window.__player!.seek(0.1);
   old.forEach((v) => v.land());
   await first;
   const context = document.createElement("canvas").getContext("2d")!;
   vi.mocked(context.getImageData).mockImplementation(
-    (_x, _y, w) => ({ data: [0, 0, 0, w > 1 ? 255 : 0] }) as unknown as ImageData,
+    () => ({ data: [0, 0, 0, 255, 0, 0, 0, 0] }) as unknown as ImageData,
   );
-  paint();
+  tick();
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
   for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
 });
@@ -1790,10 +1790,10 @@ it.each([true, false])(
     const step = window.__player!.seek(0.1);
     old.forEach((v) => v.land());
     await step;
+    tick();
     drawImage.mockImplementationOnce(() => {
       throw new Error("no frame");
     });
-    tick();
     tick();
     drawImage.mockClear();
     if (!recovers)

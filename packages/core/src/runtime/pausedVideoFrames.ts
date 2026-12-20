@@ -91,13 +91,18 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
-function hasVisiblePixels(canvas: HTMLCanvasElement) {
+function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
   const sample = document.createElement("canvas");
   sample.width = sample.height = 8;
   const context = sample.getContext("2d");
   if (!context) return false;
-  context.drawImage(canvas, 0, 0, 8, 8);
-  return context.getImageData(0, 0, 8, 8).data.some((v, i) => i % 4 === 3 && v > 0);
+  try {
+    context.drawImage(canvas, 0, 0, 8, 8);
+    const alpha = context.getImageData(0, 0, 8, 8).data.filter((_, i) => i % 4 === 3);
+    return alpha.some((v) => v > 0) && (!partial || alpha.some((v) => v < 255));
+  } catch {
+    return false;
+  }
 }
 
 function hasCenterPixel(
@@ -416,6 +421,7 @@ export function createPausedPictures() {
     const schedule = () => {
       if (waiting() || frame !== undefined || video.readyState < 2) return;
       frame = requestAnimationFrame(() => {
+        if (verified && canVerifyStill(video) && hasVisiblePixels(video, true)) return clear();
         frame = requestAnimationFrame(() => settle(true));
       });
     };
