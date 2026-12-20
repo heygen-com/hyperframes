@@ -1555,6 +1555,9 @@ describe("generate", () => {
     expect(creditsOf(zhPrice)).toBe(450);
     expect(zhPrice.basis).toContain("about 9 s from 48 syllables");
     expect(creditsOf(priceOf({ ...look, script: ja }))).toBe(450);
+    const longMarks = priceOf({ ...look, script: "スーパーのコーヒー" });
+    expect(longMarks.basis).toContain("about 1 s from 9 syllables");
+    expect(creditsOf(longMarks)).toBe(50);
     expect(priceOf({ ...look, script: `${ko} OK` }).basis).toContain(
       "from 1 words and 20 syllables",
     );

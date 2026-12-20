@@ -94,9 +94,8 @@ const MUSIC_PER_TRACK = 0.08;
 const SCRIPT_WORDS_PER_S = 2;
 const HF_TTS_PER_S = 1;
 const SPEECH_CHARS_PER_S = { zh: 5, en: 15 };
-// Han, kana and Hangul are spoken about a syllable a character, at the zh rate. Chinese and
-// Japanese put no spaces between words, so counting words would make a long script one word.
-const SYLLABIC = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu;
+// Han, kana and Hangul: about a syllable a character, and no spaces between Chinese or Japanese words.
+const SYLLABIC = /(?=\p{L})[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}]/gu;
 
 function scriptLength(script: string) {
   const syllables = script.match(SYLLABIC)?.length ?? 0;
