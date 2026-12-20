@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   beginStudioPendingEdit,
+  currentStudioEditIds,
   paintBackNewestStudioPendingEdit,
   setStudioPendingEditsSettled,
   trackStudioPendingEdit,
@@ -239,5 +240,22 @@ describe("one undo step per gesture", () => {
       save.resolve();
       await done;
     }
+  });
+});
+
+describe("z-lane gesture edit ids", () => {
+  it("runs both phases under one edit id, even the one after an await", async () => {
+    const seen: string[][] = [];
+    await runZLaneGesture({
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+      mirror: async () => (seen.push(currentStudioEditIds()), true),
+    });
+    await runLaneZGesture({
+      commitLane: async () => (seen.push(currentStudioEditIds()), true),
+      commitZ: async () => void seen.push(currentStudioEditIds()),
+    });
+    expect(seen.map((ids) => ids.length)).toEqual([1, 1, 1, 1]);
+    expect(seen[0]).toEqual(seen[1]);
+    expect(seen[2]).toEqual(seen[3]);
   });
 });

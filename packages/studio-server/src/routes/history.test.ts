@@ -357,6 +357,24 @@ describe("history routes", () => {
     expect(readFileSync(index, "utf-8")).toBe(saved(undoneTo));
   });
 
+  it("echo the valid edit ids of a claim next to the claimed entry, capped and not stored", async () => {
+    const { call, history } = await demoProject();
+    const ids = Array.from(
+      { length: 20 },
+      (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+    );
+    const reply = await call("/claim", {
+      label: "Moved Title",
+      paths: ["index.html"],
+      editIds: [ids[0], ids[0], "not-a-uuid", 7, ...ids],
+    });
+    const answer = (await reply.json()) as { editIds: string[] };
+    expect(answer.editIds).toEqual(ids.slice(0, 16));
+    expect(JSON.stringify(history.list())).not.toContain(ids[0]);
+    const bare = await call("/claim", { label: "Again", paths: ["index.html"] });
+    expect(((await bare.json()) as { editIds: string[] }).editIds).toEqual([]);
+  });
+
   it("hold a gesture claimed without idleMs until another key, however long it pauses", async () => {
     const { projectDir, history, call } = await demoProject({ quietMs: 30 });
     const drag = (text: string) => {

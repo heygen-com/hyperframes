@@ -63,6 +63,15 @@ export function currentStudioEditIds(): string[] {
   return editing ? [editing] : [];
 }
 
+export function currentOrNewStudioEditIds(): string[] {
+  return editing ? [editing] : [generateId()];
+}
+
+export function inStudioEdit<T>(editIds: readonly string[], run: () => T): T {
+  const [editId] = editIds;
+  return editId ? asEdit(editId, run) : run();
+}
+
 function asEdit<T>(editId: string, run: () => T): T {
   const outer = editing;
   editing = editId;
@@ -170,6 +179,12 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
+export function startStudioPendingEdit(start: () => unknown): Promise<unknown> | undefined {
+  if (adopting) return trackStudioPendingEdit(start());
+  const editId = editing ?? generateId();
+  return register(asEdit(editId, start), editId);
+}
+
 function startEdit(start: () => unknown): Promise<unknown> | undefined {
   if (adopting) return trackStudioPendingEdit(start());
   const editId = generateId();
@@ -203,7 +218,7 @@ export function trackedStudioEdit<Args extends unknown[], R>(
   return (...args) => {
     commitOlderDebouncedEdits();
     if (adopting) return edit(...args);
-    const editId = generateId();
+    const editId = editing ?? generateId();
     const run = () => asEdit(editId, () => edit(...args));
     const deferred = waits ? afterOlderSaves(run) : null;
     if (deferred) return register(deferred, editId) as R;

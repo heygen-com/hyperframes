@@ -1,5 +1,5 @@
 import type { EditContextTarget, RecordEditInput } from "./studioFileHistory";
-import { currentStudioEditIds } from "./studioPendingEdits";
+import { currentOrNewStudioEditIds } from "./studioPendingEdits";
 import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
 import { studioApiFetch } from "./studioApiFetch";
@@ -385,7 +385,7 @@ export async function persistSdkCandidateMutation(
   options?: CutoverOptions,
   sourceSnapshot?: string,
 ): Promise<CutoverResult> {
-  const editIds = options?.editIds ?? currentStudioEditIds();
+  const editIds = options?.editIds ?? currentOrNewStudioEditIds();
   return serializeStudioFileMutation(
     deps.writeProjectFile,
     targetPath,
@@ -422,7 +422,7 @@ export async function persistSdkSerialize(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<void> {
-  const editIds = options?.editIds ?? currentStudioEditIds();
+  const editIds = options?.editIds ?? currentOrNewStudioEditIds();
   await serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
     const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
     const after = await buildAfter(onDiskBefore);

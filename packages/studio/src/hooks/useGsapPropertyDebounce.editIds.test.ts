@@ -1,0 +1,51 @@
+// @vitest-environment happy-dom
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
+import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
+import type { DomEditSelection } from "../components/editor/domEditingTypes";
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+vi.mock("../utils/studioTelemetry", () => ({ trackStudioEvent: vi.fn() }));
+
+const selection = { sourceFile: "index.html" } as unknown as DomEditSelection;
+
+beforeEach(() => vi.useFakeTimers());
+afterEach(() => vi.useRealTimers());
+
+function mount() {
+  const seen: string[][] = [];
+  const commitMutationSafely = vi.fn(() => void seen.push(currentStudioEditIds()));
+  let ops!: ReturnType<typeof useGsapPropertyDebounce>;
+  function Probe() {
+    ops = useGsapPropertyDebounce(commitMutationSafely as never, undefined);
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(React.createElement(Probe)));
+  return { seen, ops: () => ops, unmount: () => act(() => root.unmount()) };
+}
+
+it("flushes a debounced edit under the ids it was armed with", () => {
+  const { seen, ops, unmount } = mount();
+  let armedWith: string[] = [];
+  trackedStudioEdit(() => {
+    armedWith = currentStudioEditIds();
+    ops().updateGsapProperty(selection, "tw-1", "x", 5);
+  })();
+  act(() => void vi.advanceTimersByTime(1000));
+  expect(seen).toEqual([armedWith]);
+  expect(armedWith).toHaveLength(1);
+  unmount();
+});
+
+it("gives a debounced edit armed outside any edit an id when the timer fires", () => {
+  const { seen, ops, unmount } = mount();
+  ops().updateGsapProperty(selection, "tw-1", "x", 5);
+  act(() => void vi.advanceTimersByTime(1000));
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toHaveLength(1);
+  unmount();
+});

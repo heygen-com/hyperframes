@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewReadOnlyProvider } from "../components/editor/previewReadOnlyContext";
 import { useInlineTextEdit, type InlineTextEditControls } from "./useInlineTextEdit";
 import { applyUndoRestoreToPreview } from "../utils/gsapUndoRestore";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import { usePlayerStore } from "../player/store/playerStore";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -89,6 +90,18 @@ describe("useInlineTextEdit", () => {
     act(() => controls().commit());
 
     expect(selection.toString()).toBe("");
+    act(() => root.unmount());
+  });
+
+  it("commits an edited text under an edit id", () => {
+    const element = heading("Hello");
+    const seen: string[][] = [];
+    const { controls, root } = mount(vi.fn(() => void seen.push(currentStudioEditIds())));
+    act(() => void controls().start(element));
+    element.textContent = "Hello world";
+    act(() => controls().commit());
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toHaveLength(1);
     act(() => root.unmount());
   });
 

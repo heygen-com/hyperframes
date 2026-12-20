@@ -10,7 +10,20 @@ import {
 } from "../utils/sdkCutover";
 import { extractGsapScriptText } from "../utils/gsapSoftReload";
 import { PROPERTY_DEFAULTS } from "./gsapScriptCommitHelpers";
+import {
+  currentStudioEditIds,
+  inStudioEdit,
+  startStudioPendingEdit,
+} from "../utils/studioPendingEdits";
 import type { SafeGsapCommitMutation } from "./gsapScriptCommitTypes";
+
+interface PendingPropertyEdit {
+  selection: DomEditSelection;
+  animationId: string;
+  property: string;
+  value: number | string;
+  editIds: string[];
+}
 
 const DEBOUNCE_MS = 150;
 
@@ -58,12 +71,7 @@ export function useGsapPropertyDebounce(
   commitMutationSafely: SafeGsapCommitMutation,
   sdk?: SdkPropertyDeps,
 ) {
-  const pendingPropertyEditRef = useRef<{
-    selection: DomEditSelection;
-    animationId: string;
-    property: string;
-    value: number | string;
-  } | null>(null);
+  const pendingPropertyEditRef = useRef<PendingPropertyEdit | null>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The caller passes `sdk` as a fresh object literal every render. Keying any
@@ -76,47 +84,58 @@ export function useGsapPropertyDebounce(
   sdkRef.current = sdk;
 
   // fallow-ignore-next-line complexity
-  const flushPendingPropertyEdit = useCallback(async () => {
-    const pending = pendingPropertyEditRef.current;
-    if (!pending) return;
-    pendingPropertyEditRef.current = null;
-    const { selection, animationId, property, value } = pending;
-    const mutation = { type: "update-property", animationId, property, value };
-    const label = `Edit GSAP ${property}`;
-    try {
-      // fallow-ignore-next-line code-duplication
-      const { sdkSession, sdkDeps, activeCompPath } = sdkRef.current ?? {};
-      if (sdkSession && sdkDeps) {
-        const targetPath = selection.sourceFile || activeCompPath || "index.html";
-        const handled = await sdkGsapTweenPersist(
-          targetPath,
-          {
-            kind: "set",
-            animationId,
-            properties: {
-              properties: mergeTweenProperties(
-                sdkSession,
-                animationId,
-                { [property]: value },
-                "to",
-              ),
+  const persistPendingPropertyEdit = useCallback(
+    async (pending: PendingPropertyEdit) => {
+      const { selection, animationId, property, value } = pending;
+      const mutation = { type: "update-property", animationId, property, value };
+      const label = `Edit GSAP ${property}`;
+      try {
+        // fallow-ignore-next-line code-duplication
+        const { sdkSession, sdkDeps, activeCompPath } = sdkRef.current ?? {};
+        if (sdkSession && sdkDeps) {
+          const targetPath = selection.sourceFile || activeCompPath || "index.html";
+          const handled = await sdkGsapTweenPersist(
+            targetPath,
+            {
+              kind: "set",
+              animationId,
+              properties: {
+                properties: mergeTweenProperties(
+                  sdkSession,
+                  animationId,
+                  { [property]: value },
+                  "to",
+                ),
+              },
             },
-          },
-          sdkSession,
-          sdkDeps,
-          { label, coalesceKey: `gsap:${animationId}:${property}` },
-        );
-        if (cutoverCommittedOrThrow(handled)) return;
+            sdkSession,
+            sdkDeps,
+            { label, coalesceKey: `gsap:${animationId}:${property}` },
+          );
+          if (cutoverCommittedOrThrow(handled)) return;
+        }
+        await commitMutationSafely(selection, mutation, {
+          label,
+          coalesceKey: `gsap:${animationId}:${property}`,
+          softReload: true,
+        });
+      } catch (error) {
+        sdkRef.current?.onFlushError?.(error, selection, mutation, label);
       }
-      await commitMutationSafely(selection, mutation, {
-        label,
-        coalesceKey: `gsap:${animationId}:${property}`,
-        softReload: true,
-      });
-    } catch (error) {
-      sdkRef.current?.onFlushError?.(error, selection, mutation, label);
-    }
-  }, [commitMutationSafely]);
+    },
+    [commitMutationSafely],
+  );
+
+  const flushPendingPropertyEdit = useCallback(() => {
+    const pending = pendingPropertyEditRef.current;
+    if (!pending) return Promise.resolve();
+    pendingPropertyEditRef.current = null;
+    const flushing = currentStudioEditIds();
+    const ids = flushing.length ? flushing : pending.editIds;
+    return Promise.resolve(
+      startStudioPendingEdit(() => inStudioEdit(ids, () => persistPendingPropertyEdit(pending))),
+    ).then(() => undefined);
+  }, [persistPendingPropertyEdit]);
 
   const updateGsapProperty = useCallback(
     (
@@ -125,7 +144,13 @@ export function useGsapPropertyDebounce(
       property: string,
       value: number | string,
     ) => {
-      pendingPropertyEditRef.current = { selection, animationId, property, value };
+      pendingPropertyEditRef.current = {
+        selection,
+        animationId,
+        property,
+        value,
+        editIds: currentStudioEditIds(),
+      };
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = setTimeout(() => {
         void flushPendingPropertyEdit();

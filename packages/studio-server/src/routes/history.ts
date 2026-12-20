@@ -52,6 +52,16 @@ function idleOf(body: Record<string, unknown>): number | undefined {
     : undefined;
 }
 
+const MAX_EDIT_IDS = 16;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The edit ids Studio names on a claim: UUID strings only, capped, echoed and never stored. */
+function editIdsOf(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids = value.filter((id): id is string => typeof id === "string" && UUID.test(id));
+  return [...new Set(ids)].slice(0, MAX_EDIT_IDS);
+}
+
 /** `{ [path]: version }` from a request body, keeping only string pairs. */
 function versionsOf(value: unknown): Record<string, string> | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -304,7 +314,7 @@ export function registerHistoryRoutes(api: Hono, adapter: StudioApiAdapter): voi
         ...(overwrote && { overwrote }),
         ...(targets && { targets }),
       });
-      return { claimed };
+      return { claimed, editIds: editIdsOf(body.editIds) };
     }),
   );
   api.post(`${base}/window`, (c) =>
