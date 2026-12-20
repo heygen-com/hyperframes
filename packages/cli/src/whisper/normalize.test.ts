@@ -282,6 +282,21 @@ How are you
     expect(words[0]?.text).toMatch(/B$/);
   });
 
+  it("does not mistake an incomplete timing line for a VTT cue identifier", () => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 -->",
+      "00:07.000 --> 00:08.000",
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("invalid-id.vtt", source));
+    expect(words.map(({ text }) => text).join(" ")).toMatch(/B$/);
+  });
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 
