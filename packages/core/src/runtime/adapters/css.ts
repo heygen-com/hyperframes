@@ -15,7 +15,7 @@ export function createCssAdapter(params?: {
 }): RuntimeDeterministicAdapter {
   const authored = params?.authored ?? createAuthoredCssAnimations();
   let entries: Array<{
-    el: HTMLElement;
+    el: HTMLElement | SVGGraphicsElement;
     baseDelay: string;
     basePlayState: string;
     cycleSeconds: number;
@@ -24,7 +24,7 @@ export function createCssAdapter(params?: {
   }> = [];
 
   const safeGetAnimations = (
-    source: Document | HTMLElement,
+    source: Document | Element,
     read = () => source.getAnimations(),
   ): Animation[] => {
     if (typeof source.getAnimations !== "function") return [];
@@ -63,7 +63,7 @@ export function createCssAdapter(params?: {
     ...known.filter((animation) => !scanned.includes(animation) && animation.playState !== "idle"),
   ];
 
-  const resolveEntryStartSeconds = (el: HTMLElement): number => {
+  const resolveEntryStartSeconds = (el: Element): number => {
     const clip = el.closest("[data-start]") ?? el;
     return params?.resolveStartSeconds
       ? params.resolveStartSeconds(clip)

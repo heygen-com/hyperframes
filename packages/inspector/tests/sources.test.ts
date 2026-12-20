@@ -1,9 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  truncateSync,
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
-import { Sources, mergeSnippets, fingerprint } from "../src/sources";
+import { authoredHtml, Sources, mergeSnippets, fingerprint } from "../src/sources";
 import { fingerprint as liveFingerprint } from "../src/live";
 import { PREVIEW_IGNORED_DIRS } from "../../core/src/projectFolders";
 import {
@@ -12,6 +19,25 @@ import {
 } from "../../core/src/compiler/htmlBundler";
 
 describe("source records", () => {
+  it("hashes oversized HTML as raw chunks and notices a change at the end", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inspect-sized-"));
+    try {
+      const file = join(dir, "big.html");
+      writeFileSync(file, '<div data-hf-id="hf-x">中</div>');
+      truncateSync(file, 16 * 1024 * 1024);
+      expect(liveFingerprint(dir)).not.toBe(fingerprint(dir));
+      appendFileSync(file, "a");
+      const before = liveFingerprint(dir);
+      expect(before).toBe(fingerprint(dir));
+      expect(authoredHtml(dir).files.size).toBe(0);
+      expect(new Sources(dir).files.size).toBe(0);
+      appendFileSync(file, "b");
+      expect(liveFingerprint(dir)).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores the generated folders Studio's preview signature ignores", () => {
     const dir = mkdtempSync(join(tmpdir(), "inspect-source-"));
     try {

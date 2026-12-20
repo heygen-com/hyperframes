@@ -1,4 +1,4 @@
-import { isElementNode, isHtmlElement } from "../domRealm";
+import { isElementNode, isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 
 export const isCssAnimation = (animation: Animation): animation is CSSAnimation =>
   "animationName" in animation && typeof animation.animationName === "string";
@@ -53,11 +53,18 @@ export function createAuthoredCssAnimations() {
   const walk = (
     scope: Document | ShadowRoot,
     pseudos: string[],
-    onCssAdapterElement: (element: HTMLElement, style: CSSStyleDeclaration) => void,
+    onCssAdapterElement: (
+      element: HTMLElement | SVGGraphicsElement,
+      style: CSSStyleDeclaration,
+    ) => void,
   ) => {
     for (const element of scope.querySelectorAll("*")) {
       const style = window.getComputedStyle(element);
-      if (record(element, "", style) && scope === document && isHtmlElement(element)) {
+      if (
+        record(element, "", style) &&
+        scope === document &&
+        (isHtmlElement(element) || isSvgGraphicsElement(element))
+      ) {
         cssAdapterElements.add(element);
         onCssAdapterElement(element, style);
       }
@@ -84,7 +91,10 @@ export function createAuthoredCssAnimations() {
 
   return {
     discover: (
-      onCssAdapterElement: (element: HTMLElement, style: CSSStyleDeclaration) => void = () => {},
+      onCssAdapterElement: (
+        element: HTMLElement | SVGGraphicsElement,
+        style: CSSStyleDeclaration,
+      ) => void = () => {},
     ) => {
       names = new WeakMap();
       cssAdapterElements = new WeakSet();

@@ -28,6 +28,10 @@ it.each(["video", "audio"])(
     const video = document.querySelector<HTMLMediaElement>(tag)!;
     Object.defineProperty(video, "duration", { value: 20, configurable: true });
     Object.defineProperty(video, "readyState", { value: 0, configurable: true });
+    Object.defineProperty(video, "buffered", {
+      value: { length: 1, start: () => 0, end: () => 20 },
+      configurable: true,
+    });
     Object.defineProperty(video, "paused", { value: true, writable: true, configurable: true });
     const play = vi.fn(() => {
       Object.assign(video, { paused: false });

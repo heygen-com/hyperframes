@@ -1,3 +1,5 @@
+import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
+import { isElementVisibleThroughAncestors } from "./editingGeometry";
 import { afterEach, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { hideTimedClipsUntilFirstPass } from "./timedClipHide";
@@ -154,7 +156,7 @@ it("keeps the old picture and page until both destination videos have decoded", 
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
   expect(drawImage).toHaveBeenCalledTimes(2);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
-  expect(old.every(({ video }) => getComputedStyle(video).display === "none")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).visibility === "hidden")).toBe(true);
   next[0]!.land();
   expect(main.time?.()).toBe(0);
   next[1]!.land();
@@ -164,6 +166,110 @@ it("keeps the old picture and page until both destination videos have decoded", 
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
   expect(old.every(({ video }) => video.style.visibility === "hidden")).toBe(true);
   expect(next.every(({ video }) => video.style.visibility === "visible")).toBe(true);
+});
+
+it("keeps a held video rendered, out of the flow its still stands in", () => {
+  const { video } = film().old[0]!;
+  video.style.position = "relative";
+  void window.__player!.seek(5.5);
+  expect((video.previousElementSibling as HTMLCanvasElement).style.position).toBe("relative");
+  expect(getComputedStyle(video).position).toBe("absolute");
+  expect(getComputedStyle(video).display).not.toBe("none");
+});
+
+it("puts its hiding rule first in head, in a layer and plain for browsers without layers", async () => {
+  const films = document.createElement("style");
+  films.textContent = "@layer film { video { visibility: visible !important } }";
+  const { old } = film();
+  const first = window.__player!.seek(1);
+  for (const { land } of old) land();
+  await first;
+  document.head.prepend(films);
+  void window.__player!.seek(5.5);
+  const [layered, plain] = document.querySelector("head style")!.textContent!.split(/(?<=\} \}) /);
+  expect(plain).toMatch(/^\[data-hf-seek-video\] \{.* visibility: hidden !important; \}$/);
+  expect(layered).toBe(`@layer hf-seek-hold { ${plain} }`);
+  films.remove();
+});
+
+it("leaves head alone from the second hold on, since a new sheet restyles the whole page", async () => {
+  const { old } = film();
+  const hold = async (time: number) => {
+    const landed = window.__player!.seek(time);
+    expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
+    for (const { land } of old) land();
+    await landed;
+  };
+  await hold(1);
+  const changes = vi.fn();
+  const observer = new MutationObserver(changes);
+  observer.observe(document.head, { childList: true });
+  await hold(1.5);
+  observer.disconnect();
+  expect(changes).not.toHaveBeenCalled();
+});
+
+it("counts a held video as not on show, also once color grading takes its picture over", () => {
+  const { video } = film().old[0]!;
+  expect(isElementVisibleThroughAncestors(video)).toBe(true);
+  void window.__player!.seek(5.5);
+  video.setAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR, "true");
+  expect(isElementVisibleThroughAncestors(video)).toBe(false);
+});
+
+it("shows a held video again before its own transition can fade it in", async () => {
+  const { old } = film();
+  const { video } = old[0]!;
+  video.style.transition = "opacity 1s";
+  const landed = window.__player!.seek(1);
+  expect(video.style.getPropertyPriority("transition")).toBe("important");
+  const read = window.getComputedStyle.bind(window);
+  const settledAs: string[] = [];
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+    const css = read(el, pseudo);
+    if (el === video && css.visibility !== "hidden") settledAs.push(css.transition);
+    return css;
+  });
+  for (const { land } of old) land();
+  await landed;
+  expect(settledAs[0]).toBe("none");
+  expect(video.style.transition).toBe("opacity 1s");
+  expect(video.style.getPropertyPriority("transition")).toBe("");
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+/** As in a browser, and unlike jsdom: writing or removing `transition` drops the parts written on their own. */
+function clearsLonghandsWithTheirShorthand(style: CSSStyleDeclaration) {
+  const { setProperty, removeProperty } = style;
+  const clear = (name: string) => {
+    if (name !== "transition") return;
+    for (const part of Array.from(style))
+      if (part.startsWith("transition-")) removeProperty.call(style, part);
+  };
+  style.setProperty = (name, ...rest) => (clear(name), setProperty.call(style, name, ...rest));
+  style.removeProperty = (name) => (clear(name), removeProperty.call(style, name));
+}
+
+it.each([
+  "transition-duration: 2s;",
+  "transition-property: opacity; transition-duration: 2s !important;",
+  "transition: opacity 1s ease 0.5s;",
+  "",
+])("gives a held video its authored inline transition back: %s", async (authored) => {
+  const { old } = film();
+  const { style } = old[0]!.video;
+  const written = () =>
+    Array.from(style)
+      .filter((name) => name.startsWith("transition"))
+      .map((name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)]);
+  style.cssText += authored;
+  const before = written();
+  clearsLonghandsWithTheirShorthand(style);
+  const landed = window.__player!.seek(1);
+  expect(style.getPropertyPriority("transition")).toBe("important");
+  for (const { land } of old) land();
+  await landed;
+  expect(written()).toEqual(before);
 });
 
 it("coalesces same-clip requests and publishes complete intermediate pictures", async () => {
@@ -222,7 +328,7 @@ it("keeps a pending video's complete-picture hold while waiting for a later imag
   expect(decode).toHaveBeenCalledOnce();
   expect(window.__player!.getTime()).toBe(8.5);
   expect(main.time?.()).toBe(0);
-  expect(old.every(({ video }) => getComputedStyle(video).display === "none")).toBe(true);
+  expect(old.every(({ video }) => getComputedStyle(video).visibility === "hidden")).toBe(true);
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
   Object.defineProperty(image, "complete", { value: true, configurable: true });
   decodeImage();
@@ -975,9 +1081,9 @@ it("keeps the native-only complete picture when Play interrupts an unresolved sc
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
 
-function safariPlayerFilm() {
+function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
-    "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+    (ios ? "iPhone " : "") + "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
   );
   const frame = document.createElement("iframe");
   frame.setAttribute(PLAYER_FRAME_ATTR, "");
@@ -1014,6 +1120,59 @@ it.each([
     expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
   },
 );
+
+function playerAtSecondClip() {
+  const frame = document.createElement("iframe");
+  frame.setAttribute(PLAYER_FRAME_ATTR, "");
+  vi.spyOn(window, "frameElement", "get").mockReturnValue(frame);
+  const { main, old, next } = film(false, false);
+  void window.__player!.seek(6);
+  for (const video of next) video.land();
+  for (const video of old) video.metadataAt(3);
+  return { main, old, next };
+}
+
+it("holds the picture when a standalone player returns to a released video", async () => {
+  const { main, old } = playerAtSecondClip();
+  const returned = window.__player!.seek(0);
+  expect(main.time?.()).toBe(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  old[0]!.land();
+  expect(main.time?.()).toBe(6);
+  old[1]!.land();
+  await returned;
+  expect(main.time?.()).toBe(0);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
+it("holds a returning picture when Play immediately follows seek", async () => {
+  const { main, old } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  window.__player!.play();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(true);
+  expect(main.time?.()).toBe(0);
+});
+
+it("holds the picture when reversing a pending return seek", async () => {
+  const { main, old, next } = playerAtSecondClip();
+  void window.__player!.seek(0);
+  for (const video of next) video.metadataAt(3);
+  const reversed = window.__player!.seek(6);
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  expect(main.time?.()).toBe(6);
+  for (const video of old) video.land();
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(true);
+  for (const video of next) video.land();
+  await reversed;
+  expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+  expect(window.__player!.isPlaying()).toBe(false);
+  expect(main.time?.()).toBe(6);
+});
 
 it("retains an explicit unmarked provider handoff before its first picture", async () => {
   const { main, old, next } = safariPlayerFilm();
@@ -1104,4 +1263,127 @@ it("forwards drag vs commit seekMode and quantized display maxWidth through paus
   expect(decodeSpy).toHaveBeenCalledTimes(4);
   expect(decodeSpy.mock.calls[3]![0][0]).toMatchObject({ seekMode: "commit" });
   pending.pop()!();
+});
+
+function pausedIOSFilm() {
+  const film = safariPlayerFilm(true);
+  for (const { video } of [...film.old, ...film.next]) video.style.position = "absolute";
+  const frames: FrameRequestCallback[] = [];
+  vi.mocked(window.requestAnimationFrame).mockImplementation((fn) => frames.push(fn));
+  const paint = () => {
+    for (let i = 0; i < 3; i++) frames.splice(0).forEach((fn) => fn(performance.now()));
+  };
+  return { ...film, paint };
+}
+
+it.each(["seek", "pause"])(
+  "keeps a single picture behind each paused iOS video after %s",
+  async (action) => {
+    const { old, next, drawImage, paint } = pausedIOSFilm();
+    if (action === "seek") {
+      next.forEach((v) => v.presentAt(0));
+      const landed = window.__player!.seek(6);
+      next.forEach((v) => v.land());
+      await landed;
+    } else {
+      window.__player!.play();
+      window.__player!.pause();
+      old.forEach((v) => v.land());
+    }
+    drawImage.mockClear();
+    paint();
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    for (const { video } of action === "seek" ? next : old) {
+      expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+      expect(getComputedStyle(video).visibility).not.toBe("hidden");
+    }
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+    window.__player!.play();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it.each(["seeking", "emptied", "removal"])(
+  "releases the paused iOS picture on %s",
+  async (event) => {
+    const { old, paint } = pausedIOSFilm();
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const picture = old[0]!.video.previousElementSibling as HTMLCanvasElement;
+    expect(picture.width).toBe(64);
+    if (event === "removal") old[0]!.video.remove();
+    else old[0]!.video.dispatchEvent(new Event(event));
+    await Promise.resolve();
+    expect(picture.isConnected).toBe(false);
+    expect(picture.width).toBe(0);
+  },
+);
+
+it("does not double a blended or translucent iOS video on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  old[0]!.video.style.mixBlendMode = "multiply";
+  old[1]!.video.style.opacity = "0.5";
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("keeps the opaque video alone when the other has alpha", () => {
+  const { old, paint } = pausedIOSFilm();
+  vi.stubGlobal("__HF_MEDIA_SOURCE_FACTS__", {
+    "/matte.mp4": { width: 64, height: 36, bitDepth: 8, bitrate: 10000, hasAlpha: true },
+  });
+  try {
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    expect(old[0]!.video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
+    expect(old[1]!.video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("skips a static iOS video sharing a grid cell with a caption on pause", () => {
+  const { old, paint } = pausedIOSFilm();
+  const video = old[0]!.video;
+  video.parentElement!.style.display = "grid";
+  video.style.position = "static";
+  video.style.gridArea = "1 / 1";
+  const caption = document.createElement("span");
+  caption.textContent = "Caption";
+  caption.style.gridArea = "1 / 1";
+  video.after(caption);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+});
+
+it("keeps the final iOS picture when a host tick ends playback", () => {
+  let now = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  const { next, paint } = pausedIOSFilm();
+  window.__player!.play();
+  for (let i = 0; i < 40; i++) {
+    now += 250;
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action: "tick" },
+      }),
+    );
+  }
+  expect(window.__player!.isPlaying()).toBe(false);
+  next.forEach((v) => v.land());
+  paint();
+  for (const { video } of next)
+    expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
 });

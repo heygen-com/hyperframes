@@ -4,16 +4,15 @@ import { toAuthoredStart, toCompositionTime } from "../player/store/timelineElem
 import {
   persistTimelineEdit,
   formatTimelineAttributeNumber,
-  formatTimelineMediaOffset,
   extendRootDurationIfNeeded,
   buildTimelineMoveTimingPatch,
   buildTimelineResizeTimingPatch,
   type PersistTimelineEditInput,
 } from "./timelineEditingHelpers";
-import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
   patchIframeDomTiming,
+  patchIframeTrim,
   syncPreviewContentDuration,
 } from "./previewTimingPatch";
 import {
@@ -184,7 +183,7 @@ export function useTimelineClipTimingEditing({
             reloadPreview: shown.reload,
             projectId: editQueueRef.projectId,
             targetPath,
-            domId: element.domId,
+            clip: element,
             label: "Move timeline clip",
             coalesceKey: step.coalesceKey,
             recordEdit,
@@ -258,15 +257,12 @@ export function useTimelineClipTimingEditing({
       updates: Pick<TimelineElement, "start" | "duration" | "playbackStart">,
     ) => {
       const authoredStart = toAuthoredStart(element, updates.start);
-      const liveAttrs: Array<[string, string]> = [
-        ["data-start", formatTimelineAttributeNumber(authoredStart)],
-        ["data-duration", formatTimelineAttributeNumber(updates.duration)],
-      ];
-      if (updates.playbackStart != null) {
-        const liveAttr = playbackStartAttributeForElement(element);
-        liveAttrs.push([liveAttr, formatTimelineMediaOffset(updates.playbackStart)]);
-      }
-      patchIframeDomTiming(previewIframeRef.current, element, liveAttrs, activeCompPath);
+      const rollbackTrim = patchIframeTrim(
+        previewIframeRef.current,
+        element,
+        updates,
+        activeCompPath,
+      );
       // Snapshot the duration BEFORE the optimistic updates below so a failed
       // persist can roll the readout + live root back (see captureDurationRollback).
       const rollbackDuration = captureDurationRollback(previewIframeRef.current);
@@ -278,9 +274,10 @@ export function useTimelineClipTimingEditing({
       const buildResizePatches: PersistTimelineEditInput["buildPatches"] = (original, target) => {
         return buildTimelineResizeTimingPatch(original, target, element, updates);
       };
-      const hasPbsAdjustment =
+      const trimsMedia =
         updates.playbackStart != null ||
-        (updates.start !== element.start && element.playbackStart != null);
+        (updates.start !== element.start &&
+          (element.playbackStart != null || element.automation != null));
       // Server-path fallback: after persisting the attr patch, scale GSAP tween
       // positions/durations on the server, then soft-reload with the rewritten
       // script (timing-only resize) — same no-flash path as move; full reload is
@@ -297,7 +294,7 @@ export function useTimelineClipTimingEditing({
           reloadPreview: shown.reload,
           projectId: editQueueRef.projectId,
           targetPath,
-          domId: element.domId,
+          clip: element,
           label: "Resize timeline clip",
           coalesceKey: step.coalesceKey,
           recordEdit,
@@ -311,7 +308,7 @@ export function useTimelineClipTimingEditing({
         }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
       const hfId = element.hfId;
       const sdkResize =
-        sdkSession && hfId && !element.link && !hasPbsAdjustment && !needsExtension
+        sdkSession && hfId && !element.link && !trimsMedia && !needsExtension
           ? (projectId: string) =>
               sdkTimingPersist(
                 hfId,
@@ -337,6 +334,7 @@ export function useTimelineClipTimingEditing({
       }).then((sdk) => finishResizeGsapSync(sdk && sdkTimingGsapSync(sdk)));
       return persistDone.catch((error) => {
         // Failed persist: revert the optimistic duration readout + live root.
+        whileShown(editQueueRef, rollbackTrim);
         whileShown(editQueueRef, rollbackDuration);
         showToast(
           getStudioSaveErrorMessage(error),

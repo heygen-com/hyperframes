@@ -25,6 +25,13 @@ describe("beat file source paths", () => {
     ["assets/a%2520%3F%23.wav?cache=1#listen", "assets/a%20?#.wav"],
     ["/api/projects/demo/preview/comp/assets/a%2520%3F%23.wav?cache=1", "assets/a%20?#.wav"],
     ["assets/100% beat.wav", "assets/100% beat.wav"],
+    ["assets/preview/song.wav", "assets/preview/song.wav"],
+    ["audio/preview/comp/song.wav", "audio/preview/comp/song.wav"],
+    ["/api/projects/demo/preview/assets/preview/song.wav", "assets/preview/song.wav"],
+    [
+      "http://localhost:3002/api/projects/demo/preview/assets/preview/song.wav?v=1",
+      "assets/preview/song.wav",
+    ],
   ])("preserves the source identity of %s", (src, path) => {
     expect(audioRelPathForSrc(src)).toBe(path);
     expect(beatFilePathForSrc(src)).toBe(`beats/${path}.json`);

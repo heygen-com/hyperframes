@@ -237,7 +237,8 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     historyDeps.turnIdleMs = 300;
     await hf("begin", "--who", "claude", "--label", "Retitle");
     await agentWrites("index.html", "A2");
-    advance(600);
+    // Long past the limit: preview's real timer may fire before or after the edit, and neither may take it in.
+    advance(60_000);
     await personWrites("notes.html", "N2");
 
     const undo = await hf("undo", "--who", "claude");
@@ -521,7 +522,7 @@ describe("hyperframes history, one owner", () => {
     const who = { kind: "agent", name: "claude" };
     const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f61";
     const marker = { via: "direct", id, who, label: "Retitle", startedAt: 1, parts: [] };
-    writeTurn(dir, marker as unknown as Turn);
+    await writeTurn(dir, marker as unknown as Turn);
     write("index.html", "A2");
 
     expect((await json()).entries[0]).toMatchObject({ who: { kind: "outside" } });

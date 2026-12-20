@@ -186,7 +186,7 @@ describe("a big file goes up in parts", () => {
     };
     onPutStart = (part) => {
       if (part === 3 && puts.filter((n) => n === 3).length === 2) {
-        siblingLiveDuringRetry = siblingHeld && !received.has(2);
+        siblingLiveDuringRetry = puts.includes(2) && !received.has(2);
         releaseSibling();
       }
     };

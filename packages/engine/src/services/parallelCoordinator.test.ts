@@ -28,7 +28,8 @@ import {
   type WorkerResult,
 } from "./parallelCoordinator.js";
 import type { EngineConfig } from "../config.js";
-import { CaptureFailure } from "./captureFailure.js";
+import { CaptureFailure, classifyCaptureFailure } from "./captureFailure.js";
+import { PageScriptBusyError } from "./pageResponsiveness.js";
 
 describe("mergeWorkerFrames", () => {
   it("moves only the listed frames, leaving any other file in a worker's folder behind", async () => {
@@ -767,6 +768,50 @@ describe("isPoolFatalWorkerFailure", () => {
     expect(isPoolFatalWorkerFailure(failure("authoring"), true)).toBe(true);
     // Cancelled means the pool is already aborting: nothing to propagate.
     expect(isPoolFatalWorkerFailure(failure("cancelled"), true)).toBe(false);
+  });
+});
+
+describe("the failure a pool reports when one page is busy", () => {
+  const busyPage = () =>
+    classifyCaptureFailure(new PageScriptBusyError(45_000, { step: "seeking the timeline" }));
+  const timeout = new Error("Runtime.callFunctionOn timed out");
+
+  it("keeps a peer's timeout that came before any stop, over a busy page that came after", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const first = classifyCaptureFailure(timeout, { signal: new AbortController().signal });
+    handler.onFailure(first);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(first);
+  });
+
+  it("keeps an unrelated timeout that lands after the caller's stop, over a busy page", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const unrelated = classifyCaptureFailure(timeout, { signal: stop.signal });
+    handler.onFailure(unrelated);
+    handler.onFailure(busyPage());
+    expect(handler.firstFatalFailure()).toBe(unrelated);
+  });
+
+  it("names the busy page over a peer's failure that the caller's stop caused", () => {
+    const handler = createPoolFailureHandler({
+      streaming: true,
+      peerController: new AbortController(),
+    });
+    const stop = new AbortController();
+    stop.abort(new Error("stalled"));
+    const cancelled = new Error("Parallel worker cancelled", { cause: stop.signal.reason });
+    handler.onFailure(classifyCaptureFailure(cancelled, { signal: stop.signal }));
+    const busy = busyPage();
+    handler.onFailure(busy);
+    expect(handler.firstFatalFailure()).toBe(busy);
   });
 });
 

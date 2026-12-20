@@ -60,6 +60,30 @@ describe("authored CSS animation clocks", () => {
     vi.unstubAllGlobals();
   });
 
+  it("leaves shadow SVG and pseudo animations to WAAPI while CSS owns light SVG", () => {
+    const { clip, inner } = mount();
+    const line = () =>
+      Object.assign(document.createElementNS("http://www.w3.org/2000/svg", "line"), {
+        getBBox: vi.fn(),
+        getScreenCTM: vi.fn(),
+      });
+    const light = line();
+    const shadow = line();
+    clip.append(light);
+    inner.append(shadow);
+    name(light, "slide");
+    name(light, "slide", "::before");
+    name(shadow, "slide");
+    const authored = createAuthoredCssAnimations();
+    const owned: Element[] = [];
+    authored.discover((element) => owned.push(element));
+    expect(owned).toEqual([light]);
+    expect(authored.drivenByCssAdapter(animation(light))).toBe(true);
+    expect(authored.drivenByCssAdapter(animation(light, "slide", "::before"))).toBe(false);
+    expect(authored.has(animation(shadow))).toBe(true);
+    expect(authored.drivenByCssAdapter(animation(shadow))).toBe(false);
+  });
+
   it("distinguishes each target, pseudo-element and animation name through nested shadow roots", () => {
     const { light, leaf, outer, inner } = mount();
     name(light, "slide, fade");
