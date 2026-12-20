@@ -1710,6 +1710,7 @@ it.each([true, false])(
       if (el === video) throw new Error("no pixels");
     });
     if (!rapid) paint();
+    expect(picture.style.visibility).toBe("hidden");
     const next = window.__player!.seek(0.2);
     expect(picture.isConnected).toBe(true);
     expect(picture.width).toBe(64);
@@ -1721,6 +1722,7 @@ it.each([true, false])(
     const replacement = video.previousElementSibling as HTMLCanvasElement;
     expect([replacement.width, replacement.height]).toEqual([36, 64]);
     expect(replacement.style.objectFit).toBe("contain");
+    expect(replacement.style.visibility).not.toBe("hidden");
     expect(picture.width).toBe(0);
   },
 );

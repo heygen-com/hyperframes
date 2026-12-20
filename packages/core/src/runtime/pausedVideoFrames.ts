@@ -337,6 +337,7 @@ export function createPausedPictures() {
       if (resize) {
         markFrameCanvas(next);
         next.style.cssText = prior.style.cssText;
+        next.style.removeProperty("visibility");
         prior.replaceWith(next);
         remaining += prior.width * prior.height * 4 - bytes;
         prior.width = prior.height = 0;
@@ -370,6 +371,12 @@ export function createPausedPictures() {
     };
     const position = (picture: HTMLCanvasElement, css: CSSStyleDeclaration) => {
       positionFrame(video, picture, css);
+      const intrinsic = css.objectFit === "none" || css.objectFit === "scale-down";
+      const changed = intrinsic
+        ? picture.width !== video.videoWidth || picture.height !== video.videoHeight
+        : css.objectFit === "contain" &&
+          picture.width * video.videoHeight !== picture.height * video.videoWidth;
+      picture.style.setProperty("visibility", changed ? "hidden" : css.visibility, "important");
       observeParent();
     };
     const waiting = () => signal.aborted || stepping || video.seeking;
