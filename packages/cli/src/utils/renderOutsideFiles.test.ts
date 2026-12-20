@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isOwnProject, ownProjectsFile } from "./ownProjects.js";
+import { addOwnProject, isOwnProject, ownProjectsFile } from "./ownProjects.js";
 import { outsideAssetsAllowedOrWarn } from "./renderOutsideFiles.js";
 import { recordStudioOpened } from "./studioOpened.js";
 
@@ -44,6 +44,16 @@ describe("outsideAssetsAllowedOrWarn", () => {
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined, true)).toBe(true);
     expect(isOwnProject(projectDir)).toBe(true);
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(true);
+  });
+
+  it("leaves them out of a different folder put at the path of a listed project that was deleted", () => {
+    expect(addOwnProject(projectDir)).toBe(true);
+    expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(true);
+    rmSync(projectDir, { recursive: true });
+    mkdirSync(projectDir);
+    writeFileSync(join(projectDir, "index.html"), '<img src="../outside/photo.png">');
+    expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(false);
+    expect(console.warn).toHaveBeenCalledWith(expect.stringContaining("../outside/photo.png"));
   });
 
   it("names the list it could not add the project to", () => {
