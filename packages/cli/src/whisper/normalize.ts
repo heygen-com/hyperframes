@@ -248,8 +248,8 @@ function parseSrt(content: string): Word[] {
 
     const cue = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
     const stripped = cue.replace(/\{\\[^{}]*\}/g, "").trim();
-    // Keep the original if removing overrides would create markup on SRT reimport.
-    const text = stripped !== cue && srtCueText(stripped) !== stripped ? cue : stripped;
+    const createsMarkup = stripped !== cue && srtCueText(stripped) !== stripped;
+    const text = createsMarkup ? cue : stripped;
     if (!text) continue;
 
     words.push({
