@@ -1525,6 +1525,57 @@ it("leaves a verified foreign picture intact if readback becomes unavailable", a
   await next;
 });
 
+it("restores a detached borrowed iOS picture during a step", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling!;
+  const step = window.__player!.seek(0.1);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  picture.remove();
+  await Promise.resolve();
+  expect(video.previousElementSibling).toBe(picture);
+  old.forEach((v) => v.land());
+  await step;
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
+it.each([true, false])(
+  "keeps verified pixels through a failed iOS resolution change (rapid %s)",
+  async (rapid) => {
+    const { old, paint, drawImage } = pausedIOSFilm(true);
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const video = old[0]!.video;
+    const picture = video.previousElementSibling as HTMLCanvasElement;
+    const step = window.__player!.seek(0.1);
+    Object.defineProperties(video, {
+      videoWidth: { value: 128, configurable: true },
+      videoHeight: { value: 72, configurable: true },
+    });
+    old.forEach((v) => v.land());
+    await step;
+    drawImage.mockImplementation((el: unknown) => {
+      if (el === video) throw new Error("no pixels");
+    });
+    if (!rapid) paint();
+    const next = window.__player!.seek(0.2);
+    expect(picture.isConnected).toBe(true);
+    expect(picture.width).toBe(64);
+    expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+    drawImage.mockReset();
+    old.forEach((v) => v.land());
+    await next;
+    paint();
+    expect(drawImage).toHaveBeenCalledWith(video, 0, 0, 64, 36);
+  },
+);
+
 it("repositions a paused iOS picture after a sibling arrives during a step", async () => {
   const { old, paint, drawImage } = pausedIOSFilm(true);
   window.__player!.play();
@@ -1713,7 +1764,7 @@ it("keeps a picture on every paint through paused iOS steps in both directions",
     expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
 });
 
-it.each(["seeking", "emptied", "removal"])(
+it.each(["seeking", "emptied", "error", "removal"])(
   "releases the paused iOS picture on %s",
   async (event) => {
     const { old, paint } = pausedIOSFilm();

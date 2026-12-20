@@ -278,7 +278,7 @@ export function createPausedPictures() {
     };
     const observer = new MutationObserver(() => {
       if (!canvas) return;
-      if (!video.isConnected || !canvas.parentNode) return clear();
+      if (!video.isConnected || (!canvas.parentNode && !borrowed)) return clear();
       if (canvas.parentNode !== video.parentNode) {
         video.before(canvas);
         observeParent();
@@ -289,7 +289,11 @@ export function createPausedPictures() {
       if (frame !== undefined) cancelAnimationFrame(frame);
       frame = undefined;
     };
-    const discard = () => {
+    const clear = () => {
+      controller.abort();
+      pictures.delete(video);
+      observer.disconnect();
+      cancelCapture();
       if (!canvas) return;
       verified = false;
       remaining += canvas.width * canvas.height * 4;
@@ -299,25 +303,17 @@ export function createPausedPictures() {
       }
       canvas = null;
     };
-    const clear = () => {
-      controller.abort();
-      pictures.delete(video);
-      observer.disconnect();
-      cancelCapture();
-      discard();
-    };
     const redraw = () => {
       capturedTime = undefined;
-      if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
-        discard();
-      }
       if (!canvas) return;
       try {
         const context = canvas.getContext("2d");
         if (!context) return;
         if (verified && !canReplaceStill(video)) return;
         context.globalCompositeOperation = "copy";
-        context.drawImage(video, 0, 0);
+        if (canvas.width === video.videoWidth && canvas.height === video.videoHeight)
+          context.drawImage(video, 0, 0);
+        else context.drawImage(video, 0, 0, canvas.width, canvas.height);
         capturedTime = video.currentTime;
       } catch {
         return;
@@ -365,6 +361,7 @@ export function createPausedPictures() {
     };
     video.addEventListener("play", clear, { signal });
     video.addEventListener("emptied", clear, { signal });
+    video.addEventListener("error", clear, { signal });
     video.addEventListener(
       "seeking",
       () => {
@@ -431,7 +428,7 @@ export function createPausedPictures() {
     },
     update(videos: HTMLVideoElement[]) {
       stepping = false;
-      const visible = new Set(videos);
+      const visible = new Set(videos.filter((video) => !video.error));
       for (const [video, picture] of pictures) if (!visible.has(video)) picture.clear();
       for (const video of visible) {
         if (!pictures.has(video)) watch(video);
