@@ -175,7 +175,7 @@ function CV(opt) {
 (function () {
   const { T, GEO, CAP, CAPS, EV, CNT, IDS } = window.__CFG;
   const V = CV({ title: "27 IDENTITIES. ONE HEXAGON.", sub: "", titleSize: 50, titleY: 285, banner: { x: 0, y: 1000, w: 1080, h: 10 }, stages: [{ t0: 0, l1: "", l2: "" }], handleY: 1482, sheen: [T.h2, T.u4, T.u9, T.u10] });
-  const { RED, BLUE, PURPLE, clamp, ez, seg, lerp, txt, tw, ctx, rrect } = V;
+  const { RED, BLUE, PURPLE, clamp, ez, seg, lerp, backOut, txt, tw, ctx, rrect } = V;
   const DUR = V.DUR;
   const INK = "rgba(20,33,61,.92)", INKF = "rgba(20,33,61,.72)", LINE = "#14213D";
   const U = { upright: true, bold: true };
@@ -188,18 +188,24 @@ function CV(opt) {
   const FAMC = { R: BLUE, Q: RED, P: PURPLE, T: RED };
   const win = (t, a, b, e = 0.18) => seg(t, a, a + e) * (1 - seg(t, b - e, b));
   // ---- swarm of the 27 identities
-  const SW = IDS.map((d, n) => ({ ...d, rx: 190 + (160 * ((n * 7) % 27)) / 26, ry: 150 + (140 * ((n * 11) % 27)) / 26, ph: (2 * Math.PI * n) / 27 + 0.4, w: (n % 2 ? -1 : 1) * (1.7 + 0.5 * ((n * 5) % 4)) }));
+  const SW = IDS.map((d, n) => ({ ...d, rx: 190 + (150 * ((n * 7) % 27)) / 26, ry: 150 + (140 * ((n * 11) % 27)) / 26, ph: (2 * Math.PI * n) / 27 + 0.4, w: (n % 2 ? -1 : 1) * (2.6 + 0.7 * ((n * 5) % 4)) }));
   const S0 = 0.85, S1 = T.h2;                                     // suck-in window, ends on the word "hexagon"
   function swarm(t, a) {
     const e = ez(seg(t, S0, S1)); if (e >= 0.999 || a <= 0.003) return;
     ctx.save(); rrect(H.x, H.y, H.w, H.h, 44); ctx.clip();
     SW.forEach((s) => {
       const ang = s.ph + s.w * t + 3.2 * e * Math.sign(s.w), k = 1 - e, x = CX + s.rx * k * Math.cos(ang), y = CY + s.ry * k * Math.sin(ang);
-      const sc = 1 - 0.55 * e, al = a * (1 - seg(e, 0.7, 1)), size = 36, w = tw(s.text, size, U) + 40;
+      const sc = (1 + 0.12 * Math.sin(4 * t + s.ph)) * (1 - 0.6 * e), al = a * (1 - seg(e, 0.7, 1)), size = 44, w = tw(s.text, size, U) + 44;
       ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); ctx.globalAlpha = al; ctx.fillStyle = "rgba(255,255,255,.93)"; ctx.strokeStyle = FAMC[s.fam]; ctx.lineWidth = 4.5; ctx.shadowColor = FAMC[s.fam]; ctx.shadowBlur = 10;
-      rrect(-w / 2, -30, w, 60, 30); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0; txt(s.text, 0, 3, size, INK, al, { upright: true, bold: true, align: "center", noRec: true }); ctx.restore();
+      rrect(-w / 2, -36, w, 72, 36); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0; txt(s.text, 0, 3, size, INK, al, { upright: true, bold: true, align: "center", noRec: true }); ctx.restore();
     });
     ctx.restore();
+  }
+  function ghost27(t, a) {
+    const e = ez(seg(t, S0, S1)), sl = 1 + 0.45 * (1 - backOut(clamp(t / 0.4))), al = a * 0.5 * (1 - e) * (1 - e);
+    if (al <= 0.003) return;
+    ctx.save(); rrect(H.x, H.y, H.w, H.h, 44); ctx.clip(); ctx.translate(CX, CY); ctx.scale(sl * (1 - 0.7 * e), sl * (1 - 0.7 * e));
+    txt("27", 0, 0, 430, RED, al, { upright: true, bold: true, align: "center", noRec: true }); ctx.restore();
   }
   // ---- the hexagon
   function hexagon(t, a, hexA) {
@@ -218,7 +224,10 @@ function CV(opt) {
     const per3 = DUR / Math.round(DUR / 3), s = 6 * ((t % per3) / per3), i0 = Math.floor(s) % 6, f = s - Math.floor(s), A = PT(i0), B = PT(i0 + 1);
     ctx.save(); ctx.globalAlpha = ha; ctx.fillStyle = PURPLE; ctx.shadowColor = PURPLE; ctx.shadowBlur = 24; ctx.beginPath(); ctx.arc(lerp(A[0], B[0], f), lerp(A[1], B[1], f), 11, 0, 7); ctx.fill(); ctx.restore();
     for (let i = 0; i < 6; i++) { const [x, y] = PT(i); ctx.save(); ctx.globalAlpha = ha; ctx.fillStyle = LINE; ctx.beginPath(); ctx.arc(x, y, 12, 0, 7); ctx.fill(); ctx.restore(); }
-    for (let i = 0; i < 6; i++) { const [x, y] = PT(i, R + (i === 2 || i === 5 ? 92 : 64)); txt(NM[i], x, y, 58, SIDE[i], ha, { upright: true, bold: true, align: "center" }); }
+    for (let i = 0; i < 6; i++) {
+      const [x, y] = PT(i, R + (i === 2 || i === 5 ? 92 : 64)), q = seg(t, T.h2 + 0.1 + 0.12 * i, T.h2 + 0.4 + 0.12 * i), sc = 0.4 + 0.6 * backOut(q);
+      ctx.save(); ctx.translate(x, y); ctx.scale(sc, sc); txt(NM[i], 0, 0, 58, SIDE[i], a * q, { upright: true, bold: true, align: "center", noRec: true }); ctx.restore(); V.rec(NM[i], x, y, tw(NM[i], 58, U), 58);
+    }
   }
   function centre(t, a, hexA) {
     const ha = a * hexA;
@@ -300,8 +309,8 @@ function CV(opt) {
     ctx.save(); ctx.translate(rx - w / 2, P0.y + 62); ctx.scale(sc, sc); txt(ns, 0, 0, size, n === 27 ? RED : INK, a, { upright: true, bold: true, align: "center", noRec: true }); ctx.restore(); V.rec(ns, rx - w / 2, P0.y + 62, w, size);
   }
   function render(t, a) {
-    const hexA = 0.32 + 0.68 * ez(seg(t, S0, S1));
-    hexagon(t, a, hexA); highlights(t, a); centre(t, a, hexA); swarm(t, a); lower(t, a);
+    const hexA = 0.2 + 0.8 * ez(seg(t, S0, S1));
+    ghost27(t, a); hexagon(t, a, hexA); highlights(t, a); centre(t, a, hexA); swarm(t, a); lower(t, a);
   }
   // ---- captions
   const KEY = { "27": RED, identities: RED, hexagon: PURPLE, one: BLUE, drawing: PURPLE, multiply: BLUE, tangent: BLUE, sine: RED, product: PURPLE, times: PURPLE, over: RED, squared: RED, corners: BLUE };

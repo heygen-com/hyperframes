@@ -9,11 +9,11 @@ sched = json.loads((root / "assets" / "sched.json").read_text())
 S.init(sched["dur"], root)
 T = sched["T"]; DUR = S.DUR; CNT = sched["CNT"]; EV = sched["EV"]
 place, pluck, glass_ping, svf, hat, tick = S.place, S.pluck, S.glass_ping, S.svf_whoosh, S.hat, S.tick
-place(0.0, glass_ping(880.0, 1.0), 0.07, wet=0.25); place(0.0, pluck(440.0, 0.7), 0.045, wet=0.15)
+place(0.0, glass_ping(880.0, 1.0), 0.07, wet=0.25); place(0.0, pluck(440.0, 0.7), 0.045, wet=0.15); place(0.0, pluck(110.0, 0.6, 0.6), 0.06, wet=0.12); place(0.01, glass_ping(1760.0, 0.6), 0.04, wet=0.3)
 # hook: swarm ticks, suck-in whoosh + riser, snap on "hexagon"
 t = 0.05
 while t < 0.85:
-    place(t, tick(1200.0 + 1800.0 * (t / 0.85)), 0.014, pan=(-0.4 if int(t * 12) % 2 else 0.4), wet=0.1); t += 1 / 12.0
+    place(t, tick(1200.0 + 1800.0 * (t / 0.85)), 0.014, pan=(-0.4 if int(t * 12) % 2 else 0.4), wet=0.1); t += 1 / 18.0
 place(0.8, svf(0.95, 700.0, 5200.0, 9), 0.05, wet=0.25)
 k = int(0.9 * S.SR); tt = np.arange(k) / S.SR; fr = np.geomspace(260.0, 1100.0, k); ph = 2 * np.pi * np.cumsum(fr) / S.SR
 rise = (np.sin(ph) + 0.3 * np.sin(2 * ph)) * np.sin(np.pi * (tt / 0.9) ** 1.6 * 0.5) ** 2 * np.minimum(1, tt / 0.01); rise[-int(0.03 * S.SR):] *= np.linspace(1, 0, int(0.03 * S.SR))
