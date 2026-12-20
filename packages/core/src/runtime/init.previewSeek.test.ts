@@ -1273,7 +1273,7 @@ function pausedIOSFilm() {
   const paint = () => {
     for (let i = 0; i < 3; i++) frames.splice(0).forEach((fn) => fn(performance.now()));
   };
-  return { ...film, paint };
+  return { ...film, paint, tick: () => frames.splice(0).forEach((fn) => fn(performance.now())) };
 }
 
 it.each(["seek", "pause"])(
@@ -1303,6 +1303,44 @@ it.each(["seek", "pause"])(
     expect(document.querySelectorAll("canvas")).toHaveLength(0);
   },
 );
+
+it("keeps a picture on every paint through paused iOS steps in both directions", async () => {
+  const { old, next, paint, tick, drawImage } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const check = () => {
+    for (const { video } of old) {
+      const picture = video.previousElementSibling as HTMLCanvasElement;
+      expect(picture).toBeInstanceOf(HTMLCanvasElement);
+      expect(picture.width).toBe(64);
+    }
+  };
+  for (const time of [0.1, 0.2, 0.1]) {
+    const step = window.__player!.seek(time);
+    old.forEach(({ video }) => video.dispatchEvent(new Event("seeking")));
+    tick();
+    check();
+    old.forEach((v) => v.land());
+    await step;
+    drawImage.mockClear();
+    check();
+    for (let i = 0; i < 3; i++) {
+      tick();
+      check();
+    }
+    expect(drawImage).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  }
+  next.forEach((v) => v.presentAt(0));
+  const cut = window.__player!.seek(6);
+  next.forEach((v) => v.land());
+  await cut;
+  paint();
+  for (const { video } of old)
+    expect(video.previousElementSibling).not.toBeInstanceOf(HTMLCanvasElement);
+});
 
 it.each(["seeking", "emptied", "removal"])(
   "releases the paused iOS picture on %s",

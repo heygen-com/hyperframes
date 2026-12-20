@@ -225,54 +225,128 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   return css;
 }
 
-export function keepPausedPictures(videos: HTMLVideoElement[]): () => void {
-  const controller = new AbortController();
-  const { signal } = controller;
+export function createPausedPictures() {
+  const pictures = new Map<
+    HTMLVideoElement,
+    {
+      clear(): void;
+      refresh(): void;
+      cancelCapture(): void;
+      holding(): boolean;
+    }
+  >();
   let remaining = SURFACE_BUDGET;
-  for (const video of videos) {
+  let stepping = false;
+
+  function watch(video: HTMLVideoElement) {
+    const controller = new AbortController();
+    const { signal } = controller;
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
-    let retired = false;
     const observer = new MutationObserver(() => {
       if (canvas && video.previousElementSibling !== canvas) clear();
     });
-    const clear = () => {
-      retired = true;
-      observer.disconnect();
+    const cancelCapture = () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+    const discard = () => {
       if (!canvas) return;
+      remaining += canvas.width * canvas.height * 4;
       canvas.remove();
       canvas.width = canvas.height = 0;
       canvas = null;
     };
+    const clear = () => {
+      controller.abort();
+      pictures.delete(video);
+      observer.disconnect();
+      cancelCapture();
+      discard();
+    };
+    const redraw = () => {
+      if (canvas && (canvas.width !== video.videoWidth || canvas.height !== video.videoHeight)) {
+        discard();
+      }
+      if (canvas) {
+        // Leave the last decoded pixels in place if WebKit supplies a transparent frame.
+        try {
+          canvas.getContext("2d")?.drawImage(video, 0, 0);
+        } catch {
+          // The native picture is still in front.
+        }
+        return true;
+      }
+      return false;
+    };
+    const waiting = () => signal.aborted || stepping || video.seeking;
     const capture = () => {
       frame = undefined;
-      if (retired || !video.isConnected || !video.paused || video.seeking) return;
+      if (waiting()) return;
+      if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
+      if (!css) return clear();
+      if (redraw()) return;
       const bytes = video.videoWidth * video.videoHeight * 4;
-      if (!css || bytes > remaining) return;
+      if (bytes > remaining) return clear();
       canvas = drawNativeFrame(video, false);
       if (!canvas) return;
       remaining -= bytes;
       markFrameCanvas(canvas);
       positionFrame(video, canvas, css);
       observer.observe(video.parentNode!, { childList: true });
-      video.addEventListener("seeking", clear, { signal });
     };
     const schedule = () => {
-      if (retired || canvas || frame !== undefined || video.seeking || video.readyState < 2) return;
+      if (waiting() || frame !== undefined || video.readyState < 2) return;
       frame = requestAnimationFrame(() => {
         frame = requestAnimationFrame(capture);
       });
     };
-    signal.addEventListener("abort", clear, { once: true });
+    const refresh = () => {
+      if (canvas) {
+        const css = opaqueSnapshotStyle(video);
+        if (!css || video.previousElementSibling !== canvas) return clear();
+        positionFrame(video, canvas, css);
+      }
+      schedule();
+    };
     video.addEventListener("play", clear, { signal });
     video.addEventListener("emptied", clear, { signal });
+    video.addEventListener(
+      "seeking",
+      () => {
+        if (!stepping && canvas) clear();
+      },
+      { signal },
+    );
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
-    schedule();
+    pictures.set(video, { clear, refresh, cancelCapture, holding: () => !!canvas });
   }
-  return () => controller.abort();
+  return {
+    beginSeek() {
+      // A paused step can leave the native layer empty even after seeked.
+      // Keep its backing through commit and restart the two-paint wait there.
+      stepping = true;
+      for (const picture of pictures.values()) picture.cancelCapture();
+    },
+    holding(video: HTMLVideoElement) {
+      return pictures.get(video)?.holding();
+    },
+    update(videos: HTMLVideoElement[]) {
+      stepping = false;
+      const visible = new Set(videos);
+      for (const [video, picture] of pictures) if (!visible.has(video)) picture.clear();
+      for (const video of visible) {
+        if (!pictures.has(video)) watch(video);
+        pictures.get(video)?.refresh();
+      }
+    },
+    clear() {
+      stepping = false;
+      for (const picture of pictures.values()) picture.clear();
+    },
+  };
 }
 
 type ReusablePresentation = { entry: Presented; context: CanvasRenderingContext2D };
