@@ -1445,6 +1445,48 @@ it.each([false, true])(
   },
 );
 
+it("refreshes both verified iOS pictures when no staging surface fits", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  for (const { video } of old)
+    Object.defineProperties(video, {
+      videoWidth: { value: 4096, configurable: true },
+      videoHeight: { value: 4096, configurable: true },
+    });
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const first = window.__player!.seek(0.1);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  old.forEach((v) => v.land());
+  await first;
+  drawImage.mockClear();
+  paint();
+  for (const { video } of old) expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+  const next = window.__player!.seek(0.2);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  old.forEach((v) => v.land());
+  await next;
+});
+
+it("retires verified iOS pictures when a transparent center has visible edges", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const first = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await first;
+  const context = document.createElement("canvas").getContext("2d")!;
+  vi.mocked(context.getImageData).mockImplementation(
+    (_x, _y, w) => ({ data: [0, 0, 0, w > 1 ? 255 : 0] }) as unknown as ImageData,
+  );
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+});
+
 it("recovers an empty cached iOS picture once the video becomes readable", async () => {
   const { old, paint } = pausedIOSFilm(true);
   window.__player!.play();
@@ -1483,7 +1525,15 @@ it("keeps verified pixels through a blank WebKit draw on a rapid step", async ()
     }),
   });
   vi.mocked(context.getImageData).mockImplementation(
-    (_x, _y, w) => ({ data: [0, 0, 0, w === 8 ? 255 : 0] }) as unknown as ImageData,
+    (_x, _y, w) =>
+      ({
+        data: [
+          0,
+          0,
+          0,
+          w === 8 && drawImage.mock.lastCall?.[0] instanceof HTMLVideoElement ? 255 : 0,
+        ],
+      }) as unknown as ImageData,
   );
   drawImage.mockClear();
   const next = window.__player!.seek(0.2);
