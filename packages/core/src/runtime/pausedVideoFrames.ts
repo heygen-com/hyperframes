@@ -386,7 +386,7 @@ export function createPausedPictures() {
       markFrameCanvas(canvas);
       position(canvas, css);
     };
-    const capture = () => {
+    const capture = (verify?: boolean) => {
       waitingForSpace.delete(capture);
       frame = undefined;
       if (waiting() || !hasFrame(video)) return;
@@ -394,17 +394,17 @@ export function createPausedPictures() {
       if (!video.isConnected || !video.paused) return clear();
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
-      redraw();
+      redraw(verify);
       if (signal.aborted) return;
       if (canvas) return position(canvas, css);
       mount(css);
     };
+    const needsRetry = () => canvas && capturedTime === undefined && !waiting();
     const settle = (retry: boolean) => {
       const available = remaining;
-      capture();
+      capture(!retry && sourceFactsOf(video)?.hasAlpha !== false ? false : undefined);
       if (remaining > available) for (const ready of [...waitingForSpace]) ready();
-      if (retry && canvas && capturedTime === undefined && !waiting())
-        frame = requestAnimationFrame(() => settle(false));
+      if (retry && needsRetry()) frame = requestAnimationFrame(() => settle(false));
     };
     const schedule = () => {
       if (waiting() || frame !== undefined || video.readyState < 2) return;
@@ -479,7 +479,12 @@ export function createPausedPictures() {
       };
     };
     const stopPending = () => {
-      if (settlingTime !== undefined || video.seeking) clear();
+      if (
+        settlingTime !== undefined ||
+        video.seeking ||
+        (frame !== undefined && capturedTime === undefined)
+      )
+        clear();
     };
     pictures.set(video, { clear, refresh, beginSeek, borrow, stopPending });
   }

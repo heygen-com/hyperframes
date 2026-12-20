@@ -1338,7 +1338,7 @@ function pixelFilm() {
   };
 }
 
-it.each(["blank", "readback"])(
+it.each(["blank", "readback", "transparent"])(
   "recovers from delayed %s failure without another seek",
   async (failure) => {
     const { old, paint, tick, pixel, blank, failRead } = pixelFilm();
@@ -1348,14 +1348,15 @@ it.each(["blank", "readback"])(
     const first = window.__player!.seek(0.1);
     old.forEach((v) => v.land());
     await first;
-    if (failure === "blank") blank(true);
+    if (failure !== "readback") blank(true);
     else failRead();
     tick();
     tick();
     expect(pixel(video)).toBe(previous);
-    blank(false);
+    blank(failure === "transparent");
     tick();
-    expect(pixel(video)).toBeCloseTo(0.1);
+    if (failure === "transparent") expect(pixel(video)).toBeUndefined();
+    else expect(pixel(video)).toBeCloseTo(0.1);
   },
 );
 
@@ -1507,16 +1508,23 @@ it.each([
   },
 );
 
-it.each([false, true])(
+it.each([false, true, "retry"])(
   "retires late iOS recovery if stop-media follows timeout (landed %s)",
   async (landed) => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    const { old, paint, drawImage } = pausedIOSFilm();
+    const { old, paint, tick, drawImage } = pausedIOSFilm(true);
     pauseFilm(old, paint);
     const step = window.__player!.seek(0.1);
     await vi.advanceTimersByTimeAsync(5100);
     await step;
     if (landed) old.forEach((v) => v.land());
+    if (landed === "retry") {
+      drawImage.mockImplementation(() => {
+        throw new Error("failed capture");
+      });
+      tick();
+      tick();
+    }
     window.dispatchEvent(
       new MessageEvent("message", {
         source: window.parent,
