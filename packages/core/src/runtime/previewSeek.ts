@@ -1,5 +1,7 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
 import { isUnplayable, mediaSourceTimeAt } from "./media";
+import { hasKeptSeek } from "./mediaClock";
+import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
 import { isVideoElement } from "./domRealm";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
@@ -11,9 +13,21 @@ import {
   type PreparedPausedVideoFrames,
 } from "./pausedVideoFrames";
 
+function waitingForFirstPicture(el: HTMLMediaElement): boolean {
+  return (
+    hasKeptSeek(el) &&
+    el.readyState === el.HAVE_METADATA &&
+    el.networkState === el.NETWORK_IDLE &&
+    el.paused &&
+    !el.seeking &&
+    !el.error &&
+    el.isConnected
+  );
+}
+
 const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
-const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
+const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "suspend", "error"] as const;
 
 const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
 const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
@@ -114,6 +128,7 @@ export function createPreviewSeek(host: SeekHost) {
     native: boolean;
     settled: boolean;
     seekMode: "drag" | "commit";
+    reloaded?: WeakSet<HTMLMediaElement>;
     deadline?: ReturnType<typeof wallSetTimeout>;
     decoderRelease?: Promise<void> | null;
     force: () => void;
@@ -290,9 +305,29 @@ export function createPreviewSeek(host: SeekHost) {
         request.force();
       }
     };
+    const wakeIdleVideos = (current: RuntimeMediaClip[]) => {
+      // iOS can stop at metadata even with preload=auto. The seek waits for loadeddata,
+      // so restart only an idle fetch, once even if load() sends metadata and suspend again.
+      for (const { el } of current) {
+        if (
+          waitingForFirstPicture(el) &&
+          !host.frames?.skipped?.(el) &&
+          !request.reloaded?.has(el)
+        ) {
+          (request.reloaded ??= new WeakSet()).add(el);
+          runtimeLoad(el);
+        }
+      }
+    };
     const check = () => {
       if (preparing || !live()) return;
-      if (frame ? host.scenesReadyAt(time) : ready(host.clipsAt(time), time)) finish();
+      if (frame) {
+        if (host.scenesReadyAt(time)) finish();
+        return;
+      }
+      const current = host.clipsAt(time);
+      if (ready(current, time)) return finish();
+      wakeIdleVideos(current);
     };
     const native = () => {
       if (!live() || nativePhase) return;

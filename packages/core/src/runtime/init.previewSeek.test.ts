@@ -1081,6 +1081,32 @@ it("keeps the native-only complete picture when Play interrupts an unresolved sc
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
 
+it("wakes an idle iOS video at metadata for a paused seek to the last frame", async () => {
+  const { next } = safariPlayerFilm(true);
+  const idle = next[0]!;
+  const loading = next[1]!;
+  for (const clip of next) clip.metadataAt(0);
+  Object.defineProperty(idle.video, "networkState", { value: 1 });
+  const seek = window.__player!.seek(10);
+  expect(idle.seeks).toEqual([]);
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  expect(loading.video.load).not.toHaveBeenCalled();
+  Object.defineProperty(loading.video, "networkState", { value: 1 });
+  loading.video.dispatchEvent(new Event("suspend"));
+  expect(loading.video.load).toHaveBeenCalledTimes(1);
+  idle.reload();
+  idle.video.dispatchEvent(new Event("suspend"));
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  for (const clip of next) {
+    clip.presentAt(0);
+    clip.video.dispatchEvent(new Event("loadeddata"));
+    expect(clip.seeks.at(-1)).toBeCloseTo(5);
+    clip.land();
+  }
+  await seek;
+  expect(window.__player!.getTime()).toBe(10);
+});
+
 function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
     (ios ? "iPhone " : "") + "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
