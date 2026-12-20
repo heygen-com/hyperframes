@@ -1,5 +1,6 @@
 /** How far a mover's own paint reaches past its box: shadows, glows, outlines and filters. */
 
+import { graphicScreenMatrix, invert, multiply } from "./pose";
 import type { Mover } from "./mover";
 import { isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 
@@ -75,10 +76,14 @@ function markerReach(el: Element, css: string, stroke: number): number {
   return Math.hypot(width, height) * unit || 0;
 }
 
+function isFilter(el: Element | null): el is SVGFilterElement {
+  return el?.localName === "filter" && "filterUnits" in el;
+}
+
 function filterRegion(el: SVGGraphicsElement, css: string): number {
   const filter = reference(el, css);
-  if (!filter || filter.localName !== "filter" || !("filterUnits" in filter)) return 0;
-  const { x, y, width, height } = filter as SVGFilterElement;
+  if (!isFilter(filter) || /^hf-mb-\d+$/.test(filter.id)) return 0;
+  const { x, y, width, height } = filter;
   const box = el.getBBox();
   const relative = filter.getAttribute("filterUnits") !== "userSpaceOnUse";
   const extent = ({ baseVal }: SVGAnimatedLength, size: number) => {
@@ -100,6 +105,8 @@ function filterRegion(el: SVGGraphicsElement, css: string): number {
 }
 
 function graphicReach(el: SVGGraphicsElement, cs: CSSStyleDeclaration): number {
+  // The instance tree of <use> is closed. Its paint can differ from the source symbol.
+  if (el.localName === "use") return MAX_PAD;
   const stroke = parseFloat(cs.strokeWidth) || 0;
   const join = cs.strokeLinejoin === "miter" ? Math.max(1, parseFloat(cs.strokeMiterlimit) / 2) : 1;
   return Math.max(
@@ -126,13 +133,24 @@ function nodeReach(el: Element): number {
 
 /** Px the mover's ink extends beyond its box in its own space, from it and its first descendants. */
 export function inkPad(el: Mover): number {
-  const svg = isSvgGraphicsElement(el);
+  const screen = isSvgGraphicsElement(el) && graphicScreenMatrix(el);
+  const local = screen && invert(screen);
   let reach = nodeReach(el);
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
-  for (let n = 0; n < NODE_LIMIT && walker.nextNode(); n++) {
+  for (let n = 0; reach < MAX_PAD && n < NODE_LIMIT && walker.nextNode(); n++) {
     const node = walker.currentNode;
-    if (isHtmlElement(node) || (svg && isSvgGraphicsElement(node)))
-      reach = Math.max(reach, nodeReach(node));
+    if (isHtmlElement(node)) reach = Math.max(reach, nodeReach(node));
+    if (local && isSvgGraphicsElement(node)) {
+      const paint = nodeReach(node);
+      const child = paint && node.getScreenCTM();
+      if (!child) continue;
+      // Map the child's square of ink padding into the mover's local coordinates.
+      const { a, b, c, d } = multiply(local, child);
+      reach = Math.max(
+        reach,
+        paint * Math.max(1, Math.abs(a) + Math.abs(c), Math.abs(b) + Math.abs(d)),
+      );
+    }
   }
   return Math.min(MAX_PAD, Math.ceil(reach));
 }

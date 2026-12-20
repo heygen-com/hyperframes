@@ -287,9 +287,9 @@ export function createPoseReader(scene: HTMLElement, dynamic: ReadonlySet<Elemen
   };
 }
 
-function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
+export function graphicScreenMatrix(el: SVGGraphicsElement): DOMMatrix | null {
   let m = el.getScreenCTM();
-  if (!m) return IDENTITY;
+  if (!m) return null;
   // The outer SVG filter works in CSS pixels. Undo the viewBox mapping only there.
   if (!el.ownerSVGElement) {
     const viewport = el.getCTM();
@@ -301,6 +301,12 @@ function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
       -el.clientTop - parseFloat(cs.paddingTop),
     );
   }
+  return m;
+}
+
+function graphicPose(el: SVGGraphicsElement, scene: HTMLElement): Affine {
+  const m = graphicScreenMatrix(el);
+  if (!m) return IDENTITY;
   const rect = scene.getBoundingClientRect();
   const sx = rect.width ? scene.offsetWidth / rect.width : 1;
   const sy = rect.height ? scene.offsetHeight / rect.height : 1;

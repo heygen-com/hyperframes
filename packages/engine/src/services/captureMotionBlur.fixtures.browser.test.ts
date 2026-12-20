@@ -126,6 +126,20 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 175,
         },
         {
+          name: "scaled stroke",
+          extra:
+            '<svg width="480" height="180"><g id="move"><path transform="scale(8)" d="M2 10 H18" stroke="white" stroke-width="6" stroke-linejoin="round"/></g></svg>',
+          x: 240,
+          y: 60,
+        },
+        {
+          name: "symbol stroke",
+          extra:
+            '<svg width="480" height="180"><defs><symbol id="icon"><path d="M16 80 H144" stroke="white" stroke-width="48"/></symbol></defs><use id="move" href="#icon"/></svg>',
+          x: 240,
+          y: 60,
+        },
+        {
           name: "marker",
           extra:
             '<svg width="480" height="180"><defs><marker id="arrow" markerWidth="20" markerHeight="20" refX="10" refY="10"><rect width="20" height="20" fill="white"/></marker></defs><path id="move" d="M10 80 H100" stroke="white" stroke-width="2" marker-end="url(#arrow)"/></svg>',
@@ -165,6 +179,8 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
         const page = await openFixture(browser, f.html("on", tier), 1, size);
         try {
           const frame = await captureFrame(page, 1);
+          const report = await page.evaluate(() => (window as BlurWindow).__hfMotionBlur?.report());
+          expect.soft(report?.tier, name).toBe(tier);
           expect.soft(frame.data[(y * frame.width + x) * 4], name).toBeGreaterThan(35);
         } finally {
           await page.close();

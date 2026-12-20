@@ -158,6 +158,8 @@ function seesThrough(el: Mover, scene: Element, hasAlpha: Map<Bitmap, boolean>):
 
 function transparentRect(cs: CSSStyleDeclaration): boolean {
   return (
+    parseFloat(cs.getPropertyValue("rx")) > 0 ||
+    parseFloat(cs.getPropertyValue("ry")) > 0 ||
     cs.fill === "none" ||
     cs.fill.startsWith("url(") ||
     alphaOf(cs.fill) * parseFloat(cs.fillOpacity) < 0.99 ||
