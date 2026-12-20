@@ -1344,6 +1344,8 @@ it("keeps watching a paused iOS picture after a slow step times out", async () =
   await vi.advanceTimersByTimeAsync(5100);
   await step;
   expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  old.forEach(({ video }) => video.dispatchEvent(new Event("seeking")));
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
   const drawn: [HTMLVideoElement, number][] = [];
   drawImage.mockImplementation((video: HTMLVideoElement) => drawn.push([video, video.currentTime]));
   old.forEach((v) => v.land());
@@ -1404,25 +1406,54 @@ it("keeps the verified seek hold if the outgoing iOS video unloads", async () =>
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
 
-it("does not hide native video behind an old iOS picture after a failed redraw", async () => {
-  const { old, paint, drawImage } = pausedIOSFilm(true);
+it("skips readback for foreign iOS videos without crossorigin", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  for (const { video } of old)
+    Object.defineProperty(video, "currentSrc", {
+      configurable: true,
+      value: "https://other.example/clip.mp4",
+    });
   window.__player!.play();
   window.__player!.pause();
   old.forEach((v) => v.land());
   paint();
+  const context = document.createElement("canvas").getContext("2d")!;
+  vi.mocked(context.getImageData).mockClear();
   const step = window.__player!.seek(0.1);
+  expect(context.getImageData).not.toHaveBeenCalled();
+  for (const { video } of old) expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
   old.forEach((v) => v.land());
   await step;
-  drawImage.mockImplementationOnce(() => {
-    throw new Error("no frame");
-  });
-  paint();
-  const next = window.__player!.seek(0.2);
-  expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(false);
-  expect(old[1]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
-  old.forEach((v) => v.land());
-  await next;
 });
+
+it.each([true, false])(
+  "retries a failed iOS redraw and hides native video only on success (%s)",
+  async (recovers) => {
+    const { old, paint, drawImage } = pausedIOSFilm(true);
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const step = window.__player!.seek(0.1);
+    old.forEach((v) => v.land());
+    await step;
+    drawImage.mockImplementationOnce(() => {
+      throw new Error("no frame");
+    });
+    paint();
+    drawImage.mockClear();
+    if (!recovers)
+      drawImage.mockImplementationOnce(() => {
+        throw new Error("still no frame");
+      });
+    const next = window.__player!.seek(0.2);
+    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0);
+    expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(recovers);
+    expect(old[1]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
+    old.forEach((v) => v.land());
+    await next;
+  },
+);
 
 it("holds both paused iOS videos through a retarget and refreshes their position", async () => {
   const { old, paint, tick, drawImage } = pausedIOSFilm(true);

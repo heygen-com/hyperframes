@@ -77,15 +77,17 @@ export function getPausedExternalVideoFrame(video: HTMLVideoElement): VideoFrame
   return entry.gpuFrame;
 }
 
+function canVerifyStill(video: HTMLVideoElement): boolean {
+  return (
+    video.hasAttribute("crossorigin") ||
+    !/^https?:/.test(video.currentSrc) ||
+    new URL(video.currentSrc).origin === window.origin
+  );
+}
+
 export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElement | null {
   const verifyWebKitStill = isWebKit();
-  if (
-    verifyWebKitStill &&
-    !video.hasAttribute("crossorigin") &&
-    /^https?:/.test(video.currentSrc)
-  ) {
-    if (new URL(video.currentSrc).origin !== window.origin) return null;
-  }
+  if (verifyWebKitStill && !canVerifyStill(video)) return null;
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
@@ -257,6 +259,7 @@ export function createPausedPictures() {
     let canvas: HTMLCanvasElement | null = null;
     let borrowed = false;
     let capturedTime: number | undefined;
+    let settlingTime: number | undefined;
     const observer = new MutationObserver(() => {
       if (
         canvas &&
@@ -327,6 +330,7 @@ export function createPausedPictures() {
       });
     };
     const refresh = () => {
+      settlingTime = video.seeking ? video.currentTime : undefined;
       if (canvas) {
         const css = opaqueSnapshotStyle(video);
         if (!css || !video.isConnected) return clear();
@@ -339,19 +343,32 @@ export function createPausedPictures() {
     video.addEventListener(
       "seeking",
       () => {
-        if (!stepping && canvas) clear();
+        if (!stepping && canvas && settlingTime !== video.currentTime) clear();
       },
       { signal },
     );
-    video.addEventListener("seeked", schedule, { signal });
+    video.addEventListener(
+      "seeked",
+      () => {
+        settlingTime = undefined;
+        schedule();
+      },
+      { signal },
+    );
     video.addEventListener("loadeddata", schedule, { signal });
     const beginSeek = () => {
-      if (frame !== undefined && hasFrame(video) && !video.seeking) redraw();
+      if (
+        !borrowed &&
+        (frame !== undefined || capturedTime !== video.currentTime) &&
+        hasFrame(video) &&
+        !video.seeking
+      )
+        redraw();
       cancelCapture();
     };
     const borrow = () => {
       if (!canvas || video.previousElementSibling !== canvas) return;
-      if (capturedTime !== video.currentTime) return null;
+      if (capturedTime !== video.currentTime || !canVerifyStill(video)) return null;
       const held = canvas;
       try {
         if (!held.getContext("2d")?.getImageData(held.width >> 1, held.height >> 1, 1, 1).data[3])
