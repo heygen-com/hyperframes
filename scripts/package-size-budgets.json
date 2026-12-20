@@ -20,7 +20,7 @@
     "unpacked": 181497
   },
   "@hyperframes/inspector": {
-    "packed": 807206,
+    "packed": 857000,
     "unpacked": 3120000
   },
   "@hyperframes/lint": {
@@ -29,7 +29,7 @@
   },
   "@hyperframes/parsers": {
     "packed": 262500,
-    "unpacked": 1080000
+    "unpacked": 1152532
   },
   "@hyperframes/player": {
     "packed": 572854,

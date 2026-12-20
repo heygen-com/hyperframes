@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/player",
-  "version": "0.10.50",
+  "version": "0.10.56",
   "description": "Embeddable web component for HyperFrames compositions",
   "repository": {
     "type": "git",
@@ -41,6 +41,7 @@
     "test:browser-sealed-media": "bun run tests/browser/sealed-media.ts && bun run tests/browser/sealed-media-table.ts",
     "test:browser-sealed-runtime": "bun run tests/browser/sealed-runtime.ts && bun run tests/browser/sealed-preview-error.ts",
     "test:browser-raster": "bun run tests/browser/preview-raster-size.ts",
+    "test:browser-video-return": "bun run tests/browser/video-return.ts",
     "test:browser-box": "bun run tests/browser/player-box.ts",
     "test:browser-sealed-audio": "bun run tests/browser/sealed-audio.ts",
     "perf": "bun run tests/perf/index.ts",

@@ -273,49 +273,75 @@ function toKebab(prop: string): string {
   return prop.replace(/([A-Z])/g, (c) => `-${c.toLowerCase()}`);
 }
 
-/** Parse style attribute string → camelCase map (custom props kept as-is). */
-interface StyleDeclarationScan {
-  depth: number;
-  quote: "'" | '"' | null;
-  skip: boolean;
+const blockEnd = new Map([
+  ["(", ")"],
+  ["[", "]"],
+  ["{", "}"],
+]);
+
+// The /* in url(/assets/*icon.svg) belongs to the path.
+function startsRawUrl(style: string, i: number): boolean {
+  if (style[i] !== "(" || style.slice(i - 3, i).toLowerCase() !== "url") return false;
+  if (/[#@\w\u0080-\uFFFF-]/.test(style[i - 4] ?? "")) return false;
+  let next = i + 1;
+  while (/[ \t\n\r\f]/.test(style[next] ?? "")) next++;
+  return style[next] !== "'" && style[next] !== '"';
 }
 
-function advanceStyleDeclarationScan(scan: StyleDeclarationScan, ch: string, next: string): void {
-  if (ch === "\\" && next) {
-    scan.skip = true;
-    return;
+// An unescaped newline ends a CSS string and can expose another declaration.
+function tokenEnd(style: string, start: number, end: string): number {
+  for (let i = start + 1; i < style.length; i++) {
+    const ch = style[i] ?? "";
+    if (ch === end || (end !== ")" && /[\r\n\f]/.test(ch))) return i;
+    if (ch === "\\") i += style.startsWith("\r\n", i + 1) ? 2 : 1;
   }
-  if (scan.quote) {
-    if (ch === scan.quote) scan.quote = null;
-    return;
-  }
-  if (ch === "'" || ch === '"') {
-    scan.quote = ch;
-    return;
-  }
-  if (ch === "(") scan.depth++;
-  else if (ch === ")") scan.depth = Math.max(0, scan.depth - 1);
+  return style.length;
+}
+
+function styleTokenEnd(style: string, i: number): number {
+  const ch = style[i] ?? "";
+  if (ch === "\\") return i + 1;
+  if (ch === "'" || ch === '"') return tokenEnd(style, i, ch);
+  if (startsRawUrl(style, i)) return tokenEnd(style, i, ")");
+  if (!style.startsWith("/*", i)) return i;
+  const end = style.indexOf("*/", i + 2);
+  return end < 0 ? style.length : end + 1;
 }
 
 function splitStyleDeclarations(style: string): string[] {
   const declarations: string[] = [];
-  const scan: StyleDeclarationScan = { depth: 0, quote: null, skip: false };
+  const closers: string[] = [];
   let start = 0;
   for (let i = 0; i < style.length; i++) {
-    if (scan.skip) {
-      scan.skip = false;
+    const end = styleTokenEnd(style, i);
+    if (end !== i) {
+      i = end;
       continue;
     }
     const ch = style[i] ?? "";
-    if (ch === ";" && scan.depth === 0 && scan.quote === null) {
+    const closer = blockEnd.get(ch);
+    if (closer) closers.push(closer);
+    else if (ch === closers.at(-1)) closers.pop();
+    else if (ch === ";" && closers.length === 0) {
       declarations.push(style.slice(start, i));
       start = i + 1;
-    } else {
-      advanceStyleDeclarationScan(scan, ch, style[i + 1] ?? "");
     }
   }
   declarations.push(style.slice(start));
   return declarations;
+}
+
+export function keepsVariableStyleBoundary(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
+// "one; display: none" adds a declaration and "Don't stop" consumes the next one.
+export function variableCssValue(value: string | number | boolean | null): string | null {
+  if (typeof value !== "string") return value === null ? null : String(value);
+  if (/[;{}[\]\\\r\n\f]|\/\*/.test(value)) return null;
+  if (/url\([ \t]*[^ \t'")][^)]*['"]/i.test(value)) return null;
+  return keepsVariableStyleBoundary(value) ? value : null;
 }
 
 function parseStyleAttr(styleAttr: string): Record<string, string> {
@@ -324,18 +350,37 @@ function parseStyleAttr(styleAttr: string): Record<string, string> {
     const idx = decl.indexOf(":");
     if (idx === -1) continue;
     const rawProp = decl.slice(0, idx).trim();
-    const value = decl.slice(idx + 1).trim();
+    const raw = decl.slice(idx + 1).trimStart();
+    const trimmed = raw.trimEnd();
+    const value = raw === trimmed || keepsStyleSeparator(trimmed) ? trimmed : raw;
     if (!rawProp) continue;
     result[toCamel(rawProp)] = value;
   }
   return result;
 }
 
+// Undo tracks one property per patch. A second declaration would survive it.
+export function isSingleStyleEntry(prop: string, value: string | null): boolean {
+  if (!/^[\w\u0080-\uFFFF-]+$/.test(prop) || prop.trim() !== prop) return false;
+  if (value === null) return true;
+  if (typeof value !== "string") return false;
+  // Escaped function names can turn a normal block into a raw URL.
+  if (/\\(?:[\da-f]{1,6}\s?|.)[\w-]*\(/i.test(value)) return false;
+  const trimmed = value.trim();
+  return keepsStyleSeparator(value) && (trimmed === value || keepsStyleSeparator(trimmed));
+}
+
+function keepsStyleSeparator(value: string): boolean {
+  const parts = splitStyleDeclarations(value + ";");
+  return parts.length === 2 && parts[0] === value;
+}
+
 /** Serialize camelCase style map → style attribute string. */
 function serializeStyleAttr(styles: Record<string, string>): string {
-  return Object.entries(styles)
-    .map(([k, v]) => `${toKebab(k)}: ${v}`)
-    .join("; ");
+  const entries = Object.entries(styles);
+  const trailing = entries.findIndex(([, value]) => !keepsStyleSeparator(value));
+  if (trailing !== -1) entries.push(...entries.splice(trailing, 1));
+  return entries.map(([k, v]) => `${toKebab(k)}: ${v}`).join("; ");
 }
 
 export function getElementStyles(el: Element): Record<string, string> {

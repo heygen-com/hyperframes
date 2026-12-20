@@ -9,6 +9,147 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.56"
+  description="Released - 2026-12-20"
+  tags={["Release", "Core", "Studio Server"]}
+>
+On iOS, the picture stays visible as you step through a paused clip and when playback ends.
+
+## Fixes
+
+- **Core:** Keep the current frame visible on iOS until the next or previous frame is ready ([14c2fe8afd](https://github.com/heygen-com/hyperframes/commit/14c2fe8afdcccb983931e715e537f392cc127f9b), [#10535](https://github.com/heygen-com/hyperframes/pull/10535)).
+- **Studio Server:** Record external edits in project history after you replace a project folder and when you run Studio with Vite ([0d3311732f](https://github.com/heygen-com/hyperframes/commit/0d3311732fed7533ec5594e64daf9b20efc52fae), [#10537](https://github.com/heygen-com/hyperframes/pull/10537)).
+- **Core:** Apply motion blur to moving inline SVG graphics when motion blur is enabled ([6979e749d7](https://github.com/heygen-com/hyperframes/commit/6979e749d7ad8fc1bd45819f3c3afbaf20badd39), [#10532](https://github.com/heygen-com/hyperframes/pull/10532)).
+- **Core:** Keep the last frame visible when playback ends on iOS ([d48f4622f2](https://github.com/heygen-com/hyperframes/commit/d48f4622f22542a1f20e76ad808de9d431f65e45), [#10531](https://github.com/heygen-com/hyperframes/pull/10531)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.55...v0.10.56).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.55"
+  description="Released - 2026-12-20"
+  tags={["Release", "Core", "SDK", "CLI"]}
+>
+On iOS, paused videos could go blank after you scrubbed or switched apps. The player now keeps a copy of the paused frame behind the video.
+
+## Fixes
+
+- On iOS, the player keeps a paused video frame visible when WebKit stops drawing it after a seek or an app switch ([7733ec53f0](https://github.com/heygen-com/hyperframes/commit/7733ec53f0abf7130a5a2bcdf7fcb3fe07b6a462)).
+- Auto groups preset captions into one clip on the timeline ([056901199b](https://github.com/heygen-com/hyperframes/commit/056901199b77ad99387606b2bc94cd01ca0941c8)).
+- Snapshots now match the fonts in rendered videos when a project uses generic font families ([cb9a2f5097](https://github.com/heygen-com/hyperframes/commit/cb9a2f5097ebb545ec6f5f75d1f5296978c5c8bc)).
+- The SDK preserves trailing escapes in saved CSS values when you edit inline styles ([de739366da](https://github.com/heygen-com/hyperframes/commit/de739366dabfc51f20c199a6acead8c29080d1b2)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.54...v0.10.55).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.54"
+  description="Released - 2026-12-19"
+  tags={["Release", "Player", "SDK", "CLI"]}
+>
+Repeated snapshots start faster, and the player keeps the picture visible when you seek back to a clip. This release includes the changes from v0.10.53, which did not reach npm.
+
+## Features
+
+- The producer reports when a rendered video is one frame short ([59f0388f57](https://github.com/heygen-com/hyperframes/commit/59f0388f573eba910c8e624174395651c2cc64b7)).
+
+## Fixes
+
+- Hidden clips stay silent when the player takes over audio playback from the browser ([8817707304](https://github.com/heygen-com/hyperframes/commit/88177073041c115cf61ee4cd93a26ef55df75c66)).
+- On WebKit, the player keeps the video visible if seeking while paused produces an empty preview frame ([538782bcee](https://github.com/heygen-com/hyperframes/commit/538782bcee64bc12ba8e06ca9f1a852b87666fce)).
+- When Auto requires sign-in and you used an API key, the CLI tells you to run `hyperframes auth login` ([588a02df7d](https://github.com/heygen-com/hyperframes/commit/588a02df7d350c4d61b9b38cae8fcef0ff1130de)).
+- When you seek back to a clip or replay a film, the player keeps the last picture visible until the video is ready ([cf5707f6d4](https://github.com/heygen-com/hyperframes/commit/cf5707f6d4964de7b55d8e87806265c673f34632)).
+- Semicolons in variable text no longer change styles on the root element ([6a8ce06310](https://github.com/heygen-com/hyperframes/commit/6a8ce06310cd30d392000195d1c163d8fa3ffc26)).
+- The SDK rejects style edits that would leave extra styles behind after undo ([8eecb402a5](https://github.com/heygen-com/hyperframes/commit/8eecb402a501ffc7d9c77888d7678f806311f9c1)).
+- The timeline now recognizes captions created by Auto’s style feature as captions ([2f7e583348](https://github.com/heygen-com/hyperframes/commit/2f7e58334859a5874d623cbc0a520761c40d85ad)).
+- You can use `render --start` without specifying `--end` ([61c291813b](https://github.com/heygen-com/hyperframes/commit/61c291813bced11226577abcc6946e4118614b74)).
+- The CLI saves the result of a paid HeyGen job even if it cannot write the log entry ([44b6efdabd](https://github.com/heygen-com/hyperframes/commit/44b6efdabdaf4c536860676eb99a8e7298fff5e8)).
+- Videos set to autoplay now start when you reach their slide ([0637709ee4](https://github.com/heygen-com/hyperframes/commit/0637709ee4c732022679be1b4e98582221dac3db)).
+
+## Performance
+
+- Repeated snapshots in the same folder can reuse a running process, so you spend less time waiting for Chrome to start ([e5a63ffea7](https://github.com/heygen-com/hyperframes/commit/e5a63ffea7852dade8efb4f75e974b1546638846)).
+- The engine reuses its Chrome check while the files stay unchanged ([b596b82d5d](https://github.com/heygen-com/hyperframes/commit/b596b82d5db6f94dd1c79b4eae13be698678d57d)).
+- On iPhone, scrubbing follows your finger without flashing black ([0191c153aa](https://github.com/heygen-com/hyperframes/commit/0191c153aaab6cdffe7fed16f733fa6826879488)).
+
+## Internal
+
+- The Studio test for undo in an idle tab now waits for its history to load ([475d6cb095](https://github.com/heygen-com/hyperframes/commit/475d6cb095544917c1ee6d0ab20c71a96581f765)).
+- The CLI upload test now allows for slower machines ([2fcf3e3907](https://github.com/heygen-com/hyperframes/commit/2fcf3e3907373fdfa05b2e9e1737cb95e2bbd552)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.52...v0.10.54).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.53 (not published)"
+  description="Not published"
+  tags={["Release"]}
+>
+Not published. Its changes ship in v0.10.54.
+</Update>
+
+<Update
+  label="HyperFrames v0.10.52"
+  description="Released - 2026-12-19"
+  tags={["Release", "Player", "CLI", "Studio"]}
+>
+Films play inside the page on iPhone, instead of opening a black full screen.
+
+## Fixes
+- On iPhone, pressing play on a film plays it inside the page. Before, a black full screen could open over the page ([ac5d0e45b7](https://github.com/heygen-com/hyperframes/commit/ac5d0e45b7f17b723c753d292251d93a571c4a32)).
+- A film whose first clip is trimmed at its start opens on the trimmed picture. Before, Chrome could show the start of the clip's file until you pressed play ([457b80b192](https://github.com/heygen-com/hyperframes/commit/457b80b192730831b4168c23a818ff2840c07e65)).
+- Moving or trimming a clip in Studio moves its animations in two more cases: next to a scene written in the same file, and without an `id` ([0d3239fdf4](https://github.com/heygen-com/hyperframes/commit/0d3239fdf425db480003702badee04cf60bb3897)).
+- Trimming the start of a clip with a speed ramp in Studio keeps its picture, sound and automation in place ([cb8bf2bc91](https://github.com/heygen-com/hyperframes/commit/cb8bf2bc91cdd2e7aa77195adf3337df5562f2e3)).
+- A drawing with an empty description keeps its shapes and text when the page is saved again ([8e72defed4](https://github.com/heygen-com/hyperframes/commit/8e72defed40b64b6b9ca97296865f2571d3415b4)).
+- Undoing an agent's turn keeps an edit you made after the turn went idle ([c96ad5b8ab](https://github.com/heygen-com/hyperframes/commit/c96ad5b8ab821dca719a51891abf38d616dc047a)).
+- `hyperframes check` reads phone videos directly instead of making a full copy of each one first. It now finishes films with HDR or several 4K clips where it gave up before ([a0e2ff4e28](https://github.com/heygen-com/hyperframes/commit/a0e2ff4e28e66dee98f0d8b67223310d55a8398f)).
+- When a preview reload fails, an app that embeds Studio also learns whether the film's own script or Studio's threw first ([b1c7681ce1](https://github.com/heygen-com/hyperframes/commit/b1c7681ce1425e397f0da705496be092f88e618a)).
+
+## Internal
+- The Google Cloud image builds again ([a23a63c4da](https://github.com/heygen-com/hyperframes/commit/a23a63c4da791baf07b3dce003d1543b05b2331b)).
+- A `check` test that hangs prints what the program it started had said ([ac9c739812](https://github.com/heygen-com/hyperframes/commit/ac9c73981209c5bb683ce13ebe97b4dc8f48b6c5)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.51...v0.10.52).
+</Update>
+
+<Update
+  label="HyperFrames v0.10.51"
+  description="Released - 2026-12-19"
+  tags={["Release", "Studio", "Parsers", "Core"]}
+>
+Films with a video start quickly on iPhone.
+
+Renders bring in files from outside the project folder only for your own projects, whatever the folder itself says.
+
+## Features
+- `hyperframes lint` warns when a film's script reads something that Studio's preview forbids, and names what to use instead ([cbaae911dd](https://github.com/heygen-com/hyperframes/commit/cbaae911ddd492d7ddf773f25df4423dcacfbcca)).
+
+## Fixes
+- Films with a video start quickly on iPhone. Before, some waited about eight seconds ([41b2c82a39](https://github.com/heygen-com/hyperframes/commit/41b2c82a39a9ea617108c51cf8b8a37a209fd596), [a5f1d005e1](https://github.com/heygen-com/hyperframes/commit/a5f1d005e19dcdab1c1548be1783b3a9916d34fc)).
+- On iPhone, a video trimmed at its start plays from the trimmed point. Before, its picture could play from the beginning of the file ([ec185d542b](https://github.com/heygen-com/hyperframes/commit/ec185d542bf4a633cbb6f0ca7f804288caa1ad5e)).
+- In Studio, dragging a clip up a row no longer hides a caption on a row above it. This came with 0.10.50 ([152ee3a1a5](https://github.com/heygen-com/hyperframes/commit/152ee3a1a5c698a6ef1aef3db3e78f90d70f4174)).
+- A sealed preview opens when a script error does not stop the film from starting ([453bffd801](https://github.com/heygen-com/hyperframes/commit/453bffd801e651199a70eda59e7b498b88809253)).
+- Moving or trimming a clip in Studio also moves the animations on a frame that holds only that clip ([dfd40019bb](https://github.com/heygen-com/hyperframes/commit/dfd40019bbb6e5764c781468fcbcaac8863d06f5)).
+- Moving or trimming a clip in Studio keeps animation times that the page's script works out as it runs ([cf77bec0d1](https://github.com/heygen-com/hyperframes/commit/cf77bec0d14aa141adcf68d54b075d2076659292)).
+- Moving or trimming a clip in Studio also moves animations written for it through a helper function or a simple loop ([200af32940](https://github.com/heygen-com/hyperframes/commit/200af3294075240424990a8ef5d8a47aced0341f)).
+- Pages written without `html`, `head` and `body` tags work in `hyperframes snapshot` and `hyperframes check` ([b1e0353410](https://github.com/heygen-com/hyperframes/commit/b1e03534107e79acb08c3ee730df6566b69a7e3d)).
+- The SDK's `addElement` refuses HTML that would stop the page from opening again ([fc4ac1048f](https://github.com/heygen-com/hyperframes/commit/fc4ac1048f857239ebbe74eb6a17999130c07502)).
+- On Windows, `hyperframes init --audio` and `--video` no longer keep an older file that has the same name ([ee152dfa1d](https://github.com/heygen-com/hyperframes/commit/ee152dfa1d29a3175c0699ee54f13fe7c02f5ae1)).
+- A render brings in files from outside the project folder only for your own projects. A received-files record inside the folder can still refuse them, but no longer allow them ([607d5da7eb](https://github.com/heygen-com/hyperframes/commit/607d5da7eb68d5c6e009366e9562e72ca3623622)).
+- When several browsers share a machine and a page stays busy, the render tries the missing frames once more with one browser ([942ab9a9f4](https://github.com/heygen-com/hyperframes/commit/942ab9a9f42440a5f421928d228e0745ab755577)).
+- `hyperframes check` warns `first_frame_empty` only when the first frame shows nothing ([d4c9482672](https://github.com/heygen-com/hyperframes/commit/d4c9482672167cf3a7e86463bb449ad718eb3f0d)).
+- `hyperframes feedback` accepts the search-miss line that older skills print ([55fb98eb8e](https://github.com/heygen-com/hyperframes/commit/55fb98eb8ebe2788731c74ac0c6573980cf87e89)).
+
+## Catalog
+- The catalog gains Avatar Match Cut, Converge to Mark, Mark to Wordmark, Mascot Rig and a Path-Traced 3D example ([d547411171](https://github.com/heygen-com/hyperframes/commit/d547411171e7cd41befa1a68a96f2985c6053866)).
+
+## Internal
+- The heavy-film check decodes Chrome's video in software, so a decoder that does not start no longer fails it ([e02b48360d](https://github.com/heygen-com/hyperframes/commit/e02b48360d7c725c3a61a29821a9e1962992b039)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.50...v0.10.51).
+</Update>
+
+<Update
   label="HyperFrames v0.10.50"
   description="Released - 2026-12-19"
   tags={["Release", "CLI", "Producer", "Studio"]}
@@ -54,6 +195,10 @@ Two defaults changed. Studio's Render button leaves out files from outside the p
 - CLI tests run Studio Server from its source. Another test lists every input given to FFmpeg and FFprobe ([ff035d0f2d](https://github.com/heygen-com/hyperframes/commit/ff035d0f2d7e51f0081ba6f25ab62f468c2df802), [b4283f300f](https://github.com/heygen-com/hyperframes/commit/b4283f300ff0ac8709a07e02ead18dce8d24a081)).
 - The packed install check retries until every package that is too new is set aside ([485d75b231](https://github.com/heygen-com/hyperframes/commit/485d75b231130de28ce7b57639e9ef03c436d39c)).
 - Render logs say when a video's duration is shortened to the frames it delivered ([7fa0b9ee1f](https://github.com/heygen-com/hyperframes/commit/7fa0b9ee1fb3ed26022b7ac9c19808aa5853bbd9)).
+
+## Also in this release
+
+- **Studio Server:** Read a large file once when history changes hands ([ce49e722f5](https://github.com/heygen-com/hyperframes/commit/ce49e722f5477f759680502f54e63334672c6db8), [#10448](https://github.com/heygen-com/hyperframes/pull/10448)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.49...v0.10.50).
 </Update>

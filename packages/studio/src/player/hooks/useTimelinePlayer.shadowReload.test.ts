@@ -426,9 +426,10 @@ describe("shadow reload readiness and failure", () => {
     expect(getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);
     expect(getApi().iframeRef.current).toBe(live);
     expect(live.style.visibility).toBe("");
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     expect(consoleError).toHaveBeenCalled();
     unmount(root);
@@ -453,9 +454,10 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
     expect(getApi().previewSlots).toEqual([{ gen: 0, role: "live" }]);
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     unmount(root);
   });
@@ -486,6 +488,7 @@ describe("shadow reload readiness and failure", () => {
       act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
       expect(onPreviewReloadFailed).toHaveBeenCalledWith(
         expect.stringContaining(`Its page had got to: ${phase}.`),
+        null,
       );
       unmount(root);
     },
@@ -661,6 +664,7 @@ describe("shadow reload readiness and failure", () => {
 
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for its timeline to be ready"),
+      null,
     );
     unmount(root);
   });
@@ -708,7 +712,9 @@ describe("shadow reload readiness and failure", () => {
 
       act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
 
-      const [message] = onPreviewReloadFailed.mock.calls[0]!;
+      const [message, errorFrom] = onPreviewReloadFailed.mock.calls[0]!;
+      // fails without the fix: a host never learned whose script threw, as only the console said it.
+      expect(errorFrom).toBe("project");
       // fails without the fix: a sealed page whose player never came up read as one waiting on its timeline.
       expect(message).toContain("still waiting for the page and its runtime to load");
       expect(message).toContain(`Its page had got to: ${step}.`);
@@ -779,6 +785,7 @@ describe("shadow reload readiness and failure", () => {
 
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for its loaders to clear"),
+      null,
     );
     unmount(root);
   });
@@ -837,7 +844,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     unmount(root);
   });
 
@@ -882,7 +889,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -926,7 +933,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -965,7 +972,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS - 1));
     expect(onPreviewReloadFailed).not.toHaveBeenCalled();
     act(() => void vi.advanceTimersByTime(1));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -1026,7 +1033,7 @@ describe("shadow reload readiness and failure", () => {
       .mockImplementation((x) => (x > 800 ? sidebar : live));
 
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     sample.mockRestore();
     pane.remove();
     sidebar.remove();
@@ -1043,7 +1050,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
     seen(true);
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     expect(getApi().iframeRef.current).toBe(live);
     unmount(root);
   });
@@ -1059,7 +1066,7 @@ describe("shadow reload readiness and failure", () => {
     act(() => getApi().refreshPlayer());
     act(() => frames.resume());
     act(() => void vi.advanceTimersByTime(FULL_WAIT_MS));
-    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"));
+    expect(onPreviewReloadFailed).toHaveBeenCalledWith(expect.stringContaining("too long"), null);
     unmount(root);
   });
 
@@ -1084,6 +1091,7 @@ describe("shadow reload readiness and failure", () => {
     expect(onPreviewReloadFailed).toHaveBeenCalledTimes(1);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("still waiting for the page and its runtime to load"),
+      null,
     );
     unmount(root);
   });
@@ -1110,17 +1118,24 @@ describe("shadow reload readiness and failure", () => {
       ),
     );
     expect(onPreviewReloadFailed.mock.calls[0]![0]).not.toContain("came from");
+    expect(onPreviewReloadFailed.mock.calls[0]![1]).toBe("project");
     unmount(root);
   });
 
-  it("logs no error origin for a page that recorded none", () => {
+  // fails without the fix: a page Studio can read could hand the host any word its own script had written there.
+  it.each([
+    ["none", {}],
+    ["a made-up one", { [STUDIO_PREVIEW_ERROR_KINDS]: [{ origin: "made up" }] }],
+  ])("names no error origin for a page that recorded %s", (_, page) => {
     const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-    const { getApi, gen, root } = beginReload();
-    act(() => getApi().setShadowIframeNode(makeFakeIframe({})));
+    const onPreviewReloadFailed = vi.fn();
+    const { getApi, gen, root } = beginReload({ onPreviewReloadFailed });
+    act(() => getApi().setShadowIframeNode(makeFakeIframe(page)));
 
     act(() => getApi().onShadowError(gen, "Composition timeline not found after 8s"));
 
     expect(consoleError.mock.calls[0]![0]).not.toContain("came from");
+    expect(onPreviewReloadFailed.mock.calls[0]![1]).toBeNull();
     unmount(root);
   });
 
@@ -1135,6 +1150,7 @@ describe("shadow reload readiness and failure", () => {
     expect(getApi().iframeRef.current).toBe(live);
     expect(onPreviewReloadFailed).toHaveBeenCalledWith(
       expect.stringContaining("Composition timeline not found after 8s"),
+      null,
     );
     unmount(root);
   });

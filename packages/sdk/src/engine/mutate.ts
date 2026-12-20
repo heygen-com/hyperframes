@@ -31,7 +31,9 @@ import {
   escapeHfId,
   findRoot,
   declarationElement,
+  variableCssValue,
   getElementStyles,
+  isSingleStyleEntry,
   setElementStyles,
   toCamel,
   getOwnText,
@@ -426,7 +428,7 @@ export function applyOp(
   if (gsap !== undefined) return gsap;
   switch (op.type) {
     case "setStyle":
-      return handleSetStyle(parsed, targets(op.target), op.styles);
+      return handleSetStyle(parsed, targets(op.target), { ...op.styles });
     case "setText":
       return handleSetText(parsed, targets(op.target), op.value);
     case "setAttribute":
@@ -470,11 +472,24 @@ export function applyOp(
 
 // ─── Op handlers ────────────────────────────────────────────────────────────
 
+function validateStyles(styles: Record<string, string | null>): CanResult {
+  for (const [prop, value] of Object.entries(styles)) {
+    if (!isSingleStyleEntry(prop, value))
+      return canErr(
+        "E_INVALID_ARGS",
+        `setStyle: expected one CSS property and value for "${prop}".`,
+      );
+  }
+  return CAN_OK;
+}
+
 function handleSetStyle(
   parsed: ParsedDocument,
   ids: HfId[],
   styles: Record<string, string | null>,
 ): MutationResult {
+  const check = validateStyles(styles);
+  if (!check.ok) throw new Error(check.message);
   const result: MutationResult = { forward: [], inverse: [] };
   for (const id of ids) {
     const el = resolveEditable(parsed.document, id);
@@ -1033,7 +1048,7 @@ function handleSetVariableValue(
   const forward: JsonPatchOp[] = [modelP.forward];
   const inverse: JsonPatchOp[] = [modelP.inverse];
 
-  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : String(value));
+  const css = cssCompatChange(parsed, id, isObjectVariableValue(value) ? null : value);
   if (css) {
     forward.push(css.forward);
     inverse.push(css.inverse);
@@ -1051,8 +1066,9 @@ function handleSetVariableValue(
 function cssCompatChange(
   parsed: ParsedDocument,
   id: string,
-  newVal: string | null,
+  value: string | number | boolean | null,
 ): { forward: JsonPatchOp; inverse: JsonPatchOp } | null {
+  const newVal = variableCssValue(value);
   const root = findRoot(parsed.document);
   const rootId = root?.getAttribute("data-hf-id");
   if (!root || !rootId) return null;
@@ -1063,7 +1079,11 @@ function cssCompatChange(
     setElementStyles(root, { [cssVar]: newVal });
     return scalarChange(stylePath(rootId, cssVar), oldCssValue, newVal);
   }
-  if (oldCssValue === null) return null;
+  if (oldCssValue === null) {
+    if (typeof value !== "string") return null;
+    const clearHostCopy = patchRemove(stylePath(rootId, cssVar));
+    return { forward: clearHostCopy, inverse: clearHostCopy };
+  }
   setElementStyles(root, { [cssVar]: null });
   return scalarDelete(stylePath(rootId, cssVar), oldCssValue);
 }
@@ -1151,7 +1171,7 @@ function handleDeclareVariable(
   // Same CSS compat channel every other variable op maintains — a composition
   // CSS-bound to var(--id) must resolve regardless of which op set the value.
   if (isScalar(declaration.default)) {
-    const css = cssCompatChange(parsed, declaration.id, String(declaration.default));
+    const css = cssCompatChange(parsed, declaration.id, declaration.default);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
@@ -1184,7 +1204,7 @@ function handleUpdateVariableDeclaration(
     const valueP = valueChange(variablePath(id), oldDefault ?? null, newDefault);
     result.forward.push(valueP.forward);
     result.inverse.push(valueP.inverse);
-    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? String(newDefault) : null);
+    const css = cssCompatChange(parsed, id, isScalar(newDefault) ? newDefault : null);
     if (css) {
       result.forward.push(css.forward);
       result.inverse.push(css.inverse);
@@ -1853,6 +1873,7 @@ export function validateOp(
           `Element(s) not found: ${missing.join(", ")}.`,
           "Verify the id against comp.getElements() or comp.find().",
         );
+      if (op.type === "setStyle") return validateStyles(op.styles);
       if (op.type === "removeElement") {
         const protectedIds = ids.filter(
           (id) => resolveRemovable(parsed.document, id, externalRefs) === null,

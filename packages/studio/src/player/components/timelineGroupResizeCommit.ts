@@ -1,6 +1,6 @@
 import type { TimelineElement } from "../store/playerStore";
 import type { TimelineEditCallbacks } from "./timelineCallbacks";
-import type { TimelineGroupResizeSession } from "./timelineGroupEditing";
+import { trimmedAutomation, type TimelineGroupResizeSession } from "./timelineGroupEditing";
 import { batchElementUpdates } from "../store/batchElementUpdates";
 import {
   beginTimelineOptimisticGesture,
@@ -24,6 +24,7 @@ export function commitTimelineGroupResize(
         start: change.start,
         duration: change.duration,
         playbackStart: change.playbackStart,
+        automation: trimmedAutomation(change.element, change.start),
       });
     }
   });
