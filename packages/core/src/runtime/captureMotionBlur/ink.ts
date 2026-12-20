@@ -4,7 +4,7 @@ import { graphicScreenMatrix, invert, multiply } from "./pose";
 import type { Mover } from "./mover";
 import { isHtmlElement, isSvgGraphicsElement } from "../domRealm";
 
-const MAX_PAD = 256;
+export const MAX_PAD = 256;
 const NODE_LIMIT = 64;
 
 const COLOR = /(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\([^)]*\)/g;

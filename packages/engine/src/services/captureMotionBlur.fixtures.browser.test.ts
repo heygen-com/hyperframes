@@ -148,6 +148,14 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 60,
         },
         {
+          name: "scaled symbol stroke",
+          extra:
+            '<svg width="480" height="180" viewBox="0 0 48 18"><defs><symbol id="icon"><path d="M1.6 8 H14.4" stroke="white" stroke-width="4.8"/></symbol></defs><g id="move"><use href="#icon"/></g></svg>',
+          x: 161,
+          y: 60,
+          distance: 30,
+        },
+        {
           name: "symbol stroke",
           extra:
             '<svg width="480" height="180"><defs><symbol id="icon"><path d="M16 80 H144" stroke="white" stroke-width="48"/></symbol></defs><use id="move" href="#icon"/></svg>',

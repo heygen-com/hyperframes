@@ -1,6 +1,7 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
 import { isSvgGraphicsElement } from "../domRealm";
+import { MAX_PAD } from "./ink";
 import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
 import {
@@ -187,9 +188,15 @@ export function shutterTimes(
   };
 }
 
-function cropScale(el: Mover, pose: Affine, req: FrameRequest): [number, number] {
-  if (!req.svgCropInCssPixels || !isSvgGraphicsElement(el)) return [1, 1];
-  return [Math.hypot(pose.a, pose.b) || 1, Math.hypot(pose.c, pose.d) || 1];
+function cropMetrics(el: Mover, pose: Affine, req: FrameRequest) {
+  const pad = req.pads?.get(el) ?? 0;
+  if (!req.svgCropInCssPixels || !isSvgGraphicsElement(el))
+    return { sx: 1, sy: 1, px: pad, py: pad };
+  const sx = Math.hypot(pose.a, pose.b) || 1;
+  const sy = Math.hypot(pose.c, pose.d) || 1;
+  const px = Math.min(pad, Math.min(MAX_PAD, req.frameW / 2) / sx);
+  const py = Math.min(pad, Math.min(MAX_PAD, req.frameH / 2) / sy);
+  return { sx, sy, px, py };
 }
 
 export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: MoverFrame[] } {
@@ -210,18 +217,17 @@ export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: Move
   (req.restore ?? seek)(t);
   r.reset();
   const frames = visible.map((el, i) => {
-    const pad = req.pads?.get(el) ?? 0;
     const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
       ? graphicBox(el)
       : req.scene
         ? contentBox(el, r, req.scene, req.frameW)
         : [0, 0, el.offsetWidth, el.offsetHeight];
     const pose = r.pose(el);
-    const [sx, sy] = cropScale(el, pose, req);
-    const w = (x1 - x0 + 2 * pad) * sx;
-    const h = (y1 - y0 + 2 * pad) * sy;
-    const ox = x0 - pad;
-    const oy = y0 - pad;
+    const { sx, sy, px, py } = cropMetrics(el, pose, req);
+    const w = (x1 - x0 + 2 * px) * sx;
+    const h = (y1 - y0 + 2 * py) * sy;
+    const ox = x0 - px;
+    const oy = y0 - py;
     const grow = (m: Affine): Affine => {
       const shifted = translate(m, ox, oy);
       if (sx === 1 && sy === 1) return shifted;
