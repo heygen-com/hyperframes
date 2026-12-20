@@ -235,16 +235,6 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   return css;
 }
 
-function canReplaceStill(video: HTMLVideoElement): boolean {
-  if (!canVerifyStill(video)) return true;
-  const sample = document.createElement("canvas");
-  sample.width = sample.height = 8;
-  const context = sample.getContext("2d");
-  if (!context) return false;
-  context.drawImage(video, 0, 0, 8, 8);
-  return context.getImageData(0, 0, 8, 8).data.some((value, i) => i % 4 === 3 && value !== 0);
-}
-
 export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
@@ -303,20 +293,43 @@ export function createPausedPictures() {
       }
       canvas = null;
     };
-    const redraw = () => {
-      capturedTime = undefined;
-      if (!canvas) return;
+    const stage = (prior: HTMLCanvasElement, resize: boolean, verify: boolean) => {
+      const bytes = video.videoWidth * video.videoHeight * 4;
+      if (bytes > remaining) return false;
+      const next = drawNativeFrame(video, verify);
+      if (!next) return false;
+      if (resize) {
+        markFrameCanvas(next);
+        next.style.cssText = prior.style.cssText;
+        prior.replaceWith(next);
+        remaining += prior.width * prior.height * 4 - bytes;
+        prior.width = prior.height = 0;
+        canvas = next;
+        return true;
+      }
       try {
-        const context = canvas.getContext("2d");
-        if (!context) return;
-        if (verified && !canReplaceStill(video)) return;
-        context.globalCompositeOperation = "copy";
-        if (canvas.width === video.videoWidth && canvas.height === video.videoHeight)
-          context.drawImage(video, 0, 0);
-        else context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        capturedTime = video.currentTime;
+        return copy(prior, next);
+      } finally {
+        next.width = next.height = 0;
+      }
+    };
+    const copy = (target: HTMLCanvasElement, source: CanvasImageSource) => {
+      const context = target.getContext("2d");
+      if (!context) return false;
+      context.globalCompositeOperation = "copy";
+      context.drawImage(source, 0, 0);
+      return true;
+    };
+    const redraw = (verify = verified && canVerifyStill(video)) => {
+      capturedTime = undefined;
+      if (!canvas) return false;
+      try {
+        const resize = canvas.width !== video.videoWidth || canvas.height !== video.videoHeight;
+        const drawn = resize || verify ? stage(canvas, resize, verify) : copy(canvas, video);
+        if (drawn) capturedTime = video.currentTime;
+        return drawn;
       } catch {
-        return;
+        return false;
       }
     };
     const position = (picture: HTMLCanvasElement, css: CSSStyleDeclaration) => {
@@ -387,13 +400,17 @@ export function createPausedPictures() {
     const borrow = () => {
       if (!canvas || video.previousElementSibling !== canvas) return;
       if (capturedTime !== video.currentTime || !canVerifyStill(video)) return null;
-      const held = canvas;
       try {
-        if (!held.getContext("2d")?.getImageData(held.width >> 1, held.height >> 1, 1, 1).data[3])
+        if (
+          !canvas.getContext("2d")?.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1)
+            .data[3] &&
+          !redraw(true)
+        )
           return null;
       } catch {
         return null;
       }
+      const held = canvas;
       const backingStyle = held.style.cssText;
       verified = true;
       borrowed = true;

@@ -1445,6 +1445,24 @@ it.each([false, true])(
   },
 );
 
+it("recovers an empty cached iOS picture once the video becomes readable", async () => {
+  const { old, paint } = pausedIOSFilm(true);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  vi.mocked(picture.getContext("2d")!.getImageData).mockReturnValueOnce({
+    data: [0, 0, 0, 0],
+  } as unknown as ImageData);
+  const step = window.__player!.seek(0.1);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  expect(video.previousElementSibling).toBe(picture);
+  old.forEach((v) => v.land());
+  await step;
+});
+
 it("keeps verified pixels through a blank WebKit draw on a rapid step", async () => {
   const { old, paint, drawImage } = pausedIOSFilm(true);
   window.__player!.play();
@@ -1457,10 +1475,20 @@ it("keeps verified pixels through a blank WebKit draw on a rapid step", async ()
   old.forEach((v) => v.land());
   await step;
   const context = picture.getContext("2d")!;
-  vi.mocked(context.getImageData).mockReturnValue({ data: [0, 0, 0, 0] } as unknown as ImageData);
+  const overwrite = vi.fn();
+  Object.defineProperty(picture, "getContext", {
+    value: () => ({
+      ...context,
+      drawImage: overwrite,
+    }),
+  });
+  vi.mocked(context.getImageData).mockImplementation(
+    (_x, _y, w) => ({ data: [0, 0, 0, w === 8 ? 255 : 0] }) as unknown as ImageData,
+  );
   drawImage.mockClear();
   const next = window.__player!.seek(0.2);
-  expect(drawImage).not.toHaveBeenCalledWith(video, 0, 0);
+  expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+  expect(overwrite).not.toHaveBeenCalled();
   expect(video.previousElementSibling).toBe(picture);
   expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
   old.forEach((v) => v.land());
@@ -1554,9 +1582,10 @@ it.each([true, false])(
     const video = old[0]!.video;
     const picture = video.previousElementSibling as HTMLCanvasElement;
     const step = window.__player!.seek(0.1);
+    video.style.objectFit = "contain";
     Object.defineProperties(video, {
-      videoWidth: { value: 128, configurable: true },
-      videoHeight: { value: 72, configurable: true },
+      videoWidth: { value: 36, configurable: true },
+      videoHeight: { value: 64, configurable: true },
     });
     old.forEach((v) => v.land());
     await step;
@@ -1572,7 +1601,10 @@ it.each([true, false])(
     old.forEach((v) => v.land());
     await next;
     paint();
-    expect(drawImage).toHaveBeenCalledWith(video, 0, 0, 64, 36);
+    const replacement = video.previousElementSibling as HTMLCanvasElement;
+    expect([replacement.width, replacement.height]).toEqual([36, 64]);
+    expect(replacement.style.objectFit).toBe("contain");
+    expect(picture.width).toBe(0);
   },
 );
 
@@ -1661,7 +1693,7 @@ it.each([true, false])(
         throw new Error("still no frame");
       });
     const next = window.__player!.seek(0.2);
-    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0, 8, 8);
+    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0);
     expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(recovers);
     expect(old[1]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
     old.forEach((v) => v.land());
