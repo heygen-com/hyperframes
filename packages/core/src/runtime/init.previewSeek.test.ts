@@ -1,3 +1,4 @@
+import { loadedByRuntime } from "./runtimeLoad";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { isElementVisibleThroughAncestors } from "./editingGeometry";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1080,6 +1081,93 @@ it("keeps the native-only complete picture when Play interrupts an unresolved sc
   expect(window.__player!.getTime()).toBeGreaterThanOrEqual(6);
   expect(document.querySelectorAll("canvas")).toHaveLength(0);
 });
+
+it("wakes an idle iOS video at metadata for a paused seek to the last frame", async () => {
+  const { next } = safariPlayerFilm(true);
+  const idle = next[0]!;
+  const loading = next[1]!;
+  vi.mocked(idle.video.load).mockImplementation(() => {
+    expect(loadedByRuntime(idle.video)).toBe(true);
+  });
+  for (const clip of next) clip.metadataAt(0);
+  Object.defineProperty(idle.video, "networkState", { value: 1 });
+  const seek = window.__player!.seek(10);
+  expect(idle.seeks).toEqual([]);
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  expect(loadedByRuntime(idle.video)).toBe(false);
+  expect(loading.video.load).not.toHaveBeenCalled();
+  Object.defineProperty(loading.video, "networkState", { value: 1 });
+  loading.video.dispatchEvent(new Event("suspend"));
+  expect(loading.video.load).toHaveBeenCalledTimes(1);
+  idle.reload();
+  idle.video.dispatchEvent(new Event("suspend"));
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  idle.video.src = "/replacement.mp4";
+  idle.reload();
+  idle.video.dispatchEvent(new Event("suspend"));
+  expect(idle.video.load).toHaveBeenCalledTimes(2);
+  for (const clip of next) {
+    clip.presentAt(0);
+    clip.video.dispatchEvent(new Event("loadeddata"));
+    expect(clip.seeks.at(-1)).toBeCloseTo(5);
+    clip.land();
+  }
+  await seek;
+  expect(window.__player!.getTime()).toBe(10);
+});
+
+it("stops waking idle iOS videos when a load handler switches clips", async () => {
+  const { old, next, main } = safariPlayerFilm(true);
+  for (const clip of next) {
+    clip.metadataAt(0);
+    Object.defineProperty(clip.video, "networkState", { value: 1 });
+  }
+  vi.mocked(next[0]!.video.load).mockImplementationOnce(() => {
+    void window.__player!.seek(1);
+  });
+  const seek = window.__player!.seek(10);
+  expect(next[0]!.video.load).toHaveBeenCalledTimes(1);
+  expect(next[1]!.video.load).not.toHaveBeenCalled();
+  for (const clip of old) clip.land();
+  await seek;
+  expect(main.time?.()).toBe(1);
+});
+
+it.each(["landed", "seeking", "waiting"])(
+  "uses the latest iOS target when returning to a clip with the first seek %s",
+  async (arrival) => {
+    const { old, next } = safariPlayerFilm(true);
+    const idle = next[0]!;
+    idle.metadataAt(0);
+    Object.defineProperty(idle.video, "networkState", { value: 1 });
+    const first = window.__player!.seek(10);
+    expect(idle.video.load).toHaveBeenCalledTimes(1);
+    const back = window.__player!.seek(1);
+    for (const clip of old) clip.land();
+    await Promise.all([first, back]);
+    expect(window.__player!.getTime()).toBe(1);
+    idle.video.dispatchEvent(new Event("suspend"));
+    expect(idle.video.load).toHaveBeenCalledTimes(1);
+    const deliver = () => {
+      idle.presentAt(0);
+      idle.video.dispatchEvent(new Event("loadeddata"));
+    };
+    if (arrival !== "waiting") {
+      deliver();
+      if (arrival === "landed") idle.land();
+      expect(window.__player!.getTime()).toBe(1);
+    }
+    const latest = window.__player!.seek(7);
+    next[1]!.presentAt(0);
+    next[1]!.video.dispatchEvent(new Event("loadeddata"));
+    if (arrival === "waiting") deliver();
+    if (arrival === "seeking") idle.land();
+    expect(idle.seeks.at(-1)).toBeCloseTo(2);
+    for (const clip of next) clip.land();
+    await latest;
+    expect(window.__player!.getTime()).toBe(7);
+  },
+);
 
 function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
