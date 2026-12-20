@@ -695,6 +695,7 @@ npx hyperframes remove-background portrait.jpg -o cutout.png
 
 # Cutout and inverse-alpha background plate in one pass
 npx hyperframes remove-background avatar.mp4 -o subject.webm --background-output plate.webm
+npx hyperframes remove-background portrait.jpg -o cutout.png --background-output plate.png
 
 # What providers does this machine have?
 npx hyperframes remove-background --info
@@ -703,7 +704,7 @@ npx hyperframes remove-background --info
 | Flag                      | Description                                                                                                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`            | Output path. The format follows the extension: `.webm` (default), `.mov`, `.png`.                                                                                                                                                       |
-| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Must be `.webm` or `.mov`. It is a hole cut, not inpainted — composite something underneath.                                    |
+| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Use PNG for images and WebM or MOV for video. Add a layer underneath to fill the hole.                                    |
 | `--device`                | Execution provider: `auto` (default), `cpu`, `coreml`, `cuda`                                                                                                                                                                            |
 | `--quality`               | WebM preset: `fast` (crf 30), `balanced` (crf 18, default), `best` (crf 12). Higher keeps the cutout's RGB closer to the source, which matters when you overlay it on its own footage. `.webm` only. |
 | `--info`                  | Print the detected execution providers and exit                                                                                                                                                                                         |
