@@ -157,6 +157,7 @@ async function stateOf(
       ? await adapter.historyState(project)
       : stateOfHistory(await adapter.history?.(project));
   } catch (error) {
+    if (!(error instanceof HistoryBusyError)) throw error;
     const target = ownerRoute(c, error);
     return (target && (await forward(c, target).catch(() => null))) || { state: "held" };
   }

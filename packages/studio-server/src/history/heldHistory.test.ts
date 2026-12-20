@@ -225,6 +225,24 @@ it("does not open the history for a change to a file it never records", async ()
   expect(await held.state()).toMatchObject({ state: "free" });
 });
 
+it("records outside edits in the new project's history once the folder is replaced", async () => {
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  const first = await held.get();
+  expect(first).not.toBe(HISTORY_HELD_ELSEWHERE);
+  rmSync(join(projectDir, ".hyperframes"), { recursive: true, force: true });
+
+  writeFileSync(join(projectDir, "index.html"), "B");
+  await held.noteChange(join(projectDir, "index.html"));
+  writeFileSync(join(projectDir, "index.html"), "C");
+  await held.noteChange(join(projectDir, "index.html"));
+
+  await vi.waitFor(async () => expect(await opened(held)).not.toBe(first));
+  await vi.waitFor(async () => expect((await opened(held))?.list()).toHaveLength(1), {
+    timeout: 5_000,
+  });
+});
+
 it("leaves the lock free after close, however soon an outside edit's event came before it", async () => {
   const held = await savedAtB();
   writeFileSync(join(projectDir, "index.html"), "C");
