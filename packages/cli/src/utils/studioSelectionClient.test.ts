@@ -12,6 +12,7 @@ import {
   PreviewServerPortMismatchError,
   studioSelectionUrl,
 } from "./studioSelectionClient";
+import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import type { ActiveServer } from "../server/portUtils";
 import { previewConfigPayload } from "../../../studio/vite.preview-config";
 
@@ -266,7 +267,9 @@ describe("studioSelectionClient", () => {
 
     expect(result.selection?.target.hfId).toBe("cta");
     expect(result.updatedAt).toBe("2026-06-28T16:00:00.000Z");
-    expect(fetchImpl).toHaveBeenCalledWith(studioSelectionUrl(servers[1]!));
+    expect(fetchImpl).toHaveBeenCalledWith(studioSelectionUrl(servers[1]!), {
+      headers: studioKeyHeaders(),
+    });
   });
 
   it("throws when the preview server returns a failed response", async () => {
@@ -292,6 +295,8 @@ describe("studioSelectionClient", () => {
 
     expect(result.findings).toHaveLength(1);
     expect(result.findings[0]?.message).toBe("Missing timeline");
-    expect(fetchImpl).toHaveBeenCalledWith(studioApiUrl(servers[1]!, "lint"));
+    expect(fetchImpl).toHaveBeenCalledWith(studioApiUrl(servers[1]!, "lint"), {
+      headers: studioKeyHeaders(),
+    });
   });
 });
