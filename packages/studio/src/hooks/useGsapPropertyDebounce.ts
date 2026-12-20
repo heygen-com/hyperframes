@@ -115,11 +115,13 @@ export function useGsapPropertyDebounce(
           );
           if (cutoverCommittedOrThrow(handled)) return;
         }
-        await commitMutationSafely(selection, mutation, {
-          label,
-          coalesceKey: `gsap:${animationId}:${property}`,
-          softReload: true,
-        });
+        await inStudioEdit(pending.editIds, () =>
+          commitMutationSafely(selection, mutation, {
+            label,
+            coalesceKey: `gsap:${animationId}:${property}`,
+            softReload: true,
+          }),
+        );
       } catch (error) {
         sdkRef.current?.onFlushError?.(error, selection, mutation, label);
       }

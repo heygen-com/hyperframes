@@ -174,6 +174,14 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
+export function openStudioEdit<T>(run: (editIds: StudioEditIds) => Promise<T>): Promise<T> {
+  if (editing) return run([editing]);
+  const editId = generateId();
+  const promise = asEdit(editId, () => run([editId]));
+  register(promise, editId);
+  return promise;
+}
+
 export function startStudioPendingEdit(
   start: (editIds: StudioEditIds) => unknown,
 ): Promise<unknown> | undefined {
