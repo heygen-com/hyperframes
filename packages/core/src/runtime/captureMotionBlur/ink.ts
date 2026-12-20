@@ -80,11 +80,20 @@ function isFilter(el: Element | null): el is SVGFilterElement {
   return el?.localName === "filter" && "filterUnits" in el;
 }
 
+export function svgBorderBox(el: SVGGraphicsElement, cs: CSSStyleDeclaration) {
+  return {
+    x: 0,
+    y: 0,
+    width: el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth),
+    height: el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth),
+  };
+}
+
 function filterRegion(el: SVGGraphicsElement, css: string): number {
   const filter = reference(el, css);
   if (!isFilter(filter) || /^hf-mb-\d+$/.test(filter.id)) return 0;
   const { x, y, width, height } = filter;
-  const box = el.getBBox();
+  const box = el.ownerSVGElement ? el.getBBox() : svgBorderBox(el, getComputedStyle(el));
   const relative = filter.getAttribute("filterUnits") !== "userSpaceOnUse";
   const extent = ({ baseVal }: SVGAnimatedLength, size: number) => {
     if (!relative) return baseVal.value;

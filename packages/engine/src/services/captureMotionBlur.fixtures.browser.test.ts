@@ -177,6 +177,13 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 85,
         },
         {
+          name: "outer filter region",
+          extra:
+            '<svg id="move" width="120" height="100" viewBox="0 0 12 10" filter="url(#paint)"><defs><filter id="paint" x="-50%" y="-50%" width="200%" height="200%"><feFlood flood-color="white"/></filter></defs><rect width="4" height="4"/></svg>',
+          x: 240,
+          y: 135,
+        },
+        {
           name: "glow",
           extra:
             '<svg width="480" height="180"><filter id="glow" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="6"/></filter><rect id="move" x="50" y="40" width="100" height="80" fill="white" filter="url(#glow)"/></svg>',

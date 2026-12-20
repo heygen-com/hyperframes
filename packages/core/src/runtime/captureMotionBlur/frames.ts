@@ -1,7 +1,7 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
 import { isSvgGraphicsElement } from "../domRealm";
-import { MAX_PAD } from "./ink";
+import { MAX_PAD, svgBorderBox } from "./ink";
 import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
 import {
@@ -135,8 +135,7 @@ function contentBox(el: HTMLElement, reader: PoseReader, scene: HTMLElement, fra
 
 export function viewportBox(el: SVGGraphicsElement) {
   const cs = getComputedStyle(el);
-  const w = el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth);
-  const h = el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth);
+  const { width: w, height: h } = svgBorderBox(el, cs);
   const box: Box = [0, 0, w, h];
   const viewport = el.getCTM();
   if (viewport && (cs.overflowX === "visible" || cs.overflowY === "visible")) {
