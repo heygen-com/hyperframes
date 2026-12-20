@@ -1265,8 +1265,12 @@ it("forwards drag vs commit seekMode and quantized display maxWidth through paus
   pending.pop()!();
 });
 
-function pausedIOSFilm() {
+function pausedIOSFilm(opaque = false) {
   const film = safariPlayerFilm(true);
+  const context = document.createElement("canvas").getContext("2d")!;
+  context.getImageData = vi.fn(
+    () => ({ data: [0, 0, 0, opaque ? 255 : 0] }) as unknown as ImageData,
+  );
   for (const { video } of [...film.old, ...film.next]) video.style.position = "absolute";
   const frames: FrameRequestCallback[] = [];
   vi.mocked(window.requestAnimationFrame).mockImplementation((fn) => frames.push(fn));
@@ -1304,8 +1308,74 @@ it.each(["seek", "pause"])(
   },
 );
 
+it.each(["stop-media", "set-native-media-sync-disabled"])(
+  "retires a pending iOS picture when the parent cancels with %s",
+  async (action) => {
+    const { old, paint } = pausedIOSFilm();
+    window.__player!.play();
+    window.__player!.pause();
+    old.forEach((v) => v.land());
+    paint();
+    const step = window.__player!.seek(0.1);
+    expect(document.querySelectorAll("canvas")).toHaveLength(2);
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        source: window.parent,
+        data: { source: "hf-parent", type: "control", action, disabled: true },
+      }),
+    );
+    await step;
+    old.forEach((v) => v.land());
+    paint();
+    expect(document.querySelectorAll("canvas")).toHaveLength(0);
+  },
+);
+
+it("keeps watching a paused iOS picture after a slow step times out", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { old, paint } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const step = window.__player!.seek(0.1);
+  await vi.advanceTimersByTimeAsync(5100);
+  await step;
+  old.forEach((v) => v.land());
+  paint();
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+});
+
+it("keeps the native layer when WebKit cannot verify a paused picture", () => {
+  const { old, paint } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  void window.__player!.seek(0.1);
+  expect(getComputedStyle(old[0]!.video).visibility).not.toBe("hidden");
+});
+
+it("keeps the verified seek hold if the outgoing iOS video unloads", async () => {
+  const { old, next, paint } = pausedIOSFilm(true);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  next.forEach((v) => v.presentAt(0));
+  const cut = window.__player!.seek(6);
+  old.forEach((v) => v.video.dispatchEvent(new Event("emptied")));
+  expect(document.querySelectorAll("canvas")).toHaveLength(2);
+  next.forEach((v) => v.land());
+  await cut;
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
 it("holds both paused iOS videos through a retarget and refreshes their position", async () => {
-  const { old, paint, tick } = pausedIOSFilm();
+  const { old, paint, tick, drawImage } = pausedIOSFilm(true);
+  old[0]!.video.style.position = "relative";
+  const draws: number[] = [];
+  drawImage.mockImplementation((v: HTMLVideoElement) => draws.push(v.currentTime));
   window.__player!.play();
   window.__player!.pause();
   old.forEach((v) => v.land());
@@ -1317,10 +1387,13 @@ it("holds both paused iOS videos through a retarget and refreshes their position
   old.forEach((v) => v.land());
   old.forEach((v) => v.video.dispatchEvent(new Event("seeking")));
   tick();
-  expect(video.previousElementSibling).toBe(picture);
+  expect(draws).toContainEqual(expect.closeTo(0.1, 3));
+  expect((video.previousElementSibling as HTMLCanvasElement).style.position).toBe("relative");
+  expect(picture.isConnected).toBe(true);
   old[0]!.land();
   tick();
   expect(video.hasAttribute("data-hf-seek-video")).toBe(true);
+  video.style.position = "absolute";
   video.style.left = "84px";
   old[1]!.land();
   await Promise.all([first, second]);

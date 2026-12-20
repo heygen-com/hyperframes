@@ -5511,7 +5511,6 @@ export function initSandboxRuntimeModular(): void {
         });
       },
     },
-    hasPicture: pausedPictures.holding,
     videosToHold: () => {
       pausedPictures.beginSeek();
       return withTimingResolver(() =>
@@ -7191,6 +7190,7 @@ export function initSandboxRuntimeModular(): void {
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
+      if (previewSeek?.targetTime !== undefined) pausedPictures.clear();
       previewSeek?.cancel();
       bufferingFor = [];
       webAudio.stopAll();
@@ -7251,6 +7251,7 @@ export function initSandboxRuntimeModular(): void {
         nativePlayTime = undefined;
         wallClearTimeout(nativeWarmTimer);
         previewSeek?.cancel();
+        pausedPictures.clear();
         pausedFrames.clear();
         bufferingFor = [];
       }

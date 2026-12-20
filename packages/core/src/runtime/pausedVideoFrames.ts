@@ -231,8 +231,7 @@ export function createPausedPictures() {
     {
       clear(): void;
       refresh(): void;
-      cancelCapture(): void;
-      holding(): boolean;
+      beginSeek(): void;
     }
   >();
   let remaining = SURFACE_BUDGET;
@@ -244,7 +243,12 @@ export function createPausedPictures() {
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
     const observer = new MutationObserver(() => {
-      if (canvas && video.previousElementSibling !== canvas) clear();
+      if (
+        canvas &&
+        (canvas.parentNode !== video.parentNode ||
+          (!stepping && video.previousElementSibling !== canvas))
+      )
+        clear();
     });
     const cancelCapture = () => {
       if (frame !== undefined) cancelAnimationFrame(frame);
@@ -302,6 +306,7 @@ export function createPausedPictures() {
     const refresh = () => {
       if (canvas) {
         const css = opaqueSnapshotStyle(video);
+        if (video.readyState < 2) return discard();
         if (!css || video.previousElementSibling !== canvas) return clear();
         positionFrame(video, canvas, css);
       }
@@ -318,15 +323,16 @@ export function createPausedPictures() {
     );
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
-    pictures.set(video, { clear, refresh, cancelCapture, holding: () => !!canvas });
+    const beginSeek = () => {
+      if (frame !== undefined && video.readyState >= 2 && !video.seeking) redrawOverLastPicture();
+      cancelCapture();
+    };
+    pictures.set(video, { clear, refresh, beginSeek });
   }
   return {
     beginSeek() {
       stepping = true;
-      for (const picture of pictures.values()) picture.cancelCapture();
-    },
-    holding(video: HTMLVideoElement) {
-      return pictures.get(video)?.holding() ?? false;
+      for (const picture of pictures.values()) picture.beginSeek();
     },
     update(videos: HTMLVideoElement[]) {
       stepping = false;
