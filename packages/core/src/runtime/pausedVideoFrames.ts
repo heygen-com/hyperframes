@@ -235,6 +235,16 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   return css;
 }
 
+function canReplaceStill(video: HTMLVideoElement): boolean {
+  if (!canVerifyStill(video)) return true;
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context) return false;
+  context.drawImage(video, 0, 0, 8, 8);
+  return context.getImageData(0, 0, 8, 8).data.some((value, i) => i % 4 === 3 && value !== 0);
+}
+
 export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
@@ -247,6 +257,7 @@ export function createPausedPictures() {
       refresh(): void;
       beginSeek(): void;
       borrow: BorrowPicture;
+      stopPending(): void;
     }
   >();
   let remaining = SURFACE_BUDGET;
@@ -258,6 +269,7 @@ export function createPausedPictures() {
     let frame: number | undefined;
     let canvas: HTMLCanvasElement | null = null;
     let borrowed = false;
+    let verified = false;
     let capturedTime: number | undefined;
     let settlingTime: number | undefined;
     const observer = new MutationObserver(() => {
@@ -274,6 +286,7 @@ export function createPausedPictures() {
     };
     const discard = () => {
       if (!canvas) return;
+      verified = false;
       remaining += canvas.width * canvas.height * 4;
       if (!borrowed) {
         canvas.remove();
@@ -297,12 +310,18 @@ export function createPausedPictures() {
       try {
         const context = canvas.getContext("2d");
         if (!context) return;
+        if (verified && !canReplaceStill(video)) return;
         context.globalCompositeOperation = "copy";
         context.drawImage(video, 0, 0);
         capturedTime = video.currentTime;
       } catch {
         return;
       }
+    };
+    const position = (picture: HTMLCanvasElement, css: CSSStyleDeclaration) => {
+      positionFrame(video, picture, css);
+      observer.disconnect();
+      observer.observe(video.parentNode!, { childList: true });
     };
     const waiting = () => signal.aborted || stepping || video.seeking;
     const capture = () => {
@@ -312,7 +331,7 @@ export function createPausedPictures() {
       const css = opaqueSnapshotStyle(video);
       if (!css) return clear();
       redraw();
-      if (canvas) return positionFrame(video, canvas, css);
+      if (canvas) return position(canvas, css);
       const bytes = video.videoWidth * video.videoHeight * 4;
       if (bytes > remaining) return clear();
       canvas = drawNativeFrame(video, false);
@@ -320,8 +339,7 @@ export function createPausedPictures() {
       capturedTime = video.currentTime;
       remaining -= bytes;
       markFrameCanvas(canvas);
-      positionFrame(video, canvas, css);
-      observer.observe(video.parentNode!, { childList: true });
+      position(canvas, css);
     };
     const schedule = () => {
       if (waiting() || frame !== undefined || video.readyState < 2) return;
@@ -334,7 +352,7 @@ export function createPausedPictures() {
       if (canvas) {
         const css = opaqueSnapshotStyle(video);
         if (!css || !video.isConnected) return clear();
-        positionFrame(video, canvas, css);
+        position(canvas, css);
       }
       schedule();
     };
@@ -377,6 +395,7 @@ export function createPausedPictures() {
         return null;
       }
       const backingStyle = held.style.cssText;
+      verified = true;
       borrowed = true;
       return {
         canvas: held,
@@ -391,9 +410,15 @@ export function createPausedPictures() {
         },
       };
     };
-    pictures.set(video, { clear, refresh, beginSeek, borrow });
+    const stopPending = () => {
+      if (settlingTime !== undefined || video.seeking) clear();
+    };
+    pictures.set(video, { clear, refresh, beginSeek, borrow, stopPending });
   }
   return {
+    stopPending() {
+      for (const picture of pictures.values()) picture.stopPending();
+    },
     borrow(video: HTMLVideoElement) {
       return pictures.get(video)?.borrow(video);
     },

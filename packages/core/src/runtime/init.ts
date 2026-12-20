@@ -7192,6 +7192,7 @@ export function initSandboxRuntimeModular(): void {
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
       if (previewSeek?.targetTime !== undefined) pausedPictures.clear();
+      else pausedPictures.stopPending();
       previewSeek?.cancel();
       bufferingFor = [];
       webAudio.stopAll();

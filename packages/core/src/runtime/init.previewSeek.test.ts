@@ -1371,6 +1371,73 @@ it.each(["transparent", "tainted"])("keeps the native layer for a %s WebKit pict
   expect(getComputedStyle(old[0]!.video).visibility).not.toBe("hidden");
 });
 
+it("cleans up a paused iOS picture after a synchronous move and removal", async () => {
+  const { old, paint } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const parent = document.createElement("div");
+  video.after(parent);
+  const step = window.__player!.seek(0.1);
+  parent.append(video);
+  old.forEach((v) => v.land());
+  await step;
+  paint();
+  expect(video.previousElementSibling).toBe(picture);
+  video.remove();
+  await Promise.resolve();
+  expect(picture.isConnected).toBe(false);
+  expect(picture.width).toBe(0);
+});
+
+it("retires late iOS recovery if stop-media follows timeout", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { old, paint, drawImage } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const step = window.__player!.seek(0.1);
+  await vi.advanceTimersByTimeAsync(5100);
+  await step;
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: window.parent,
+      data: { source: "hf-parent", type: "control", action: "stop-media" },
+    }),
+  );
+  drawImage.mockClear();
+  old.forEach((v) => v.land());
+  paint();
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(document.querySelectorAll("canvas")).toHaveLength(0);
+});
+
+it("keeps verified pixels through a blank WebKit draw on a rapid step", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const step = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await step;
+  const context = picture.getContext("2d")!;
+  vi.mocked(context.getImageData).mockReturnValue({ data: [0, 0, 0, 0] } as unknown as ImageData);
+  drawImage.mockClear();
+  const next = window.__player!.seek(0.2);
+  expect(drawImage).not.toHaveBeenCalledWith(video, 0, 0);
+  expect(video.previousElementSibling).toBe(picture);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  old.forEach((v) => v.land());
+  await next;
+});
+
 it("repositions a paused iOS picture after a sibling arrives during a step", async () => {
   const { old, paint, drawImage } = pausedIOSFilm(true);
   window.__player!.play();
@@ -1447,7 +1514,7 @@ it.each([true, false])(
         throw new Error("still no frame");
       });
     const next = window.__player!.seek(0.2);
-    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0);
+    expect(drawImage).toHaveBeenCalledWith(old[0]!.video, 0, 0, 8, 8);
     expect(old[0]!.video.hasAttribute("data-hf-seek-video")).toBe(recovers);
     expect(old[1]!.video.hasAttribute("data-hf-seek-video")).toBe(true);
     old.forEach((v) => v.land());
