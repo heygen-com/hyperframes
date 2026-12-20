@@ -386,7 +386,7 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
 }
 
 function validatePlatePaths(input: string, cutout: string, plate: string): void {
-  if (sameFile(plate, input) || sameFile(plate, cutout)) {
+  if (sameFile(plate, input) || sameFile(plate, cutout, false)) {
     throw new Error("--background-output must use a different path from the input and cutout.");
   }
   for (const path of [cutout, plate]) {
@@ -397,16 +397,23 @@ function validatePlatePaths(input: string, cutout: string, plate: string): void 
 }
 
 function publishPair(output: string, cutout: string, background: string, plate: string): void {
+  const encoded = lstatSync(output, { bigint: true });
   const previous = lstatSync(cutout, { throwIfNoEntry: false }) && tempBeside(cutout);
   if (previous) renameSync(cutout, previous);
-  let published = false;
   try {
     renameSync(output, cutout);
-    published = true;
+    // The filesystem can resolve case and Unicode aliases once the cutout exists.
+    if (lstatSync(plate, { throwIfNoEntry: false }) && sameFile(plate, cutout)) {
+      throw new Error("--background-output must use a different path from the cutout.");
+    }
     renameSync(background, plate);
   } catch (error) {
-    if (previous) renameSync(previous, cutout);
-    else if (published) rmSync(cutout, { force: true });
+    const current = lstatSync(cutout, { bigint: true, throwIfNoEntry: false });
+    const owned =
+      current && encoded.ino !== 0n && current.ino === encoded.ino && current.dev === encoded.dev;
+    if (previous && (!current || owned)) renameSync(previous, cutout);
+    else if (previous) rmSync(previous, { force: true });
+    else if (owned) rmSync(cutout, { force: true });
     throw error;
   }
   if (previous) rmSync(previous, { force: true });

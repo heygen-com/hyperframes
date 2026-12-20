@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import * as fs from "node:fs";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +13,10 @@ const { spawnMock, probeMock, processFrameMock, closeSessionMock } = vi.hoisted(
   closeSessionMock: vi.fn(async () => undefined),
 }));
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+});
 vi.mock("node:child_process", () => ({ spawn: spawnMock }));
 vi.mock("../browser/ffmpeg.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../browser/ffmpeg.js")>()),
@@ -106,6 +111,42 @@ describe("background-removal decoded orientation", () => {
     expect(readFileSync(outputPath, "utf8")).toBe("original");
     expect(readFileSync(backgroundOutputPath, "utf8")).toBe("old plate");
   });
+
+  it("does not roll back a newer render when the second rename fails", async () => {
+    const outputPath = join(dir, "cutout.png");
+    const backgroundOutputPath = join(dir, "plate.png");
+    const actual = await vi.importActual<typeof import("node:fs")>("node:fs");
+    writeFileSync(outputPath, "old");
+    const newer = join(dir, "new.png");
+    writeFileSync(newer, "newer");
+    spawnMock.mockImplementationOnce(() => fakeFfmpeg(Readable.from([])));
+    const rename = vi.mocked(fs.renameSync);
+    rename.mockImplementation((from, to) => {
+      if (to === backgroundOutputPath) actual.renameSync(newer, outputPath);
+      actual.renameSync(from, to);
+    });
+    try {
+      await expect(
+        render({ inputPath: join(dir, "photo.jpg"), outputPath, backgroundOutputPath }),
+      ).rejects.toThrow();
+      expect(readFileSync(outputPath, "utf8")).toBe("newer");
+    } finally {
+      rename.mockImplementation(actual.renameSync);
+    }
+  });
+
+  it.runIf(process.platform === "linux")(
+    "allows distinct case-sensitive output names",
+    async () => {
+      spawnMock.mockImplementationOnce((_, args: string[]) =>
+        fakeFfmpeg(Readable.from([]), args.at(-1)),
+      );
+      const outputPath = join(dir, "Subject.webm");
+      const backgroundOutputPath = join(dir, "subject.webm");
+      await render({ inputPath: join(dir, "movie.mp4"), outputPath, backgroundOutputPath });
+      expect(fs.statSync(outputPath).ino).not.toBe(fs.statSync(backgroundOutputPath).ino);
+    },
+  );
 
   it("encodes both PNGs from one inference on a still", async () => {
     const outputPath = join(dir, "cutout.png");
