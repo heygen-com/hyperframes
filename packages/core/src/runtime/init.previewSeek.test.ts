@@ -1107,6 +1107,30 @@ it("wakes an idle iOS video at metadata for a paused seek to the last frame", as
   expect(window.__player!.getTime()).toBe(10);
 });
 
+it("uses the latest iOS target when the first picture arrives after a cut back", async () => {
+  const { old, next, main } = safariPlayerFilm(true);
+  const idle = next[0]!;
+  idle.metadataAt(0);
+  Object.defineProperty(idle.video, "networkState", { value: 1 });
+  const first = window.__player!.seek(10);
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  const back = window.__player!.seek(1);
+  for (const clip of old) clip.land();
+  await Promise.all([first, back]);
+  expect(main.time?.()).toBe(1);
+  idle.video.dispatchEvent(new Event("suspend"));
+  expect(idle.video.load).toHaveBeenCalledTimes(1);
+  const latest = window.__player!.seek(7);
+  next[1]!.presentAt(0);
+  next[1]!.video.dispatchEvent(new Event("loadeddata"));
+  idle.presentAt(0);
+  idle.video.dispatchEvent(new Event("loadeddata"));
+  expect(idle.seeks.at(-1)).toBeCloseTo(2);
+  for (const clip of next) clip.land();
+  await latest;
+  expect(main.time?.()).toBe(7);
+});
+
 function safariPlayerFilm(ios = false) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
     (ios ? "iPhone " : "") + "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
