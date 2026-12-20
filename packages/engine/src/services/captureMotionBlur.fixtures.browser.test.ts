@@ -126,6 +126,13 @@ describe.skipIf(!hasBrowser)("capture motion blur fixtures in Chrome", () => {
           y: 175,
         },
         {
+          name: "visible overflow",
+          extra:
+            '<svg id="move" width="100" height="100" viewBox="0 0 50 50" style="overflow:visible"><path d="M0 25 H90" stroke="white" stroke-width="6"/></svg>',
+          x: 320,
+          y: 50,
+        },
+        {
           name: "large user coordinates",
           extra:
             '<svg width="480" height="180" viewBox="0 0 4800 1800"><rect id="move" width="1000" height="800" fill="white"/></svg>',

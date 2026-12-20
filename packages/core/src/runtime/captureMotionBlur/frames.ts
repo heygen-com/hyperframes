@@ -8,6 +8,7 @@ import {
   type createPoseReader,
   IDENTITY,
   autoTaps,
+  corners,
   invert,
   tapsFromReads,
   translate,
@@ -131,16 +132,25 @@ function contentBox(el: HTMLElement, reader: PoseReader, scene: HTMLElement, fra
   }
 }
 
-function graphicBox(el: SVGGraphicsElement): Box {
-  if (!el.ownerSVGElement) {
-    const cs = getComputedStyle(el);
-    return [
-      0,
-      0,
-      el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth),
-      el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth),
-    ];
+export function viewportBox(el: SVGGraphicsElement) {
+  const cs = getComputedStyle(el);
+  const w = el.clientWidth + el.clientLeft + parseFloat(cs.borderRightWidth);
+  const h = el.clientHeight + el.clientTop + parseFloat(cs.borderBottomWidth);
+  const box: Box = [0, 0, w, h];
+  const viewport = el.getCTM();
+  if (viewport && (cs.overflowX === "visible" || cs.overflowY === "visible")) {
+    const { x, y, width, height } = el.getBBox();
+    const left = el.clientLeft + parseFloat(cs.paddingLeft);
+    const top = el.clientTop + parseFloat(cs.paddingTop);
+    for (const [u, v] of corners(translate(viewport, x, y), width, height)) {
+      growToBox(box, [left + u, top + v, left + u, top + v]);
+    }
   }
+  return { box, overflowing: box[0] < 0 || box[1] < 0 || box[2] > w || box[3] > h };
+}
+
+function graphicBox(el: SVGGraphicsElement): Box {
+  if (!el.ownerSVGElement) return viewportBox(el).box;
   const { x, y, width, height } = el.getBBox();
   return [x, y, x + width, y + height];
 }
