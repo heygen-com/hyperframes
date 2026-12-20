@@ -330,6 +330,17 @@ export function createPreviewSeek(host: SeekHost) {
       if (ready(current, time)) return finish();
       wakeIdleVideos(current);
     };
+    const retryPendingSeek = (clip: RuntimeMediaClip) => {
+      const { el } = clip;
+      // A previous first-picture seek can start during frame preparation. Native
+      // preparation skips seeking videos at metadata, so retry once it lands.
+      if (!el.seeking || !freezesIfSoughtBeforeFirstPicture(el)) return;
+      const landed = () => {
+        if (!nativeReady(clip, time)) metadata();
+      };
+      el.addEventListener("seeked", landed, { once: true });
+      listeners.push(() => el.removeEventListener("seeked", landed));
+    };
     const native = () => {
       if (!live() || nativePhase) return;
       nativePhase = true;
@@ -337,7 +348,10 @@ export function createPreviewSeek(host: SeekHost) {
       frame?.release();
       frame = null;
       host.frames?.prepareNative();
-      host.prepare(host.clipsAt(time), time);
+      if (!live()) return;
+      const current = host.clipsAt(time);
+      current.forEach(retryPendingSeek);
+      host.prepare(current, time);
       preparing = false;
       check();
     };
@@ -352,19 +366,10 @@ export function createPreviewSeek(host: SeekHost) {
       preparing = false;
       check();
     };
-    const listeners = clips.map((clip) => {
-      const { el } = clip;
-      // A previous first-picture seek may still be landing when we return to this video.
-      // Preparation skips seeking videos at metadata, so retry once it has landed.
-      const landed = () => {
-        if (!nativeReady(clip, time)) metadata();
-      };
-      if (el.seeking && freezesIfSoughtBeforeFirstPicture(el))
-        el.addEventListener("seeked", landed, { once: true });
+    const listeners = clips.map(({ el }) => {
       for (const type of EVENTS)
         el.addEventListener(type, type === "loadedmetadata" ? metadata : check, type === "error");
       return () => {
-        el.removeEventListener("seeked", landed);
         for (const type of EVENTS)
           el.removeEventListener(
             type,
