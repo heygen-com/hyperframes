@@ -282,7 +282,7 @@ export function createPausedPictures() {
       if (canvas.parentNode !== video.parentNode) {
         video.before(canvas);
         observeParent();
-        if (!borrowed) refresh();
+        reposition();
       } else if (!stepping && video.previousElementSibling !== canvas) clear();
     });
     const cancelCapture = () => {
@@ -352,13 +352,15 @@ export function createPausedPictures() {
         frame = requestAnimationFrame(capture);
       });
     };
+    const reposition = () => {
+      if (!canvas || borrowed) return;
+      const css = opaqueSnapshotStyle(video);
+      if (!css || !video.isConnected) return clear();
+      position(canvas, css);
+    };
     const refresh = () => {
       settlingTime = video.seeking ? video.currentTime : undefined;
-      if (canvas) {
-        const css = opaqueSnapshotStyle(video);
-        if (!css || !video.isConnected) return clear();
-        position(canvas, css);
-      }
+      reposition();
       schedule();
     };
     video.addEventListener("play", clear, { signal });
@@ -373,8 +375,10 @@ export function createPausedPictures() {
     video.addEventListener("seeked", schedule, { signal });
     video.addEventListener("loadeddata", schedule, { signal });
     const beginSeek = () => {
+      reposition();
       if (
         verified &&
+        canVerifyStill(video) &&
         !borrowed &&
         (frame !== undefined || capturedTime !== video.currentTime) &&
         hasFrame(video) &&

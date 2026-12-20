@@ -1467,6 +1467,64 @@ it("keeps verified pixels through a blank WebKit draw on a rapid step", async ()
   await next;
 });
 
+it("retires a hidden or translucent backing before an iOS step can paint", async () => {
+  const { old, paint } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const pictures = old.map(({ video }) => video.previousElementSibling as HTMLCanvasElement);
+  old[0]!.video.style.visibility = "hidden";
+  old[1]!.video.style.opacity = "0.4";
+  const step = window.__player!.seek(0.1);
+  for (const picture of pictures) expect(picture.isConnected).toBe(false);
+  old.forEach((v) => v.land());
+  await step;
+});
+
+it("retires an external seek even when a paused iOS video moves in the same task", async () => {
+  const { old, paint } = pausedIOSFilm();
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const video = old[0]!.video;
+  const picture = video.previousElementSibling as HTMLCanvasElement;
+  const parent = document.createElement("div");
+  video.after(parent);
+  video.currentTime = 0.5;
+  parent.append(video);
+  await Promise.resolve();
+  video.dispatchEvent(new Event("seeking"));
+  expect(picture.isConnected).toBe(false);
+});
+
+it("leaves a verified foreign picture intact if readback becomes unavailable", async () => {
+  const { old, paint, drawImage } = pausedIOSFilm(true);
+  const video = old[0]!.video;
+  Object.defineProperty(video, "currentSrc", {
+    configurable: true,
+    value: "https://other.example/clip.mp4",
+  });
+  video.crossOrigin = "anonymous";
+  window.__player!.play();
+  window.__player!.pause();
+  old.forEach((v) => v.land());
+  paint();
+  const picture = video.previousElementSibling;
+  const first = window.__player!.seek(0.1);
+  old.forEach((v) => v.land());
+  await first;
+  video.removeAttribute("crossorigin");
+  drawImage.mockClear();
+  const next = window.__player!.seek(0.2);
+  expect(drawImage).not.toHaveBeenCalledWith(video, 0, 0);
+  expect(video.previousElementSibling).toBe(picture);
+  expect(video.hasAttribute("data-hf-seek-video")).toBe(false);
+  old.forEach((v) => v.land());
+  await next;
+});
+
 it("repositions a paused iOS picture after a sibling arrives during a step", async () => {
   const { old, paint, drawImage } = pausedIOSFilm(true);
   window.__player!.play();
