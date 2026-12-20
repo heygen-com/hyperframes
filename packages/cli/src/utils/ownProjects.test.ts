@@ -212,6 +212,15 @@ describe("the own-projects list", () => {
     expect(isOwnProject(byApp)).toBe(false);
   });
 
+  it("takes a folder whose creation time reads a moment after the time it was listed", () => {
+    const byApp = folder("by-app", "2026-11-01T00:00:01.000Z");
+    writeFileSync(
+      ownProjectsFile(),
+      JSON.stringify({ projects: { [byApp]: BEFORE_RULE }, seededAt: BEFORE_RULE }),
+    );
+    expect(isOwnProject(byApp)).toBe(true);
+  });
+
   it("checks a project again when an older CLI lists its path anew", () => {
     const made = folder("made", LONG_BEFORE);
     expect(addOwnProject(made, new Date(BEFORE_RULE))).toBe(true);

@@ -68,8 +68,10 @@ const isPinnedFolder = (pin: Pin, folder: Folder): boolean =>
   folder.ino === BigInt(pin.ino) && folder.bornNs <= BigInt(pin.bornNs);
 
 // A creation time of 0 means the file system keeps none, which is no evidence either way.
+const FILE_CLOCK_MAY_LEAD_DATE_MS = 5_000;
 const bornBy = (folder: Folder, time: number): boolean =>
-  Number.isFinite(time) && (folder.bornMs === 0 || folder.bornMs <= time);
+  Number.isFinite(time) &&
+  (folder.bornMs === 0 || folder.bornMs <= time + FILE_CLOCK_MAY_LEAD_DATE_MS);
 
 const OWN_PROJECTS_RULE_SINCE = Date.parse("2026-12-17T05:53:30Z");
 
