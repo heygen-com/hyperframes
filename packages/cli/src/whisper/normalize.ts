@@ -231,6 +231,15 @@ function srtCueText(cue: string): string {
   return text + cue.slice(offset);
 }
 
+function stripSrtOverrides(cue: string): string {
+  return cue
+    .replace(
+      /\{(?:\\(?:an[1-9]|[bius][01]|pos\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)))+\}/g,
+      "",
+    )
+    .trim();
+}
+
 function parseSrt(content: string): Word[] {
   // SRT doesn't have word-level timestamps — parse as phrase-level entries.
   // Each cue becomes one "word" entry (the full phrase).
@@ -247,8 +256,8 @@ function parseSrt(content: string): Word[] {
     if (!startStr || !endStr) continue;
 
     const cue = srtCueText(lines.slice(lines.indexOf(timeLine) + 1).join(" ")).trim();
-    const stripped = cue.replace(/\{\\[^{}]*\}/g, "").trim();
-    const createsMarkup = stripped !== cue && srtCueText(stripped) !== stripped;
+    const stripped = stripSrtOverrides(cue);
+    const createsMarkup = stripped !== cue && stripSrtOverrides(srtCueText(stripped)) !== stripped;
     const text = createsMarkup ? cue : stripped;
     if (!text) continue;
 
