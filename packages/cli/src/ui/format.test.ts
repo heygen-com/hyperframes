@@ -4,6 +4,7 @@ import {
   errorBox,
   formatBytes,
   formatDuration,
+  formatGigabytes,
   formatRenderPipelineDetail,
   formatRenderSummaryDetail,
   formatScreenshotFallbackHint,
@@ -222,5 +223,14 @@ describe("errorBox", () => {
     for (const control of ["\u001b]", "\u0007", "\u009b", "\u001b[2J", "\u001b[9;9H"]) {
       expect(text).not.toContain(control);
     }
+  });
+});
+
+describe("formatGigabytes", () => {
+  it("rounds a size up and a limit down, counting GiB", () => {
+    expect(formatGigabytes(3_200_739_328, "up")).toBe("3.0 GB");
+    expect(formatGigabytes(3_200_739_328, "down")).toBe("2.9 GB");
+    expect(formatGigabytes(3 * 2 ** 30, "up")).toBe("3.0 GB");
+    expect(formatGigabytes(3 * 2 ** 30, "down")).toBe("3.0 GB");
   });
 });

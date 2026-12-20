@@ -57,7 +57,7 @@ import {
   type CloudArchive,
 } from "../../cloud/cloudArchive.js";
 import { c } from "../../ui/colors.js";
-import { errorBox, formatBytes, formatDuration } from "../../ui/format.js";
+import { errorBox, formatBytes, formatDuration, formatGigabytes } from "../../ui/format.js";
 import { describeUnresolvedFontUse } from "../../cloud/fontFailure.js";
 import { resolveDefaultFpsArg } from "../../utils/renderArgs.js";
 import { resolveProject, type ProjectDir } from "../../utils/project.js";
@@ -979,7 +979,7 @@ export function assertArchiveFits(
 ): void {
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
   refuseTooLarge(
-    `${MEASURED[basis]} ${formatBytes(sizeBytes)}, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit.`,
+    `${MEASURED[basis]} ${formatGigabytes(sizeBytes, "up")}, over the ${formatGigabytes(DIRECT_UPLOAD_LIMIT_BYTES, "down")} upload limit.`,
     largestFiles,
     { size_bytes: sizeBytes, size_basis: basis, upload_limit_bytes: DIRECT_UPLOAD_LIMIT_BYTES },
   );
@@ -999,7 +999,7 @@ function assertFilesFit(
   }
   if (filesBytes <= RENDER_FILES_LIMIT_BYTES) return;
   refuseTooLarge(
-    `The unzipped files total ${formatBytes(filesBytes)}, over the ${formatBytes(RENDER_FILES_LIMIT_BYTES)} the cloud renderer takes.`,
+    `The unzipped files total ${formatGigabytes(filesBytes, "up")}, over the ${formatGigabytes(RENDER_FILES_LIMIT_BYTES, "down")} the cloud renderer takes.`,
     largestFiles,
     { files_bytes: filesBytes, files_limit_bytes: RENDER_FILES_LIMIT_BYTES },
   );
@@ -1160,14 +1160,14 @@ function reportDryRun(prepared: PreparedLocalArchive, asJson: boolean): void {
   if (zipOver) {
     console.log(
       c.warn(
-        `   Archive exceeds the ${DIRECT_UPLOAD_LIMIT_BYTES / 2 ** 30} GiB direct-upload limit.`,
+        `   Archive exceeds the ${formatGigabytes(DIRECT_UPLOAD_LIMIT_BYTES, "down")} direct-upload limit.`,
       ),
     );
   }
   if (filesOver) {
     console.log(
       c.warn(
-        `   Unzipped files exceed the ${formatBytes(RENDER_FILES_LIMIT_BYTES)} the cloud renderer takes.`,
+        `   Unzipped files exceed the ${formatGigabytes(RENDER_FILES_LIMIT_BYTES, "down")} the cloud renderer takes.`,
       ),
     );
   }
