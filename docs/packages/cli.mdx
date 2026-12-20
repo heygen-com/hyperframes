@@ -2203,6 +2203,11 @@ it, undoing the newer entries too.
 When someone else changes one of those files while `undo` or `restore` is writing, the command stops, exits 2
 and puts back the files it had written. The file they changed keeps their version.
 
+`undo --who` undoes a turn's entries one by one. When a later entry stops it, the entries it
+already undid are redone. An entry whose redo is refused, because someone changed its files
+meanwhile, stays undone: the command lists it after the conflict, and `--json` lists it under
+`stillUndone`.
+
 `undo` and `restore` put back only files that Studio itself may write. Package
 and lock files, tool and agent configuration, scripts that Node tooling may run,
 and hidden or private files keep their current content. Change those in your

@@ -1945,7 +1945,9 @@ class Engine {
     try {
       await writeStep(this, changes);
     } catch (error) {
-      if (error instanceof ChangedMeanwhileError) await this.settle("leave");
+      if (!(error instanceof ChangedMeanwhileError)) throw error;
+      await this.sweep("every", Infinity, "all", "leave");
+      await this.commitOutside();
       throw error;
     }
     const spelled = await this.asSpelledOnDisk(changes);
@@ -1973,8 +1975,19 @@ class Engine {
       }
       throw error;
     }
-    await this.sweep(new Set(), Infinity, "all", "leave");
+    await this.sweep(new Set(), Infinity, "all", "leave").catch((error) => {
+      this.nextSweepReadsAll = true;
+      this.options.onError?.(error);
+    });
     return entry;
+  }
+
+  async recordOutside(path: string, hash: string): Promise<void> {
+    const known = this.tracked.get(path)?.hash ?? null;
+    if (hash === known) return;
+    this.tracked.set(path, { hash, stat: "" });
+    await this.record(path, known, hash, { at: this.now() });
+    await this.commitOutside();
   }
 
   async asSpelledOnDisk(
