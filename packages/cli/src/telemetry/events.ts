@@ -74,6 +74,8 @@ export interface RenderObservabilityTelemetryPayload {
   capturePageNavigationTimeoutMs?: number;
   capturePlayerReadyTimeoutMs?: number;
   captureTransientRetries?: number;
+  captureMissingFrame?: string;
+  captureMissingFrameEncoder?: string;
   captureScreenshotRetries?: number;
   captureMemoryExhaustionDetected?: boolean;
   // Mirror of the DE inversion/router state on `RenderCaptureObservability` —
@@ -166,6 +168,8 @@ function renderObservabilityEventProperties(props: RenderObservabilityTelemetryP
     capture_page_navigation_timeout_ms: props.capturePageNavigationTimeoutMs,
     capture_player_ready_timeout_ms: props.capturePlayerReadyTimeoutMs,
     capture_transient_retries: props.captureTransientRetries,
+    capture_missing_frame: props.captureMissingFrame,
+    capture_missing_frame_encoder: props.captureMissingFrameEncoder,
     screenshot_retries: props.captureScreenshotRetries,
     capture_memory_exhaustion_detected: props.captureMemoryExhaustionDetected,
     de_worker_inversion: props.captureDeWorkerInversion,

@@ -121,6 +121,23 @@ it("a claim silences only the layer the parent plays, not another layer of the s
   expect([voice.muted, processed.muted]).toEqual([true, false]);
 });
 
+it("updates the parent list when a track is hidden and shown during playback", async () => {
+  const { voice, playFor, control, posted } = sealedFilm();
+  window.__player!.play();
+  playFor(0.2);
+  control("set-parent-audio", { clips: [] });
+  playFor(0.2);
+  const latest = () =>
+    posted.mock.calls.filter(([message]) => message?.type === "parent-copies").at(-1)?.[0].media;
+  expect(latest()).toHaveLength(1);
+  voice.setAttribute("data-hidden", "true");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(latest()).toEqual([]);
+  voice.removeAttribute("data-hidden");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(latest()).toHaveLength(1);
+});
+
 // fails without the fix: removing the dry layer renumbered the processed one onto the dry layer's claim, silencing it.
 it("a layer keeps its own claim when another layer of the same recording is removed", async () => {
   const { voice, playFor, control, posted } = sealedFilm(
