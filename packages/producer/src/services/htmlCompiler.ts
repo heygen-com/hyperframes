@@ -3469,6 +3469,9 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         const initialVolumeAttr = Number.parseFloat(clip.el.dataset.volume ?? "");
         if (Number.isFinite(initialVolumeAttr)) {
           clip.el.volume = clampGain(initialVolumeAttr);
+        } else if (Number.parseFloat(clip.el.dataset.fadeIn ?? "") > 0) {
+          // The runtime may have applied the first frame of the fade. The mixer applies it separately.
+          clip.el.volume = 1;
         }
       };
       const record = (clip: Sampled, t: number) => {

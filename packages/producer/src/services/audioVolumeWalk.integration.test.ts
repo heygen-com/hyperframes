@@ -425,6 +425,23 @@ describe("audio volume sampling with clips that share a walk", () => {
     }
   }, 60_000);
 
+  it("does not turn the first frame of a fade-in into a silent volume track", async () => {
+    const page = await openFixture(browser, [], SAME_WINDOW, {});
+    try {
+      await page.evaluate(() => {
+        const voice = document.querySelector<HTMLAudioElement>("#a")!;
+        voice.dataset.fadeIn = "0.03";
+        voice.dataset.fadeOut = "0.03";
+        voice.volume = 0; // The runtime has applied the fade at time zero.
+      });
+      expect(await discoverAudioVolumeAutomationFromTimeline(page, ["a"], DURATION, FPS)).toEqual(
+        [],
+      );
+    } finally {
+      await page.close();
+    }
+  });
+
   it("gives the per-clip walk's keyframes on generated pages the per-clip walk can finish", async () => {
     const random = seededRandom(20261207);
     let sharedWalks = 0;
