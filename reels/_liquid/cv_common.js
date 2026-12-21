@@ -116,7 +116,7 @@ function CV(opt) {
       TB.length = 0;
       ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.clearRect(0, 0, 1080, 1920);
       drawHeader(t); content(t); drawBanner(t);
-      txt("@MAE.Academy", 540, opt.handleY || 1838, 30, "rgba(20,33,61,.45)", 1);
+      txt("@MAE.Academy", 540, opt.handleY || 1838, opt.handleSize || 30, `rgba(20,33,61,${opt.handleAlpha || 0.45})`, 1);
       drawWash(t);
     }
     window.__SCHED = { DUR }; window.__draw = draw;
