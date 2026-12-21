@@ -515,6 +515,25 @@ describe("deleteSelectedKeyframes", () => {
     expect(options[2]).not.toHaveProperty("skipReload");
   });
 
+  it("settles only after every removal's write has settled", async () => {
+    usePlayerStore.setState({
+      selectedElementId: "card",
+      selectedKeyframes: new Set(["card:10", "card:50"]),
+    });
+    let finish!: () => void;
+    const writing = new Promise<void>((resolve) => (finish = resolve));
+    let settled = false;
+    const done = deleteSelectedKeyframes({
+      selectedGsapAnimations: [{ id: "card-position", keyframes: {} }],
+      handleGsapRemoveKeyframe: () => writing,
+    }).then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    finish();
+    await done;
+    expect(settled).toBe(true);
+  });
+
   it("deletes two expanded lanes through their own animation and tween percentages", () => {
     usePlayerStore.setState({
       selectedElementId: "card",
