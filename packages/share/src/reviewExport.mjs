@@ -84,7 +84,7 @@ const WATCH_MS = 15 * 60_000;
 /** A held video waits on a person at HeyGen, which the sentence says can take up to a day: it is watched that long,
  * at SLOW_POLL_MS, while its project stays open. */
 const HELD_WATCH_MS = 24 * 60 * 60_000;
-/** The backend's limits, checked before hashing or uploading anything. */
+/** Largest video file addVersion accepts, in bytes: the backend limit. */
 export const MAX_REVIEW_EXPORT_BYTES = 3 * 1024 ** 3;
 const MAX_SECONDS = 30 * 60;
 
