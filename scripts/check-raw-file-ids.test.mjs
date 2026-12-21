@@ -22,6 +22,8 @@ it("counts number file ids read in any package, and leaves the owner, tests and 
     tree({
       "packages/cli/src/a.ts": "if (a.ino === b.ino && a.dev === b.dev) keep();",
       "packages/studio-server/src/b.mjs": "const { dev, ino } = statSync(p);",
+      "packages/cli/src/f.ts": "const {\n  dev,\n  ino,\n} = statSync(p);",
+      "packages/cli/src/g.ts": "const { ino = 0 } = statSync(p);",
       "packages/engine/src/c.ts": "const key = { ino: s.ino };",
       "packages/cli/src/a.test.ts": "expect(a.ino).toBe(b.ino);",
       "packages/cli/src/d.ts": "// compares .ino through sameFile\nsameFile(a, b);",
@@ -30,6 +32,8 @@ it("counts number file ids read in any package, and leaves the owner, tests and 
     }),
     {
       "packages/cli/src/a.ts": 2,
+      "packages/cli/src/f.ts": 1,
+      "packages/cli/src/g.ts": 1,
       "packages/engine/src/c.ts": 2,
       "packages/studio-server/src/b.mjs": 1,
     },

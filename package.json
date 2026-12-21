@@ -27,7 +27,7 @@
     "sync-schemas:check": "tsx scripts/sync-schemas.ts --check",
     "sync:package-subpaths": "node scripts/package-subpaths.mjs --write",
     "check:package-subpaths": "node scripts/package-subpaths.mjs",
-    "lint": "bun run check:docs-snippet-motion && bun run check:studio-copy-dashes && bun run check:cache-dir-paths && bun run check:no-bare-mkdtemp && bun run check:tracked-artifacts && bun run check:workspace-contracts && bun run check:gcp-cloud-run-dockerfile && bun run check:package-cycles && bun run check:package-subpaths && bun run check:cli-process-ownership && oxlint . && tsx scripts/lint-skills.ts && node scripts/check-core-skills.mjs && node scripts/check-skill-mirror.mjs && node scripts/check-skill-list.mjs",
+    "lint": "bun run check:docs-snippet-motion && bun run check:studio-copy-dashes && bun run check:cache-dir-paths && bun run check:raw-file-ids && bun run check:no-bare-mkdtemp && bun run check:tracked-artifacts && bun run check:workspace-contracts && bun run check:gcp-cloud-run-dockerfile && bun run check:package-cycles && bun run check:package-subpaths && bun run check:cli-process-ownership && oxlint . && tsx scripts/lint-skills.ts && node scripts/check-core-skills.mjs && node scripts/check-skill-mirror.mjs && node scripts/check-skill-list.mjs",
     "check:gcp-cloud-run-dockerfile": "bun run --cwd packages/gcp-cloud-run test:dockerfile-workspaces",
     "lint:skills": "tsx scripts/lint-skills.ts && node scripts/check-core-skills.mjs",
     "check:skill-mirror": "node scripts/check-skill-mirror.mjs",

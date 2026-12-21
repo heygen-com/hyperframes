@@ -1,6 +1,6 @@
-import { compareFiles } from "@hyperframes/core/file-id";
+import { compareFiles, unchangedFile } from "@hyperframes/core/file-id";
 import { lstat, readdir, stat } from "node:fs/promises";
-import { lstatSync, statSync, unlinkSync, type BigIntStats, type Stats } from "node:fs";
+import { lstatSync, statSync, unlinkSync, type BigIntStats } from "node:fs";
 import { dirname, extname, join } from "node:path";
 import { PROXY_STILL_EXTENSION, PROXY_VARIANT_CONFIG } from "./mediaCodecMap.js";
 import { copyLockOwners, processIsAlive } from "./proxyLock.js";
@@ -42,7 +42,7 @@ interface CacheEntry {
   name: string;
   size: number;
   modifiedAt: number;
-  ino: number;
+  found: BigIntStats;
 }
 
 type Protected = NonNullable<ProxyCacheCleanupOptions["protectedPaths"]>;
@@ -117,14 +117,14 @@ async function readCacheFiles(cacheDir: string): Promise<CacheEntry[]> {
   for (const dirent of await readdir(cacheDir, { withFileTypes: true })) {
     if (!dirent.isFile()) continue;
     const path = join(cacheDir, dirent.name);
-    const found = await stat(path).catch(missingAsUndefined);
+    const found = await stat(path, { bigint: true }).catch(missingAsUndefined);
     if (!found) continue;
     files.push({
       path,
       name: dirent.name,
-      size: found.size,
-      modifiedAt: found.mtimeMs,
-      ino: found.ino,
+      size: Number(found.size),
+      modifiedAt: Number(found.mtimeNs) / 1e6,
+      found,
     });
   }
   return files;
@@ -156,9 +156,6 @@ function sortCacheFiles(
   return { entries, staleTemps };
 }
 
-const sameFile = (now: Stats | undefined, entry: CacheEntry): boolean =>
-  now?.ino === entry.ino && now.size === entry.size && now.mtimeMs === entry.modifiedAt;
-
 const isFree = (entry: CacheEntry, ownership: Ownership): boolean =>
   isLeftoverName(entry.name)
     ? leftoverIsDead(entry, ownership)
@@ -180,9 +177,9 @@ function removeIfStillFree(
 ): Outcome {
   if (!isFree(entry, ownership)) return "kept";
   if (!isSameFolder(folder)) return "moved";
-  const now = statSync(entry.path, { throwIfNoEntry: false });
+  const now = statSync(entry.path, { bigint: true, throwIfNoEntry: false });
   if (!now) return "gone";
-  if (!sameFile(now, entry) || !isFree(entry, ownership)) return "kept";
+  if (!unchangedFile(now, entry.found) || !isFree(entry, ownership)) return "kept";
   return dryRun ? "removed" : unlinkUnlessHeld(entry.path);
 }
 

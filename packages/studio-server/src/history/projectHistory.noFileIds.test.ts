@@ -1,6 +1,6 @@
 // @vitest-environment node
 // FAT and exFAT drives, and some network drives, report file id 0 for every file: undo still works there.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -39,7 +39,7 @@ afterEach(async () => {
 });
 
 it("undoes and redoes an edit on a disk that reports file id 0 for every file", async () => {
-  const projectDir = mkdtempSync(join(tmpdir(), "hf-history-no-ids-"));
+  const projectDir = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-history-no-ids-")));
   const historyRoot = mkdtempSync(join(tmpdir(), "hf-history-root-"));
   cleanup.push(() => rmSync(projectDir, { recursive: true, force: true }));
   cleanup.push(() => rmSync(historyRoot, { recursive: true, force: true }));

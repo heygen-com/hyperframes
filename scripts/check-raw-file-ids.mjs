@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const ROOT = join(import.meta.dirname, "..");
 const OWNER = "packages/core/src/fileId.ts";
 const LISTED = join(import.meta.dirname, "raw-file-ids.json");
-const RAW = /\.ino\b|[{,]\s*ino\s*[,}:]/g;
+const RAW = /\.ino\b|[{,]\s*ino\s*[,}:=]/g;
 const COMMENT = /^\s*(\/\/|\*|\/\*)/;
 
 export const isShippedSource = (path) =>
@@ -17,7 +17,8 @@ export const rawFileIdUses = (source) =>
   source
     .split("\n")
     .filter((line) => !COMMENT.test(line))
-    .reduce((count, line) => count + (line.match(RAW)?.length ?? 0), 0);
+    .join("\n")
+    .match(RAW)?.length ?? 0;
 
 function packageSources(root, name) {
   try {

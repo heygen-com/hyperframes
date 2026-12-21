@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, statSync, writeFileSync, type BigIntStats } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { compareFiles, fileId } from "./fileId.js";
+import { compareFiles, fileId, unchangedFile } from "./fileId.js";
 
 const ids = (dev: bigint, ino: bigint) => ({ dev, ino }) as BigIntStats;
 let dir = "";
@@ -23,6 +23,17 @@ describe("file identity", () => {
     expect(compareFiles(undefined, ids(7n, 1n))).toBe("different");
     expect(compareFiles(ids(7n, 0n), ids(8n, 0n))).toBe("different");
     expect(compareFiles(ids(7n, 0n), ids(8n, 1n))).toBe("different");
+  });
+
+  it("sees a change of id, size or time, and none in a file the disk gives no id", () => {
+    const at = (ino: bigint, size = 4n, mtimeNs = 1n) =>
+      ({ dev: 7n, ino, size, mtimeNs }) as BigIntStats;
+    expect(unchangedFile(at(1n), at(1n))).toBe(true);
+    expect(unchangedFile(at(0n), at(0n))).toBe(true);
+    expect(unchangedFile(at(1n), at(2n))).toBe(false);
+    expect(unchangedFile(at(1n), at(1n, 5n))).toBe(false);
+    expect(unchangedFile(at(0n), at(0n, 4n, 2n))).toBe(false);
+    expect(unchangedFile(undefined, undefined)).toBe(false);
   });
 
   it("reads a real file as itself and another file as another", () => {

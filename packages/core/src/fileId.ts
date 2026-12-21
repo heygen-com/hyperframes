@@ -13,3 +13,8 @@ export function compareFiles(a: BigIntStats | undefined, b: BigIntStats | undefi
   if (first === null || second === null) return "unknown";
   return first === second ? "same" : "different";
 }
+
+/** No proof of a change: not known to be another file, and the same size and modification time. */
+export function unchangedFile(a: BigIntStats | undefined, b: BigIntStats | undefined): boolean {
+  return compareFiles(a, b) !== "different" && a?.size === b?.size && a?.mtimeNs === b?.mtimeNs;
+}

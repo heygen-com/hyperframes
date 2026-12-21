@@ -40,7 +40,7 @@ afterEach(async () => {
   for (const fn of cleanup.splice(0)) await fn();
 });
 async function fixture() {
-  const root = fs.mkdtempSync(join(tmpdir(), "hf-artifact-cleanup-"));
+  const root = fs.realpathSync.native(fs.mkdtempSync(join(tmpdir(), "hf-artifact-cleanup-")));
   const projectDir = join(root, "project");
   fs.mkdirSync(projectDir);
   fs.writeFileSync(join(projectDir, "index.html"), "initial");

@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import { readdir, rmdir } from "node:fs/promises";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { compareFiles } from "@hyperframes/core/file-id";
+import { unchangedFile } from "@hyperframes/core/file-id";
 import { canNameFiles, fileNames } from "../helpers/fileReferences.js";
 import { DELETED_VERSION, hashVersion, recordFileWriteReceipt } from "../helpers/fileVersion.js";
 import { missingAsUndefined } from "../helpers/safePath.js";
@@ -202,9 +202,8 @@ const fileAt = (dir: string, path: string): BigIntStats | undefined => {
   return standing?.at === path && !standing.stat.isDirectory() ? standing.stat : undefined;
 };
 
-const unchangedFile = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
-  (!a && !b) ||
-  (compareFiles(a, b) !== "different" && a?.size === b?.size && a?.mtimeNs === b?.mtimeNs);
+const unchangedAt = (a: BigIntStats | undefined, b: BigIntStats | undefined) =>
+  (!a && !b) || unchangedFile(a, b);
 
 interface Written {
   change: HistoryFileChange;
@@ -236,7 +235,7 @@ async function assertStillWritten(history: StepHost, written: readonly Written[]
   for (const { change, left } of last.values()) {
     const { path, after } = change;
     const found = fileAt(history.dir, path);
-    if (left !== null && unchangedFile(found, left)) continue;
+    if (left !== null && unchangedAt(found, left)) continue;
     const hash = found && (await hashFile(join(history.dir, path)).catch(missingAsUndefined));
     if (hash !== after) throw new ChangedMeanwhileError(path);
   }
@@ -292,6 +291,6 @@ async function writeChange(
   await removeEmptyFolders(at, path);
   return history.blobs.writeTo(after, history.dir, path, () => {
     history.assertWritable();
-    if (!unchangedFile(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
+    if (!unchangedAt(fileAt(history.dir, path), found)) throw new ChangedMeanwhileError(path);
   });
 }

@@ -1,6 +1,5 @@
 import {
   type BigIntStats,
-  type Stats,
   closeSync,
   constants,
   fstatSync,
@@ -21,7 +20,7 @@ import type { ArtifactRecord, VideoState } from "./videoState.js";
 const SNAPSHOT_RUNS_TO_KEEP = 10;
 export const SNAPSHOT_GRACE_MS = 24 * 60 * 60 * 1000;
 const OWNER = ".capture-owner.json";
-const ownedMarkers = new Map<string, Stats>();
+const ownedMarkers = new Map<string, BigIntStats>();
 const UUID = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
 const rootOf = (project: string) =>
   join(resolve(project), ".hyperframes", "artifacts", "snapshots");
@@ -65,7 +64,7 @@ export function ownSnapshotRun(project: string, path: string): void {
   const fd = openSync(marker, "wx");
   try {
     writeFileSync(fd, JSON.stringify({ version: 1, pid: process.pid }));
-    ownedMarkers.set(marker, fstatSync(fd));
+    ownedMarkers.set(marker, fstatSync(fd, { bigint: true }));
   } finally {
     closeSync(fd);
   }
@@ -99,19 +98,19 @@ function ownerPid(owner: unknown): number | null {
   return typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0 ? pid : null;
 }
 
-function ordinaryOwner(stat: Stats): boolean {
-  return stat.isFile() && stat.nlink === 1;
+function ordinaryOwner(stat: BigIntStats): boolean {
+  return stat.isFile() && stat.nlink === 1n;
 }
 
-function sameOwnerFile(before: Stats, current: Stats): boolean {
-  return current.dev === before.dev && current.ino === before.ino;
+function sameOwnerFile(before: BigIntStats, current: BigIntStats): boolean {
+  return compareFiles(before, current) !== "different";
 }
 
 function openOwner(marker: string, access: number): number {
   const fd = openSync(marker, access | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
   try {
-    const current = fstatSync(fd);
-    const named = lstatSync(marker);
+    const current = fstatSync(fd, { bigint: true });
+    const named = lstatSync(marker, { bigint: true });
     if (!ordinaryOwner(current) || !ordinaryOwner(named) || !sameOwnerFile(named, current))
       throw new Error("Snapshot owner changed while opening.");
     return fd;
@@ -274,7 +273,7 @@ export function releaseSnapshotRun(project: string, path: string): void {
     if (dirname(path) !== rootOf(project) || !ordinaryPath(project, path)) return;
     const fd = openOwner(marker, constants.O_RDWR);
     try {
-      if (!sameOwnerFile(expected, fstatSync(fd))) return;
+      if (!sameOwnerFile(expected, fstatSync(fd, { bigint: true }))) return;
       const owner: unknown = JSON.parse(readFileSync(fd, "utf8"));
       if (ownerPid(owner) !== process.pid) return;
       ftruncateSync(fd, 0);
