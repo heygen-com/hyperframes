@@ -30,6 +30,7 @@ interface Shown {
   blockText?: string;
   /** Top edge in px; defaults to a row per key. */
   top?: number;
+  sourceFile?: string;
 }
 
 function part(shown: Shown): CraftTextPart {
@@ -39,7 +40,7 @@ function part(shown: Shown): CraftTextPart {
     block: shown.block ?? shown.key,
     selector: `#t${shown.key}`,
     blockSelector: `#t${shown.block ?? shown.key}`,
-    sourceFile: "compositions/scene.html",
+    sourceFile: shown.sourceFile ?? "compositions/scene.html",
     text: shown.text,
     blockText: shown.blockText ?? shown.text,
     opacity: 1,
@@ -626,16 +627,42 @@ describe("text_below_floor", () => {
     expect(typeFloorPx({ width: 3840, height: 2160 })).toBe(56);
   });
 
-  it("warns once per file on small text held 0.5 s or more", () => {
+  it("warns once per rendered size on small text held 0.5 s or more", () => {
     const shown: Shown[] = [
       { key: 1, text: "v2.4 release notes", from: 0.5, to: 6, fontPx: 18 },
       { key: 2, text: "Q1", from: 1, to: 6, fontPx: 14 },
     ];
     const findings = detectTextBelowFloor(film(10, shown), 10, CANVAS);
-    expect(findings).toHaveLength(1);
+    expect(findings.map((finding) => finding.fontPx)).toEqual([14, 18]);
     expect(findings[0]).toMatchObject({ code: "text_below_floor", fontPx: 14, floorPx: 28 });
-    expect(findings[0]?.elements).toHaveLength(2);
+    expect(findings[0]?.elements).toHaveLength(1);
     expect(findings[0]?.message).toContain("references/look.md");
+  });
+
+  it("reports one size shared by many scene files once, listing every element and its file", () => {
+    const shown: Shown[] = [1, 2, 3].map((key) => ({
+      key,
+      text: key === 2 ? "Before the landing, Incheon · 1950.9" : "Incheon · 1950.9",
+      from: key * 2,
+      to: key * 2 + 1.5,
+      fontPx: key === 3 ? 27.4 : 26.6,
+      sourceFile: `compositions/V0${key}.html`,
+    }));
+    shown.push({ key: 4, text: "Source: NARA 111-ADC-8438", from: 1, to: 9, fontPx: 26.4 });
+    const findings = detectTextBelowFloor(film(10, shown), 10, CANVAS);
+
+    expect(findings.map((finding) => finding.fontPx)).toEqual([26.4, 26.6]);
+    const labels = findings[1];
+    expect(labels).toMatchObject({ selector: "#t1", sourceFile: "compositions/V01.html" });
+    expect(labels?.message).toContain(
+      '3 text elements in 3 files stay under it for 0.5 s or more, all at about 27 px (e.g. "Incheon · 1950.9" in compositions/V01.html)',
+    );
+    expect(labels?.elements?.map((entry) => [entry.selector, entry.sourceFile])).toEqual([
+      ["#t1", "compositions/V01.html"],
+      ["#t2", "compositions/V02.html"],
+      ["#t3", "compositions/V03.html"],
+    ]);
+    expect(labels?.times).toEqual([2, 4, 6]);
   });
 
   it("does not warn on 28 px text, a brief small flash, captions or symbols", () => {

@@ -416,6 +416,7 @@ export interface CraftFinding extends CheckFinding {
     time: number;
     seconds: number;
     words?: number;
+    sourceFile?: string;
   }[];
 }
 
