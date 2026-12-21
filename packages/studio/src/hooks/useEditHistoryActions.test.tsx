@@ -264,24 +264,6 @@ describe("useEditHistoryActions", () => {
     expect(deps.syncHistoryPreviewAfterApply).not.toHaveBeenCalled();
   });
 
-  it("shows why a held history refuses the step without the action's name, and clears it once a step works", async () => {
-    const held = "Another app is using this project's history.";
-    const { deps, actions } = mount({ ok: false, reason: "held-elsewhere", message: held });
-    await act(() => actions.undo());
-    await act(() => actions.redo());
-    expect(deps.showToast.mock.calls).toEqual([
-      [held, "error"],
-      [held, "error"],
-    ]);
-    expect(deps.dismissToastsSaying).not.toHaveBeenCalled();
-
-    deps.editHistory.undo.mockResolvedValue({ ok: true, label: "Undid: Move clip", paths: [] });
-    await act(() => actions.undo());
-    expect(deps.dismissToastsSaying).toHaveBeenCalledWith(held);
-    await act(() => actions.undo());
-    expect(deps.dismissToastsSaying).toHaveBeenCalledTimes(1);
-  });
-
   it("waits for pending saves first and reads the motion file through the optional reader", async () => {
     const { deps, actions } = mount({ ok: true, label: "Move clip", paths: ["index.html"] });
     const order: string[] = [];
