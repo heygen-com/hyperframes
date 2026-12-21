@@ -1,13 +1,14 @@
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { startServer, stopServer } from "./case.mjs";
 
 // Stands in for the CLI when the asked-for port is busy: it binds another port and announces that one.
 const FAKE_CLI = `
+if (process.env.HYPERFRAMES_PREVIEW_HOST !== "127.0.0.1") { console.error("unexpected preview host"); process.exit(1); }
 const server = require("node:http").createServer((req, res) => res.end("[]"));
-server.listen(0, "127.0.0.1", () => console.log("Studio: http://localhost:" + server.address().port));
+server.listen(0, "127.0.0.1", () => console.log("Studio: http://127.0.0.1:" + server.address().port));
 `;
 
 describe("starting the bench's Studio server", () => {
@@ -16,12 +17,17 @@ describe("starting the bench's Studio server", () => {
     const cli = join(root, "cli.cjs");
     writeFileSync(cli, FAKE_CLI);
     const asked = 1;
-    const { child, port } = await startServer(cli, root, asked, [], root);
+    vi.stubEnv("HYPERFRAMES_PREVIEW_HOST", "::1");
+    let child;
     try {
+      const served = await startServer(cli, root, asked, [], root);
+      child = served.child;
+      const { port } = served;
       expect(port).not.toBe(asked);
       expect((await fetch(`http://127.0.0.1:${port}/api/projects`)).ok).toBe(true);
     } finally {
-      await stopServer(child);
+      vi.unstubAllEnvs();
+      if (child) await stopServer(child);
       rmSync(root, { recursive: true, force: true });
     }
   });

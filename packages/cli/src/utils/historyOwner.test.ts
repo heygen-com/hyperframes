@@ -1,8 +1,14 @@
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PREVIEW_NONCE_HEADER, previewProof } from "@hyperframes/core/preview-proof";
+import {
+  HistoryBusyError,
+  openProjectHistory,
+  recordedHistoryDir,
+} from "@hyperframes/studio-server/history";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { endTurn, historyDeps, withOwner, writeTurn, type Turn } from "./historyOwner.js";
 import { findPreviewServerForProject } from "./studioSelectionClient.js";
@@ -47,17 +53,141 @@ describe("preview discovery for history", () => {
   });
 });
 
-async function recordingPreview(): Promise<{ port: number; paths: string[] }> {
+async function recordingPreview(proves = true) {
   const paths: string[] = [];
   const server = createHttpServer((request, response) => {
     paths.push(request.url ?? "");
     response.setHeader("content-type", "application/json");
-    response.end(JSON.stringify({ entries: [], entry: null }));
+    if (request.url !== "/__hyperframes_config")
+      return response.end(JSON.stringify({ entries: [], entry: null }));
+    const { localAddress = "", localPort = 0 } = request.socket;
+    const config = { projectName: "p" };
+    const nonce = request.headers[PREVIEW_NONCE_HEADER];
+    const proof = proves && previewProof(nonce, { address: localAddress, port: localPort }, config);
+    response.end(JSON.stringify({ ...config, ...(proof && { proof }) }));
   });
   await new Promise<void>((listening) => server.listen(0, "127.0.0.1", () => listening()));
   onTestFinished(() => new Promise<void>((done) => server.close(() => done())));
-  return { port: (server.address() as AddressInfo).port, paths };
+  const port = (server.address() as AddressInfo).port;
+  return { port, paths, url: `http://127.0.0.1:${port}/api/projects/p/history` };
 }
+
+describe("a preview its history lock names", () => {
+  const original = { ...historyDeps };
+  afterEach(() => Object.assign(historyDeps, original));
+
+  async function heldByThisProcess(ownerUrl: string): Promise<string> {
+    const dir = tempDir("hf-history-owner-");
+    writeFileSync(join(dir, "index.html"), "A");
+    historyDeps.historyRoot = tempDir("hf-history-owner-root-");
+    historyDeps.ownerWaitMs = 0;
+    const history = await openProjectHistory({
+      projectDir: dir,
+      historyRoot: historyDeps.historyRoot,
+      ownerUrl,
+    });
+    onTestFinished(() => history.close());
+    return dir;
+  }
+
+  async function heldBy(pid: number, start: string | null, url: string): Promise<string> {
+    const dir = tempDir("hf-history-owner-");
+    writeFileSync(join(dir, "index.html"), "A");
+    historyDeps.historyRoot = tempDir("hf-history-owner-root-");
+    await withOwner(dir, async () => {});
+    const home = (await recordedHistoryDir(dir, historyDeps.historyRoot)) ?? "";
+    writeFileSync(join(home, "owner.pid"), String(pid));
+    if (start) writeFileSync(join(home, "owner.pid.start"), `${pid}\n${start}`);
+    writeFileSync(join(home, "owner-url.json"), JSON.stringify({ pid, url }));
+    vi.mocked(findPreviewServerForProject).mockClear();
+    return dir;
+  }
+
+  it("is reached at the url it recorded, without a port scan", async () => {
+    const preview = await recordingPreview();
+    const dir = await heldByThisProcess(preview.url);
+
+    const via = await withOwner(dir, async (owner) => (await owner.list(), owner.via));
+
+    expect(via).toBe("preview");
+    expect(preview.paths).toContain("/api/projects/p/history");
+    expect(findPreviewServerForProject).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["does not prove itself", false, "http://127.0.0.1", ["/__hyperframes_config"]],
+    ["is not on loopback", true, "http://0.0.0.0", []],
+    ["is not plain http", true, "https://127.0.0.1", []],
+    ["does not name a url", true, "http://[", []],
+  ])("is passed over for the port scan when it %s", async (_case, proves, origin, asked) => {
+    const preview = await recordingPreview(proves);
+    const dir = await heldByThisProcess(`${origin}:${preview.port}/api/projects/p/history`);
+
+    await expect(withOwner(dir, async () => {})).rejects.toThrow(HistoryBusyError);
+
+    expect(preview.paths).toEqual(asked);
+    expect(findPreviewServerForProject).toHaveBeenCalled();
+  });
+
+  it("is passed over for the port scan when nothing answers at its url", async () => {
+    const closed = createHttpServer();
+    await new Promise<void>((listening) => closed.listen(0, "127.0.0.1", () => listening()));
+    const { port } = closed.address() as AddressInfo;
+    await new Promise<void>((done) => closed.close(() => done()));
+    const dir = await heldByThisProcess(`http://127.0.0.1:${port}/api/projects/p/history`);
+
+    await expect(withOwner(dir, async () => {})).rejects.toThrow(HistoryBusyError);
+
+    expect(findPreviewServerForProject).toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "leaves a lock it cannot read to the port scan",
+    async () => {
+      const preview = await recordingPreview();
+      const dir = await heldBy(2147483646, null, preview.url);
+      const home = (await recordedHistoryDir(dir, historyDeps.historyRoot)) ?? "";
+      chmodSync(join(home, "owner.pid"), 0);
+      historyDeps.findServer = async () => ({ port: preview.port, projectName: "p" }) as never;
+
+      expect(await withOwner(dir, async (owner) => owner.via)).toBe("preview");
+    },
+  );
+
+  it("is not looked up while preview discovery is off", async () => {
+    vi.stubEnv("HYPERFRAMES_NO_PREVIEW_DISCOVERY", "1");
+    const preview = await recordingPreview();
+    const dir = await heldByThisProcess(preview.url);
+
+    await expect(withOwner(dir, async () => {})).rejects.toThrow(HistoryBusyError);
+
+    expect(preview.paths).toEqual([]);
+  });
+
+  it.each([
+    ["a pid no process has", 2147483646, null],
+    ...(process.platform === "win32"
+      ? []
+      : [
+          [
+            "a live pid whose start is not the recorded one",
+            process.ppid,
+            "Thu Jan  1 00:00:00 1970",
+          ],
+        ]),
+  ] as Array<[string, number, string | null]>)(
+    "is passed over for the port scan when the lock names %s",
+    async (_case, pid, start) => {
+      const preview = await recordingPreview();
+      const dir = await heldBy(pid, start, preview.url);
+
+      expect(await withOwner(dir, async (owner) => owner.via)).toBe("direct");
+
+      expect(preview.paths).toEqual([]);
+      expect(findPreviewServerForProject).toHaveBeenCalled();
+    },
+  );
+});
 
 describe("a preview that takes the history probe and never answers", () => {
   const original = { ...historyDeps };

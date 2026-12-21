@@ -191,6 +191,61 @@ describe("a preview started with a Studio key", () => {
     expect(response.headers.get("set-cookie")).toBeNull();
   });
 
+  it("drops the code from the address even when the cookie already lets the page in", async () => {
+    const first = await send(`/?hf_key=${studioLinkCode(KEY)}`, {
+      headers: { host: "localhost:3002", "sec-fetch-dest": "document", "sec-fetch-site": "none" },
+    });
+    const session = /hf_studio_3002=([0-9a-f]{64})/.exec(first.headers.get("set-cookie") ?? "");
+    const reopened = await send(`/?hf_key=${studioLinkCode(KEY)}&lang=en`, {
+      headers: {
+        host: "localhost:3002",
+        cookie: `hf_studio_3002=${session?.[1]}`,
+        "sec-fetch-dest": "document",
+        "sec-fetch-site": "none",
+      },
+    });
+    expect(reopened.status).toBe(200);
+    const body = await reopened.text();
+    expect(body).toContain('location.replace("/?lang=en" + location.hash)');
+    expect(body).not.toContain("x-hyperframes-studio-key");
+    expect(reopened.headers.get("referrer-policy")).toBe("origin");
+  });
+
+  it("drops the code from the address of a page the header lets in", async () => {
+    const page = await send(`/index.html?hf_key=anything`, {
+      headers: { host: "127.0.0.1:3002", "x-hyperframes-studio-key": KEY },
+    });
+    expect(await page.text()).toContain('location.replace("/index.html" + location.hash)');
+  });
+
+  it.each([
+    ["a frame", { "sec-fetch-dest": "iframe" }],
+    ["a tab", { "sec-fetch-dest": "document" }],
+    ["a page load with no fetch metadata", { accept: "text/html,*/*" }],
+  ])("never serves a project page to %s at an address with the code", async (_, extra) => {
+    const page = await send(`${project("/preview")}?hf_key=${studioLinkCode(KEY)}`, {
+      headers: { host: "127.0.0.1:3002", ...extra },
+    });
+    expect(page.status).toBe(200);
+    expect(page.headers.get("set-cookie")).toMatch(/hf_studio_3002=/);
+    expect(await page.text()).toContain(
+      `location.replace(${JSON.stringify(project("/preview"))} + location.hash)`,
+    );
+  });
+
+  it("sends a frame-token page opened with the code to the same address without it", async () => {
+    const keyed = { host: "localhost:3002", "x-hyperframes-studio-key": KEY };
+    const { token } = (await (await send(project("/frame-token"), { headers: keyed })).json()) as {
+      token: string;
+    };
+    const tokenPage = project(`/preview/~${token}/index.html`);
+    const page = await send(`${tokenPage}?hf_key=${studioLinkCode(KEY)}&t=1`, {
+      headers: { host: "localhost:3002", "sec-fetch-dest": "iframe" },
+    });
+    expect(page.status).toBe(303);
+    expect(page.headers.get("location")).toBe(`${tokenPage}?t=1`);
+  });
+
   it("refuses a page opened without the key with a page that says what to open", async () => {
     const response = await send("/", {
       headers: { host: "localhost:3002", "sec-fetch-dest": "document" },
@@ -211,6 +266,15 @@ describe("a preview started with a Studio key", () => {
       method: "POST",
       headers: { host: "127.0.0.1:3002", "x-hyperframes-release": "1" },
       body: JSON.stringify({ historyId: "any", holderPid: 1 }),
+    });
+    expect(await response.json()).toMatchObject({ protocol: 1 });
+  });
+
+  it("leaves the named undo request to its own proof, without the key", async () => {
+    const response = await send("/__hyperframes_history/undo", {
+      method: "POST",
+      headers: { host: "127.0.0.1:3002", "x-hyperframes-history-undo": "1" },
+      body: JSON.stringify({ historyId: "any", holderPid: 1, entryId: "x" }),
     });
     expect(await response.json()).toMatchObject({ protocol: 1 });
   });

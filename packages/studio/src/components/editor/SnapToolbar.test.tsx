@@ -52,6 +52,7 @@ function AppHotkeyHarness() {
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => undefined),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async () => undefined),
     settlePendingEdits: vi.fn(async () => undefined),
     handleCopy: vi.fn(() => false),

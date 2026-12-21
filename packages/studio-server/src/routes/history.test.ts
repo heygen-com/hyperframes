@@ -105,6 +105,13 @@ function lazyHistoryProject() {
   return { projectDir, file, histories, api, post, put };
 }
 
+function editIdsFixture(count: number): string[] {
+  return Array.from(
+    { length: count },
+    (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`,
+  );
+}
+
 async function claimFirstWrite(post: ReturnType<typeof lazyHistoryProject>["post"]) {
   const reply = await post("/claim", {
     label: "Color",
@@ -237,6 +244,23 @@ describe("history routes", () => {
     expect(restore.who, "only an agent names itself").toEqual({ kind: "person", name: "You" });
   });
 
+  it("name the writer of a later change when Cmd+Z refuses the person's edit under it", async () => {
+    const { projectDir, call } = await demoProject();
+    const codex = { kind: "agent", name: "Codex" };
+    const { windowId } = await (await call("/window", { label: "Moved Title" })).json();
+    writeFileSync(join(projectDir, "index.html"), "B");
+    await call(`/window/${windowId}/close`, {});
+    const turn = await (await call("/window", { label: "Retitle", who: codex })).json();
+    writeFileSync(join(projectDir, "index.html"), "C");
+    await call(`/window/${turn.windowId}/close`, {});
+
+    expect(await (await call("/step", { direction: "back" })).json()).toEqual({
+      ok: false,
+      conflict: { files: ["index.html"], newer: [turn.windowId], writers: [codex] },
+    });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("C");
+  });
+
   it("serve a kept file's bytes by hash, and nothing for a hash that is not one", async () => {
     const { projectDir, call } = await demoProject();
     const outsideHistory = `${"../".repeat(40)}${projectDir.slice(1)}/index.html`;
@@ -361,6 +385,34 @@ describe("history routes", () => {
       entry: { label: "Undid: Moved Title" },
     });
     expect(readFileSync(index, "utf-8")).toBe(saved(undoneTo));
+  });
+
+  it("echo the edit ids of a claim next to the claimed entry, without storing them", async () => {
+    const { call, history } = await demoProject();
+    const ids = editIdsFixture(3);
+    const reply = await call("/claim", {
+      label: "Moved Title",
+      paths: ["index.html"],
+      editIds: [...ids, ids[0]],
+    });
+    expect(reply.status).toBe(200);
+    expect(((await reply.json()) as { editIds: string[] }).editIds).toEqual(ids);
+    expect(JSON.stringify(history.list())).not.toContain(ids[0]);
+    const bare = await call("/claim", { label: "Again", paths: ["index.html"] });
+    expect(((await bare.json()) as { editIds: string[] }).editIds).toEqual([]);
+  });
+
+  it.each([
+    ["a non-UUID id", ["not-a-uuid"]],
+    ["a non-string id", [7]],
+    ["more than 16 ids", editIdsFixture(17)],
+    ["a value that is not a list", "00000000-0000-4000-8000-000000000000"],
+  ])("refuse a claim naming %s", async (_name, editIds) => {
+    const { call, history } = await demoProject();
+    const before = history.list().length;
+    const reply = await call("/claim", { label: "Moved Title", paths: ["index.html"], editIds });
+    expect(reply.status).toBe(400);
+    expect(history.list()).toHaveLength(before);
   });
 
   it("hold a gesture claimed without idleMs until another key, however long it pauses", async () => {
@@ -651,6 +703,35 @@ describe("history routes", () => {
     } as unknown as StudioApiAdapter);
     const reply = await api.request("/projects/demo/history/state");
     expect([reply.status, await reply.json()]).toEqual([200, { state: "held" }]);
+  });
+
+  it("forwards to the history's owner without the Studio link code", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (target: string) => {
+        asked.push(String(target));
+        return new Response(JSON.stringify({ state: "free" }), {
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    try {
+      const api = createStudioApi({
+        listProjects: () => [],
+        resolveProject: (id: string) =>
+          id === "demo" ? { id, dir: tempDir("hf-state-forward-") } : null,
+        history: () =>
+          Promise.reject(
+            new HistoryBusyError(process.pid, "http://127.0.0.1:4999/api/projects/demo/history"),
+          ),
+      } as unknown as StudioApiAdapter);
+      await api.request("/projects/demo/history/state?hf_key=1.abc&t=2");
+      expect(asked).toContain("http://127.0.0.1:4999/api/projects/demo/history/state?t=2");
+      expect(asked.join(" ")).not.toContain("hf_key");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("does not open the history for the selection an idle tab publishes, but does for a write", async () => {

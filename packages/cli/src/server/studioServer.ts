@@ -61,6 +61,7 @@ import {
 } from "@hyperframes/studio-server/request-identity";
 import { mountShareRoutes } from "./shareRoutes.js";
 import { mountHistoryRelease } from "./historyReleaseRoute.js";
+import { mountHistoryUndo } from "./historyUndoRoute.js";
 import { createPreviewHistory } from "./previewHistory.js";
 import { isDevMode } from "../utils/env.js";
 import { recordFolder } from "../utils/projectRecords.js";
@@ -1068,6 +1069,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   });
 
   mountHistoryRelease(app, history.release);
+  mountHistoryUndo(app, history.undoNamed);
 
   // CLI-specific routes (before shared API)
   app.get("/api/runtime.js", (c) => {
@@ -1298,6 +1300,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Studio routes by hash, so only its entry paths get the shell, and only its own pages may frame it.
   const serveStudioShell = (c: Context) => {
     for (const [name, value] of Object.entries(SAME_ORIGIN_FRAMING_HEADERS)) c.header(name, value);
+    c.header("Referrer-Policy", "strict-origin");
     const indexPath = resolve(studioDir, "index.html");
     const indexContent = readBundleFile(indexPath);
     if (indexContent === null) {

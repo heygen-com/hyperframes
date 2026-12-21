@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   historyReleaseProof,
+  historyUndoProof,
   newPreviewNonce,
   previewProof,
   previewToken,
@@ -171,6 +172,10 @@ describe("history release proof", () => {
       expect(sameDigest(other, proof)).toBe(false);
   });
 
+  it("keeps the value the first release carried", () => {
+    expect(proof).toBe("c30a5678b3a4b32713e7373322cb4760bff7810178451dfa49ffd37f6f9b4d29");
+  });
+
   it("is made with a key of its own, not with the token the config proof uses", () => {
     const lines = ["release", "127.0.0.1:3002", 7, "h1", "c1"].join("\n");
     expect(proof).not.toBe(createHmac("sha256", KNOWN).update(lines).digest("hex"));
@@ -181,5 +186,31 @@ describe("history release proof", () => {
     expect(sameDigest(null, proof)).toBe(false);
     expect(sameDigest(proof, undefined)).toBe(false);
     expect(sameDigest(proof, "é".repeat(64))).toBe(false);
+  });
+});
+
+describe("history undo proof", () => {
+  const request = { historyId: "h1", holderPid: 7, entryId: "e1", challenge: "c1" };
+  const proof = historyUndoProof(request, endpoint, KNOWN);
+
+  it("holds for one named step, endpoint and token", () => {
+    expect(sameDigest(historyUndoProof({ ...request }, endpoint, KNOWN), proof)).toBe(true);
+    for (const other of [
+      historyUndoProof({ ...request, entryId: "e2" }, endpoint, KNOWN),
+      historyUndoProof({ ...request, historyId: "h2" }, endpoint, KNOWN),
+      historyUndoProof({ ...request, holderPid: 8 }, endpoint, KNOWN),
+      historyUndoProof({ ...request, challenge: "c2" }, endpoint, KNOWN),
+      historyUndoProof(request, { ...endpoint, port: 3003 }, KNOWN),
+      historyUndoProof(request, endpoint, "b".repeat(64)),
+    ])
+      expect(sameDigest(other, proof)).toBe(false);
+  });
+
+  it("has a value fixed for good", () => {
+    expect(proof).toBe("f5fe92b821794501b4f2720a1a216f7bf148755d23c7e7fcd0dae8d8006a2390");
+  });
+
+  it("never matches a release proof for the same history, holder and challenge", () => {
+    expect(sameDigest(historyReleaseProof(request, endpoint, KNOWN), proof)).toBe(false);
   });
 });

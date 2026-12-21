@@ -260,6 +260,12 @@
       "types": "./dist/gsapCdn.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./parse-url": {
+      "source": "./src/utils/parseUrl.ts",
+      "runtime": "./dist/utils/parseUrl.js",
+      "types": "./dist/utils/parseUrl.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./media-timing": {
       "source": "./src/mediaTiming.ts",
       "runtime": "./dist/mediaTiming.js",

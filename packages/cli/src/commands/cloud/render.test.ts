@@ -352,6 +352,7 @@ describe("assertArchiveFits", () => {
       })();
       const printed = errors.mock.calls.flat().join("\n");
       expect(printed).toContain(words);
+      expect(printed).toContain("3.1 GB, over the 3.0 GB upload limit.");
       expect(printed).toContain("Largest files left to upload:");
       expect(refused).toMatchObject({
         code: "archive_too_large",

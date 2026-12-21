@@ -1,3 +1,4 @@
+import { parseUrl } from "@hyperframes/core/parse-url";
 import type { LocalShareSnapshot } from "@hyperframes/studio-server";
 import { Button } from "../ui";
 import { ShareAudience } from "./ShareAudience";
@@ -186,8 +187,8 @@ export function ShareLogin({ model }: { model: QuickShareModel }) {
 const PRICING_ORIGINS = ["https://hyperframes.dev", "https://dev.hyperframes.dev"];
 
 function isPricingPage(link: string): boolean {
-  if (!URL.canParse(link)) return false;
-  const url = new URL(link);
+  const url = parseUrl(link);
+  if (!url) return false;
   return PRICING_ORIGINS.includes(url.origin) && url.pathname === "/pricing";
 }
 

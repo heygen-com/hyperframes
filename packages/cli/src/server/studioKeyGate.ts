@@ -11,11 +11,13 @@ const FRAME_TOKEN_PATH = /^\/api\/projects\/[^/]+\/preview\/~[\w-]{43}(\/|$)/;
 const KEYLESS_PATHS = new Set([
   "/__hyperframes_config",
   "/__hyperframes_history/release",
+  "/__hyperframes_history/undo",
   "/api/runtime.js",
   "/favicon.svg",
 ]);
 const PUBLIC_CODE_FOLDERS = ["/api/vendor/", "/assets/", "/icons/"];
 const SHELL_PATHS = new Set(["/", "/index.html"]);
+const PAGE_DESTINATIONS = new Set(["document", "iframe", "frame", "embed", "object"]);
 const FETCH_SITES_THAT_MAY_USE_THE_COOKIE = new Set(["same-origin", "none"]);
 
 export interface StudioKeys {
@@ -59,9 +61,22 @@ function cookieAccepted(c: Context, keys: StudioKeys): boolean {
   return cookieMayCount(c) && sameKey(getCookie(c, cookieName(c)), keys.session);
 }
 
+function loadsAPage(c: Context, url: URL): boolean {
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") return false;
+  if (SHELL_PATHS.has(url.pathname)) return true;
+  const dest = c.req.header("sec-fetch-dest");
+  if (dest !== undefined) return PAGE_DESTINATIONS.has(dest);
+  return (c.req.header("accept") ?? "").includes("text/html");
+}
+
+const addressWithoutCode = (url: URL) => {
+  const target = new URL(url);
+  target.searchParams.delete(STUDIO_KEY_PARAM);
+  return `${target.pathname}${target.search}`;
+};
+
 function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKeys): Response {
-  url.searchParams.delete(STUDIO_KEY_PARAM);
-  const target = JSON.stringify(`${url.pathname}${url.search}`).replaceAll("<", "\\u003c");
+  const target = JSON.stringify(addressWithoutCode(url)).replaceAll("<", "\\u003c");
   setCookie(c, cookieName(c), keys.session, { path: "/", httpOnly: true, sameSite: "Strict" });
   c.header("Cache-Control", "no-store");
   c.header("Referrer-Policy", "origin");
@@ -92,16 +107,26 @@ function headerState(header: string | undefined, keys: StudioKeys, now: number) 
   return studioLinkCodeState(header, keys.user, now);
 }
 
+function sendKeylessPageWithoutCode(c: Context, url: URL): Response {
+  c.header("Cache-Control", "no-store");
+  return c.redirect(addressWithoutCode(url), 303);
+}
+
+function refusalFor(c: Context, url: URL, keys: StudioKeys, now: number): Response | null {
+  const headerCode = headerState(c.req.header(STUDIO_KEY_HEADER), keys, now);
+  if (headerCode === "valid" || cookieAccepted(c, keys)) return null;
+  const code = studioLinkCodeState(url.searchParams.get(STUDIO_KEY_PARAM), keys.user, now);
+  return code === "valid" ? null : refuse(c, code === "expired" || headerCode === "expired");
+}
+
 export function requireStudioKey(keys: StudioKeys, now: () => number = Date.now) {
   return async function refuseCallersWithoutTheStudioKey(c: Context, next: Next) {
     const url = new URL(c.req.url);
-    if (needsNoKey(url.pathname)) return next();
-    const headerCode = headerState(c.req.header(STUDIO_KEY_HEADER), keys, now());
-    if (headerCode === "valid" || cookieAccepted(c, keys)) return next();
-    const code = studioLinkCodeState(url.searchParams.get(STUDIO_KEY_PARAM), keys.user, now());
-    if (code !== "valid") return refuse(c, code === "expired" || headerCode === "expired");
-    if (c.req.method === "GET" && SHELL_PATHS.has(url.pathname))
-      return keepSessionAndDropCodeFromAddress(c, url, keys);
+    const pageWithCode = url.searchParams.has(STUDIO_KEY_PARAM) && loadsAPage(c, url);
+    if (needsNoKey(url.pathname)) return pageWithCode ? sendKeylessPageWithoutCode(c, url) : next();
+    const refusal = refusalFor(c, url, keys, now());
+    if (refusal) return refusal;
+    if (pageWithCode) return keepSessionAndDropCodeFromAddress(c, url, keys);
     // A valid code also serves any other route directly, for its hour.
     return next();
   };

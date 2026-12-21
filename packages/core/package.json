@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.58",
+  "version": "0.10.59",
   "description": "",
   "repository": {
     "type": "git",
@@ -271,6 +271,12 @@
       "node": "./dist/gsapCdn.js",
       "import": "./src/gsapCdn.ts",
       "types": "./src/gsapCdn.ts"
+    },
+    "./parse-url": {
+      "bun": "./src/utils/parseUrl.ts",
+      "node": "./dist/utils/parseUrl.js",
+      "import": "./src/utils/parseUrl.ts",
+      "types": "./src/utils/parseUrl.ts"
     },
     "./media-timing": {
       "bun": "./src/mediaTiming.ts",
@@ -1036,6 +1042,11 @@
         "import": "./dist/gsapCdn.js",
         "types": "./dist/gsapCdn.d.ts",
         "default": "./dist/gsapCdn.js"
+      },
+      "./parse-url": {
+        "import": "./dist/utils/parseUrl.js",
+        "types": "./dist/utils/parseUrl.d.ts",
+        "default": "./dist/utils/parseUrl.js"
       },
       "./media-timing": {
         "import": "./dist/mediaTiming.js",

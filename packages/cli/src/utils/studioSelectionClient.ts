@@ -173,7 +173,7 @@ export function studioApiUrl(server: ActiveServer, route: string): string {
 // is exactly why `--selection`/`--context` failed against a local-studio preview.
 const LOOPBACK_HOSTS = ["127.0.0.1", "[::1]"] as const;
 
-async function provesOwnerAt(
+export async function provesOwnerAt(
   host: string,
   port: number,
   fetchImpl: (url: string, init?: RequestInit) => Promise<Response>,

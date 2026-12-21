@@ -1,12 +1,15 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { HISTORY_HELD_ELSEWHERE } from "./heldElsewhere";
 import { createHeldHistory } from "./heldHistory";
+import { recordedHistoryDir } from "./historyId";
+import { processStart } from "./ownerLock";
 import { openProjectHistory } from "./projectHistory";
 
 const platform = process.platform;
+const ownStart = await processStart(process.pid);
 const cleanup: Array<() => unknown> = [];
 let projectDir: string;
 let historyRoot: string;
@@ -42,6 +45,23 @@ it("reports held, free and open without taking the history for itself", async ()
   const opened = await held.get();
   expect(opened).not.toBe(HISTORY_HELD_ELSEWHERE);
   expect(await held.state()).toMatchObject({ state: "open" });
+});
+
+it("judges a holder it saw by its pid for 30 s, then by its start time, which shows the pid was reused", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  expect(await held.state()).toEqual({ state: "held" });
+
+  const record = join(historyRoot, other.projectId, "owner.pid.start");
+  const [head] = readFileSync(record, "utf-8").split("\n");
+  writeFileSync(record, `${head}\n1000000000000`);
+  vi.advanceTimersByTime(29_999);
+  expect(await held.state()).toEqual({ state: "held" });
+  vi.advanceTimersByTime(1);
+  expect(await held.state()).toMatchObject({ state: "free" });
 });
 
 const eperm = (path?: string) =>
@@ -162,6 +182,43 @@ it("opens without waiting for a holder it has just seen", async () => {
   expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
   expect(waits).toEqual([0]);
 });
+
+async function heldByThisProcess() {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  expect(await held.state()).toEqual({ state: "held" });
+  const lock = join((await recordedHistoryDir(projectDir, historyRoot)) ?? "", "owner.pid");
+  const startNoLongerMatches = (pid = process.pid) => {
+    writeFileSync(lock, String(pid));
+    writeFileSync(`${lock}.start`, `${pid}\nThu Jan  1 00:00:00 1970`);
+  };
+  return { held, startNoLongerMatches };
+}
+
+it.skipIf(platform === "win32" || ownStart === null)(
+  "trusts a holder's pid for 30 s, then finds its pid now runs another process",
+  async () => {
+    const { held, startNoLongerMatches } = await heldByThisProcess();
+    startNoLongerMatches();
+    vi.advanceTimersByTime(29_999);
+    expect(await held.state()).toEqual({ state: "held" });
+    expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
+    vi.advanceTimersByTime(1);
+    expect(await held.state()).toMatchObject({ state: "free" });
+  },
+);
+
+it.skipIf(platform === "win32" || ownStart === null)(
+  "judges a lock that names another live pid within the 30 s",
+  async () => {
+    const { held, startNoLongerMatches } = await heldByThisProcess();
+    startNoLongerMatches(process.ppid);
+    expect(await held.state()).toMatchObject({ state: "free" });
+  },
+);
 
 async function savedAtB() {
   const other = await openProjectHistory({ projectDir, historyRoot });

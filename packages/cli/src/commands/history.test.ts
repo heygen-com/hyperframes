@@ -516,6 +516,34 @@ describe("hyperframes history, one owner", () => {
     expect(files()).toEqual(["A", "N"]);
   });
 
+  it.each(["text", "json"])(
+    "undo --who names the part of a turn it could not redo after a conflict, in %s",
+    async (as) => {
+      const { dir, write, hf, json, files } = project();
+      await hf();
+      await hf("begin", "--who", "claude", "--label", "Retitle");
+      write("index.html", "A2");
+      await hf();
+      write("notes.html", "N2");
+      const [, second] = (await json("end")).parts as string[];
+      write("index.html", "A3");
+      const held = await preview(dir);
+      const undo = held.undo;
+      let asked = 0;
+      vi.spyOn(held, "undo").mockImplementation((id, options) => {
+        if (++asked === 3) write("notes.html", "N3");
+        return undo(id, options);
+      });
+
+      const refused = await hf("undo", "--who", "claude", ...(as === "json" ? ["--json"] : []));
+
+      expect([asked, refused.code, files()]).toEqual([3, 2, ["A3", "N3"]]);
+      if (as === "json")
+        expect(JSON.parse(refused.out).stillUndone).toMatchObject([{ files: ["notes.html"] }]);
+      else expect(refused.out).toContain(`${second!.slice(0, 8)} stays undone`);
+    },
+  );
+
   it("a turn marker with no last write time has ended, so the next edit is not the agent's", async () => {
     const { dir, write, json, hf } = project();
     await hf();
