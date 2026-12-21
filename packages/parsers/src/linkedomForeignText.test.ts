@@ -214,3 +214,26 @@ describe("a page written back", () => {
     expect(doc.documentElement.toString()).toBe(file);
   });
 });
+
+describe("SVG titles with empty comment markers", () => {
+  it.each(["Close banner", ""])("keeps the label %j and both comment nodes", (label) => {
+    const html = page(`<svg><title><!---->${label}<!----></title><path /></svg>`);
+    for (const doc of [
+      parseHTML(html).document,
+      new DOMParser().parseFromString(html, "text/html"),
+    ]) {
+      const title = doc.querySelector("title")!;
+      expect(title.textContent).toBe(label);
+      expect(title.firstChild?.nodeType).toBe(8);
+      expect(title.lastChild?.nodeType).toBe(8);
+      expect(title.childNodes.length).toBe(label ? 3 : 2);
+      expect(title.nextElementSibling?.localName).toBe("path");
+      expect(parseHTML(doc.toString()).document.querySelector("title")?.textContent).toBe(label);
+    }
+  });
+  it("still refuses a closing tag hidden beside an empty comment", () => {
+    expect(() =>
+      parseHTML(page("<svg><title><!----><!-- </title><img> --></title></svg>")),
+    ).toThrow(READ_UNLIKE_BROWSER);
+  });
+});

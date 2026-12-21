@@ -247,8 +247,26 @@ function readForeignText(root: Document | Element, html: string): void {
   for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
 }
 
+// A banner can wrap its SVG label in empty comments. Linkedom reads them as
+// title text. Split literal markers within a single text node only: an escaped
+// angle bracket is a separate node, and CDATA can contain literal markers.
+function restoreTitleComments(title: Element): void {
+  if (title.textContent?.includes(CDATA_START)) return;
+  for (const node of Array.from(title.childNodes)) {
+    if (node.nodeType !== 3 || !node.nodeValue?.includes("<!---->")) continue;
+    const parts = node.nodeValue.split("<!---->");
+    const doc = title.ownerDocument;
+    for (const [i, part] of parts.entries()) {
+      if (i) title.insertBefore(doc.createComment(""), node);
+      if (part) title.insertBefore(doc.createTextNode(part), node);
+    }
+    node.remove();
+  }
+}
+
 function readAsTextUnlikeBrowser(element: Element): boolean {
   const name = element.localName.toLowerCase();
+  if (name === "title" && element instanceof SVGElement) restoreTitleComments(element);
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
     return new RegExp(`</${name}[\\t\\n\\f\\r />]`, "i").test(element.innerHTML);
   return (
