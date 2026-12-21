@@ -25,3 +25,12 @@ it("keeps an unknown agent's own name, and calls the person you", () => {
   expect(writerDisplayName({ kind: "agent", name: "Framey" })).toBe("Framey");
   expect(writerDisplayName({ kind: "person", name: "You" })).toBe("you");
 });
+
+it("keeps the name of an agent called like an object's own property", () => {
+  const agent = (name: string) => writerDisplayName({ kind: "agent", name });
+  expect([agent("constructor"), agent("toString"), agent("__proto__")]).toEqual([
+    "constructor",
+    "toString",
+    "__proto__",
+  ]);
+});
