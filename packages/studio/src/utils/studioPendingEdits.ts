@@ -261,7 +261,6 @@ export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
   return openPendingEdit(revert);
 }
 
-// A held-back save leaves older debounced edits alone; its write commits them when it runs.
 export function holdStudioPendingEdit() {
   return openPendingEdit(null);
 }
