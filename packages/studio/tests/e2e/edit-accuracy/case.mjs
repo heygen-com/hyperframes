@@ -86,6 +86,7 @@ export async function startServer(cli, dir, port, log, home) {
       env: {
         ...process.env,
         HOME: home,
+        HYPERFRAMES_PREVIEW_HOST: "127.0.0.1",
         HYPERFRAMES_NO_TELEMETRY: "1",
         HYPERFRAMES_NO_UPDATE_CHECK: "1",
       },
