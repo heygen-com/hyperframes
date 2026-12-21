@@ -90,6 +90,8 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       (n) => [`tick every ${n} captures`, `Math.floor(i / ${n})`, 7.5, 12.5, true] as const,
     ),
     ["delayed repaint", "Number(i >= 35)", 0, 6, true],
+    ["deferred canvas paint", "t * 2", 0, 6, false],
+    ["real clock", "ticks", 0, 6, true],
     ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],
     ["cuts after unstable start", "t === 0 ? i : Math.floor(t / 2)", 0, 6, false],
   ] as const)(
@@ -98,15 +100,18 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const html = `<!doctype html><body style="margin:0"><canvas width="160" height="90"></canvas>
       <script>
         let counter=0;
+        let ticks=0;setInterval(()=>ticks++,17);
         window.__renderReady=true;
         window.__hf={seek(t){
           const i=counter++;
           if(i || localStorage.length)throw Error("state carried over");
           localStorage.setItem("visited","yes");
+          const paint=()=>{
           const value=${expression};
           const ctx=document.querySelector("canvas").getContext("2d");
           ctx.fillStyle="rgb("+((value*69)%255)+",100,50)";
           ctx.fillRect(0,0,160,90);
+          }; ${_name === "deferred canvas paint" ? "setTimeout(paint,10)" : "paint()"};
         }};
       </script>`;
       const page = await browser.newPage();

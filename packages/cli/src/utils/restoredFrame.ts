@@ -1,34 +1,37 @@
-import type { Page } from "puppeteer-core";
+import { setTimeout as delay } from "node:timers/promises";
+import type { CDPSession, Page } from "puppeteer-core";
 import { prepareCompositionPage, seekInPage } from "../capture/captureCompositionFrame.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { inProcessAnswer } from "./staticProjectServer.js";
 import type { HeldVideos } from "./checkHeldVideos.js";
 
-// Freeze timers at the same age on every load, including during the screenshot.
+async function advance(session: CDPSession, budget: number) {
+  const paused = new Promise<void>((resolve) =>
+    session.once("Emulation.virtualTimeBudgetExpired", () => resolve()),
+  );
+  await session.send("Emulation.setVirtualTimePolicy", {
+    policy: "pauseIfNetworkFetchesPending",
+    budget,
+  });
+  await paused;
+}
+
 async function loadAtFixedAge(page: Page, url: string) {
   const session = await page.createCDPSession();
   await session.send("Emulation.setVirtualTimePolicy", {
     policy: "pause",
     initialVirtualTime: 1700000000,
   });
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const paused = new Promise<void>((resolve, reject) => {
-    timer = setTimeout(() => reject(new Error("Replay clock timed out")), 5000);
-    session.once("Emulation.virtualTimeBudgetExpired", () => resolve());
-    page.once("request", () => {
-      void session
-        .send("Emulation.setVirtualTimePolicy", {
-          policy: "pauseIfNetworkFetchesPending",
-          budget: 500,
-        })
-        .catch(reject);
-    });
-  });
-  try {
-    await Promise.all([gotoWhenSent(page, url, 5000), paused]);
-  } finally {
-    clearTimeout(timer);
+  const requested = new Promise<void>((resolve) => page.once("request", () => resolve()));
+  await Promise.all([gotoWhenSent(page, url, 5000), requested.then(() => advance(session, 500))]);
+  // Media decoding runs outside virtual time. Yield between fixed steps so metadata can arrive.
+  if (await page.evaluate(() => !!document.querySelector("video,audio"))) {
+    for (let i = 0; i < 10; i++) {
+      await delay(10);
+      await advance(session, 100);
+    }
   }
+  return session;
 }
 
 function ready() {
@@ -40,28 +43,50 @@ function ready() {
   );
 }
 
-async function sample(page: Page, url: string, time: number, held: HeldVideos) {
+async function waitForDraws() {
+  const wait = Reflect.get(window, "__hfWaitForSeekCompletion");
+  if (typeof wait === "function")
+    await Reflect.apply(wait, window, [{ videoFrames: true, timeoutMs: 100 }]);
+}
+
+async function sample(
+  fresh: Page,
+  url: string,
+  viewport: NonNullable<ReturnType<Page["viewport"]>>,
+  time: number,
+  held: HeldVideos,
+) {
+  await prepareCompositionPage(fresh, url, viewport, inProcessAnswer(url), {
+    beforeNavigate: (p) => held.beforeNavigate(p),
+  });
+  const session = await loadAtFixedAge(fresh, url);
+  await held.onLoaded(fresh);
+  if (!(await fresh.evaluate(ready))) return undefined;
+  await fresh.evaluate(seekInPage, time, true, true, false);
+  await Promise.all([fresh.evaluate(waitForDraws), advance(session, 100)]);
+  if (!(await fresh.evaluate(ready))) return undefined;
+  return held.shoot(fresh, time, () => fresh.screenshot({ encoding: "base64", type: "png" }));
+}
+
+async function capture(page: Page, url: string, time: number, held: HeldVideos) {
   const viewport = page.viewport();
   if (!viewport) return undefined;
   const context = await page.browser().createBrowserContext();
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const fresh = await context.newPage();
-    await prepareCompositionPage(fresh, url, viewport, inProcessAnswer(url), {
-      beforeNavigate: (p) => held.beforeNavigate(p),
+    const timeout = new Promise<undefined>((resolve) => {
+      timer = setTimeout(() => resolve(undefined), 5000);
     });
-    await loadAtFixedAge(fresh, url);
-    await held.onLoaded(fresh);
-    if (!(await fresh.evaluate(ready))) return undefined;
-    await fresh.evaluate(seekInPage, time, true, true, false);
-    if (!(await fresh.evaluate(ready))) return undefined;
-    return await held.shoot(fresh, time, () =>
-      fresh.screenshot({ encoding: "base64", type: "png" }),
-    );
+    return await Promise.race([
+      context.newPage().then((fresh) => sample(fresh, url, viewport, time, held)),
+      timeout,
+    ]);
   } finally {
+    clearTimeout(timer);
     await context.close();
   }
 }
 
 export async function restoredFrame(page: Page, url: string, time: number, held: HeldVideos) {
-  return sample(page, url, time, held).catch(() => undefined);
+  return capture(page, url, time, held).catch(() => undefined);
 }

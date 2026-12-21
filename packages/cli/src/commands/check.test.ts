@@ -3785,6 +3785,23 @@ describe("check pipeline", () => {
       };
     }
 
+    it.each([1, 13])("keeps seeking after comparison %i fails", async (failure) => {
+      let count = 0;
+      const restoredFrame = vi.fn(async () => "frame");
+      const driver = craftDriver({
+        restoredFrame,
+        framesDiffer: async () => {
+          if (++count === failure) throw new Error("decode failed");
+          return false;
+        },
+      });
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified", severity: "info" },
+      ]);
+      expect(restoredFrame).toHaveBeenCalledTimes(14);
+    });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),

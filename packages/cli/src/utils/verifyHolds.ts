@@ -24,6 +24,11 @@ function matchingRuns(times: number[], cuts: Set<number>, floor: number) {
   return runs;
 }
 
+async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
+  if (!a || !b) return undefined;
+  return driver.framesDiffer(a, b).catch(() => undefined);
+}
+
 // Independent contexts could run in parallel. Never let a pixel verdict change the seek schedule.
 async function sample(
   driver: CheckAuditDriver,
@@ -36,17 +41,15 @@ async function sample(
   let failed = false;
   for (const time of times.slice(1)) {
     const frame = await restore(time);
-    if (!frame) {
-      failed = true;
-      continue;
-    }
-    if (reference && (await driver.framesDiffer(reference, frame))) {
+    const changed = await compare(driver, reference, frame);
+    if (changed === undefined) failed = true;
+    if (changed) {
       cuts.add(time);
       reference = frame;
     }
   }
   const repeat = await restore(times[0]!);
-  if (failed || !first || !repeat || (await driver.framesDiffer(first, repeat))) return undefined;
+  if (failed || (await compare(driver, first, repeat)) !== false) return undefined;
   return cuts;
 }
 
