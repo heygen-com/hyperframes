@@ -3,7 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../player/store/playerStore";
-import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
+import { openStudioEdit, trackedStudioEdit } from "../utils/studioPendingEdits";
+import type { RecordEditInput } from "../utils/studioFileHistory";
+import { claimIdsSeenByFlush, claimSeenByFlushAtStart } from "../utils/trackedClaim.testUtils";
 import { makeSelection } from "./domSelectionTestHarness";
 import { useClipboard } from "./useClipboard";
 
@@ -19,7 +21,12 @@ afterEach(() => {
   usePlayerStore.getState().reset();
 });
 
-async function mountClipboard(recordEdit: Parameters<typeof useClipboard>[0]["recordEdit"]) {
+type ClipboardOptions = Parameters<typeof useClipboard>[0];
+
+async function mountClipboard(
+  recordEdit: ClipboardOptions["recordEdit"],
+  overrides: Partial<ClipboardOptions> = {},
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async () => Response.json({ content: FILE })),
@@ -42,7 +49,7 @@ async function mountClipboard(recordEdit: Parameters<typeof useClipboard>[0]["re
       handleTimelineElementsDelete: async () => {},
       handleDomEditElementDelete: async () => {},
       previewIframeRef: { current: iframe },
-      waitForPendingDomEditSaves: async () => {},
+      ...overrides,
     });
     return null;
   }
@@ -82,4 +89,77 @@ it("duplicates a clip under an edit a flush waits on", async () => {
   });
   expect(claimed).toHaveLength(1);
   expect(flushed).toContain(claimed[0]);
+});
+
+function selectCardClip() {
+  usePlayerStore.getState().setElements([
+    {
+      id: "card",
+      domId: "card",
+      tag: "div",
+      start: 0,
+      duration: 2,
+      track: 0,
+      sourceFile: "index.html",
+    },
+  ]);
+  usePlayerStore.getState().setSelectedElementId("card");
+}
+
+async function pressedThenFlushed(
+  press: (clipboard: ReturnType<typeof useClipboard>) => Promise<unknown>,
+  overrides: (
+    record: (entry: RecordEditInput) => Promise<void>,
+  ) => Partial<ClipboardOptions> = () => ({}),
+) {
+  let record: (entry: RecordEditInput) => Promise<void> = async () => {};
+  const forward = (entry: RecordEditInput) => record(entry);
+  const mounted = await mountClipboard(forward, overrides(forward));
+  await act(async () => void (await mounted.clipboard().handleCopy()));
+  const seen = await claimSeenByFlushAtStart((recordEdit) => {
+    record = recordEdit;
+    return press(mounted.clipboard());
+  });
+  await mounted.unmount();
+  return seen;
+}
+
+it.each([
+  ["a paste", (clipboard: ReturnType<typeof useClipboard>) => clipboard.handlePaste()],
+  ["a duplicate", (clipboard: ReturnType<typeof useClipboard>) => clipboard.handleDuplicate()],
+])("names %s pressed just before a flush, and the flush waits for its claim", async (_, press) => {
+  selectCardClip();
+  const { claimed, flushed, flushWaitedForClaim } = await pressedThenFlushed(press);
+  expect(claimed).toHaveLength(1);
+  expect(flushed).toContain(claimed?.[0]);
+  expect(flushWaitedForClaim).toBe(true);
+});
+
+it("names a cut pressed just before a flush, and the flush waits for the delete's claim", async () => {
+  const { claimed, flushed, flushWaitedForClaim } = await pressedThenFlushed(
+    (clipboard) => clipboard.handleCut(),
+    (recordEdit) => ({
+      handleDomEditElementDelete: async () =>
+        recordEdit({ label: "Delete", files: {}, editIds: openStudioEdit((ids) => ids) }),
+    }),
+  );
+  expect(claimed).toHaveLength(1);
+  expect(flushed).toContain(claimed?.[0]);
+  expect(flushWaitedForClaim).toBe(true);
+});
+
+it("pastes when pressed while the copy is still waiting on an older save", async () => {
+  const recordEdit = vi.fn(async () => {});
+  const mounted = await mountClipboard(recordEdit);
+  let saveOlder!: () => void;
+  void trackedStudioEdit(() => new Promise<void>((resolve) => (saveOlder = resolve)))();
+  await act(async () => {
+    const copied = mounted.clipboard().handleCopy();
+    const pasted = mounted.clipboard().handlePaste();
+    saveOlder();
+    await pasted;
+    expect(copied).toBe(true);
+  });
+  await mounted.unmount();
+  expect(recordEdit).toHaveBeenCalledTimes(1);
 });

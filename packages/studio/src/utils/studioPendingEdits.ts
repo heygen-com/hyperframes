@@ -78,10 +78,6 @@ export function inCapturedStudioEdit<Args extends unknown[], R>(
   return (...args) => (editIds ? runInEdit(editIds[0], () => run(...args)) : run(...args));
 }
 
-export function newStudioEditIds(): StudioEditIds {
-  return [generateId()];
-}
-
 export function inStudioEdit<T>(editIds: StudioEditIds, run: () => T): T {
   return asEdit(editIds[0], run);
 }
@@ -352,13 +348,19 @@ export function settleOnDrain(settle: () => unknown): () => void {
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
+  const callersEdit = editing;
+  const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
+  const insideEdit = callersEdit !== null;
+  const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
   const active = focusedField();
-  if (active) startEdit(() => void active.blur());
-  const editIds = new Set([...pendingEdits.values()].map((edit) => edit.editId));
   if (active) {
+    startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
+    if (!insideEdit) {
+      for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
+    }
   }
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
@@ -367,20 +369,31 @@ export async function flushStudioPendingEdits({
   );
   for (const edit of [...started, ...detail.promises]) {
     const editId = edit && pendingEdits.get(edit)?.editId;
-    if (editId) editIds.add(editId);
+    if (edit && editId) counted.set(edit, editId);
   }
-  const current = onlyCurrent ? new Set(pendingEdits.keys()) : null;
-  const waiting = () => [...pendingEdits.keys()].filter((edit) => !current || current.has(edit));
+  const waiting = () =>
+    othersPending()
+      .map(([promise]) => promise)
+      .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
+  return drainEdits([...detail.promises, ...counted.keys()], waiting, [
+    ...new Set(counted.values()),
+  ]);
+}
+
+async function drainEdits(
+  initial: Promise<unknown>[],
+  waiting: () => Promise<unknown>[],
+  flushed: string[],
+): Promise<StudioPendingEditsDrainResult> {
   let conflict: StudioFileConflictError | undefined;
   let firstFailure: PromiseRejectedResult | undefined;
-  while (detail.promises.length > 0 || waiting().length > 0) {
-    const promises = [...detail.promises, ...waiting()];
-    detail.promises = [];
+  let promises = [...new Set([...initial, ...waiting()])];
+  while (promises.length > 0) {
     const batchFailures = inspectDrainFailures(await Promise.allSettled(promises));
     conflict ??= batchFailures.conflict;
     firstFailure ??= batchFailures.firstFailure;
+    promises = waiting();
   }
-  const flushed = [...editIds];
   if (conflict) return { status: "conflict", error: conflict, editIds: flushed };
   return firstFailure
     ? { status: "failed", error: firstFailure.reason, editIds: flushed }
