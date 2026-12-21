@@ -1717,13 +1717,24 @@ async function matchToComponents(
   if (!driver.matchComponents)
     throw new Error("Component filtering unavailable in this check driver");
   const targets = new Map<string, ComponentFinding>();
-  for (const { selector, containerSelector } of sampled) {
+  for (const { selector, containerSelector } of sampled.flatMap(findingOrItsElements)) {
     if (selector === FILM_SELECTOR) continue;
     targets.set(componentKey({ selector, containerSelector }), { selector, containerSelector });
   }
   const matches = await driver.matchComponents(components, [...targets.values()]);
   const matchOf = new Map([...targets.keys()].map((key, index) => [key, matches[index]]));
-  for (const anchor of anchors) anchor.componentMatch = matchOf.get(componentKey(anchor)) ?? true;
+  for (const anchor of anchors) {
+    const matched = findingOrItsElements(anchor).map((target) => matchOf.get(componentKey(target)));
+    anchor.componentMatch = matched.some((match) => match !== false);
+  }
+}
+
+function findingOrItsElements(
+  finding: ComponentFinding & { elements?: { selector: string }[] },
+): ComponentFinding[] {
+  return finding.elements?.length
+    ? finding.elements.map(({ selector }) => ({ selector }))
+    : [finding];
 }
 
 async function probeSettledFinalFrameIssues(
