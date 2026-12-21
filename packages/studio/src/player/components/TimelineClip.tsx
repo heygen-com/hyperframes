@@ -273,7 +273,6 @@ export const TimelineClip = memo(function TimelineClip({
       onBlur={handleBlur}
       onPointerDown={handlePointerDown}
       onClick={(event) => {
-        // A focused button owns Space. Leave it to playback after a pointer click.
         if (event.detail > 0) event.currentTarget.blur();
         onClick(event);
       }}
