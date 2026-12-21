@@ -1268,6 +1268,10 @@ The Studio link `preview` prints and opens carries a code, `?hf_key=…`, and th
 preview answers only requests that carry a key. Opening the link trades the
 code for a key the preview makes when it starts. The browser keeps that key in
 a cookie for that port until it closes, and the code leaves the address bar.
+The code leaves the address bar even when the browser already holds the
+cookie: any page opened with a code in its address is sent to the same address
+without it. Studio and the player give a composition only their origin as its
+referrer, never their path or query.
 The cookie counts only on requests from the Studio page itself or on an
 address you open yourself. Studio sends its key with its own requests, and the
 CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints

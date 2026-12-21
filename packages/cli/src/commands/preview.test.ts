@@ -1013,6 +1013,36 @@ describe("studio dev-server spawns", () => {
     expect(spawn.mock.calls[0]?.[2]).toMatchObject({ windowsHide: true });
   });
 
+  it("prints the Vite Studio link without a link code, since that server checks none", async () => {
+    const spawn = mockStudioSpawn();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const { runDevMode } = await import("./preview.js");
+      await runDevMode("/tmp/hf-preview-devmode-test", { noOpen: true });
+      const child = spawn.mock.results[0]?.value as ReturnType<typeof fakeStudioChild>;
+      const onData = child.stdout.on.mock.calls.find(([event]) => event === "data")?.[1];
+      onData?.(Buffer.from("  Local:   http://localhost:5173/\n"));
+      const printed = () => log.mock.calls.flat().join("\n");
+      await vi.waitFor(() => expect(printed()).toContain("http://localhost:5173/#project/"));
+      expect(printed()).not.toContain("hf_key");
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it("gives the Vite ready JSON a Studio link without a link code", () => {
+    const payload = foregroundPreviewReadyPayload(
+      "demo",
+      "http://localhost:5173",
+      tempProject(),
+      1,
+      null,
+    );
+    expect(payload).toMatchObject({
+      result: { studioUrl: "http://127.0.0.1:5173/#project/demo" },
+    });
+  });
+
   it("runLocalStudioMode spawns nothing from a Studio the project brings", async () => {
     const spawn = mockStudioSpawn();
     vi.stubEnv("HYPERFRAMES_LOCAL_STUDIO", "");

@@ -670,6 +670,35 @@ describe("history routes", () => {
     expect([reply.status, await reply.json()]).toEqual([200, { state: "held" }]);
   });
 
+  it("forwards to the history's owner without the Studio link code", async () => {
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (target: string) => {
+        asked.push(String(target));
+        return new Response(JSON.stringify({ state: "free" }), {
+          headers: { "content-type": "application/json" },
+        });
+      }),
+    );
+    try {
+      const api = createStudioApi({
+        listProjects: () => [],
+        resolveProject: (id: string) =>
+          id === "demo" ? { id, dir: tempDir("hf-state-forward-") } : null,
+        history: () =>
+          Promise.reject(
+            new HistoryBusyError(process.pid, "http://127.0.0.1:4999/api/projects/demo/history"),
+          ),
+      } as unknown as StudioApiAdapter);
+      await api.request("/projects/demo/history/state?hf_key=1.abc&t=2");
+      expect(asked).toContain("http://127.0.0.1:4999/api/projects/demo/history/state?t=2");
+      expect(asked.join(" ")).not.toContain("hf_key");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("does not open the history for the selection an idle tab publishes, but does for a write", async () => {
     const history = vi.fn(() => null);
     const projectDir = tempDir("hf-state-selection-");
