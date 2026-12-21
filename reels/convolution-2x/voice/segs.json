@@ -1,0 +1,41 @@
+{
+ "take": "take.wav",
+ "len": 21.69,
+ "segs": [
+  [
+   "Same input.",
+   0.08,
+   0.592
+  ],
+  [
+   "Make the kernel twice as fast.",
+   0.802,
+   2.442
+  ],
+  [
+   "One pulse goes into both systems.",
+   3.0,
+   4.86
+  ],
+  [
+   "Flip the kernel, slide it across, and sum the overlap.",
+   5.66,
+   9.05
+  ],
+  [
+   "The slow kernel remembers, so its output climbs higher.",
+   10.0,
+   13.2
+  ],
+  [
+   "The fast one forgets. It keeps about half the peak, and it fades twice as fast.",
+   14.15,
+   19.24
+  ],
+  [
+   "Kernel speed sets the memory.",
+   20.24,
+   21.64
+  ]
+ ]
+}
