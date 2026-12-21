@@ -1,6 +1,7 @@
 import { createReadStream, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import * as zlib from "node:zlib";
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { contentDispositionHeader } from "./contentDisposition.js";
 
 const FRAME_FILENAME = /^frame_\d{6}\.png$/;
@@ -263,8 +264,9 @@ function readableZipStream(
       } catch (error) {
         // The status line has already gone out, so the client only sees a
         // short body; this is the one place the cause is visible.
+        const cause = error instanceof Error ? error.message : String(error);
         console.warn(
-          `[studio-server] render archive ${filename} failed mid-stream: ${error instanceof Error ? error.message : String(error)}`,
+          terminalText(`[studio-server] render archive ${filename} failed mid-stream: ${cause}`),
         );
         controller.error(error);
       }
