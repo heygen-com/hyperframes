@@ -1,5 +1,6 @@
 import { usePlayerStore } from "../player/store/playerStore";
 import { timelineKeyframeTargetFromSelectionKey } from "../player/components/timelineKeyframeIdentity";
+import { trackedStudioEdit } from "../utils/studioPendingEdits";
 import type { CommitMutationOptions } from "./gsapScriptCommitTypes";
 
 let deleteKeyframesCommitCounter = 0;
@@ -9,7 +10,7 @@ let deleteKeyframesCommitCounter = 0;
  * element's GSAP animation. Reads selection lazily so it stays correct when
  * invoked from a ref callback.
  */
-export function deleteSelectedKeyframes(session: {
+function deleteKeyframes(session: {
   selectedGsapAnimations: readonly { id: string; keyframes?: unknown }[];
   handleGsapRemoveKeyframe: (
     animId: string,
@@ -51,3 +52,5 @@ export function deleteSelectedKeyframes(session: {
     ),
   );
 }
+
+export const deleteSelectedKeyframes = trackedStudioEdit(deleteKeyframes);

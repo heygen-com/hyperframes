@@ -332,11 +332,9 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
   clearDomSelectionRef.current = domEditSession.clearDomSelection;
   applyMarqueeSelectionRef.current = domEditSession.applyMarqueeSelection;
   handleDomEditElementDeleteRef.current = trackedStudioEdit(del);
-  resetKeyframesRef.current = trackedStudioEdit(domEditSession.handleResetSelectedElementKeyframes);
+  resetKeyframesRef.current = domEditSession.handleResetSelectedElementKeyframes;
   invalidateGsapCacheRef.current = domEditSession.invalidateGsapCache;
-  deleteSelectedKeyframesRef.current = trackedStudioEdit(
-    deleteSelectedKeyframes.bind(null, domEditSession),
-  );
+  deleteSelectedKeyframesRef.current = () => deleteSelectedKeyframes(domEditSession);
   useSdkSelectionSync(
     editFlowSdkSession,
     domEditSession.domEditSelection,
@@ -406,6 +404,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
       domEditSession.domEditSelection,
       gestureState === "recording",
     );
+  // The dock never auto-hides panels, so rightCollapsed alone decides whether the panel shows.
   const inspectorButtonActive = !panelLayout.rightCollapsed && inspectorPanelActive;
   useStudioUrlState({
     projectId,
