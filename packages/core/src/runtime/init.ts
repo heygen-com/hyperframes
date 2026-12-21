@@ -51,6 +51,7 @@ import {
   createPausedPictures,
   createRevealBacking,
   getPausedVideoFrame,
+  isHiddenFromPaint,
   releasePausedVideoFrame,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
@@ -3816,6 +3817,9 @@ export function initSandboxRuntimeModular(): void {
     if (stale.length > 0) syncTimedElementVisibility(currentTime, stale);
   };
 
+  const revealBacking = createRevealBacking();
+  runtimeCleanupCallbacks.push(revealBacking.clear);
+
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
   // ancestor chains are shared between siblings. Its `el.load()` calls reach only clips timed by an
@@ -3826,9 +3830,10 @@ export function initSandboxRuntimeModular(): void {
     timingRevision?: number,
     playedFromSeconds?: number,
   ) =>
-    withTimingResolver(() =>
-      applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds),
-    );
+    withTimingResolver(() => {
+      applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
+      revealBacking.sync();
+    });
 
   // Images a seek to `time` would reveal undecoded: skipped with their hidden clip, or still loading.
   const undecodedImagesShownAt = (time: number): HTMLImageElement[] =>
@@ -5380,7 +5385,6 @@ export function initSandboxRuntimeModular(): void {
         .filter(isVideoElement),
     );
   };
-  const revealBacking = createRevealBacking();
   const backRevealedVideos = (videos: HTMLVideoElement[]) => {
     if (
       !playerFrame ||
@@ -5393,7 +5397,6 @@ export function initSandboxRuntimeModular(): void {
     revealBacking.back(videos);
   };
   runtimeCleanupCallbacks.push(pausedPictures.clear);
-  runtimeCleanupCallbacks.push(revealBacking.clear);
 
   const applySeek = (quantized: number, options?: { keepPlaying?: boolean }) => {
     webAudio.stopAll();
@@ -5591,7 +5594,9 @@ export function initSandboxRuntimeModular(): void {
     previewVideoClipsAt(time).some(
       ({ el }) =>
         shownVideos.has(el) &&
-        (visibilityDecided.get(el) === false || previewSeek?.time !== undefined),
+        (visibilityDecided.get(el) === false ||
+          isHiddenFromPaint(el) ||
+          previewSeek?.time !== undefined),
     );
 
   const seekWhenReady = (
@@ -6296,6 +6301,7 @@ export function initSandboxRuntimeModular(): void {
     const animations = seekRootChildrenAndAdapters(tl, t, opts);
     lastTransportSeekTime = t;
     lastTransportSeekTimeline = tl;
+    revealBacking.sync();
     return animations;
   }
 

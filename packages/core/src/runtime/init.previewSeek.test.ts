@@ -2069,7 +2069,7 @@ it("keeps the final iOS picture when a host tick ends playback", () => {
     expect(video.previousElementSibling).toBeInstanceOf(HTMLCanvasElement);
 });
 
-function chromiumPlayerLoopFilm() {
+function chromiumPlayerLoopFilm(setupDom?: (clips: ReturnType<typeof decoder>[]) => void) {
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36",
   );
@@ -2120,13 +2120,14 @@ function chromiumPlayerLoopFilm() {
   });
   const main = createMockTimeline(8);
   window.__timelines = { main };
+  setupDom?.(clips);
   initSandboxRuntimeModular();
   clips[0]!.land();
   const stepRaf = () => {
     const batch = rafs.splice(0);
     for (const cb of batch) cb(performance.now());
   };
-  return { main, clips, decoded, tainted, stepRaf };
+  return { main, clips, decoded, tainted, rafs, stepRaf };
 }
 
 it("keeps an unheld visible tail video loaded while a loop return loads the first clip", async () => {
@@ -2320,3 +2321,145 @@ it.each(["seeking", "emptied", "error", "translucent"] as const)(
     expect(backing.width).toBe(0);
   },
 );
+
+it.each(["out-point", "fade-out"] as const)(
+  "releases Chromium reveal backing synchronously on the playback tick (%s)",
+  async (trigger) => {
+    let nowMs = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+    const { main, clips, decoded, rafs, stepRaf } = chromiumPlayerLoopFilm();
+    const startAt = trigger === "fade-out" ? 2.5 : 2.98;
+    if (trigger === "fade-out") {
+      const origTotalTime = main.totalTime!.bind(main);
+      main.totalTime = vi.fn((t?: number, suppressEvents?: boolean) => {
+        const result = origTotalTime(t, suppressEvents);
+        if (t !== undefined) clips[0]!.video.style.opacity = t >= 2.52 ? "0.5" : "1";
+        return result;
+      });
+    }
+    void window.__player!.seek(4);
+    decoded.add(clips[1]!.video);
+    clips[1]!.land();
+    for (let i = 0; i < 8; i++) stepRaf();
+
+    clips[0]!.metadataAt(startAt);
+    void window.__player!.seek(startAt);
+    window.__player!.play();
+    decoded.add(clips[0]!.video);
+    clips[0]!.land();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(window.__player!.isPlaying()).toBe(true);
+    const backing = clips[0]!.video.previousElementSibling as HTMLCanvasElement;
+    expect(backing).toBeInstanceOf(HTMLCanvasElement);
+    expect(backing.isConnected).toBe(true);
+
+    // Run revealBacking's step() ahead of transportTick in the same vsync.
+    nowMs += 50;
+    const batch = rafs.splice(0);
+    for (const cb of [...batch].reverse()) cb(nowMs);
+
+    if (trigger === "fade-out") {
+      expect(getComputedStyle(clips[0]!.video).visibility).toBe("visible");
+      expect(clips[0]!.video.style.opacity).toBe("0.5");
+    } else {
+      expect(getComputedStyle(clips[0]!.video).visibility).toBe("hidden");
+    }
+    expect(backing.isConnected).toBe(false);
+    expect(backing.width).toBe(0);
+  },
+);
+
+it("skips Chromium reveal backing when a revealed video is still seeking", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { clips, decoded, stepRaf } = chromiumPlayerLoopFilm();
+  void window.__player!.seek(4);
+  decoded.add(clips[1]!.video);
+  clips[1]!.land();
+  const back = window.__player!.seek(1);
+  decoded.add(clips[0]!.video);
+  clips[0]!.land();
+  await back;
+  for (let i = 0; i < 8; i++) stepRaf();
+
+  // Keep bg-1 seeking with its previous decoded frame until the seek deadline forces commit.
+  Object.defineProperty(clips[1]!.video, "readyState", { value: 4, configurable: true });
+  Object.defineProperty(clips[1]!.video, "seeking", { value: true, configurable: true });
+  decoded.add(clips[1]!.video);
+  const cut = window.__player!.seek(4);
+  await vi.advanceTimersByTimeAsync(5000);
+  await cut;
+
+  expect(document.querySelectorAll("[data-hf-preview-video-canvas]")).toHaveLength(0);
+});
+
+it("backs a Chromium video revealed from an ancestor with display: none", async () => {
+  const wrap = document.createElement("div");
+  wrap.style.display = "none";
+  const { main, clips, decoded, stepRaf } = chromiumPlayerLoopFilm((all) => {
+    all[1]!.video.dataset.start = "0";
+    all[1]!.video.dataset.duration = "8";
+    Object.defineProperty(all[1]!.video, "duration", { value: 8, configurable: true });
+    all[1]!.video.before(wrap);
+    wrap.appendChild(all[1]!.video);
+  });
+  const origTotalTime = main.totalTime!.bind(main);
+  main.totalTime = vi.fn((t?: number, suppressEvents?: boolean) => {
+    const result = origTotalTime(t, suppressEvents);
+    if (t !== undefined) wrap.style.display = t >= 3 ? "block" : "none";
+    return result;
+  });
+
+  const back = window.__player!.seek(1);
+  decoded.add(clips[0]!.video);
+  clips[0]!.land();
+  decoded.add(clips[1]!.video);
+  clips[1]!.land();
+  await back;
+  expect(getComputedStyle(clips[1]!.video).visibility).toBe("visible");
+  expect(getComputedStyle(wrap).display).toBe("none");
+
+  const cut = window.__player!.seek(4);
+  decoded.add(clips[1]!.video);
+  clips[1]!.land();
+  await cut;
+  expect(getComputedStyle(wrap).display).toBe("block");
+
+  const backing = clips[1]!.video.previousElementSibling as HTMLCanvasElement | null;
+  expect(backing).toBeInstanceOf(HTMLCanvasElement);
+  expect(backing?.hasAttribute("data-hf-preview-video-canvas")).toBe(true);
+  for (let i = 0; i < 8; i++) stepRaf();
+  expect(backing?.isConnected).toBe(false);
+});
+
+it("resets the Chromium decode-wait cap when a returning video reloads mid-wait", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const { main, clips, decoded, stepRaf } = chromiumPlayerLoopFilm();
+  void window.__player!.seek(4);
+  decoded.add(clips[1]!.video);
+  clips[1]!.land();
+  const back = window.__player!.seek(3 - 1 / 30);
+  decoded.add(clips[0]!.video);
+  clips[0]!.land();
+  await back;
+
+  decoded.delete(clips[1]!.video);
+  clips[1]!.video.preload = "metadata";
+  clips[1]!.presentAt(0);
+  const cut = window.__player!.seek(3);
+  expect(main.time?.()).toBeCloseTo(3 - 1 / 30, 3);
+
+  await vi.advanceTimersByTimeAsync(150);
+  // Video reloads mid-wait, then passes the original 250 ms mark before returning undecoded.
+  clips[1]!.reload();
+  await vi.advanceTimersByTimeAsync(150);
+
+  // Returning video reaches readyState 4 again, still undecoded: must still wait for frame 0.
+  clips[1]!.land();
+  expect(main.time?.()).toBeCloseTo(3 - 1 / 30, 3);
+
+  decoded.add(clips[1]!.video);
+  stepRaf();
+  await cut;
+  expect(main.time?.()).toBe(3);
+});

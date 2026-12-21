@@ -189,13 +189,20 @@ function hasFrame(video: HTMLVideoElement) {
   return video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0;
 }
 
+export function isHiddenFromPaint(el: HTMLElement): boolean {
+  if (getComputedStyle(el).visibility === "hidden") return true;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (getComputedStyle(node).display === "none") return true;
+  }
+  return false;
+}
+
 function visibleSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
   if (getPausedVideoFrame(video)) return null;
   // Its grading canvas already holds the picture; hiding the source would retire that canvas on refresh.
   if (video.hasAttribute(COLOR_GRADING_SOURCE_HIDDEN_ATTR)) return null;
-  const css = getComputedStyle(video);
-  if (css.display === "none" || css.visibility === "hidden") return null;
-  return css;
+  if (isHiddenFromPaint(video)) return null;
+  return getComputedStyle(video);
 }
 
 function virtualTime(entry: Presented): void {
@@ -293,62 +300,72 @@ const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
 export function createRevealBacking() {
-  const active = new Map<HTMLVideoElement, () => void>();
+  const active = new Map<HTMLVideoElement, { release(): void; sync(): void }>();
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
-    for (const [video, release] of [...active]) if (!only || only(video)) release();
+    for (const [video, entry] of [...active]) if (!only || only(video)) entry.release();
+  };
+  const sync = () => {
+    if (active.size === 0) return;
+    for (const entry of [...active.values()]) entry.sync();
+  };
+  const backVideo = (video: HTMLVideoElement) => {
+    const css = opaqueSnapshotStyle(video);
+    if (video.seeking || !css || !hasFrame(video) || !hasDecodedVideoFrame(video)) return;
+    const canvas = captureNativeVideoFrame(video);
+    if (!canvas) return;
+    markFrameCanvas(canvas);
+    positionFrame(video, canvas, css);
+    const controller = new AbortController();
+    let remaining = REVEAL_BACKING_FRAMES;
+    let rafId: number | undefined;
+    let vfcId: number | undefined;
+    let released = false;
+    const release = () => {
+      if (released) return;
+      released = true;
+      if (active.get(video) === entry) active.delete(video);
+      controller.abort();
+      wallClearTimeout(capTimer);
+      if (rafId !== undefined) cancelAnimationFrame(rafId);
+      if (vfcId !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(vfcId);
+      }
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+    };
+    const syncOne = () => {
+      if (released) return;
+      const currentCss = opaqueSnapshotStyle(video);
+      if (!video.isConnected || video.seeking || !currentCss) return release();
+      positionFrame(video, canvas, currentCss);
+    };
+    const entry = { release, sync: syncOne };
+    const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+    active.set(video, entry);
+    for (const type of ["seeking", "emptied", "error"] as const) {
+      video.addEventListener(type, release, { signal: controller.signal });
+    }
+    if (typeof video.requestVideoFrameCallback === "function") {
+      vfcId = video.requestVideoFrameCallback(() => {
+        vfcId = undefined;
+        remaining = Math.min(remaining, 1);
+      });
+    }
+    const step = () => {
+      rafId = undefined;
+      syncOne();
+      if (released) return;
+      if (--remaining <= 0) return release();
+      rafId = requestAnimationFrame(step);
+    };
+    rafId = requestAnimationFrame(step);
   };
   const back = (videos: HTMLVideoElement[]) => {
     clear();
     if (!isChromium()) return;
-    for (const video of videos) {
-      const css = opaqueSnapshotStyle(video);
-      if (!css || !hasFrame(video) || !hasDecodedVideoFrame(video)) continue;
-      const canvas = captureNativeVideoFrame(video);
-      if (!canvas) continue;
-      markFrameCanvas(canvas);
-      positionFrame(video, canvas, css);
-      const controller = new AbortController();
-      let remaining = REVEAL_BACKING_FRAMES;
-      let rafId: number | undefined;
-      let vfcId: number | undefined;
-      let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        if (active.get(video) === release) active.delete(video);
-        controller.abort();
-        wallClearTimeout(capTimer);
-        if (rafId !== undefined) cancelAnimationFrame(rafId);
-        if (vfcId !== undefined && typeof video.cancelVideoFrameCallback === "function") {
-          video.cancelVideoFrameCallback(vfcId);
-        }
-        canvas.remove();
-        canvas.width = canvas.height = 0;
-      };
-      const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
-      active.set(video, release);
-      for (const type of ["seeking", "emptied", "error"] as const) {
-        video.addEventListener(type, release, { signal: controller.signal });
-      }
-      if (typeof video.requestVideoFrameCallback === "function") {
-        vfcId = video.requestVideoFrameCallback(() => {
-          vfcId = undefined;
-          remaining = Math.min(remaining, 1);
-        });
-      }
-      const step = () => {
-        rafId = undefined;
-        if (released) return;
-        const currentCss = opaqueSnapshotStyle(video);
-        if (!video.isConnected || video.seeking || !currentCss) return release();
-        positionFrame(video, canvas, currentCss);
-        if (--remaining <= 0) return release();
-        rafId = requestAnimationFrame(step);
-      };
-      rafId = requestAnimationFrame(step);
-    }
+    for (const video of videos) backVideo(video);
   };
-  return { back, clear };
+  return { back, clear, sync };
 }
 
 export function createPausedPictures() {

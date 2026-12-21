@@ -10,6 +10,7 @@ import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
   type BorrowPicture,
   hasDecodedVideoFrame,
+  isHiddenFromPaint,
   nativeSnapshotStyle,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
@@ -30,7 +31,16 @@ function waitingForFirstPicture(el: HTMLMediaElement): boolean {
 export const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
 const DECODE_WAIT_CAP_MS = 250;
-const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "suspend", "error"] as const;
+const EVENTS = [
+  "loadedmetadata",
+  "loadeddata",
+  "canplay",
+  "seeked",
+  "seeking",
+  "emptied",
+  "suspend",
+  "error",
+] as const;
 
 const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
 const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
@@ -181,10 +191,7 @@ export function createPreviewSeek(host: SeekHost) {
       : host
           .clipsAt(time)
           .map(({ el }) => el)
-          .filter(
-            (el): el is HTMLVideoElement =>
-              isVideoElement(el) && getComputedStyle(el).visibility === "hidden",
-          );
+          .filter((el): el is HTMLVideoElement => isVideoElement(el) && isHiddenFromPaint(el));
     host.clearReveal?.();
     frameHolds.length = 0;
     releaseHeldPicture();
@@ -361,6 +368,7 @@ export function createPreviewSeek(host: SeekHost) {
     const scheduleDecodeCheck = () => {
       decodeCap ??= wallSetTimeout(() => {
         decodeCap = undefined;
+        if (!live() || !ready(host.clipsAt(time), time, true)) return;
         decodeBypassed = true;
         check();
       }, DECODE_WAIT_CAP_MS);
@@ -368,6 +376,11 @@ export function createPreviewSeek(host: SeekHost) {
         decodeRaf = undefined;
         check();
       });
+    };
+    const syncDecodeWait = (current: RuntimeMediaClip[]) => {
+      if (decodeBypassed) return;
+      if (ready(current, time, true)) scheduleDecodeCheck();
+      else stopDecodeWait();
     };
     const check = () => {
       if (preparing || !live()) return;
@@ -377,7 +390,7 @@ export function createPreviewSeek(host: SeekHost) {
       }
       const current = host.clipsAt(time);
       if (ready(current, time, decodeBypassed)) return finish();
-      if (!decodeBypassed && ready(current, time, true)) scheduleDecodeCheck();
+      syncDecodeWait(current);
       wakeIdleVideos(current);
     };
     const retryPendingSeek = (clip: RuntimeMediaClip) => {
