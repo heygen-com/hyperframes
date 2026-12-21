@@ -274,6 +274,14 @@ describe("redactUrlQueriesDeep", () => {
       "https://bucket.s3.amazonaws.com/k.mp3?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIA%2F20261221&X-Amz-Security-Token=tok&X-Amz-Signature=f00d",
       "https://bucket.s3.amazonaws.com/k.mp3?…",
     ],
+    [
+      "https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(5).png%22&X-Amz-Signature=f00d",
+      "https://bucket.s3.amazonaws.com/k.png?…",
+    ],
+    [
+      "see (https://bucket.s3.amazonaws.com/k.png?response-content-disposition=attachment%3B%20filename%3D%22Clip%20(Copy%20(2)).png%22&X-Amz-Signature=f00d) here",
+      "see (https://bucket.s3.amazonaws.com/k.png?… here",
+    ],
     ["https://cdn.example.com/plain/clip.mp4", "https://cdn.example.com/plain/clip.mp4"],
     ["/assets/local.png", "/assets/local.png"],
     ["not a url", "not a url"],
