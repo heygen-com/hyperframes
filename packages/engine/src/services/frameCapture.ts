@@ -3246,7 +3246,9 @@ async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
   const face = await askPage(page, firstUnloadedFont);
   console.warn(
-    `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}`,
+    terminalText(
+      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}`,
+    ),
   );
   throw new PageNotReadyError("font", face?.status === "loading" ? face.family : undefined);
 }
@@ -3293,7 +3295,7 @@ function firstUnloadedFont(): UnloadedFont | null {
 function describeUnloadedFont(face: UnloadedFont | null | undefined): string {
   if (face === undefined) return "page did not answer";
   if (face === null) return "no font loading or failed";
-  return `font=${terminalText(face.family).slice(0, 80)} status=${face.status} host=${fontHostOf(face.source)}`;
+  return `font=${face.family.slice(0, 80)} status=${face.status} host=${fontHostOf(face.source)}`;
 }
 
 function fontHostOf(source: string | undefined): string {
