@@ -47,7 +47,7 @@ import {
   whileShown,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 export interface TimelineGroupMoveChange {
@@ -255,123 +255,124 @@ export function useTimelineGroupEditing({
   );
 
   const handleTimelineGroupMove = useCallback(
-    (changes: TimelineGroupMoveChange[], options?: TimelineGroupCommitOptions) => {
-      if (changes.length === 0) return Promise.resolve();
-      for (const change of changes) {
-        const attrs: Array<[string, string]> = [
-          [
-            "data-start",
-            formatTimelineAttributeNumber(toAuthoredStart(change.element, change.start)),
-          ],
-        ];
-        if (change.track != null) {
-          attrs.push(["data-track-index", formatTimelineAttributeNumber(change.track)]);
+    (changes: TimelineGroupMoveChange[], options?: TimelineGroupCommitOptions) =>
+      openStudioEdit((editIds) => {
+        if (changes.length === 0) return Promise.resolve();
+        for (const change of changes) {
+          const attrs: Array<[string, string]> = [
+            [
+              "data-start",
+              formatTimelineAttributeNumber(toAuthoredStart(change.element, change.start)),
+            ],
+          ];
+          if (change.track != null) {
+            attrs.push(["data-track-index", formatTimelineAttributeNumber(change.track)]);
+          }
+          patchIframeDomTiming(previewIframeRef.current, change.element, attrs, activeCompPath);
         }
-        patchIframeDomTiming(previewIframeRef.current, change.element, attrs, activeCompPath);
-      }
 
-      // Track-only: the renderer never reads data-track-index, so there is nothing to GSAP-shift or sync.
-      const trackOnly = changes.every((change) => change.start === change.element.start);
+        // Track-only: the renderer never reads data-track-index, so there is nothing to GSAP-shift or sync.
+        const trackOnly = changes.every((change) => change.start === change.element.start);
 
-      const maxEnd = Math.max(...changes.map((change) => change.start + change.element.duration));
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-      const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
-      // needsExtension gates the SDK path (setTiming can't grow the root duration),
-      // so read the store BEFORE the readout sync below optimistically updates it.
-      // Track-only batches leave every clip end unchanged, so both this and the
-      // readout sync below are provable no-ops there — kept unconditional so the
-      // duration machinery stays on one code path.
-      const needsExtension = extendRootDurationIfNeeded(maxEnd);
-      // Optimistic duration readout: content-driven (grow AND shrink), read from
-      // the just-patched live DOM. See syncPreviewContentDuration.
-      syncPreviewContentDuration(previewIframeRef.current);
-      const step = {
-        ...timingGestureStep("timeline-group-move", options),
-        editIds: currentStudioEditIds(),
-      };
-      const { coalesceKey, editIds } = step;
-      const label = options?.label ?? "Move timeline clips";
-      return enqueueGroupOperation(label, options?.ifEarlierRefused, async (projectId) => {
-        await options?.beforeTiming;
-        const sdk = await trySdkBatchPersist({
-          projectId,
-          changes,
-          sdkChanges: toSdkTimingChanges(changes, (change) => ({
-            start: toAuthoredStart(change.element, change.start),
-          })),
-          eligible: changes.every(
-            (change) => change.track == null && change.audioGroup === undefined,
-          ),
-          needsExtension,
-          label,
-          ...step,
-        });
-        if (!sdk) {
-          await persistServerBatch(
+        const maxEnd = Math.max(...changes.map((change) => change.start + change.element.duration));
+        // Snapshot the duration BEFORE the optimistic updates below so a failed
+        // persist can roll the readout + live root back (see captureDurationRollback).
+        const rollbackDuration = captureDurationRollback(previewIframeRef.current);
+        const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
+        // needsExtension gates the SDK path (setTiming can't grow the root duration),
+        // so read the store BEFORE the readout sync below optimistically updates it.
+        // Track-only batches leave every clip end unchanged, so both this and the
+        // readout sync below are provable no-ops there — kept unconditional so the
+        // duration machinery stays on one code path.
+        const needsExtension = extendRootDurationIfNeeded(maxEnd);
+        // Optimistic duration readout: content-driven (grow AND shrink), read from
+        // the just-patched live DOM. See syncPreviewContentDuration.
+        syncPreviewContentDuration(previewIframeRef.current);
+        const step = {
+          ...timingGestureStep("timeline-group-move", options),
+          editIds,
+        };
+        const { coalesceKey } = step;
+        const label = options?.label ?? "Move timeline clips";
+        return enqueueGroupOperation(label, options?.ifEarlierRefused, async (projectId) => {
+          await options?.beforeTiming;
+          const sdk = await trySdkBatchPersist({
             projectId,
-            label,
-            changes.map((change) => ({
-              element: change.element,
-              buildPatches: (original, target) =>
-                applyTimelineMoveAttributes(
-                  original,
-                  target,
-                  toAuthoredStart(change.element, change.start),
-                  change.element.duration,
-                  change.track,
-                  change.audioGroup,
-                ),
-            })),
-            step,
-          );
-        }
-        // Track-only: no timing delta → no GSAP positions to shift and no
-        // reload (see the trackOnly doc above). Mixed batches (any start
-        // change) keep the full fallback below.
-        if (trackOnly) return;
-        // The timing persist above already committed to disk, so the cached
-        // GSAP read is stale whether or not the position rewrite succeeded —
-        // invalidate on the error path too (matches the single-element path's
-        // `.finally`), or a failed rewrite leaves the editor reading old tweens.
-        try {
-          await finishGroupTimingGsapFallback({
-            projectId,
-            iframe: shown.iframe(),
-            reloadPreview: shown.reload,
-            label,
-            errorLabel: "Failed to shift GSAP positions",
-            coalesceKey,
-            recordEdit,
-            writeProjectFile,
-            activeCompPath,
             changes,
-            sdkGsap: sdk?.sdkGsap,
-            editIds,
-            resolveChangePath: (element) => targetPathFor(element, activeCompPath),
-            mutationFor: (change) =>
-              shiftGsapMutation(change.element, change.start - change.element.start),
+            sdkChanges: toSdkTimingChanges(changes, (change) => ({
+              start: toAuthoredStart(change.element, change.start),
+            })),
+            eligible: changes.every(
+              (change) => change.track == null && change.audioGroup === undefined,
+            ),
+            needsExtension,
+            label,
+            ...step,
           });
-        } finally {
-          whileShown(editQueueRef, () => invalidateGsapCache?.());
-        }
-      }).catch((error) => {
-        // Failed persist: revert the optimistic duration readout + live root
-        // alongside the gesture owner's store rollback.
-        whileShown(editQueueRef, rollbackDuration);
-        if (options?.suppressFailureToast) {
-          console.error("[Timeline] group move failed to persist", error);
-        } else {
-          showToast(
-            getStudioSaveErrorMessage(error),
-            getStudioSaveErrorTone(error),
-            toastFailure("move", error),
-          );
-        }
-        throw error;
-      });
-    },
+          if (!sdk) {
+            await persistServerBatch(
+              projectId,
+              label,
+              changes.map((change) => ({
+                element: change.element,
+                buildPatches: (original, target) =>
+                  applyTimelineMoveAttributes(
+                    original,
+                    target,
+                    toAuthoredStart(change.element, change.start),
+                    change.element.duration,
+                    change.track,
+                    change.audioGroup,
+                  ),
+              })),
+              step,
+            );
+          }
+          // Track-only: no timing delta → no GSAP positions to shift and no
+          // reload (see the trackOnly doc above). Mixed batches (any start
+          // change) keep the full fallback below.
+          if (trackOnly) return;
+          // The timing persist above already committed to disk, so the cached
+          // GSAP read is stale whether or not the position rewrite succeeded —
+          // invalidate on the error path too (matches the single-element path's
+          // `.finally`), or a failed rewrite leaves the editor reading old tweens.
+          try {
+            await finishGroupTimingGsapFallback({
+              projectId,
+              iframe: shown.iframe(),
+              reloadPreview: shown.reload,
+              label,
+              errorLabel: "Failed to shift GSAP positions",
+              coalesceKey,
+              recordEdit,
+              writeProjectFile,
+              activeCompPath,
+              changes,
+              sdkGsap: sdk?.sdkGsap,
+              editIds,
+              resolveChangePath: (element) => targetPathFor(element, activeCompPath),
+              mutationFor: (change) =>
+                shiftGsapMutation(change.element, change.start - change.element.start),
+            });
+          } finally {
+            whileShown(editQueueRef, () => invalidateGsapCache?.());
+          }
+        }).catch((error) => {
+          // Failed persist: revert the optimistic duration readout + live root
+          // alongside the gesture owner's store rollback.
+          whileShown(editQueueRef, rollbackDuration);
+          if (options?.suppressFailureToast) {
+            console.error("[Timeline] group move failed to persist", error);
+          } else {
+            showToast(
+              getStudioSaveErrorMessage(error),
+              getStudioSaveErrorTone(error),
+              toastFailure("move", error),
+            );
+          }
+          throw error;
+        });
+      }),
     [
       activeCompPath,
       editQueueRef,
@@ -388,101 +389,102 @@ export function useTimelineGroupEditing({
   );
 
   const handleTimelineGroupResize = useCallback(
-    (changes: TimelineGroupResizeChange[], options?: TimelineGroupCommitOptions) => {
-      if (changes.length === 0) return Promise.resolve();
-      const rollbackTrims = changes.map((change) =>
-        patchIframeTrim(previewIframeRef.current, change.element, change, activeCompPath),
-      );
-
-      const maxEnd = Math.max(...changes.map((change) => change.start + change.duration));
-      // Snapshot the duration BEFORE the optimistic updates below so a failed
-      // persist can roll the readout + live root back (see captureDurationRollback).
-      const rollbackDuration = captureDurationRollback(previewIframeRef.current);
-      const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
-      // needsExtension gates the SDK path (setTiming can't grow the root duration),
-      // so read the store BEFORE the readout sync below optimistically updates it.
-      const needsExtension = extendRootDurationIfNeeded(maxEnd);
-      // Optimistic duration readout: content-driven (grow AND shrink), read from
-      // the just-patched live DOM. See syncPreviewContentDuration.
-      syncPreviewContentDuration(previewIframeRef.current);
-      const step = {
-        ...timingGestureStep("timeline-group-resize", options),
-        editIds: currentStudioEditIds(),
-      };
-      const { coalesceKey, editIds } = step;
-      const derivedStarts = refuseWithEarlier;
-      return enqueueGroupOperation("Resize timeline clips", derivedStarts, async (projectId) => {
-        await options?.beforeTiming;
-        const sdk = await trySdkBatchPersist({
-          projectId,
-          changes,
-          sdkChanges: toSdkTimingChanges(changes, (change) => ({
-            start: toAuthoredStart(change.element, change.start),
-            duration: change.duration,
-          })),
-          eligible: changes.every((change) => !resizeTrimsMedia(change)),
-          needsExtension,
-          label: "Resize timeline clips",
-          ...step,
-        });
-        if (!sdk) {
-          await persistServerBatch(
-            projectId,
-            "Resize timeline clips",
-            changes.map((change) => ({
-              element: change.element,
-              buildPatches: (original, target) =>
-                applyTimelineResizeAttributes(original, target, change.element, {
-                  start: change.start,
-                  duration: change.duration,
-                  playbackStart: change.playbackStart,
-                }),
-            })),
-            step,
-          );
-        }
-        // See the move path: the timing persist is already on disk, so the GSAP
-        // cache must be invalidated even when the position rewrite throws.
-        try {
-          await finishGroupTimingGsapFallback({
-            projectId,
-            iframe: shown.iframe(),
-            reloadPreview: shown.reload,
-            label: "Resize timeline clips",
-            errorLabel: "Failed to scale GSAP positions",
-            coalesceKey,
-            recordEdit,
-            writeProjectFile,
-            activeCompPath,
-            changes,
-            sdkGsap: sdk?.sdkGsap,
-            editIds,
-            resolveChangePath: (element) => targetPathFor(element, activeCompPath),
-            mutationFor: (change) =>
-              scaleGsapMutation(
-                change.element,
-                toCompositionTime(change.element, change.element.start),
-                change.element.duration,
-                toCompositionTime(change.element, change.start),
-                change.duration,
-              ),
-          });
-        } finally {
-          whileShown(editQueueRef, () => invalidateGsapCache?.());
-        }
-      }).catch((error) => {
-        // Failed persist: revert the optimistic duration readout + live root
-        // alongside the gesture owner's store rollback.
-        whileShown(editQueueRef, () => rollbackTrims.forEach((rollback) => rollback()));
-        whileShown(editQueueRef, rollbackDuration);
-        showToast(
-          getStudioSaveErrorMessage(error),
-          getStudioSaveErrorTone(error),
-          toastFailure("resize", error),
+    (changes: TimelineGroupResizeChange[], options?: TimelineGroupCommitOptions) =>
+      openStudioEdit((editIds) => {
+        if (changes.length === 0) return Promise.resolve();
+        const rollbackTrims = changes.map((change) =>
+          patchIframeTrim(previewIframeRef.current, change.element, change, activeCompPath),
         );
-        throw error;
-      });
-    },
+
+        const maxEnd = Math.max(...changes.map((change) => change.start + change.duration));
+        // Snapshot the duration BEFORE the optimistic updates below so a failed
+        // persist can roll the readout + live root back (see captureDurationRollback).
+        const rollbackDuration = captureDurationRollback(previewIframeRef.current);
+        const shown = shownPreview(editQueueRef, { iframeRef: previewIframeRef, reloadPreview });
+        // needsExtension gates the SDK path (setTiming can't grow the root duration),
+        // so read the store BEFORE the readout sync below optimistically updates it.
+        const needsExtension = extendRootDurationIfNeeded(maxEnd);
+        // Optimistic duration readout: content-driven (grow AND shrink), read from
+        // the just-patched live DOM. See syncPreviewContentDuration.
+        syncPreviewContentDuration(previewIframeRef.current);
+        const step = {
+          ...timingGestureStep("timeline-group-resize", options),
+          editIds,
+        };
+        const { coalesceKey } = step;
+        const derivedStarts = refuseWithEarlier;
+        return enqueueGroupOperation("Resize timeline clips", derivedStarts, async (projectId) => {
+          await options?.beforeTiming;
+          const sdk = await trySdkBatchPersist({
+            projectId,
+            changes,
+            sdkChanges: toSdkTimingChanges(changes, (change) => ({
+              start: toAuthoredStart(change.element, change.start),
+              duration: change.duration,
+            })),
+            eligible: changes.every((change) => !resizeTrimsMedia(change)),
+            needsExtension,
+            label: "Resize timeline clips",
+            ...step,
+          });
+          if (!sdk) {
+            await persistServerBatch(
+              projectId,
+              "Resize timeline clips",
+              changes.map((change) => ({
+                element: change.element,
+                buildPatches: (original, target) =>
+                  applyTimelineResizeAttributes(original, target, change.element, {
+                    start: change.start,
+                    duration: change.duration,
+                    playbackStart: change.playbackStart,
+                  }),
+              })),
+              step,
+            );
+          }
+          // See the move path: the timing persist is already on disk, so the GSAP
+          // cache must be invalidated even when the position rewrite throws.
+          try {
+            await finishGroupTimingGsapFallback({
+              projectId,
+              iframe: shown.iframe(),
+              reloadPreview: shown.reload,
+              label: "Resize timeline clips",
+              errorLabel: "Failed to scale GSAP positions",
+              coalesceKey,
+              recordEdit,
+              writeProjectFile,
+              activeCompPath,
+              changes,
+              sdkGsap: sdk?.sdkGsap,
+              editIds,
+              resolveChangePath: (element) => targetPathFor(element, activeCompPath),
+              mutationFor: (change) =>
+                scaleGsapMutation(
+                  change.element,
+                  toCompositionTime(change.element, change.element.start),
+                  change.element.duration,
+                  toCompositionTime(change.element, change.start),
+                  change.duration,
+                ),
+            });
+          } finally {
+            whileShown(editQueueRef, () => invalidateGsapCache?.());
+          }
+        }).catch((error) => {
+          // Failed persist: revert the optimistic duration readout + live root
+          // alongside the gesture owner's store rollback.
+          whileShown(editQueueRef, () => rollbackTrims.forEach((rollback) => rollback()));
+          whileShown(editQueueRef, rollbackDuration);
+          showToast(
+            getStudioSaveErrorMessage(error),
+            getStudioSaveErrorTone(error),
+            toastFailure("resize", error),
+          );
+          throw error;
+        });
+      }),
     [
       activeCompPath,
       editQueueRef,

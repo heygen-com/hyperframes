@@ -27,7 +27,7 @@ it("writes a colour grade under an edit id, whether a timer or a flush started i
       identityKeyRef: ref("a"),
       latestGradingRef: ref(fixture),
       confirmedGradingRef: ref(fixture),
-      onSetAttributeQuiet: () => void seen.push(currentStudioEditIds()),
+      onSetAttributeQuiet: () => void seen.push(currentStudioEditIds() ?? []),
       onSaveFailed: () => {},
     });
     return null;

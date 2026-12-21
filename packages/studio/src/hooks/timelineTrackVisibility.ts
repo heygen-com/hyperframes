@@ -21,7 +21,7 @@ import {
   readFileContent,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 
 export interface MutableRef<T> {
   current: T;
@@ -180,50 +180,51 @@ async function setElementsHidden({
   recordEdit,
   pendingTimelineEditPathRef,
 }: SetElementsHiddenInput): Promise<string[]> {
-  if (elements.length === 0) return [];
-  const editIds = currentStudioEditIds();
+  return openStudioEdit(async (editIds) => {
+    if (elements.length === 0) return [];
 
-  const undoLive = patchLiveHiddenState(previewIframe, elements, hidden, activeCompPath);
-  reseekPreviewRuntime(previewIframe);
+    const undoLive = patchLiveHiddenState(previewIframe, elements, hidden, activeCompPath);
+    reseekPreviewRuntime(previewIframe);
 
-  const hiddenOperation: PatchOperation = {
-    type: "attribute",
-    property: "hidden",
-    value: hidden ? "" : null,
-  };
-  const files: Record<string, (current: string) => string> = {};
-  for (const [targetPath, fileElements] of groupElementsByTargetPath(elements, activeCompPath)) {
-    files[targetPath] = (current) => {
-      pendingTimelineEditPathRef.current.add(targetPath);
-      return patchTimelineChangesInSource(
-        current,
-        targetPath,
-        operationChanges(fileElements, hiddenOperation),
-      );
+    const hiddenOperation: PatchOperation = {
+      type: "attribute",
+      property: "hidden",
+      value: hidden ? "" : null,
     };
-  }
-
-  try {
-    const changedPaths = await saveProjectFilesWithHistory({
-      projectId,
-      label,
-      files,
-      readFile: (path) => readFileContent(projectId, path),
-      writeFile: writeProjectFile,
-      recordEdit,
-      editIds,
-    });
-    for (const element of elements) {
-      usePlayerStore.getState().updateElement(element.key ?? element.id, { hidden });
+    const files: Record<string, (current: string) => string> = {};
+    for (const [targetPath, fileElements] of groupElementsByTargetPath(elements, activeCompPath)) {
+      files[targetPath] = (current) => {
+        pendingTimelineEditPathRef.current.add(targetPath);
+        return patchTimelineChangesInSource(
+          current,
+          targetPath,
+          operationChanges(fileElements, hiddenOperation),
+        );
+      };
     }
-    return changedPaths;
-  } catch (error) {
-    // The optimistic live patch already ran; a patch-target/save failure here would
-    // otherwise leave the preview showing the wrong visibility until a reload. Revert
-    // the live DOM to the prior state so what's on screen matches what persisted.
-    undoLive();
-    throw error;
-  }
+
+    try {
+      const changedPaths = await saveProjectFilesWithHistory({
+        projectId,
+        label,
+        files,
+        readFile: (path) => readFileContent(projectId, path),
+        writeFile: writeProjectFile,
+        recordEdit,
+        editIds,
+      });
+      for (const element of elements) {
+        usePlayerStore.getState().updateElement(element.key ?? element.id, { hidden });
+      }
+      return changedPaths;
+    } catch (error) {
+      // The optimistic live patch already ran; a patch-target/save failure here would
+      // otherwise leave the preview showing the wrong visibility until a reload. Revert
+      // the live DOM to the prior state so what's on screen matches what persisted.
+      undoLive();
+      throw error;
+    }
+  });
 }
 
 export async function toggleTimelineTrackHidden({

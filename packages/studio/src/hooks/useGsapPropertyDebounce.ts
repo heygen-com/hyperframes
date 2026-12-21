@@ -14,6 +14,7 @@ import {
   currentStudioEditIds,
   inStudioEdit,
   startStudioPendingEdit,
+  newStudioEditIds,
 } from "../utils/studioPendingEdits";
 import type { SafeGsapCommitMutation } from "./gsapScriptCommitTypes";
 import type { StudioEditIds } from "../utils/studioPendingEdits";
@@ -28,16 +29,6 @@ interface PendingPropertyEdit {
 
 const DEBOUNCE_MS = 150;
 
-/**
- * The SDK `setGsapTween` 'set' path REPLACES a tween's editable property set
- * (engine `handleSetGsapTween` → `updateAnimationInScript`), so sending only the
- * single edited key would silently drop the tween's other animated props. Mirror
- * the legacy server path (`{ ...anim.properties, [property]: val }`): read the
- * tween's CURRENT properties from the in-memory SDK doc and merge the one edit in,
- * so REPLACE semantics preserve siblings. Returns the single-key map unchanged
- * when the tween/script can't be found (best-effort; before===after then falls
- * back to the server path).
- */
 export function mergeTweenProperties(
   sdkSession: Composition,
   animationId: string,
@@ -150,7 +141,7 @@ export function useGsapPropertyDebounce(
         animationId,
         property,
         value,
-        editIds: currentStudioEditIds(),
+        editIds: currentStudioEditIds() ?? newStudioEditIds(),
       };
       if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = setTimeout(() => {

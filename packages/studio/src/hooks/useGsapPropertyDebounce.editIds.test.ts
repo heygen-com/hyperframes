@@ -2,7 +2,11 @@
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
+import {
+  currentStudioEditIds,
+  openStudioEdit,
+  trackedStudioEdit,
+} from "../utils/studioPendingEdits";
 import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
@@ -21,7 +25,7 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 function mount() {
-  const seen: string[][] = [];
+  const seen: Array<string[] | null> = [];
   const commitMutationSafely = vi.fn(() => void seen.push(currentStudioEditIds()));
   let ops!: ReturnType<typeof useGsapPropertyDebounce>;
   function Probe() {
@@ -37,7 +41,7 @@ it("flushes a debounced edit under the ids it was armed with", () => {
   const { seen, ops, unmount } = mount();
   let armedWith: string[] = [];
   trackedStudioEdit(() => {
-    armedWith = currentStudioEditIds();
+    armedWith = openStudioEdit((ids) => ids);
     ops().updateGsapProperty(selection, "tw-1", "x", 5);
   })();
   act(() => void vi.advanceTimersByTime(1000));
@@ -58,7 +62,7 @@ it("gives a debounced edit armed outside any edit an id when the timer fires", (
 it("registers the write under the id its claim carries", async () => {
   const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
     const commit = async () =>
-      recordEdit({ label: "Edit GSAP x", files: {}, editIds: currentStudioEditIds() });
+      recordEdit({ label: "Edit GSAP x", files: {}, editIds: openStudioEdit((ids) => ids) });
     let ops!: ReturnType<typeof useGsapPropertyDebounce>;
     function Probe() {
       ops = useGsapPropertyDebounce(commit as never, undefined);
@@ -77,7 +81,7 @@ it("registers the write under the id its claim carries", async () => {
 it("keeps the armed id when the SDK write declines and the legacy commit runs after the await", async () => {
   const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
     const commit = async () => {
-      const editIds = currentStudioEditIds();
+      const editIds = openStudioEdit((ids) => ids);
       await Promise.resolve();
       return recordEdit({ label: "Edit GSAP x", files: {}, editIds });
     };

@@ -16,7 +16,7 @@ import type { SoftReloadResult } from "../utils/gsapSoftReload";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { trackKeyframeCommit } from "../utils/keyframeUsage";
 import { serializeStudioFileMutation } from "../utils/studioFileMutationCoordinator";
-import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
+import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
 import {
   getStudioSaveErrorMessage,
   isStudioSaveErrorAlreadyToasted,
@@ -475,18 +475,12 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     const commit: CommitMutation = trackedStudioEdit((selection, mutation, options) => {
       if (!activeProjectId) return Promise.resolve();
       const file = gsapWriteFile(selection, activeCompPath);
-      const recorded = { ...options, editIds: currentStudioEditIds() };
-      return serializeCommit(file, options.serializeKey, () =>
-        runCommit(activeProjectId, activeCompPath, file, selection, mutation, recorded),
-      );
+      return openStudioEdit((editIds) => serializeCommit(file, options.serializeKey, () => runCommit(activeProjectId, activeCompPath, file, selection, mutation, { ...options, editIds })));
     }) as CommitMutation;
     commit.batch = trackedStudioEdit((calls: CommitMutationCall[], options: CommitMutationOptions) => {
       if (!activeProjectId) return Promise.resolve();
       const file = calls[0] ? gsapWriteFile(calls[0].selection, activeCompPath) : "index.html";
-      const recorded = { ...options, editIds: currentStudioEditIds() };
-      return serializeCommit(file, options.serializeKey, () =>
-        runBatchCommit(activeProjectId, activeCompPath, file, calls, recorded),
-      );
+      return openStudioEdit((editIds) => serializeCommit(file, options.serializeKey, () => runBatchCommit(activeProjectId, activeCompPath, file, calls, { ...options, editIds })));
     });
     return commit;
   }, [runCommit, runBatchCommit, activeCompPath, activeProjectId, writeProjectFile]);

@@ -61,8 +61,12 @@ export function adoptingStudioPendingEdit(): StudioEditInFlight | null {
 
 export type StudioEditIds = [string, ...string[]];
 
-export function currentStudioEditIds(): StudioEditIds {
-  return [editing ?? generateId()];
+export function currentStudioEditIds(): StudioEditIds | null {
+  return editing ? [editing] : null;
+}
+
+export function newStudioEditIds(): StudioEditIds {
+  return [generateId()];
 }
 
 export function inStudioEdit<T>(editIds: StudioEditIds, run: () => T): T {
@@ -174,18 +178,17 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
-export function openStudioEdit<T>(run: (editIds: StudioEditIds) => Promise<T>): Promise<T> {
+export function openStudioEdit<T>(run: (editIds: StudioEditIds) => T): T {
   if (editing) return run([editing]);
   const editId = generateId();
-  const promise = asEdit(editId, () => run([editId]));
-  register(promise, editId);
-  return promise;
+  const result = asEdit(editId, () => run([editId]));
+  if (result instanceof Promise) register(result, editId);
+  return result;
 }
 
 export function startStudioPendingEdit(
   start: (editIds: StudioEditIds) => unknown,
 ): Promise<unknown> | undefined {
-  if (adopting) return trackStudioPendingEdit(start(currentStudioEditIds()));
   const editId = editing ?? generateId();
   return register(
     asEdit(editId, () => start([editId])),

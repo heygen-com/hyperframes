@@ -7,6 +7,7 @@ import {
   currentStudioEditIds,
   flushStudioPendingEdits,
   inStudioEdit,
+  openStudioEdit,
   startStudioPendingEdit,
   trackedStudioEdit,
   type StudioEditInFlight,
@@ -30,9 +31,18 @@ describe("a pending edit's id", () => {
     expect(other).not.toEqual(firstTry);
   });
 
-  it("is minted on demand when no edit is open, so a claim always names one", () => {
-    expect(currentStudioEditIds()).toHaveLength(1);
-    expect(currentStudioEditIds()).not.toEqual(currentStudioEditIds());
+  it("is absent when no edit is open, and an edit opened for the claim registers the id it hands out", async () => {
+    expect(currentStudioEditIds()).toBeNull();
+    let handedOut: string[] = [];
+    let done!: () => void;
+    const held = new Promise<void>((resolve) => (done = resolve));
+    void openStudioEdit((ids) => {
+      handedOut = ids;
+      return held;
+    });
+    const flushing = flushStudioPendingEdits();
+    done();
+    expect((await flushing).editIds).toEqual(handedOut);
   });
 
   it("is shared by a tracked edit started inside another, and by a scope re-entered later", async () => {
@@ -43,8 +53,8 @@ describe("a pending edit's id", () => {
     const held = new Promise<void>((resolve) => (done = resolve));
     void startStudioPendingEdit((ids) => {
       outer = ids;
-      trackedStudioEdit(() => (inner = currentStudioEditIds()))();
-      void held.then(() => inStudioEdit(ids, () => (reentered = currentStudioEditIds())));
+      trackedStudioEdit(() => (inner = currentStudioEditIds() ?? []))();
+      void held.then(() => inStudioEdit(ids, () => (reentered = currentStudioEditIds() ?? [])));
       return held;
     });
     const flushing = flushStudioPendingEdits();
@@ -60,12 +70,12 @@ describe("the ids a flush returns", () => {
     let saveOpen!: () => void;
     let openId: string[] = [];
     void trackedStudioEdit(() => {
-      openId = currentStudioEditIds();
+      openId = currentStudioEditIds() ?? [];
       return new Promise<void>((resolve) => (saveOpen = resolve));
     })();
     let startedId: string[] = [];
     const stopListening = addStudioPendingEditFlushListener(async () => {
-      startedId = currentStudioEditIds();
+      startedId = currentStudioEditIds() ?? [];
     });
 
     const flushing = flushStudioPendingEdits();
@@ -73,7 +83,7 @@ describe("the ids a flush returns", () => {
     let laterId: string[] = [];
     let saveLater!: () => void;
     void trackedStudioEdit(() => {
-      laterId = currentStudioEditIds();
+      laterId = currentStudioEditIds() ?? [];
       return new Promise<void>((resolve) => (saveLater = resolve));
     })();
     saveOpen();

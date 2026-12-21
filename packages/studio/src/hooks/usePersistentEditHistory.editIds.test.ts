@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  currentStudioEditIds,
+  openStudioEdit,
   flushStudioPendingEdits,
   trackedStudioEdit,
 } from "../utils/studioPendingEdits";
@@ -60,7 +60,7 @@ it("ends a flush only once the flushed edit's claim is answered", async () => {
   const history = await historyWithHeldClaims();
   const files = { "index.html": { before: "A", after: "B" } };
   const edit = trackedStudioEdit(() => {
-    const editIds = currentStudioEditIds();
+    const editIds = openStudioEdit((ids) => ids);
     return Promise.resolve().then(() => history.recordEdit()({ label: "Move", files, editIds }));
   });
   void edit();

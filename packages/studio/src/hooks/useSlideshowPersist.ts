@@ -4,7 +4,7 @@ import type { SlideshowManifest } from "@hyperframes/core/slideshow";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import { persistSlideshowManifest } from "../utils/setSlideshowManifest";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
+import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
 
 export interface UseSlideshowPersistParams {
   sdkSession: Composition | null;
@@ -36,26 +36,27 @@ export function useSlideshowPersist({
 }: UseSlideshowPersistParams): (manifest: SlideshowManifest) => Promise<void> {
   return useMemo(
     () =>
-      trackedStudioEdit(async (manifest: SlideshowManifest) => {
-        if (!sdkSession) return;
-        const editIds = currentStudioEditIds();
-        const path = activeCompPath ?? "index.html";
-        const originalContent = await readProjectFile(path);
-        await persistSlideshowManifest({
-          manifest,
-          originalContent,
-          targetPath: path,
-          deps: {
-            editHistory: { recordEdit },
-            writeProjectFile,
-            reloadPreview,
-            readProjectFile,
-            publishSession: publishSdkSession,
-          },
-          coalesceKey,
-          editIds,
-        });
-      }),
+      trackedStudioEdit(async (manifest: SlideshowManifest) =>
+        openStudioEdit(async (editIds) => {
+          if (!sdkSession) return;
+          const path = activeCompPath ?? "index.html";
+          const originalContent = await readProjectFile(path);
+          await persistSlideshowManifest({
+            manifest,
+            originalContent,
+            targetPath: path,
+            deps: {
+              editHistory: { recordEdit },
+              writeProjectFile,
+              reloadPreview,
+              readProjectFile,
+              publishSession: publishSdkSession,
+            },
+            coalesceKey,
+            editIds,
+          });
+        }),
+      ),
     [
       sdkSession,
       activeCompPath,

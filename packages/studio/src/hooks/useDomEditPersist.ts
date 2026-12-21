@@ -21,7 +21,7 @@ import type { CutoverResult } from "../utils/sdkCutover";
 import { reseekPreviewRuntime } from "./timelineTrackVisibility";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import { editContextTarget, readProjectFileContent } from "../utils/studioFileHistory";
-import { currentStudioEditIds } from "../utils/studioPendingEdits";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import type { StudioEditIds } from "../utils/studioPendingEdits";
@@ -233,19 +233,20 @@ export function useDomEditPersist({
     (selection, operations, options) => {
       const expectedProjectId = projectIdRef.current;
       if (!expectedProjectId) return Promise.reject(new Error("No active project"));
-      const editIds = currentStudioEditIds();
-      // Counted, so a preview reload requested before this save settles is not shown over it.
-      const save = () =>
-        queueDomEditSave(() =>
-          performPersistDomEditOperations(
-            selection,
-            operations,
-            options,
-            expectedProjectId,
-            editIds,
-          ),
-        );
-      return selection.element ? countStudioManualEditSave(selection.element, save) : save();
+      return openStudioEdit((editIds) => {
+        // Counted, so a preview reload requested before this save settles is not shown over it.
+        const save = () =>
+          queueDomEditSave(() =>
+            performPersistDomEditOperations(
+              selection,
+              operations,
+              options,
+              expectedProjectId,
+              editIds,
+            ),
+          );
+        return selection.element ? countStudioManualEditSave(selection.element, save) : save();
+      });
     },
     [performPersistDomEditOperations, projectIdRef, queueDomEditSave],
   );
