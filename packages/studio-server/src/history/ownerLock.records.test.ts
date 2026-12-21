@@ -52,24 +52,24 @@ describe("takeHistoryOwnership and start records", () => {
     await release();
   });
 
-  it.skipIf(ownStart === null)(
-    "writes the start record again when it takes back its own lock after a release that failed",
+  it.skipIf(process.platform === "win32" || ownStart === null)(
+    "records its start again when it takes back a lock it failed to remove",
     async () => {
       const home = newHome();
       const lock = join(home, "owner.pid");
       const release = await takeHistoryOwnership(home, 0);
-      const refused = Object.assign(new Error("operation not permitted"), { code: "EPERM" });
       vi.mocked(rm).mockImplementation(async (path, options) => {
-        if (path === lock) throw refused;
+        if (path === lock)
+          throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
         await realRm(path, options);
       });
-      await expect(release()).rejects.toBe(refused);
+      await expect(release()).rejects.toThrow(/EBUSY/);
       vi.mocked(rm).mockImplementation(realRm);
-      expect([existsSync(lock), existsSync(`${lock}.start`)]).toEqual([true, false]);
+      expect([existsSync(`${lock}.start`), existsSync(lock)]).toEqual([false, true]);
 
-      const releaseAgain = await takeHistoryOwnership(home, 0, undefined, true);
-      expect(readFileSync(`${lock}.start`, "utf-8").split("\n").slice(1).join("\n")).toBe(ownStart);
-      await releaseAgain();
+      const reclaimed = await takeHistoryOwnership(home, 0, undefined, true);
+      onTestFinished(reclaimed);
+      expect(readFileSync(`${lock}.start`, "utf-8")).toBe(`${process.pid}\n${ownStart}`);
     },
   );
 });

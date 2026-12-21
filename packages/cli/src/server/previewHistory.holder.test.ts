@@ -142,3 +142,42 @@ it("keeps waiting for the lock as usual when a request naming another holder cam
   expect((await ours()).projectId).toBe(history.projectId);
   expect(opens).toEqual([undefined, undefined]);
 });
+
+async function handedToThisProcess() {
+  const history = await preview.get();
+  if (!history || history === HISTORY_HELD_ELSEWHERE) throw new Error("the preview has no history");
+  const { projectId } = history;
+  expect(await preview.release({ historyId: projectId, holderPid: process.pid })).toMatchObject({
+    outcome: "released",
+  });
+  const other = await openProjectHistory({ projectDir, historyRoot, ownerWaitMs: 0 });
+  cleanup.push(() => other.close());
+  vi.advanceTimersByTime(15_000);
+  expect(await preview.state()).toEqual({ state: "held" });
+  const lock = join(historyRoot, projectId, "owner.pid");
+  return (pid = process.pid) => {
+    writeFileSync(lock, String(pid));
+    writeFileSync(`${lock}.start`, `${pid}\nThu Jan  1 00:00:00 1970`);
+  };
+}
+
+it.skipIf(process.platform === "win32")(
+  "trusts the next holder's pid for 30 s after the reservation, then finds its pid now runs another process",
+  async () => {
+    const startNoLongerMatches = await handedToThisProcess();
+    startNoLongerMatches();
+    vi.advanceTimersByTime(29_999);
+    expect(await preview.state()).toEqual({ state: "held" });
+    vi.advanceTimersByTime(1);
+    expect(await preview.state()).toMatchObject({ state: "free" });
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "judges a lock that names another live pid within the 30 s",
+  async () => {
+    const startNoLongerMatches = await handedToThisProcess();
+    startNoLongerMatches(process.ppid);
+    expect(await preview.state()).toMatchObject({ state: "free" });
+  },
+);

@@ -63,6 +63,7 @@ import { serializeDocument } from "./engine/serialize.js";
 import {
   applyPatchesToDocument,
   applyOverrideSet,
+  syncedStyleOp,
   isElementSnapshotOverride,
 } from "./engine/apply-patches.js";
 import { buildPatchEvent, pathToKey } from "./engine/patches.js";
@@ -780,7 +781,12 @@ class CompositionImpl implements Composition {
   }
 
   dispatch(op: EditOp, opts?: { origin?: unknown }): void {
-    this._dispatch(op, opts?.origin ?? ORIGIN_LOCAL);
+    const origin = opts?.origin ?? ORIGIN_LOCAL;
+    const edit =
+      origin === ORIGIN_APPLY_PATCHES && op.type === "setStyle"
+        ? syncedStyleOp(this.parsed, this.overrides, op)
+        : op;
+    if (edit) this._dispatch(edit, origin);
   }
 
   /**
@@ -1027,7 +1033,7 @@ export async function openComposition(
   // serves them for the rest of the session (undo-to-base restores).
   const baseVariableDefaults = declaredDefaults(parsed);
 
-  if (opts?.overrides) applyOverrideSet(parsed, opts.overrides);
+  if (opts?.overrides) opts = { ...opts, overrides: applyOverrideSet(parsed, opts.overrides) };
 
   const effectivePersistPath = effectivePersistPathOf(opts);
   const externalRefs = await resolveSessionExternalRefs(opts);

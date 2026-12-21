@@ -50,7 +50,7 @@ import {
   type CloudArchive,
 } from "../../cloud/cloudArchive.js";
 import { c } from "../../ui/colors.js";
-import { errorBox, formatBytes, formatDuration } from "../../ui/format.js";
+import { errorBox, formatBytes, formatDuration, formatSizeOverLimit } from "../../ui/format.js";
 import { describeUnresolvedFontUse } from "../../cloud/fontFailure.js";
 import { resolveDefaultFpsArg } from "../../utils/renderArgs.js";
 import { resolveProject, type ProjectDir } from "../../utils/project.js";
@@ -963,9 +963,10 @@ export function assertArchiveFits(
   largestFiles: ArchiveFileSummary[],
 ): void {
   if (sizeBytes <= DIRECT_UPLOAD_LIMIT_BYTES) return;
+  const shown = formatSizeOverLimit(sizeBytes, DIRECT_UPLOAD_LIMIT_BYTES);
   errorBox(
     "Project too large for cloud render",
-    `${MEASURED[basis]} ${formatBytes(sizeBytes)}, over the ${formatBytes(DIRECT_UPLOAD_LIMIT_BYTES)} upload limit. Largest files left to upload:\n${largestFiles
+    `${MEASURED[basis]} ${shown.size}, over the ${shown.limit} upload limit. Largest files left to upload:\n${largestFiles
       .map((file) => `  ${formatBytes(file.size_bytes).padStart(9)}  ${terminalText(file.path)}`)
       .join("\n")}`,
     "Exclude files the render does not need with .hyperframesignore.",
