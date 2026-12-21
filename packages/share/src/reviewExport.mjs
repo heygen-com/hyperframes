@@ -57,11 +57,8 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean,
  *   extendExportBody?: ExtendExportBody | null }} VersionRequest */
 
-/** `extendExportBody`: called once, when a new create body is built, with a copy of it. The fields it returns are
- * stored in the pending body and so are resent unchanged on every retry, which never calls it again. Fields the
- * body already has are kept as they are, and a throw fails the export before anything is stored or sent.
- * @typedef {(body: ExportRequest, context: { projectPath: string, projectId: string }) =>
- *   Promise<Record<string, unknown> | null | undefined> | Record<string, unknown> | null | undefined} ExtendExportBody */
+/** `extendExportBody`: called once on a new create body; its result is stored with the pending body, so retries resend it.
+ * @typedef {(body: ExportRequest, context: { projectPath: string, projectId: string }) => Promise<object | null | undefined> | object | null | undefined} ExtendExportBody */
 
 /** The snapshot of `rendered`, the project as the export was rendered; null when the folder is not that render.
  * @typedef {(projectPath: string, rendered: string | null) => Promise<import("./types/reviewWire.js").SnapshotRef | null>}
