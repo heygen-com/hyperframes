@@ -85,50 +85,56 @@ it("claims the id of the edit the canvas wrapper opened for a GSAP property add 
   expect(flushed).toEqual(claimed);
 });
 
-it("registers the reset-keyframes hotkey's write, so a flush after a declined SDK write names its claim", async () => {
-  const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
-    const commit = async () =>
-      recordEdit({ label: "Reset", files: {}, editIds: openStudioEdit((ids) => ids) });
-    let reset!: () => boolean;
-    function Harness() {
-      const keyframes = useGsapKeyframeOps({
-        activeCompPath: "index.html",
-        commitMutation: commit as never,
-        commitMutationSafely: commit as never,
-        trackGsapSaveFailure: vi.fn(),
-        sdkSession: {} as never,
-        sdkDeps: {} as never,
-      });
-      reset = useGsapSelectionHandlers({
-        domEditSelection: selection,
-        updateGsapProperty: vi.fn(),
-        updateGsapMeta: vi.fn(),
-        deleteGsapAnimation: vi.fn(),
-        deleteAllForSelector: vi.fn(),
-        addGsapAnimation: vi.fn(),
-        addGsapProperty: vi.fn(),
-        removeGsapProperty: vi.fn(),
-        updateGsapFromProperty: vi.fn(),
-        addGsapFromProperty: vi.fn(),
-        removeGsapFromProperty: vi.fn(),
-        addKeyframe: vi.fn(),
-        addKeyframeBatch: vi.fn(),
-        removeKeyframe: vi.fn(),
-        moveKeyframe: vi.fn(),
-        resizeKeyframedTween: vi.fn(),
-        convertToKeyframes: vi.fn(),
-        removeAllKeyframes: keyframes.removeAllKeyframes,
-        handleDomManualEditsReset: vi.fn(),
-        selectedGsapAnimations: [{ id: "tw-1", keyframes: [] } as never],
-        showToast: vi.fn(),
-      }).handleResetSelectedElementKeyframes;
-      return null;
-    }
-    const root = createRoot(document.createElement("div"));
-    act(() => root.render(<Harness />));
-    cleanup.push(() => act(() => root.unmount()));
-    expect(trackedStudioEdit(reset)()).toBe(true);
-  });
-  expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
-  expect(flushed).toEqual(claimed);
-});
+it.each([
+  ["inside a tracked edit", (reset: () => boolean) => trackedStudioEdit(reset)()],
+  ["called on its own, as the hotkey does", (reset: () => boolean) => reset()],
+])(
+  "registers the reset-keyframes hotkey's write %s, so a flush after a declined SDK write names its claim",
+  async (_, press) => {
+    const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
+      const commit = async () =>
+        recordEdit({ label: "Reset", files: {}, editIds: openStudioEdit((ids) => ids) });
+      let reset!: () => boolean;
+      function Harness() {
+        const keyframes = useGsapKeyframeOps({
+          activeCompPath: "index.html",
+          commitMutation: commit as never,
+          commitMutationSafely: commit as never,
+          trackGsapSaveFailure: vi.fn(),
+          sdkSession: {} as never,
+          sdkDeps: {} as never,
+        });
+        reset = useGsapSelectionHandlers({
+          domEditSelection: selection,
+          updateGsapProperty: vi.fn(),
+          updateGsapMeta: vi.fn(),
+          deleteGsapAnimation: vi.fn(),
+          deleteAllForSelector: vi.fn(),
+          addGsapAnimation: vi.fn(),
+          addGsapProperty: vi.fn(),
+          removeGsapProperty: vi.fn(),
+          updateGsapFromProperty: vi.fn(),
+          addGsapFromProperty: vi.fn(),
+          removeGsapFromProperty: vi.fn(),
+          addKeyframe: vi.fn(),
+          addKeyframeBatch: vi.fn(),
+          removeKeyframe: vi.fn(),
+          moveKeyframe: vi.fn(),
+          resizeKeyframedTween: vi.fn(),
+          convertToKeyframes: vi.fn(),
+          removeAllKeyframes: keyframes.removeAllKeyframes,
+          handleDomManualEditsReset: vi.fn(),
+          selectedGsapAnimations: [{ id: "tw-1", keyframes: [] } as never],
+          showToast: vi.fn(),
+        }).handleResetSelectedElementKeyframes;
+        return null;
+      }
+      const root = createRoot(document.createElement("div"));
+      act(() => root.render(<Harness />));
+      cleanup.push(() => act(() => root.unmount()));
+      expect(press(reset)).toBe(true);
+    });
+    expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
+    expect(flushed).toEqual(claimed);
+  },
+);
