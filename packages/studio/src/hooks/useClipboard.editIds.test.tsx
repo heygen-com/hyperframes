@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../player/store/playerStore";
 import {
   flushStudioPendingEdits,
+  beginStudioPendingEdit,
+  paintBackNewestStudioPendingEdit,
   hasStudioPendingEdits,
   openStudioEdit,
   trackedStudioEdit,
@@ -189,6 +191,25 @@ it.each(["element", "timeline"])(
       expect(hasStudioPendingEdits()).toBe(false);
     } finally {
       vi.useRealTimers();
+      await mounted.unmount();
+    }
+  },
+);
+
+it.each(["element", "timeline"])(
+  "Undo paints back a slow save while copying a selection (%s)",
+  async (kind) => {
+    if (kind === "timeline") selectCardClip();
+    const mounted = await mountClipboard(async () => {});
+    const revert = vi.fn(() => () => {});
+    const saving = beginStudioPendingEdit(revert);
+    try {
+      expect(mounted.clipboard().handleCopy()).toBe(true);
+      expect(paintBackNewestStudioPendingEdit()).not.toBeNull();
+      expect(revert).toHaveBeenCalledOnce();
+    } finally {
+      saving.settle();
+      await flushStudioPendingEdits();
       await mounted.unmount();
     }
   },
