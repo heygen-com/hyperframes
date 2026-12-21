@@ -191,15 +191,9 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
-function isPending(editId: string): boolean {
-  for (const edit of pendingEdits.values()) if (edit.editId === editId) return true;
-  return false;
-}
-
 function runInEdit<T>(editId: string, run: () => T): T {
-  const registered = isPending(editId);
   const result = asEdit(editId, run);
-  if (!registered && result instanceof Promise) register(result, editId);
+  if (result instanceof Promise) register(result, editId);
   return result;
 }
 
