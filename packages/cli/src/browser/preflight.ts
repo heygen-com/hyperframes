@@ -466,17 +466,25 @@ const renderDownloadsChrome = (): EnvironmentCheckOutcome => ({
   hint: "Run: npx hyperframes browser ensure",
 });
 
+const refusalMessage = (refusal: EnvironmentCheckOutcome | undefined, fallback: string): string =>
+  [[refusal?.title, refusal?.detail].filter(Boolean).join(": "), refusal?.hint]
+    .filter(Boolean)
+    .join(" ") || fallback;
+
 /** Resolves the render browser the way `hyperframes render` does; a refusal carries the check's own message. */
 export async function resolveRenderBrowser(signal?: AbortSignal): Promise<BrowserResult> {
   const { outcomes, browser } = await runEnvironmentChecks({ includeBrowser: true, signal });
   const fonts = outcomes.find((outcome) => outcome.name === "Fonts" && !outcome.ok);
   if (browser && !fonts) return browser;
   const refusal = fonts ?? outcomes.find((outcome) => outcome.name === "Chrome");
-  const headline = [refusal?.title, refusal?.detail].filter(Boolean).join(": ");
   throw new Error(
-    [headline, refusal?.hint].filter(Boolean).join(" ") ||
-      "Chrome Headless Shell could not be resolved for rendering.",
+    refusalMessage(refusal, "Chrome Headless Shell could not be resolved for rendering."),
   );
+}
+
+export async function assertFontsInstalled(signal?: AbortSignal): Promise<void> {
+  const fonts = await checkFonts(signal);
+  if (fonts && !fonts.ok) throw new Error(refusalMessage(fonts, fonts.detail));
 }
 
 export function checkDisk(

@@ -3,6 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  assertFontsInstalled,
   checkDisk,
   extractMajorVersion,
   parseToolVersion,
@@ -642,6 +643,36 @@ describe("runEnvironmentChecks — fonts (Linux)", () => {
     await expect(resolveRenderBrowser()).rejects.toThrow(
       /No fonts installed: fontconfig lists no fonts.*fonts-dejavu-core/,
     );
+  });
+
+  it("assertFontsInstalled refuses check and snapshot the way render refuses", async () => {
+    fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));
+
+    await expect(assertFontsInstalled()).rejects.toThrow(
+      /No fonts installed: fontconfig lists no fonts.*fonts-dejavu-core/,
+    );
+  });
+
+  it("assertFontsInstalled passes when fonts are installed", async () => {
+    fontsListing(() => Promise.resolve({ stdout: FONT_FILES, stderr: "" }));
+
+    await expect(assertFontsInstalled()).resolves.toBeUndefined();
+  });
+
+  it("assertFontsInstalled does not refuse when fc-list cannot run", async () => {
+    fontsListing(() =>
+      Promise.reject(Object.assign(new Error("spawn fc-list ENOENT"), { code: "ENOENT" })),
+    );
+
+    await expect(assertFontsInstalled()).resolves.toBeUndefined();
+  });
+
+  it("assertFontsInstalled does not count fonts off Linux", async () => {
+    Object.defineProperty(process, "platform", { value: "darwin", configurable: true });
+    fontsListing(() => Promise.resolve({ stdout: "", stderr: "" }));
+
+    await expect(assertFontsInstalled()).resolves.toBeUndefined();
+    expect(runProcess).not.toHaveBeenCalledWith("fc-list", expect.anything(), expect.anything());
   });
 });
 
