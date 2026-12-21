@@ -164,7 +164,7 @@ export function useEditHistoryActions({
       showToast,
       replaceToast,
       dismissToastsSaying,
-          syncHistoryPreviewAfterApply,
+      syncHistoryPreviewAfterApply,
       showHistoryRestoreNow,
       waitForPendingDomEditSaves,
       serializeHistoryFiles,
