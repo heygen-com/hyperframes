@@ -28,7 +28,7 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/clipboardMarkup";
 import { knownCompositionFile } from "../components/editor/domEditingDom";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
 type InPlace = { inPlace?: boolean };
 
@@ -400,19 +400,17 @@ export function useClipboard({
 
         const { label, toast } = pasteWords(payload);
 
-        await trackedStudioEdit(() =>
-          openStudioEdit((editIds) =>
-            saveProjectFilesWithHistory({
-              projectId: pid,
-              label,
-              files: { [targetPath]: paste },
-              readFile: (path) => readFileContent(pid, path),
-              writeFile: writeProjectFile,
-              recordEdit,
-              editIds,
-            }),
-          ),
-        )();
+        await openTrackedStudioEdit((editIds) =>
+          saveProjectFilesWithHistory({
+            projectId: pid,
+            label,
+            files: { [targetPath]: paste },
+            readFile: (path) => readFileContent(pid, path),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          }),
+        );
 
         // CapCut: the pasted clip(s) become the selection; the playhead does not
         // move. reloadPreview is a bare refresh-key bump with no selection
@@ -476,19 +474,17 @@ export function useClipboard({
           return pasted.content;
         };
 
-        await trackedStudioEdit(() =>
-          openStudioEdit((editIds) =>
-            saveProjectFilesWithHistory({
-              projectId: pid,
-              label: clipLabel("Duplicate", clips.length),
-              files: { [targetPath]: duplicate },
-              readFile: (path) => readFileContent(pid, path),
-              writeFile: writeProjectFile,
-              recordEdit,
-              editIds,
-            }),
-          ),
-        )();
+        await openTrackedStudioEdit((editIds) =>
+          saveProjectFilesWithHistory({
+            projectId: pid,
+            label: clipLabel("Duplicate", clips.length),
+            files: { [targetPath]: duplicate },
+            readFile: (path) => readFileContent(pid, path),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          }),
+        );
 
         // The duplicate becomes the selection, mirroring CapCut's own paste
         // convention — there is no CapCut Duplicate to match directly (Cmd+D is

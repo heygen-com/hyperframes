@@ -10,6 +10,7 @@ import {
   afterStudioPendingEdits,
   hasStudioPendingEdits,
   isStudioEditSaving,
+  inCapturedStudioEdit,
   paintBackNewestStudioPendingEdit,
   setStudioWaitingPressCancel,
   startStudioPendingEdit,
@@ -17,6 +18,24 @@ import {
 } from "./studioPendingEdits";
 import { StudioFileConflictError } from "./studioSaveDiagnostics";
 import { revertNewestStudioPendingEdit as hostRevert } from "../index";
+
+it("paints back the gesture while its delayed preview write is pending", async () => {
+  const revert = vi.fn(() => () => undefined);
+  const gesture = beginStudioPendingEdit(revert);
+  let finish!: () => void;
+  const saving = gesture.adopt(async () => {
+    const write = inCapturedStudioEdit(() => new Promise<void>((resolve) => (finish = resolve)));
+    await Promise.resolve();
+    return write();
+  });
+  gesture.settle(saving);
+  await Promise.resolve();
+  const undo = paintBackNewestStudioPendingEdit();
+  finish();
+  await flushStudioPendingEdits();
+  expect(undo).not.toBeNull();
+  expect(revert).toHaveBeenCalledOnce();
+});
 
 describe("a canvas press still waiting to run", () => {
   it("is not what a host's revert takes back, since the host steps history after it", () => {

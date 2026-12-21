@@ -191,15 +191,9 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
-function isPending(editId: string): boolean {
-  for (const edit of pendingEdits.values()) if (edit.editId === editId) return true;
-  return false;
-}
-
 function runInEdit<T>(editId: string, run: () => T): T {
-  const registered = isPending(editId);
   const result = asEdit(editId, run);
-  if (!registered && result instanceof Promise) register(result, editId);
+  if (result instanceof Promise) register(result, editId);
   return result;
 }
 
@@ -259,6 +253,11 @@ export function trackedStudioEdit<Args extends unknown[], R>(
     if (result instanceof Promise) register(result, editId);
     return result;
   };
+}
+
+export function openTrackedStudioEdit<T>(run: (editIds: StudioEditIds) => T): T {
+  commitOlderDebouncedEdits();
+  return openStudioEdit(run);
 }
 
 export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
@@ -322,7 +321,9 @@ export function paintBackNewestStudioPendingEdit(): {
   landed: () => Promise<boolean>;
   claimsAtBegin: number;
 } | null {
-  const newest = [...pendingEdits.values()].at(-1);
+  const entries = [...pendingEdits.values()];
+  const editId = entries.at(-1)?.editId;
+  const newest = entries.findLast((entry) => entry.editId === editId && entry.revert);
   const revert = newest?.revert;
   if (!newest || !revert) return null;
   newest.revert = null;

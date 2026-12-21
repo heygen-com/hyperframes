@@ -4,7 +4,7 @@ import {
   patchMediaColorGradingInHtml,
 } from "./editor/colorGradingScopePatch";
 import { hasRelativeLutSource } from "./studioMediaJobs";
-import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 
 export type ColorGradingScope = "source-file" | "project";
@@ -77,19 +77,17 @@ export async function applyColorGradingScopeUpdate({
     return result.html;
   };
   const paths = colorGradingScopePaths(scope, selectedSourceFile, compositionPaths);
-  const changedPaths = await trackedStudioEdit(() =>
-    openStudioEdit((editIds) =>
-      saveProjectFilesWithHistory({
-        projectId,
-        label: copied ? "Apply color grading" : "Clear color grading",
-        files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
-        readFile: readProjectFile,
-        writeFile: writeProjectFile,
-        recordEdit,
-        editIds,
-      }),
-    ),
-  )();
+  const changedPaths = await openTrackedStudioEdit((editIds) =>
+    saveProjectFilesWithHistory({
+      projectId,
+      label: copied ? "Apply color grading" : "Clear color grading",
+      files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
+      readFile: readProjectFile,
+      writeFile: writeProjectFile,
+      recordEdit,
+      editIds,
+    }),
+  );
   if (changedPaths.length === 0) {
     showToast("No color grading changed", "info");
     return EMPTY_COLOR_GRADING_SCOPE_RESULT;
