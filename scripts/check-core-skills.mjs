@@ -26,7 +26,8 @@ export const CORE_SKILLS = {
   // +256 B for the unattended pointer: a script or CI job with no TTY pins the release.
   // +64 B for the rating line naming the person's no to usage notes.
   // +64 B for the preview step saying Studio opens once per folder, then only the link.
-  "hyperframes-cli": 8224,
+  // +64 B for `narration` in the media row: keeps voice-over lines, clips and captions in step.
+  "hyperframes-cli": 8288,
   "hyperframes-registry": 5536,
   "media-use": 5536,
   figma: 7584,
