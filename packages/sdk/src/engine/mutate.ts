@@ -836,12 +836,13 @@ function collectDocumentHfIds(document: Document): Set<string> {
  * Returns the minted id of `root` (or its existing id if already stamped).
  */
 function mintFragmentIds(root: Element, assigned: Set<string>): string {
-  if (!root.getAttribute("data-hf-id") && !EXCLUDED_TAGS.has(root.tagName.toLowerCase())) {
-    root.setAttribute("data-hf-id", mintHfId(root, assigned));
+  const elements = [root, ...querySelectorAllDeep(root, "*")];
+  for (const el of elements) {
+    const pinned = el.getAttribute("data-hf-id");
+    if (pinned) assigned.add(pinned);
   }
-  for (const el of Array.from(root.querySelectorAll("*"))) {
-    if (EXCLUDED_TAGS.has(el.tagName.toLowerCase())) continue;
-    if (el.getAttribute("data-hf-id")) continue; // pinned
+  for (const el of elements) {
+    if (el.getAttribute("data-hf-id") || EXCLUDED_TAGS.has(el.tagName.toLowerCase())) continue;
     el.setAttribute("data-hf-id", mintHfId(el, assigned));
   }
   return root.getAttribute("data-hf-id") ?? "";
@@ -866,7 +867,7 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
   const tmp = document.createElement("div");
   tmp.innerHTML = html;
-  if (tmp.querySelector("script")) return null;
+  if (querySelectorAllDeep(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
   if (!node || node.nextElementSibling) return null;
   return node;
@@ -1253,7 +1254,7 @@ function collectSubtreeHfIds(el: Element): string[] {
   const ids: string[] = [];
   const own = el.getAttribute("data-hf-id");
   if (own) ids.push(own);
-  for (const child of Array.from(el.querySelectorAll("[data-hf-id]"))) {
+  for (const child of querySelectorAllDeep(el, "[data-hf-id]")) {
     const id = child.getAttribute("data-hf-id");
     if (id) ids.push(id);
   }
@@ -1907,7 +1908,7 @@ export function validateOp(
       tmp.innerHTML = op.html;
       if (tmp.firstElementChild === null)
         return canErr("E_INVALID_HTML", "html parses to zero element nodes.");
-      if (tmp.querySelector("script") !== null)
+      if (querySelectorAllDeep(tmp, "script").length > 0)
         return canErr(
           "E_INVALID_HTML",
           "<script> elements are not permitted in addElement html.",

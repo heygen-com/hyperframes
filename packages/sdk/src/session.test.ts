@@ -1046,3 +1046,33 @@ describe("variable declarations (Composition API)", () => {
     ]);
   });
 });
+
+it("stamps inserted template content before the next edit", async () => {
+  const comp = await openComposition(BASE_HTML);
+  comp.addElement(
+    "hf-stage",
+    0,
+    '<div><template><div data-composition-id="scene"><video src="a.mp4"></video></div></template></div>',
+  );
+  expect(comp.serialize()).toMatch(/<video[^>]*data-hf-id=/);
+});
+
+it("reserves pinned IDs across an entire fragment before minting", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const probe = await openComposition(BASE_HTML);
+  const pinned = probe.addElement("hf-stage", 0, '<video src="a.mp4"></video>');
+  comp.addElement(
+    "hf-stage",
+    0,
+    `<div><video src="a.mp4"></video><video data-hf-id="${pinned}" src="a.mp4"></video></div>`,
+  );
+  expect(comp.serialize().split(`data-hf-id="${pinned}"`)).toHaveLength(2);
+});
+
+it("enforces the script rule in inserted template content", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const html =
+    '<div><template><div data-composition-id="scene"><script></script></div></template></div>';
+  expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
+  expect(comp.addElement("hf-stage", 0, html)).toBe("");
+});
