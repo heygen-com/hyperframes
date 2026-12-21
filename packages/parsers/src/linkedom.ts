@@ -251,7 +251,10 @@ function readForeignText(root: Document | Element, html: string): void {
 // title text. Split literal markers within a single text node only: an escaped
 // angle bracket is a separate node, and CDATA can contain literal markers.
 function restoreTitleComments(title: Element): void {
-  if (title.textContent?.includes(CDATA_START)) return;
+  // Check the original text first. Joining fragments around a comment can
+  // manufacture a CDATA section and hide markup from the check below.
+  const text = title.textContent ?? "";
+  if (text.replaceAll("<!---->", " ").includes("<")) return;
   for (const node of Array.from(title.childNodes)) {
     if (node.nodeType !== 3 || !node.nodeValue?.includes("<!---->")) continue;
     const parts = node.nodeValue.split("<!---->");

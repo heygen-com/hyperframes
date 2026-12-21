@@ -10,6 +10,7 @@ const page = (body: string) => `<!DOCTYPE html><html><head></head><body>${body}<
 describe("parseHTML", () => {
   it.each([
     HIDDEN,
+    "<svg><title><![CDA<!---->TA[<b>x</b>]]></title></svg>",
     "<svg><style><!-- </style><img src=x onerror=f()> --></style></svg>",
     "<math><title><!-- </title><img src=x onerror=f()> --></title></math>",
     "<svg><style><![CDATA[ a{} ]]><!-- </style><img src=x onerror=f()> --></style></svg>",
