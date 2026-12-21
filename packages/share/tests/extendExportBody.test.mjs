@@ -181,3 +181,83 @@ test("a hook that returns a non-object fails the export", async (t) => {
   );
   assert.equal(sends.length, 0);
 });
+
+test("a video-only export ignores snapshot and from_review from the hook", async (t) => {
+  const { dir, stateFile } = await project(t);
+  const sends = [];
+  const client = {
+    createExport: async (_id, body) => {
+      sends.push(body);
+      throw new ReviewFailed(503, "unavailable");
+    },
+  };
+  const extendExportBody = async () => ({
+    snapshot: { space_id: "s", composition_id: "c", snapshot_id: "x" },
+    from_review: "yes",
+    host_note: "kept",
+  });
+  await addVersion({
+    projectPath: dir,
+    title: "Video",
+    client,
+    probe,
+    omitSource: true,
+    extendExportBody,
+  });
+  assert.equal(sends.length, 1);
+  assert.equal("snapshot" in sends[0], false);
+  assert.equal("from_review" in sends[0], false);
+  assert.equal(sends[0].host_note, "kept");
+  const stored = JSON.parse(await readFile(stateFile, "utf8")).pending.body;
+  assert.equal("snapshot" in stored, false);
+  assert.equal("from_review" in stored, false);
+});
+
+test("every ExportRequest key and prototype key is dropped even when the body lacks it", async (t) => {
+  const types = await readFile(new URL("../src/types/reviewWire.d.ts", import.meta.url), "utf8");
+  const block = /export interface ExportRequest \{([\s\S]*?)\n\}/.exec(types)?.[1] ?? "";
+  const keys = [...block.matchAll(/^ {2}(\w+)\??:/gm)].map((m) => m[1]);
+  assert.ok(keys.includes("snapshot") && keys.length >= 11);
+  const { dir } = await project(t);
+  const sends = [];
+  const client = { createExport: async (_id, body) => (sends.push(body), ready) };
+  const injected = Object.fromEntries(keys.map((key) => [key, "INJECTED"]));
+  const extendExportBody = async () =>
+    JSON.parse(
+      JSON.stringify({ ...injected, constructor: "x", host_note: "kept" }).replace(
+        /\}$/,
+        ',"__proto__":{"polluted":true}}',
+      ),
+    );
+  await addVersion({
+    projectPath: dir,
+    title: "Video",
+    client,
+    probe,
+    omitSource: true,
+    extendExportBody,
+  });
+  const body = sends[0];
+  for (const key of keys) assert.notEqual(body[key], "INJECTED", key);
+  assert.equal(Object.hasOwn(body, "__proto__"), false);
+  assert.equal(Object.hasOwn(body, "constructor"), false);
+  assert.equal(Object.getPrototypeOf(body), Object.prototype);
+  assert.equal(body.polluted, undefined);
+  assert.equal(body.host_note, "kept");
+});
+
+test("oversized extras fail the export before anything is stored or sent", async (t) => {
+  const { dir, stateFile } = await project(t);
+  const sends = [];
+  const client = { createExport: async (_id, body) => (sends.push(body), ready) };
+  const big = async () => ({ host_note: "x".repeat(17 * 1024) });
+  assert.match(
+    await addVersion({ projectPath: dir, title: "Video", client, probe, extendExportBody: big }),
+    /Try again/,
+  );
+  assert.equal(sends.length, 0);
+  assert.equal(await pendingReviewExport(dir), null);
+  await assert.rejects(readFile(stateFile, "utf8"), { code: "ENOENT" });
+  assert.equal(await addVersion({ projectPath: dir, title: "Video", client, probe }), null);
+  assert.equal(sends.length, 1);
+});

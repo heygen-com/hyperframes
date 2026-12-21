@@ -685,8 +685,29 @@ async function alreadyUploaded(client, id, state, body) {
     return false;
   return (await client.project(id)).latest_ready_version_id === last.versionId;
 }
+/** Keys the host may never add: every `ExportRequest` key (keep in step with the type), plus prototype keys. */
+const RESERVED_BODY_KEYS = Object.freeze(
+  new Set([
+    "client_operation_id",
+    "title_snapshot",
+    "coordinate_width",
+    "coordinate_height",
+    "duration_seconds",
+    "render_settings",
+    "source_revision_id",
+    "source_fingerprint",
+    "local_upload",
+    "snapshot",
+    "from_review",
+    "__proto__",
+    "constructor",
+    "prototype",
+  ]),
+);
+const MAX_EXPORT_BODY_EXTRAS_BYTES = 16 * 1024;
+
 /** Only a new body is extended: a replayed pending body already carries what the host added, and must go out as stored.
- * Extras are round-tripped through JSON so what is stored is what is sent, and a core field is never overridden.
+ * Extras are round-tripped through JSON so what is stored is what is sent; reserved keys are always dropped.
  * @param {Required<VersionRequest>} r @param {NonNullable<VersionRecord["pending"]>} pending @param {string} id */
 async function extendedPending(r, pending, id) {
   if (!r.extendExportBody) return pending;
@@ -697,7 +718,12 @@ async function extendedPending(r, pending, id) {
   if (extras == null) return pending;
   if (typeof extras !== "object" || Array.isArray(extras))
     throw new TypeError("extendExportBody must return an object, null or undefined");
-  const added = JSON.parse(JSON.stringify(extras));
+  const text = JSON.stringify(extras);
+  if (Buffer.byteLength(text, "utf8") > MAX_EXPORT_BODY_EXTRAS_BYTES)
+    throw new Error(`extendExportBody result is over ${MAX_EXPORT_BODY_EXTRAS_BYTES} bytes`);
+  const added = Object.fromEntries(
+    Object.entries(JSON.parse(text)).filter(([key]) => !RESERVED_BODY_KEYS.has(key)),
+  );
   return { ...pending, body: { ...added, ...pending.body } };
 }
 
