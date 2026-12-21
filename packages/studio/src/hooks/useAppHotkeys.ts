@@ -93,7 +93,6 @@ interface UseAppHotkeysParams {
   showToast: UseEditHistoryActionsOptions["showToast"];
   replaceToast: UseEditHistoryActionsOptions["replaceToast"];
   dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
-  dismissToastSlot?: UseEditHistoryActionsOptions["dismissToastSlot"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
   settlePendingEdits: () => Promise<void>;
@@ -138,7 +137,6 @@ export function useAppHotkeys({
   showToast,
   replaceToast,
   dismissToastsSaying,
-  dismissToastSlot,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   settlePendingEdits,
@@ -168,7 +166,6 @@ export function useAppHotkeys({
     showToast,
     replaceToast,
     dismissToastsSaying,
-  dismissToastSlot,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
     waitForPendingDomEditSaves: settlePendingEdits,

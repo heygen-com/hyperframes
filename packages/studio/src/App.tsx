@@ -94,8 +94,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     timelineDuration,
     timelineElements,
   );
-  const { toasts, showToast, replaceToast, dismissToastSlot, dismissToast, dismissToastsSaying } =
-    useToast();
+  const { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying } = useToast();
   const panelLayout = usePanelLayout({
     rightCollapsed: initialUrlStateRef.current.rightCollapsed,
     rightPanelTab: initialUrlStateRef.current.rightPanelTab,
@@ -263,7 +262,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     showToast,
     replaceToast,
     dismissToastsSaying,
-    dismissToastSlot,
     syncHistoryPreviewAfterApply: previewPersistence.syncHistoryPreviewAfterApply,
     showHistoryRestoreNow: previewPersistence.showHistoryRestoreNow,
     settlePendingEdits: previewPersistence.settlePendingEdits,

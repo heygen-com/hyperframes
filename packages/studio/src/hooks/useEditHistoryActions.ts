@@ -46,9 +46,8 @@ export interface UseEditHistoryActionsOptions {
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   showToast: (message: string, tone?: "error" | "info") => void;
-  replaceToast: (slot: string, message: string) => void;
+  replaceToast: (slot: string, message: string | null) => void;
   dismissToastsSaying?: (message: string) => void;
-  dismissToastSlot?: (slot: string) => void;
   syncHistoryPreviewAfterApply: (restore: Pick<HistoryResult, "paths" | "files">) => Promise<void>;
   showHistoryRestoreNow?: (files: RestoreFiles) => (() => void) | null;
   waitForPendingDomEditSaves: () => Promise<void>;
@@ -68,7 +67,6 @@ export function useEditHistoryActions({
   showToast,
   replaceToast,
   dismissToastsSaying,
-  dismissToastSlot,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
   waitForPendingDomEditSaves,
@@ -145,7 +143,7 @@ export function useEditHistoryActions({
         dismissToastsSaying?.(heldToastRef.current);
         heldToastRef.current = null;
       }
-      if (result.ok) dismissToastSlot?.("history-refusal");
+      if (result.ok) replaceToast("history-refusal", null);
       if (result.ok && result.label) {
         const files =
           serverSteppedShown && predictedShown
@@ -166,8 +164,7 @@ export function useEditHistoryActions({
       showToast,
       replaceToast,
       dismissToastsSaying,
-      dismissToastSlot,
-      syncHistoryPreviewAfterApply,
+          syncHistoryPreviewAfterApply,
       showHistoryRestoreNow,
       waitForPendingDomEditSaves,
       serializeHistoryFiles,

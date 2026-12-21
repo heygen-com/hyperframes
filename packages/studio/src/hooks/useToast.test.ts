@@ -85,6 +85,6 @@ it("keeps a slotted toast through more than the cap of later toasts, until its s
     "Step 3",
     "Step 4",
   ]);
-  act(() => hook().dismissToastSlot("refusal"));
+  act(() => hook().replaceToast("refusal", null));
   expect(hook().toasts.map((toast) => toast.message)).toEqual(["Step 2", "Step 3", "Step 4"]);
 });

@@ -23,7 +23,7 @@ function studio(refusal: Refusal, ...then: Refusal[]) {
   const synced = vi.fn(async () => undefined);
   let actions!: ReturnType<typeof useEditHistoryActions>;
   function Harness() {
-    const { toasts, showToast, replaceToast, dismissToastSlot, dismissToast } = useToast();
+    const { toasts, showToast, replaceToast, dismissToast } = useToast();
     actions = useEditHistoryActions({
       editHistory: { undo: step, redo: step },
       readOptionalProjectFile: async () => "",
@@ -31,7 +31,6 @@ function studio(refusal: Refusal, ...then: Refusal[]) {
       writeProjectFile: async () => undefined,
       showToast,
       replaceToast,
-      dismissToastSlot,
       syncHistoryPreviewAfterApply: synced,
       waitForPendingDomEditSaves: async () => undefined,
     });

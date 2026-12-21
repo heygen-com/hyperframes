@@ -78,19 +78,20 @@ export function useToast() {
   );
 
   const replaceToast = useCallback(
-    (slot: string, message: string, tone: AppToast["tone"] = "info"): number =>
-      push({ message, tone, persists: true, slot }, (shown) => shown.slot === slot),
+    (slot: string, message: string | null, tone: AppToast["tone"] = "info"): void => {
+      if (message === null) {
+        setToasts((prev) => prev.filter((shown) => shown.slot !== slot));
+        return;
+      }
+      push({ message, tone, persists: true, slot }, (shown) => shown.slot === slot);
+    },
     [push],
   );
-
-  const dismissToastSlot = useCallback((slot: string) => {
-    setToasts((prev) => prev.filter((shown) => shown.slot !== slot));
-  }, []);
 
   useMountEffect(() => () => {
     for (const timer of timersRef.current.values()) clearTimeout(timer);
     timersRef.current.clear();
   });
 
-  return { toasts, showToast, replaceToast, dismissToastSlot, dismissToast, dismissToastsSaying };
+  return { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying };
 }
