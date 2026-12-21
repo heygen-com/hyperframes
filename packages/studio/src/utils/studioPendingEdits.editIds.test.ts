@@ -80,6 +80,39 @@ describe("a pending edit's id", () => {
   });
 });
 
+describe("a write inside an open edit that no pending promise carries", () => {
+  it("is registered, so a flush names it, when the open edit returned nothing to register", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let written: string[] = [];
+    trackedStudioEdit(() => {
+      void openStudioEdit((editIds) => {
+        written = editIds;
+        return held;
+      });
+    })();
+    const flushing = flushStudioPendingEdits();
+    release();
+    const { editIds } = await flushing;
+    expect(written).toHaveLength(1);
+    expect(editIds).toEqual(written);
+  });
+
+  it("is registered when the edit it was captured in has already settled", async () => {
+    let capturedWrite!: () => Promise<string[]>;
+    await trackedStudioEdit(async () => {
+      capturedWrite = inCapturedStudioEdit(async () => {
+        const claim = openStudioEdit((editIds) => editIds);
+        await Promise.resolve();
+        return claim;
+      });
+    })();
+    const writing = capturedWrite();
+    const { editIds } = await flushStudioPendingEdits();
+    expect(editIds).toEqual(await writing);
+  });
+});
+
 describe("the ids a flush returns", () => {
   it("are the edits pending at the call and the ones it starts, not edits begun after it", async () => {
     let saveOpen!: () => void;

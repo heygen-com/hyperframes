@@ -45,6 +45,7 @@ interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
     hfId: string,
     originalContent: string,
     targetPath: string,
+    editIds: StudioEditIds,
   ) => Promise<CutoverResult>;
   /** Resolver-shadow tripwire for the reordered targets (telemetry-only, decoupled from cutover). */
   onReorderShadow?: (targets: string[]) => void;
@@ -145,7 +146,7 @@ export function useElementLifecycleOps({
           for (const hfId of hfIds) {
             // The SDK owns the document it edits, so every member is removed
             // against the same starting content rather than a threaded copy.
-            const handled = await onTrySdkDelete(hfId, originalContent, targetPath);
+            const handled = await onTrySdkDelete(hfId, originalContent, targetPath, editIds);
             if (!cutoverCommittedOrThrow(handled)) {
               allHandled = false;
               break;

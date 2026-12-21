@@ -75,7 +75,7 @@ export function inCapturedStudioEdit<Args extends unknown[], R>(
   run: (...args: Args) => R,
 ): (...args: Args) => R {
   const editIds = currentStudioEditIds();
-  return (...args) => (editIds ? inStudioEdit(editIds, () => run(...args)) : run(...args));
+  return (...args) => (editIds ? runInEdit(editIds[0], () => run(...args)) : run(...args));
 }
 
 export function newStudioEditIds(): StudioEditIds {
@@ -191,12 +191,21 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
   return promise;
 }
 
-export function openStudioEdit<T>(run: (editIds: StudioEditIds) => T): T {
-  if (editing) return run([editing]);
-  const editId = generateId();
-  const result = asEdit(editId, () => run([editId]));
-  if (result instanceof Promise) register(result, editId);
+function isPending(editId: string): boolean {
+  for (const edit of pendingEdits.values()) if (edit.editId === editId) return true;
+  return false;
+}
+
+function runInEdit<T>(editId: string, run: () => T): T {
+  const registered = isPending(editId);
+  const result = asEdit(editId, run);
+  if (!registered && result instanceof Promise) register(result, editId);
   return result;
+}
+
+export function openStudioEdit<T>(run: (editIds: StudioEditIds) => T): T {
+  const editId = editing ?? generateId();
+  return runInEdit(editId, () => run([editId]));
 }
 
 export function startStudioPendingEdit(
