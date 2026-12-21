@@ -1,6 +1,8 @@
 // Asset-drop handlers for the timeline: drop an existing project asset at a
 // placement, or upload dragged-in OS files and place them sequentially.
-import { useCallback, type MutableRefObject, type RefObject } from "react";
+// Extracted verbatim from useTimelineEditing.ts to keep it under the studio
+// 600-line cap.
+import { useCallback, type MutableRefObject, type RefObject, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import type { TimelineDropPlacement } from "../player/components/timelineCallbacks";
 import { resolveDropTrack } from "../utils/timelineDropTrackInsert";
@@ -28,7 +30,11 @@ import { commitTimelineCompositionInsertion } from "../utils/timelineComposition
 import { extendRootDurationInSource } from "../utils/rootDuration";
 import { deriveTimelineStoreKeyForDomId } from "../player/lib/timelineElementHelpers";
 import { selectAndRevealTimelineElement } from "../player/components/timelineDropReveal";
-import { openStudioEdit } from "../utils/studioPendingEdits";
+import {
+  inCapturedStudioEdit,
+  openingStudioEdit,
+  type StudioEditIds,
+} from "../utils/studioPendingEdits";
 
 /** The first uploaded file opens the new track (if asked); each next one aims right after the previous. */
 function fileDropPlacement(
@@ -90,126 +96,123 @@ export function useTimelineAssetDropOps({
   checkEditable,
 }: UseTimelineAssetDropOpsOptions) {
   // fallow-ignore-next-line complexity
-  const dropAssetAt = useCallback(
+  const dropAssetAtInEdit = useCallback(
     // fallow-ignore-next-line complexity
     async (
+      editIds: StudioEditIds,
       assetPath: string,
       placement: TimelineDropPlacement,
       durationOverride?: number,
       gesture: DropGesture = { placed: [], onNewTrack: false },
-    ): Promise<TimelineElement | undefined> =>
-      // fallow-ignore-next-line complexity
-      openStudioEdit(async (editIds) => {
-        if (isRecordingRef?.current) {
-          showToast("Cannot edit timeline while recording", "error");
-          return undefined;
-        }
-        const targetPath = activeCompPath || "index.html";
-        if (checkEditable && !checkEditable([timelineDropTarget(targetPath, placement)])) {
-          return undefined;
-        }
-        const pid = projectIdRef.current;
-        if (!pid) throw new Error("No active project");
+    ): Promise<TimelineElement | undefined> => {
+      if (isRecordingRef?.current) {
+        showToast("Cannot edit timeline while recording", "error");
+        return undefined;
+      }
+      const targetPath = activeCompPath || "index.html";
+      if (checkEditable && !checkEditable([timelineDropTarget(targetPath, placement)])) {
+        return undefined;
+      }
+      const pid = projectIdRef.current;
+      if (!pid) throw new Error("No active project");
 
-        const kind = getTimelineAssetKind(assetPath);
-        if (!kind) {
-          showToast("Only image, video, and audio assets can be dropped onto the timeline.");
-          return undefined;
-        }
+      const kind = getTimelineAssetKind(assetPath);
+      if (!kind) {
+        showToast("Only image, video, and audio assets can be dropped onto the timeline.");
+        return undefined;
+      }
 
-        try {
-          const normalizedStart = Number(formatTimelineAttributeNumber(placement.start));
-          const duration =
-            Number.isFinite(durationOverride) && durationOverride != null && durationOverride > 0
-              ? durationOverride
-              : await resolveDroppedAssetDuration(pid, assetPath, kind);
-          const normalizedDuration = Number(formatTimelineAttributeNumber(duration));
-          // A video with an audio stream lands audible; the mixer only hears a
-          // <video> marked data-has-audio, and a muted drop was losing the sound.
-          const hasAudio = await resolveDroppedAssetHasAudio(pid, assetPath, kind);
-          const resolvedAssetSrc = resolveTimelineAssetSrc(targetPath, assetPath);
+      try {
+        const normalizedStart = Number(formatTimelineAttributeNumber(placement.start));
+        const duration =
+          Number.isFinite(durationOverride) && durationOverride != null && durationOverride > 0
+            ? durationOverride
+            : await resolveDroppedAssetDuration(pid, assetPath, kind);
+        const normalizedDuration = Number(formatTimelineAttributeNumber(duration));
+        // A video with an audio stream lands audible; the mixer only hears a
+        // <video> marked data-has-audio, and a muted drop was losing the sound.
+        const hasAudio = await resolveDroppedAssetHasAudio(pid, assetPath, kind);
+        const resolvedAssetSrc = resolveTimelineAssetSrc(targetPath, assetPath);
 
-          const resolvedTargetPath = targetPath || "index.html";
-          const fileElements = timelineElements
-            .filter(
-              (te) => (te.sourceFile || activeCompPath || "index.html") === resolvedTargetPath,
-            )
-            .map((te) => ({ ...te, sourceFile: resolvedTargetPath }));
-          const newElementZIndex = Math.max(1, fileElements.length + gesture.placed.length + 1);
-          const tag = kind === "image" ? "img" : kind;
+        const resolvedTargetPath = targetPath || "index.html";
+        const fileElements = timelineElements
+          .filter((te) => (te.sourceFile || activeCompPath || "index.html") === resolvedTargetPath)
+          .map((te) => ({ ...te, sourceFile: resolvedTargetPath }));
+        const newElementZIndex = Math.max(1, fileElements.length + gesture.placed.length + 1);
+        const tag = kind === "image" ? "img" : kind;
 
-          let newId = "";
-          let track = 0;
-          let start = normalizedStart;
-          const insertAsset = (originalContent: string) => {
-            newId = buildTimelineAssetId(assetPath, collectHtmlIds(originalContent));
-            const resolved = resolveDropTrack({
-              source: originalContent,
-              // Rows and insertRow count the rows the timeline shows; a track this drop opened has no others.
-              elements: gesture.onNewTrack ? [] : fileElements,
-              placed: gesture.placed,
-              placement,
-              dropped: {
-                id: newId,
-                tag,
-                start: normalizedStart,
-                duration: normalizedDuration,
-              },
-            });
-            track = writtenTrackIndex(resolved.track);
-            start = resolved.start;
-            return extendRootDurationInSource(
-              insertTimelineAssetIntoSource(
-                resolved.source,
-                buildTimelineAssetInsertHtml({
-                  id: newId,
-                  hfId: `hf-${generateId()}`,
-                  assetPath: resolvedAssetSrc,
-                  kind,
-                  start,
-                  duration: normalizedDuration,
-                  track,
-                  zIndex: newElementZIndex,
-                  hasAudio,
-                  geometry: fitTimelineAssetGeometry(
-                    null,
-                    resolveTimelineAssetCompositionSize(originalContent),
-                  ),
-                }),
-              ),
-              start + normalizedDuration,
-            );
-          };
-
-          await saveProjectFilesWithHistory({
-            projectId: pid,
-            label: "Add timeline asset",
-            files: { [targetPath]: insertAsset },
-            readFile: (path) => readFileContent(pid, path),
-            writeFile: writeProjectFile,
-            recordEdit,
-            editIds,
+        let newId = "";
+        let track = 0;
+        let start = normalizedStart;
+        const insertAsset = (originalContent: string) => {
+          newId = buildTimelineAssetId(assetPath, collectHtmlIds(originalContent));
+          const resolved = resolveDropTrack({
+            source: originalContent,
+            // Rows and insertRow count the rows the timeline shows; a track this drop opened has no others.
+            elements: gesture.onNewTrack ? [] : fileElements,
+            placed: gesture.placed,
+            placement,
+            dropped: {
+              id: newId,
+              tag,
+              start: normalizedStart,
+              duration: normalizedDuration,
+            },
           });
+          track = writtenTrackIndex(resolved.track);
+          start = resolved.start;
+          return extendRootDurationInSource(
+            insertTimelineAssetIntoSource(
+              resolved.source,
+              buildTimelineAssetInsertHtml({
+                id: newId,
+                hfId: `hf-${generateId()}`,
+                assetPath: resolvedAssetSrc,
+                kind,
+                start,
+                duration: normalizedDuration,
+                track,
+                zIndex: newElementZIndex,
+                hasAudio,
+                geometry: fitTimelineAssetGeometry(
+                  null,
+                  resolveTimelineAssetCompositionSize(originalContent),
+                ),
+              }),
+            ),
+            start + normalizedDuration,
+          );
+        };
 
-          selectAndRevealTimelineElement(deriveTimelineStoreKeyForDomId(newId, targetPath));
-          forceReloadSdkSession?.();
-          reloadPreview();
-          const lane = placement.insertRow == null ? placement.track : track;
-          return {
-            id: newId,
-            tag,
-            start,
-            duration: normalizedDuration,
-            track: lane,
-            authoredTrack: track,
-          };
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message : "Failed to drop asset onto timeline";
-          showToast(message);
-          return undefined;
-        }
-      }),
+        await saveProjectFilesWithHistory({
+          projectId: pid,
+          label: "Add timeline asset",
+          files: { [targetPath]: insertAsset },
+          readFile: (path) => readFileContent(pid, path),
+          writeFile: writeProjectFile,
+          recordEdit,
+          editIds,
+        });
+
+        selectAndRevealTimelineElement(deriveTimelineStoreKeyForDomId(newId, targetPath));
+        forceReloadSdkSession?.();
+        reloadPreview();
+        const lane = placement.insertRow == null ? placement.track : track;
+        return {
+          id: newId,
+          tag,
+          start,
+          duration: normalizedDuration,
+          track: lane,
+          authoredTrack: track,
+        };
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : "Failed to drop asset onto timeline";
+        showToast(message);
+        return undefined;
+      }
+    },
     [
       projectIdRef,
       activeCompPath,
@@ -223,6 +226,7 @@ export function useTimelineAssetDropOps({
       checkEditable,
     ],
   );
+  const dropAssetAt = useMemo(() => openingStudioEdit(dropAssetAtInEdit), [dropAssetAtInEdit]);
 
   const handleTimelineAssetDrop = useCallback(
     async (assetPath: string, placement: TimelineDropPlacement, durationOverride?: number) => {
@@ -235,6 +239,7 @@ export function useTimelineAssetDropOps({
   const handleTimelineFileDrop = useCallback(
     // fallow-ignore-next-line complexity
     async (files: File[], placement?: TimelineDropPlacement) => {
+      const drop = inCapturedStudioEdit(dropAssetAt);
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
         return;
@@ -261,7 +266,7 @@ export function useTimelineAssetDropOps({
       const gesture: DropGesture = { placed: [], onNewTrack: false };
       for (const [index, assetPath] of uploaded.entries()) {
         const next = placements[index] ?? placements[0];
-        const clip = await dropAssetAt(
+        const clip = await drop(
           assetPath,
           fileDropPlacement(index, next, placement, gesture.placed.at(-1)),
           durations[index],
@@ -283,42 +288,45 @@ export function useTimelineAssetDropOps({
     ],
   );
 
-  const handleTimelineCompositionDrop = useCallback(
-    async (sourcePath: string, placement: Pick<TimelineElement, "start" | "track">) =>
-      openStudioEdit(async (editIds) => {
-        if (isRecordingRef?.current) {
-          showToast("Cannot edit timeline while recording", "error");
-          return;
-        }
-        const targetPath = activeCompPath || "index.html";
-        if (checkEditable && !checkEditable([timelineDropTarget(targetPath, placement)])) {
-          return;
-        }
-        const pid = projectIdRef.current;
-        if (!pid) throw new Error("No active project");
-        try {
-          await commitTimelineCompositionInsertion({
-            projectId: pid,
-            targetPath,
-            sourcePath,
-            start: placement.start,
-            track: placement.track,
-            writeFile: writeProjectFile,
-            recordEdit,
-            editIds,
-            observeVersion: observeProjectFileVersion,
-            selectHost: selectAndRevealTimelineElement,
-            resync: forceReloadSdkSession,
-            refresh: reloadPreview,
-          });
-          showToast("Composition added to the timeline.", "info");
-        } catch (error) {
-          showToast(
-            error instanceof Error ? error.message : "Failed to add composition to timeline",
-            "error",
-          );
-        }
-      }),
+  const handleTimelineCompositionDropInEdit = useCallback(
+    async (
+      editIds: StudioEditIds,
+      sourcePath: string,
+      placement: Pick<TimelineElement, "start" | "track">,
+    ) => {
+      if (isRecordingRef?.current) {
+        showToast("Cannot edit timeline while recording", "error");
+        return;
+      }
+      const targetPath = activeCompPath || "index.html";
+      if (checkEditable && !checkEditable([timelineDropTarget(targetPath, placement)])) {
+        return;
+      }
+      const pid = projectIdRef.current;
+      if (!pid) throw new Error("No active project");
+      try {
+        await commitTimelineCompositionInsertion({
+          projectId: pid,
+          targetPath,
+          sourcePath,
+          start: placement.start,
+          track: placement.track,
+          writeFile: writeProjectFile,
+          recordEdit,
+          editIds,
+          observeVersion: observeProjectFileVersion,
+          selectHost: selectAndRevealTimelineElement,
+          resync: forceReloadSdkSession,
+          refresh: reloadPreview,
+        });
+        showToast("Composition added to the timeline.", "info");
+      } catch (error) {
+        showToast(
+          error instanceof Error ? error.message : "Failed to add composition to timeline",
+          "error",
+        );
+      }
+    },
     [
       activeCompPath,
       checkEditable,
@@ -331,6 +339,10 @@ export function useTimelineAssetDropOps({
       showToast,
       writeProjectFile,
     ],
+  );
+  const handleTimelineCompositionDrop = useMemo(
+    () => openingStudioEdit(handleTimelineCompositionDropInEdit),
+    [handleTimelineCompositionDropInEdit],
   );
 
   return { handleTimelineAssetDrop, handleTimelineFileDrop, handleTimelineCompositionDrop };

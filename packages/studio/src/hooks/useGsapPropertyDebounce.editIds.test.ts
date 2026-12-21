@@ -7,7 +7,7 @@ import {
   openStudioEdit,
   trackedStudioEdit,
 } from "../utils/studioPendingEdits";
-import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
+import { claimIdsSeenByEarlyFlush, claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
@@ -98,6 +98,28 @@ it("keeps the armed id when the SDK write declines and the legacy commit runs af
     act(() => root.render(React.createElement(Probe)));
     ops.updateGsapProperty(selection, "tw-1", "x", 5);
     await vi.advanceTimersByTimeAsync(1000);
+    act(() => root.unmount());
+  });
+  expect(claimed).toHaveLength(1);
+  expect(flushed).toEqual(claimed);
+});
+
+it("claims the id of the edit addGsapProperty started in when its SDK write declines", async () => {
+  const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
+    const commit = async () =>
+      recordEdit({ label: "Add GSAP x", files: {}, editIds: openStudioEdit((ids) => ids) });
+    let ops!: ReturnType<typeof useGsapPropertyDebounce>;
+    function Probe() {
+      ops = useGsapPropertyDebounce(commit as never, {
+        sdkSession: {} as never,
+        sdkDeps: {} as never,
+        activeCompPath: "index.html",
+      });
+      return null;
+    }
+    const root = createRoot(document.createElement("div"));
+    act(() => root.render(React.createElement(Probe)));
+    await trackedStudioEdit(() => ops.addGsapProperty(selection, "tw-1", "x"))();
     act(() => root.unmount());
   });
   expect(claimed).toHaveLength(1);

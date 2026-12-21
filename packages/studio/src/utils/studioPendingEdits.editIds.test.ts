@@ -6,6 +6,7 @@ import {
   beginStudioPendingEdit,
   currentStudioEditIds,
   flushStudioPendingEdits,
+  inCapturedStudioEdit,
   inStudioEdit,
   openStudioEdit,
   startStudioPendingEdit,
@@ -43,6 +44,20 @@ describe("a pending edit's id", () => {
     const flushing = flushStudioPendingEdits();
     done();
     expect((await flushing).editIds).toEqual(handedOut);
+  });
+
+  it("is the open edit's after an await when the function was captured inside it, and none when it was not", async () => {
+    const seen: Array<string[] | null> = [];
+    let opened: string[] | null = null;
+    await trackedStudioEdit(async () => {
+      opened = currentStudioEditIds();
+      const read = inCapturedStudioEdit(currentStudioEditIds);
+      await Promise.resolve();
+      seen.push(currentStudioEditIds(), read());
+    })();
+    const outside = inCapturedStudioEdit(currentStudioEditIds);
+    expect(seen).toEqual([null, opened]);
+    expect(outside()).toBeNull();
   });
 
   it("is shared by a tracked edit started inside another, and by a scope re-entered later", async () => {

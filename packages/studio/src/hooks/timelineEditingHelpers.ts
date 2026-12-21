@@ -36,7 +36,7 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { setCompositionDurationToContent } from "../utils/timelineAssetDrop";
 import { rootCompositionDurationOf } from "../utils/rootDuration";
 import { readFileContent } from "./timelineTimingSync";
-import { openStudioEdit } from "../utils/studioPendingEdits";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import {
   findElementForSelection,
   findElementForTimelineElement,
@@ -461,7 +461,7 @@ export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 
-export interface PersistElementAttributeInput {
+interface PersistElementAttributeInput {
   projectId: string;
   targetPath: string;
   patchTarget: PatchTarget;
@@ -478,54 +478,57 @@ export interface PersistElementAttributeInput {
 }
 
 // One attribute saved to source and patched onto the live preview, reverted on a failed save.
-export async function persistElementAttribute({
-  projectId,
-  targetPath,
-  patchTarget,
-  attr,
-  value,
-  label,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-  patchLive,
-  onFileRead,
-}: PersistElementAttributeInput): Promise<string[]> {
-  return openStudioEdit((editIds) => {
-    // Joins the file's mutation queue before reading, so saves land in the order they start
-    // and each patches what the save before it wrote. Resolve the target before patching
-    // the live DOM, so an unresolvable target never leaves an unsaved preview.
-    return serializeStudioFileMutations(writeProjectFile, [targetPath], async () => {
-      const before = await readFileContent(projectId, targetPath);
-      if (readTagSnippetByTarget(before, patchTarget) === undefined) {
-        throw new Error(`Unable to patch element in ${targetPath}`);
-      }
-      // Unwind to the file's value: live writers already patched the DOM, so `readLive()`
-      // would equal `value` and a failed save would keep a never-saved preview.
-      const previousValue = readAttributeByTarget(before, patchTarget, attr) ?? null;
-      onFileRead(previousValue);
-      patchLive(value);
+async function persistElementAttributeInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    targetPath,
+    patchTarget,
+    attr,
+    value,
+    label,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+    patchLive,
+    onFileRead,
+  }: PersistElementAttributeInput,
+): Promise<string[]> {
+  // Joins the file's mutation queue before reading, so saves land in the order they start
+  // and each patches what the save before it wrote. Resolve the target before patching
+  // the live DOM, so an unresolvable target never leaves an unsaved preview.
+  return serializeStudioFileMutations(writeProjectFile, [targetPath], async () => {
+    const before = await readFileContent(projectId, targetPath);
+    if (readTagSnippetByTarget(before, patchTarget) === undefined) {
+      throw new Error(`Unable to patch element in ${targetPath}`);
+    }
+    // Unwind to the file's value: live writers already patched the DOM, so `readLive()`
+    // would equal `value` and a failed save would keep a never-saved preview.
+    const previousValue = readAttributeByTarget(before, patchTarget, attr) ?? null;
+    onFileRead(previousValue);
+    patchLive(value);
 
-      const operation: PatchOperation = { type: "attribute", property: attr, value };
-      const patched = applyPatchByTarget(before, patchTarget, operation);
+    const operation: PatchOperation = { type: "attribute", property: attr, value };
+    const patched = applyPatchByTarget(before, patchTarget, operation);
 
-      pendingTimelineEditPathRef.current.add(targetPath);
-      try {
-        return await writeProjectFilesWithHistoryInQueue({
-          projectId,
-          label,
-          files: { [targetPath]: () => patched },
-          readFile: async () => before,
-          writeFile: writeProjectFile,
-          recordEdit,
-          editIds,
-        });
-      } catch (error) {
-        // The optimistic live write already ran; unwind it on a save failure so
-        // the preview doesn't show a value that never reached disk.
-        patchLive(previousValue);
-        throw error;
-      }
-    });
+    pendingTimelineEditPathRef.current.add(targetPath);
+    try {
+      return await writeProjectFilesWithHistoryInQueue({
+        projectId,
+        label,
+        files: { [targetPath]: () => patched },
+        readFile: async () => before,
+        writeFile: writeProjectFile,
+        recordEdit,
+        editIds,
+      });
+    } catch (error) {
+      // The optimistic live write already ran; unwind it on a save failure so
+      // the preview doesn't show a value that never reached disk.
+      patchLive(previousValue);
+      throw error;
+    }
   });
 }
+
+export const persistElementAttribute = openingStudioEdit(persistElementAttributeInEdit);

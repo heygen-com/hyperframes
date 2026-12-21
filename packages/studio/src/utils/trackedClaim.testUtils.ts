@@ -27,3 +27,16 @@ export async function claimIdsSeenByFlush(
   await running;
   return { claimed, flushed };
 }
+
+export async function claimIdsSeenByEarlyFlush(
+  start: (recordEdit: (entry: RecordEditInput) => Promise<void>) => Promise<unknown>,
+): Promise<{ claimed: string[]; flushed: string[] }> {
+  const claimSeen = deferred<RecordEditInput>();
+  const recordEdit = vi.fn(async (entry: RecordEditInput) => claimSeen.resolve(entry));
+  const running = start(recordEdit);
+  const flushing = flushStudioPendingEdits();
+  const { editIds: claimed } = await claimSeen.promise;
+  const { editIds: flushed } = await flushing;
+  await running;
+  return { claimed, flushed };
+}

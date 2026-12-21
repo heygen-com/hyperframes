@@ -1,6 +1,6 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { editContextTarget } from "../utils/studioFileHistory";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { findUnsafeDomPatchValues } from "@hyperframes/core/studio-api/finite-mutation";
 import { FONT_EXT } from "../utils/mediaTypes";
 import { primaryFontFamilyValue } from "../utils/studioFontHelpers";
@@ -23,7 +23,7 @@ import {
 } from "./useDomEditCommitsHelpers";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
-import { openStudioEdit } from "../utils/studioPendingEdits";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import { encodeUrlPath } from "@hyperframes/parsers";
 import type { StudioEditIds } from "../utils/studioPendingEdits";
 
@@ -138,102 +138,101 @@ export function useDomEditCommits({
     onTrySdkPersist,
   });
 
-  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useCallback(
-    (batches, options) =>
-      openStudioEdit((editIds) => {
-        const expectedProjectId = projectIdRef.current;
-        if (!expectedProjectId) return Promise.reject(new Error("No active project"));
-        return queueDomEditSave(
-          // One queued transaction owns validation, persistence, history, reload,
-          // and its durable result; splitting those phases risks partial commits.
-          // fallow-ignore-next-line complexity
-          async () => {
-            if (projectIdRef.current !== expectedProjectId) {
-              throw new Error("Active project changed before the edit could be saved");
-            }
-            const pid = expectedProjectId;
-            const unsafeFields = batches.flatMap((batch) =>
-              batch.patches.flatMap((patch) => findUnsafeDomPatchValues(patch)),
-            );
-            if (unsafeFields.length > 0) {
-              showToast("Couldn't save edit because it contains invalid layout values", "error");
-              throw new DomEditPersistUnsafeValueError(
-                `DOM patch contains unsafe values: ${formatUnsafeFieldList(unsafeFields)}`,
-                { alreadyToasted: true },
-              );
-            }
-
-            const sourceFiles = batches.map((batch) => batch.sourceFile);
-            // The server patch and its history entry hold every touched file's queue.
-            const { allMatched, changed } = await serializeStudioFileMutations(
-              writeProjectFile,
-              sourceFiles,
-              async () => {
-                const atomicResult = await patchElementBatches(pid, batches);
-                const files = Object.fromEntries(
-                  atomicResult.files
-                    .filter((result) => result.changed)
-                    .map((result) => [
-                      result.sourceFile,
-                      { before: result.before, after: result.after },
-                    ]),
-                );
-                const anyChanged = Object.keys(files).length > 0;
-                if (anyChanged) {
-                  await editHistory.recordEdit({
-                    label: options.label,
-                    coalesceKey: options.coalesceKey,
-                    coalesceMs: options.coalesceMs,
-                    files,
-                    editIds,
-                    targets: batches
-                      .filter((batch) => Object.hasOwn(files, batch.sourceFile))
-                      .flatMap((batch) =>
-                        batch.patches.map(({ target }) =>
-                          editContextTarget(batch.sourceFile, target),
-                        ),
-                      ),
-                  });
-                }
-                return {
-                  allMatched:
-                    atomicResult.durable && atomicResult.files.every((result) => result.allMatched),
-                  changed: anyChanged,
-                };
-              },
-            );
-            if (changed) forceReloadSdkSession?.();
-            const durable = allMatched;
-            // A z-only reorder already applied its inline styles to the live iframe
-            // DOM (and the store) synchronously, so remounting the iframe here only
-            // produces a visible blink. Skip the reload when the caller asked for it
-            // AND the persist is provably in sync: style-only ops, every target
-            // matched. Any unmatched patch means the live DOM now shows state disk
-            // doesn't hold — reload so the preview reconverges.
-            const skipSafe =
-              options.skipReload === true && batchesAreInlineStyleOnly(batches) && durable;
-            if (!durable || (changed && !skipSafe)) reloadPreview();
-            return { durable, allMatched, changed };
-          },
-        ).catch((error) => {
-          if (error instanceof AtomicElementPatchConvergenceError) reloadPreview();
-          const alreadyToasted =
-            (error instanceof StudioSaveHttpError ||
-              error instanceof DomEditPersistUnsafeValueError) &&
-            error.alreadyToasted;
-          if (!alreadyToasted) {
-            showToast(error instanceof Error ? error.message : "Failed to reorder layers", "error");
+  const commitPatchBatchesInEdit = useCallback(
+    (editIds: StudioEditIds, ...[batches, options]: Parameters<CommitDomEditPatchBatches>) => {
+      const expectedProjectId = projectIdRef.current;
+      if (!expectedProjectId) return Promise.reject(new Error("No active project"));
+      return queueDomEditSave(
+        // One queued transaction owns validation, persistence, history, reload,
+        // and its durable result; splitting those phases risks partial commits.
+        // fallow-ignore-next-line complexity
+        async () => {
+          if (projectIdRef.current !== expectedProjectId) {
+            throw new Error("Active project changed before the edit could be saved");
           }
-          trackStudioSaveFailure({
-            source: "dom_edit",
-            error,
-            filePath: batches.map((batch) => batch.sourceFile).join(","),
-            mutationType: "z-reorder",
-            label: options.label,
-          });
-          throw error;
+          const pid = expectedProjectId;
+          const unsafeFields = batches.flatMap((batch) =>
+            batch.patches.flatMap((patch) => findUnsafeDomPatchValues(patch)),
+          );
+          if (unsafeFields.length > 0) {
+            showToast("Couldn't save edit because it contains invalid layout values", "error");
+            throw new DomEditPersistUnsafeValueError(
+              `DOM patch contains unsafe values: ${formatUnsafeFieldList(unsafeFields)}`,
+              { alreadyToasted: true },
+            );
+          }
+
+          const sourceFiles = batches.map((batch) => batch.sourceFile);
+          // The server patch and its history entry hold every touched file's queue.
+          const { allMatched, changed } = await serializeStudioFileMutations(
+            writeProjectFile,
+            sourceFiles,
+            async () => {
+              const atomicResult = await patchElementBatches(pid, batches);
+              const files = Object.fromEntries(
+                atomicResult.files
+                  .filter((result) => result.changed)
+                  .map((result) => [
+                    result.sourceFile,
+                    { before: result.before, after: result.after },
+                  ]),
+              );
+              const anyChanged = Object.keys(files).length > 0;
+              if (anyChanged) {
+                await editHistory.recordEdit({
+                  label: options.label,
+                  coalesceKey: options.coalesceKey,
+                  coalesceMs: options.coalesceMs,
+                  files,
+                  editIds,
+                  targets: batches
+                    .filter((batch) => Object.hasOwn(files, batch.sourceFile))
+                    .flatMap((batch) =>
+                      batch.patches.map(({ target }) =>
+                        editContextTarget(batch.sourceFile, target),
+                      ),
+                    ),
+                });
+              }
+              return {
+                allMatched:
+                  atomicResult.durable && atomicResult.files.every((result) => result.allMatched),
+                changed: anyChanged,
+              };
+            },
+          );
+          if (changed) forceReloadSdkSession?.();
+          const durable = allMatched;
+          // A z-only reorder already applied its inline styles to the live iframe
+          // DOM (and the store) synchronously, so remounting the iframe here only
+          // produces a visible blink. Skip the reload when the caller asked for it
+          // AND the persist is provably in sync: style-only ops, every target
+          // matched. Any unmatched patch means the live DOM now shows state disk
+          // doesn't hold — reload so the preview reconverges.
+          const skipSafe =
+            options.skipReload === true && batchesAreInlineStyleOnly(batches) && durable;
+          if (!durable || (changed && !skipSafe)) reloadPreview();
+          return { durable, allMatched, changed };
+        },
+      ).catch((error) => {
+        if (error instanceof AtomicElementPatchConvergenceError) reloadPreview();
+        const alreadyToasted =
+          (error instanceof StudioSaveHttpError ||
+            error instanceof DomEditPersistUnsafeValueError) &&
+          error.alreadyToasted;
+        if (!alreadyToasted) {
+          showToast(error instanceof Error ? error.message : "Failed to reorder layers", "error");
+        }
+        trackStudioSaveFailure({
+          source: "dom_edit",
+          error,
+          filePath: batches.map((batch) => batch.sourceFile).join(","),
+          mutationType: "z-reorder",
+          label: options.label,
         });
-      }),
+        throw error;
+      });
+    },
     [
       editHistory,
       forceReloadSdkSession,
@@ -243,6 +242,10 @@ export function useDomEditCommits({
       showToast,
       writeProjectFile,
     ],
+  );
+  const commitDomEditPatchBatches: CommitDomEditPatchBatches = useMemo(
+    () => openingStudioEdit(commitPatchBatchesInEdit),
+    [commitPatchBatchesInEdit],
   );
 
   // ── Text & style commits (delegated to useDomEditTextCommits) ──

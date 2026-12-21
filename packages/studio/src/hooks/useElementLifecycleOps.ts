@@ -1,5 +1,5 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { usePlayerStore } from "../player";
 import {
   readProjectFileContent,
@@ -33,7 +33,11 @@ import { cutoverCommittedOrThrow, type CutoverResult } from "../utils/sdkCutover
 import { studioWriteHeaders } from "../utils/studioFileVersion";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { deletedNotice } from "../utils/studioHelpers";
-import { openStudioEdit } from "../utils/studioPendingEdits";
+import {
+  inCapturedStudioEdit,
+  openingStudioEdit,
+  type StudioEditIds,
+} from "../utils/studioPendingEdits";
 
 interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
   /** Route delete through SDK when session resolves the hf-id. */
@@ -52,7 +56,8 @@ interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
 }
 
 // One coalesce key per z-reorder gesture. A monotonic counter — NOT Date.now()
-// / Math.random(), which the determinism rules forbid — is enough: the key only has
+// / Math.random(), which the determinism rules forbid — matches the
+// laneChangeGestureSeq precedent in timelineClipDragCommit.ts: the key only has
 // to be unique per gesture and identical across the gesture's records.
 let zReorderGestureSeq = 0;
 
@@ -95,131 +100,132 @@ export function useElementLifecycleOps({
   onElementDeleted,
 }: UseElementLifecycleOpsParams) {
   // fallow-ignore-next-line complexity
-  const handleDomEditElementsDelete = useCallback(
+  const handleDomEditElementsDeleteInEdit = useCallback(
     // fallow-ignore-next-line complexity
-    async (selections: DomEditSelection[]): Promise<DomEditCommitOutcome> =>
-      // fallow-ignore-next-line complexity
-      openStudioEdit(async (editIds) => {
-        const pid = projectIdRef.current;
-        if (!pid) return domEditCommitDeclined("no-project");
-        const [selection] = selections;
-        if (!selection) return domEditCommitDeclined("no-selection");
-        const label =
-          selections.length === 1
-            ? selection.label || selection.id || selection.selector || selection.tagName
-            : `${selections.length} elements`;
-        // Say the press landed before doing the work. Deleting a marquee selection
-        // takes seconds — reading the file, removing every member, saving, then
-        // reloading the preview — and until it finishes the canvas looks exactly
-        // like it did before. With nothing acknowledging the key, that silence is
-        // indistinguishable from Delete being broken, which is how it got read.
-        if (selections.length > 1) showToast(`Deleting ${label}...`, "info");
+    async (
+      editIds: StudioEditIds,
+      selections: DomEditSelection[],
+    ): Promise<DomEditCommitOutcome> => {
+      const pid = projectIdRef.current;
+      if (!pid) return domEditCommitDeclined("no-project");
+      const [selection] = selections;
+      if (!selection) return domEditCommitDeclined("no-selection");
+      const label =
+        selections.length === 1
+          ? selection.label || selection.id || selection.selector || selection.tagName
+          : `${selections.length} elements`;
+      // Say the press landed before doing the work. Deleting a marquee selection
+      // takes seconds — reading the file, removing every member, saving, then
+      // reloading the preview — and until it finishes the canvas looks exactly
+      // like it did before. With nothing acknowledging the key, that silence is
+      // indistinguishable from Delete being broken, which is how it got read.
+      if (selections.length > 1) showToast(`Deleting ${label}...`, "info");
 
-        // One file per pass; anything authored elsewhere is dropped rather than
-        // patched into the wrong document.
-        const targetPath = selection.sourceFile || activeCompPath || "index.html";
-        const sameFile = selections.filter(
-          (candidate) => (candidate.sourceFile || activeCompPath || "index.html") === targetPath,
-        );
-        try {
-          const patchTargets = sameFile.map((member) => buildDomEditPatchTarget(member));
-          if (patchTargets.some((t) => !t.id && !t.selector && !t.hfId)) {
-            throw new Error("Selected element has no patchable target");
-          }
-
-          // The SDK path can take the whole selection only when every member is
-          // addressable in the SDK doc; otherwise fall through to REST for all of
-          // them rather than deleting a subset through each route.
-          const hfIds = sameFile
-            .map((member) => member.hfId)
-            .filter((hfId): hfId is string => Boolean(hfId));
-          if (onTrySdkDelete && hfIds.length === sameFile.length) {
-            const originalContent = await readProjectFileContent(pid, targetPath);
-            let allHandled = true;
-            for (const hfId of hfIds) {
-              // The SDK owns the document it edits, so every member is removed
-              // against the same starting content rather than a threaded copy.
-              const handled = await onTrySdkDelete(hfId, originalContent, targetPath);
-              if (!cutoverCommittedOrThrow(handled)) {
-                allHandled = false;
-                break;
-              }
-            }
-            if (allHandled) {
-              clearDomSelection();
-              usePlayerStore.getState().setSelectedElementId(null);
-              showToast(deletedNotice(label, sameFile.length), "info");
-              return { ok: true } as const;
-            }
-          }
-
-          // One request for the whole selection. Removing members one at a time
-          // cost a round trip and a rewrite of the file EACH, and a canvas
-          // selection runs to hundreds of members — the file ended up correct, but
-          // only after long enough that Delete looked like it had done nothing.
-          const deleted = await saveServerRewriteWithHistory({
-            projectId: pid,
-            path: targetPath,
-            label: "Delete element",
-            writeFile: writeProjectFile,
-            recordEdit: editHistory.recordEdit,
-            editIds,
-            rewrite: async (originalContent) => {
-              const removeResponse = await studioApiFetch(
-                buildProjectApiPath(
-                  pid,
-                  `/file-mutations/remove-elements/${encodeURIComponent(targetPath)}`,
-                ),
-                {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json", ...studioWriteHeaders() },
-                  body: JSON.stringify({ targets: patchTargets }),
-                },
-              );
-              if (!removeResponse.ok) {
-                throw await createStudioSaveHttpError(
-                  removeResponse,
-                  `Failed to delete element from ${targetPath}`,
-                  { path: targetPath },
-                );
-              }
-              const removeData = (await removeResponse.json()) as {
-                changed?: boolean;
-                content?: string;
-              };
-              if (!removeData.changed) return null;
-              return {
-                disk: typeof removeData.content === "string" ? removeData.content : originalContent,
-              };
-            },
-          });
-          if (!deleted) {
-            // A member the file no longer holds simply does not match, which is
-            // normal for one nested inside another member already removed. Nothing
-            // matching at all means the preview is describing a document the file
-            // does not have — say so rather than reporting a delete that happened.
-            reloadPreview();
-            showToast("Nothing to delete, the preview was out of date. Try again.");
-            return domEditCommitDeclined("preview-stale");
-          }
-
-          clearDomSelection();
-          usePlayerStore.getState().setSelectedElementId(null);
-          // Server wrote the file; resync the stale in-memory SDK doc so a later
-          // SDK edit doesn't resurrect the deleted element.
-          forceReloadSdkSession?.();
-          reloadPreview();
-          for (const member of sameFile) onElementDeleted?.(member);
-          showToast(deletedNotice(label, sameFile.length), "info");
-          return { ok: true } as const;
-        } catch (error) {
-          const message = error instanceof Error ? error.message : "Failed to delete element";
-          showToast(message, undefined, toastFailure("delete", error));
-          // The toast is what tells the human. The returned outcome is what tells
-          // a caller that has no screen to read.
-          return domEditCommitDeclined("persist-failed");
+      // One file per pass; anything authored elsewhere is dropped rather than
+      // patched into the wrong document.
+      const targetPath = selection.sourceFile || activeCompPath || "index.html";
+      const sameFile = selections.filter(
+        (candidate) => (candidate.sourceFile || activeCompPath || "index.html") === targetPath,
+      );
+      try {
+        const patchTargets = sameFile.map((member) => buildDomEditPatchTarget(member));
+        if (patchTargets.some((t) => !t.id && !t.selector && !t.hfId)) {
+          throw new Error("Selected element has no patchable target");
         }
-      }),
+
+        // The SDK path can take the whole selection only when every member is
+        // addressable in the SDK doc; otherwise fall through to REST for all of
+        // them rather than deleting a subset through each route.
+        const hfIds = sameFile
+          .map((member) => member.hfId)
+          .filter((hfId): hfId is string => Boolean(hfId));
+        if (onTrySdkDelete && hfIds.length === sameFile.length) {
+          const originalContent = await readProjectFileContent(pid, targetPath);
+          let allHandled = true;
+          for (const hfId of hfIds) {
+            // The SDK owns the document it edits, so every member is removed
+            // against the same starting content rather than a threaded copy.
+            const handled = await onTrySdkDelete(hfId, originalContent, targetPath);
+            if (!cutoverCommittedOrThrow(handled)) {
+              allHandled = false;
+              break;
+            }
+          }
+          if (allHandled) {
+            clearDomSelection();
+            usePlayerStore.getState().setSelectedElementId(null);
+            showToast(deletedNotice(label, sameFile.length), "info");
+            return { ok: true } as const;
+          }
+        }
+
+        // One request for the whole selection. Removing members one at a time
+        // cost a round trip and a rewrite of the file EACH, and a canvas
+        // selection runs to hundreds of members — the file ended up correct, but
+        // only after long enough that Delete looked like it had done nothing.
+        const deleted = await saveServerRewriteWithHistory({
+          projectId: pid,
+          path: targetPath,
+          label: "Delete element",
+          writeFile: writeProjectFile,
+          recordEdit: editHistory.recordEdit,
+          editIds,
+          rewrite: async (originalContent) => {
+            const removeResponse = await studioApiFetch(
+              buildProjectApiPath(
+                pid,
+                `/file-mutations/remove-elements/${encodeURIComponent(targetPath)}`,
+              ),
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json", ...studioWriteHeaders() },
+                body: JSON.stringify({ targets: patchTargets }),
+              },
+            );
+            if (!removeResponse.ok) {
+              throw await createStudioSaveHttpError(
+                removeResponse,
+                `Failed to delete element from ${targetPath}`,
+                { path: targetPath },
+              );
+            }
+            const removeData = (await removeResponse.json()) as {
+              changed?: boolean;
+              content?: string;
+            };
+            if (!removeData.changed) return null;
+            return {
+              disk: typeof removeData.content === "string" ? removeData.content : originalContent,
+            };
+          },
+        });
+        if (!deleted) {
+          // A member the file no longer holds simply does not match, which is
+          // normal for one nested inside another member already removed. Nothing
+          // matching at all means the preview is describing a document the file
+          // does not have — say so rather than reporting a delete that happened.
+          reloadPreview();
+          showToast("Nothing to delete, the preview was out of date. Try again.");
+          return domEditCommitDeclined("preview-stale");
+        }
+
+        clearDomSelection();
+        usePlayerStore.getState().setSelectedElementId(null);
+        // Server wrote the file; resync the stale in-memory SDK doc so a later
+        // SDK edit doesn't resurrect the deleted element.
+        forceReloadSdkSession?.();
+        reloadPreview();
+        for (const member of sameFile) onElementDeleted?.(member);
+        showToast(deletedNotice(label, sameFile.length), "info");
+        return { ok: true } as const;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "Failed to delete element";
+        showToast(message, undefined, toastFailure("delete", error));
+        // The toast is what tells the human. The returned outcome is what tells
+        // a caller that has no screen to read.
+        return domEditCommitDeclined("persist-failed");
+      }
+    },
     [
       activeCompPath,
       clearDomSelection,
@@ -232,6 +238,10 @@ export function useElementLifecycleOps({
       showToast,
       writeProjectFile,
     ],
+  );
+  const handleDomEditElementsDelete = useMemo(
+    () => openingStudioEdit(handleDomEditElementsDeleteInEdit),
+    [handleDomEditElementsDeleteInEdit],
   );
 
   // Z-index reorder folds patches by source file, then sends one aggregate cross-file
@@ -253,6 +263,7 @@ export function useElementLifecycleOps({
       actionKind?: string,
     ) => {
       if (entries.length === 0) return Promise.resolve();
+      const commitBatches = inCapturedStudioEdit(commitDomEditPatchBatches);
       // One async owner must bracket reveal tokens, optimistic DOM/store state,
       // atomic persistence, rollback, and the final persistence-count release.
       // Splitting those phases would make transaction ownership less explicit.
@@ -387,7 +398,7 @@ export function useElementLifecycleOps({
               ? Promise.all(sealedEdits.map((edit) => edit.drawn)).then((all) => all.every(Boolean))
               : null;
             const result = await afterSealedDraw(drawn && { drawn }, (allDrawn) =>
-              commitDomEditPatchBatches(batches, {
+              commitBatches(batches, {
                 label: "Reorder layers",
                 coalesceKey,
                 // Unbounded: each key is unique per gesture, and one gesture's records sit a

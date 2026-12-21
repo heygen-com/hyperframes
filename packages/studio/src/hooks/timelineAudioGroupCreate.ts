@@ -29,7 +29,7 @@ import {
   type UseTimelineElementVisibilityEditingInput,
 } from "./timelineTrackVisibility";
 import { countOf } from "../utils/countOf";
-import { openStudioEdit } from "../utils/studioPendingEdits";
+import { openingStudioEdit, type StudioEditIds } from "../utils/studioPendingEdits";
 
 interface AudioGroupCarveInput extends UseTimelineElementVisibilityEditingInput {
   checkEditable?: (elements: readonly TimelineElement[]) => boolean;
@@ -226,85 +226,87 @@ interface CreateAudioGroupAndAssignMembersInput {
  * dialog: the id is the default name, the way `resolveAudioGroups` reads it.
  */
 // fallow-ignore-next-line complexity
-export async function createAudioGroupAndAssignMembers({
-  projectId,
-  activeCompPath,
-  elements,
-  groupId,
-  groupLabel,
-  previewIframe,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-}: CreateAudioGroupAndAssignMembersInput): Promise<string[]> {
-  // fallow-ignore-next-line complexity
-  return openStudioEdit(async (editIds) => {
-    // Throws rather than returning empty: the carve's auto-group awaits this and
-    // then persists `sources: [groupId]` on success, so a quiet no-op leaves the
-    // carve aimed at a group that does not exist.
-    if (elements.length < 2) {
-      throw new Error(
-        `Cannot group ${countOf(elements.length, "clip")}: a group needs at least two`,
+async function createAudioGroupAndAssignMembersInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    activeCompPath,
+    elements,
+    groupId,
+    groupLabel,
+    previewIframe,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+  }: CreateAudioGroupAndAssignMembersInput,
+): Promise<string[]> {
+  // Throws rather than returning empty: the carve's auto-group awaits this and
+  // then persists `sources: [groupId]` on success, so a quiet no-op leaves the
+  // carve aimed at a group that does not exist.
+  if (elements.length < 2) {
+    throw new Error(`Cannot group ${countOf(elements.length, "clip")}: a group needs at least two`);
+  }
+  if (!GROUP_ID_PATTERN.test(groupId)) {
+    throw new Error(`Invalid audio group id ${JSON.stringify(groupId)}`);
+  }
+
+  const unwindLive =
+    previewIframe && previewFrameOpaque(previewIframe)
+      ? await patchSealedGroup(previewIframe, elements, groupId, groupLabel, activeCompPath)
+      : patchLiveGroup(previewIframe, elements, groupId, groupLabel, activeCompPath);
+  reseekPreviewRuntime(previewIframe);
+
+  const groupOperation: PatchOperation = {
+    type: "attribute",
+    property: HF_AUDIO_GROUP_ATTR,
+    value: groupId,
+  };
+  const groupPath = activeCompPath || "index.html";
+  const byPath = groupElementsByTargetPath(elements, activeCompPath);
+  const files: Record<string, (current: string) => string> = {};
+  for (const targetPath of new Set([...byPath.keys(), groupPath])) {
+    files[targetPath] = (current) => {
+      let patched = patchTimelineChangesInSource(
+        current,
+        targetPath,
+        operationChanges(byPath.get(targetPath) ?? [], groupOperation),
       );
-    }
-    if (!GROUP_ID_PATTERN.test(groupId)) {
-      throw new Error(`Invalid audio group id ${JSON.stringify(groupId)}`);
-    }
-
-    const unwindLive =
-      previewIframe && previewFrameOpaque(previewIframe)
-        ? await patchSealedGroup(previewIframe, elements, groupId, groupLabel, activeCompPath)
-        : patchLiveGroup(previewIframe, elements, groupId, groupLabel, activeCompPath);
-    reseekPreviewRuntime(previewIframe);
-
-    const groupOperation: PatchOperation = {
-      type: "attribute",
-      property: HF_AUDIO_GROUP_ATTR,
-      value: groupId,
+      if (targetPath === groupPath) patched = insertGroupElement(patched, groupId, groupLabel);
+      if (patched !== current) pendingTimelineEditPathRef.current.add(targetPath);
+      return patched;
     };
-    const groupPath = activeCompPath || "index.html";
-    const byPath = groupElementsByTargetPath(elements, activeCompPath);
-    const files: Record<string, (current: string) => string> = {};
-    for (const targetPath of new Set([...byPath.keys(), groupPath])) {
-      files[targetPath] = (current) => {
-        let patched = patchTimelineChangesInSource(
-          current,
-          targetPath,
-          operationChanges(byPath.get(targetPath) ?? [], groupOperation),
-        );
-        if (targetPath === groupPath) patched = insertGroupElement(patched, groupId, groupLabel);
-        if (patched !== current) pendingTimelineEditPathRef.current.add(targetPath);
-        return patched;
-      };
-    }
+  }
 
-    try {
-      const changedPaths = await saveProjectFilesWithHistory({
-        projectId,
-        label: groupLabel
-          ? `Group ${elements.length} clips as ${groupLabel}`
-          : `Group ${elements.length} voice clips`,
-        // fallow-ignore-next-line code-duplication
-        files,
-        readFile: (path) => readFileContent(projectId, path),
-        writeFile: writeProjectFile,
-        recordEdit,
-        editIds,
-      });
-      for (const element of elements) {
-        usePlayerStore.getState().updateElement(element.key ?? element.id, { audioGroup: groupId });
-      }
-      return changedPaths;
-    } catch (error) {
-      // Mirrors setElementsHidden's failure path: the optimistic live patch
-      // already ran, so a save failure has to be unwound or the preview shows a
-      // grouping that never made it to disk.
-      await unwindLive();
-      reseekPreviewRuntime(previewIframe);
-      throw error;
+  try {
+    const changedPaths = await saveProjectFilesWithHistory({
+      projectId,
+      label: groupLabel
+        ? `Group ${elements.length} clips as ${groupLabel}`
+        : `Group ${elements.length} voice clips`,
+      // fallow-ignore-next-line code-duplication
+      files,
+      readFile: (path) => readFileContent(projectId, path),
+      writeFile: writeProjectFile,
+      recordEdit,
+      editIds,
+    });
+    for (const element of elements) {
+      usePlayerStore.getState().updateElement(element.key ?? element.id, { audioGroup: groupId });
     }
-  });
+    return changedPaths;
+  } catch (error) {
+    // Mirrors setElementsHidden's failure path: the optimistic live patch
+    // already ran, so a save failure has to be unwound or the preview shows a
+    // grouping that never made it to disk.
+    await unwindLive();
+    reseekPreviewRuntime(previewIframe);
+    throw error;
+  }
 }
+
+export const createAudioGroupAndAssignMembers = openingStudioEdit(
+  createAudioGroupAndAssignMembersInEdit,
+);
 
 /**
  * The write behind B6's auto-group: pick two or more voice clips in the carve

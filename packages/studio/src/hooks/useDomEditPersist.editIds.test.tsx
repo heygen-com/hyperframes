@@ -3,7 +3,9 @@ import { act } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditing";
 import { afterSealedDraw } from "../player/lib/previewElements";
-import { claimIdsSeenByFlush, UUID_PATTERN } from "../utils/trackedClaim.testUtils";
+import { claimIdsSeenByEarlyFlush, UUID_PATTERN } from "../utils/trackedClaim.testUtils";
+import { trackedStudioEdit } from "../utils/studioPendingEdits";
+import { useInlineTextEdit, type InlineTextEditControls } from "./useInlineTextEdit";
 import { jsonResponse, requestUrl } from "./fetchStubTestUtils";
 import { mountReactHarness } from "./domSelectionTestHarness";
 import { useDomEditPersist } from "./useDomEditPersist";
@@ -49,6 +51,17 @@ function selectionOf(element: HTMLElement): DomEditSelection {
   } as unknown as DomEditSelection;
 }
 
+function mountInlineEdit(onCommit: Parameters<typeof useInlineTextEdit>[0]["onCommit"]) {
+  const controls: { current: InlineTextEditControls | null } = { current: null };
+  function Probe() {
+    controls.current = useInlineTextEdit({ onCommit, onPause: vi.fn() });
+    return null;
+  }
+  const root = mountReactHarness(<Probe />);
+  closers.push(() => act(() => root.unmount()));
+  return () => controls.current!;
+}
+
 function mount(recordEdit: (entry: RecordEditInput) => Promise<void>) {
   const iframe = document.createElement("iframe");
   document.body.append(iframe);
@@ -92,36 +105,53 @@ function mount(recordEdit: (entry: RecordEditInput) => Promise<void>) {
   return { element, persist: captured.persist!, text: captured.text! };
 }
 
-it("a text commit's claim carries an id the flush names, though it writes after its awaits", async () => {
+it("a text commit that writes after its awaits claims the id of the edit it started in", async () => {
   stubServer();
-  const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+  const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
     const { element, text } = mount(recordEdit);
     element.innerHTML = "New";
-    await act(async () => {
-      await text.handleDomRichTextCommit({ element, html: "New", previousHtml: "Old" });
-    });
+    await trackedStudioEdit(() =>
+      text.handleDomRichTextCommit({ element, html: "New", previousHtml: "Old" }),
+    )();
   });
   expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
-  expect(flushed).toContain(claimed[0]);
+  expect(flushed).toEqual(claimed);
 });
 
-it("a save that starts after a sealed frame's draw wait claims an id the flush names", async () => {
+it("a save that starts after a sealed frame's draw claims the id of the edit it started in", async () => {
   stubServer();
-  const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+  const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
     const { element, persist } = mount(recordEdit);
-    await act(async () => {
-      await afterSealedDraw({ drawn: Promise.resolve(true) }, (drawn) =>
+    let draw!: (drawn: boolean) => void;
+    const drawn = new Promise<boolean>((resolve) => (draw = resolve));
+    const saving = trackedStudioEdit(() =>
+      afterSealedDraw({ drawn }, (drew) =>
         persist(
           selectionOf(element),
           [{ type: "text-content", property: "textContent", value: "New" }],
           {
             label: "Edit text",
-            skipRefresh: drawn,
+            skipRefresh: drew,
           },
         ),
-      );
-    });
+      ),
+    )();
+    draw(true);
+    await saving;
   });
   expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
-  expect(flushed).toContain(claimed[0]);
+  expect(flushed).toEqual(claimed);
+});
+
+it("a typed text edit wired to the real commit claims the id its commit registered", async () => {
+  stubServer();
+  const { claimed, flushed } = await claimIdsSeenByEarlyFlush(async (recordEdit) => {
+    const { element, text } = mount(recordEdit);
+    const edit = mountInlineEdit(text.handleDomRichTextCommit);
+    act(() => void edit().start(element));
+    element.innerHTML = "New";
+    act(() => edit().commit());
+  });
+  expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
+  expect(flushed).toEqual(claimed);
 });

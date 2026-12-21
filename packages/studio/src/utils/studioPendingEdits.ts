@@ -65,6 +65,19 @@ export function currentStudioEditIds(): StudioEditIds | null {
   return editing ? [editing] : null;
 }
 
+export function openingStudioEdit<Args extends unknown[], R>(
+  run: (editIds: StudioEditIds, ...args: Args) => R,
+): (...args: Args) => R {
+  return (...args) => openStudioEdit((editIds) => run(editIds, ...args));
+}
+
+export function inCapturedStudioEdit<Args extends unknown[], R>(
+  run: (...args: Args) => R,
+): (...args: Args) => R {
+  const editIds = currentStudioEditIds();
+  return (...args) => (editIds ? inStudioEdit(editIds, () => run(...args)) : run(...args));
+}
+
 export function newStudioEditIds(): StudioEditIds {
   return [generateId()];
 }

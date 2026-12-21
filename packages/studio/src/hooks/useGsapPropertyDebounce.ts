@@ -12,6 +12,7 @@ import { extractGsapScriptText } from "../utils/gsapSoftReload";
 import { PROPERTY_DEFAULTS } from "./gsapScriptCommitHelpers";
 import {
   currentStudioEditIds,
+  inCapturedStudioEdit,
   inStudioEdit,
   startStudioPendingEdit,
   newStudioEditIds,
@@ -162,6 +163,7 @@ export function useGsapPropertyDebounce(
   const addGsapProperty = useCallback(
     // fallow-ignore-next-line complexity
     async (selection: DomEditSelection, animationId: string, property: string) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       let defaultValue = PROPERTY_DEFAULTS[property] ?? 0;
       const el = selection.element;
       if (property === "width" || property === "height") {
@@ -197,7 +199,7 @@ export function useGsapPropertyDebounce(
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      commitMutationSafely(
+      return commit(
         selection,
         { type: "add-property", animationId, property, defaultValue },
         { label: `Add GSAP ${property}` },
@@ -208,6 +210,7 @@ export function useGsapPropertyDebounce(
 
   const removeProperty = useCallback(
     async (selection: DomEditSelection, animationId: string, property: string, from: boolean) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       const { sdkSession, sdkDeps, activeCompPath } = sdkRef.current ?? {};
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
@@ -223,7 +226,7 @@ export function useGsapPropertyDebounce(
         if (cutoverCommittedOrThrow(handled)) return;
       }
       if (from) {
-        commitMutationSafely(
+        return commit(
           selection,
           { type: "remove-from-property", animationId, property },
           {
@@ -231,7 +234,7 @@ export function useGsapPropertyDebounce(
           },
         );
       } else {
-        commitMutationSafely(
+        return commit(
           selection,
           { type: "remove-property", animationId, property },
           {
@@ -256,6 +259,7 @@ export function useGsapPropertyDebounce(
       property: string,
       value: number | string,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       const { sdkSession, sdkDeps, activeCompPath } = sdkRef.current ?? {};
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
@@ -282,7 +286,7 @@ export function useGsapPropertyDebounce(
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      commitMutationSafely(
+      return commit(
         selection,
         { type: "update-from-property", animationId, property, value },
         {
@@ -296,6 +300,7 @@ export function useGsapPropertyDebounce(
 
   const addGsapFromProperty = useCallback(
     async (selection: DomEditSelection, animationId: string, property: string) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       const defaultValue = PROPERTY_DEFAULTS[property] ?? 0;
       const { sdkSession, sdkDeps, activeCompPath } = sdkRef.current ?? {};
       if (sdkSession && sdkDeps) {
@@ -320,7 +325,7 @@ export function useGsapPropertyDebounce(
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      commitMutationSafely(
+      return commit(
         selection,
         { type: "add-from-property", animationId, property, defaultValue },
         { label: `Add GSAP from-${property}` },
