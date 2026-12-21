@@ -433,7 +433,7 @@ export default defineConfig({
     // The built Studio answers no other origin; Vite's default would let any loopback page read what it serves.
     cors: false,
     // The same framing rule as the CLI Studio's shell, so another site cannot frame this one.
-    headers: { ...SAME_ORIGIN_FRAMING_HEADERS },
+    headers: { ...SAME_ORIGIN_FRAMING_HEADERS, "Referrer-Policy": "strict-origin" },
     // Vite's defaults (localhost, IP literals) still apply on top of this list.
     allowedHosts: previewAllowedHostsFromEnv(),
     watch: {

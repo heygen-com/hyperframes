@@ -60,7 +60,6 @@ function cookieAccepted(c: Context, keys: StudioKeys): boolean {
   return cookieMayCount(c) && sameKey(getCookie(c, cookieName(c)), keys.session);
 }
 
-// Without fetch metadata (plain HTTP to a LAN address), a page load is told apart by the HTML it accepts.
 function loadsAPage(c: Context, url: URL): boolean {
   if (c.req.method !== "GET" && c.req.method !== "HEAD") return false;
   if (SHELL_PATHS.has(url.pathname)) return true;
@@ -75,7 +74,6 @@ const addressWithoutCode = (url: URL) => {
   return `${target.pathname}${target.search}`;
 };
 
-// A page is never served at an address that holds the code: the page could hand it on as its referrer.
 function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKeys): Response {
   const target = JSON.stringify(addressWithoutCode(url)).replaceAll("<", "\\u003c");
   setCookie(c, cookieName(c), keys.session, { path: "/", httpOnly: true, sameSite: "Strict" });
@@ -113,7 +111,6 @@ function sendKeylessPageWithoutCode(c: Context, url: URL): Response {
   return c.redirect(addressWithoutCode(url), 303);
 }
 
-/** A refusal, or null when the header, the cookie or the link code lets the request in. */
 function refusalFor(c: Context, url: URL, keys: StudioKeys, now: number): Response | null {
   const headerCode = headerState(c.req.header(STUDIO_KEY_HEADER), keys, now);
   if (headerCode === "valid" || cookieAccepted(c, keys)) return null;
@@ -128,7 +125,6 @@ export function requireStudioKey(keys: StudioKeys, now: () => number = Date.now)
     if (needsNoKey(url.pathname)) return pageWithCode ? sendKeylessPageWithoutCode(c, url) : next();
     const refusal = refusalFor(c, url, keys, now());
     if (refusal) return refusal;
-    // Whichever credential let it in, a page never loads at an address that holds the code.
     if (pageWithCode) return keepSessionAndDropCodeFromAddress(c, url, keys);
     // A valid code also serves any other route directly, for its hour.
     return next();

@@ -48,7 +48,6 @@ export function createCompositionIframe(): {
   const iframe = document.createElement("iframe");
   iframe.className = "hfp-iframe";
   iframe.sandbox.add("allow-scripts", "allow-same-origin");
-  // Origin only: the host page's path and query (which can hold a link code) never reach composition script.
   iframe.referrerPolicy = "strict-origin";
   iframe.title = "HyperFrames Composition";
   iframe.setAttribute(PLAYER_FRAME_ATTR, "");

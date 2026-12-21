@@ -294,7 +294,6 @@ function CompCard({
             ref={iframeRef}
             src={frameSrc}
             sandbox={OPAQUE_ORIGIN_SCRIPTS_ONLY_SANDBOX}
-            referrerPolicy="strict-origin"
             className="absolute border-none pointer-events-none"
             style={{
               transformOrigin: "0 0",

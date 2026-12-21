@@ -75,7 +75,6 @@ describe("composition card hover preview", () => {
     expect(iframe.getAttribute("sandbox")).toBe("allow-scripts");
     expect(iframe.sandbox.contains("allow-scripts")).toBe(true);
     expect(iframe.sandbox.contains("allow-same-origin")).toBe(false);
-    expect(iframe.getAttribute("referrerpolicy")).toBe("strict-origin");
   });
 
   it("keeps the still when the token is unavailable by the deadline", async () => {

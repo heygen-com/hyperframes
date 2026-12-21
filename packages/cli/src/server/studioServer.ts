@@ -1298,6 +1298,7 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   // Studio routes by hash, so only its entry paths get the shell, and only its own pages may frame it.
   const serveStudioShell = (c: Context) => {
     for (const [name, value] of Object.entries(SAME_ORIGIN_FRAMING_HEADERS)) c.header(name, value);
+    c.header("Referrer-Policy", "strict-origin");
     const indexPath = resolve(studioDir, "index.html");
     const indexContent = readBundleFile(indexPath);
     if (indexContent === null) {

@@ -1382,7 +1382,6 @@ function previewLifecycleSession(options: {
   host?: string;
   logPath?: string;
   browserOpened?: boolean;
-  /** null for a Studio that checks no key (the Vite modes); omitted for the current code. */
   linkCode?: string | null;
 }): PreviewLifecycleSession {
   const host = options.host ?? "127.0.0.1";
@@ -1517,7 +1516,6 @@ export function waitForStudioChildClose(
   });
 }
 
-// The Vite modes serve Studio with no key gate, so their link carries no code for another preview to take.
 const VITE_STUDIO_LINK_CODE = null;
 
 function attachStudioReadyHandler(
