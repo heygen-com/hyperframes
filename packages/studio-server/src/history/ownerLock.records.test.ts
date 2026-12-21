@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,7 @@ const { rename: realRename } =
   await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const DEAD = "2147483646";
 const parentStart = await processStart(process.ppid);
+const ownStart = await processStart(process.pid);
 
 function newHome(): string {
   const home = mkdtempSync(join(tmpdir(), "hf-owner-lock-records-"));
@@ -51,4 +52,25 @@ describe("takeHistoryOwnership and start records", () => {
     expect(recordLeft[0]).toBe(false);
     await release();
   });
+
+  it.skipIf(process.platform === "win32" || ownStart === null)(
+    "records its start again when it takes back a lock it failed to remove",
+    async () => {
+      const home = newHome();
+      const lock = join(home, "owner.pid");
+      const release = await takeHistoryOwnership(home, 0);
+      vi.mocked(rename).mockImplementation(async (path, to) => {
+        if (path === lock)
+          throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
+        await realRename(path, to);
+      });
+      await expect(release()).rejects.toThrow(/EBUSY/);
+      vi.mocked(rename).mockImplementation(realRename);
+      expect([existsSync(`${lock}.start`), existsSync(lock)]).toEqual([false, true]);
+
+      const reclaimed = await takeHistoryOwnership(home, 0, undefined, true);
+      onTestFinished(reclaimed);
+      expect(readFileSync(`${lock}.start`, "utf-8")).toBe(`${process.pid}\n${ownStart}`);
+    },
+  );
 });

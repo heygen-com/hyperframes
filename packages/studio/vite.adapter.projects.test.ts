@@ -15,6 +15,7 @@ import { join, win32 } from "node:path";
 import { isValidProjectId } from "./src/utils/projectRouting";
 import {
   createStudioApi,
+  openProjectHistory,
   type ProjectHistory,
   type ResolvedProject,
 } from "@hyperframes/studio-server";
@@ -89,6 +90,42 @@ describe("Studio's dev server keeps each project's history", () => {
     const fresh = await opened(adapter, adapter.resolveProject("demo")!);
     expect(fresh?.projectId).not.toBe(old?.projectId);
     await fresh?.close();
+  });
+});
+
+describe("Studio's dev server records outside edits", () => {
+  it("opens the history for an edit its project watcher sees, and records it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "hf-project-history-watch-"));
+    roots.push(root);
+    const dir = join(root, "demo");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "index.html"), "A");
+    const historyRoot = join(root, "history");
+    const other = await openProjectHistory({ projectDir: dir, historyRoot });
+    writeFileSync(join(dir, "index.html"), "B");
+    await other.claim({ kind: "person", name: "You" }, "Moved Title", ["index.html"]);
+    await other.close();
+    const changes = new EventEmitter();
+    const adapter = createViteAdapter(
+      root,
+      {} as ViteDevServer,
+      createProjectSignatureCache({ compute: () => "test" }),
+      { historyRoot, followChanges: (onChange) => changes.on("change", onChange) },
+    );
+    const project = adapter.resolveProject("demo")!;
+    expect(await adapter.historyState(project)).toMatchObject({ state: "free" });
+
+    writeFileSync(join(dir, "index.html"), "C");
+    changes.emit("change", join(project.dir, "index.html"));
+    await vi.waitFor(
+      async () => {
+        const found = await adapter.historyState(project);
+        expect(found?.state === "open" && found.history.list()).toHaveLength(2);
+      },
+      { timeout: 5_000 },
+    );
+    const found = await adapter.historyState(project);
+    if (found?.state === "open") await found.history.close();
   });
 });
 
@@ -271,3 +308,22 @@ describe("Studio's dev server and the catalog", () => {
     });
   });
 });
+
+it.skipIf(process.platform === "win32")(
+  "prints no control or direction character of a folder's name when its history cannot open",
+  async () => {
+    const { data, adapter } = fixture();
+    const dir = join(data, "film\u001b[2J\u009b31m\u202egnp");
+    mkdirSync(join(dir, ".hyperframes"), { recursive: true });
+    writeFileSync(join(dir, ".hyperframes", "history-id"), "not an id");
+    const printed: unknown[][] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...line) => void printed.push(line));
+
+    const found = await adapter.history({ id: "demo", dir }).finally(() => warn.mockRestore());
+
+    expect(found).toBeNull();
+    const line = String(printed[0]);
+    expect(line).toContain("history is off for film\\x1b[2J\\x9b31m\\u202egnp: ");
+    expect(line).not.toMatch(/[\p{Cc}\u2028-\u202e\u2066-\u2069]/u);
+  },
+);

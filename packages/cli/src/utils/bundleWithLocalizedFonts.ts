@@ -9,25 +9,32 @@ import { fontTraceLogger, type FontTraceLogger } from "./traceLogs.js";
  * embed `@font-face` rules for every requested family (including families
  * declared only via a remote `<link>`, e.g. Google Fonts) as data URIs.
  *
- * Why the audit/snapshot paths need this: core's `bundleToSingleHtml` inlines
- * only LOCAL stylesheets and leaves remote font `<link>`s as-is, so a snapshot
- * depends on loading the remote font at capture time. The render pipeline
- * instead localizes fonts in its compile stage, which is why a render embeds
- * (say) League Gothic correctly while a snapshot of the same composition can
- * fall back to an un-styled system sans when the remote font loses the race
- * against the capture. Running the SAME localization the render path uses makes
- * snapshot/check captures font-faithful and deterministic — no network race.
+ * The plain bundle inlines only local stylesheets. Embed remote fonts before
+ * capture so a slow stylesheet cannot leave a caption in a fallback face.
  */
 export async function bundleWithLocalizedFonts(
   projectDir: string,
-  // Injectable for tests. Production callers omit it and get the producer
-  // font-localization pass (see localizeWithProducer).
-  localizeFonts: (html: string) => Promise<string> = localizeWithProducer,
+  // Cloud preflight supplies its own pass over the unmodified bundle.
+  localizeFonts?: (html: string) => Promise<string>,
   bundleOptions?: BundleOptions,
 ): Promise<string> {
   const { bundleToSingleHtml } = await import("@hyperframes/core/compiler");
-  const html = await bundleToSingleHtml(projectDir, bundleOptions);
-  return localizeFonts(html);
+  if (localizeFonts) return localizeFonts(await bundleToSingleHtml(projectDir, bundleOptions));
+  const inject = await loadFontInjector();
+  if (!inject) return bundleToSingleHtml(projectDir, bundleOptions);
+
+  const { normalizePageFonts } = await import("@hyperframes/core/fonts/embed");
+  const html = await bundleToSingleHtml(projectDir, {
+    ...bundleOptions,
+    normalizePageFonts(document, sources) {
+      try {
+        normalizePageFonts(document, sources);
+      } catch (err) {
+        warnOnce(err, undefined, "Could not normalize system fonts");
+      }
+    },
+  });
+  return localizeWithProducer(html, async () => inject);
 }
 
 type FontInjector = (html: string, options?: { logger?: FontTraceLogger }) => Promise<string>;
@@ -57,6 +64,18 @@ async function loadFontInjector(): Promise<FontInjector | null> {
 
 const warnedFontLocalizationFailures = new Set<string>();
 
+function warnOnce(
+  err: unknown,
+  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
+  prefix = "Font localization failed; capturing with remote/fallback fonts instead",
+): void {
+  const message = `${prefix}: ${normalizeErrorMessage(err)}`;
+  if (!warnedFontLocalizationFailures.has(message)) {
+    warnedFontLocalizationFailures.add(message);
+    warn(message);
+  }
+}
+
 /** Reset the dedup latch — tests only. */
 export function __resetFontLocalizationWarningsForTests(): void {
   warnedFontLocalizationFailures.clear();
@@ -80,18 +99,14 @@ export function __resetFontLocalizationWarningsForTests(): void {
 export async function localizeWithProducer(
   html: string,
   loadInjector: () => Promise<FontInjector | null> = loadFontInjector,
-  warn: (message: string) => void = (m) => console.warn(`   ${c.warn("⚠")} ${terminalLines(m)}`),
+  warn?: (message: string) => void,
 ): Promise<string> {
   const inject = await loadInjector();
   if (!inject) return html;
   try {
     return await inject(html, { logger: fontTraceLogger() });
   } catch (err) {
-    const message = `Font localization failed; capturing with remote/fallback fonts instead: ${normalizeErrorMessage(err)}`;
-    if (!warnedFontLocalizationFailures.has(message)) {
-      warnedFontLocalizationFailures.add(message);
-      warn(message);
-    }
+    warnOnce(err, warn);
     return html;
   }
 }

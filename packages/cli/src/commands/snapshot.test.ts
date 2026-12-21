@@ -1677,13 +1677,15 @@ describe("snapshot composite recapture", () => {
 
   it("places recapture after frame injection and visibility sync, before final capture", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
-    const injection = source.indexOf("await injectVideoFramesBatch(page, updates)");
+    const injection = source.indexOf("await injectVideoFramesBatch(page, updates");
     const visibility = source.indexOf("await syncVideoFrameVisibility(", injection);
-    const recapture = source.indexOf("await recaptureSnapshotComposite(page)", visibility);
+    const paint = source.indexOf("await videoFrames.paint(page, time", visibility);
+    const recapture = source.indexOf("await recaptureSnapshotComposite(page)", paint);
     const finalCapture = source.indexOf('page.screenshot({ type: "png"', recapture);
     expect(injection).toBeGreaterThan(-1);
     expect(visibility).toBeGreaterThan(injection);
-    expect(recapture).toBeGreaterThan(visibility);
+    expect(paint).toBeGreaterThan(visibility);
+    expect(recapture).toBeGreaterThan(paint);
     expect(finalCapture).toBeGreaterThan(recapture);
   });
 });

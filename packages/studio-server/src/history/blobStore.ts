@@ -27,6 +27,7 @@ export interface BlobStore {
   unpin(hash: string): void;
   pinned(): Iterable<string>;
   reference(absPath: string): Promise<string>;
+  referenceUnlessWriting(absPath: string): Promise<string | null>;
   has(hash: string): boolean;
   read(hash: string): Promise<Buffer>;
   /** Writes the blob's bytes, checked against `hash`, to `path` in `root` by clone and rename; no link is followed. Returns the file as it was when it took its place, or null where that is not known. */
@@ -47,6 +48,7 @@ export interface BlobStore {
 const BLOB_HASH = /^[0-9a-f]{64}$/;
 const READ_ONCE_AT_MOST_BYTES = 64 * 1024;
 const READS_BEFORE_LEAVING_IT = 3;
+const LOOK_AGAIN_AFTER_BYTES = 16 * 1024 ** 2;
 
 // Longer than the 20 ms a watcher gathers a burst for, so the sweep a save's first event starts sees it under way.
 export const SETTLE_MS = 100;
@@ -82,6 +84,25 @@ export async function hashFile(path: string, onBytes?: (count: number) => void):
     onBytes?.(chunk.byteLength);
   }
   return hash.digest("hex");
+}
+
+async function hashUnlessMoved(
+  path: string,
+  onBytes?: (count: number) => void,
+): Promise<string | null> {
+  const before = await stat(path);
+  const moved = async () => !unchanged(before, await stat(path));
+  const hash = createHash("sha256");
+  let sinceLook = 0;
+  for await (const chunk of createReadStream(path)) {
+    hash.update(chunk);
+    onBytes?.(chunk.byteLength);
+    sinceLook += chunk.byteLength;
+    if (sinceLook < LOOK_AGAIN_AFTER_BYTES) continue;
+    sinceLook = 0;
+    if (await moved()) return null;
+  }
+  return (await moved()) ? null : hash.digest("hex");
 }
 
 async function readIfSmall(
@@ -134,7 +155,7 @@ async function cloneOrCopy(
   const temp = atomicTempPath(to);
   try {
     await copyFile(from, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-    assertLandedIn(folder, temp);
+    assertLandedIn(folder, temp, path);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
     let placed: Stats | null = null;
@@ -143,7 +164,7 @@ async function cloneOrCopy(
         rename: async (from, to) => {
           placed = await lstat(from);
           beforeReplace?.();
-          assertStillWithin(folder);
+          assertStillWithin(folder, path);
           await rename(from, to);
         },
       });
@@ -151,7 +172,7 @@ async function cloneOrCopy(
       if (!isWindowsHold(error)) throw error;
       beforeReplace?.();
       placed = null;
-      await writeInPlace(temp, folder, to, servedAs, hash);
+      await writeInPlace(temp, folder, path, servedAs, hash);
     }
     return placed;
   } finally {
@@ -163,13 +184,14 @@ async function cloneOrCopy(
 async function writeInPlace(
   temp: string,
   folder: string,
-  to: string,
+  path: string,
   servedAs: string,
   hash: string,
 ): Promise<void> {
+  const to = join(folder, basename(path));
   let outcome: InPlaceOutcome = "failed";
   try {
-    assertLandedIn(folder, to);
+    assertLandedIn(folder, to, path);
     await copyFile(temp, to);
     const handle = await open(to, "r+");
     try {
@@ -324,6 +346,7 @@ export async function openBlobStore(
       return null;
     },
     reference: (absPath) => hashFile(absPath, onBytes),
+    referenceUnlessWriting: (absPath) => hashUnlessMoved(absPath, onBytes),
     has: (hash) => sizes.has(hash) || asideSizes.has(hash),
     read: (hash) => readChecked(pathOf(hash), hash),
     writeTo: async (hash, root, path, beforeReplace) =>
@@ -337,7 +360,7 @@ export async function openBlobStore(
     async keep(path, absPath, remove, hash) {
       const before = await stat(absPath);
       const same = async () => unchanged(before, await stat(absPath));
-      if ((await hashFile(absPath, onBytes)) !== hash || !(await same())) return "changed";
+      if ((await hashUnlessMoved(absPath, onBytes)) !== hash || !(await same())) return "changed";
       if (sizes.has(hash)) return "kept";
       if (asideSizes.has(hash)) {
         holds.get(hash)!.add(path);

@@ -227,6 +227,13 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
   }
 }
 
+/** The url `home`'s lock holder serves the history at, only while that process still holds the lock. */
+export async function servedHistoryUrl(home: string): Promise<string | undefined> {
+  const file = join(home, "owner.pid");
+  const pid = await ownerOf(file).catch(() => null);
+  return pid === null ? undefined : servedBy(file, join(home, "owner-url.json"), pid);
+}
+
 type Attempt = "claimed" | "retry" | "wait";
 
 type Request = { file: string; urlFile: string; deadline: number; judgeFrom: number; url?: string };
@@ -269,10 +276,7 @@ async function attemptClaim(claim: OwnerClaim, request: Request): Promise<Attemp
   throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
 }
 
-/**
- * One process at a time keeps a project's history open (a second opener would fork the log). Waits up to `waitMs`
- * for the owner to close, takes over a dead owner's lock. `url` is where this process serves the history's routes.
- */
+/** One opener at a time, so the log never forks; `url` is where this process serves the history's routes. */
 export async function takeHistoryOwnership(
   home: string,
   waitMs: number,

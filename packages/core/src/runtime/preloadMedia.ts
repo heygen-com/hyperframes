@@ -13,7 +13,7 @@ import { defersMedia } from "./timedClipHide";
 import { capturePageIn, inPlayerFrame, servedToStudio } from "../studioPreviewMark";
 import { swallow } from "./diagnostics";
 import { runtimeLoad } from "./runtimeLoad";
-import { isChromium, isWebKit, mediaElementTime } from "./mediaClock";
+import { isChromium, isWebKit, seekMediaElement } from "./mediaClock";
 import { setRuntimePreload } from "./runtimeAttributes";
 
 const MEDIA_EDGE_SECONDS = 0.1;
@@ -86,7 +86,7 @@ export function prepareUpcomingMedia(media: HTMLMediaElement, isUpcoming: () => 
     const start = readMediaStart(media);
     if (Math.abs(media.currentTime - start) <= 0.02) return;
     try {
-      media.currentTime = mediaElementTime(start);
+      seekMediaElement(media, start);
     } catch (error) {
       swallow("runtime.preload.playbackStart", error);
     }

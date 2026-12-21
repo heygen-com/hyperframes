@@ -76,7 +76,9 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       );
     else if (!busy || !heldElsewhere)
       console.warn(
-        `[studio] Project history is off for ${basename(projectDir)}: ${terminalText(String(error))}`,
+        terminalText(
+          `[studio] Project history is off for ${basename(projectDir)}: ${String(error)}`,
+        ),
       );
   };
   const noteFailedOpen = (error: unknown) => {
@@ -146,7 +148,9 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
     return (await noteHolderIn(home)) ? { state: "held" } : freeStateOf(home);
   };
   let closing = false;
-  const outsideChanges = new Set<Promise<void>>();
+  const pendingChanges = new Set<Promise<void>>();
+  const noteOpenedChange = async (path: string): Promise<void> =>
+    (await histories.get(projectDir))?.noteChange(path);
   const noteOutsideChange = async (path: string): Promise<void> => {
     const found = await stateNow();
     if (closing) return;
@@ -173,19 +177,15 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
       return histories.get(projectDir);
     },
     noteChange: async (path) => {
-      const cached = histories.peek(projectDir);
-      if (cached)
-        return void (await cached
-          .then((history) => history?.noteChange(path))
-          .catch(() => undefined));
       if (closing) return;
-      const change = noteOutsideChange(path).finally(() => outsideChanges.delete(change));
-      outsideChanges.add(change);
+      const note = histories.peek(projectDir) ? noteOpenedChange : noteOutsideChange;
+      const change = note(path).finally(() => pendingChanges.delete(change));
+      pendingChanges.add(change);
       await change.catch(() => undefined);
     },
     close: async () => {
       closing = true;
-      await Promise.allSettled([...outsideChanges]);
+      await Promise.allSettled([...pendingChanges]);
       return histories.closeAll();
     },
   };

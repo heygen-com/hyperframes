@@ -103,6 +103,7 @@ export {
   getDefaultStageZoom,
 } from "./core.types";
 
+export { durationToFrameCount } from "./fps";
 export { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "./distributedFps";
 
 // Templates
@@ -534,5 +535,5 @@ export {
   type MotionBlurFingerprint,
   type MotionBlurFingerprintField,
 } from "./motionBlurFingerprint.js";
-export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { terminalFailure, terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
 export { HF_PAGE_PROGRESS_BINDING } from "./pageProgress.js";

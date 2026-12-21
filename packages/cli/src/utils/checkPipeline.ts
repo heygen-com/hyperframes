@@ -1637,11 +1637,11 @@ async function craftFilmFacts(
 }
 
 function stageProbe(driver: CheckAuditDriver): StageProbe | undefined {
-  const { stageIsEmpty } = driver;
-  if (!stageIsEmpty) return undefined;
-  return async (time) => {
+  const { stageLook } = driver;
+  if (!stageLook) return undefined;
+  return async (time, onlyStage) => {
     await driver.seek(time, true);
-    return stageIsEmpty(() => driver.captureFrame());
+    return stageLook(() => driver.captureFrame(), onlyStage);
   };
 }
 
@@ -1659,7 +1659,11 @@ export function reportingProgress<T extends object>(
       const member = Reflect.get(target, name);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
-        enter("analysis", String(name));
+        const timed = ["seek", "seekGeometry", "collectCraftFrame", "collectLayout"].includes(
+          String(name),
+        );
+        const at = timed && typeof args[0] === "number" ? ` at ${Number(args[0].toFixed(4))}s` : "";
+        enter("analysis", String(name) + at);
         return member.apply(target, args);
       };
     },

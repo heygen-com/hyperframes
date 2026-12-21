@@ -1,6 +1,6 @@
 {
   "name": "@hyperframes/core",
-  "version": "0.10.49",
+  "version": "0.10.59",
   "description": "",
   "repository": {
     "type": "git",
@@ -104,6 +104,12 @@
       "import": "./src/atomicFile.ts",
       "types": "./src/atomicFile.ts"
     },
+    "./page-progress": {
+      "bun": "./src/pageProgress.ts",
+      "node": "./dist/pageProgress.js",
+      "import": "./src/pageProgress.ts",
+      "types": "./src/pageProgress.ts"
+    },
     "./bounded-text": {
       "bun": "./src/boundedText.ts",
       "node": "./dist/boundedText.js",
@@ -145,6 +151,12 @@
       "node": "./dist/missingPath.js",
       "import": "./src/missingPath.ts",
       "types": "./src/missingPath.ts"
+    },
+    "./failed-response": {
+      "bun": "./src/failedResponse.ts",
+      "node": "./dist/failedResponse.js",
+      "import": "./src/failedResponse.ts",
+      "types": "./src/failedResponse.ts"
     },
     "./terminal-text": {
       "bun": "./src/terminalText.ts",
@@ -259,6 +271,12 @@
       "node": "./dist/gsapCdn.js",
       "import": "./src/gsapCdn.ts",
       "types": "./src/gsapCdn.ts"
+    },
+    "./parse-url": {
+      "bun": "./src/utils/parseUrl.ts",
+      "node": "./dist/utils/parseUrl.js",
+      "import": "./src/utils/parseUrl.ts",
+      "types": "./src/utils/parseUrl.ts"
     },
     "./media-timing": {
       "bun": "./src/mediaTiming.ts",
@@ -885,6 +903,11 @@
         "types": "./dist/atomicFile.d.ts",
         "default": "./dist/atomicFile.js"
       },
+      "./page-progress": {
+        "import": "./dist/pageProgress.js",
+        "types": "./dist/pageProgress.d.ts",
+        "default": "./dist/pageProgress.js"
+      },
       "./bounded-text": {
         "import": "./dist/boundedText.js",
         "types": "./dist/boundedText.d.ts",
@@ -919,6 +942,11 @@
         "import": "./dist/missingPath.js",
         "types": "./dist/missingPath.d.ts",
         "default": "./dist/missingPath.js"
+      },
+      "./failed-response": {
+        "import": "./dist/failedResponse.js",
+        "types": "./dist/failedResponse.d.ts",
+        "default": "./dist/failedResponse.js"
       },
       "./terminal-text": {
         "import": "./dist/terminalText.js",
@@ -1014,6 +1042,11 @@
         "import": "./dist/gsapCdn.js",
         "types": "./dist/gsapCdn.d.ts",
         "default": "./dist/gsapCdn.js"
+      },
+      "./parse-url": {
+        "import": "./dist/utils/parseUrl.js",
+        "types": "./dist/utils/parseUrl.d.ts",
+        "default": "./dist/utils/parseUrl.js"
       },
       "./media-timing": {
         "import": "./dist/mediaTiming.js",
