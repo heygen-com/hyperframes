@@ -134,6 +134,12 @@
       "node": "./dist/helpers/projectSignature.js",
       "import": "./src/helpers/projectSignature.ts",
       "types": "./src/helpers/projectSignature.ts"
+    },
+    "./render-directory-stats": {
+      "bun": "./src/helpers/renderDirectoryStats.ts",
+      "node": "./dist/helpers/renderDirectoryStats.js",
+      "import": "./src/helpers/renderDirectoryStats.ts",
+      "types": "./src/helpers/renderDirectoryStats.ts"
     }
   },
   "publishConfig": {
@@ -239,6 +245,11 @@
         "import": "./dist/helpers/projectSignature.js",
         "types": "./dist/helpers/projectSignature.d.ts",
         "default": "./dist/helpers/projectSignature.js"
+      },
+      "./render-directory-stats": {
+        "import": "./dist/helpers/renderDirectoryStats.js",
+        "types": "./dist/helpers/renderDirectoryStats.d.ts",
+        "default": "./dist/helpers/renderDirectoryStats.js"
       }
     },
     "main": "./dist/index.js",
