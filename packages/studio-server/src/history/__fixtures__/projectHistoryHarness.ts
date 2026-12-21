@@ -35,7 +35,6 @@ export function statCacheOf(historyRoot: string): string {
   return join(home, "stat.json");
 }
 
-// History trusts a read the drive's own clock dates past the file's last write; wait for that, not for a time.
 export async function untilDriveIsPast(projectDir: string, path: string) {
   const clock = join(projectDir, ".hyperframes", "test-clock");
   const { mtimeMs, ctimeMs } = statSync(join(projectDir, path));
