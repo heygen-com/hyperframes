@@ -84,8 +84,8 @@ const WATCH_MS = 15 * 60_000;
 /** A held video waits on a person at HeyGen, which the sentence says can take up to a day: it is watched that long,
  * at SLOW_POLL_MS, while its project stays open. */
 const HELD_WATCH_MS = 24 * 60 * 60_000;
-/** The backend's limits, checked before hashing or uploading anything. */
-const MAX_BYTES = 3 * 1024 ** 3;
+/** Largest video file addVersion accepts, in bytes: the backend limit. */
+export const MAX_REVIEW_EXPORT_BYTES = 3 * 1024 ** 3;
 const MAX_SECONDS = 30 * 60;
 
 const run$ = runFile;
@@ -323,7 +323,8 @@ async function exportSource(dir, title, probe, filesForExport, requireSource) {
   if (!latest || (await sourceOf(dir, await projectFingerprint(dir))) !== "ready")
     return { failure: local("Export an MP4 of the project as it is now first.") };
   const { size } = await stat(latest.path);
-  if (size > MAX_BYTES) return { failure: said(new ReviewFailed(400, "export_too_large")) };
+  if (size > MAX_REVIEW_EXPORT_BYTES)
+    return { failure: said(new ReviewFailed(400, "export_too_large")) };
   const facts = await probe(latest.path);
   if (!facts) return { failure: local("Couldn't read this video. Export it again.") };
   if (facts.duration > MAX_SECONDS)
