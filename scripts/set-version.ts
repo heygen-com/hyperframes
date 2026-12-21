@@ -373,32 +373,24 @@ function assertNoUnexpectedChanges(changedPaths: string[], allowedPaths: string[
   }
 }
 
-export function releasePrCommand(
-  version: string,
-  paths: string[],
-  before: (path: string) => string | null,
-  after: (path: string) => string | null,
-) {
+export function stablePrCommand(version: string, cwd = ROOT) {
   const command = `gh pr create --base main --head release/v${version}`;
-  if (!classify(paths, before, after).releaseOnly) return `${command} --fill`;
-  return `${command} --title 'chore: release v${version}' --body '## No visible change
-
-Only manifest versions and release notes change.'`;
-}
-
-function stablePrCommand(version: string) {
   const git = (...args: string[]) =>
-    execFileSync("git", args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   try {
     // Include changes already on the branch before the version bump.
     const base = git("merge-base", "origin/main", "HEAD").trim();
-    const paths = splitNulList(git("diff", "--name-only", "-z", base, "HEAD"));
+    const paths = splitNulList(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD"));
     const read = (ref: string) => (path: string) => git("show", `${ref}:${path}`);
-    return releasePrCommand(version, paths, read(base), read("HEAD"));
+    if (classify(paths, read(base), read("HEAD")).releaseOnly) {
+      return `${command} --title 'chore: release v${version}' --body '## No visible change
+
+Only manifest versions and release notes change.'`;
+    }
   } catch {
     // Without the base or complete history, leave the declaration to the maintainer.
-    return `gh pr create --base main --head release/v${version} --fill`;
   }
+  return `${command} --fill`;
 }
 
 function printReleaseNextSteps(version: string) {
