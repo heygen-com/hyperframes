@@ -343,6 +343,8 @@ describe("assertArchiveFits", () => {
       })();
       const printed = errors.mock.calls.flat().join("\n");
       expect(printed).toContain(words);
+      expect(printed).toContain("2147483649 B");
+      expect(printed).toContain("2147483648 B");
       expect(printed).toContain("Largest files left to upload:");
       expect(refused).toMatchObject({
         code: "archive_too_large",
