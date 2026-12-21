@@ -45,10 +45,12 @@ import { audibleHere, noteTroubleTick, watchMediaErrors } from "./previewTrouble
 import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
-import { createPreviewSeek } from "./previewSeek";
+import { createPreviewSeek, HELD_VIDEO_ATTR } from "./previewSeek";
 import {
   createPausedVideoFrames,
   createPausedPictures,
+  createRevealBacking,
+  getPausedVideoFrame,
   releasePausedVideoFrame,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
@@ -3548,7 +3550,12 @@ export function initSandboxRuntimeModular(): void {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
         if (
           visibleForLoad(el, time, visibleAt) ||
-          (loadsAhead && dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
+          (loadsAhead &&
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
+              (isVideoElement(el) &&
+                visibilityDecided.get(el) === true &&
+                !el.hasAttribute(HELD_VIDEO_ATTR) &&
+                !getPausedVideoFrame(el))))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
@@ -5373,7 +5380,20 @@ export function initSandboxRuntimeModular(): void {
         .filter(isVideoElement),
     );
   };
+  const revealBacking = createRevealBacking();
+  const backRevealedVideos = (videos: HTMLVideoElement[]) => {
+    if (
+      !playerFrame ||
+      studioPreview ||
+      state.nativeMediaSyncDisabled ||
+      isExportRenderDrivingFrames() ||
+      window.__HF_EXPORT_RENDER_SEEK_CONFIG
+    )
+      return;
+    revealBacking.back(videos);
+  };
   runtimeCleanupCallbacks.push(pausedPictures.clear);
+  runtimeCleanupCallbacks.push(revealBacking.clear);
 
   const applySeek = (quantized: number, options?: { keepPlaying?: boolean }) => {
     webAudio.stopAll();
@@ -5562,6 +5582,8 @@ export function initSandboxRuntimeModular(): void {
           syncMediaForCurrentState();
         }, 120);
     },
+    clearReveal: revealBacking.clear,
+    onReveal: backRevealedVideos,
   });
 
   const returnsToShownVideo = (time: number) =>
@@ -5589,6 +5611,7 @@ export function initSandboxRuntimeModular(): void {
     ) {
       pausedPictures.clear();
       previewSeek?.cancel();
+      revealBacking.clear();
       pausedFrames.clear();
       applySeek(time, options);
       return;
@@ -5751,6 +5774,7 @@ export function initSandboxRuntimeModular(): void {
     },
     renderSeek: (timeSeconds, options) => {
       pausedPictures.clear();
+      revealBacking.clear();
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
@@ -7194,6 +7218,7 @@ export function initSandboxRuntimeModular(): void {
       if (previewSeek?.targetTime !== undefined) pausedPictures.clear();
       else pausedPictures.stopPending();
       previewSeek?.cancel();
+      revealBacking.clear();
       bufferingFor = [];
       webAudio.stopAll();
       const mediaEls = document.querySelectorAll("video, audio");
@@ -7253,6 +7278,7 @@ export function initSandboxRuntimeModular(): void {
         nativePlayTime = undefined;
         wallClearTimeout(nativeWarmTimer);
         previewSeek?.cancel();
+        revealBacking.clear();
         pausedPictures.clear();
         pausedFrames.clear();
         bufferingFor = [];

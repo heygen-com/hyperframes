@@ -1,5 +1,6 @@
 import { sourceFactsOf } from "./mediaSourceLookup";
-import { isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { isChromium, isWebKit, MEDIA_ELEMENT_LEAD_SECONDS } from "./mediaClock";
+import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { COLOR_GRADING_SOURCE_HIDDEN_ATTR } from "../colorGrading";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
@@ -89,6 +90,30 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   const verifyWebKitStill = isWebKit();
   if (verifyWebKitStill && !canVerifyStill(video)) return null;
   return drawNativeFrame(video, verifyWebKitStill);
+}
+
+/** Chromium's preload="metadata" reaches readyState 4 before decoding frame 0; drawImage draws
+ * zero pixels (and does not taint a cross-origin canvas) until a frame is actually decoded. */
+export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
+  if (!isChromium() || sourceFactsOf(video)?.hasAlpha || !hasFrame(video)) return true;
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context || typeof context.getImageData !== "function") return true;
+  try {
+    context.drawImage(video, 0, 0, 8, 8);
+    const { data } = context.getImageData(0, 0, 8, 8);
+    for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) return true;
+    return false;
+  } catch (error) {
+    return (
+      typeof error === "object" &&
+      error !== null &&
+      (error as { name?: unknown }).name === "SecurityError"
+    );
+  } finally {
+    sample.width = sample.height = 0;
+  }
 }
 
 function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
@@ -253,7 +278,7 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
   const css = visibleSnapshotStyle(video);
   if (
     !css ||
-    css.position === "static" ||
+    ["", "static"].includes(css.position) ||
     !["", "1"].includes(css.opacity) ||
     !["", "normal"].includes(css.mixBlendMode)
   )
@@ -265,6 +290,70 @@ function opaqueSnapshotStyle(video: HTMLVideoElement): CSSStyleDeclaration | nul
 export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
+
+const REVEAL_BACKING_FRAMES = 6;
+const REVEAL_BACKING_CAP_MS = 250;
+
+/** Places a synchronous canvas behind a newly revealed opaque Chromium video while its VideoLayer
+ * attaches to the compositor, preventing 1-4 blank frames on hidden-to-visible cuts. */
+export function createRevealBacking() {
+  const active = new Map<HTMLVideoElement, () => void>();
+  const clear = (only?: (video: HTMLVideoElement) => boolean) => {
+    for (const [video, release] of [...active]) if (!only || only(video)) release();
+  };
+  const back = (videos: HTMLVideoElement[]) => {
+    clear();
+    if (!isChromium()) return;
+    for (const video of videos) {
+      const css = opaqueSnapshotStyle(video);
+      if (!css || !hasFrame(video) || !hasDecodedVideoFrame(video)) continue;
+      const canvas = captureNativeVideoFrame(video);
+      if (!canvas) continue;
+      markFrameCanvas(canvas);
+      positionFrame(video, canvas, css);
+      const controller = new AbortController();
+      let remaining = REVEAL_BACKING_FRAMES;
+      let rafId: number | undefined;
+      let vfcId: number | undefined;
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        if (active.get(video) === release) active.delete(video);
+        controller.abort();
+        wallClearTimeout(capTimer);
+        if (rafId !== undefined) cancelAnimationFrame(rafId);
+        if (vfcId !== undefined && typeof video.cancelVideoFrameCallback === "function") {
+          video.cancelVideoFrameCallback(vfcId);
+        }
+        canvas.remove();
+        canvas.width = canvas.height = 0;
+      };
+      const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);
+      active.set(video, release);
+      for (const type of ["seeking", "emptied", "error"] as const) {
+        video.addEventListener(type, release, { signal: controller.signal });
+      }
+      if (typeof video.requestVideoFrameCallback === "function") {
+        vfcId = video.requestVideoFrameCallback(() => {
+          vfcId = undefined;
+          remaining = Math.min(remaining, 1);
+        });
+      }
+      const step = () => {
+        rafId = undefined;
+        if (released) return;
+        const currentCss = opaqueSnapshotStyle(video);
+        if (!video.isConnected || video.seeking || !currentCss) return release();
+        positionFrame(video, canvas, currentCss);
+        if (--remaining <= 0) return release();
+        rafId = requestAnimationFrame(step);
+      };
+      rafId = requestAnimationFrame(step);
+    }
+  };
+  return { back, clear };
+}
 
 export function createPausedPictures() {
   const pictures = new Map<
