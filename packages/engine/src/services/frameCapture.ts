@@ -37,6 +37,7 @@ import {
   SCENE_CALLBACK_ERROR_PREFIX,
   RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
+  redactUrlQueryStrings,
   terminalText,
   terminalTextDeep,
 } from "@hyperframes/core";
@@ -136,6 +137,7 @@ import {
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
+import { redactUrlQueriesDeep } from "../utils/urlInput.js";
 import {
   DEFAULT_CONFIG,
   applyConcreteGpuScreenshotClamp,
@@ -2883,15 +2885,19 @@ export async function collectMediaReadinessWarnings(
   return warnings;
 }
 
-function recordCaptureWarnings(session: CaptureSession, warnings: readonly CaptureWarning[]): void {
+/** @internal exported for contract testing. The log line drops URL queries; the kept warning holds sources as found. */
+export function recordCaptureWarnings(
+  session: CaptureSession,
+  warnings: readonly CaptureWarning[],
+): void {
   for (const raw of warnings) {
     const budget = (session.warningBudget ??= warningBudgetOf(session.warnings));
     const warning = keptWithinBudget(budget, raw);
     if (!warning) continue;
     session.warnings.push(warning);
     console.warn(
-      `[FrameCapture:${warning.code}] ${terminalText(warning.message)}`,
-      terminalTextDeep(warning.details ?? {}),
+      `[FrameCapture:${warning.code}] ${terminalText(redactUrlQueryStrings(warning.message))}`,
+      terminalTextDeep(redactUrlQueriesDeep(warning.details ?? {})),
     );
   }
 }
