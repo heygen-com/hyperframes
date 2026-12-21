@@ -28,7 +28,6 @@ export function cloneCaptureWarnings<T extends CaptureWarning>(warnings: readonl
   return warnings.map(cloneCaptureWarning);
 }
 
-/** A copy for callers outside the process, with no URL query in any string; the late-image wait needs the originals. */
 export function redactCaptureWarnings<T extends CaptureWarning>(warnings: readonly T[]): T[] {
   return warnings.map((warning) => redactUrlQueriesDeep(warning) as T);
 }
