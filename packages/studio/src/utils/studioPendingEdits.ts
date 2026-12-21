@@ -255,6 +255,11 @@ export function trackedStudioEdit<Args extends unknown[], R>(
   };
 }
 
+export function openTrackedStudioEdit<T>(run: (editIds: StudioEditIds) => T): T {
+  commitOlderDebouncedEdits();
+  return openStudioEdit(run);
+}
+
 export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
   commitOlderDebouncedEdits();
   let settle!: (saved?: Promise<unknown>) => void;

@@ -9,7 +9,7 @@ import {
   type StudioSaveDrainResult,
 } from "../utils/studioSaveDiagnostics";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
 const FAILURE_BURST_MS = 5_000;
 
@@ -102,43 +102,41 @@ export function useEditorSave({
 
   const persistCandidate = useMemo(
     () =>
-      trackedStudioEdit(
-        (candidate: EditorSaveCandidate): Promise<EditorSaveDrainResult> =>
-          openStudioEdit((editIds) => {
-            const task = saveProjectFilesWithHistory({
-              projectId: candidate.projectId,
-              label: "Edit source",
-              coalesceKey: `source:${candidate.path}`,
-              files: { [candidate.path]: () => candidate.content },
-              readFile: readProjectFile,
-              writeFile: writeProjectFile,
-              recordEdit,
-              editIds,
+      (candidate: EditorSaveCandidate): Promise<EditorSaveDrainResult> =>
+        openTrackedStudioEdit((editIds) => {
+          const task = saveProjectFilesWithHistory({
+            projectId: candidate.projectId,
+            label: "Edit source",
+            coalesceKey: `source:${candidate.path}`,
+            files: { [candidate.path]: () => candidate.content },
+            readFile: readProjectFile,
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          })
+            .then<EditorSaveDrainResult>(() => {
+              if (pendingCandidateRef.current === candidate) pendingCandidateRef.current = null;
+              lastFailureReportRef.current = null;
+              if (refreshRafRef.current != null) cancelAnimationFrame(refreshRafRef.current);
+              refreshRafRef.current = requestAnimationFrame(() => setRefreshKey((k) => k + 1));
+              return { status: "clean" };
             })
-              .then<EditorSaveDrainResult>(() => {
-                if (pendingCandidateRef.current === candidate) pendingCandidateRef.current = null;
-                lastFailureReportRef.current = null;
-                if (refreshRafRef.current != null) cancelAnimationFrame(refreshRafRef.current);
-                refreshRafRef.current = requestAnimationFrame(() => setRefreshKey((k) => k + 1));
-                return { status: "clean" };
-              })
-              .catch<EditorSaveDrainResult>((error: unknown) => {
-                reportFailure(candidate.path, error);
-                return error instanceof StudioFileConflictError
-                  ? { status: "conflict", error }
-                  : { status: "failed", error };
-              })
-              .finally(() => {
-                if (inFlightRef.current === task) {
-                  inFlightRef.current = null;
-                  inFlightCandidateRef.current = null;
-                }
-              });
-            inFlightRef.current = task;
-            inFlightCandidateRef.current = candidate;
-            return task;
-          }),
-      ),
+            .catch<EditorSaveDrainResult>((error: unknown) => {
+              reportFailure(candidate.path, error);
+              return error instanceof StudioFileConflictError
+                ? { status: "conflict", error }
+                : { status: "failed", error };
+            })
+            .finally(() => {
+              if (inFlightRef.current === task) {
+                inFlightRef.current = null;
+                inFlightCandidateRef.current = null;
+              }
+            });
+          inFlightRef.current = task;
+          inFlightCandidateRef.current = candidate;
+          return task;
+        }),
     [readProjectFile, recordEdit, reportFailure, setRefreshKey, writeProjectFile],
   );
 

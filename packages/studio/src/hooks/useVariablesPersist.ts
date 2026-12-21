@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import type { Composition } from "@hyperframes/sdk";
 import { cutoverCommittedOrThrow, persistSdkCandidateMutation } from "../utils/sdkCutover";
 import type { UseSlideshowPersistParams } from "./useSlideshowPersist";
-import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
 /** Same single-writer dependency set the slideshow persist path uses. */
 export type UseVariablesPersistParams = Omit<UseSlideshowPersistParams, "coalesceKey">;
@@ -27,30 +27,28 @@ export function useVariablesPersist({
   mutate: (session: Composition) => void,
 ) => Promise<boolean> {
   return useMemo(
-    () =>
-      trackedStudioEdit(async (label: string, mutate: (session: Composition) => void) =>
-        openStudioEdit(async (editIds) => {
-          if (!sdkSession) return false;
-          const path = activeCompPath ?? "index.html";
-          const originalContent = await readProjectFile(path);
-          const result = await persistSdkCandidateMutation(
-            sdkSession,
-            path,
-            originalContent,
-            {
-              editHistory: { recordEdit },
-              writeProjectFile,
-              reloadPreview,
-              compositionPath: activeCompPath,
-              readProjectFile,
-              publishSession: publishSdkSession,
-            },
-            mutate,
-            { label, editIds },
-          );
-          return cutoverCommittedOrThrow(result);
-        }),
-      ),
+    () => (label: string, mutate: (session: Composition) => void) =>
+      openTrackedStudioEdit(async (editIds) => {
+        if (!sdkSession) return false;
+        const path = activeCompPath ?? "index.html";
+        const originalContent = await readProjectFile(path);
+        const result = await persistSdkCandidateMutation(
+          sdkSession,
+          path,
+          originalContent,
+          {
+            editHistory: { recordEdit },
+            writeProjectFile,
+            reloadPreview,
+            compositionPath: activeCompPath,
+            readProjectFile,
+            publishSession: publishSdkSession,
+          },
+          mutate,
+          { label, editIds },
+        );
+        return cutoverCommittedOrThrow(result);
+      }),
     [
       sdkSession,
       activeCompPath,
