@@ -350,17 +350,18 @@ export async function flushStudioPendingEdits({
 } = {}): Promise<StudioPendingEditsDrainResult> {
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
-  const idsOf = () => new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
-  const pendingAtCall = idsOf();
+  const insideEdit = callersEdit !== null;
+  const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
   const active = focusedField();
   if (active) {
     startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
+    if (!insideEdit) {
+      for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
+    }
   }
-  const insideEdit = callersEdit !== null;
-  const counted = insideEdit ? pendingAtCall : idsOf();
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   window.dispatchEvent(
@@ -374,16 +375,25 @@ export async function flushStudioPendingEdits({
     othersPending()
       .map(([promise]) => promise)
       .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
+  return drainEdits([...detail.promises, ...counted.keys()], waiting, [
+    ...new Set(counted.values()),
+  ]);
+}
+
+async function drainEdits(
+  initial: Promise<unknown>[],
+  waiting: () => Promise<unknown>[],
+  flushed: string[],
+): Promise<StudioPendingEditsDrainResult> {
   let conflict: StudioFileConflictError | undefined;
   let firstFailure: PromiseRejectedResult | undefined;
-  while (detail.promises.length > 0 || waiting().length > 0) {
-    const promises = [...detail.promises, ...waiting()];
-    detail.promises = [];
+  let promises = [...new Set([...initial, ...waiting()])];
+  while (promises.length > 0) {
     const batchFailures = inspectDrainFailures(await Promise.allSettled(promises));
     conflict ??= batchFailures.conflict;
     firstFailure ??= batchFailures.firstFailure;
+    promises = waiting();
   }
-  const flushed = [...new Set(counted.values())];
   if (conflict) return { status: "conflict", error: conflict, editIds: flushed };
   return firstFailure
     ? { status: "failed", error: firstFailure.reason, editIds: flushed }
