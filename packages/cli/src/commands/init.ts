@@ -6,10 +6,12 @@
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
+import { addOwnProject } from "../utils/ownProjects.js";
 import { writeNewFileSync } from "../utils/writeNewFile.js";
 import { runCommand } from "citty";
 import { defineCommand } from "../utils/defineCommand.js";
 import type { Example } from "./_examples.js";
+import type { ConfirmSkillInstall } from "./skills.js";
 import { patchMediaPlaceholders, type InitMediaOptions } from "./initMedia.js";
 
 export const examples: Example[] = [
@@ -37,12 +39,14 @@ import {
 } from "node:fs";
 import { atomicTempPath, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { renameWithRetry } from "@hyperframes/core/rename-retry";
+import { homedir } from "node:os";
 import { resolve, basename, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync, spawn } from "node:child_process";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { isUnattended } from "../utils/attendedTerminal.js";
+import { isDevMode } from "../utils/env.js";
 import { printBanner } from "../ui/banner.js";
 import {
   BUNDLED_TEMPLATES,
@@ -304,18 +308,23 @@ function resolveAssetDir(devSegments: string[], builtSegments: string[]): string
   return existsSync(devPath) ? devPath : builtPath;
 }
 
-// Resolves bundled templates shipped inside the CLI package
-// (packages/cli/src/templates/<id> in dev, dist/templates/<id> when packed).
-// Dev-mode also checks registry/examples/<id> so that smoke CI tests pick up
-// PR-branch template changes before the PR is merged to main.
+// A published build reads only dist/templates beside its chunks. src/templates and the
+// repo's registry/examples (so smoke CI sees unmerged example changes) apply from source only.
+export function resolveStaticTemplateDir(
+  moduleDir: string,
+  templateId: string,
+  devMode: boolean,
+): string {
+  const bundled = resolve(moduleDir, "templates", templateId);
+  if (!devMode) return bundled;
+  const inSource = resolve(moduleDir, "..", "templates", templateId);
+  if (existsSync(inSource)) return inSource;
+  const inRegistry = resolve(moduleDir, "..", "..", "..", "..", "registry", "examples", templateId);
+  return existsSync(inRegistry) ? inRegistry : bundled;
+}
+
 function getStaticTemplateDir(templateId: string): string {
-  const base = dirname(fileURLToPath(import.meta.url));
-  const devPath = resolve(base, "..", "templates", templateId);
-  if (existsSync(devPath)) return devPath;
-  // fallback: repo-root registry/examples/<id> (4 levels up from src/commands/)
-  const registryPath = resolve(base, "..", "..", "..", "..", "registry", "examples", templateId);
-  if (existsSync(registryPath)) return registryPath;
-  return resolve(base, "templates", templateId);
+  return resolveStaticTemplateDir(dirname(fileURLToPath(import.meta.url)), templateId, isDevMode());
 }
 
 function getSharedTemplateDir(): string {
@@ -327,8 +336,8 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
+    const { dev, ino } = statSync(path, { bigint: true });
+    return ino === 0n ? undefined : `${dev}:${ino}`;
   } catch {
     return undefined;
   }
@@ -338,12 +347,13 @@ function holdsFilesBesideProjectConfigOrSources(
   dir: string,
   sources: (string | undefined)[] = [],
 ): boolean {
-  const kept = new Set(
-    sources.flatMap((s) => (s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s) ? [fileOnDisk(s)] : [])),
-  );
-  kept.delete(undefined);
+  const media = sources.filter((s): s is string => !!s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s));
+  const keptPaths = new Set(media.map((s) => resolve(s)));
+  const keptFiles = new Set(media.map(fileOnDisk));
+  keptFiles.delete(undefined);
   const isKeptSource = (name: string) =>
-    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) && kept.has(fileOnDisk(resolve(dir, name)));
+    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) &&
+    (keptPaths.has(resolve(dir, name)) || keptFiles.has(fileOnDisk(resolve(dir, name))));
   return (
     existsSync(dir) &&
     readdirSync(dir).some((name) => name !== "hyperframes.json" && !isKeptSource(name))
@@ -546,6 +556,7 @@ function patchVideoSrc(dir: string, media: InitMediaOptions): void {
 }
 
 async function finishScaffold(destDir: string, templateId: string, tailwind: boolean) {
+  addOwnProject(destDir);
   trackInitTemplate(templateId, { tailwind });
   const transcriptFile = resolve(destDir, TRANSCRIPT_FILE);
   if (existsSync(transcriptFile)) await patchTranscript(destDir, transcriptFile);
@@ -812,9 +823,22 @@ async function scaffoldProject(
   }
 }
 
+/** Says which skills an install adds and where; in a terminal it asks first (default yes). */
+export function confirmSkillInstall(interactive: boolean): ConfirmSkillInstall {
+  return async ({ skills, folders }) => {
+    const home = homedir();
+    const shown = folders.map((dir) => (dir.startsWith(home) ? `~${dir.slice(home.length)}` : dir));
+    console.log(`Skills to install for your AI coding agents: ${terminalText(skills.join(", "))}`);
+    console.log(`Into: ${terminalText(shown.join(", "))}`);
+    if (!interactive) return true;
+    const answer = await clack.confirm({ message: "Install them?", initialValue: true });
+    return !clack.isCancel(answer) && answer;
+  };
+}
+
 // Installs the core set when missing, globally; an installed skill is never refreshed or removed
 // here (that is `hyperframes skills update`). Offline it only checks presence.
-async function keepSkillsCurrent(destDir: string): Promise<void> {
+async function keepSkillsCurrent(destDir: string, interactive: boolean): Promise<void> {
   const { updateSkills } = await import("./skills.js");
 
   console.log();
@@ -823,8 +847,14 @@ async function keepSkillsCurrent(destDir: string): Promise<void> {
   // skills-install failure can never break `init` itself — it warns and
   // proceeds.
   try {
-    const result = await updateSkills({ onlyMissing: true, cwd: destDir });
-    if (result.presenceOnly) {
+    const result = await updateSkills({
+      onlyMissing: true,
+      cwd: destDir,
+      confirm: confirmSkillInstall(interactive),
+    });
+    if (result.declined) {
+      console.log(c.dim("Skills left alone. `npx hyperframes skills update` installs them later."));
+    } else if (result.presenceOnly) {
       // Freshness never got checked (GitHub unreachable) — don't claim
       // "up to date"; the engine already reported what it could verify or
       // blind-install. Point at the recovery command instead.
@@ -927,7 +957,7 @@ export default defineCommand({
     "skip-skills": {
       type: "boolean",
       description:
-        "Leave AI skills alone. Without it, init installs missing core skills globally (~/.claude/skills, ~/.agents/skills), for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
+        "Leave AI skills alone. Without it, init lists the missing core skills and where they go (~/.agents/skills, plus ~/.claude/skills and other agents' skill folders that already exist), asks first in a terminal, and installs them for every project. Also HYPERFRAMES_SKIP_SKILLS=1",
     },
     tailwind: {
       type: "boolean",
@@ -1132,7 +1162,7 @@ export default defineCommand({
       }
 
       if (!skipSkills) {
-        await keepSkillsCurrent(destDir);
+        await keepSkillsCurrent(destDir, false);
       }
 
       const shownName = shellArg(name);
@@ -1390,7 +1420,7 @@ export default defineCommand({
     // Install the core set if it is missing; installed skills are left alone.
     // --skip-skills (or HYPERFRAMES_SKIP_SKILLS=1) leaves skills alone.
     if (!skipSkills) {
-      await keepSkillsCurrent(destDir);
+      await keepSkillsCurrent(destDir, true);
     }
 
     const renderToolsWarning = missingRenderToolsWarning();

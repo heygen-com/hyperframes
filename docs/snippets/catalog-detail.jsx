@@ -2121,14 +2121,20 @@ export const CatalogDetail = ({
     const vars = Object.keys(changed).length ? ` --variables '${JSON.stringify(changed).replace(/'/g, "'\\''")}'` : "";
     return `# Run from the installed project's root.\nnpx hyperframes render --composition '${compositionSrc}'${vars}`;
   })();
+  const agentValues = copiedValues(changedValues(), edited, notLinkText);
   const agentRequest = (() => {
     // The reader pastes this to an agent as their own words, so a link's text
     // never goes in: only numbers, switches and the author's own options do.
-    const changed = copiedValues(changedValues(), edited, notLinkText);
     const base = `Install the HyperFrames catalog item "${compositionId}" (${title || compositionId}) into my project with \`npx hyperframes add ${compositionId}\`, mount it at the point of my composition where it should play, and verify with \`npx hyperframes check\`.`;
-    const set = Object.entries(changed).map(([id, value]) => `${id} = ${JSON.stringify(value)}`);
+    const set = Object.entries(agentValues).map(([id, value]) => `${id} = ${JSON.stringify(value)}`);
     return set.length ? `${base} Set ${set.join(", ")}; keep the other variables at their defaults.` : `${base} Keep the default variables unless I say otherwise.`;
   })();
+
+  // Typed text and imported assets can be copied explicitly but must stay out of Studio URLs.
+  const studioUrl = agentRequest.length <= 2000 && Object.entries(agentValues).every(([id, value]) => notLinkText(id, value))
+    ? `https://hyperframes.studio/agent?prompt=${encodeURIComponent(agentRequest)}&send=1&src=docs-catalog`
+    : "";
+  const showStudio = studioUrl && studioUrl.length < 3000;
 
   const [copiedKey, setCopiedKey] = useState("");
   const copy = async (key, text) => {
@@ -2299,7 +2305,12 @@ export const CatalogDetail = ({
             {meta.badge && <span className="hf-ve-badge">{meta.badge}</span>}
           </div>
           <div className="hf-ve-actions">
-            <CopyAction id="agent" label="Copy agent request" text={agentRequest} primary />
+            {showStudio && (
+              <a className="hf-ve-action" data-primary="true" href={studioUrl} target="_blank" rel="noopener noreferrer">
+                Try in Studio
+              </a>
+            )}
+            <CopyAction id="agent" label="Copy agent request" text={agentRequest} primary={!showStudio} />
             <CopyAction id="wiring" label="Copy wiring" text={mountText} />
             <CopyAction id="link" label="Copy link" text={() => window.location.href} />
             {rawUrl && (

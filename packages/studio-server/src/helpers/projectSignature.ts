@@ -6,7 +6,7 @@ import {
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, type Stats } from "node:fs";
 import { lstat, readFile, readdir } from "node:fs/promises";
-import { extname, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { isAtomicTempPath } from "@hyperframes/core/atomic-file";
 import { isProjectIgnoredDir } from "@hyperframes/core/project-folders";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
@@ -209,16 +209,21 @@ async function signatureEntryStatAsync(
   entry: string,
   file: string,
   outputs: readonly string[],
+  throwUnlessAbsent = false,
 ): Promise<Stats | null> {
   if (isSkippedEntry(entry) || !isPathWithinPrefix(projectDir, projectPrefix, file)) return null;
   if (outputs.length > 0 && isRenderOutput(projectDir, file, outputs)) return null;
   try {
     const stat = await lstat(file);
     return stat.isSymbolicLink() ? null : stat;
-  } catch {
+  } catch (error) {
+    if (throwUnlessAbsent && !isAbsent(error)) throw error;
     return null;
   }
 }
+
+const isAbsent = (error: unknown) =>
+  ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 const STAT_BATCH = 64;
 
@@ -298,22 +303,85 @@ async function walkProjectAsync(
 
 export type ListedProjectFile = { path: string; size: number; mtimeMs: number; ctimeMs: number };
 
+const listedOf = (projectDir: string, entry: ProjectSignatureFile): ListedProjectFile => ({
+  path: entry.file
+    .slice(projectDir.length + (projectDir.endsWith(sep) ? 0 : 1))
+    .split(sep)
+    .join("/"),
+  size: entry.size,
+  mtimeMs: entry.mtimeMs,
+  ctimeMs: entry.ctimeMs,
+});
+
 /** The files a project is made of (the signature's set: source plus Studio's two manifests), paths with `/`. */
 export async function listProjectFilesAsync(projectDir: string): Promise<ListedProjectFile[]> {
   const normalizedProjectDir = resolve(projectDir);
-  const everyFileStartsWith = normalizedProjectDir.endsWith(sep)
-    ? normalizedProjectDir
-    : normalizedProjectDir + sep;
   const listed: ListedProjectFile[] = [];
   await walkProjectAsync(normalizedProjectDir, (entry) =>
-    listed.push({
-      path: entry.file.slice(everyFileStartsWith.length).split(sep).join("/"),
-      size: entry.size,
-      mtimeMs: entry.mtimeMs,
-      ctimeMs: entry.ctimeMs,
-    }),
+    listed.push(listedOf(normalizedProjectDir, entry)),
   );
   return listed;
+}
+
+/** listProjectFilesAsync for these project-relative paths alone, by its rules: a folder lists every file under it. */
+export async function listProjectFilesAtAsync(
+  projectDir: string,
+  paths: Iterable<string>,
+): Promise<ListedProjectFile[]> {
+  const normalizedProjectDir = resolve(projectDir);
+  const prefix = dirPrefixOf(normalizedProjectDir);
+  const outputs = await readRenderOutputsOrNoneAsync(normalizedProjectDir);
+  const listed = new Map<string, ListedProjectFile>();
+  const onFile: OnSignatureFile = (entry) =>
+    listed.set(entry.file, listedOf(normalizedProjectDir, entry));
+  const manifests = new Set<string>(STUDIO_SIGNATURE_MANIFEST_PATHS);
+  const named = [...new Set(paths)];
+  const walkable = named.filter((path) => !manifests.has(path));
+  if (walkable.length < named.length)
+    await walkManifestFilesAsync(normalizedProjectDir, prefix, onFile);
+  for (let at = 0; at < walkable.length; at += STAT_BATCH) {
+    const batch = walkable.slice(at, at + STAT_BATCH);
+    const files = batch.map((path) => resolve(normalizedProjectDir, path));
+    const stats = await Promise.all(
+      batch.map(async (path, i) =>
+        (await walkedTo(normalizedProjectDir, prefix, path, outputs))
+          ? signatureEntryStatAsync(
+              normalizedProjectDir,
+              prefix,
+              basename(path),
+              files[i]!,
+              outputs,
+              true,
+            )
+          : null,
+      ),
+    );
+    await collectStatBatch(normalizedProjectDir, prefix, files, stats, onFile, outputs);
+  }
+  return [...listed.values()];
+}
+
+/** Whether the whole walk would reach `path`'s folder: every folder above it is one it descends into. */
+async function walkedTo(
+  projectDir: string,
+  projectPrefix: string,
+  path: string,
+  outputs: readonly string[],
+): Promise<boolean> {
+  const segments = path.split("/").slice(0, -1);
+  for (let depth = 1; depth <= segments.length; depth++) {
+    const folder = resolve(projectDir, segments.slice(0, depth).join("/"));
+    const stat = await signatureEntryStatAsync(
+      projectDir,
+      projectPrefix,
+      segments[depth - 1]!,
+      folder,
+      outputs,
+      true,
+    );
+    if (!stat?.isDirectory()) return false;
+  }
+  return true;
 }
 
 /**

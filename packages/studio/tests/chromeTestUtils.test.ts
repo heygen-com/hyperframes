@@ -16,8 +16,9 @@ vi.mock("../vite.browser", () => ({
 const fakeBrowser = (close: () => Promise<void>) => {
   const kill = vi.fn();
   const disconnect = vi.fn(async () => undefined);
-  const browser = { close, disconnect, process: () => ({ kill }) } as unknown as Browser;
-  return { browser, kill, disconnect };
+  const newPage = vi.fn<Browser["newPage"]>();
+  const browser = { close, disconnect, newPage, process: () => ({ kill }) } as unknown as Browser;
+  return { browser, kill, disconnect, newPage };
 };
 
 describe("closeTestChrome", () => {
@@ -141,6 +142,30 @@ describe("launchTestChrome", () => {
     const launch = vi.fn().mockRejectedValue(new Error("no such file"));
     await expect(launchTestChrome(launch)).rejects.toThrow("no such file");
     expect(launch).toHaveBeenCalledOnce();
+  });
+
+  it("opens windows after the shared connection fails and still closes the dedicated browser", async () => {
+    const close = vi.fn(async () => undefined);
+    const { browser, kill, disconnect, newPage } = fakeBrowser(close);
+    vi.stubEnv(SHARED_CHROME_WS_ENV, "ws://127.0.0.1:9222/devtools/browser/test");
+    const connect = vi.spyOn(puppeteer, "connect").mockRejectedValueOnce(new Error("closed"));
+    const launch = vi.spyOn(puppeteer, "launch").mockResolvedValueOnce(browser);
+    try {
+      const dedicated = await launchTestChrome();
+      expect(connect).toHaveBeenCalledOnce();
+      await dedicated.newPage();
+      expect(newPage).toHaveBeenLastCalledWith({ type: "window" });
+      await dedicated.newPage({ type: "tab" });
+      expect(newPage).toHaveBeenLastCalledWith({ type: "tab" });
+      expect(dedicated.process()?.kill).toBe(kill);
+      await closeTestChrome(dedicated);
+      expect(close).toHaveBeenCalledOnce();
+      expect(disconnect).not.toHaveBeenCalled();
+    } finally {
+      launch.mockRestore();
+      connect.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 
   it("connects to the shared Chrome, tracks opened pages, and closes only them on disconnect", async () => {

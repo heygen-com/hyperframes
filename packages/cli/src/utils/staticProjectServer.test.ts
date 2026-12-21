@@ -95,7 +95,8 @@ vi.mock("@hyperframes/studio-server/proxy-transcoder", () => ({
   ProxyCapacityError: mocks.ProxyCapacityError,
 }));
 
-vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
+vi.mock("@hyperframes/studio-server/media-codec-map", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
   probeAssetCodec: mocks.probeAssetCodec,
   decideMediaProxyEligibility: mocks.decideMediaProxyEligibility,
   isProxyVariant: (value: string) => value === "h264" || value === "vp8",
@@ -112,11 +113,8 @@ vi.mock("@hyperframes/studio-server/media-codec-map", () => ({
   },
 }));
 
-// The shared injection helper ships as a self-contained dist bundle (its copy
-// of scanProjectMediaCodecMap is inlined), so it must be mocked wholesale —
-// mocking the media-codec-map subpath can't reach inside it. The fake mirrors
-// the real contract (scan → inject tag) via this file's scan mock so the
-// injection assertions stay meaningful. Mirrors commands/play.test.ts.
+// The fake mirrors the real contract (scan → inject tag) via this file's scan
+// mock so the injection assertions stay meaningful. Mirrors commands/play.test.ts.
 vi.mock("@hyperframes/studio-server/media-proxy-preview", () => ({
   injectMediaCodecMapIntoHtml: vi.fn(
     async (html: string, projectDir: string, htmlSources: unknown[]) => {

@@ -3,7 +3,9 @@
   "name": "cinematic-zoom",
   "type": "hyperframes:block",
   "title": "Cinematic Zoom",
-  "description": "Shader transition with dramatic zoom blur",
+  "description": "Cinematic Zoom is a free transition for HyperFrames videos: the first scene blurs outward in a radial zoom with a slight colour split, and the next scene settles in from a tight zoom blur. In the 4-second preview at 1920x1080, the transition runs from second 1 to second 3.",
+  "seoTitle": "Cinematic Zoom Transition: Free Zoom Blur Effect",
+  "seoDescription": "A free cinematic zoom transition: the first scene blurs outward in a radial zoom and the next settles in from a tight zoom blur. Add it with one command.",
   "tags": ["transition", "shader"],
   "dimensions": {
     "width": 1920,

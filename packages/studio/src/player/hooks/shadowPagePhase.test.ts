@@ -44,6 +44,15 @@ describe("a shadow frame's page", () => {
     expect(waitsOnServer(asked, GRACE_MS)).toBe(false);
   });
 
+  it("counts from when the frame was first added, however often it is handed over again", () => {
+    vi.useFakeTimers();
+    const asked = frame(blank, "/api/projects/demo/preview");
+    vi.advanceTimersByTime(STUDIO_PREVIEW_PAGE_DEADLINE_MS);
+    noteFrameAdded(asked);
+    vi.advanceTimersByTime(GRACE_MS);
+    expect(waitsOnServer(asked, GRACE_MS)).toBe(false);
+  });
+
   it("does not wait on the server for a frame it never saw added", () => {
     const unseen = document.createElement("iframe");
     unseen.setAttribute("src", "/api/projects/demo/preview");

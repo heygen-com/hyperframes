@@ -199,7 +199,7 @@ export const DomEditOverlay = memo(function DomEditOverlay({
   hoverSelectionRef.current = hoverSelection;
 
   // Double-click an element to edit its text where it sits.
-  const inlineText = useInlineTextEditing(selectionRef, { enterFromWindow: hostInput });
+  const inlineText = useInlineTextEditing(selectionRef, { hostInput });
   const onTextEditingChangeRef = useRef(onTextEditingChange);
   onTextEditingChangeRef.current = onTextEditingChange;
   useEffect(() => {

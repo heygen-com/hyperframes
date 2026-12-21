@@ -196,12 +196,14 @@ function runAdd(name, { optOut = "", doNotTrack = "" } = {}) {
           DO_NOT_TRACK: doNotTrack,
           TELEMETRY_CAPTURE_FILE: capture,
         },
-        stdio: "ignore",
+        stdio: ["ignore", "ignore", "pipe"],
       },
     );
+    let stderr = "";
+    child.stderr.on("data", (chunk) => (stderr += chunk));
     child.on("close", (status) => {
       const batches = readBatches(capture);
-      done({ status, projectDir, batches, added: addedEvents(batches) });
+      done({ status, projectDir, batches, stderr, added: addedEvents(batches) });
     });
   });
 }
@@ -214,6 +216,15 @@ function check(label, condition, detail) {
     if (detail !== undefined) console.log(`      got: ${JSON.stringify(detail)}`);
   }
 }
+
+// The run that prints the telemetry notice sends nothing, so on a machine that has
+// never shown it (every CI runner) one run has to come before the cases that expect events.
+console.log("first run (prints the notice)");
+const first = await runAdd("e2e-dep-block");
+check("install succeeded", first.status === 0, first.status);
+if (first.stderr.includes("Hyperframes collects usage data"))
+  check("the notice run sends nothing", first.batches.length === 0, first.batches);
+else console.log("  - not a notice run: this machine has already shown the notice");
 
 console.log("add e2e-dep-block (installs a dependency behind the requested item)");
 const tracked = await runAdd("e2e-dep-block");

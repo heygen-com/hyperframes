@@ -1,10 +1,12 @@
+import { responseBody } from "@hyperframes/core/failed-response";
+import { terminalFailure, terminalText } from "@hyperframes/core/terminal-text";
 import { referencedFontResponse } from "@hyperframes/share/referencedFont.mjs";
 import type { Context, Hono } from "hono";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync } from "node:fs";
 import { readFile, stat as statFile } from "node:fs/promises";
 import { stripSdrPngColourTags } from "@hyperframes/core/compiler/png-colour-tags";
-import { Readable } from "node:stream";
+import { constants } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import {
@@ -17,6 +19,8 @@ import {
 } from "@hyperframes/core/compiler";
 import {
   CAPTURE_STILLS,
+  EXTENSION_URL,
+  STACK_FRAME,
   STUDIO_PREVIEW_CAPTURE_MODE,
   STUDIO_PREVIEW_MARK_META,
   STUDIO_PREVIEW_ERROR_KINDS,
@@ -26,6 +30,7 @@ import {
 } from "@hyperframes/core/studio-preview-mark";
 import {
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   PREVIEW_PROXY_PROGRESS_HEADER,
@@ -56,15 +61,11 @@ import {
 import { hasAuthoredCode } from "../helpers/authoredCode.js";
 import { THUMBNAIL_NO_AUTHORED_CODE_META } from "../helpers/screenshotClip.js";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
-import {
-  isPrivateProjectFile,
-  isProjectRootMissing,
-  projectRelativePath,
-  resolveWithinProject,
-} from "../helpers/safePath.js";
+import { isProjectRootMissing, projectRelativePath } from "../helpers/safePath.js";
 import {
   isPrivateProjectFileOff,
   resolveExistingProjectFileOff,
+  resolveWithinProjectOff,
   statOrNull,
 } from "../helpers/projectDisk.js";
 import { getMimeType } from "../helpers/mime.js";
@@ -97,14 +98,11 @@ import {
   STUDIO_MOTION_PATH,
 } from "../helpers/studioMotionRenderScript.js";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
+import { fileInAnyUnicodeFormOff } from "@hyperframes/parsers/asset-resolution";
 import { fileStatStamp, settledFileTag } from "../helpers/fileVersion.js";
 import { copyAddress, copyGivenUnderOldRev, rememberGivenCopy } from "../helpers/givenCopies.js";
 import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
-import {
-  recordPreviewBuilt,
-  recordPreviewRead,
-  recordPreviewReadsOff,
-} from "../helpers/previewReads.js";
+import { recordPreviewBuiltOff, recordPreviewReadsOff } from "../helpers/previewReads.js";
 import { isVariablesPayload, VARIABLES_PAYLOAD_ERROR } from "../helpers/variablesPayload.js";
 import { injectPreviewVariables } from "../helpers/previewVariables.js";
 import {
@@ -527,11 +525,15 @@ export function scriptJson(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-// Studio's console capture attaches at the iframe's load; this keeps what was raised before it.
+// First on the window: keeps errors raised before Studio's console capture, and stops an extension's own for all.
 const earlyErrorsScript = (
   runtimeUrl: string,
 ) => `<script>(function(){var seen=window.${STUDIO_PREVIEW_ERRORS}=[],kinds=window.${STUDIO_PREVIEW_ERROR_KINDS}=[],known={SyntaxError:1,TypeError:1,ReferenceError:1,RangeError:1},runtime=${scriptJson(new URL(runtimeUrl, "http://x").pathname)};
-addEventListener("error",function(e){var message=e.message||String(e);seen.push(message);
+function fromExtension(e){try{var extension=${EXTENSION_URL},thrown=e.error,stack=thrown==null?"":thrown.stack;
+if(typeof stack!=="string"&&thrown instanceof DOMException)stack="";
+return String(e.filename).search(extension)===0&&typeof stack==="string"&&stack.split("\\n").every(function(line){return !${STACK_FRAME}.test(line)||extension.test(line)})}catch(_){return false}}
+addEventListener("error",function(e){if(fromExtension(e)){e.stopImmediatePropagation();return}
+var message=e.message||String(e);seen.push(message);
 var name,path="";
 try{name=e.error&&e.error.constructor&&e.error.constructor.name;var url=e.filename&&new URL(e.filename,window.location.href);if(url&&url.origin===window.location.origin)path=url.pathname}catch(_){}
 var kind={name:known[name]===1?name:"other",origin:!path?"unknown":path===runtime?"runtime":path.indexOf("/api/projects/")===0?"project":"studio"};kinds.push(kind);
@@ -618,38 +620,37 @@ async function transformPreviewHtml(
       activeCompositionPath,
     });
   } catch (err) {
-    console.warn("[Studio] preview transform failed, using original HTML:", err);
+    console.warn("[Studio] preview transform failed, using original HTML:", terminalFailure(err));
     return html;
   }
 }
 
-function resolveProjectMainFile(
+async function resolveProjectMainFileOff(
   projectDir: string,
   projectId: string,
-): { filePath: string; compositionPath: string } | null {
+): Promise<{ filePath: string; compositionPath: string } | null> {
   const indexPath = join(projectDir, "index.html");
   const blockHtmlPath = join(projectDir, `${projectId}.html`);
-  recordPreviewRead(projectDir, indexPath);
-  recordPreviewRead(projectDir, blockHtmlPath);
-  const existsAndNotPrivate = (file: string) =>
-    existsSync(file) && !isPrivateProjectFile(projectDir, file);
-  if (existsAndNotPrivate(indexPath)) {
+  await recordPreviewReadsOff(projectDir, [indexPath, blockHtmlPath]);
+  const existsAndNotPrivate = async (file: string) =>
+    (await statOrNull(file)) !== null && !(await isPrivateProjectFileOff(projectDir, file));
+  if (await existsAndNotPrivate(indexPath)) {
     return { filePath: indexPath, compositionPath: "index.html" };
   }
-  if (existsAndNotPrivate(blockHtmlPath)) {
+  if (await existsAndNotPrivate(blockHtmlPath)) {
     return { filePath: blockHtmlPath, compositionPath: `${projectId}.html` };
   }
   return null;
 }
 
-function resolveProjectMainHtml(
+async function resolveProjectMainHtmlOff(
   projectDir: string,
   projectId: string,
-): { html: string; compositionPath: string } | null {
-  const found = resolveProjectMainFile(projectDir, projectId);
+): Promise<{ html: string; compositionPath: string } | null> {
+  const found = await resolveProjectMainFileOff(projectDir, projectId);
   if (!found) return null;
   return {
-    html: readFileSync(found.filePath, "utf-8"),
+    html: await readFile(found.filePath, "utf-8"),
     compositionPath: found.compositionPath,
   };
 }
@@ -733,7 +734,10 @@ async function runPreviewStep<T>(
       return await trace(step, bytes ? bytes() : null, runOnce);
     } catch (error) {
       if (runFailed) throw error;
-      console.warn(`[Studio] preview tracePreviewStep(${step}) failed:`, error);
+      console.warn(
+        `[Studio] preview tracePreviewStep(${terminalText(step)}) failed:`,
+        terminalFailure(error),
+      );
       return resolved ? result : await run();
     }
   } finally {
@@ -795,6 +799,17 @@ async function signatureMatchesWithinDeadline(
 function serverTimingHeader(timings?: readonly StepTiming[]): string | undefined {
   if (!timings?.length) return undefined;
   return timings.map(({ step, durationMs }) => `${step};dur=${durationMs.toFixed(1)}`).join(", ");
+}
+
+const OUT_OF_SPACE = /ENOSPC|EDQUOT|No space left|Dis[ck] quota/i;
+
+function copyFailureWithoutPaths(err: unknown): string {
+  if (err instanceof ProxyTranscodeError) return err.message;
+  const { code, errno, syscall = "" } = (err ?? {}) as NodeJS.ErrnoException;
+  if (!code) return "proxy transcode failed";
+  const name = errno === -constants.errno.EDQUOT ? "EDQUOT" : code;
+  const call = syscall && ` (${syscall.split(" ")[0]})`;
+  return `proxy transcode failed: ${name}${call}`;
 }
 
 export function registerPreviewRoutes(
@@ -876,7 +891,7 @@ export function registerPreviewRoutes(
     capture: boolean,
     signature: string,
   ): Promise<BuiltPreview | null> {
-    const diskMainFile = resolveProjectMainFile(project.dir, project.id);
+    const diskMainFile = await resolveProjectMainFileOff(project.dir, project.id);
     warmSubCompositionWorker();
     const timings: StepTiming[] = [];
     const rootDeadline = performance.now() + (rootPreviewDeadlineMs ?? ROOT_PREVIEW_DEADLINE_MS);
@@ -896,7 +911,7 @@ export function registerPreviewRoutes(
       let mainCompositionPath = diskMainFile?.compositionPath ?? "index.html";
       if (!bundled) {
         if (!diskMainFile) return null;
-        bundled = unbuiltMainHtml(readFileSync(diskMainFile.filePath, "utf-8"));
+        bundled = unbuiltMainHtml(await readFile(diskMainFile.filePath, "utf-8"));
         mainCompositionPath = diskMainFile.compositionPath;
       }
       // <base> and root paths under it, before the runtime adds the server's own root path
@@ -920,7 +935,7 @@ export function registerPreviewRoutes(
       );
       bundled = based.html;
       await recordPreviewReadsOff(project.dir, based.references);
-      recordPreviewBuilt(project.dir);
+      await recordPreviewBuiltOff(project.dir);
 
       // The passes that parse the page run on the build worker (a capture page builds while a film plays); the
       // host's transform and the media probes stay here.
@@ -1006,7 +1021,7 @@ export function registerPreviewRoutes(
         ));
       if (unchanged) {
         rememberPreview(builtKey, bundled);
-        if (!capture) adapter.previewDocuments?.write(builtKey, bundled);
+        if (!capture) await adapter.previewDocuments?.write(builtKey, bundled);
       }
       return { html: bundled, timings, cacheable: unchanged };
     } catch (error) {
@@ -1016,10 +1031,13 @@ export function registerPreviewRoutes(
           timings,
           cacheable: false,
         };
-      console.warn("[Studio] preview build failed, building from the saved file:", error);
+      console.warn(
+        "[Studio] preview build failed, building from the saved file:",
+        terminalFailure(error),
+      );
       // Re-read disk on bundle failure so we serve the latest file content,
       // not the pre-request snapshot that may have been saved over.
-      const fallback = resolveProjectMainHtml(project.dir, project.id);
+      const fallback = await resolveProjectMainHtmlOff(project.dir, project.id);
       if (fallback) {
         const fallbackHtml = withPreviewRuntime(
           withPreviewBase(unbuiltMainHtml(fallback.html), project.id),
@@ -1155,10 +1173,11 @@ export function registerPreviewRoutes(
     if (vars.error !== undefined) return c.json({ error: vars.error }, 400);
     const previewVariables = vars.values;
     const requested = requestSubPath(c.req.url, "projects/:id/preview/comp");
-    const compFile = requested === null ? null : resolveWithinProject(project.dir, requested);
+    const compFile =
+      requested === null ? null : await resolveWithinProjectOff(project.dir, requested);
     // The sub-composition document takes its head from the root.
     await recordPreviewReadsOff(project.dir, compFile ? [compFile, "index.html"] : ["index.html"]);
-    if (!compFile || !existsSync(compFile) || !statSync(compFile).isFile()) {
+    if (!compFile || !(await statOrNull(compFile))?.isFile()) {
       return c.text("not found", 404);
     }
     const compPath = projectRelativePath(project.dir, compFile);
@@ -1277,7 +1296,7 @@ export function registerPreviewRoutes(
     spendFrameTicket(c, subPath);
     // A link out of the project serves what a render of it brings in. Composition source files still
     // use resolveWithinProject because saves write their data-hf-id values.
-    const candidate = resolve(project.dir, subPath);
+    const candidate = await fileInAnyUnicodeFormOff(project.dir, resolve(project.dir, subPath));
     const file = (await servesProjectPath(adapter, project.dir, candidate)) ? candidate : null;
     if (!file) return c.text("not found", 404);
     if (await isPrivateProjectFileOff(project.dir, file)) {
@@ -1437,7 +1456,8 @@ export function registerPreviewRoutes(
           return c.text(err.message, 503, { "Retry-After": "5" });
         }
         if (isProjectRootMissing(err)) throw err;
-        const message = err instanceof ProxyTranscodeError ? err.message : "proxy transcode failed";
+        const message = copyFailureWithoutPaths(err);
+        if (OUT_OF_SPACE.test(message)) c.header(PREVIEW_PROXY_ERROR_HEADER, "disk_full");
         return c.text(message, 502);
       }
       // After the wait, not at the eligibility gate: one count per served proxy shares
@@ -1462,11 +1482,7 @@ export function registerPreviewRoutes(
     const bodyFor = (start: number, end: number): BodyInit =>
       heldBuffer
         ? new Uint8Array(heldBuffer.subarray(start, end + 1))
-        : // Node's web stream type and the DOM one do not overlap for tsc on
-          // every platform's lib set; the double cast is the documented bridge.
-          (Readable.toWeb(
-            serveWhileOpen(servedPath, createReadStream(servedPath, { start, end })),
-          ) as unknown as ReadableStream);
+        : responseBody(serveWhileOpen(servedPath, createReadStream(servedPath, { start, end })));
 
     // Support byte-range requests so browsers can seek audio/video elements.
     const rangeHeader = c.req.header("Range");

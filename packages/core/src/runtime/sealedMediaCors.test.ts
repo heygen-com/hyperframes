@@ -33,6 +33,7 @@ afterEach(async () => {
   observer?.disconnect();
   observer = null;
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("corsForSealedMedia", () => {

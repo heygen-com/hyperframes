@@ -44,6 +44,12 @@
       "types": "./dist/beats/index.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./timeline-import": {
+      "source": "./src/timelineImport/index.ts",
+      "runtime": "./dist/timelineImport/index.js",
+      "types": "./dist/timelineImport/index.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./html-attr-safety": {
       "source": "./src/utils/htmlAttrSafety.ts",
       "runtime": "./dist/utils/htmlAttrSafety.js",
@@ -86,6 +92,18 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./page-progress": {
+      "source": "./src/pageProgress.ts",
+      "runtime": "./dist/pageProgress.js",
+      "types": "./dist/pageProgress.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./bounded-text": {
+      "source": "./src/boundedText.ts",
+      "runtime": "./dist/boundedText.js",
+      "types": "./dist/boundedText.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./load-limit": {
       "source": "./src/loadLimit.ts",
       "runtime": "./dist/loadLimit.js",
@@ -120,6 +138,12 @@
       "source": "./src/missingPath.ts",
       "runtime": "./dist/missingPath.js",
       "types": "./dist/missingPath.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./failed-response": {
+      "source": "./src/failedResponse.ts",
+      "runtime": "./dist/failedResponse.js",
+      "types": "./dist/failedResponse.d.ts",
       "environments": ["bun", "node"]
     },
     "./terminal-text": {
@@ -791,6 +815,12 @@
     "./schemas/registry-item.json": {
       "source": "./schemas/registry-item.json",
       "runtime": "./schemas/registry-item.json",
+      "types": null,
+      "environments": ["browser", "bun", "node"]
+    },
+    "./schemas/timeline-import.json": {
+      "source": "./schemas/timeline-import.json",
+      "runtime": "./schemas/timeline-import.json",
       "types": null,
       "environments": ["browser", "bun", "node"]
     },

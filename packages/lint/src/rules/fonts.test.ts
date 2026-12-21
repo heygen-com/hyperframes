@@ -222,13 +222,13 @@ p { FONT-FAMILY: "Real Brand", sans-serif !important; }
     it("reads the family list of a font shorthand, as the renderer does", async () => {
       const findings = await findByCode(
         `<div data-composition-id="test"><style>
-.a { font: 500 16px/1 "PingFang SC", Inter, sans-serif; }
+.a { font: 500 16px/1 "Brand Sans", Inter, sans-serif; }
 </style></div>`,
         "font_family_without_font_face",
       );
       expect(findings).toHaveLength(1);
       expect(findings[0]).toMatchObject({ line: 2, column: 6 });
-      expect(findings[0]!.message).toContain("pingfang sc");
+      expect(findings[0]!.message).toContain("brand sans");
       expect(findings[0]!.message).not.toContain("inter");
     });
 
@@ -247,6 +247,62 @@ p { font: ${font}; }
       );
       expect(findings).toHaveLength(0);
     });
+
+    it("does not flag built-in CJK canonical families and aliases", async () => {
+      const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>
+          .sc { font-family: 'Noto Sans SC', 'Microsoft YaHei', 'Source Han Sans SC', sans-serif; }
+          .tc { font-family: 'Noto Sans TC', 'Microsoft JhengHei', sans-serif; }
+          .kr { font-family: 'Noto Sans KR', 'Malgun Gothic', sans-serif; }
+        </style>
+      </div>`;
+      const findings = await findByCode(html, "font_family_without_font_face");
+      expect(findings).toHaveLength(0);
+    });
+
+    it.each([
+      "PingFang SC",
+      "PingFang TC",
+      "PingFang HK",
+      "苹方-简",
+      "Songti SC",
+      "STSong",
+      "SimSun",
+      "宋体",
+      "NSimSun",
+      "KaiTi",
+      "楷体",
+      "PMingLiU",
+      "MingLiU",
+      "新細明體",
+      "DFKai-SB",
+      "標楷體",
+      "Dotum",
+      "돋움",
+      "Gulim",
+      "굴림",
+      "Batang",
+      "바탕",
+      "Gungsuh",
+      "AppleGothic",
+      "Hiragino Sans",
+      "Hiragino Kaku Gothic Pro",
+      "Hiragino Kaku Gothic ProN",
+      "MS Gothic",
+      "MS PGothic",
+      "MS Mincho",
+      "Yu Mincho",
+      "Meiryo UI",
+    ])(
+      "does not flag the system CJK font %s, which renders as its bundled Noto",
+      async (family) => {
+        const html = `<div data-composition-id="test" data-width="1920" data-height="1080">
+        <style>h1 { font-family: "${family}", sans-serif; }</style>
+      </div>`;
+        const findings = await findByCode(html, "font_family_without_font_face");
+        expect(findings).toHaveLength(0);
+      },
+    );
 
     it("flags font-family used without @font-face", async () => {
       const html = `<div data-composition-id="test" data-width="1920" data-height="1080">

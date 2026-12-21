@@ -20,6 +20,29 @@ export const RemixShelf = ({ items, tall = false }) => {
     query.addEventListener("change", follow);
     return () => query.removeEventListener("change", follow);
   }, []);
+  // The ids Studio's community examples use, so a Remix link opens that example in Studio.
+  const studioIds = new Set([
+    "jake-pond",
+    "jake-lovable",
+    "jake-figma-draw",
+    "remix-anduril",
+    "remix-grok-bot",
+    "remix-kimi-k3",
+    "remix-jordanarchivess",
+    "remix-firecrawl",
+    "remix-authorize-once",
+    "remix-zaro",
+    "remix-polymarket-perps",
+    "remix-web-noise",
+    "remix-linear-loops",
+    "remix-glyph",
+    "remix-hermes-omarchy",
+    "remix-iskra-light",
+    "remix-elevenlabs-reception",
+    "remix-cyera",
+    "remix-harvey",
+  ]);
+  const remixClass = "hf-remix-btn mt-1 self-start rounded-full px-3 py-1 text-xs font-semibold";
   const RemixCard = ({ item }) => {
     const videoRef = useRef(null);
     const [open, setOpen] = useState(false);
@@ -103,18 +126,25 @@ export const RemixShelf = ({ items, tall = false }) => {
             Remix of a video by{" "}
             <a href={item.post} target="_blank" rel="noopener noreferrer">{item.handle}</a>
           </span>
-          <button
-            type="button"
-            onClick={() => setOpen(!open)}
-            className="hf-remix-btn mt-1 self-start rounded-full px-3 py-1 text-xs font-semibold"
-          >
-            Remix in Studio
-          </button>
+          {studioIds.has(item.id) ? (
+            <a
+              className={remixClass}
+              href={`https://hyperframes.studio/agent?remix=${encodeURIComponent(item.id)}&src=docs-examples`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              Remix in Studio
+            </a>
+          ) : (
+            <button type="button" onClick={() => setOpen(!open)} className={remixClass}>
+              Remix in Studio
+            </button>
+          )}
           {open && (
             <div className="hf-remix-help text-xs leading-relaxed">
               Copy the original's link, then paste it in <strong>Reference</strong> on the Studio app's Home.{" "}
               <button type="button" onClick={copy} className="font-semibold underline">
-                {copied ? "Copied" : "Copy link"}
+                {copied ? "Copied" : "Copy original link"}
               </button>
             </div>
           )}
