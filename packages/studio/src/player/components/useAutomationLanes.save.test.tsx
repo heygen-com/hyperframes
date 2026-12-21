@@ -146,6 +146,7 @@ function mountLanes(target: TimelineElement, canEdit?: CanEdit, recording = fals
       readProjectFile: async () => file,
       writeProjectFile,
       showToast: () => {},
+      replaceToast: () => {},
       syncHistoryPreviewAfterApply: persistence.syncHistoryPreviewAfterApply,
       waitForPendingDomEditSaves: persistence.waitForPendingDomEditSaves,
       // As App.tsx wires it.

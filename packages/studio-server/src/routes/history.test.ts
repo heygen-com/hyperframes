@@ -237,6 +237,23 @@ describe("history routes", () => {
     expect(restore.who, "only an agent names itself").toEqual({ kind: "person", name: "You" });
   });
 
+  it("name the writer of a later change when Cmd+Z refuses the person's edit under it", async () => {
+    const { projectDir, call } = await demoProject();
+    const codex = { kind: "agent", name: "Codex" };
+    const { windowId } = await (await call("/window", { label: "Moved Title" })).json();
+    writeFileSync(join(projectDir, "index.html"), "B");
+    await call(`/window/${windowId}/close`, {});
+    const turn = await (await call("/window", { label: "Retitle", who: codex })).json();
+    writeFileSync(join(projectDir, "index.html"), "C");
+    await call(`/window/${turn.windowId}/close`, {});
+
+    expect(await (await call("/step", { direction: "back" })).json()).toEqual({
+      ok: false,
+      conflict: { files: ["index.html"], newer: [turn.windowId], writers: [codex] },
+    });
+    expect(readFileSync(join(projectDir, "index.html"), "utf-8")).toBe("C");
+  });
+
   it("serve a kept file's bytes by hash, and nothing for a hash that is not one", async () => {
     const { projectDir, call } = await demoProject();
     const outsideHistory = `${"../".repeat(40)}${projectDir.slice(1)}/index.html`;
