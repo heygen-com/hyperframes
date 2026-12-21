@@ -45,6 +45,7 @@ import { streamSSE } from "hono/streaming";
 import { serve } from "@hono/node-server";
 import {
   fetchPublicHttpsText,
+  redactCaptureWarnings,
   REFERENCE_BACKGROUND_FIELD,
   referenceBackgroundResult,
 } from "@hyperframes/engine";
@@ -911,7 +912,7 @@ async function writeRenderStreamFailure(input: {
       elapsedMs,
       errorDetails: job.errorDetails ?? null,
       outcome: job.outcome ?? "failed",
-      warnings: job.warnings,
+      warnings: redactCaptureWarnings(job.warnings),
     }),
   });
 }
@@ -1067,7 +1068,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
         ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
         videoDurationSeconds: job.duration ?? null,
         outcome: job.outcome ?? "completed",
-        warnings: job.warnings,
+        warnings: redactCaptureWarnings(job.warnings),
         perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
         ...strictVariablesResult(job),
         ...(job.outputDimensionsChecked === undefined
@@ -1170,7 +1171,7 @@ export function createRenderHandlers(options: HandlerOptions = {}): RenderHandle
             ...referenceBackgroundResult(job[REFERENCE_BACKGROUND_FIELD]),
             videoDurationSeconds: job.duration ?? null,
             outcome: job.outcome ?? "completed",
-            warnings: job.warnings,
+            warnings: redactCaptureWarnings(job.warnings),
             perf: policy ? publicPerfSummary(job) : (job.perfSummary ?? null),
             producerVersion: readProducerVersion(),
             ...strictVariablesResult(job),

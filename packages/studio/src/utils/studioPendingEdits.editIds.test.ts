@@ -183,6 +183,22 @@ describe("a flush that crosses a focused field's blur", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("keeps the id of an earlier edit that finishes during blur", async () => {
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    let begun: string[] = [];
+    void startStudioPendingEdit((ids) => {
+      begun = ids;
+      return Promise.resolve();
+    });
+    const flushing = flushStudioPendingEdits();
+    await vi.advanceTimersByTimeAsync(0);
+    field.remove();
+    expect(begun).toHaveLength(1);
+    expect((await flushing).editIds).toEqual(begun);
+  });
+
   it("names an edit the blur's follow-up work begins while the flush waits for it", async () => {
     const field = document.createElement("input");
     document.body.append(field);

@@ -372,7 +372,11 @@ export {
   videoAudioId,
 } from "./services/audioMixer.js";
 export { audioFailureDiagnostics } from "./services/audioFailureDiagnostic.js";
-export { cloneCaptureWarning, cloneCaptureWarnings } from "./services/captureWarning.js";
+export {
+  cloneCaptureWarning,
+  cloneCaptureWarnings,
+  redactCaptureWarnings,
+} from "./services/captureWarning.js";
 export { boundedPageText, retainCapturePerf } from "./services/pageTextBounds.js";
 export type {
   AudioElement,
