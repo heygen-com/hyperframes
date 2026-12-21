@@ -168,3 +168,19 @@ it("names an image layer that has not loaded by the cap in the warnings of the -
   expect(readdirSync(output).some((f) => f.endsWith(".png"))).toBe(true);
   expect(envelope.warnings).toEqual([expect.stringContaining(`${base}/hang.png`)]);
 }, 120_000);
+
+it("distinguishes a font used as a background image from a broken image", async () => {
+  const dir = writeProject(
+    "font-image",
+    `document.getElementById("b").style.backgroundImage = "url(data:font/woff2;base64,d09GMg==)";
+     document.getElementById("a").src = "data:image/png;base64,AAAA";`,
+  );
+
+  const { envelope } = await snapshotAt(dir, "1.5");
+
+  expect(envelope.warnings).toHaveLength(2);
+  expect(JSON.stringify(envelope.warnings)).not.toContain("d09GMg");
+  expect(envelope.warnings).toContainEqual(expect.stringContaining("1 image(s) failed to load"));
+  expect(envelope.warnings).toContainEqual(expect.stringContaining("font/woff2"));
+  expect(envelope.warnings).toContainEqual(expect.stringContaining("@font-face"));
+}, 120_000);

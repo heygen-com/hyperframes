@@ -1789,15 +1789,31 @@ interface CapturedSnapshots {
 }
 
 function warnUnsettledImages(images: UnsettledImages, time: number, warnings: string[]): void {
+  const warn = (message: string) => {
+    warnings.push(message);
+    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+  };
+  const failed: string[] = [];
+  const fonts = new Set<string>();
+  for (const source of images.failed) {
+    const type = /^data:(font\/[^;,]+)[;,]/i.exec(source)?.[1];
+    if (type) fonts.add(type);
+    else failed.push(source);
+  }
+  if (fonts.size) {
+    warn(
+      `An image source at ${time}s contains font data (${[...fonts].join(", ")}). Use @font-face for fonts and check the image or background URL.`,
+    );
+  }
   const groups = [
     [images.pending, `did not finish loading within ${SCREENSHOT_IMAGE_WAIT_MS} ms`],
-    [images.failed, "failed to load"],
+    [failed, "failed to load"],
   ] as const;
   for (const [sources, what] of groups) {
     if (sources.length === 0) continue;
-    const message = `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`;
-    warnings.push(message);
-    console.warn(`   ${c.warn("⚠")} ${terminalText(message)}`);
+    warn(
+      `${sources.length} image(s) ${what} at ${time}s, so the frame may be missing them: ${sources.join(", ")}`,
+    );
   }
 }
 
