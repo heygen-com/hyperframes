@@ -32,6 +32,7 @@ import {
   flushStudioPendingEdits,
   inCapturedStudioEdit,
   inStudioEdit,
+  openStudioEdit,
   openTrackedStudioEdit,
 } from "../utils/studioPendingEdits";
 
@@ -368,7 +369,10 @@ export function useClipboard({
     return own;
   }, [copyDomSelection, copyTimelineSelection, domEditSelectionRef, showToast]);
 
-  const handleCopy = useCallback((): boolean => copyToClipboard() !== null, [copyToClipboard]);
+  const handleCopy = useCallback(
+    (): boolean => openStudioEdit(copyToClipboard) !== null,
+    [copyToClipboard],
+  );
 
   // Two independent paste modes (timeline clip vs DOM element) behind one guarded save.
   // fallow-ignore-next-line complexity

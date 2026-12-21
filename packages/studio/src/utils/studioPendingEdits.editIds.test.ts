@@ -227,6 +227,23 @@ describe("a flush started inside an edit", () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
+  it("waits for the older edit alone when the caller is already registered", async () => {
+    const older = beginStudioPendingEdit(null);
+    const caller = beginStudioPendingEdit(null);
+    const drained = vi.fn();
+    const flushing = inStudioEdit(caller.editIds, () => flushStudioPendingEdits()).then(drained);
+    await vi.advanceTimersByTimeAsync(0);
+    const before = drained.mock.calls.length;
+    older.settle();
+    await vi.advanceTimersByTimeAsync(0);
+    const after = drained.mock.calls.length;
+    caller.settle();
+    await flushing;
+    expect(before).toBe(0);
+    expect(after).toBe(1);
+    expect(drained).toHaveBeenCalledWith(expect.objectContaining({ editIds: older.editIds }));
+  });
+
   it("ends without waiting for that edit or naming it, while an older edit is still saving", async () => {
     const order: string[] = [];
     let release!: () => void;
