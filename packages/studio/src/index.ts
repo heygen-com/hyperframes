@@ -248,7 +248,8 @@ export type {
 } from "./hooks/useTimelineEditingTypes";
 // A host's own waitForPendingDomEditSaves must also call this, or undo/redo
 // can race a write still in flight (see useTrackPendingTimelineEdit.ts).
-export { flushStudioPendingEdits } from "./utils/studioPendingEdits";
+export type { RecordEditInput } from "./utils/studioFileHistory";
+export { flushStudioPendingEdits, openStudioEdit } from "./utils/studioPendingEdits";
 export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
