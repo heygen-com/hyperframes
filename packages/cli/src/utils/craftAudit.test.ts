@@ -150,7 +150,9 @@ describe("line_unread", () => {
       seeks.push(time);
       return frameAt(time, shown);
     });
-    expect(findings.length).toBeGreaterThan(0);
+    const lines = findings[0]?.elements ?? [];
+    expect(lines).toHaveLength(shown.length);
+    for (const line of lines) expect(line.seconds).toBeCloseTo(0.7, 1);
     expect(seeks.length).toBeGreaterThan(0);
     expect(seeks.length).toBe(new Set(seeks).size);
   });

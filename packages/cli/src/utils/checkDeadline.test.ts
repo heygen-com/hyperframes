@@ -305,6 +305,9 @@ it("reports the active sample and analysis operation without extending the idle 
   const deadline = new CheckDeadline(65_000);
   try {
     deadline.start();
+    deadline.enter("overlap", "craft frame at 3s");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(spy).toHaveBeenLastCalledWith(expect.stringContaining("craft frame at 3s"));
     deadline.enter("samples", "layout sample at 4.5s");
     await vi.advanceTimersByTimeAsync(30_000);
     expect(spy).toHaveBeenLastCalledWith(expect.stringContaining("layout sample at 4.5s"));

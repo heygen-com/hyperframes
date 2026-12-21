@@ -170,7 +170,7 @@ export class CheckDeadline {
       if (this.work) {
         const seconds = Math.round((Date.now() - this.work.since) / 1000);
         const { phase, detail } = this.work;
-        const step = detail && (phase === "analysis" || phase === "samples") ? ` — ${detail}` : "";
+        const step = detail ? ` — ${detail}` : "";
         this.announce(phase, `still ${PHASE_LABELS[phase]}${step} (${seconds} s in this step)`);
       }
     }, HEARTBEAT_MS);
