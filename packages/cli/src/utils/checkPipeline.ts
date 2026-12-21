@@ -67,6 +67,7 @@ import {
 } from "./motionAudit.js";
 import { findMotionSpec, readMotionSpec, type MotionAssertion } from "./motionSpec.js";
 import type { StageProbe } from "./blankSpan.js";
+import { verifyHolds } from "./verifyHolds.js";
 import { auditCraft, type CraftAuditInput } from "./craftAudit.js";
 import { inspectHdrAutoPromotion, remoteMediaNotInspected } from "./hdrPromotion.js";
 import { collectProjectMedia, type ProjectMedia } from "./projectMedia.js";
@@ -1833,8 +1834,7 @@ export async function runAuditGrid(
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere:
-            noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -1844,6 +1844,7 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  craft.findings = await verifyHolds(analysing, craft.findings, sweepFindings.length > 0);
   if (options.components?.length) {
     await matchToComponents(
       driver,

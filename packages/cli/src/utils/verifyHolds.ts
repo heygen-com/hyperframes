@@ -1,0 +1,83 @@
+import type { CheckAuditDriver, CraftFinding } from "./checkTypes.js";
+import { deadStretch } from "./craftAudit.js";
+import { filmFinding } from "./craftFinding.js";
+
+function sampleTimes(start: number, end: number) {
+  const step = end - start > 12 ? 1.5 : 0.5;
+  const times = [start];
+  for (let t = start + step; t < end; t += step) times.push(t);
+  return [...times, end];
+}
+
+function matchingRuns(times: number[], cuts: Set<number>, floor: number) {
+  const runs: CraftFinding[] = [];
+  let start = times[0]!;
+  let last = start;
+  for (const time of times) {
+    if (cuts.has(time)) {
+      if (last - start > floor) runs.push(deadStretch(start, last));
+      start = time;
+    }
+    last = time;
+  }
+  if (last - start > floor) runs.push(deadStretch(start, last));
+  return runs;
+}
+
+// Independent contexts could run in parallel. Never let a pixel verdict change the seek schedule.
+async function sample(
+  driver: CheckAuditDriver,
+  restore: NonNullable<CheckAuditDriver["restoredFrame"]>,
+  times: number[],
+) {
+  const cuts = new Set<number>();
+  const first = await restore(times[0]!);
+  let reference = first;
+  let failed = false;
+  for (const time of times.slice(1)) {
+    const frame = await restore(time);
+    if (!frame) {
+      failed = true;
+      continue;
+    }
+    if (reference && (await driver.framesDiffer(reference, frame))) {
+      cuts.add(time);
+      reference = frame;
+    }
+  }
+  const repeat = await restore(times[0]!);
+  if (failed || !first || !repeat || (await driver.framesDiffer(first, repeat))) return undefined;
+  return cuts;
+}
+
+async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<CraftFinding[]> {
+  const { time, until, floorSeconds } = hold;
+  if (!driver.restoredFrame || until === undefined || floorSeconds === undefined) return [hold];
+  const times = sampleTimes(time, until);
+  const cuts = await sample(driver, driver.restoredFrame, times);
+  if (cuts) return matchingRuns(times, cuts, floorSeconds);
+  return [
+    filmFinding(
+      "hold_unverified",
+      time,
+      `Could not verify stillness from ${time} to ${until} s because the page could not reproduce a frame. Inspect this span in preview.`,
+      { severity: "info", until },
+    ),
+  ];
+}
+
+export async function verifyHolds(
+  driver: CheckAuditDriver,
+  findings: CraftFinding[],
+  sweepReported: boolean,
+) {
+  const result: CraftFinding[] = [];
+  for (const finding of findings) {
+    if (finding.code !== "dead_stretch") result.push(finding);
+    else {
+      const verified = await verify(driver, finding);
+      if (!sweepReported) result.push(...verified);
+    }
+  }
+  return result;
+}

@@ -1,3 +1,4 @@
+import { restoredFrame } from "./restoredFrame.js";
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
 import { publicRequest } from "@hyperframes/engine/public-network";
@@ -596,7 +597,7 @@ export async function runBrowserCheck(
     drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const settled = !session.renderReadyTimedOut;
-    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled, held);
+    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled, held, server.url);
     const result = await runGrid(
       driver,
       options,
@@ -1402,6 +1403,7 @@ export function createPageDriver(
   projectDir?: string,
   buildsSettled = true,
   held: HeldVideos = NO_HELD_VIDEOS,
+  restoreUrl?: string,
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
@@ -1449,6 +1451,7 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
+    restoredFrame: restoreUrl ? (time) => restoredFrame(page, restoreUrl, time, held) : undefined,
     captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),

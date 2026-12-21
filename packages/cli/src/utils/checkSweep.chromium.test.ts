@@ -3,6 +3,9 @@
 import { existsSync } from "node:fs";
 import type { Browser, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { deadStretch } from "./craftAudit.js";
+import { verifyHolds } from "./verifyHolds.js";
+import { serveStaticProjectHtml } from "./staticProjectServer.js";
 import { findSystemBrowser } from "../browser/manager.js";
 import { createPageDriver } from "./checkBrowser.js";
 import { DEFAULT_CHECK_OPTIONS, runAuditGrid } from "./checkPipeline.js";
@@ -81,6 +84,53 @@ const STILL_FILM = film(
 
 describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () => {
   let browser: Browser;
+  it.sequential.each([
+    ...[3, 5, 7].map((n) => [`repaint every ${n} captures`, `i % ${n}`, 7.5, 12.5, true] as const),
+    ...[3, 6, 8, 12].map(
+      (n) => [`tick every ${n} captures`, `Math.floor(i / ${n})`, 7.5, 12.5, true] as const,
+    ),
+    ["delayed repaint", "Number(i >= 35)", 0, 6, true],
+    ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],
+    ["cuts after unstable start", "t === 0 ? i : Math.floor(t / 2)", 0, 6, false],
+  ] as const)(
+    "restores before each seek for %s",
+    async (_name, expression, start, end, still) => {
+      const html = `<!doctype html><body style="margin:0"><canvas width="160" height="90"></canvas>
+      <script>
+        let counter=0;
+        window.__renderReady=true;
+        window.__hf={seek(t){
+          const i=counter++;
+          if(i || localStorage.length)throw Error("state carried over");
+          localStorage.setItem("visited","yes");
+          const value=${expression};
+          const ctx=document.querySelector("canvas").getContext("2d");
+          ctx.fillStyle="rgb("+((value*69)%255)+",100,50)";
+          ctx.fillRect(0,0,160,90);
+        }};
+      </script>`;
+      const page = await browser.newPage();
+      const server = await serveStaticProjectHtml(process.cwd(), html, undefined, [], false);
+      try {
+        await page.setViewport({ width: 160, height: 90 });
+        const driver = createPageDriver(
+          page,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          server.url,
+        );
+        const candidate = deadStretch(start, end);
+        expect(await verifyHolds(driver, [candidate], false)).toEqual(still ? [candidate] : []);
+      } finally {
+        await server.close();
+        await page.close();
+      }
+    },
+    60000,
+  );
 
   beforeAll(async () => {
     const puppeteer = await import("puppeteer-core");
