@@ -408,7 +408,13 @@ function printReleaseNextSteps(version: string) {
     console.log(`\nStable releases publish from a reviewed release PR, NOT a tag push.`);
     console.log(`\nDo NOT push the local tag. Run:`);
     console.log(`  git push origin HEAD:refs/heads/release/v${version}`);
-    console.log(`  ${stablePrCommand(version)}`);
+    const command = stablePrCommand(version);
+    console.log(`  ${command}`);
+    if (command.endsWith("--fill")) {
+      console.log(
+        "Review the PR body and add captures or a '## No visible change' section as appropriate.",
+      );
+    }
     console.log(
       `\nMerging that PR publishes: the workflow checks out the merge SHA, creates` +
         `\nthe v${version} tag there, publishes npm, and cuts the GitHub release.` +

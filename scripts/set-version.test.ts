@@ -217,9 +217,11 @@ it("fills the capture declaration only when the whole branch is a release bump",
   git("mv", source, "releases/v1.2.3.md");
   commit();
   assert.equal(command(), fallback);
+  // A version-only final commit must not hide an earlier source change.
   writeFileSync(join(cwd, source), "export const player = 1");
+  writeFileSync(join(cwd, files[1]), '{"version":"1.2.2"}');
   commit();
-  writeFileSync(join(cwd, "releases/v1.2.3.md"), "Release notes");
+  writeFileSync(join(cwd, files[1]), '{"version":"1.2.3"}');
   commit();
   assert.equal(command(), fallback);
   writeFileSync(join(cwd, source), "export {}");
