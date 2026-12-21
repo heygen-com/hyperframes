@@ -209,24 +209,10 @@ jobs:
               - ".github/workflows/ci.yml"
             gcp_beginframe:
               - "packages/gcp-cloud-run/Dockerfile"
-              - "packages/gcp-cloud-run/Dockerfile.dockerignore"
+              - "packages/aws-lambda/scripts/probe-beginframe.ts"
+              - "packages/engine/src/services/browserManager.ts"
               - "package.json"
               - "bun.lock"
-              - "scripts/package-subpaths.mjs"
-              - "scripts/tsc-build.mjs"
-              - "scripts/rewrite-relative-import-extensions.mjs"
-              - "packages/*/package.json"
-              - "packages/aws-lambda/scripts/probe-*.ts"
-              - "packages/core/**"
-              - "packages/engine/**"
-              - "packages/gcp-cloud-run/**"
-              - "packages/lint/**"
-              - "packages/parsers/**"
-              - "packages/producer/**"
-              - "packages/sdk/**"
-              - "packages/sdk-playground/**"
-              - "packages/share/**"
-              - "packages/studio-server/**"
               - ".github/workflows/ci.yml"
               - ".github/actions/buildkit-builder/**"
       # Only what the edit accuracy bench runs: the Studio it drives, the preview server the CLI hosts it from,
@@ -1981,7 +1967,7 @@ jobs:
 
           # Wait for the server to be ready (up to 15 s)
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:3099/ >/dev/null 2>&1; then
+            if curl -sf http://localhost:3099/__hyperframes_config >/dev/null 2>&1; then
               break
             fi
             sleep 0.5

@@ -101,6 +101,20 @@ describe("keyframe shortcuts", () => {
     });
   });
 
+  it("leaves K alone while a dialog is open", () => {
+    const onAddKeyframe = mountKeyframeKeyboard(true);
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      press("k");
+    } finally {
+      dialog.remove();
+    }
+    expect(onAddKeyframe).not.toHaveBeenCalled();
+    press("k");
+    expect(onAddKeyframe).toHaveBeenCalledTimes(1);
+  });
+
   it("K stays playback's stop key when no keyframeable element is selected", () => {
     const playback = vi.fn();
     window.addEventListener("keydown", playback);

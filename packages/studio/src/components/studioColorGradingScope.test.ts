@@ -1,5 +1,8 @@
+// @vitest-environment happy-dom
 import { describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
+import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
+import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
 
 function project(files: Record<string, string>) {
   const showToast = vi.fn();
@@ -47,5 +50,20 @@ describe("applyColorGradingScopeUpdate", () => {
     await applyColorGradingScopeUpdate({ ...options, scope: "project", value: "not json" });
     expect(files["index.html"]).toBe(before);
     expect(showToast).toHaveBeenCalledWith(expect.stringContaining("could not be read"), "error");
+  });
+
+  it("waits for pending saves without waiting on itself, then claims under a tracked edit", async () => {
+    const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
+    const { claimed, flushed } = await claimIdsSeenByFlush((recordEdit) =>
+      applyColorGradingScopeUpdate({
+        ...options,
+        recordEdit,
+        waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
+        scope: "project",
+        value: JSON.stringify({ adjust: { exposure: 0.2 } }),
+      }),
+    );
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed[0]);
   });
 });

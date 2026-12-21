@@ -3,16 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
+import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoordinator.js";
+
+beforeAll(preloadParallelCoordinator, 60_000);
 
 describe("executeParallelCapture peer abort", () => {
-  // The pool's cold first load takes seconds on a busy runner: pay it here, not in a test's budget.
-  beforeAll(async () => {
-    vi.doMock("./frameCapture.js", () => ({}));
-    await import("./parallelCoordinator.js");
-    vi.doUnmock("./frameCapture.js");
-    vi.resetModules();
-  }, 60_000);
-
   afterEach(() => {
     vi.resetModules();
     vi.doUnmock("./frameCapture.js");

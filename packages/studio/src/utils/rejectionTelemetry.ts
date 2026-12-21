@@ -1,3 +1,5 @@
+import { EXTENSION_URL, STACK_FRAME } from "@hyperframes/core/studio-preview-mark";
+
 export function errorProps(value: unknown): {
   error_message: string;
   error_name: string | null;
@@ -22,11 +24,7 @@ export function isCompositionAssetError(msg: string, name: string | null): boole
   return false;
 }
 
-// A frame is a line ending in `:line:col`, in both the V8 (`at f (url:1:2)`) and Gecko/WebKit (`f@url:1:2`) forms.
-const STACK_FRAME = /:\d+:\d+\)?\s*$/;
-const EXTENSION_URL = /\b(?:chrome|moz|safari|safari-web)-extension:\/\//;
-
-/** True when every frame is an extension's script: a failure no Studio code took part in. */
+/** True when every frame (V8 `at f (url:1:2)`, Gecko/WebKit `f@url:1:2`) is an extension's, none Studio's. */
 export function isExtensionOnlyStack(stack: string | null): boolean {
   const frames = stack?.split("\n").filter((line) => STACK_FRAME.test(line)) ?? [];
   return frames.length > 0 && frames.every((line) => EXTENSION_URL.test(line));

@@ -1,11 +1,20 @@
+import { HF_AUDIO_AUTOMATION_ATTR } from "@hyperframes/core/audio-automation";
 import {
   applyAuthoredTiming,
   isRemovableNode,
   RUNTIME_STAMPED_ATTR,
 } from "@hyperframes/core/studio-preview-mark";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
-import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
-import { furthestClipEndFromDocument } from "../player/lib/timelineElementHelpers";
+import {
+  formatTimelineAttributeNumber,
+  formatTimelineMediaOffset,
+} from "../player/components/timelineEditing";
+import { trimmedAutomation } from "../player/components/timelineGroupEditing";
+import {
+  furthestClipEndFromDocument,
+  playbackStartAttributeForElement,
+} from "../player/lib/timelineElementHelpers";
+import { toAuthoredStart } from "../player/store/timelineElement";
 import {
   readPreviewDocumentCopy,
   previewFrameOpaque,
@@ -49,7 +58,46 @@ export function patchIframeDomTiming(
   }
 }
 
-function findSealedTimelineElement(
+type TrimTiming = Pick<TimelineElement, "start" | "duration" | "playbackStart">;
+
+export function patchIframeTrim(
+  iframe: HTMLIFrameElement | null,
+  element: TimelineElement,
+  trim: TrimTiming,
+  activeCompositionPath: string | null,
+): () => void {
+  const show = ({
+    start,
+    duration,
+    playbackStart,
+    automation,
+  }: TrimTiming & { automation?: string }) => {
+    const attrs: Array<[string, string]> = [
+      ["data-start", formatTimelineAttributeNumber(toAuthoredStart(element, start))],
+      ["data-duration", formatTimelineAttributeNumber(duration)],
+    ];
+    if (playbackStart != null)
+      attrs.push([
+        playbackStartAttributeForElement(element),
+        formatTimelineMediaOffset(playbackStart),
+      ]);
+    if (automation) attrs.push([HF_AUDIO_AUTOMATION_ATTR, automation]);
+    patchIframeDomTiming(iframe, element, attrs, activeCompositionPath);
+  };
+  show({ ...trim, automation: trimmedAutomation(element, trim.start) });
+  return function undoTrim() {
+    const key = element.key ?? element.id;
+    const now = usePlayerStore.getState().elements.find((el) => (el.key ?? el.id) === key);
+    const trimmedSince = now !== undefined && now.duration !== trim.duration;
+    if (trimmedSince) return;
+    const movedSince = now !== undefined && now.start !== trim.start;
+    const start = movedSince ? now.start : element.start;
+    const playbackStart = trim.playbackStart == null ? undefined : (element.playbackStart ?? 0);
+    show({ start, duration: element.duration, playbackStart, automation: element.automation });
+  };
+}
+
+export function findSealedTimelineElement(
   iframe: HTMLIFrameElement,
   element: TimelineElement,
   activeCompositionPath: string | null,

@@ -320,6 +320,7 @@ export {
   HEAVY_BITRATE,
   HEAVY_PIXEL_SHARE,
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
   formatProxyPriorityHeader,
@@ -533,5 +534,5 @@ export {
   type MotionBlurFingerprint,
   type MotionBlurFingerprintField,
 } from "./motionBlurFingerprint.js";
-export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { terminalFailure, terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
 export { HF_PAGE_PROGRESS_BINDING } from "./pageProgress.js";

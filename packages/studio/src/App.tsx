@@ -94,7 +94,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     timelineDuration,
     timelineElements,
   );
-  const { toasts, showToast, dismissToast } = useToast();
+  const { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying } = useToast();
   const panelLayout = usePanelLayout({
     rightCollapsed: initialUrlStateRef.current.rightCollapsed,
     rightPanelTab: initialUrlStateRef.current.rightPanelTab,
@@ -226,7 +226,6 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     () => ({ ...panelLayout, setRightPanelTab }),
     [panelLayout, setRightPanelTab],
   );
-
   const clearDomSelectionRef = useRef<() => void>(() => {});
   const domEditSelectionBridgeRef = useRef<DomEditSelection | null>(null);
   type DomEditDelete = (s: DomEditSelection, o?: { expandGroup?: boolean }) => Promise<void>;
@@ -261,6 +260,8 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
     readProjectFile: fileManager.readProjectFile,
     writeProjectFile: fileManager.writeProjectFile,
     showToast,
+    replaceToast,
+    dismissToastsSaying,
     syncHistoryPreviewAfterApply: previewPersistence.syncHistoryPreviewAfterApply,
     showHistoryRestoreNow: previewPersistence.showHistoryRestoreNow,
     settlePendingEdits: previewPersistence.settlePendingEdits,
@@ -403,9 +404,7 @@ export function StudioApp({ readOnlyPreview = false, readOnlyPreviewReason }: St
       domEditSession.domEditSelection,
       gestureState === "recording",
     );
-  // The dock has no separate "railed by window width" state (it shrinks
-  // panels, never auto-hides the group), so rightCollapsed is already the
-  // value that decides whether the panel is actually showing.
+  // The dock never auto-hides panels, so rightCollapsed alone decides whether the panel shows.
   const inspectorButtonActive = !panelLayout.rightCollapsed && inspectorPanelActive;
   useStudioUrlState({
     projectId,

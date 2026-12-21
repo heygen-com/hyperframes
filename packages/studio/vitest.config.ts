@@ -28,6 +28,7 @@ export default mergeConfig(
     plugins: [phosphorBarrelPlugin()],
     esbuild: { define: { "import.meta.hot": "undefined" } },
     test: {
+      globalSetup: ["../../scripts/vitest-run-tmp.mjs"],
       setupFiles: ["../../scripts/vitest-file-tmp.mjs"],
       sequence: { sequencer: BrowserTimeSequencer },
       projects: [

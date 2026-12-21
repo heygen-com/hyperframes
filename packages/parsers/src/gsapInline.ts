@@ -29,6 +29,7 @@ const SKIP_KEYS = new Set([
   "__hfProvenance",
   "__hfOrder",
   "__hfSiteStart",
+  "__hfSiteEnd",
 ]);
 
 const FUNCTION_TYPES = new Set([
@@ -140,9 +141,10 @@ export function substituteParams(node: Node, bindings: ReadonlyMap<string, Node>
 }
 
 function replace(node: Node, bindings: ReadonlyMap<string, Node>): Node {
-  if (!isNode(node)) return node;
+  // A value put in from outside keeps its own names, even when this scope has a variable spelled the same.
+  if (!isNode(node) || node.__hfFromOutside) return node;
   if (node.type === "Identifier" && bindings.has(node.name)) {
-    return cloneNode(bindings.get(node.name));
+    return { ...cloneNode(bindings.get(node.name)), __hfFromOutside: true };
   }
   transformChildren(node, (child) => replace(child, bindings));
   return node;
@@ -180,7 +182,15 @@ interface ExpandCtx {
   order: { n: number };
   /** Source offset of the top-level statement being expanded; tweens inherit it as their sort site. */
   rootStart: number;
+  rootEnd: number;
   budget: { left: number };
+}
+
+export function childNodes(node: Node): Node[] {
+  return Object.keys(node)
+    .filter((key) => !SKIP_KEYS.has(key))
+    .flatMap((key) => node[key])
+    .filter(isNode);
 }
 
 function walkNodes(node: Node, fn: (n: Node) => void): void {
@@ -513,6 +523,7 @@ function tagTimelineCalls(stmts: Node[], prov: GsapProvenance, ctx: ExpandCtx): 
       tagProvenance(n, { ...prov });
       n.__hfOrder = ctx.order.n++;
       n.__hfSiteStart = ctx.rootStart;
+      n.__hfSiteEnd = ctx.rootEnd;
     }
   }
 }
@@ -558,7 +569,20 @@ function expandBody(
   // Keep each synthetic expansion in its own lexical scope. Flattening repeated
   // loop/helper bodies into Program scope makes same-named local DOM bindings
   // overwrite one another during selector analysis.
-  return [block];
+  const shadowed = collectBoundNames({ type: "BlockStatement", body: bodyStmts });
+  const unread = [...bindings].filter(([name]) => shadowed.has(name)).map(([, value]) => value);
+  return unread.length > 0 ? [block, erased(unread)] : [block];
+}
+
+/** Keeps code the expansion drops but the script still reads, so a search for a value's uses finds it. */
+const erased = (nodes: Node[]): Node => ({ type: "EmptyStatement", erased: nodes });
+
+function readsArguments(fn: Node): boolean {
+  let reads = false;
+  walkNodes(fn.body, (n) => {
+    if (n.type === "Identifier" && n.name === "arguments") reads = true;
+  });
+  return reads;
 }
 
 function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
@@ -574,7 +598,8 @@ function inlineHelper(call: Node, ctx: ExpandCtx): Node[] | null {
     callSite: ++ctx.site.n,
     sourceRange: rangeOf(call),
   };
-  return expandBody(fn.body.body, bindings, prov, ctx);
+  const body = expandBody(fn.body.body, bindings, prov, ctx);
+  return readsArguments(fn) ? [...body, erased(call.arguments)] : body;
 }
 
 function assignStep(update: Node, resolve: LiteralResolver): number | undefined {
@@ -646,7 +671,7 @@ function unrollFor(stmt: Node, ctx: ExpandCtx): Node[] | null {
   const h = parseForHeader(stmt, ctx.resolve);
   if (!h) return null;
   const body = bodyStatements(stmt.body);
-  const out: Node[] = [];
+  const out: Node[] = [erased([stmt.init, stmt.test, stmt.update])];
   let count = 0;
   for (let x = h.start; loopSatisfied(h.op, x, h.end); x += h.step) {
     if (++count > MAX_ITERS) return null;
@@ -743,7 +768,7 @@ function unrollForEach(call: Node, ctx: ExpandCtx): Node[] | null {
   if (!target) return null;
   const params = callbackParamNames(target.cb);
   if (!params) return null;
-  return unrollOverArray(
+  const unrolled = unrollOverArray(
     target.elements,
     bodyStatements(target.cb.body),
     params.el,
@@ -751,6 +776,8 @@ function unrollForEach(call: Node, ctx: ExpandCtx): Node[] | null {
     rangeOf(call),
     ctx,
   );
+  const readsList = target.cb.params.length > 2 || readsArguments(target.cb);
+  return unrolled && readsList ? [...unrolled, erased(target.elements)] : unrolled;
 }
 
 function expandCall(call: Node, ctx: ExpandCtx): Node[] | null {
@@ -806,6 +833,7 @@ export function inlineComputedTimelines(
     site: { n: 0 },
     order: { n: 0 },
     rootStart: 0,
+    rootEnd: 0,
     budget,
   };
   const body =
@@ -813,6 +841,7 @@ export function inlineComputedTimelines(
   try {
     ast.body = body.flatMap((stmt: Node) => {
       ctx.rootStart = stmt.start;
+      ctx.rootEnd = stmt.end;
       return expandStatements([stmt], ctx);
     });
   } catch (error) {

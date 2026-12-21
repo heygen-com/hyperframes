@@ -17,7 +17,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { constants, tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
@@ -504,6 +504,75 @@ describe("registerPreviewRoutes", () => {
       "unknown",
       "unknown",
     ]);
+  });
+
+  // fails without the fix: an extension's storage read in the sandboxed frame was kept and posted as the page's error.
+  it("stops an error only a browser extension took part in, and keeps the page's own with the same message", async () => {
+    const projectDir = createProjectDir();
+    writeFileSync(join(projectDir, "index.html"), "<!DOCTYPE html><html><head></head></html>");
+    const app = new Hono();
+    registerPreviewRoutes(app, createAdapter(projectDir));
+    const html = await (await app.request("http://localhost/projects/demo/preview")).text();
+    const body = new RegExp(`<script>([^<]*${STUDIO_PREVIEW_ERRORS}[^<]*)</script>`).exec(html);
+    const previewWindow: Record<string, unknown> = {
+      location: { href: "http://localhost/api/projects/demo/preview/", origin: "http://localhost" },
+    };
+    let listen: (event: object) => void = () => undefined;
+    const posted: unknown[] = [];
+    new Function("window", "addEventListener", "parent", "document", body?.[1] ?? "")(
+      previewWindow,
+      (_type: string, listener: typeof listen) => (listen = listener),
+      { postMessage: (message: unknown) => posted.push(message) },
+      { querySelector: () => null },
+    );
+    const message = "Uncaught SecurityError: Failed to read the 'localStorage' property";
+    const page = "http://localhost/api/projects/demo/preview/app.js";
+    const script = "chrome-extension://abcdefghijklmnop/frame.js";
+    const stoppedWith = (filename: string, ...frames: string[]) => {
+      let stopped = false;
+      const error = frames.length ? { stack: ["SecurityError: x", ...frames].join("\n") } : null;
+      listen({ message, filename, error, stopImmediatePropagation: () => (stopped = true) });
+      return stopped;
+    };
+    const stoppedThrowing = (error: unknown) => {
+      let stopped = false;
+      const stopImmediatePropagation = () => (stopped = true);
+      listen({ message, filename: script, error, stopImmediatePropagation });
+      return stopped;
+    };
+
+    const extensionFrames = [`    at read (${script}:2:9221)`, `    at ${script}:2:9300`];
+    expect(stoppedWith(script, ...extensionFrames)).toBe(true);
+    expect(stoppedWith("moz-extension://1234-abcd/frame.js")).toBe(true);
+    expect(stoppedWith("safari-web-extension://1234-abcd/frame.js")).toBe(true);
+    const unthrown = Object.defineProperty(new DOMException(message), "stack", {
+      value: undefined,
+    });
+    expect(stoppedThrowing(unthrown)).toBe(true);
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual([]);
+    expect(previewWindow[STUDIO_PREVIEW_ERROR_KINDS]).toEqual([]);
+    expect(posted).toEqual([]);
+
+    expect(stoppedWith(page, `    at ${page}:1:1`)).toBe(false);
+    expect(stoppedWith(script, `    at wrapped (${script}:2:1)`, `    at ${page}:1:1`)).toBe(false);
+    expect(stoppedWith("")).toBe(false);
+    expect(stoppedWith(`${page}?from=${script}`)).toBe(false);
+    // A page may throw these through an extension's wrapper, and no stack says so.
+    const unreadable = Object.defineProperty({}, "stack", {
+      get: () => {
+        throw new Error("unreadable");
+      },
+    });
+    const unplaced = [
+      "no data",
+      "",
+      { message: "no data" },
+      { stack: [`${script}:1:1`] },
+      unreadable,
+    ];
+    for (const thrown of unplaced) expect(stoppedThrowing(thrown)).toBe(false);
+    expect(previewWindow[STUDIO_PREVIEW_ERRORS]).toEqual(Array(9).fill(message));
+    expect(posted).toHaveLength(9);
   });
 
   it("serves a later scene's image lazy, and captures every image eager under a capture-mode mark", async () => {
@@ -2736,6 +2805,82 @@ describe("hf-proxy negotiation and media codec map injection (U3)", () => {
       );
       expect(res.status).toBe(502);
       expect(await res.text()).toBe("ffmpeg exited with code 1");
+    });
+
+    // fails without the fix: a write the system refused was answered "proxy transcode failed", its code dropped.
+    it.each([
+      [
+        "the clip's own copy ran out of space",
+        Object.assign(new Error("ENOSPC: no space left on device, write '/Users/me/clip.mp4'"), {
+          code: "ENOSPC",
+          syscall: "write",
+        }),
+        "proxy transcode failed: ENOSPC (write)",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran out of space",
+        new FakeProxyTranscodeError(
+          "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+          228,
+          "",
+        ),
+        "ffmpeg exited with code 228: Error writing trailer: No space left on device",
+        "disk_full",
+      ],
+      [
+        "ffmpeg ran past a Mac's quota",
+        new FakeProxyTranscodeError("ffmpeg exited with code 187: Disc quota exceeded", 187, ""),
+        "ffmpeg exited with code 187: Disc quota exceeded",
+        "disk_full",
+      ],
+      [
+        "the clip's own copy ran past a quota",
+        Object.assign(new Error("Unknown system error -122, write"), {
+          code: "Unknown system error -122",
+          errno: -constants.errno.EDQUOT,
+          syscall: "write",
+        }),
+        "proxy transcode failed: EDQUOT (write)",
+        "disk_full",
+      ],
+      [
+        "a program that did not start",
+        Object.assign(new Error("spawn /Users/me/bin/tool ENOENT"), {
+          code: "ENOENT",
+          errno: -2,
+          syscall: "spawn /Users/me/bin/tool",
+        }),
+        "proxy transcode failed: ENOENT (spawn)",
+        null,
+      ],
+      [
+        "a folder that can't be written",
+        Object.assign(new Error("EACCES: permission denied, open '/Users/me/x'"), {
+          code: "EACCES",
+          syscall: "open",
+        }),
+        "proxy transcode failed: EACCES (open)",
+        null,
+      ],
+      ["a plain error", new Error("boom /Users/me/x"), "proxy transcode failed", null],
+    ])("a failed copy says why, without a path: %s", async (_name, error, text, word) => {
+      const projectDir = createProjectDir();
+      writeFileSync(join(projectDir, "clip.mp4"), "original-hevc-bytes");
+      const { registerPreviewRoutes: register } = await loadPreviewModule({
+        resolveProxyImpl: async () => {
+          throw error;
+        },
+      });
+      const app = new Hono();
+      register(app, createAdapter(projectDir));
+
+      const res = await app.request(
+        "http://localhost/projects/demo/preview/clip.mp4?hf-proxy=h264",
+      );
+      expect(res.status).toBe(502);
+      expect(await res.text()).toBe(text);
+      expect(res.headers.get("X-HF-Copy-Error")).toBe(word);
     });
 
     it("maps a full proxy queue to a retryable 503", async () => {

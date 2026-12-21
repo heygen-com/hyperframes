@@ -59,7 +59,7 @@ describe("withCliWrites", () => {
   it("leaves the writes to an open agent turn", async () => {
     const dir = await project();
     const now = Date.now();
-    writeTurn(dir, {
+    await writeTurn(dir, {
       via: "direct",
       id: "00000000-0000-4000-8000-000000000001",
       who: { kind: "agent", name: "claude" },

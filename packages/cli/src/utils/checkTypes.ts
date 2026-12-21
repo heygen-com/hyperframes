@@ -346,8 +346,13 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
-  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
+  stageLook?(
+    captureOnceColourIsRead: () => Promise<string>,
+    onlyStage?: boolean,
+  ): Promise<StageLook>;
 }
+
+export type StageLook = "stage" | "plain" | "content";
 
 export interface CheckScreenshot {
   time: number;
@@ -404,7 +409,14 @@ export interface CraftFinding extends CheckFinding {
   floorPx?: number;
   until?: number;
   measured?: { time: number; opacity: number | null; heightPx: number | null }[];
-  elements?: { selector: string; text: string; fontPx: number; time: number; seconds: number }[];
+  elements?: {
+    selector: string;
+    text: string;
+    fontPx?: number;
+    time: number;
+    seconds: number;
+    words?: number;
+  }[];
 }
 
 export interface CraftResult {

@@ -7,6 +7,7 @@ export const GENERATED_CATALOG_PATHS = [
   "docs/public/catalog",
   "docs/public/catalog-index.json",
   "docs/snippets/catalog-gallery-data.mdx",
+  "docs/snippets/catalog-list.mdx",
   "docs/docs.json",
 ];
 
