@@ -16,6 +16,9 @@ on:
       - packages/studio-server/src/history/historyCache.ts
       - packages/studio-server/src/history/ownerLock.ts
       - packages/studio-server/src/history/projectHistory.ts
+      - packages/studio-server/src/history/heldElsewhere.ts
+      - packages/studio-server/src/routes/history.ts
+      - packages/cli/src/server/studioKeyGate.ts
       - .github/workflows/history-handover.yml
 
 permissions:
