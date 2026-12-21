@@ -987,19 +987,23 @@ async function frameAt(driver: CheckAuditDriver, time: number, scope?: string): 
 }
 
 async function craftFrameChanges(driver: CheckAuditDriver, times: number[]): Promise<number[]> {
-  const first = await frameAt(driver, times[0]!);
-  let reference = first;
   const changes: number[] = [];
-  for (const time of times.slice(1)) {
-    const capture = await frameAt(driver, time);
-    if (await driver.framesDiffer(reference, capture)) {
-      changes.push(time);
-      reference = capture;
+  let reference: string | undefined;
+  // Replay small batches to exclude transient repaints without retaining a film of screenshots.
+  for (let i = 0; i < times.length; i += 4) {
+    const batch = new Map<number, string>();
+    for (const time of times.slice(i, i + 4)) batch.set(time, await frameAt(driver, time));
+    for (const [time, capture] of batch) {
+      const replay = await frameAt(driver, time);
+      if (await driver.framesDiffer(capture, replay)) continue;
+      if (reference === undefined) reference = capture;
+      else if (await driver.framesDiffer(reference, capture)) {
+        changes.push(time);
+        reference = capture;
+      }
     }
   }
-  // Revisit the first frame on every run. Wall-clock repaints cannot prove timeline motion.
-  const again = await frameAt(driver, times[0]!);
-  return (await driver.framesDiffer(first, again)) ? [] : changes;
+  return changes;
 }
 
 async function withFrameMotion(

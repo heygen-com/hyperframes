@@ -155,19 +155,6 @@ export function detectFilmSilent(duration: number, soundSources: number | null):
 
 // ---------- dead_stretch ----------
 
-function holdProbeTimes(frames: CraftFrame[], end: number): number[] {
-  const times: number[] = [];
-  let next = frames[0]!.time;
-  for (const { time } of frames) {
-    if (time > end) break;
-    if (time < next) continue;
-    times.push(time);
-    next = time + 0.5;
-  }
-  if (times.at(-1) !== end) times.push(end);
-  return times;
-}
-
 function signatureRunEnd(frames: CraftFrame[], first: CraftFrame, index: number): number {
   while (index < frames.length) {
     const next = frames[index]!;
@@ -194,7 +181,10 @@ export async function detectDeadStretches(
     const end = Math.min(frames[index - 1]!.time, endCardStart);
     if (end - first.time <= T.deadStretchSec) continue;
 
-    const times = holdProbeTimes(frames.slice(from, index), end);
+    const times = frames
+      .slice(from, index)
+      .filter((frame) => frame.time <= end)
+      .map((frame) => frame.time);
     const changes = await frameChanges?.(times);
     let start = first.time;
     for (const time of [...(changes ?? []), end]) {

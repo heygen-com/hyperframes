@@ -3908,6 +3908,7 @@ describe("check pipeline", () => {
           [4.5, 9],
         ],
       },
+      { duration: 9, cuts: [2.75], holds: [[2.75, 6]] },
       { duration: 9, cuts: [2], holds: [[2, 6]] },
       { duration: 12, cuts: [2, 6], holds: [[2, 6]] },
     ])("keeps real holds around pixel-only cuts at $cuts s", async ({ duration, cuts, holds }) => {
@@ -3933,6 +3934,28 @@ describe("check pipeline", () => {
       );
       expect(report.craft.findings).toContainEqual(
         expect.objectContaining({ code: "dead_stretch" }),
+      );
+    });
+
+    it("ignores a transient repaint midway through a still", async () => {
+      let at = 0;
+      let flashed = false;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => {
+            if (at !== 3 || flashed) return "still";
+            flashed = true;
+            return "flash";
+          },
+        }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch", time: 0, until: 6 }),
       );
     });
 
