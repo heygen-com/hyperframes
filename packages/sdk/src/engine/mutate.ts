@@ -823,7 +823,7 @@ function handleRemoveElement(
  */
 function collectDocumentHfIds(document: Document): Set<string> {
   const assigned = new Set<string>();
-  for (const el of Array.from(document.querySelectorAll("[data-hf-id]"))) {
+  for (const el of querySelectorAllDeep(document, "[data-hf-id]")) {
     const id = el.getAttribute("data-hf-id");
     if (id) assigned.add(id);
   }

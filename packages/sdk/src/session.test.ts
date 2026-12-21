@@ -335,6 +335,21 @@ describe("override-set replay on open", () => {
     expect(opened.serialize()).toContain(`data-hf-id="${id}"`);
   });
 
+  it("keeps identical clips in a template independently editable", async () => {
+    const clip = '<video src="a.mp4" data-start="0" data-duration="6"></video>';
+    const comp = await openComposition(
+      `<template><div data-hf-id="s" data-composition-id="s1">${clip}</div></template>`,
+    );
+    const first = comp.addElement("s", 1, clip);
+    const second = comp.addElement("s", 1, clip);
+    expect(first).not.toBe("");
+    expect(second).not.toBe(first);
+    comp.removeElement(second);
+    const reopened = await openComposition(comp.serialize());
+    expect(reopened.getElement(first)?.id).toBe(first);
+    expect(reopened.getElement(second)).toBeFalsy();
+  });
+
   // Undo reads the group on its own, outside its drawing, so its title still holds the marks when it is saved.
   it("opens again after a group with a title is deleted and put back", async () => {
     const titled =
