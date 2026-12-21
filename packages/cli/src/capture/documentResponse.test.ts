@@ -112,12 +112,15 @@ it("keeps an abort retryable when another navigation supersedes it", async () =>
   ).rejects.toThrow("net::ERR_ABORTED");
 });
 
-it("preserves a browser timeout after file headers", async () => {
+it.each([
+  "Navigation timeout of 30000 ms exceeded",
+  "net::ERR_CONNECTION_RESET at https://example.com/net::ERR_ABORTED",
+])("preserves %s after file headers", async (message) => {
   const { respond, run } = browser();
   await expect(
     run(async () => {
       respond("https://example.com/file", "application/pdf");
-      throw new Error("Navigation timeout of 30000 ms exceeded");
+      throw new Error(message);
     }),
-  ).rejects.toThrow("Navigation timeout");
+  ).rejects.toThrow(message);
 });

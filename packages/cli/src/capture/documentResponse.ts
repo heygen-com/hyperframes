@@ -8,7 +8,7 @@ function isFile(response: HTTPResponse): boolean {
 
 async function abortedResponse(page: Page, request: HTTPRequest, error: unknown) {
   const response = request.response();
-  if (!String(error).includes("net::ERR_ABORTED")) return null;
+  if (!(error instanceof Error) || !/^net::ERR_ABORTED(?:\s|$)/.test(error.message)) return null;
   if (response) return response;
   // Puppeteer can deliver the download headers just after goto rejects.
   return page.waitForResponse((r) => r.request() === request, { timeout: 500 }).catch(() => null);
