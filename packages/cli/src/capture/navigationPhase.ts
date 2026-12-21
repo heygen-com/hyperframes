@@ -44,15 +44,24 @@ export interface NavigationPhaseInput {
 async function navigatePage(context: NavigationPhaseInput) {
   let navigation;
   try {
-    navigation = await navigateWebsite(
-      context.page1,
-      () => navigateForCapture(context.page1, context.url, context.timeout),
-      () => {
-        context.phase("navigation", "degraded", "non-html");
-        throw new Error(
-          "This address returned a PDF, image or video. Give capture a web page URL.",
-        );
+    const page = context.page1;
+    navigation = await navigateForCapture(
+      {
+        setCacheEnabled: (enabled) => page.setCacheEnabled(enabled),
+        goto: (url, options) =>
+          navigateWebsite(
+            page,
+            () => page.goto(url, options),
+            () => {
+              context.phase("navigation", "degraded", "non-html");
+              throw new Error(
+                "This address returned a PDF, image or video. Give capture a web page URL.",
+              );
+            },
+          ),
       },
+      context.url,
+      context.timeout,
     );
   } catch (err) {
     if (isNavigationTimeoutError(err)) {

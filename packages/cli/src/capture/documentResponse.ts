@@ -13,27 +13,29 @@ async function abortedResponse(page: Page, request: HTTPRequest, error: unknown)
   return page.waitForResponse((r) => r.request() === request, { timeout: 500 }).catch(() => null);
 }
 
-export async function navigateWebsite<T>(
+export async function navigateWebsite(
   page: Page,
-  navigate: () => Promise<T>,
+  navigate: () => Promise<HTTPResponse | null>,
   onFile: () => never,
-): Promise<T> {
+): Promise<HTTPResponse | null> {
   let document: HTTPRequest | undefined;
+  let superseded = false;
   const start = (request: HTTPRequest) => {
-    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) document = request;
+    if (!request.isNavigationRequest() || request.frame() !== page.mainFrame()) return;
+    if (document && !request.redirectChain().includes(document)) superseded = true;
+    document = request;
   };
   page.on("request", start);
-  let result: T;
+  let result: HTTPResponse | null;
   try {
     result = await navigate();
   } catch (error) {
-    const response = document && (await abortedResponse(page, document, error));
+    const response = !superseded && document && (await abortedResponse(page, document, error));
     if (response && isFile(response)) onFile();
     throw error;
   } finally {
     page.off("request", start);
   }
-  const response = document?.response();
-  if (response && isFile(response)) onFile();
+  if (result && isFile(result)) onFile();
   return result;
 }

@@ -1,14 +1,16 @@
 import { EventEmitter } from "node:events";
-import type { Page } from "puppeteer-core";
+import type { HTTPResponse, Page } from "puppeteer-core";
 import { expect, it } from "vitest";
 import { navigateWebsite } from "./documentResponse.js";
 
 function browser() {
   const frame = {};
   const page = Object.assign(new EventEmitter(), { mainFrame: () => frame });
+  let redirect: unknown;
   function respond(url: string, mime: string, status = 200, main = true, navigation = true) {
     const request = {
       url: () => url,
+      redirectChain: () => (redirect ? [redirect] : []),
       frame: () => (main ? frame : {}),
       isNavigationRequest: () => navigation,
       response: () => ({
@@ -18,8 +20,10 @@ function browser() {
       }),
     };
     page.emit("request", request);
+    redirect = status === 302 ? request : undefined;
+    return request.response() as unknown as HTTPResponse;
   }
-  const run = (visit: () => Promise<string>) =>
+  const run = (visit: () => Promise<HTTPResponse>) =>
     navigateWebsite(page as unknown as Page, visit, () => {
       throw new Error("non-html");
     });
@@ -35,9 +39,9 @@ it.each([
   await expect(
     run(async () => {
       respond("https://site.example/", "text/html", 302);
-      respond(url, mime);
+      const response = respond(url, mime);
       if (abort) throw new Error("net::ERR_ABORTED");
-      return "ok";
+      return response;
     }),
   ).rejects.toThrow("non-html");
   expect(page.listenerCount("response")).toBe(0);
@@ -64,12 +68,12 @@ it("ignores embedded PDFs, image requests and a previous attempt", async () => {
   await expect(
     run(async () => {
       respond("https://example.com/first", "image/jpeg");
-      respond("https://example.com/retry", "text/html");
+      const response = respond("https://example.com/retry", "text/html");
       respond("https://example.com/frame", "application/pdf", 200, false);
       respond("https://example.com/photo", "image/png", 200, true, false);
-      return "ok";
+      return response;
     }),
-  ).resolves.toBe("ok");
+  ).resolves.toBeDefined();
 });
 
 it("reads a delayed download response only for the aborted request", async () => {
@@ -94,4 +98,15 @@ it("reads a delayed download response only for the aborted request", async () =>
       throw new Error("net::ERR_ABORTED");
     }),
   ).rejects.toThrow("non-html");
+});
+
+it("keeps an abort retryable when another navigation supersedes it", async () => {
+  const { respond, run } = browser();
+  await expect(
+    run(async () => {
+      respond("https://example.com/first", "");
+      respond("https://example.com/other", "application/pdf");
+      throw new Error("net::ERR_ABORTED");
+    }),
+  ).rejects.toThrow("net::ERR_ABORTED");
 });
