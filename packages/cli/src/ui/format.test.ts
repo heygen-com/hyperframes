@@ -7,6 +7,7 @@ import {
   formatRenderPipelineDetail,
   formatRenderSummaryDetail,
   formatScreenshotFallbackHint,
+  formatSizeOverLimit,
   resolvePrintedCaptureMode,
 } from "./format.js";
 
@@ -196,6 +197,26 @@ describe("formatBytes", () => {
     expect(formatBytes(1536)).toBe("1.5 KB");
     expect(formatBytes(1_048_575)).toBe("1.0 MB");
     expect(formatBytes(1_048_576)).toBe("1.0 MB");
+    expect(formatBytes(1023 * 1024 ** 2)).toBe("1023.0 MB");
+    expect(formatBytes(1024 ** 3 - 1)).toBe("1.0 GB");
+    expect(formatBytes(1024 ** 3)).toBe("1.0 GB");
+    expect(formatBytes(2.5 * 1024 ** 3)).toBe("2.5 GB");
+  });
+});
+
+describe("formatSizeOverLimit", () => {
+  it("prints both in GB when they differ there", () => {
+    expect(formatSizeOverLimit(2.5 * 1024 ** 3, 2 ** 31)).toEqual({
+      size: "2.5 GB",
+      limit: "2.0 GB",
+    });
+  });
+
+  it("prints both in MB when GB would show the same text", () => {
+    expect(formatSizeOverLimit(2049 * 1024 ** 2, 2048 * 1024 ** 2)).toEqual({
+      size: "2049.0 MB",
+      limit: "2048.0 MB",
+    });
   });
 });
 

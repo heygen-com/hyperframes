@@ -1,11 +1,12 @@
 import { useCallback, useRef } from "react";
 import type { TimelineElement } from "../player";
 import { toAuthoredStart } from "../player/store/timelineElement";
-import { buildPatchTarget } from "../utils/timelineElementSplit";
+import { requirePatchTarget } from "../utils/timelineElementSplit";
 import { buildProjectApiPath } from "../utils/projectRouting";
 import { markStudioWriteToken } from "../utils/studioFileVersion";
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import type { RecordEditInput } from "../utils/studioFileHistory";
+import { openStudioEdit } from "../utils/studioPendingEdits";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { heldFileWordsOf, withStatus } from "../utils/studioSaveDiagnostics";
 
@@ -52,8 +53,7 @@ export async function requestFreezeFrame(input: {
   element: TimelineElement;
   playhead: number;
 }): Promise<FreezeFrameResponse> {
-  const target = buildPatchTarget(input.element);
-  if (!target) throw new Error("This clip has no id to freeze it by");
+  const target = requirePatchTarget(input.element);
   const expectedVersion = await readVersion(input.projectId, input.path);
   const transactionToken = `freeze:${crypto.randomUUID()}`;
   markStudioWriteToken(transactionToken);
@@ -98,30 +98,35 @@ export function useFreezeFrame(options: UseFreezeFrameOptions) {
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  return useCallback(async (element: TimelineElement, playhead: number) => {
-    const opts = optionsRef.current;
-    if (opts.isRecordingRef?.current) {
-      opts.showToast("Cannot edit timeline while recording", "error");
-      return;
-    }
-    const projectId = opts.projectId;
-    if (!projectId) return;
-    const path = element.sourceFile || opts.activeCompPath || "index.html";
-    try {
-      await serializeStudioFileMutations(opts.writeProjectFile, [path], async () => {
-        const result = await requestFreezeFrame({ projectId, path, element, playhead });
-        await opts.recordEdit({
-          label: "Freeze frame",
-          files: { [path]: { before: result.before, after: result.after } },
-          created: [result.stillPath],
-        });
-        opts.observeProjectFileVersion?.(path, result.version);
-      });
-      opts.forceReloadSdkSession?.();
-      opts.reloadPreview();
-      opts.showToast(`Froze a 2 s still at ${playhead.toFixed(2)}s`, "info");
-    } catch (error) {
-      opts.showToast(error instanceof Error ? error.message : "Freeze frame failed", "error");
-    }
-  }, []);
+  return useCallback(
+    async (element: TimelineElement, playhead: number) =>
+      openStudioEdit(async (editIds) => {
+        const opts = optionsRef.current;
+        if (opts.isRecordingRef?.current) {
+          opts.showToast("Cannot edit timeline while recording", "error");
+          return;
+        }
+        const projectId = opts.projectId;
+        if (!projectId) return;
+        const path = element.sourceFile || opts.activeCompPath || "index.html";
+        try {
+          await serializeStudioFileMutations(opts.writeProjectFile, [path], async () => {
+            const result = await requestFreezeFrame({ projectId, path, element, playhead });
+            await opts.recordEdit({
+              label: "Freeze frame",
+              files: { [path]: { before: result.before, after: result.after } },
+              created: [result.stillPath],
+              editIds,
+            });
+            opts.observeProjectFileVersion?.(path, result.version);
+          });
+          opts.forceReloadSdkSession?.();
+          opts.reloadPreview();
+          opts.showToast(`Froze a 2 s still at ${playhead.toFixed(2)}s`, "info");
+        } catch (error) {
+          opts.showToast(error instanceof Error ? error.message : "Freeze frame failed", "error");
+        }
+      }),
+    [],
+  );
 }

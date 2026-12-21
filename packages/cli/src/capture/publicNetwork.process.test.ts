@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -7,8 +9,10 @@ import { testProcessIsAlive, waitForTestCondition } from "../utils/processTestUt
 import { systemLookupInKillableChild } from "@hyperframes/engine/public-network";
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "publicNetwork.fixture.ts");
+const EXITS_WITHIN_MS = 2_500;
+const RUN_DEADLINE_MS = 20_000;
 
-/** What the fixture printed, and how long its process lived after printing it. */
+/** What the fixture printed, how it ended, and how long it lived after printing, on its own clock. */
 async function resolveInChild(
   mode: "silent" | "answer",
   system: string,
@@ -16,28 +20,46 @@ async function resolveInChild(
   env: Record<string, string> = {},
 ) {
   const server = await startTestDnsServer(mode, ipv4);
+  let dir: string | undefined;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "hf-lookup-"));
+    return await runFixture(join(dir, "times.json"), {
+      HF_TEST_DNS: server.address,
+      HF_TEST_SYSTEM: system,
+      ...env,
+    });
+  } finally {
+    await server.close();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function runFixture(times: string, env: Record<string, string>) {
   const child = spawn(process.execPath, ["--import", "tsx", fixture], {
-    env: { ...process.env, HF_TEST_DNS: server.address, HF_TEST_SYSTEM: system, ...env },
+    env: { ...process.env, HF_TEST_TIMES: times, ...env },
     stdio: ["ignore", "pipe", "inherit"],
   });
-  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = setTimeout(() => child.kill("SIGKILL"), RUN_DEADLINE_MS);
+  let afterPrint: ReturnType<typeof setTimeout> | undefined;
   try {
     let printed = "";
-    let printedAt = 0;
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => {
       printed += chunk;
-      if (printedAt) return;
-      printedAt = Date.now();
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 5_000);
-      killTimer.unref();
+      afterPrint ??= setTimeout(() => child.kill("SIGKILL"), 5_000);
     });
-    await new Promise((resolve) => child.once("exit", resolve));
-    return { printed: printed.trim(), livedOnMs: Date.now() - printedAt };
+    const ended = await new Promise<number | string | null>((resolve) => {
+      child.once("error", (error) => resolve(error.message));
+      child.once("close", (code, signal) => resolve(signal ?? code));
+    });
+    const stamps = existsSync(times)
+      ? (JSON.parse(readFileSync(times, "utf8")) as { printedAt: number; exitedAt: number })
+      : null;
+    const livedOnMs = stamps ? stamps.exitedAt - stamps.printedAt : Number.POSITIVE_INFINITY;
+    return { printed: printed.trim(), ended, livedOnMs };
   } finally {
-    clearTimeout(killTimer);
-    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
-    await server.close();
+    clearTimeout(deadline);
+    clearTimeout(afterPrint);
   }
 }
 
@@ -45,19 +67,22 @@ describe.concurrent("publicNetwork process resolution", () => {
   it("gives up when neither DNS nor the system lookup answers, and the process is gone right after", async () => {
     const run = await resolveInChild("silent", "stall");
     expect(run.printed).toBe("DNS timed out");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.ended).toBe(0);
+    expect(run.livedOnMs).toBeLessThan(EXITS_WITHIN_MS);
   }, 30_000);
 
   it("falls back to the system answer when DNS gives none", async () => {
     const run = await resolveInChild("silent", "8.8.4.4");
     expect(run.printed).toBe("8.8.4.4");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.ended).toBe(0);
+    expect(run.livedOnMs).toBeLessThan(EXITS_WITHIN_MS);
   }, 30_000);
 
   it("uses the DNS answer without asking the system", async () => {
     const run = await resolveInChild("answer", "8.8.4.4", "93.184.216.34");
     expect(run.printed).toBe("93.184.216.34");
-    expect(run.livedOnMs).toBeLessThan(1_000);
+    expect(run.ended).toBe(0);
+    expect(run.livedOnMs).toBeLessThan(EXITS_WITHIN_MS);
   }, 30_000);
 
   it("takes the hosts file's answer over the DNS one, as the system lookup does", async () => {

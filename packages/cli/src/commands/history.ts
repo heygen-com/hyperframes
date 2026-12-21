@@ -259,6 +259,15 @@ async function turnTargets(
 type Undone = { target: HistoryListItem; undo: HistoryEntry };
 type Refused = { target: HistoryListItem; result: Extract<HistoryResult, { ok: false }> };
 
+const redone = (owner: Owner, done: Undone, who: HistoryWho) =>
+  owner.undo(done.undo.id, who).then(
+    (redo) => redo.ok,
+    (error: unknown) => {
+      if (error instanceof HistoryRefusedError) return false;
+      throw error;
+    },
+  );
+
 /** A turn is undone whole or not at all: on a conflict, the parts this run already undid are redone. */
 async function undoWhole(
   owner: Owner,
@@ -270,8 +279,10 @@ async function undoWhole(
   for (const target of targets) {
     const result = await owner.undo(target.id, who, mode);
     if (!result.ok) {
-      for (const done of undid.reverse()) await owner.undo(done.undo.id, who);
-      return { undid: [], refused: { target, result } };
+      const stillUndone: Undone[] = [];
+      for (const done of undid.reverse())
+        if (!(await redone(owner, done, who))) stillUndone.push(done);
+      return { undid: stillUndone, refused: { target, result } };
     }
     if (result.entry) undid.push({ target, undo: result.entry });
   }
@@ -306,7 +317,14 @@ async function runUndo(args: {
       const now = await owner.list();
       const newer = result.conflict.newer.map((id) => entryOf(now, id));
       const again = args.ref ? `undo ${short(target.id)}` : `undo --who ${who.name}`;
-      return print(args.json, result, conflictText(target, newer, result.conflict.files, again));
+      const stuck = undid.map(
+        (done) => `${short(done.target.id)} stays undone: ${line(done.undo)}`,
+      );
+      return print(
+        args.json,
+        { ...result, ...(undid.length && { stillUndone: undid.map((d) => publicEntry(d.undo)) }) },
+        [conflictText(target, newer, result.conflict.files, again), ...stuck].join("\n"),
+      );
     }
     print(
       args.json,

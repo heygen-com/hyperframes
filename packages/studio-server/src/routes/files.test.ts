@@ -2947,6 +2947,407 @@ tl.to("#b", { duration: 1, x: 200 }, 2);
     expect(((await res.json()) as { after: string }).after.includes("hf-hold")).toBe(held);
   });
 
+  describe("a scene written inline, with its own script", () => {
+    const SCENE = `<div id="intro" data-composition-id="intro" data-start="1" data-duration="4"><p class="title">T</p><script>
+const tlIntro = gsap.timeline({ paused: true });
+tlIntro.to(".title", { opacity: 1, duration: 1 }, 0.5);
+window.__timelines["intro"] = tlIntro;
+</script></div>`;
+    const ROOT = `<script>
+const tl = gsap.timeline({ paused: true });
+tl.to("#intro", { opacity: 1, duration: 1 }, 1);
+tl.to("#card", { opacity: 1, duration: 1 }, 2);
+window.__timelines["main"] = tl;
+</script>`;
+    const retime = async (script: string, mutations: unknown[]) => {
+      const dir = createProjectDir();
+      writeHtml(
+        dir,
+        "index.html",
+        `<!DOCTYPE html><html><body><div id="root" data-composition-id="main" data-start="0" data-duration="9">${SCENE}<div id="card" data-start="2" data-duration="3"></div></div>${script}</body></html>`,
+      );
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(dir));
+      const res = await postGsapMutationBatch(app, "index.html", { mutations });
+      const body = (await res.json()) as {
+        mutated: boolean;
+        mutationChanges: boolean[];
+        scriptText: string | null;
+      };
+      const tweens = readFileSync(join(dir, "index.html"), "utf-8").match(/tl\w*\.to\(.*\)/g);
+      return { ...body, tweens };
+    };
+    const inner = 'tlIntro.to(".title", { opacity: 1, duration: 1 }, 0.5)';
+    const shift = (targetSelector: string, delta: number) => ({
+      type: "shift-positions",
+      targetSelector,
+      delta,
+    });
+
+    it.each([
+      shift("#intro", 2),
+      {
+        type: "scale-positions",
+        targetSelector: "#intro",
+        oldStart: 1,
+        oldDuration: 4,
+        newStart: 1,
+        newDuration: 2,
+      },
+    ])("keeps its animations at their times in the scene: $type", async (mutation) => {
+      const { mutated, tweens } = await retime("", [mutation]);
+      expect(mutated).toBe(false);
+      expect(tweens).toEqual([inner]);
+    });
+
+    it("moves with the film's animations of it", async () => {
+      const { tweens, scriptText } = await retime(ROOT, [shift("#intro", 2)]);
+      expect(tweens).toEqual([
+        inner,
+        'tl.to("#intro", { opacity: 1, duration: 1 }, 3)',
+        'tl.to("#card", { opacity: 1, duration: 1 }, 2)',
+      ]);
+      expect(scriptText).toContain('window.__timelines["main"]');
+    });
+
+    it("does not keep a clip beside it from moving its own", async () => {
+      const { tweens, mutationChanges } = await retime(ROOT, [
+        shift("#card", 1),
+        shift(".title", 0.25),
+        shift("#card", 1),
+      ]);
+      expect(tweens).toEqual([
+        'tlIntro.to(".title", { opacity: 1, duration: 1 }, 0.75)',
+        'tl.to("#intro", { opacity: 1, duration: 1 }, 1)',
+        'tl.to("#card", { opacity: 1, duration: 1 }, 4)',
+      ]);
+      expect(mutationChanges).toEqual([true, true, true]);
+    });
+
+    const retimeIn = async (html: string, mutation: unknown) => {
+      const dir = createProjectDir();
+      writeHtml(dir, "index.html", `<!DOCTYPE html><html>${html}</html>`);
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(dir));
+      await postGsapMutationBatch(app, "index.html", { mutations: [mutation] });
+      return readFileSync(join(dir, "index.html"), "utf-8").match(/t[lAB]\.to\("#card"[^)]*\)/g);
+    };
+    const card = '<div id="card" data-start="2" data-duration="3"></div>';
+
+    it("moves a clip in the film's script and in its scene's", async () => {
+      const film = '<script>const tA = gsap.timeline(); tA.to("#card", { x: 1 }, 22);</script>';
+      const scene = `<div data-composition-id="intro" data-start="20">${card}<script>const tB = gsap.timeline(); tB.to("#card", { y: 1 }, 2);</script></div>`;
+      const body = `<body><div data-composition-id="main" data-start="0">${scene}</div></body>`;
+      expect(await retimeIn(`<head>${film}</head>${body}`, shift("#card", 1))).toEqual([
+        'tA.to("#card", { x: 1 }, 23)',
+        'tB.to("#card", { y: 1 }, 3)',
+      ]);
+    });
+
+    it("moves a clip's animation past a nearer script that only sets how it opens", async () => {
+      const film = '<script>const tA = gsap.timeline(); tA.to("#card", { x: 1 }, 3);</script>';
+      const body = `<body><div data-composition-id="main">${card}<script>gsap.set("#card", { opacity: 0 });</script></div>${film}</body>`;
+      expect(await retimeIn(body, shift("#card", 1))).toEqual(['tA.to("#card", { x: 1 }, 4)']);
+    });
+
+    it.each([
+      [
+        "after the scene",
+        [
+          "",
+          '<script>const tA = gsap.timeline(); tA.to("#card", { x: 1, duration: 1 }, 23);</script>',
+        ],
+      ],
+      [
+        "before it",
+        [
+          '<script>const tA = gsap.timeline(); tA.to("#card", { x: 1, duration: 1 }, 23);</script>',
+          "",
+        ],
+      ],
+    ])(
+      "trims a clip of a scene in the film's own time, its script %s",
+      async (_where, [head, end]) => {
+        const scene = `<div data-composition-id="intro" data-start="20">${card}<script>const a = gsap.timeline(); a.to("#else", {}, 0);</script></div>`;
+        const tweens = await retimeIn(
+          `<head>${head}</head><body><div data-composition-id="main" data-start="0">${scene}</div>${end}</body>`,
+          {
+            type: "scale-positions",
+            targetSelector: "#card",
+            oldStart: 2,
+            oldDuration: 3,
+            newStart: 2,
+            newDuration: 1.5,
+          },
+        );
+        expect(tweens).toEqual(['tA.to("#card", { x: 1, duration: 0.5 }, 22.5)']);
+      },
+    );
+
+    const trimCard = {
+      type: "scale-positions",
+      targetSelector: "#card",
+      oldStart: 2,
+      oldDuration: 3,
+      newStart: 2,
+      newDuration: 1.5,
+    };
+    const other = '<script>const a = gsap.timeline(); a.to("#else", {}, 0);</script>';
+    const filmAt = (time: number) =>
+      `<script>const tA = gsap.timeline(); tA.to("#card", { duration: 1 }, ${time});</script>`;
+    it.each([
+      [
+        "inherits it from the wrapper that shows it",
+        `<div data-start="20" data-duration="9"><div data-composition-id="in">${card}${other}</div></div>`,
+        23,
+        'tA.to("#card", { duration: 0.5 }, 22.5)',
+      ],
+      [
+        "plays from an in-point",
+        `<div data-composition-id="in" data-start="20" data-duration="9" data-playback-start="1">${card}${other}</div>`,
+        22,
+        'tA.to("#card", { duration: 0.5 }, 21.5)',
+      ],
+    ])("trims in the film's time where the scene's start %s", async (_how, scene, at, tween) => {
+      const body = `<body><div data-composition-id="main" data-start="0">${scene}</div>${filmAt(at)}</body>`;
+      expect(await retimeIn(body, trimCard)).toEqual([tween]);
+    });
+
+    describe("a scene written twice, with one id for both clips", () => {
+      const twin = (name: string, at: number) => {
+        const clip = `<div id="card" data-hf-id="hf-${name}" data-start="2" data-duration="3"></div>`;
+        const script = `<script>const t${name} = gsap.timeline(); t${name}.to("#card", { x: 1 }, 2);</script>`;
+        return { clip, script, div: `<div data-composition-id="${name}" data-start="${at}">` };
+      };
+      const [a, b] = [twin("A", 0), twin("B", 5)];
+      it.each([
+        ["in the page", `${a.div}${a.clip}${a.script}</div>${b.div}${b.clip}${b.script}</div>`],
+        [
+          "in templates",
+          `<template>${a.div}${a.clip}</div>${a.script}</template><template>${b.div}${b.clip}</div>${b.script}</template>`,
+        ],
+      ])("moves the animations of the clip that moved, %s", async (_where, scenes) => {
+        const body = `<body><div data-composition-id="main">${scenes}</div></body>`;
+        const tweens = (first: number, second: number) => [
+          `tA.to("#card", { x: 1 }, ${first})`,
+          `tB.to("#card", { x: 1 }, ${second})`,
+        ];
+        const moved = { ...shift("#card", 1) };
+        expect(await retimeIn(body, moved)).toEqual(tweens(3, 2));
+        expect(await retimeIn(body, { ...moved, hfId: "hf-A" })).toEqual(tweens(3, 2));
+        expect(await retimeIn(body, { ...moved, hfId: "hf-B" })).toEqual(tweens(2, 3));
+      });
+    });
+
+    describe("two scenes that each hold a #card", () => {
+      const scene = (name: string) =>
+        `<div data-composition-id="${name}" data-start="0"><div id="card" data-hf-id="hf-${name}" data-start="2"><p class="${name}"></p></div><script>const t${name} = gsap.timeline(); t${name}.to("#card p", { x: 1 }, 2);</script></div>`;
+      const film = `<div data-composition-id="main">${scene("A")}${scene("B")}</div><div id="other" data-hf-id="hf-other" data-start="2"></div><script>const tl = gsap.timeline(); tl.to(".A", { y: 1 }, 2); tl.to("#other", { y: 1 }, 2);</script>`;
+      const times = async (html: string, hfId: string) => {
+        const dir = createProjectDir();
+        writeHtml(dir, "index.html", html);
+        const app = new Hono();
+        registerFileRoutes(app, createAdapter(dir));
+        const mutations = [{ ...shift("#card", 1), hfId }];
+        await postGsapMutationBatch(app, "index.html", { mutations });
+        const saved = readFileSync(join(dir, "index.html"), "utf-8");
+        return Array.from(saved.matchAll(/\}, (\d)\);/g), ([, time]) => Number(time));
+      };
+      // In file order: scene A's own, scene B's own, the film's of scene A's child, the film's of #other.
+      it.each([
+        ["the first", "hf-A", [3, 2, 3, 2]],
+        ["the second", "hf-B", [2, 3, 2, 2]],
+        ["the one an outdated id now names", "hf-other", [2, 2, 2, 3]],
+      ])("moves what is inside %s, with or without an html tag", async (_which, hfId, expected) => {
+        expect(await times(film, hfId)).toEqual(expected);
+        expect(await times(`<!DOCTYPE html><html><body>${film}</body></html>`, hfId)).toEqual(
+          expected,
+        );
+      });
+    });
+
+    describe("a scene whose script sits beside it, as the docs write one", () => {
+      const scene = `<div id="intro" data-composition-id="intro" data-start="20" data-duration="9">${card}</div>`;
+      const own = (key: string) =>
+        `<script>const tB = gsap.timeline(); tB.to("#card", { duration: 1 }, 2.5); window.__timelines${key} = tB;</script>`;
+      const film = `<script>const tA = gsap.timeline(); tA.to("#card", { duration: 1 }, 23); window.__timelines["main"] = tA;</script>`;
+      const page = (body: string) =>
+        `<body><div data-composition-id="main" data-start="0">${body}</div></body>`;
+      const after = (a: string, z: string) => a + z;
+      const before = (a: string, z: string) => z + a;
+      it.each([
+        ["after", '["intro"]', after],
+        ["before", '["intro"]', before],
+        ["after", ".intro", after],
+        ["before", ".intro", before],
+      ])(
+        "is timed from the scene's start, the film's script %s it, as %s",
+        async (_at, key, join) => {
+          const html = page(scene + join(own(key), film));
+          expect((await retimeIn(html, trimCard))?.sort()).toEqual([
+            'tA.to("#card", { duration: 0.5 }, 22.5)',
+            'tB.to("#card", { duration: 0.5 }, 2.25)',
+          ]);
+          expect((await retimeIn(html, shift("#intro", 2)))?.sort()).toEqual([
+            'tA.to("#card", { duration: 1 }, 23)',
+            'tB.to("#card", { duration: 1 }, 2.5)',
+          ]);
+        },
+      );
+
+      it("keeps a trim's own times in a script that registers the film and the scene", async () => {
+        const both = own('["intro"]').replace(
+          "</script>",
+          ' window.__timelines["main"] = tl;</script>',
+        );
+        expect(await retimeIn(page(scene + both + other), trimCard)).toEqual([
+          'tB.to("#card", { duration: 0.5 }, 2.25)',
+        ]);
+      });
+    });
+
+    it("moves one copy of a scene pasted with its ids, the one the timing save edits", async () => {
+      const copy = (name: string) =>
+        `<div data-composition-id="${name}"><div id="card" data-hf-id="hf-d" data-start="2"></div><script>const t${name} = gsap.timeline(); t${name}.to("#card", { x: 1 }, 2);</script></div>`;
+      const body = `<body><div data-composition-id="main">${copy("A")}${copy("B")}</div></body>`;
+      expect(await retimeIn(body, { ...shift("#card", 1), hfId: "hf-d" })).toEqual([
+        'tA.to("#card", { x: 1 }, 3)',
+        'tB.to("#card", { x: 1 }, 2)',
+      ]);
+    });
+
+    it("moves the film's own clip where a scene reuses its id", async () => {
+      const scene = `<div data-composition-id="in"><div id="card" data-hf-id="hf-in" data-start="1"></div>${other}</div>`;
+      const clip = '<div id="card" data-hf-id="hf-film" data-start="2"></div>';
+      const body = `<body><div data-composition-id="main">${scene}${clip}</div>${filmAt(3)}</body>`;
+      expect(await retimeIn(body, { ...shift("#card", 1), hfId: "hf-film" })).toEqual([
+        'tA.to("#card", { duration: 1 }, 4)',
+      ]);
+    });
+
+    it("counts the film from its root, which need not come first", async () => {
+      const first = `<div data-composition-id="p" data-start="20">${other}</div>`;
+      const body = `<body>${first}<div data-composition-id="main" data-root="true" data-start="0">${card}</div>${filmAt(3)}</body>`;
+      expect(await retimeIn(body, trimCard)).toEqual(['tA.to("#card", { duration: 0.5 }, 2.5)']);
+    });
+
+    it("leaves the film's script on a trim where a scene's start is not written as a number", async () => {
+      const scene = `<div data-composition-id="in" data-start="x">${card}${filmAt(2).replaceAll("tA", "tB")}</div>`;
+      const body = `<body><div data-composition-id="main" data-start="0"><video id="x" data-start="0"></video>${scene}</div>${filmAt(23)}</body>`;
+      expect(await retimeIn(body, trimCard)).toEqual([
+        'tB.to("#card", { duration: 0.5 }, 2)',
+        'tA.to("#card", { duration: 1 }, 23)',
+      ]);
+    });
+
+    it("answers a name that is no valid selector as before", async () => {
+      const { mutated, tweens } = await retime("", [shift("#a:::b", 1)]);
+      expect([mutated, tweens]).toEqual([false, [inner]]);
+    });
+
+    const FILM = `<script>
+const tl = gsap.timeline({ paused: true });
+tl.to("#card", { opacity: 1, duration: 1 }, 2);
+tl.to(".title", { x: 1, duration: 1 }, 3);
+</script>`;
+    it.each([
+      ["a helper that calls set", "<script>new Map().set(1, 2);</script>"],
+      ["data that mentions set", '<script type="application/json">{"a":".set("}</script>'],
+      [
+        "another timeline",
+        '<script>const a = gsap.timeline(); a.to("#else", { x: 1 }, 0);</script>',
+      ],
+    ])("finds the film's script past %s beside the clip", async (_name, helper) => {
+      const dir = createProjectDir();
+      writeHtml(
+        dir,
+        "index.html",
+        `<!DOCTYPE html><html><body><div data-composition-id="main"><div id="card" data-start="2" data-duration="3"></div>${helper}</div>${FILM}</body></html>`,
+      );
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(dir));
+      await postGsapMutationBatch(app, "index.html", { mutations: [shift("#card", 1)] });
+      expect(readFileSync(join(dir, "index.html"), "utf-8")).toContain(
+        'tl.to("#card", { opacity: 1, duration: 1 }, 3)',
+      );
+    });
+
+    it.each([
+      ["only sets a camera", "cam.position.set(0, 0, 5);"],
+      ["times another element", 'const a = gsap.timeline(); a.to("#else", { x: 1 }, 0);'],
+    ])("moves the film's animations of a clip in a scene whose script %s", async (_name, own) => {
+      const dir = createProjectDir();
+      writeHtml(
+        dir,
+        "index.html",
+        `<!DOCTYPE html><html><head>${FILM}</head><body><div data-composition-id="main"><div data-composition-id="intro" data-start="0"><p class="title" data-start="3">T</p><script>${own}</script></div></div></body></html>`,
+      );
+      const app = new Hono();
+      registerFileRoutes(app, createAdapter(dir));
+      await postGsapMutationBatch(app, "index.html", { mutations: [shift(".title", 1)] });
+      expect(readFileSync(join(dir, "index.html"), "utf-8")).toContain(
+        'tl.to(".title", { x: 1, duration: 1 }, 4)',
+      );
+    });
+
+    it("returns no script when two of them changed, so the preview loads both", async () => {
+      const { mutated, scriptText } = await retime(ROOT, [shift("#card", 1), shift(".title", 1)]);
+      expect([mutated, scriptText]).toEqual([true, null]);
+    });
+  });
+
+  it.each([
+    [{ type: "shift-positions", delta: 2 }, '".title", { opacity: 1, duration: 1 }, 3)'],
+    [
+      { type: "scale-positions", oldStart: 1, oldDuration: 4, newStart: 1, newDuration: 2 },
+      '".title", { opacity: 1, duration: 0.5 }, 1)',
+    ],
+  ])("retimes the animations of a clip named by its data-hf-id: $type", async (edit, tween) => {
+    const dir = createProjectDir();
+    writeHtml(
+      dir,
+      "index.html",
+      `<!DOCTYPE html><html><body><div data-hf-id="hf-one" class="clip" data-start="1" data-duration="4"><p class="title">One</p></div>
+<div data-hf-id="hf-two" class="clip" data-start="1" data-duration="4"><p class="note">Two</p></div><script data-hyperframes-gsap>
+const tl = gsap.timeline({ paused: true });
+tl.to(".title", { opacity: 1, duration: 1 }, 1);
+tl.to(".note", { opacity: 1, duration: 1 }, 1);
+</script></body></html>`,
+    );
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(dir));
+    const res = await app.request("http://localhost/projects/demo/gsap-mutations/index.html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...edit, targetSelector: '[data-hf-id="hf-one"]' }),
+    });
+    const { after } = (await res.json()) as { after: string };
+    expect(after).toContain(tween);
+    expect(after).toContain('".note", { opacity: 1, duration: 1 }, 1)');
+  });
+
+  it("retimes only the first of two clips copied with one data-hf-id, as the timing save does", async () => {
+    const dir = createProjectDir();
+    writeHtml(
+      dir,
+      "index.html",
+      `<!DOCTYPE html><html><body><div data-hf-id="hf-dup" data-start="1"><p class="one">1</p></div><div data-hf-id="hf-dup" data-start="5"><p class="two">2</p></div><script>
+const tl = gsap.timeline({ paused: true });
+tl.to(".one", { opacity: 1 }, 1);
+tl.to(".two", { opacity: 1 }, 5);
+</script></body></html>`,
+    );
+    const app = new Hono();
+    registerFileRoutes(app, createAdapter(dir));
+    await postGsapMutationBatch(app, "index.html", {
+      mutations: [{ type: "shift-positions", targetSelector: '[data-hf-id="hf-dup"]', delta: 2 }],
+    });
+    expect(readFileSync(join(dir, "index.html"), "utf-8").match(/tl\.to\(.*\)/g)).toEqual([
+      'tl.to(".one", { opacity: 1 }, 3)',
+      'tl.to(".two", { opacity: 1 }, 5)',
+    ]);
+  });
+
   it("shift-positions-batch equals sequential single shifts (atomic multi-clip)", async () => {
     const TWO_TWEENS = `<!DOCTYPE html><html><body><script data-hyperframes-gsap>
 const tl = gsap.timeline({ paused: true });

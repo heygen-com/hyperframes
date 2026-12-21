@@ -29,12 +29,14 @@ import {
   parseLayoutIssue,
   samplingBrowserCount,
   RENDER_READY_WARNING_SUFFIX,
+  createPageDriver,
 } from "./checkBrowser.js";
 import { CheckDeadline } from "./checkDeadline.js";
 import { framePixels } from "./framePixels.js";
 import { closeManagedBrowser } from "../browser/launch.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
 import type { ProjectDir } from "./project.js";
+import type { CheckAnchor } from "./checkTypes.js";
 
 const solidPng = (channel: number) =>
   encodePng(
@@ -494,7 +496,7 @@ it("takes no contrast screenshot at a sample with no text to measure", async () 
 
   await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -528,7 +530,7 @@ it("measures text on its own opaque fill without a contrast screenshot", async (
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -622,7 +624,7 @@ it("measures the contrast of the browser script's own candidates", async () => {
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -654,7 +656,7 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
 
   const result = await runBrowserCheck(
     PROJECT,
-    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
     { kind: "none" },
     runAuditGrid,
   );
@@ -663,6 +665,100 @@ it("keeps the time it sampled whatever time the page gives a contrast candidate"
   expect(new Set(result.contrastCandidates.map(({ time }) => time))).toEqual(
     new Set(result.contrastSamples),
   );
+});
+
+async function collectContrastCandidates(fixture: string): Promise<CheckAnchor[]> {
+  vi.spyOn(Date, "now").mockReturnValue(100);
+  mountCanvasFixture(fixture);
+  const root = document.querySelector("[data-composition-id]");
+  if (!root) throw new Error("Contrast fixture failed to mount");
+  vi.spyOn(root, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 360));
+  const textElements = Array.from(document.querySelectorAll("#root > div > div"));
+  textElements.forEach((element, index) => {
+    vi.spyOn(element, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(50, 50 + index * 50, 300, 40),
+    );
+  });
+  vi.spyOn(window, "getComputedStyle").mockImplementation(
+    () =>
+      ({
+        display: "block",
+        visibility: "visible",
+        opacity: "1",
+        color: "rgb(255,255,255)",
+        fill: "",
+        backgroundColor: "rgba(0,0,0,0)",
+        backgroundImage: "none",
+        fontSize: "32px",
+        fontWeight: "700",
+      }) as unknown as CSSStyleDeclaration,
+  );
+
+  // happy-dom can't decode PNGs: stub Image (sync onload) and the canvas 2D
+  // context the way the round-trip test above does, so the real contrast
+  // sampling path runs end to end.
+  class MockImage {
+    onload: (() => void) | null = null;
+    onerror: (() => void) | null = null;
+    naturalWidth = 640;
+    naturalHeight = 360;
+
+    set src(_value: string) {
+      this.onload?.();
+    }
+  }
+  vi.stubGlobal("Image", MockImage);
+  const getContextSpy = vi.spyOn(HTMLCanvasElement.prototype, "getContext") as unknown as {
+    mockReturnValue(value: CanvasRenderingContext2D): void;
+  };
+  getContextSpy.mockReturnValue({
+    drawImage() {},
+    getImageData() {
+      return { data: new Uint8ClampedArray(640 * 360 * 4).fill(255) };
+    },
+  } as unknown as CanvasRenderingContext2D);
+
+  const page = fakePage();
+  page.screenshot = vi.fn(async () => WHITE_PNG);
+  installSessionMock(page);
+
+  const result = await runBrowserCheck(
+    PROJECT,
+    { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
+    { kind: "none" },
+    runAuditGrid,
+  );
+  return result.contrastCandidates;
+}
+
+it("anchors a contrast finding at the nearest ancestor with an id", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First line</div><div>Second line</div></div></div>
+  `);
+  const selectors = received.map((candidate) => candidate.selector);
+  expect(selectors).toContain("#root > div > div:nth-of-type(1)");
+  expect(selectors).toContain("#root > div > div:nth-of-type(2)");
+});
+
+it("falls back to the body-rooted path when the id anchor is ambiguous", async () => {
+  const received = await collectContrastCandidates(`
+      <div id="root"><div><div>First A</div><div>Second A</div></div></div>
+      <div id="root"><div><div>First B</div><div>Second B</div></div></div>
+  `);
+  const selectors = received
+    .map((candidate) => candidate.selector)
+    .filter((selector) => /div:nth-of-type\([12]\)$/.test(selector));
+  expect(selectors).toHaveLength(4);
+  for (const selector of selectors) {
+    expect(selector.startsWith("#root")).toBe(false);
+    expect(document.querySelectorAll(selector)).toHaveLength(1);
+  }
+  expect(selectors.sort()).toEqual([
+    "div > div:nth-of-type(1) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(1) > div > div:nth-of-type(2)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(1)",
+    "div > div:nth-of-type(2) > div > div:nth-of-type(2)",
+  ]);
 });
 
 it.each([
@@ -702,7 +798,7 @@ it.each([
 
     const result = await runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, snapshots },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false, snapshots },
       { kind: "none" },
       runAuditGrid,
     );
@@ -737,7 +833,7 @@ it("shows the text again when its contrast screenshot fails", async () => {
   await expect(
     runBrowserCheck(
       PROJECT,
-      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true },
+      { ...DEFAULT_CHECK_OPTIONS, samples: 1, contrast: true, craft: false },
       { kind: "none" },
       runAuditGrid,
     ),
@@ -2232,12 +2328,16 @@ it("reports a GIF the page set after load, once, including one set during sampli
   delete (window as { __hfRuntimeGifs?: unknown }).__hfRuntimeGifs;
 });
 
+// A decodable 2 x 1 PNG for the fake page's screenshots.
+const CONTENT_FRAME =
+  "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4z8AAQv8BD/kD/YURmXYAAAAASUVORK5CYII=";
+
 function fakePage() {
   return Object.assign(Object.create(null), {
     on: vi.fn(),
     evaluateOnNewDocument: vi.fn(async () => undefined),
     viewport: () => ({ width: 640, height: 360 }),
-    screenshot: vi.fn(async () => "c3R1Yg=="),
+    screenshot: vi.fn(async () => CONTENT_FRAME),
     addScriptTag: vi.fn(async ({ content }: { content: string }) => {
       window.eval(content);
     }),
@@ -2248,6 +2348,22 @@ function fakePage() {
     }),
   });
 }
+
+describe("stage look", () => {
+  it("takes no screenshot for a stage-only look when the page names no stage colour", async () => {
+    Reflect.set(window, "__hyperframesEmptyStageColor", () => null);
+    const driver = createPageDriver(
+      fakePage() as unknown as Parameters<typeof createPageDriver>[0],
+    );
+    const capture = vi.fn(async () => CONTENT_FRAME);
+
+    expect(await driver.stageLook?.(capture, true)).toBe("content");
+    expect(capture).not.toHaveBeenCalled();
+    await driver.stageLook?.(capture);
+    expect(capture).toHaveBeenCalledTimes(1);
+    Reflect.deleteProperty(window, "__hyperframesEmptyStageColor");
+  });
+});
 
 describe("component output membership", () => {
   it("includes descendants and either side of a collision; keeps unresolved findings", () => {
@@ -2483,7 +2599,7 @@ describe("finding frame capture", () => {
       expect(paths).toHaveLength(2);
       expect(inspected).toEqual([]);
       for (const [index, path] of paths.entries()) {
-        expect(readFileSync(path, "utf8")).toBe("c3R1Yg==");
+        expect(readFileSync(path, "utf8")).toBe(CONTENT_FRAME);
         expect(seekCompositionTimeline).toHaveBeenCalledWith(
           page,
           requests[index]?.time,

@@ -264,6 +264,8 @@ const ARGUMENT = /(?:"[^"]*"|'[^']*'|\$\{\{.*?\}\}|\S)+/g;
 function runnerCommand(command) {
   const kind = runnerKind(command);
   if (!kind) return undefined;
+  // A backslash escapes a quote for the shell, which these quote rules can't follow.
+  if (command.includes("\\")) return undefined;
   if (kind === "vitest")
     command = command.replace(ARGUMENT, (arg) => (ORDER_ONLY.test(arg) ? "" : arg));
   const tokens = command.match(/"[^"]*"|'[^']*'|\S+/g).map((s) => s.replace(/^["']|["']$/g, ""));

@@ -258,10 +258,9 @@ export function normalizeNarrationText(text: string): string {
 }
 
 /**
- * Words for comparing what a caption shows with what a line says: lower case, no punctuation.
- * Text is NFC-normalised and curly apostrophes become straight ones, so `It’s` matches `It's` and a
- * decomposed `café` matches a composed one; combining marks are kept, so Devanagari and Thai words
- * stay whole.
+ * Words for comparing a caption with a line: NFC, lower case, curly apostrophes straightened, no
+ * punctuation. So `It’s` matches `It's` and a decomposed `café` a composed one; combining marks
+ * stay, keeping Devanagari and Thai words whole.
  */
 export function narrationComparableWords(text: string): string[] {
   return text

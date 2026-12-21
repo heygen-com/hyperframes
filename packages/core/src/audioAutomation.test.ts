@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   applyCurve,
   shapeProgress,
+  shiftAutomationAttr,
+  shiftAutomationLane,
+  MAX_AUTOMATION_POINTS,
   fxAutomationTarget,
   gainedVolumePoints,
   HF_AUDIO_AUTOMATION_ATTR,
@@ -628,5 +631,100 @@ describe("gainedVolumePoints", () => {
     const points = gainedVolumePoints(bent, 2);
     expect(points.length).toBeGreaterThan(30);
     expect(points.every((p) => p.v <= MAX_AUDIO_GAIN + 1e-9 && !isBentSegment(p))).toBe(true);
+  });
+});
+
+describe("shiftAutomationAttr", () => {
+  const attr = (...lanes: HfAutomationLane[]) => JSON.stringify({ version: 1, lanes });
+  const lanesOf = (raw: string) => parseAutomation(raw).lanes;
+  const volume: HfAutomationLane = {
+    target: "volume",
+    points: [
+      { t: 0, v: 0 },
+      { t: 2, v: 1 },
+      { t: 6, v: 0.5 },
+    ],
+  };
+
+  it("keeps every lane at its place in the media when the clip starts later", () => {
+    const rate = {
+      target: "rate",
+      points: [
+        { t: 0, v: 1 },
+        { t: 4, v: 4 },
+      ],
+    };
+    const [shiftedVolume, shiftedRate] = lanesOf(shiftAutomationAttr(attr(volume, rate), null, 1));
+    expect(shiftedVolume!.points).toEqual([
+      { t: 0, v: 0.5 },
+      { t: 1, v: 1 },
+      { t: 5, v: 0.5 },
+    ]);
+    for (const t of [0, 1, 2, 3])
+      expect(sampleAutomationLane(shiftedRate!, t, "log")).toBeCloseTo(
+        sampleAutomationLane(rate, t + 1, "log"),
+        5,
+      );
+  });
+
+  it("keeps a bend whose point sits exactly on the new start", () => {
+    const bent = {
+      target: "volume",
+      points: [
+        { t: 0, v: 0 },
+        { t: 2, v: 1, curve: 0.5 },
+        { t: 6, v: 0 },
+      ],
+    };
+    expect(lanesOf(shiftAutomationAttr(attr(bent), null, 2))[0]!.points).toEqual([
+      { t: 0, v: 1, curve: 0.5 },
+      { t: 4, v: 0 },
+    ]);
+  });
+
+  // The format has no point before a clip's start, so what a trim cut off is gone; undo restores it.
+  it("holds the first value over the part a later trim adds back", () => {
+    const back = shiftAutomationAttr(shiftAutomationAttr(attr(volume), null, 1), null, -1);
+    expect(lanesOf(back)[0]!.points).toEqual([
+      { t: 1, v: 0.5 },
+      { t: 2, v: 1 },
+      { t: 6, v: 0.5 },
+    ]);
+  });
+
+  it("gives a clip trimmed out and back in the lanes it had", () => {
+    const out = shiftAutomationAttr(attr(volume), null, -3);
+    expect(shiftAutomationAttr(out, null, 3)).toBe(attr(volume));
+  });
+
+  it("shifts the speed and the volume even when the effect chain is unreadable", () => {
+    expect(shiftAutomationAttr(attr(volume), "{nope", 1)).toBe(
+      shiftAutomationAttr(attr(volume), null, 1),
+    );
+  });
+
+  it("keeps the end of a full lane when it cuts a bend", () => {
+    const points = Array.from({ length: MAX_AUTOMATION_POINTS }, (_, i) => ({
+      t: i,
+      v: (i % 10) / 10,
+    }));
+    const full = { target: "volume", points: [{ ...points[0]!, curve: 0.5 }, ...points.slice(1)] };
+    const shifted = lanesOf(shiftAutomationAttr(attr(full), null, 0.5))[0]!.points;
+    expect(shifted.at(-1)).toEqual({ ...points.at(-1)!, t: MAX_AUTOMATION_POINTS - 1.5 });
+  });
+
+  it("starts an oversized lane at its value at the cut", () => {
+    const points = Array.from({ length: 600 }, (_, i) => ({ t: i, v: i % 2 }));
+    const oversized = {
+      target: "volume",
+      points: [{ ...points[0]!, curve: 0.5 }, ...points.slice(1)],
+    };
+    const first = shiftAutomationLane(oversized, 0.5).points[0];
+    expect(first).toEqual({ t: 0, v: sampleAutomationLane(oversized, 0.5) });
+  });
+
+  it("leaves an unreadable value and a start that did not move as written", () => {
+    expect(shiftAutomationAttr("{nope", null, 1)).toBe("{nope");
+    expect(shiftAutomationAttr(attr(volume), null, 0)).toBe(attr(volume));
   });
 });
