@@ -581,29 +581,29 @@ describe("dead_stretch", () => {
     );
   }
 
-  it("warns on 5 s of nothing changing mid-film", () => {
-    const findings = detectDeadStretches(framesWith(20, still(7.5, 12.5)), 20);
+  it("warns on 5 s of nothing changing mid-film", async () => {
+    const findings = await detectDeadStretches(framesWith(20, still(7.5, 12.5)), 20);
     expect(findings).toHaveLength(1);
     expect(findings[0]).toMatchObject({ code: "dead_stretch", time: 7.5, until: 12.5 });
     expect(findings[0]?.message).toContain("data-hold");
   });
 
-  it("does not warn on a 1.5 s landed title or a 3 s still end card", () => {
+  it("does not warn on a 1.5 s landed title or a 3 s still end card", async () => {
     const signature = (time: number) =>
       (time >= 2 && time <= 3.5) || time >= 17 ? "still" : `moving-${time}`;
-    expect(detectDeadStretches(framesWith(20, signature), 20)).toEqual([]);
+    expect(await detectDeadStretches(framesWith(20, signature), 20)).toEqual([]);
   });
 
-  it("leaves the final 3 s out of a long still ending", () => {
-    expect(detectDeadStretches(framesWith(20, still(14, 20)), 20)).toEqual([]);
-    const findings = detectDeadStretches(framesWith(20, still(12.5, 20)), 20);
+  it("leaves the final 3 s out of a long still ending", async () => {
+    expect(await detectDeadStretches(framesWith(20, still(14, 20)), 20)).toEqual([]);
+    const findings = await detectDeadStretches(framesWith(20, still(12.5, 20)), 20);
     expect(findings).toHaveLength(1);
     expect(findings[0]?.until).toBe(17);
   });
 
-  it("does not count a stretch where a data-hold element is on screen", () => {
+  it("does not count a stretch where a data-hold element is on screen", async () => {
     const held = (time: number) => time >= 7 && time < 13;
-    expect(detectDeadStretches(framesWith(20, still(7.5, 12.5), held), 20)).toEqual([]);
+    expect(await detectDeadStretches(framesWith(20, still(7.5, 12.5), held), 20)).toEqual([]);
   });
 
   it("defers to sweep_static and keepsMoving when the pipeline says stillness is judged elsewhere", async () => {

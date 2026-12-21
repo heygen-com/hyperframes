@@ -1009,34 +1009,48 @@ async function withFrameMotion(
           frame.time <= span.end &&
           frames[index]?.liveness[scope] === held,
       );
-      await markFrameChanges(driver, inSpan, assertion.withinSelector, maxStaticSec / 2);
+      const changes = await frameChanges(
+        driver,
+        inSpan,
+        maxStaticSec / 2,
+        assertion.withinSelector,
+      );
+      markFrameChanges(inSpan, scope, changes);
     }
   }
   return marked;
 }
 
-async function markFrameChanges(
-  driver: CheckAuditDriver,
-  frames: MotionFrame[],
-  within: string | undefined,
-  captureEverySec: number,
-): Promise<void> {
-  const scope = within ?? "*";
-  let reference: string | undefined;
+function markFrameChanges(frames: MotionFrame[], scope: string, changes: Set<number>) {
   let mark = 0;
-  let nextCapture = Number.NEGATIVE_INFINITY;
   for (const frame of frames) {
-    if (frame.time >= nextCapture) {
-      nextCapture = frame.time + captureEverySec;
-      const capture = await frameAt(driver, frame.time, within);
-      if (reference === undefined) reference = capture;
-      else if (await driver.framesDiffer(reference, capture)) {
-        reference = capture;
-        mark++;
-      }
-    }
+    if (changes.has(frame.time)) mark++;
     frame.liveness[scope] = `${frame.liveness[scope] ?? ""}|frame${mark}`;
   }
+}
+
+// Both liveness checks confirm apparent holds against the rendered picture. Keep only one
+// reference capture, even for a long film with no changes in the DOM.
+async function frameChanges(
+  driver: CheckAuditDriver,
+  frames: readonly { time: number }[],
+  captureEverySec: number,
+  within?: string,
+): Promise<Set<number>> {
+  const changes = new Set<number>();
+  let reference: string | undefined;
+  let nextCapture = Number.NEGATIVE_INFINITY;
+  for (const { time } of frames) {
+    if (time < nextCapture) continue;
+    nextCapture = time + captureEverySec;
+    const capture = await frameAt(driver, time, within);
+    if (reference === undefined) reference = capture;
+    else if (await driver.framesDiffer(reference, capture)) {
+      reference = capture;
+      changes.add(time);
+    }
+  }
+  return changes;
 }
 
 function anAnimationIsStuck(samples: { clock: SeekClock[] }[]): boolean {
@@ -1830,6 +1844,7 @@ export async function runAuditGrid(
     ? await auditCraft(
         {
           frames: collected.craftFrames,
+          frameChanges: (frames, interval) => frameChanges(analysing, frames, interval),
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),

@@ -3889,6 +3889,35 @@ describe("check pipeline", () => {
       expect(report.craft).toMatchObject({ enabled: false, findings: [] });
     });
 
+    it("checks rendered motion before reporting a long hold with a constant signature", async () => {
+      // Repainting a canvas or morphing a path inside fixed bounds can leave every box unchanged.
+      const driver = craftDriver(framesOfSeekedTime());
+      const { report } = await runScenario(driver);
+      expect(report.craft.findings.filter((finding) => finding.code === "dead_stretch")).toEqual(
+        [],
+      );
+      expect(report.craft.findings.some((finding) => finding.code === "line_unread")).toBe(true);
+    });
+
+    it("keeps the real holds on either side of a pixel-only cut", async () => {
+      let at = 0;
+      const driver = craftDriver({
+        getDuration: async () => 12,
+        collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+        seek: async (time) => {
+          at = time;
+        },
+        captureFrame: async () => (at < 4.5 ? "before" : "after"),
+      });
+      const { report } = await runScenario(driver);
+      expect(
+        report.craft.findings.filter((finding) => finding.code === "dead_stretch"),
+      ).toMatchObject([
+        { time: 0, until: 4.5 },
+        { time: 4.5, until: 9 },
+      ]);
+    });
+
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {
       const driver = craftDriver({
         collectLayoutGeometry: vi.fn(async () => "frozen"),

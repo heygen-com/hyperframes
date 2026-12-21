@@ -71,6 +71,7 @@ export interface CraftAuditInput {
   blankAllowed: boolean;
   /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
+  frameChanges?: (frames: CraftFrame[], interval: number) => Promise<Set<number>>;
 }
 
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
@@ -86,7 +87,9 @@ export async function auditCraft(
   const findings: CraftFinding[] = [
     ...(await detectFirstFrameEmpty(frames, stageLook)),
     ...(await detectLineUnread(frames, input.duration, input.canvas, probe)),
-    ...(input.stillnessJudgedElsewhere ? [] : detectDeadStretches(frames, input.duration)),
+    ...(input.stillnessJudgedElsewhere
+      ? []
+      : await detectDeadStretches(frames, input.duration, input.frameChanges)),
     ...detectTextBelowFloor(frames, input.duration, input.canvas),
     ...detectFilmSilent(input.duration, input.soundSources),
     ...(probe && stageLook && !input.blankAllowed
@@ -152,34 +155,42 @@ export function detectFilmSilent(duration: number, soundSources: number | null):
 
 // ---------- dead_stretch ----------
 
+function signatureRunEnd(frames: CraftFrame[], first: CraftFrame, index: number): number {
+  while (index < frames.length) {
+    const next = frames[index]!;
+    if (next.held || next.signature !== first.signature) break;
+    index++;
+  }
+  return index;
+}
+
 /** Runs of identical liveness signatures longer than 3 s, outside the end card and data-hold. */
-export function detectDeadStretches(frames: CraftFrame[], duration: number): CraftFinding[] {
+export async function detectDeadStretches(
+  frames: CraftFrame[],
+  duration: number,
+  frameChanges?: CraftAuditInput["frameChanges"],
+): Promise<CraftFinding[]> {
   const endCardStart = duration - T.endCardSec;
   const findings: CraftFinding[] = [];
-  let start: number | null = null;
-  let end = 0;
-  const flush = () => {
-    if (start !== null && end - start > T.deadStretchSec) findings.push(deadStretch(start, end));
-    start = null;
-  };
-  for (let index = 1; index < frames.length; index += 1) {
-    const before = frames[index - 1];
-    const after = frames[index];
-    if (!before || !after) continue;
-    const still =
-      before.signature !== "" &&
-      before.signature === after.signature &&
-      !before.held &&
-      !after.held &&
-      before.time < endCardStart;
-    if (!still) {
-      flush();
-      continue;
+  for (let index = 0; index < frames.length; ) {
+    const first = frames[index++]!;
+    if (first.time >= endCardStart) break;
+    if (!first.signature || first.held) continue;
+    const from = index - 1;
+    index = signatureRunEnd(frames, first, index);
+    const end = Math.min(frames[index - 1]!.time, endCardStart);
+    if (end - first.time <= T.deadStretchSec) continue;
+
+    // A fixed box can still repaint (canvas, SVG paths). Split at pixel changes so
+    // a single cut doesn't hide a real hold on either side.
+    const span = frames.slice(from, index).filter((frame) => frame.time <= end);
+    const changes = await frameChanges?.(span, T.deadStretchSec / 2);
+    let start = first.time;
+    for (const time of [...(changes ?? []), end]) {
+      if (time - start > T.deadStretchSec) findings.push(deadStretch(start, time));
+      start = time;
     }
-    start ??= before.time;
-    end = Math.min(after.time, endCardStart);
   }
-  flush();
   return findings;
 }
 
