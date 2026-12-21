@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import type { Browser, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { restoredFrame } from "./restoredFrame.js";
+import { restoredFrame, replaySampler } from "./restoredFrame.js";
 import { NO_HELD_VIDEOS } from "./checkHeldVideos.js";
 import { deadStretch } from "./craftAudit.js";
 import { verifyHolds } from "./verifyHolds.js";
@@ -126,7 +126,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
           undefined,
           true,
           undefined,
-          server.url,
+          replaySampler(page, server.url, NO_HELD_VIDEOS),
         );
         const restore = vi.spyOn(driver, "restoredFrame");
         const findings = await verifyHolds(driver, [deadStretch(0, 4)], false);
@@ -228,7 +228,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
           undefined,
           true,
           undefined,
-          server.url,
+          replaySampler(page, server.url, NO_HELD_VIDEOS),
         );
         const candidate = deadStretch(start, end);
         expect(await verifyHolds(driver, [candidate], false)).toEqual(still ? [candidate] : []);

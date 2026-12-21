@@ -597,7 +597,15 @@ export async function runBrowserCheck(
     drafts.push(...(await runtimeGifDrafts(page, reportedGifs)));
     const sampleLog = sampleWindow(drafts);
     const settled = !session.renderReadyTimedOut;
-    const driver = createPageDriver(page, clock, sampleLog, project.dir, settled, held, server.url);
+    const driver = createPageDriver(
+      page,
+      clock,
+      sampleLog,
+      project.dir,
+      settled,
+      held,
+      replaySampler(page, server.url, held, launchSettleStart),
+    );
     const result = await runGrid(
       driver,
       options,
@@ -1403,7 +1411,7 @@ export function createPageDriver(
   projectDir?: string,
   buildsSettled = true,
   held: HeldVideos = NO_HELD_VIDEOS,
-  restoreUrl?: string,
+  restoredFrame?: CheckAuditDriver["restoredFrame"],
 ): CheckAuditDriver {
   const framesDiffer = createFrameComparer();
   let at = 0;
@@ -1451,7 +1459,7 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
-    restoredFrame: restoreUrl ? replaySampler(page, restoreUrl, held) : undefined,
+    restoredFrame,
     captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),

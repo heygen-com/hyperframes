@@ -129,8 +129,8 @@ export async function restoredFrame(
   }
 }
 
-export function replaySampler(page: Page, url: string, held: HeldVideos) {
-  const epoch = Date.now() / 1000;
+export function replaySampler(page: Page, url: string, held: HeldVideos, startedAt = Date.now()) {
+  const epoch = startedAt / 1000;
   let remaining = 30000;
   return async (time: number) => {
     if (remaining <= 0) return undefined;
