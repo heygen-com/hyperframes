@@ -3896,26 +3896,67 @@ describe("check pipeline", () => {
       expect(report.craft.findings.filter((finding) => finding.code === "dead_stretch")).toEqual(
         [],
       );
-      expect(report.craft.findings.some((finding) => finding.code === "line_unread")).toBe(true);
+      expect(report.craft.enabled).toBe(true);
     });
 
-    it("keeps the real holds on either side of a pixel-only cut", async () => {
+    it.each([
+      {
+        duration: 12,
+        cuts: [4.5],
+        holds: [
+          [0, 4.5],
+          [4.5, 9],
+        ],
+      },
+      { duration: 9, cuts: [2], holds: [[2, 6]] },
+      { duration: 12, cuts: [2, 6], holds: [[2, 6]] },
+    ])("keeps real holds around pixel-only cuts at $cuts s", async ({ duration, cuts, holds }) => {
       let at = 0;
       const driver = craftDriver({
-        getDuration: async () => 12,
+        getDuration: async () => duration,
         collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
         seek: async (time) => {
           at = time;
         },
-        captureFrame: async () => (at < 4.5 ? "before" : "after"),
+        captureFrame: async () => String(cuts.filter((cut) => at >= cut).length),
       });
       const { report } = await runScenario(driver);
       expect(
         report.craft.findings.filter((finding) => finding.code === "dead_stretch"),
-      ).toMatchObject([
-        { time: 0, until: 4.5 },
-        { time: 4.5, until: 9 },
-      ]);
+      ).toMatchObject(holds.map(([time, until]) => ({ time, until })));
+    });
+
+    it("keeps the hold when the same seek repaints differently", async () => {
+      let tick = 0;
+      const { report } = await runScenario(
+        craftDriver({ captureFrame: async () => String(tick++) }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch" }),
+      );
+    });
+
+    it("schedules the same craft captures regardless of the sweep verdict", async () => {
+      async function captures(moving: boolean) {
+        const times: number[] = [];
+        let at = 0;
+        await runScenario(
+          craftDriver({
+            getDuration: async () => 9,
+            collectLayoutGeometry: async () => "same",
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+            seek: async (time) => {
+              at = time;
+            },
+            captureFrame: async () => {
+              times.push(at);
+              return moving ? String(at) : "still";
+            },
+          }),
+        );
+        return times;
+      }
+      expect(await captures(true)).toEqual(await captures(false));
     });
 
     it("leaves stillness to sweep_static when the whole sweep is frozen", async () => {

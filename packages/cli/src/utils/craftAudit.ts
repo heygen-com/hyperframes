@@ -69,9 +69,9 @@ export interface CraftAuditInput {
   canvas: Canvas;
   soundSources: number | null;
   blankAllowed: boolean;
-  /** sweep_static fired, a whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
+  /** A whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
-  frameChanges?: (frames: CraftFrame[], interval: number) => Promise<Set<number>>;
+  frameChanges?: (times: number[]) => Promise<number[]>;
 }
 
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
@@ -155,6 +155,19 @@ export function detectFilmSilent(duration: number, soundSources: number | null):
 
 // ---------- dead_stretch ----------
 
+function holdProbeTimes(frames: CraftFrame[], end: number): number[] {
+  const times: number[] = [];
+  let next = frames[0]!.time;
+  for (const { time } of frames) {
+    if (time > end) break;
+    if (time < next) continue;
+    times.push(time);
+    next = time + 0.5;
+  }
+  if (times.at(-1) !== end) times.push(end);
+  return times;
+}
+
 function signatureRunEnd(frames: CraftFrame[], first: CraftFrame, index: number): number {
   while (index < frames.length) {
     const next = frames[index]!;
@@ -181,8 +194,8 @@ export async function detectDeadStretches(
     const end = Math.min(frames[index - 1]!.time, endCardStart);
     if (end - first.time <= T.deadStretchSec) continue;
 
-    const span = frames.slice(from, index).filter((frame) => frame.time <= end);
-    const changes = await frameChanges?.(span, T.deadStretchSec / 2);
+    const times = holdProbeTimes(frames.slice(from, index), end);
+    const changes = await frameChanges?.(times);
     let start = first.time;
     for (const time of [...(changes ?? []), end]) {
       if (time - start > T.deadStretchSec) findings.push(deadStretch(start, time));

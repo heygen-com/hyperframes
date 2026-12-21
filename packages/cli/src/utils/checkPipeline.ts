@@ -986,8 +986,22 @@ async function frameAt(driver: CheckAuditDriver, time: number, scope?: string): 
   return driver.captureFrame(scope);
 }
 
-// keepsMoving reads the same liveness channels, so a span it calls frozen gets the frames' word too: one capture
-// every half maxStaticSec, compared with the last capture that differed; frames up to the next capture share its mark.
+async function craftFrameChanges(driver: CheckAuditDriver, times: number[]): Promise<number[]> {
+  const first = await frameAt(driver, times[0]!);
+  let reference = first;
+  const changes: number[] = [];
+  for (const time of times.slice(1)) {
+    const capture = await frameAt(driver, time);
+    if (await driver.framesDiffer(reference, capture)) {
+      changes.push(time);
+      reference = capture;
+    }
+  }
+  // Revisit the first frame on every run. Wall-clock repaints cannot prove timeline motion.
+  const again = await frameAt(driver, times[0]!);
+  return (await driver.framesDiffer(first, again)) ? [] : changes;
+}
+
 async function withFrameMotion(
   driver: CheckAuditDriver,
   frames: MotionFrame[],
@@ -1009,46 +1023,34 @@ async function withFrameMotion(
           frame.time <= span.end &&
           frames[index]?.liveness[scope] === held,
       );
-      const changes = await frameChanges(
-        driver,
-        inSpan,
-        maxStaticSec / 2,
-        assertion.withinSelector,
-      );
-      markFrameChanges(inSpan, scope, changes);
+      await markFrameChanges(driver, inSpan, assertion.withinSelector, maxStaticSec / 2);
     }
   }
   return marked;
 }
 
-function markFrameChanges(frames: MotionFrame[], scope: string, changes: Set<number>) {
+async function markFrameChanges(
+  driver: CheckAuditDriver,
+  frames: MotionFrame[],
+  within: string | undefined,
+  captureEverySec: number,
+): Promise<void> {
+  const scope = within ?? "*";
+  let reference: string | undefined;
   let mark = 0;
+  let nextCapture = Number.NEGATIVE_INFINITY;
   for (const frame of frames) {
-    if (changes.has(frame.time)) mark++;
+    if (frame.time >= nextCapture) {
+      nextCapture = frame.time + captureEverySec;
+      const capture = await frameAt(driver, frame.time, within);
+      if (reference === undefined) reference = capture;
+      else if (await driver.framesDiffer(reference, capture)) {
+        reference = capture;
+        mark++;
+      }
+    }
     frame.liveness[scope] = `${frame.liveness[scope] ?? ""}|frame${mark}`;
   }
-}
-
-async function frameChanges(
-  driver: CheckAuditDriver,
-  frames: readonly { time: number }[],
-  captureEverySec: number,
-  within?: string,
-): Promise<Set<number>> {
-  const changes = new Set<number>();
-  let reference: string | undefined;
-  let nextCapture = Number.NEGATIVE_INFINITY;
-  for (const { time } of frames) {
-    if (time < nextCapture) continue;
-    nextCapture = time + captureEverySec;
-    const capture = await frameAt(driver, time, within);
-    if (reference === undefined) reference = capture;
-    else if (await driver.framesDiffer(reference, capture)) {
-      reference = capture;
-      changes.add(time);
-    }
-  }
-  return changes;
 }
 
 function anAnimationIsStuck(samples: { clock: SeekClock[] }[]): boolean {
@@ -1842,12 +1844,11 @@ export async function runAuditGrid(
     ? await auditCraft(
         {
           frames: collected.craftFrames,
-          frameChanges: (frames, interval) => frameChanges(analysing, frames, interval),
+          frameChanges: (times) => craftFrameChanges(analysing, times),
           duration: grid.duration,
           canvas: await analysing.getCanvas(),
           ...(await craftFilmFacts(analysing)),
-          stillnessJudgedElsewhere:
-            noTimeline || sweepFindings.length > 0 || wholeCompositionKeepsMoving(plan.assertions),
+          stillnessJudgedElsewhere: noTimeline || wholeCompositionKeepsMoving(plan.assertions),
         },
         async (time) => {
           await analysing.seekGeometry(time, { draws: true });
@@ -1857,6 +1858,9 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
+  // A pixel verdict may suppress a duplicate warning, never change the page's seek schedule.
+  if (sweepFindings.length)
+    craft.findings = craft.findings.filter((f) => f.code !== "dead_stretch");
   if (options.components?.length) {
     await matchToComponents(
       driver,
