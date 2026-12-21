@@ -1,12 +1,24 @@
+import { recordRuntimeAttribute } from "./runtimeAttributes";
+
 export const MEDIA_ELEMENT_LEAD_SECONDS = 1e-5;
 
 export function mediaElementTime(sourceSeconds: number): number {
   return sourceSeconds + MEDIA_ELEMENT_LEAD_SECONDS;
 }
 
-export function startsSoundOnlyInsideATap(): boolean {
+export function isIOS(): boolean {
   const { userAgent, maxTouchPoints } = navigator;
   return /iP(hone|ad|od)/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1);
+}
+
+export const startsSoundOnlyInsideATap = isIOS;
+
+export function playInPage(el: HTMLMediaElement): Promise<void> {
+  if (isIOS() && el.tagName === "VIDEO" && !el.hasAttribute("playsinline")) {
+    recordRuntimeAttribute(el, "playsinline");
+    el.setAttribute("playsinline", "");
+  }
+  return el.play();
 }
 
 export function isChromium(): boolean {
@@ -16,4 +28,31 @@ export function isChromium(): boolean {
 export function isWebKit(): boolean {
   const { userAgent } = navigator;
   return /AppleWebKit/.test(userAgent) && !/Chrom(e|ium)\/|Edg\/|Android/.test(userAgent);
+}
+
+const seeksKeptForFirstPicture = new WeakMap<HTMLMediaElement, number>();
+
+export function freezesIfSoughtBeforeFirstPicture(el: HTMLMediaElement): boolean {
+  return el.tagName === "VIDEO" && el.readyState < 2 && startsSoundOnlyInsideATap();
+}
+
+export const hasKeptSeek = (el: HTMLMediaElement): boolean => seeksKeptForFirstPicture.has(el);
+
+export function seekMediaElement(el: HTMLMediaElement, sourceSeconds: number): boolean {
+  if (freezesIfSoughtBeforeFirstPicture(el)) {
+    seeksKeptForFirstPicture.set(el, sourceSeconds);
+    el.addEventListener("loadeddata", makeKeptSeek);
+    return false;
+  }
+  seeksKeptForFirstPicture.delete(el);
+  el.currentTime = mediaElementTime(sourceSeconds);
+  return true;
+}
+
+function makeKeptSeek({ currentTarget }: Event): void {
+  const el = currentTarget as HTMLMediaElement;
+  if (freezesIfSoughtBeforeFirstPicture(el)) return;
+  el.removeEventListener("loadeddata", makeKeptSeek);
+  const sourceSeconds = seeksKeptForFirstPicture.get(el);
+  if (sourceSeconds !== undefined) seekMediaElement(el, sourceSeconds);
 }

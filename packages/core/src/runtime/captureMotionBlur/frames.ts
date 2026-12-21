@@ -1,11 +1,15 @@
 /** Where each mover is across the shutter: its pose read at several times, then tapped. */
 
+import { isSvgGraphicsElement } from "../domRealm";
+import { svgInkMetrics, svgBorderBox } from "./ink";
+import type { Mover } from "./mover";
 import type { MoverFrame } from "./composite";
 import {
   type Affine,
   type createPoseReader,
   IDENTITY,
   autoTaps,
+  corners,
   invert,
   tapsFromReads,
   translate,
@@ -53,7 +57,7 @@ function growToRect(box: Box, back: Affine, r: DOMRect): void {
   }
 }
 
-export function holdsFixedChild(el: HTMLElement): boolean {
+export function holdsFixedChild(el: Element): boolean {
   const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT);
   for (let n = 0; n < CONTENT_NODE_LIMIT && walker.nextNode(); n++) {
     if (getComputedStyle(walker.currentNode as Element).position === "fixed") return true;
@@ -129,8 +133,30 @@ function contentBox(el: HTMLElement, reader: PoseReader, scene: HTMLElement, fra
   }
 }
 
+export function viewportBox(el: SVGGraphicsElement) {
+  const cs = getComputedStyle(el);
+  const { width: w, height: h } = svgBorderBox(el, cs);
+  const box: Box = [0, 0, w, h];
+  const viewport = el.getCTM();
+  if (viewport && (cs.overflowX === "visible" || cs.overflowY === "visible")) {
+    const { x, y, width, height } = el.getBBox();
+    const left = el.clientLeft + parseFloat(cs.paddingLeft);
+    const top = el.clientTop + parseFloat(cs.paddingTop);
+    for (const [u, v] of corners(translate(viewport, x, y), width, height)) {
+      growToBox(box, [left + u, top + v, left + u, top + v]);
+    }
+  }
+  return { box, overflowing: box[0] < 0 || box[1] < 0 || box[2] > w || box[3] > h };
+}
+
+function graphicBox(el: SVGGraphicsElement): Box {
+  if (!el.ownerSVGElement) return viewportBox(el).box;
+  const { x, y, width, height } = el.getBBox();
+  return [x, y, x + width, y + height];
+}
+
 export interface FrameRequest {
-  movers: HTMLElement[];
+  movers: Mover[];
   reader: PoseReader;
   seek: (t: number) => void;
   restore?: (t: number) => void;
@@ -142,7 +168,8 @@ export interface FrameRequest {
   /** A fixed tap count, or null to size the taps to each smear. */
   taps: number | null;
   /** Px each mover's box grows by on every side (its glow); none for a mover not listed. */
-  pads?: ReadonlyMap<HTMLElement, number>;
+  pads?: ReadonlyMap<Mover, number>;
+  svgCropInCssPixels?: boolean;
   scene?: HTMLElement;
   frameW: number;
   frameH: number;
@@ -160,7 +187,14 @@ export function shutterTimes(
   };
 }
 
-export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames: MoverFrame[] } {
+function cropMetrics(el: Mover, pose: Affine, req: FrameRequest) {
+  const pad = req.pads?.get(el) ?? 0;
+  if (!req.svgCropInCssPixels || !isSvgGraphicsElement(el))
+    return { sx: 1, sy: 1, px: pad, py: pad };
+  return svgInkMetrics(pad, pose, req.frameW, req.frameH);
+}
+
+export function readMoverFrames(req: FrameRequest): { els: Mover[]; frames: MoverFrame[] } {
   const { reader: r, shutterSeconds: shutter, t, reads, seek } = req;
   const visible = req.movers.filter(
     (el) =>
@@ -178,16 +212,22 @@ export function readMoverFrames(req: FrameRequest): { els: HTMLElement[]; frames
   (req.restore ?? seek)(t);
   r.reset();
   const frames = visible.map((el, i) => {
-    const pad = req.pads?.get(el) ?? 0;
-    const [x0, y0, x1, y1] = req.scene
-      ? contentBox(el, r, req.scene, req.frameW)
-      : [0, 0, el.offsetWidth, el.offsetHeight];
+    const [x0, y0, x1, y1] = isSvgGraphicsElement(el)
+      ? graphicBox(el)
+      : req.scene
+        ? contentBox(el, r, req.scene, req.frameW)
+        : [0, 0, el.offsetWidth, el.offsetHeight];
     const pose = r.pose(el);
-    const w = x1 - x0 + 2 * pad;
-    const h = y1 - y0 + 2 * pad;
-    const ox = x0 - pad;
-    const oy = y0 - pad;
-    const grow = (m: Affine): Affine => translate(m, ox, oy);
+    const { sx, sy, px, py } = cropMetrics(el, pose, req);
+    const w = (x1 - x0 + 2 * px) * sx;
+    const h = (y1 - y0 + 2 * py) * sy;
+    const ox = x0 - px;
+    const oy = y0 - py;
+    const grow = (m: Affine): Affine => {
+      const shifted = translate(m, ox, oy);
+      if (sx === 1 && sy === 1) return shifted;
+      return { ...shifted, a: m.a / sx, b: m.b / sx, c: m.c / sy, d: m.d / sy };
+    };
     const path = (poses[i] ?? [IDENTITY]).map(grow);
     return {
       w,

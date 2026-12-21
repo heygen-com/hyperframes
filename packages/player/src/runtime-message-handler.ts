@@ -58,7 +58,6 @@ export interface MessageHandlerCallbacks extends PlaybackStateCallbacks {
   /** The frame's own static read, posted before its runtime boots, for a player that can't read the frame. */
   onStaticComposition?: (read: StaticComposition) => void;
   onFrameError?: (message: unknown) => void;
-  setBuffering?: (buffering: boolean) => void;
   setRuntimeFps?: (fps: number) => void;
   setRuntimeOwnsPlayRange?: (owns: boolean) => void;
   setRuntimeAnnounces?: (announces: boolean) => void;
@@ -166,7 +165,6 @@ export function handleRuntimeMessage(
         callbacks,
       ),
     );
-    callbacks.setBuffering?.(buffering);
     return;
   }
 

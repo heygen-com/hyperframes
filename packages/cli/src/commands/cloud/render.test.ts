@@ -298,9 +298,10 @@ describe("cloud render --dry-run with a file over 4 GiB left in the zip", () => 
 
     expect(result.status).toBe(1);
     const { error } = JSON.parse(result.stdout) as {
-      error: { code: string; details: Record<string, number | string> };
+      error: { code: string; hint: string; details: Record<string, number | string> };
     };
     expect(error.code).toBe("archive_too_large");
+    expect(error.hint).toContain("over the 2.0 GB upload limit");
     expect(error.details.upload_limit_bytes).toBe(2 ** 31);
     expect(error.details.size_basis).toBe("staged_media");
     expect(error.details.size_bytes).toBeGreaterThanOrEqual(2 ** 32 + 1);
@@ -342,6 +343,8 @@ describe("assertArchiveFits", () => {
       })();
       const printed = errors.mock.calls.flat().join("\n");
       expect(printed).toContain(words);
+      expect(printed).toContain("2147483649 B");
+      expect(printed).toContain("2147483648 B");
       expect(printed).toContain("Largest files left to upload:");
       expect(refused).toMatchObject({
         code: "archive_too_large",

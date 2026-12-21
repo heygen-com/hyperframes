@@ -1,3 +1,9 @@
+import {
+  HF_AUDIO_AUTOMATION_ATTR,
+  HF_AUDIO_AUTOMATION_DATA_KEY,
+} from "@hyperframes/core/audio-automation";
+import { HF_AUDIO_FX_ATTR } from "@hyperframes/core/audio-fx";
+import { sourceTimeAt } from "@hyperframes/core/speed-ramp";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { toAuthoredStart } from "../player/store/timelineElement";
 import {
@@ -17,7 +23,7 @@ import {
   playbackStartAttributeForElement,
   readPlaybackStartAttributes,
 } from "../player/lib/timelineElementHelpers";
-import { resolveTimelinePlaybackRate } from "../player/components/timelineGroupEditing";
+import { clipRateSpec, trimmedAutomation } from "../player/components/timelineGroupEditing";
 import { UNADDRESSABLE_CLIP } from "../player/components/timelineEditCapabilities";
 import {
   editContextTarget,
@@ -30,10 +36,12 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { setCompositionDurationToContent } from "../utils/timelineAssetDrop";
 import { rootCompositionDurationOf } from "../utils/rootDuration";
 import { readFileContent } from "./timelineTimingSync";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 import {
   findElementForSelection,
   findElementForTimelineElement,
 } from "../components/editor/domEditingElement";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 export { deleteSelectedKeyframes } from "./deleteSelectedKeyframes";
 export { readFileContent };
 export function extendRootDurationIfNeeded(newEnd: number): boolean {
@@ -153,7 +161,14 @@ function resolveResizePlaybackStart(
     attrName,
     value: Math.max(
       0,
-      source.playbackStart + trimDelta * resolveTimelinePlaybackRate(element.playbackRate),
+      source.playbackStart +
+        sourceTimeAt(
+          clipRateSpec({
+            playbackRate: element.playbackRate,
+            automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+          }),
+          trimDelta,
+        ),
     ),
   };
 }
@@ -253,7 +268,21 @@ export function applyTimelineResizeAttributes(
       value: formatTimelineMediaOffset(pbs.value),
     });
   }
-  return patched;
+  const automation = trimmedAutomation(
+    {
+      start: element.start,
+      automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+      fxChain: readAttributeByTarget(original, target, HF_AUDIO_FX_ATTR),
+    },
+    updates.start,
+  );
+  return automation && updates.start !== element.start
+    ? applyPatchByTarget(patched, target, {
+        type: "attribute",
+        property: HF_AUDIO_AUTOMATION_DATA_KEY,
+        value: automation,
+      })
+    : patched;
 }
 
 export function buildTimelineResizeTimingPatch(
@@ -273,6 +302,7 @@ export interface PersistTimelineEditInput {
   pendingTimelineEditPathRef: React.MutableRefObject<Set<string>>;
   coalesceKey?: string;
   coalesceMs?: number;
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
@@ -297,6 +327,7 @@ export async function persistTimelineEdit(input: PersistTimelineEditInput): Prom
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -362,6 +393,7 @@ export interface PersistTimelineBatchEditInput {
   coalesceKey?: string;
   /** Per-entry undo coalesce window override (ms) — see EditHistoryEntry.coalesceMs. */
   coalesceMs?: number;
+  editIds: StudioEditIds;
 }
 
 export async function persistTimelineBatchEdit(
@@ -396,6 +428,7 @@ export async function persistTimelineBatchEdit(
     readFile: (path) => readFileContent(input.projectId, path),
     writeFile: input.writeProjectFile,
     recordEdit: input.recordEdit,
+    editIds: input.editIds,
   });
 }
 
@@ -424,11 +457,11 @@ export function readTargetAttribute(
   return readAttributeByTarget(html, patchTarget, attr) ?? null;
 }
 
-export { formatTimelineAttributeNumber, formatTimelineMediaOffset };
+export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 
-export interface PersistElementAttributeInput {
+interface PersistElementAttributeInput {
   projectId: string;
   targetPath: string;
   patchTarget: PatchTarget;
@@ -444,27 +477,23 @@ export interface PersistElementAttributeInput {
   onFileRead: (value: string | null) => void;
 }
 
-/**
- * One attribute, persisted to source and optimistically patched onto the
- * live preview, with a revert on save failure. The shared core behind
- * `setAudioGroupAttribute` (a group id addressed by its own DOM id) and
- * `useSetElementAttribute` (an arbitrary timeline clip) — same shape, only
- * how the live node is found and where the patch target resolves to differs,
- * which is exactly what `patchLive`/`patchTarget` parameterize.
- */
-export async function persistElementAttribute({
-  projectId,
-  targetPath,
-  patchTarget,
-  attr,
-  value,
-  label,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-  patchLive,
-  onFileRead,
-}: PersistElementAttributeInput): Promise<string[]> {
+// One attribute saved to source and patched onto the live preview, reverted on a failed save.
+async function persistElementAttributeInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    targetPath,
+    patchTarget,
+    attr,
+    value,
+    label,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+    patchLive,
+    onFileRead,
+  }: PersistElementAttributeInput,
+): Promise<string[]> {
   // Joins the file's mutation queue before reading, so saves land in the order they start
   // and each patches what the save before it wrote. Resolve the target before patching
   // the live DOM, so an unresolvable target never leaves an unsaved preview.
@@ -491,6 +520,7 @@ export async function persistElementAttribute({
         readFile: async () => before,
         writeFile: writeProjectFile,
         recordEdit,
+        editIds,
       });
     } catch (error) {
       // The optimistic live write already ran; unwind it on a save failure so
@@ -500,3 +530,5 @@ export async function persistElementAttribute({
     }
   });
 }
+
+export const persistElementAttribute = openingStudioEdit(persistElementAttributeInEdit);

@@ -4,9 +4,8 @@ import "./utils/windowsExeSearch.js";
 import { randomBytes } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { prelaunchBrowserForCheck } from "./commands/check.js";
-import "./utils/checkBrowser.js";
 import { registerRootExitRequester } from "./utils/commandResult.js";
+import { executableIdentity } from "./utils/executableIdentity.js";
 import {
   Frame,
   encodeFrame,
@@ -20,9 +19,16 @@ import {
   type WarmRequest,
 } from "./warmCheckProtocol.js";
 
-const { idleMs, checkArgs } = parseWarmServerArgs(process.argv.slice(2));
-const endpoint = warmCheckEndpoint();
+const { idleMs, command, commandArgs } = parseWarmServerArgs(process.argv.slice(2));
+const endpoint = warmCheckEndpoint(process.env, command);
 if (!endpoint) process.exit(0);
+const prelaunch =
+  command === "snapshot"
+    ? (await import("./commands/snapshot.js")).prelaunchBrowserForSnapshot
+    : command === "check"
+      ? (await import("./commands/check.js")).prelaunchBrowserForCheck
+      : process.exit(0);
+if (command === "check") await import("./utils/checkBrowser.js");
 const { address, token } = endpoint;
 const startDigest = envDigest(token, process.env);
 const exit = process.exit.bind(process);
@@ -71,10 +77,22 @@ function decline(socket: Socket, yieldToNewEnvironment: boolean): void {
 
 function accept(socket: Socket, request: WarmRequest, nonce: string): void {
   const fresh = !served && sameProof(keyed(token, "client", nonce), request.proof);
-  if (!fresh || !sameProof(startDigest, request.envDigest)) return decline(socket, fresh);
+  if (!fresh || !sameRun(request)) return decline(socket, fresh);
   served = socket;
   clearTimeout(idle);
-  void serve(socket, request);
+  void ready.then((launched) => {
+    if (chromeChanged(launched)) decline(socket, true);
+    else void serve(socket, request);
+  });
+}
+
+function sameRun(request: WarmRequest): boolean {
+  return request.argv[0] === command && sameProof(startDigest, request.envDigest);
+}
+
+function chromeChanged(launched: Awaited<typeof ready>): boolean {
+  const chrome = launched?.chromeBeforeLaunch;
+  return chrome !== undefined && executableIdentity(chrome.path) !== chrome.identity;
 }
 
 function parsedRequest(body: Buffer): WarmRequest | undefined {
@@ -140,7 +158,7 @@ function startIdleWindowOnceChromeSettles(): void {
   if (!served) idle = setTimeout(() => exit(0), idleMs);
 }
 
-void prelaunchBrowserForCheck(checkArgs)
+const ready = prelaunch(commandArgs)
   .then((prelaunched) => prelaunched?.launched)
-  .catch(() => undefined)
-  .then(startIdleWindowOnceChromeSettles);
+  .catch(() => undefined);
+void ready.then(startIdleWindowOnceChromeSettles);

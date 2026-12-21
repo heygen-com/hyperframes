@@ -5,6 +5,7 @@
  * Auto-detects optimal worker count based on CPU/memory.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { freemem } from "os";
 import { existsSync, mkdirSync, readdirSync } from "fs";
 import { copyFile, readFile } from "fs/promises";
@@ -39,8 +40,10 @@ import { resolveHeadlessShellPath } from "./browserManager.js";
 import { getSystemTotalMb, hostCpuCount } from "./systemMemory.js";
 import {
   CaptureFailure,
+  causedByStop,
   classifyCaptureFailure,
   isFatalCaptureFailure,
+  isPageBusyOnly,
   type CaptureWorkerDiagnostic,
 } from "./captureFailure.js";
 import { sessionFailure, stalledSessionFailure } from "./pageResponsiveness.js";
@@ -268,8 +271,13 @@ export function formatWorkerFailure(result: WorkerResult): string {
   return `${base}; diagnostics: ${diagnostics}`;
 }
 
-export function formatPoolFailure(errors: WorkerResult[]): string {
-  const causes = errors.filter((result) => result.failure?.kind !== "cancelled");
+const ownFailures = (errors: WorkerResult[], signal?: AbortSignal) =>
+  errors.filter(
+    ({ failure }) =>
+      failure?.kind !== "cancelled" || (signal && !causedByStop(failure.cause, signal)),
+  );
+
+export function formatPoolFailure(errors: WorkerResult[], causes = ownFailures(errors)): string {
   const stopped = errors.length - causes.length;
   if (causes.length === 0 || stopped === 0) return errors.map(formatWorkerFailure).join("; ");
   const peers = stopped === 1 ? "1 other worker was" : `${stopped} other workers were`;
@@ -742,7 +750,7 @@ async function psnrForDiskSample(
   const skipSample = (err: unknown): null => {
     console.warn(
       `[Parallel] drawElement disk self-verify sample skipped (worker ${workerId}, ` +
-        `frame ${idx}): ${err instanceof Error ? err.message : String(err)}`,
+        `frame ${idx}): ${terminalText(err instanceof Error ? err.message : String(err))}`,
     );
     return null;
   };
@@ -1467,7 +1475,8 @@ export async function executeParallelCapture(
 
   const errors = results.filter((r) => r.failure || r.error);
   if (errors.length > 0) {
-    const errorMessages = formatPoolFailure(errors);
+    const causes = ownFailures(errors, workerSignal);
+    const errorMessages = formatPoolFailure(errors, causes);
     const representative =
       failureHandler.firstFatalFailure() ?? errors.find((result) => result.failure)?.failure;
     const workerDiagnostics = errors.flatMap((result) => result.failure?.workerDiagnostics ?? []);
@@ -1480,6 +1489,10 @@ export async function executeParallelCapture(
       kind: representative?.kind ?? "io",
       message: `[Parallel] Capture failed: ${poolReason}${errorMessages}`,
       cause: representative,
+      pageBusy:
+        !poolReason &&
+        causes.length > 0 &&
+        causes.every((result) => isPageBusyOnly(result.failure)),
       workerDiagnostics,
       pageErrorLines: [...new Set(results.flatMap((result) => result.pageErrorLines ?? []))],
       sessionModes: results.flatMap((result) => (result.captureMode ? [result.captureMode] : [])),

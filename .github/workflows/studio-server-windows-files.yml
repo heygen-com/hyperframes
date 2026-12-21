@@ -1,7 +1,8 @@
 name: Studio server files on Windows
 
 # A file another program holds open, or a read-only one, must not read as missing or as a server error; a link to a
-# private file is refused on Windows as elsewhere; history names a file as its folder spells it.
+# private file is refused on Windows as elsewhere; history names a file as its folder spells it. A history lock whose
+# owner died is taken over, a live owner's is not.
 on:
   pull_request:
     paths:
@@ -10,6 +11,8 @@ on:
       - packages/core/src/renameWithRetry.ts
       - packages/studio-server/src/helpers/projectDisk.ts
       - packages/studio-server/src/helpers/projectDisk*.test.ts
+      - packages/studio-server/src/history/ownerLock*.ts
+      - packages/studio-server/src/history/windowsProcessCreation.ts
       - packages/core/src/safePath.ts
       - packages/core/src/safePath.eisdir.test.ts
       - packages/studio-server/src/history/projectHistory.ts
@@ -34,7 +37,7 @@ jobs:
       - run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
       - run: bun run --filter '@hyperframes/{parsers,lint,studio-server}' build
       - run: bun run --cwd packages/core build
-      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/projectHistory.watched.test.ts --reporter=verbose
+      - run: npx vitest run src/routes/files.heldFile.test.ts src/helpers/projectDisk src/history/ownerLock src/history/projectHistory.watched.test.ts --reporter=verbose
         working-directory: packages/studio-server
       - run: npx vitest run src/safePath.eisdir.test.ts
         working-directory: packages/core
