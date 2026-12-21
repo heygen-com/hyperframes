@@ -1952,7 +1952,8 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      void busyStack.then((stack) => {
+      void busyStack.then((busy) => {
+        const stack = redactUrlQueryStrings(busy);
         session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
         console.warn(`[FrameCapture] page unresponsive, ${terminalText(boundedPageText(stack))}`);
         void page.close().catch(() => {});
@@ -2656,7 +2657,7 @@ export async function pollSubCompositionTimelines(
       console.warn(
         terminalText(
           `[FrameCapture] Sub-composition timeline wait cut short after ${now - start}ms: ` +
-            `script(s) failed (${listedInMessage(failed)}), so ` +
+            `script(s) failed (${redactUrlQueryStrings(listedInMessage(failed))}), so ` +
             `the timeline registration they carry can never arrive. ` +
             `Fix the script.`,
         ),
@@ -3634,14 +3635,15 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const text = msg.text();
     const locationUrl = msg.location()?.url ?? "";
     const diagnostic = formatConsoleDiagnostic(type, text, locationUrl);
+    const shown = redactUrlQueryStrings(diagnostic.text);
     if (
       !diagnostic.suppressHostLog &&
       !quietRuntimeDetail(text) &&
       !loggedEarlierInRender(session, text)
     ) {
-      console.error(terminalText(boundedPageText(diagnostic.text)));
+      console.error(terminalText(boundedPageText(shown)));
     }
-    appendBrowserDiagnostic(session, diagnostic.text);
+    appendBrowserDiagnostic(session, shown);
 
     // A blocked script can never register its timeline (#3352); a thrown one may still, so it only counts on timeout.
     const scriptFailure = classifyConsoleScriptFailure(type, text);
@@ -3652,7 +3654,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
   page.on("pageerror", (err) => {
     const message = err instanceof Error ? err.message : String(err);
-    const text = `[Browser:PAGEERROR] ${message}`;
+    const text = `[Browser:PAGEERROR] ${redactUrlQueryStrings(message)}`;
 
     // Benign play/pause race during frame capture — suppress terminal noise, keep in buffer.
     if (!isPlayPauseAbort(message)) console.error(terminalText(boundedPageText(text)));
@@ -3826,8 +3828,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         (failedImages) =>
           console.warn(
             terminalText(
-              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-                `Continuing render. Affected images may appear blank/missing in early frames.`,
+              redactUrlQueryStrings(
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                  `Continuing render. Affected images may appear blank/missing in early frames.`,
+              ),
             ),
           ),
         stopOnUndecoded,
@@ -3849,8 +3853,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       }, skipVideoIds);
       console.warn(
         terminalText(
-          `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
-            `Continuing render. Affected videos will appear as blank/black frames.`,
+          redactUrlQueryStrings(
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+              `Continuing render. Affected videos will appear as blank/black frames.`,
+          ),
         ),
       );
     }
@@ -3979,8 +3985,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         (failedImages) =>
           console.warn(
             terminalText(
-              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-                `Continuing render. Affected images may appear blank/missing in early frames.`,
+              redactUrlQueryStrings(
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                  `Continuing render. Affected images may appear blank/missing in early frames.`,
+              ),
             ),
           ),
         stopOnUndecoded,
@@ -4002,8 +4010,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       }, bfSkipVideoIds);
       console.warn(
         terminalText(
-          `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
-            `Continuing render. Affected videos will appear as blank/black frames.`,
+          redactUrlQueryStrings(
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+              `Continuing render. Affected videos will appear as blank/black frames.`,
+          ),
         ),
       );
     }
