@@ -379,7 +379,7 @@ export function stablePrCommand(version: string, cwd = ROOT) {
     execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   try {
     // Include changes already on the branch before the version bump.
-    const base = git("merge-base", "origin/main", "HEAD").trim();
+    const base = git("merge-base", "refs/remotes/origin/main", "HEAD").trim();
     const paths = splitNulList(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD"));
     const read = (ref: string) => (path: string) => git("show", `${ref}:${path}`);
     if (classify(paths, read(base), read("HEAD")).releaseOnly) {

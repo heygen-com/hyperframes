@@ -192,7 +192,7 @@ it("fills the capture declaration only when the whole branch is a release bump",
     });
   const commit = () => {
     git("add", ".");
-    git("commit", "-qm", "test: update fixture");
+    git("commit", "--no-gpg-sign", "-qm", "test: update fixture");
   };
   const command = () => stablePrCommand("1.2.3", cwd);
   const fallback = "gh pr create --base main --head release/v1.2.3 --fill";
@@ -206,10 +206,11 @@ it("fills the capture declaration only when the whole branch is a release bump",
   const source = "packages/player/player.ts";
   writeFileSync(join(cwd, source), "export {}");
   commit();
-  assert.equal(command(), fallback);
-  git("update-ref", "refs/remotes/origin/main", "HEAD");
+
   for (const path of files) writeFileSync(join(cwd, path), '{"version":"1.2.3"}');
   commit();
+  assert.equal(command(), fallback);
+  git("update-ref", "refs/remotes/origin/main", "HEAD^");
   const body = command().match(/--body '([^']+)'/)?.[1] ?? "";
   assert.ok(evaluate({ body, files: files.map((path) => ({ path })) }).ok);
 
@@ -221,6 +222,7 @@ it("fills the capture declaration only when the whole branch is a release bump",
   writeFileSync(join(cwd, source), "export const player = 1");
   writeFileSync(join(cwd, files[1]), '{"version":"1.2.2"}');
   commit();
+  git("update-ref", "refs/heads/origin/main", "HEAD");
   writeFileSync(join(cwd, files[1]), '{"version":"1.2.3"}');
   commit();
   assert.equal(command(), fallback);
