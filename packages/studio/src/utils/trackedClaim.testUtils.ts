@@ -1,3 +1,4 @@
+import { setImmediate } from "node:timers";
 import { vi } from "vitest";
 import type { RecordEditInput } from "./studioFileHistory";
 import { flushStudioPendingEdits } from "./studioPendingEdits";
@@ -53,8 +54,12 @@ export async function claimSeenByFlushAtStart(
     answered = true;
   });
   const running = start(recordEdit);
-  const flushing = flushStudioPendingEdits().then((result) => ({ ...result, answered }));
+  const flushing = flushStudioPendingEdits({ onlyCurrent: true }).then((result) => ({
+    ...result,
+    answered,
+  }));
   const first = await Promise.race([claimSeen.promise, flushing.then(() => null)]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   answer.resolve();
   const drained = await flushing;
   await running;

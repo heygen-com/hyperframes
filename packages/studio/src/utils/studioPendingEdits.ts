@@ -221,13 +221,14 @@ export function committingStudioPendingEdits(): boolean {
 }
 
 function dispatchFlush(detail: StudioFlushPendingEditsDetail): void {
+  const previous = committingHeldEdits;
   committingHeldEdits = true;
   try {
     window.dispatchEvent(
       new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
     );
   } finally {
-    committingHeldEdits = false;
+    committingHeldEdits = previous;
   }
 }
 
@@ -392,6 +393,10 @@ export async function flushStudioPendingEdits({
     const editId = edit && pendingEdits.get(edit)?.editId;
     if (edit && editId) counted.set(edit, editId);
   }
+  const named = new Set(counted.values());
+  for (const [promise, edit] of othersPending()) {
+    if (named.has(edit.editId)) counted.set(promise, edit.editId);
+  }
   const waiting = () =>
     othersPending()
       .map(([promise]) => promise)
@@ -405,7 +410,7 @@ export async function flushStudioPendingEdits({
     conflict ??= batchFailures.conflict;
     firstFailure ??= batchFailures.firstFailure;
   }
-  const flushed = [...new Set(counted.values())];
+  const flushed = [...named];
   if (conflict) return { status: "conflict", error: conflict, editIds: flushed };
   return firstFailure
     ? { status: "failed", error: firstFailure.reason, editIds: flushed }
