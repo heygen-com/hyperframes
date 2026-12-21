@@ -189,6 +189,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
     ["delayed repaint", "Number(i >= 35)", 0, 6, true],
     ["deferred canvas paint", "t * 2", 0, 6, false],
     ["real clock", "ticks", 0, 6, true],
+    ["date-gated motion", `Date.now() >= ${Date.now() - 86400000} ? t * 2 : 0`, 0, 6, false],
     ["seek-loaded image", "0", 0, 6, true],
     ["offscreen lazy image", "0", 0, 6, true],
     ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],

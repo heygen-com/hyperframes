@@ -16,11 +16,11 @@ async function advance(session: CDPSession, budget: number) {
   await paused;
 }
 
-async function loadAtFixedAge(page: Page, url: string) {
+async function loadAtFixedAge(page: Page, url: string, epoch: number) {
   const session = await page.createCDPSession();
   await session.send("Emulation.setVirtualTimePolicy", {
     policy: "pause",
-    initialVirtualTime: 1700000000,
+    initialVirtualTime: epoch,
   });
   const requested = new Promise<void>((resolve) => page.once("request", () => resolve()));
   await Promise.all([gotoWhenSent(page, url, 5000), requested.then(() => advance(session, 500))]);
@@ -66,14 +66,14 @@ async function sample(
   viewport: NonNullable<ReturnType<Page["viewport"]>>,
   time: number,
   held: HeldVideos,
-  signal: AbortSignal,
+  { signal, epoch }: { signal: AbortSignal; epoch: number },
 ) {
   signal.throwIfAborted();
   await prepareCompositionPage(fresh, url, viewport, inProcessAnswer(url), {
     beforeNavigate: (p) => held.beforeNavigate(p),
   });
   signal.throwIfAborted();
-  const session = await loadAtFixedAge(fresh, url);
+  const session = await loadAtFixedAge(fresh, url, epoch);
   signal.throwIfAborted();
   await held.onLoaded(fresh);
   signal.throwIfAborted();
@@ -97,6 +97,7 @@ export async function restoredFrame(
   time: number,
   held: HeldVideos,
   budget = 5000,
+  epoch = Date.now() / 1000,
 ) {
   const viewport = page.viewport();
   if (!viewport) return undefined;
@@ -108,7 +109,7 @@ export async function restoredFrame(
     .then(async (context) => {
       if (closing) return undefined;
       const fresh = await context.newPage();
-      return sample(fresh, url, viewport, time, held, controller.signal);
+      return sample(fresh, url, viewport, time, held, { signal: controller.signal, epoch });
     })
     .finally(close);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -129,11 +130,12 @@ export async function restoredFrame(
 }
 
 export function replaySampler(page: Page, url: string, held: HeldVideos) {
+  const epoch = Date.now() / 1000;
   let remaining = 30000;
   return async (time: number) => {
     if (remaining <= 0) return undefined;
     const start = performance.now();
-    const frame = await restoredFrame(page, url, time, held, Math.min(remaining, 5000));
+    const frame = await restoredFrame(page, url, time, held, Math.min(remaining, 5000), epoch);
     remaining -= performance.now() - start;
     return frame;
   };
