@@ -48,7 +48,7 @@ Credential resolution order (first match wins): `HEYGEN_ACCESS_TOKEN` (an OAuth 
 
 ## Archive size and `.hyperframesignore`
 
-Read the direct-upload limit from `upload_limit_bytes` in the dry-run result. HyperFrames automatically excludes root-level `renders/` and `snapshots/`, along with its existing development exclusions such as `.git`, `node_modules`, `dist`, `.next`, `coverage`, and dotfiles. Add project-specific gitignore-style rules to `<project>/.hyperframesignore` when other generated or intermediate assets are not required at render time. The same rules affect `hyperframes publish`.
+In the dry-run result, read `archive.upload_limit_bytes` for the zip size limit and `archive.exceeds_upload_limit` to see whether the project exceeds any upload limit. HyperFrames automatically excludes root-level `renders/` and `snapshots/`, along with its existing development exclusions such as `.git`, `node_modules`, `dist`, `.next`, `coverage`, and dotfiles. Add project-specific gitignore-style rules to `<project>/.hyperframesignore` when other generated or intermediate assets are not required at render time. The same rules affect `hyperframes publish`.
 
 Inspect the archive without authenticating, uploading, spending credits, or starting a render:
 
@@ -65,7 +65,7 @@ When a cloud upload reports a size-limit error, agents must use this workflow:
 3. Before excluding anything else, search `src`, `href`, `url()`, `data-composition-src`, JavaScript strings, manifests, and variable-driven paths across every HTML, CSS, and JavaScript entry.
 4. Preserve existing `.hyperframesignore` comments and rules. Add the narrowest verified-unneeded root-relative paths; prefer an exact directory or file over a broad wildcard.
 5. Never ignore `index.html`, the selected composition, mounted sub-compositions, fonts, images, audio, video, scripts, or manifests merely because they are large. Never ignore all of `assets/`.
-6. Rerun dry-run until the archive is below the limit, then run `npx hyperframes check`. Remember that `check` sees the source directory, so it cannot prove a dynamically computed asset path remains in the filtered archive; the reference audit is still required.
+6. Repeat the dry run until `archive.exceeds_upload_limit` is `false`, then run `npx hyperframes check`. Remember that `check` sees the source directory, so it cannot prove a dynamically computed asset path remains in the filtered archive; the reference audit is still required.
 
 Example:
 
