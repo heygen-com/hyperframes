@@ -50,3 +50,25 @@ it("dismisses every toast saying a message and leaves the others", async () => {
   act(() => hook().dismissToastsSaying("Another app is using the history"));
   expect(hook().toasts.map((toast) => toast.message)).toEqual(["Redo failed: busy"]);
 });
+
+it("keeps one toast per slot, held past the auto-dismiss time until dismissed", async () => {
+  vi.useFakeTimers();
+  cleanup.push(() => vi.useRealTimers());
+  const hook = await toaster();
+  act(() => {
+    hook().showToast("Saved", "info");
+    hook().replaceToast("refusal", "Can't undo: Codex changed index.html.");
+    hook().replaceToast("refusal", "Can't redo: Codex changed index.html.");
+  });
+  expect(hook().toasts.map((toast) => [toast.message, toast.persists])).toEqual([
+    ["Saved", false],
+    ["Can't redo: Codex changed index.html.", true],
+  ]);
+
+  act(() => vi.advanceTimersByTime(60_000));
+  expect(hook().toasts.map((toast) => toast.message)).toEqual([
+    "Can't redo: Codex changed index.html.",
+  ]);
+  act(() => hook().dismissToast(hook().toasts[0]!.id));
+  expect(hook().toasts).toEqual([]);
+});

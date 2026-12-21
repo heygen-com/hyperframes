@@ -18,6 +18,7 @@ interface HistoryResult {
   message?: string;
   label?: string;
   paths?: string[];
+  writer?: string | null;
   undoes?: string;
   /** Per-file restored/previous content, used to soft-apply the preview. */
   files?: RestoreFiles;
@@ -45,6 +46,7 @@ export interface UseEditHistoryActionsOptions {
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
   showToast: (message: string, tone?: "error" | "info") => void;
+  replaceToast: (slot: string, message: string) => void;
   dismissToastsSaying?: (message: string) => void;
   syncHistoryPreviewAfterApply: (restore: Pick<HistoryResult, "paths" | "files">) => Promise<void>;
   showHistoryRestoreNow?: (files: RestoreFiles) => (() => void) | null;
@@ -63,6 +65,7 @@ export function useEditHistoryActions({
   readProjectFile,
   writeProjectFile,
   showToast,
+  replaceToast,
   dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
@@ -120,10 +123,11 @@ export function useEditHistoryActions({
         shownLanded?.();
       }
       if (!result.ok && result.reason === "content-mismatch") {
-        showToast(
-          `Can't ${direction}: ${result.paths?.join(", ")} changed since that edit.`,
-          "info",
-        );
+        const paths = result.paths?.join(", ");
+        const why = result.writer
+          ? `${result.writer} changed ${paths}.`
+          : `${paths} changed since that edit.`;
+        replaceToast("history-refusal", `Can't ${direction}: ${why}`);
         return;
       }
       if (!result.ok && result.reason === "held-elsewhere" && result.message) {
@@ -157,6 +161,7 @@ export function useEditHistoryActions({
       editHistory,
       readHistoryFile,
       showToast,
+      replaceToast,
       dismissToastsSaying,
       syncHistoryPreviewAfterApply,
       showHistoryRestoreNow,

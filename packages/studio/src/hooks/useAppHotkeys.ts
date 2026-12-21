@@ -90,7 +90,8 @@ interface UseAppHotkeysParams {
   readOptionalProjectFile: (path: string) => Promise<string>;
   readProjectFile: (path: string) => Promise<string>;
   writeProjectFile: (path: string, content: string) => Promise<void>;
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: UseEditHistoryActionsOptions["showToast"];
+  replaceToast: UseEditHistoryActionsOptions["replaceToast"];
   dismissToastsSaying?: UseEditHistoryActionsOptions["dismissToastsSaying"];
   syncHistoryPreviewAfterApply: UseEditHistoryActionsOptions["syncHistoryPreviewAfterApply"];
   showHistoryRestoreNow?: UseEditHistoryActionsOptions["showHistoryRestoreNow"];
@@ -134,6 +135,7 @@ export function useAppHotkeys({
   readProjectFile,
   writeProjectFile,
   showToast,
+  replaceToast,
   dismissToastsSaying,
   syncHistoryPreviewAfterApply,
   showHistoryRestoreNow,
@@ -162,6 +164,7 @@ export function useAppHotkeys({
     readProjectFile,
     writeProjectFile,
     showToast,
+    replaceToast,
     dismissToastsSaying,
     syncHistoryPreviewAfterApply,
     showHistoryRestoreNow,
