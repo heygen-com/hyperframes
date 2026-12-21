@@ -77,7 +77,7 @@
           {
             "object": "URL",
             "property": "canParse",
-            "message": "Use parseUrl from utils/parseUrl for older browsers."
+            "message": "Use parseUrl from @hyperframes/core/parse-url for older browsers."
           },
           {
             "object": "window",
@@ -103,14 +103,15 @@
       }
     },
     {
-      "files": ["packages/studio/src/utils/studioApiFetch.ts"],
+      "files": ["packages/studio/src/utils/studioApiFetch.ts", "packages/core/src/**/*.ts"],
+      "excludeFiles": ["**/*.test.ts", "packages/core/src/compiler/inlineSubCompositions.ts"],
       "rules": {
         "no-restricted-properties": [
           "error",
           {
             "object": "URL",
             "property": "canParse",
-            "message": "Use parseUrl from utils/parseUrl for older browsers."
+            "message": "Use parseUrl from @hyperframes/core/parse-url for older browsers."
           }
         ]
       }

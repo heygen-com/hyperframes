@@ -1,4 +1,4 @@
-import { parseUrl } from "../../utils/parseUrl";
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { loadLimitMs } from "@hyperframes/player/load-limit";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";

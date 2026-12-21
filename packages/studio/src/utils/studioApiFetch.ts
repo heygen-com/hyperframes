@@ -1,4 +1,4 @@
-import { parseUrl } from "./parseUrl";
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { STUDIO_API_SAME_ORIGIN_CREDENTIALS } from "../components/editor/manualEditingAvailability";
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);

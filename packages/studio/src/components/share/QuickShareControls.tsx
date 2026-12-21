@@ -1,4 +1,4 @@
-import { parseUrl } from "../../utils/parseUrl";
+import { parseUrl } from "@hyperframes/core/parse-url";
 import type { LocalShareSnapshot } from "@hyperframes/studio-server";
 import { Button } from "../ui";
 import { ShareAudience } from "./ShareAudience";

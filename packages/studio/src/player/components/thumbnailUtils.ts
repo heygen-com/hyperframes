@@ -1,4 +1,4 @@
-import { parseUrl } from "../../utils/parseUrl";
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { decodedUrlPath } from "@hyperframes/parsers";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { MAX_VISIBLE_THUMBNAIL_FRAMES } from "../lib/timelineViewportBudgets";

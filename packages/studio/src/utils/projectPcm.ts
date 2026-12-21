@@ -1,4 +1,4 @@
-import { parseUrl } from "./parseUrl";
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { decodeAudioWithin, headerSeconds, pcmRateFor } from "@hyperframes/core/audio-decode";
 import { encodePreviewPath } from "../player/components/thumbnailUtils";
 import { resolvePreviewRelative } from "./previewRelativePath";
