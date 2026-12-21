@@ -2438,7 +2438,10 @@ the list came in, if it is still the folder you opened then. A folder you open i
 Studio or approve outside files for later is not added that way. The list holds
 the folder itself, not only its path: if you delete or move a listed project, a
 different folder put at its old path is not your own project, even under the
-same name. A project that is not on the list, such as a cloned or
+same name. On a file system that reports no inode number or no creation time
+for a folder, such as some network shares, the CLI cannot tell one folder from
+another, so no project there counts as your own: pass `--include-outside-files`
+each time you render one. A project that is not on the list, such as a cloned or
 unzipped folder, renders without its outside files, and a warning names the ones
 its HTML and CSS point at. If you trust it, render it once with
 `--include-outside-files`: that brings them in and adds the project to the list,
