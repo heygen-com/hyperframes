@@ -36,7 +36,7 @@ it.each(["create", "close"])("bounds replay when context %s hangs", async (phase
   }
 });
 
-it("bounds cumulative replay even when a sweep verdict suppresses the result", async () => {
+it.each([true, false])("bounds cumulative replay with sweep suppression %s", async (suppress) => {
   vi.useFakeTimers();
   try {
     const createBrowserContext = vi.fn(() => new Promise<never>(() => {}));
@@ -49,11 +49,19 @@ it("bounds cumulative replay even when a sweep verdict suppresses the result", a
     const { deadStretch } = await import("./craftAudit.js");
     const result = verifyHolds(
       { restoredFrame } as import("./checkTypes.js").CheckAuditDriver,
-      [deadStretch(0, 60)],
-      true,
+      [deadStretch(0, 60), deadStretch(65, 71)],
+      suppress,
     );
     await vi.advanceTimersByTimeAsync(30001);
-    expect(await result).toEqual([]);
+    const findings = await result;
+    expect(findings).toHaveLength(suppress ? 0 : 2);
+    for (const finding of findings) {
+      expect(finding).toMatchObject({
+        code: "hold_unverified",
+        severity: "info",
+        message: expect.stringContaining("30 s replay budget"),
+      });
+    }
     expect(createBrowserContext).toHaveBeenCalledTimes(6);
   } finally {
     vi.useRealTimers();

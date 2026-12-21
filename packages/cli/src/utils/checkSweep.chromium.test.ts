@@ -191,6 +191,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
     ["real clock", "ticks", 0, 6, true],
     ["date-gated motion", `Date.now() >= ${Date.now() - 86400000} ? t * 2 : 0`, 0, 6, false],
     ["seek-loaded image", "0", 0, 6, true],
+    ["broken image", "0", 0, 6, true],
     ["offscreen lazy image", "0", 0, 6, true],
     ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],
     ["cuts after unstable start", "t === 0 ? i : Math.floor(t / 2)", 0, 6, false],
@@ -200,6 +201,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const html = `<!doctype html><body style="margin:0"><canvas width="160" height="90"></canvas>
       <script>
         let counter=0;
+        if(${_name === "broken image"})document.body.insertAdjacentHTML("beforeend",'<img src="missing.png">');
         if(${_name === "offscreen lazy image"})document.body.insertAdjacentHTML("beforeend",'<img loading="lazy" style="position:absolute;top:50000px" width="20" height="20" src="later.png">');
         if(${_name === "seek-loaded image"})document.body.append(new Image());
         let ticks=0;setInterval(()=>ticks++,17);

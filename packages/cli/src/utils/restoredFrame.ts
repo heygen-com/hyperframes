@@ -3,6 +3,7 @@ import type { CDPSession, Page } from "puppeteer-core";
 import { prepareCompositionPage, seekInPage } from "../capture/captureCompositionFrame.js";
 import { gotoWhenSent } from "../capture/navigateForCapture.js";
 import { inProcessAnswer } from "./staticProjectServer.js";
+import { ReplayBudgetExceeded } from "./verifyHolds.js";
 import type { HeldVideos } from "./checkHeldVideos.js";
 
 async function advance(session: CDPSession, budget: number) {
@@ -46,10 +47,7 @@ function ready(checkAssets: boolean) {
   return (
     document.fonts.status === "loaded" &&
     [...document.images].every(
-      (img) =>
-        (!img.currentSrc && !img.src && !img.srcset) ||
-        (img.complete && img.naturalWidth > 0) ||
-        deferred(img),
+      (img) => (!img.currentSrc && !img.src && !img.srcset) || img.complete || deferred(img),
     )
   );
 }
@@ -133,10 +131,11 @@ export function replaySampler(page: Page, url: string, held: HeldVideos, started
   const epoch = startedAt / 1000;
   let remaining = 30000;
   return async (time: number) => {
-    if (remaining <= 0) return undefined;
+    if (remaining <= 0) throw new ReplayBudgetExceeded();
     const start = performance.now();
     const frame = await restoredFrame(page, url, time, held, Math.min(remaining, 5000), epoch);
     remaining -= performance.now() - start;
+    if (remaining <= 0 && frame === undefined) throw new ReplayBudgetExceeded();
     return frame;
   };
 }

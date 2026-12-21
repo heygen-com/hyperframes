@@ -2,6 +2,8 @@ import type { CheckAuditDriver, CraftFinding } from "./checkTypes.js";
 import { deadStretch } from "./craftAudit.js";
 import { filmFinding } from "./craftFinding.js";
 
+export class ReplayBudgetExceeded extends Error {}
+
 function sampleTimes(start: number, end: number) {
   const step = end - start > 12 ? 1.5 : 0.5;
   const times = [start];
@@ -57,13 +59,19 @@ async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<Cra
   const { time, until, floorSeconds } = hold;
   if (!driver.restoredFrame || until === undefined || floorSeconds === undefined) return [hold];
   const times = sampleTimes(time, until);
-  const cuts = await sample(driver, driver.restoredFrame, times);
-  if (cuts) return matchingRuns(times, cuts, floorSeconds);
+  let reason = "the page could not reproduce a frame";
+  try {
+    const cuts = await sample(driver, driver.restoredFrame, times);
+    if (cuts) return matchingRuns(times, cuts, floorSeconds);
+  } catch (error) {
+    if (!(error instanceof ReplayBudgetExceeded)) throw error;
+    reason = "the check reached its 30 s replay budget";
+  }
   return [
     filmFinding(
       "hold_unverified",
       time,
-      `Could not verify stillness from ${time} to ${until} s because the page could not reproduce a frame. Inspect this span in preview.`,
+      `Could not verify stillness from ${time} to ${until} s because ${reason}. Inspect this span in preview.`,
       { severity: "info", until },
     ),
   ];
