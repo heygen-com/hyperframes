@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { HistoryListItem, HistoryResult, HistoryWho } from "@hyperframes/studio-server";
+import { writerDisplayName } from "../utils/writerName";
 import {
   studioFileContentVersion,
   studioFileRevision,
@@ -174,7 +175,7 @@ async function cantUndo(
   writers: HistoryWho[] = [],
 ): Promise<ApplyResult> {
   const named = writers.filter((who) => who.kind !== "outside");
-  const writer = writers.length === 1 ? (named[0]?.name ?? null) : null;
+  const writer = writers.length === 1 && named[0] ? writerDisplayName(named[0]) : null;
   return { ok: false, reason: "content-mismatch", paths: paths ?? [], writer };
 }
 

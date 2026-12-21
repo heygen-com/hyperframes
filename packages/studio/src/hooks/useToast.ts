@@ -13,7 +13,8 @@ const MAX_TOASTS = 3;
 
 let nextToastId = 1;
 
-// Stacked (max 3). Info toasts leave after 4s; errors and slotted toasts stay until dismissed.
+// Stacked (max 3 unslotted). Info toasts leave after 4s; errors and slotted toasts stay until
+// dismissed, and a slotted toast is outside the cap so later toasts cannot push it off.
 export function useToast() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const timersRef = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
@@ -50,8 +51,9 @@ export function useToast() {
       setToasts((prev) => {
         for (const shown of prev) if (replaces(shown)) clearTimer(shown.id);
         const next = [...prev.filter((shown) => !replaces(shown)), { ...toast, id }];
-        while (next.length > MAX_TOASTS) {
-          const dropped = next.shift();
+        while (next.filter((shown) => shown.slot === null).length > MAX_TOASTS) {
+          const at = next.findIndex((shown) => shown.slot === null);
+          const [dropped] = next.splice(at, 1);
           if (dropped) clearTimer(dropped.id);
         }
         return next;
@@ -81,10 +83,14 @@ export function useToast() {
     [push],
   );
 
+  const dismissToastSlot = useCallback((slot: string) => {
+    setToasts((prev) => prev.filter((shown) => shown.slot !== slot));
+  }, []);
+
   useMountEffect(() => () => {
     for (const timer of timersRef.current.values()) clearTimeout(timer);
     timersRef.current.clear();
   });
 
-  return { toasts, showToast, replaceToast, dismissToast, dismissToastsSaying };
+  return { toasts, showToast, replaceToast, dismissToastSlot, dismissToast, dismissToastsSaying };
 }

@@ -72,3 +72,19 @@ it("keeps one toast per slot, held past the auto-dismiss time until dismissed", 
   act(() => hook().dismissToast(hook().toasts[0]!.id));
   expect(hook().toasts).toEqual([]);
 });
+
+it("keeps a slotted toast through more than the cap of later toasts, until its slot is dismissed", async () => {
+  const hook = await toaster();
+  act(() => {
+    hook().replaceToast("refusal", "Can't undo: Codex changed index.html.");
+    for (const n of [1, 2, 3, 4]) hook().showToast(`Step ${n}`, "info");
+  });
+  expect(hook().toasts.map((toast) => toast.message)).toEqual([
+    "Can't undo: Codex changed index.html.",
+    "Step 2",
+    "Step 3",
+    "Step 4",
+  ]);
+  act(() => hook().dismissToastSlot("refusal"));
+  expect(hook().toasts.map((toast) => toast.message)).toEqual(["Step 2", "Step 3", "Step 4"]);
+});

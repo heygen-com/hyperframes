@@ -17,12 +17,13 @@ afterEach(() => {
 
 type Refusal = Awaited<ReturnType<EditHistoryHandle["undo"]>>;
 
-function studio(refusal: Refusal) {
-  const step = vi.fn(async () => refusal);
+function studio(refusal: Refusal, ...then: Refusal[]) {
+  const answers = [refusal, ...then];
+  const step = vi.fn(async () => (answers.length > 1 ? answers.shift()! : answers[0]!));
   const synced = vi.fn(async () => undefined);
   let actions!: ReturnType<typeof useEditHistoryActions>;
   function Harness() {
-    const { toasts, showToast, replaceToast, dismissToast } = useToast();
+    const { toasts, showToast, replaceToast, dismissToastSlot, dismissToast } = useToast();
     actions = useEditHistoryActions({
       editHistory: { undo: step, redo: step },
       readOptionalProjectFile: async () => "",
@@ -30,6 +31,7 @@ function studio(refusal: Refusal) {
       writeProjectFile: async () => undefined,
       showToast,
       replaceToast,
+      dismissToastSlot,
       syncHistoryPreviewAfterApply: synced,
       waitForPendingDomEditSaves: async () => undefined,
     });
@@ -86,4 +88,13 @@ it("shows one notice however often the step is refused, held past the old timeou
 
   act(() => host.querySelector<HTMLElement>("[aria-label=Dismiss]")!.click());
   expect(notices()).toEqual([]);
+});
+
+it("removes the notice when a later undo or redo succeeds", async () => {
+  const done: Refusal = { ok: true, label: "Moved the title", paths: ["index.html"], files: {} };
+  const { actions, notices } = studio(refused("Codex"), done);
+  await act(() => actions().undo());
+  expect(notices()).toEqual(["Can't undo: Codex changed index.html."]);
+  await act(() => actions().redo());
+  expect(notices()).toEqual(["Moved the title"]);
 });
