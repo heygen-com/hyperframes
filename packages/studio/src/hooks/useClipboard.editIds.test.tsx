@@ -3,11 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../player/store/playerStore";
-import {
-  flushStudioPendingEdits,
-  openStudioEdit,
-  trackedStudioEdit,
-} from "../utils/studioPendingEdits";
+import { openStudioEdit, trackedStudioEdit } from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { claimIdsSeenByFlush, claimSeenByFlushAtStart } from "../utils/trackedClaim.testUtils";
 import { makeSelection } from "./domSelectionTestHarness";
@@ -53,7 +49,6 @@ async function mountClipboard(
       handleTimelineElementsDelete: async () => {},
       handleDomEditElementDelete: async () => {},
       previewIframeRef: { current: iframe },
-      waitForPendingDomEditSaves: async () => {},
       ...overrides,
     });
     return null;
@@ -119,10 +114,7 @@ async function pressedThenFlushed(
 ) {
   let record: (entry: RecordEditInput) => Promise<void> = async () => {};
   const forward = (entry: RecordEditInput) => record(entry);
-  const mounted = await mountClipboard(forward, {
-    waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
-    ...overrides(forward),
-  });
+  const mounted = await mountClipboard(forward, overrides(forward));
   await act(async () => void (await mounted.clipboard().handleCopy()));
   const seen = await claimSeenByFlushAtStart((recordEdit) => {
     record = recordEdit;
@@ -158,10 +150,7 @@ it("names a cut pressed just before a flush, and the flush waits for the delete'
 
 it("pastes when pressed while the copy is still waiting on an older save", async () => {
   const recordEdit = vi.fn(async () => {});
-  const mounted = await mountClipboard(recordEdit, {
-    waitForPendingDomEditSaves: () =>
-      flushStudioPendingEdits({ onlyCurrent: true }).then(() => undefined),
-  });
+  const mounted = await mountClipboard(recordEdit);
   let saveOlder!: () => void;
   void trackedStudioEdit(() => new Promise<void>((resolve) => (saveOlder = resolve)))();
   await act(async () => {

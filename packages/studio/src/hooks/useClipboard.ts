@@ -29,6 +29,7 @@ import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/
 import { knownCompositionFile } from "../components/editor/domEditingDom";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import {
+  flushStudioPendingEdits,
   inCapturedStudioEdit,
   inStudioEdit,
   openTrackedStudioEdit,
@@ -65,7 +66,6 @@ export interface UseClipboardOptions {
   handleTimelineElementsDelete: (elements: TimelineElement[]) => Promise<void>;
   handleDomEditElementDelete: (selection: DomEditSelection) => Promise<void>;
   previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
-  waitForPendingDomEditSaves: () => Promise<void>;
 }
 
 /** The timeline element(s) a copy/cut/duplicate acts on: the multi-selection
@@ -238,28 +238,24 @@ export function useClipboard({
   handleTimelineElementsDelete,
   handleDomEditElementDelete,
   previewIframeRef,
-  waitForPendingDomEditSaves,
 }: UseClipboardOptions) {
   const clipboardRef = useRef<Promise<ClipboardPayload | null> | null>(null);
   const projectIdRef = useRef(projectId);
   projectIdRef.current = projectId;
 
-  // After any save still in flight on the file, so a copy right after an edit takes the edit.
+  // After the saves begun before the key press, so a copy right after an edit takes the edit.
   const readSaved = useCallback(
-    async (path: string, pid: string | null): Promise<string> => {
+    async (path: string, pid: string | null, earlierSaves: Promise<unknown>): Promise<string> => {
       if (!pid) throw new Error("No project is open.");
-      // Only the order matters here; a failed save already shows its own banner.
-      await waitForPendingDomEditSaves().catch(() => {});
+      await earlierSaves;
       return serializeStudioFileMutations(writeProjectFile, [path], () =>
         readFileContent(pid, path),
       );
     },
-    [waitForPendingDomEditSaves, writeProjectFile],
+    [writeProjectFile],
   );
 
-  // Resolved through findTimelineElementInDocument, the same composition-aware
-  // lookup every other timeline editor uses — unlike findElementForSelection,
-  // it can address a composition-instance clip's root.
+  // The composition-aware lookup every timeline editor uses, which can address a composition-instance clip's root.
   const findSelectedClips = useCallback(
     (
       selected: TimelineElement[],
@@ -281,16 +277,19 @@ export function useClipboard({
     async (
       targets: { elements: TimelineElement[]; lives: Element[] },
       pid: string | null,
+      earlierSaves: Promise<unknown>,
     ): Promise<TimelineClipboardClip[]> => {
       const paths = targets.elements.map((el) => copiedFile(el.sourceFile, activeCompPath));
-      const markup = await readSavedMarkup((path) => readSaved(path, pid), paths, targets.lives);
+      const markup = await readSavedMarkup(
+        (path) => readSaved(path, pid, earlierSaves),
+        paths,
+        targets.lives,
+      );
       return targets.elements.map((element, index) => ({
         ...(markup[index] as MarkedMarkup),
         start: element.start,
         duration: element.duration,
-        // authoredTrack, not track: `track` can be a display-lane number
-        // remapped by normalizeToZones, and writing THAT into data-track-index
-        // re-targets the wrong track in the sparse authored file.
+        // authoredTrack: `track` can be a display lane, which would re-target the wrong authored track.
         track: element.authoredTrack ?? element.track,
       }));
     },
@@ -301,12 +300,13 @@ export function useClipboard({
   const copyTimelineSelection = useCallback((): Promise<ClipboardPayload> | null => {
     const selected = getSelectedElements();
     const pid = projectIdRef.current;
+    const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
     const read = inCapturedStudioEdit(readClips);
     const found = inPreviewDocument(previewIframeRef.current, (doc) =>
       findSelectedClips(selected, doc),
     );
     const copy = (targets: { elements: TimelineElement[]; lives: Element[] }) => {
-      return read(targets, pid).then((clips): ClipboardPayload => {
+      return read(targets, pid, earlierSaves).then((clips): ClipboardPayload => {
         showToast(clips.length > 1 ? `Copied ${clips.length} clips` : "Copied clip", "info");
         return {
           kind: "timeline-clip",
@@ -323,6 +323,7 @@ export function useClipboard({
   const copyDomSelection = useCallback(
     (domSelection: DomEditSelection): Promise<ClipboardPayload> | null => {
       const pid = projectIdRef.current;
+      const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
       const read = inCapturedStudioEdit(readSaved);
       const found = inPreviewDocument(previewIframeRef.current, (doc) => {
         const live = doc && findElementForSelection(doc, domSelection, activeCompPath);
@@ -330,7 +331,7 @@ export function useClipboard({
       });
       const copy = async (live: Element): Promise<ClipboardPayload> => {
         const sourceFile = copiedFile(domSelection.sourceFile, activeCompPath);
-        const content = await read(sourceFile, pid);
+        const content = await read(sourceFile, pid, earlierSaves);
         showToast("Copied element", "info");
         return {
           kind: "dom-element",
@@ -344,8 +345,7 @@ export function useClipboard({
     [activeCompPath, previewIframeRef, readSaved, showToast],
   );
 
-  // The key handler needs its answer now, so the targets are found here and only the file read
-  // is pending. Returns this copy's own result; a failed copy leaves the clipboard as it was.
+  // Targets are found now and only the file read is pending; a failed copy leaves the clipboard as it was.
   const copyToClipboard = useCallback((): Promise<ClipboardPayload | null> | null => {
     const domSelection = domEditSelectionRef.current;
     let pending: Promise<ClipboardPayload> | null;

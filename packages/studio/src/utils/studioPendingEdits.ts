@@ -350,6 +350,8 @@ export async function flushStudioPendingEdits({
 } = {}): Promise<StudioPendingEditsDrainResult> {
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
+  const idsOf = () => new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
+  const pendingAtCall = idsOf();
   const active = focusedField();
   if (active) {
     startEdit(() => void active.blur());
@@ -357,7 +359,8 @@ export async function flushStudioPendingEdits({
     await Promise.resolve();
     await waitForPostBlurEffects();
   }
-  const editIds = new Set(othersPending().map(([, edit]) => edit.editId));
+  const insideEdit = callersEdit !== null;
+  const counted = insideEdit ? pendingAtCall : idsOf();
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   window.dispatchEvent(
@@ -365,13 +368,12 @@ export async function flushStudioPendingEdits({
   );
   for (const edit of [...started, ...detail.promises]) {
     const editId = edit && pendingEdits.get(edit)?.editId;
-    if (editId) editIds.add(editId);
+    if (edit && editId) counted.set(edit, editId);
   }
-  const current = onlyCurrent ? new Set(othersPending().map(([promise]) => promise)) : null;
   const waiting = () =>
     othersPending()
       .map(([promise]) => promise)
-      .filter((promise) => !current || current.has(promise));
+      .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
   let conflict: StudioFileConflictError | undefined;
   let firstFailure: PromiseRejectedResult | undefined;
   while (detail.promises.length > 0 || waiting().length > 0) {
@@ -381,7 +383,7 @@ export async function flushStudioPendingEdits({
     conflict ??= batchFailures.conflict;
     firstFailure ??= batchFailures.firstFailure;
   }
-  const flushed = [...editIds];
+  const flushed = [...new Set(counted.values())];
   if (conflict) return { status: "conflict", error: conflict, editIds: flushed };
   return firstFailure
     ? { status: "failed", error: firstFailure.reason, editIds: flushed }
