@@ -73,6 +73,24 @@ describe("a file set aside on Windows while another process briefly holds it", (
     expect([readdirSync(folder), readFileSync(file, "utf-8")]).toEqual([["clip.html"], "kept"]);
   });
 
+  it("keeps both saves if history cannot store the displaced file", async () => {
+    const replace = async () => {
+      writeFileSync(file, "newer");
+      throw new Error("changed");
+    };
+    const cannotStore = async () => {
+      throw new Error("disk full");
+    };
+
+    await expect(removeWithin(folder, "clip.html", replace, cannotStore)).rejects.toThrow(
+      "changed",
+    );
+
+    expect(readFileSync(file, "utf-8")).toBe("newer");
+    const saves = readdirSync(folder).map((name) => readFileSync(join(folder, name), "utf-8"));
+    expect(saves.sort()).toEqual(["kept", "newer"]);
+  });
+
   it("is removed once the hold clears", async () => {
     held.once = (op, path) => op === "rm" && path.startsWith(`${file}.hf`);
 

@@ -269,7 +269,8 @@ async function writeChange(
     history.assertWritable();
     await removeWithin(folder, path, assertHoldsBefore, async (aside) => {
       const hash = await history.blobs.put(aside);
-      if (hash) await history.recordOutside(path, hash);
+      if (hash === null) throw new ChangedMeanwhileError(path);
+      await history.recordOutside(path, hash);
     });
     return undefined;
   }

@@ -102,9 +102,10 @@ export async function removeWithin(
     await check(aside);
   } catch (error) {
     try {
-      if (await lstat(at).catch(missingAsUndefined))
-        await displaced(aside).finally(() => removeAside(aside));
-      else await renameWithRetryAsync(aside, at);
+      if (await lstat(at).catch(missingAsUndefined)) {
+        await displaced(aside);
+        await removeAside(aside);
+      } else await renameWithRetryAsync(aside, at);
     } catch {
       // The error that brought it here says why.
     }
