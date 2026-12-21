@@ -303,10 +303,11 @@ export function decodePngToRgb48le(buf: Buffer): { width: number; height: number
     throw new Error(`decodePngToRgb48le: unsupported bit depth ${bitDepth} (expected 16)`);
   }
 
-  // 16-bit: 2 bytes per channel. RGB=6 bytes/pixel, RGBA=8 bytes/pixel
-  const bpp = colorType === 6 ? 8 : 6;
+  // RGB already has the output layout. The decoder owns these bytes, so swap in place.
+  if (colorType === 2) return { width, height, data: rawPixels.swap16() };
 
-  // Output: rgb48le = 3 channels x 2 bytes (LE) = 6 bytes/pixel
+  // RGBA needs a packed RGB buffer without the alpha samples.
+  const bpp = 8;
   const output = Buffer.allocUnsafe(width * height * 6);
 
   for (let y = 0; y < height; y++) {

@@ -4,6 +4,8 @@ import {
   patchMediaColorGradingInHtml,
 } from "./editor/colorGradingScopePatch";
 import { hasRelativeLutSource } from "./studioMediaJobs";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 export type ColorGradingScope = "source-file" | "project";
 export type ColorGradingScopeResult = { changedFiles: number; changedElements: number };
@@ -11,10 +13,7 @@ export type ColorGradingScopeResult = { changedFiles: number; changedElements: n
 type ProjectFileReader = (path: string) => Promise<string>;
 type ProjectFileWriter = (path: string, content: string) => Promise<void>;
 type ShowToast = (message: string, tone?: "error" | "info") => void;
-type RecordEdit = (entry: {
-  label: string;
-  files: Record<string, { before: string; after: string }>;
-}) => Promise<void>;
+type RecordEdit = (entry: RecordEditInput) => Promise<void>;
 
 export const EMPTY_COLOR_GRADING_SCOPE_RESULT: ColorGradingScopeResult = {
   changedFiles: 0,
@@ -78,14 +77,17 @@ export async function applyColorGradingScopeUpdate({
     return result.html;
   };
   const paths = colorGradingScopePaths(scope, selectedSourceFile, compositionPaths);
-  const changedPaths = await saveProjectFilesWithHistory({
-    projectId,
-    label: copied ? "Apply color grading" : "Clear color grading",
-    files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
-    readFile: readProjectFile,
-    writeFile: writeProjectFile,
-    recordEdit,
-  });
+  const changedPaths = await openTrackedStudioEdit((editIds) =>
+    saveProjectFilesWithHistory({
+      projectId,
+      label: copied ? "Apply color grading" : "Clear color grading",
+      files: Object.fromEntries(paths.map((path) => [path, patchGrading])),
+      readFile: readProjectFile,
+      writeFile: writeProjectFile,
+      recordEdit,
+      editIds,
+    }),
+  );
   if (changedPaths.length === 0) {
     showToast("No color grading changed", "info");
     return EMPTY_COLOR_GRADING_SCOPE_RESULT;

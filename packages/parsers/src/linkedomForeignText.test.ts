@@ -118,6 +118,10 @@ describe("a page written back", () => {
       '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
       '<p title="&amp;#40;&amp;quot; &quot; b"></p>',
     ],
+    ...["desc", "title", "foreignobject"].map((name) => [
+      `<svg><${name} id="a"></${name}><g></g></svg>`,
+      `<svg><${name} id="a"></${name}><g /></svg>`,
+    ]),
     ['<a href="?a=1&b=2&copy=3"></a>', '<a href="?a=1&b=2&copy=3"></a>'],
     [
       "<svg><!--[CDATA[ a note ]]--><text><![CDATA[x]]></text></svg>",
@@ -168,6 +172,31 @@ describe("a page written back", () => {
   it("reads a title that spells out CDATA marks as the text inside them", () => {
     const { document } = parseHTML(page("<svg><title>&lt;![CDATA[x]]&gt;</title></svg>"));
     expect(document.querySelector("svg title")?.textContent).toBe("x");
+  });
+
+  it.each([
+    "<foreignobject><div><svg></svg></div></foreignobject><path /><circle />",
+    "<foreignobject><div></div></foreignobject><path /><circle />",
+    '<foreignobject><div><i class="icon"></i>Hello<br /><b></b></div></foreignobject><path />',
+    "<foreignobject><math><mi></mi><mo>a</mo></math><p>b</p></foreignobject><path />",
+    "<foreignobject><math></math></foreignobject><g><path /></g><circle />",
+    "<math><annotation-xml></annotation-xml><mi>a</mi></math><g />",
+    "<math><mi><div></div></mi><mo>a</mo></math>",
+    "<g><svg></svg></g><foreignobject><div></div>a</foreignobject><path />",
+  ])("writes %s the same on every save", (inside) => {
+    const drawing = `<svg>${inside}</svg>`;
+    const once = saved(page(drawing));
+    expect(once).toContain(drawing);
+    expect(saved(saved(once))).toBe(once);
+  });
+
+  it("keeps the shapes after a foreignObject that lost its only child", () => {
+    const { document } = parseHTML(
+      page("<svg><foreignObject><style>a{}</style></foreignObject><g></g></svg>"),
+    );
+    document.querySelector("svg style")!.remove();
+    const again = parseHTML(document.toString()).document;
+    expect(again.querySelector("svg")?.children).toHaveLength(2);
   });
 
   it("keeps a drawing that is set with innerHTML, as a sub-composition is", () => {

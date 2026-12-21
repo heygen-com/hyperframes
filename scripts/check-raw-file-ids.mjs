@@ -1,4 +1,4 @@
-// A file's identity is compared through core's fileId/sameFile, which read the exact 64-bit id: Windows file ids pass
+// A file's identity is compared through core's fileId/compareFiles, which read the exact 64-bit id: Windows ids pass
 // 2^53, so a number `ino` rounds and two files read as one. Files listed below predate it and may not add more.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
@@ -58,7 +58,7 @@ function main(root = process.argv[2] ?? ROOT) {
   const over = overListed(countRawFileIds(root), listed);
   if (over.length > 0) {
     console.error(
-      "File ids read as numbers (compare them with fileId/sameFile from @hyperframes/core/file-id):",
+      "File ids read as numbers (compare them with fileId/compareFiles from @hyperframes/core/file-id):",
     );
     over.forEach((line) => console.error(`- ${line}`));
     process.exitCode = 1;

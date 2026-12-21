@@ -1,3 +1,4 @@
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { decodeAudioWithin, headerSeconds, pcmRateFor } from "@hyperframes/core/audio-decode";
 import { encodePreviewPath } from "../player/components/thumbnailUtils";
 import { resolvePreviewRelative } from "./previewRelativePath";
@@ -11,8 +12,8 @@ function sourceOf(url: string, pid: string | null): Source {
   const studio = window.location.origin;
   const relative = pid ? resolvePreviewRelative(url, pid, studio) : null;
   if (pid && relative) return { pid, relative };
-  if (!URL.canParse(url, studio)) return "refused";
-  const parsed = new URL(url, studio);
+  const parsed = parseUrl(url, studio);
+  if (!parsed) return "refused";
   return parsed.protocol !== "blob:" && parsed.origin === studio ? "refused" : "page";
 }
 

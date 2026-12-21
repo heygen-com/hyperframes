@@ -416,14 +416,25 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
   return candidates;
 }
 
+function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
+  if (!probe) return undefined;
+  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
+  const seen = new Map<number, Set<number>>();
+  return async (time: number) => {
+    const existing = seen.get(time);
+    if (existing) return existing;
+    const blocks = new Set(readableBlocks(await probe(time), readHeight).keys());
+    seen.set(time, blocks);
+    return blocks;
+  };
+}
+
 async function refineWindow(
   candidate: LineCandidate,
-  probe: CraftProbe,
-  canvas: Canvas,
+  blocksAt: NonNullable<ReturnType<typeof lineProbe>>,
 ): Promise<LineWindow> {
-  const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
   const visibleAt = async (time: number) => {
-    const blocks = readableBlocks(await probe(time), readHeight);
+    const blocks = await blocksAt(time);
     return [...candidate.track.blockKeys].some((key) => blocks.has(key));
   };
   const window = { ...candidate.window };
@@ -457,11 +468,12 @@ export async function detectLineUnread(
   probe?: CraftProbe,
 ): Promise<CraftFinding[]> {
   const candidates = lineCandidates(frames, duration, canvas);
+  const blocksAt = lineProbe(probe, canvas);
   const failing: FailingLine[] = [];
   for (const [index, candidate] of candidates.entries()) {
     const window =
-      probe && index < T.maxRefinedLines
-        ? await refineWindow(candidate, probe, canvas)
+      blocksAt && index < T.maxRefinedLines
+        ? await refineWindow(candidate, blocksAt)
         : candidate.window;
     const held = windowSeconds(window);
     if (held >= candidate.floor - T.measureToleranceSec) continue;

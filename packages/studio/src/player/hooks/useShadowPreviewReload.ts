@@ -28,7 +28,12 @@ import {
 import type { IframeWindow, PlaybackAdapter } from "../lib/playbackTypes";
 import { setPreviewReloading } from "../previewReloading";
 import { previewFrameOpaque, previewSeekPainted } from "../lib/previewChannel";
-import { onFrameRefused, previewFirstErrorFrom } from "../lib/bridgePlayback";
+import {
+  onFrameRefused,
+  previewErrorOrigin,
+  previewFirstErrorFrom,
+  type PreviewErrorOrigin,
+} from "../lib/bridgePlayback";
 import { studioFileRevision } from "../../utils/studioFileVersion";
 import { previewLoadShows } from "../../utils/sealedPreviewLedger";
 import { announcePreviewPromoted } from "../sceneSwap";
@@ -75,16 +80,15 @@ function restoreSeekPainted(iframe: HTMLIFrameElement | null): Promise<void> | u
   return win?.__hfWaitForSeekCompletion?.().catch(() => {});
 }
 
-function firstErrorFrom(iframe: HTMLIFrameElement | null): string {
-  let origin: unknown = null;
-  if (iframe && previewFrameOpaque(iframe)) origin = previewFirstErrorFrom(iframe);
-  else if (iframe?.contentDocument) {
-    const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
-      STUDIO_PREVIEW_ERROR_KINDS
-    ];
-    origin = Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null;
-  }
-  return typeof origin === "string" ? ` Its first page error came from: ${origin}.` : "";
+function firstErrorFrom(iframe: HTMLIFrameElement | null): PreviewErrorOrigin | null {
+  if (iframe && previewFrameOpaque(iframe)) return previewFirstErrorFrom(iframe);
+  if (!iframe?.contentDocument) return null;
+  const kinds = (iframe.contentWindow as Record<string, unknown> | null)?.[
+    STUDIO_PREVIEW_ERROR_KINDS
+  ];
+  return previewErrorOrigin(
+    Array.isArray(kinds) ? (kinds[0] as { origin?: unknown } | undefined)?.origin : null,
+  );
 }
 
 function hyperframesPlayerOf(iframe: HTMLIFrameElement): Element | null {
@@ -104,8 +108,8 @@ type UseShadowPreviewReloadParams = Omit<
   getAdapter: (overrideIframe?: HTMLIFrameElement | null) => PlaybackAdapter | null;
   /** Runs right after a shadow becomes the live iframe (iframeRef already points at it). */
   onPromoted?: () => void;
-  /** A shadow that never became ready was dropped; the live preview is unchanged. */
-  onReloadFailed?: (message: string) => void;
+  /** A shadow that never became ready was dropped. `errorFrom` says whose script threw first, if one did. */
+  onReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   /** Puts the promoted document at the live frame's time, playing if the live frame was. */
   handOverPlayback: (time: number, playing: boolean) => void;
   /** Covers the stage with the live frame so a reload holds one page; returns what drops it, null keeps two pages. */
@@ -236,8 +240,9 @@ export function useShadowPreviewReload({
       const refused = refusedPreviewStatus(cause);
       const askingAgain = retry.afterFailure(cause, failedGen, retryAfterMs) === "asking-again";
       const notAFailureYet = askingAgain || (refused !== null && refused < 500);
-      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${errorFrom}`);
-      if (!askingAgain) onReloadFailedRef.current?.(message);
+      const blame = errorFrom ? ` Its first page error came from: ${errorFrom}.` : "";
+      (notAFailureYet ? console.warn : console.error)(`[studio] ${message}${blame}`);
+      if (!askingAgain) onReloadFailedRef.current?.(message, errorFrom);
     },
     [stopPendingShadow, retry, isRefreshingRef, pendingSeekRef, restoreLive],
   );

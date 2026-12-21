@@ -72,6 +72,7 @@ function Harness() {
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: changes.write,
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async () => undefined),
     settlePendingEdits: settle,
     handleCopy: changes.copy,

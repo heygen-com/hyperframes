@@ -30,6 +30,7 @@ interface StepHost {
   assertWritable(): void;
   studioWouldWrite(path: string): boolean;
   recordsOnDisk(path: string): Promise<boolean>;
+  recordOutside(path: string, hash: string): Promise<void>;
 }
 
 type StepWrite = readonly [path: string, hash: string | null];
@@ -50,7 +51,7 @@ async function removeEmptyFolders(dir: string, path: string): Promise<void> {
     if (!entry.isDirectory()) throw new ChangedMeanwhileError(path);
     await removeEmptyFolders(join(dir, entry.name), path);
   }
-  assertStillWithin(dirname(dir));
+  assertStillWithin(dirname(dir), path);
   await rmdir(dir);
 }
 
@@ -279,7 +280,11 @@ async function writeChange(
   };
   if (after === null) {
     history.assertWritable();
-    await removeWithin(folder, path, assertHoldsBefore);
+    await removeWithin(folder, path, assertHoldsBefore, async (aside) => {
+      const hash = await history.blobs.put(aside);
+      if (hash === null) throw new ChangedMeanwhileError(path);
+      await history.recordOutside(path, hash);
+    });
     return undefined;
   }
   const at = join(folder, basename(path));
