@@ -348,9 +348,8 @@ export function settleOnDrain(settle: () => unknown): () => void {
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
-  // A flush started inside an edit is part of it, so it does not wait for that edit.
-  const own = editing;
-  const others = () => [...pendingEdits].filter(([, edit]) => edit.editId !== own);
+  const callersEdit = editing;
+  const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const active = focusedField();
   if (active) {
     startEdit(() => void active.blur());
@@ -358,7 +357,7 @@ export async function flushStudioPendingEdits({
     await Promise.resolve();
     await waitForPostBlurEffects();
   }
-  const editIds = new Set(others().map(([, edit]) => edit.editId));
+  const editIds = new Set(othersPending().map(([, edit]) => edit.editId));
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   window.dispatchEvent(
@@ -368,9 +367,9 @@ export async function flushStudioPendingEdits({
     const editId = edit && pendingEdits.get(edit)?.editId;
     if (editId) editIds.add(editId);
   }
-  const current = onlyCurrent ? new Set(others().map(([promise]) => promise)) : null;
+  const current = onlyCurrent ? new Set(othersPending().map(([promise]) => promise)) : null;
   const waiting = () =>
-    others()
+    othersPending()
       .map(([promise]) => promise)
       .filter((promise) => !current || current.has(promise));
   let conflict: StudioFileConflictError | undefined;
