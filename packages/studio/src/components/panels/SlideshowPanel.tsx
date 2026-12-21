@@ -68,7 +68,7 @@ export interface NotesController {
     persist: (m: SlideshowManifest) => Promise<void>,
     delayMs: number,
   ) => ReturnType<typeof setTimeout>;
-  /** Flush any pending notes synchronously (e.g. on comp-switch or unmount). */
+  /** Start saving any pending notes now (e.g. on comp-switch or unmount). */
   flush: () => Promise<void> | undefined;
   /** Cancel without flushing (used when a discrete action absorbs the notes). */
   cancel: () => void;
@@ -87,19 +87,17 @@ export function makeSlideshowNotesController(): NotesController {
     edit = null;
   };
 
-  // Atomically swap the pending entry out and fire its persist (if any).
   const drainPending = (): Promise<void> | undefined => {
     const p = pending;
-    if (p === null) {
-      endEdit();
-      return undefined;
-    }
+    if (p === null) return void endEdit();
     pending = null;
+    const held = edit;
+    edit = null;
     const persist = () => p.persist(p.manifest);
-    const saved = (edit ? inStudioEdit(edit.editIds, persist) : persist()).catch((err: unknown) => {
+    const saved = (held ? inStudioEdit(held.editIds, persist) : persist()).catch((err: unknown) => {
       console.error("[slideshow] notes persist failed:", err);
     });
-    endEdit(saved);
+    held?.settle(saved);
     return saved;
   };
 
