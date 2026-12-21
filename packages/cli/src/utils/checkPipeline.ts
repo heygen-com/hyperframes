@@ -986,22 +986,38 @@ async function frameAt(driver: CheckAuditDriver, time: number, scope?: string): 
   return driver.captureFrame(scope);
 }
 
+async function* holdCaptures(driver: CheckAuditDriver, times: number[]) {
+  // Reverse small batches so periodic wall-clock paint cannot replay at the same fixed offset.
+  for (let i = 0; i < times.length; i += 4) {
+    const batch = times.slice(i, i + 4);
+    const captures: string[] = [];
+    for (const time of [...batch].reverse()) captures.push(await frameAt(driver, time));
+    for (const time of batch) {
+      yield { time, first: captures.pop()!, second: await frameAt(driver, time) };
+    }
+  }
+}
+
 async function craftFrameChanges(driver: CheckAuditDriver, times: number[]): Promise<number[]> {
   const changes: number[] = [];
   let reference: string | undefined;
-  // Replay small batches to exclude transient repaints without retaining a film of screenshots.
-  for (let i = 0; i < times.length; i += 4) {
-    const batch = new Map<number, string>();
-    for (const time of times.slice(i, i + 4)) batch.set(time, await frameAt(driver, time));
-    for (const [time, capture] of batch) {
-      const replay = await frameAt(driver, time);
-      if (await driver.framesDiffer(capture, replay)) continue;
-      if (reference === undefined) reference = capture;
-      else if (await driver.framesDiffer(reference, capture)) {
-        changes.push(time);
-        reference = capture;
-      }
+  let disputed: { time: number; first: string; second: string } | undefined;
+  for await (const pair of holdCaptures(driver, times)) {
+    const { time, first, second } = pair;
+    if (await driver.framesDiffer(first, second)) {
+      disputed = pair;
+      continue;
     }
+    if (reference === undefined) reference = first;
+    else if (await driver.framesDiffer(reference, first)) {
+      const earlier =
+        disputed &&
+        (!(await driver.framesDiffer(disputed.first, first)) ||
+          !(await driver.framesDiffer(disputed.second, first)));
+      changes.push(earlier && disputed ? disputed.time : time);
+      reference = first;
+    }
+    disputed = undefined;
   }
   return changes;
 }

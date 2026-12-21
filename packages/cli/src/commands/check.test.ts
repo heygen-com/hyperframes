@@ -3927,37 +3927,43 @@ describe("check pipeline", () => {
       ).toMatchObject(holds.map(([time, until]) => ({ time, until })));
     });
 
-    it("keeps the hold when the same seek repaints differently", async () => {
-      let tick = 0;
-      const { report } = await runScenario(
-        craftDriver({ captureFrame: async () => String(tick++) }),
-      );
-      expect(report.craft.findings).toContainEqual(
-        expect.objectContaining({ code: "dead_stretch" }),
-      );
-    });
+    it.each([2, Infinity])(
+      "keeps the hold for a wall-clock repaint with period %s",
+      async (period) => {
+        let tick = 0;
+        const { report } = await runScenario(
+          craftDriver({ captureFrame: async () => String(tick++ % period) }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch" }),
+        );
+      },
+    );
 
-    it("ignores a transient repaint midway through a still", async () => {
-      let at = 0;
-      let flashed = false;
-      const { report } = await runScenario(
-        craftDriver({
-          getDuration: async () => 9,
-          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
-          seek: async (time) => {
-            at = time;
-          },
-          captureFrame: async () => {
-            if (at !== 3 || flashed) return "still";
-            flashed = true;
-            return "flash";
-          },
-        }),
-      );
-      expect(report.craft.findings).toContainEqual(
-        expect.objectContaining({ code: "dead_stretch", time: 0, until: 6 }),
-      );
-    });
+    it.each([0, 2.75])(
+      "ignores a transient repaint during a hold starting at %s",
+      async (start) => {
+        let at = 0;
+        let flashed = false;
+        const { report } = await runScenario(
+          craftDriver({
+            getDuration: async () => 9,
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+            seek: async (time) => {
+              at = time;
+            },
+            captureFrame: async () => {
+              if (at !== (start || 3) || flashed) return at < start ? "before" : "still";
+              flashed = true;
+              return "flash";
+            },
+          }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch", time: start, until: 6 }),
+        );
+      },
+    );
 
     it("schedules the same craft captures regardless of the sweep verdict", async () => {
       async function captures(moving: boolean) {
