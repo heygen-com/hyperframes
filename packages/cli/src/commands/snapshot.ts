@@ -1483,7 +1483,7 @@ async function captureSnapshotsFrom(
       if (stillAt) {
         log(`   ${c.dim("The page has no duration, so one frame is captured at 0s.")}`);
       } else if (duration <= 0 && !opts.at?.length) {
-        return { paths: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
+        return { paths: [], times: [], cleared: [], warnings, unreadVideoFrames, pairSheetsSkipped: false };
       }
 
       const readTiming = () =>
@@ -1779,7 +1779,6 @@ async function captureSnapshotsFrom(
 interface CapturedSnapshots {
   /** Project-relative where possible, as printed. */
   paths: string[];
-  /** Exact seek time of each saved still, parallel to `paths`. */
   times: number[];
   /** Stills of an earlier run this one removed from the folder before capturing. */
   cleared: string[];
