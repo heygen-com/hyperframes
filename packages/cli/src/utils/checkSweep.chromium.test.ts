@@ -3,6 +3,8 @@
 import { existsSync } from "node:fs";
 import type { Browser, Page } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { restoredFrame } from "./restoredFrame.js";
+import { NO_HELD_VIDEOS } from "./checkHeldVideos.js";
 import { deadStretch } from "./craftAudit.js";
 import { verifyHolds } from "./verifyHolds.js";
 import { serveStaticProjectHtml } from "./staticProjectServer.js";
@@ -84,6 +86,46 @@ const STILL_FILM = film(
 
 describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () => {
   let browser: Browser;
+  it.sequential("does not seek after the replay timeout while disposal stalls", async () => {
+    const context = await browser.createBrowserContext();
+    const fresh = await context.newPage();
+    const server = await serveStaticProjectHtml(
+      process.cwd(),
+      `<script>window.__renderReady=true;window.__hf={seek(){window.sought=true}}</script>`,
+      undefined,
+      [],
+      false,
+    );
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let loaded = false;
+    const held = {
+      ...NO_HELD_VIDEOS,
+      onLoaded: async () => {
+        loaded = true;
+        await pending;
+      },
+    };
+    const page = {
+      viewport: () => ({ width: 160, height: 90 }),
+      browser: () => ({
+        createBrowserContext: async () => ({ newPage: async () => fresh, close: () => pending }),
+      }),
+    } as unknown as Page;
+    try {
+      expect(await restoredFrame(page, server.url, 1, held, 1500)).toBeUndefined();
+      expect(loaded).toBe(true);
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(await fresh.evaluate(() => Reflect.get(window, "sought"))).toBeUndefined();
+    } finally {
+      release();
+      await context.close();
+      await server.close();
+    }
+  }, 10000);
   it.sequential.each([
     ...[3, 5, 7].map((n) => [`repaint every ${n} captures`, `i % ${n}`, 7.5, 12.5, true] as const),
     ...[3, 6, 8, 12].map(
@@ -92,6 +134,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
     ["delayed repaint", "Number(i >= 35)", 0, 6, true],
     ["deferred canvas paint", "t * 2", 0, 6, false],
     ["real clock", "ticks", 0, 6, true],
+    ["seek-loaded image", "0", 0, 6, true],
     ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],
     ["cuts after unstable start", "t === 0 ? i : Math.floor(t / 2)", 0, 6, false],
   ] as const)(
@@ -100,10 +143,12 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const html = `<!doctype html><body style="margin:0"><canvas width="160" height="90"></canvas>
       <script>
         let counter=0;
+        if(${_name === "seek-loaded image"})document.body.append(new Image());
         let ticks=0;setInterval(()=>ticks++,17);
         window.__renderReady=true;
         window.__hf={seek(t){
           const i=counter++;
+          if(document.images.length)document.images[0].src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
           if(i || localStorage.length)throw Error("state carried over");
           localStorage.setItem("visited","yes");
           const paint=()=>{

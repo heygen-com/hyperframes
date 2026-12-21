@@ -34,12 +34,16 @@ async function loadAtFixedAge(page: Page, url: string) {
   return session;
 }
 
-function ready() {
+function ready(checkAssets: boolean) {
   return (
     Boolean(Reflect.get(window, "__renderReady")) &&
     !Reflect.get(window, "__hfStartupError") &&
-    document.fonts.status === "loaded" &&
-    [...document.images].every((img) => img.complete && img.naturalWidth > 0)
+    (!checkAssets ||
+      (document.fonts.status === "loaded" &&
+        [...document.images].every(
+          (img) =>
+            (!img.currentSrc && !img.src && !img.srcset) || (img.complete && img.naturalWidth > 0),
+        )))
   );
 }
 
@@ -55,17 +59,29 @@ async function sample(
   viewport: NonNullable<ReturnType<Page["viewport"]>>,
   time: number,
   held: HeldVideos,
+  signal: AbortSignal,
 ) {
+  signal.throwIfAborted();
   await prepareCompositionPage(fresh, url, viewport, inProcessAnswer(url), {
     beforeNavigate: (p) => held.beforeNavigate(p),
   });
+  signal.throwIfAborted();
   const session = await loadAtFixedAge(fresh, url);
+  signal.throwIfAborted();
   await held.onLoaded(fresh);
-  if (!(await fresh.evaluate(ready))) return undefined;
+  signal.throwIfAborted();
+  if (!(await fresh.evaluate(ready, false))) return undefined;
+  signal.throwIfAborted();
   await fresh.evaluate(seekInPage, time, true, true, false);
+  signal.throwIfAborted();
   await Promise.all([fresh.evaluate(waitForDraws), advance(session, 500)]);
-  if (!(await fresh.evaluate(ready))) return undefined;
-  return held.shoot(fresh, time, () => fresh.screenshot({ encoding: "base64", type: "png" }));
+  signal.throwIfAborted();
+  if (!(await fresh.evaluate(ready, true))) return undefined;
+  signal.throwIfAborted();
+  return held.shoot(fresh, time, () => {
+    signal.throwIfAborted();
+    return fresh.screenshot({ encoding: "base64", type: "png" });
+  });
 }
 
 export async function restoredFrame(
@@ -77,6 +93,7 @@ export async function restoredFrame(
 ) {
   const viewport = page.viewport();
   if (!viewport) return undefined;
+  const controller = new AbortController();
   const opening = page.browser().createBrowserContext();
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= opening.then((context) => context.close()));
@@ -84,12 +101,13 @@ export async function restoredFrame(
     .then(async (context) => {
       if (closing) return undefined;
       const fresh = await context.newPage();
-      return sample(fresh, url, viewport, time, held);
+      return sample(fresh, url, viewport, time, held, controller.signal);
     })
     .finally(close);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<undefined>((resolve) => {
     timer = setTimeout(() => {
+      controller.abort();
       void close().catch(() => undefined);
       resolve(undefined);
     }, budget);
