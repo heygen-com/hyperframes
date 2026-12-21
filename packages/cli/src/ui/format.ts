@@ -7,7 +7,22 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = Math.round((bytes / 1024) * 10) / 10;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = Math.round((bytes / 1024 ** 2) * 10) / 10;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function formatSizeOverLimit(
+  sizeBytes: number,
+  limitBytes: number,
+): { size: string; limit: string } {
+  const size = formatBytes(sizeBytes);
+  const limit = formatBytes(limitBytes);
+  if (size !== limit) return { size, limit };
+  return {
+    size: `${(sizeBytes / 1024 ** 2).toFixed(1)} MB`,
+    limit: `${(limitBytes / 1024 ** 2).toFixed(1)} MB`,
+  };
 }
 
 export function formatDuration(ms: number): string {

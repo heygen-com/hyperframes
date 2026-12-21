@@ -10,6 +10,7 @@ import { createDomEditSaveQueue } from "../utils/domEditSaveQueue";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import type { CutoverResult } from "../utils/sdkCutover";
 import { useDomEditCommits } from "./useDomEditCommits";
+import { UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -354,6 +355,7 @@ describe("useDomEditCommits z-index reorder persistence", () => {
             { file: "index.html", id: "b" },
             { file: "index.html", id: "c" },
           ],
+          editIds: [expect.stringMatching(UUID_PATTERN)],
         });
         // FIX: a z-only reorder must NOT remount the preview iframe ("the blink").
         // The live DOM + store already hold the final state and the server matched

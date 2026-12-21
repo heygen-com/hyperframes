@@ -33,6 +33,14 @@ describe("renderObservabilityTelemetryPayload — render-reliability counters", 
     expect(payload.captureMemoryExhaustionDetected).toBe(true);
   });
 
+  it("maps how a video lost its one frame, and the encoder that wrote it", () => {
+    const payload = renderObservabilityTelemetryPayload(
+      makeSummary({ missingFrame: "short_timeline", missingFrameEncoder: "h264_videotoolbox" }),
+    );
+    expect(payload.captureMissingFrame).toBe("short_timeline");
+    expect(payload.captureMissingFrameEncoder).toBe("h264_videotoolbox");
+  });
+
   it("leaves the counters undefined when the render didn't retry or OOM", () => {
     const payload = renderObservabilityTelemetryPayload(makeSummary({}));
     expect(payload.captureTransientRetries).toBeUndefined();

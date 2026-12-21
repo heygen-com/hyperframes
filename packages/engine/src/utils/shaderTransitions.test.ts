@@ -9,6 +9,7 @@ import {
   fbm,
   crossfade,
   flashThroughWhite,
+  gravitationalLens,
   hdrToLinear,
   linearToHdr,
   convertTransfer,
@@ -517,6 +518,37 @@ describe("flashThroughWhite", () => {
   });
 });
 
+// ── gravitationalLens ─────────────────────────────────────────────────────────
+
+describe("gravitationalLens", () => {
+  const w = 8;
+  const h = 8;
+  const center = (4 * w + 4) * 6;
+  const lensAt = (progress: number): Buffer =>
+    runTransition(gravitationalLens, w, h, 40000, 30000, 20000, 10000, 10000, 10000, progress);
+
+  it("at progress=0 leaves the outgoing scene undarkened", () => {
+    // horizonStrength = smoothstep(0,0.3,0) = 0 → the horizon mask is not applied
+    expect(lensAt(0).equals(makeBuffer(w, h, 40000, 30000, 20000))).toBe(true);
+  });
+
+  it("at progress=0.15 the horizon darkens the center by half", () => {
+    // horizonStrength = smoothstep(0,0.3,0.15) = 0.5, and the horizon mask is 0 at dist=0
+    const out = lensAt(0.15);
+    expect(out.readUInt16LE(center)).toBe(20000);
+    expect(out.readUInt16LE(center + 2)).toBe(15000);
+    expect(out.readUInt16LE(center + 4)).toBe(10000);
+  });
+
+  it("at progress=0.3 the horizon is at full strength", () => {
+    const out = lensAt(0.3);
+    expect(out.readUInt16LE(center)).toBe(0);
+    // one pixel left of center: dist = 1/8, inside the horizon's soft edge
+    const horizon = smoothstep(0, 0.3, 0.125 / (1 - 0.3 * 0.85 + 0.001));
+    expect(out.readUInt16LE(center - 6)).toBe(Math.round(40000 * horizon));
+  });
+});
+
 // ── all transitions smoke test ────────────────────────────────────────────────
 
 const ALL_SHADERS = [
@@ -538,19 +570,15 @@ const ALL_SHADERS = [
 ];
 
 // Pixel offset selector for the "at progress=0, center pixel ≈ from" test.
-// Most transitions use the center pixel (4*8+4). Two shaders require a
-// different test pixel because their design does not produce `from` at the
+// Most transitions use the center pixel (4*8+4). One shader requires a
+// different test pixel because its design does not produce `from` at the
 // center when p=0:
 //   sdf-iris:          the iris reveal shows `to` inside and `from` outside.
 //                      At any p>0 the center is inside → shows `to`. We use
 //                      a corner pixel (row 0, col 0) that stays outside the
 //                      iris until p is large.
-//   gravitational-lens: at p=0 the horizon mask is 0 at center (dist=0),
-//                      producing black. A corner pixel (dist≈0.7) has
-//                      horizon > 0 and shows a lensed version of `from`.
 const P0_PIXEL: Record<string, number> = {
   "sdf-iris": 0 * 6, // top-left corner: always outside iris at p=0
-  "gravitational-lens": (0 * 8 + 0) * 6, // top-left corner: non-zero dist
 };
 
 describe("all transitions smoke test", () => {

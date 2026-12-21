@@ -58,5 +58,9 @@ it("an edit that fails is waited out and reported to the drain, like every track
   const failure = new Error("blocked");
   fail(failure);
   await expect(committed).rejects.toThrow("blocked");
-  await expect(drain).resolves.toEqual({ status: "failed", error: failure });
+  await expect(drain).resolves.toEqual({
+    status: "failed",
+    error: failure,
+    editIds: expect.any(Array),
+  });
 });

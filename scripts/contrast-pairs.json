@@ -96,7 +96,7 @@
           "minimum": 3,
           "sources": [
             "packages/studio/src/styles/components.css:157",
-            "packages/studio/src/styles/components.css:156",
+            "packages/studio/src/styles/components.css:158",
             "packages/studio/src/player/components/TimelineLanes.tsx:270"
           ],
           "paintBacking": ["--timeline-row-bg", "--timeline-clip-bg"]

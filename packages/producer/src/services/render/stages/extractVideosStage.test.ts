@@ -13,6 +13,7 @@ import {
   appendAutoDetectedVideoAudio,
   assertVideoExtractionSucceeded,
   buildHdrProbeStageError,
+  logShortenedVideoDurations,
   resolveVideoExtractionPolicy,
   safeVideoExtractionSourceLogMetadata,
   VideoExtractionStageError,
@@ -113,6 +114,41 @@ describe("encoder interruption classification", () => {
         message: "ENOSPC: no space left on device, extracting the frames of 2 video source(s)",
       }),
     );
+  });
+});
+
+describe("logShortenedVideoDurations", () => {
+  // Guards: a clip cut down to the frames its source delivered leaving no trace in the render's logs.
+  it("logs one line for each clip whose probed duration was replaced, and none for the others", () => {
+    const shortened = makeExtracted("v1", false);
+    shortened.probedVideoStreamDurationSeconds = 37;
+    shortened.metadata.videoStreamDurationSeconds = 9.4;
+    const result = { ...extractionResult([]), extracted: [shortened, makeExtracted("v2", false)] };
+    const lines: Array<[string, Record<string, unknown> | undefined]> = [];
+    const log = {
+      error: () => {},
+      warn: () => {},
+      debug: () => {},
+      info: (message: string, meta?: Record<string, unknown>) => {
+        lines.push([message, meta]);
+      },
+    };
+
+    logShortenedVideoDurations(result, log);
+
+    expect(lines).toEqual([
+      [
+        "Video duration shortened to the frames delivered",
+        {
+          videoId: "v1",
+          framesDelivered: 150,
+          probedSeconds: 37,
+          shortenedSeconds: 9.4,
+          cacheHits: 0,
+          cacheMisses: 0,
+        },
+      ],
+    ]);
   });
 });
 

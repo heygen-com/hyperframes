@@ -13,11 +13,31 @@ export {
   type HistoryResult,
   type HistoryWindow,
   HistoryClosedError,
+  type ReleaseBlocker,
 } from "./projectHistory.js";
 export { HistoryRefusedError, REFUSAL_REASONS, type RefusalReason } from "./historyRefused.js";
+export type { NamedUndoRefusal } from "./namedUndo.js";
 export { reclaimUncopiedBlobs, type ReclaimedHistory } from "./reclaimUncopied.js";
 export { isUncopiedMedia } from "./uncopied.js";
-export { HistoryBusyError } from "./ownerLock.js";
+export {
+  HistoryBusyError,
+  liveHolder,
+  lockBusyOnWindows,
+  mayStillHold,
+  namesLiveOwner,
+  servedHistoryUrl,
+} from "./ownerLock.js";
+export {
+  createHeldHistory,
+  type HeldHistory,
+  type HeldHistoryOptions,
+  type HistoryState,
+} from "./heldHistory.js";
+export {
+  HELD_ELSEWHERE_MESSAGE,
+  HISTORY_HELD_ELSEWHERE,
+  type HistoryHeldElsewhere,
+} from "./heldElsewhere.js";
 export { onRestoredInPlace, type InPlaceOutcome } from "./blobStore.js";
 export { HistoryIdError, isHistoryId, recordedHistoryDir } from "./historyId.js";
 export { historyCache } from "./historyCache.js";
