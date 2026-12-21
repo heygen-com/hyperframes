@@ -591,7 +591,7 @@ export default defineCommand({
         );
         return;
       }
-      const url = `http://localhost:${background.port}`;
+      const url = previewBaseUrl(background.port);
       const opensBrowser = backgroundPreviewOpens({
         open: openFlag,
         browserPath,
@@ -947,8 +947,6 @@ export function previewViteArgs(port: number | undefined): string[] {
   return ["--host", "127.0.0.1", ...(port === undefined ? [] : ["--port", String(port)])];
 }
 
-// All preview modes bind the same IPv4 loopback so lifecycle probes and handed
-// URLs agree on the reachable server.
 function previewBaseUrl(port: number, host = "127.0.0.1"): string {
   return `http://${host}:${port}`;
 }
@@ -1357,7 +1355,7 @@ export function foregroundPreviewReadyPayload(
   projectDir: string,
   pid: number | null,
 ): PreviewLifecyclePayload {
-  const port = Number(new URL(serverUrl).port);
+  const { hostname, port } = new URL(serverUrl);
   return lifecyclePayload(
     "start",
     previewLifecycleSession({
@@ -1365,7 +1363,8 @@ export function foregroundPreviewReadyPayload(
       mode: "foreground",
       projectName,
       projectDir,
-      port,
+      host: hostname === "localhost" ? undefined : hostname,
+      port: Number(port),
       pid,
     }),
   );
@@ -1774,11 +1773,11 @@ export async function runEmbeddedMode(
   }
 
   if (result.type === "already-running") {
+    const url = previewBaseUrl(result.port);
     // createStudioServer acquires an fs.watch handle before port discovery.
     // Reuse owns no local server, so release that handle before returning or
     // the otherwise-finished CLI process remains alive indefinitely.
     watcher.close();
-    const url = `http://localhost:${result.port}`;
     if (options?.json) {
       const server = await activeServerOnPort(result.port);
       writeLifecycleJson(
@@ -1804,14 +1803,15 @@ export async function runEmbeddedMode(
     return;
   }
 
-  const url = `http://localhost:${result.port}`;
   const clearPortRecord = recordPreviewPort(dir, result.port);
+  const bindHost = process.env.HYPERFRAMES_PREVIEW_HOST?.trim();
   listening =
     originForListeningAddress(
       result.server.address(),
       "http",
-      process.env.HYPERFRAMES_PREVIEW_HOST,
-    ) ?? `http://127.0.0.1:${result.port}`;
+      bindHost?.toLowerCase() === "localhost" ? undefined : bindHost,
+    ) ?? previewBaseUrl(result.port);
+  const url = listening;
   if (options?.json) {
     writeLifecycleJson(foregroundPreviewReadyPayload(pName, url, dir, process.pid));
   } else {
