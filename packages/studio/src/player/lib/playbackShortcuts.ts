@@ -9,6 +9,7 @@
 import { shouldIgnorePlaybackShortcutTarget } from "@hyperframes/core/typing-target";
 import type { ComboEvent } from "@hyperframes/core/key-combo";
 import { isModalDialogOpen } from "../../utils/modalDialog";
+import { pointerFocusedClip } from "./timelineClipFocus";
 import { matchesKey } from "../components/studioShortcuts";
 import { usePlayerStore } from "../store/playerStore";
 
@@ -35,7 +36,11 @@ export function shouldIgnorePlaybackShortcutEvent(
     selectedCaptionSegmentCount: 0,
   },
 ): boolean {
-  if (shouldIgnorePlaybackShortcutTarget(event.target)) return true;
+  if (
+    shouldIgnorePlaybackShortcutTarget(event.target) &&
+    !(pointerFocusedClip(event.target) && matchesKey(event, "playPause"))
+  )
+    return true;
   if (isModalDialogOpen()) return true;
   return (
     FRAME_STEP_ACTIONS.some((action) => matchesKey(event, action)) &&

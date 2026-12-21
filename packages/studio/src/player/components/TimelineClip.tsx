@@ -272,12 +272,6 @@ export const TimelineClip = memo(function TimelineClip({
       onFocus={handleFocus}
       onBlur={handleBlur}
       onPointerDown={handlePointerDown}
-      onMouseDown={(event) => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        const active = event.currentTarget.ownerDocument.activeElement;
-        if (active instanceof HTMLElement) active.blur();
-      }}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}

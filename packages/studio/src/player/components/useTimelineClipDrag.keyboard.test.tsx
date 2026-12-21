@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { shouldIgnorePlaybackShortcutEvent } from "../lib/playbackShortcuts";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
@@ -212,6 +213,40 @@ it.each(["move", "trim", "razor"])("releases keyboard pickup on a %s press", (ac
     });
     expect(event.defaultPrevented).toBe(false);
     expectCanceledPickup(view);
+  } finally {
+    act(() => view.root.unmount());
+  }
+});
+
+it.each(["context menu", "asset reveal"])("plays after %s restores clip focus", (route) => {
+  const view = mount();
+  const origin = route === "context menu" ? view.clip : document.body;
+  try {
+    origin.dispatchEvent(
+      new PointerEvent("pointerdown", { bubbles: true, button: route === "context menu" ? 2 : 0 }),
+    );
+    view.clip.blur();
+    if (route === "context menu")
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    view.clip.focus();
+    view.key(" ");
+    expectCanceledPickup(view);
+    expect(
+      shouldIgnorePlaybackShortcutEvent({
+        key: " ",
+        code: "Space",
+        target: view.clip,
+        ctrlKey: false,
+        altKey: false,
+        metaKey: false,
+        shiftKey: false,
+      }),
+    ).toBe(false);
+    view.clip.blur();
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+    view.clip.focus();
+    view.key(" ");
+    expect(view.drag?.pointerId).toBeNull();
   } finally {
     act(() => view.root.unmount());
   }

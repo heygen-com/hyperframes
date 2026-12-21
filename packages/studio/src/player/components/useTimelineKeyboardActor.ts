@@ -229,9 +229,18 @@ export function listenForClipPickup(
   cancelPickup: () => void,
 ) {
   const onKey = (event: globalThis.KeyboardEvent) => {
+    if (
+      event.key === "Tab" ||
+      (isTimelineNavigationKey(event.key) &&
+        !isTypingTarget(event.target) &&
+        event.target instanceof Node &&
+        scrollRef.current?.contains(event.target))
+    )
+      scrollRef.current?.removeAttribute("data-timeline-pointer");
     if (!isTypingTarget(event.target)) handleKey(event);
   };
   const onPress = (event: PointerEvent) => {
+    scrollRef.current?.setAttribute("data-timeline-pointer", "");
     if (event.target instanceof Node && scrollRef.current?.contains(event.target)) cancelPickup();
   };
   window.addEventListener("keydown", onKey, true);
