@@ -1,4 +1,5 @@
-import type { EditContextTarget } from "./studioFileHistory";
+import type { EditContextTarget, RecordEditInput } from "./studioFileHistory";
+import { openStudioEdit } from "./studioPendingEdits";
 import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
 import { studioApiFetch } from "./studioApiFetch";
@@ -10,6 +11,7 @@ import {
   StudioSaveHttpError,
   StudioSaveNetworkError,
 } from "./studioSaveDiagnostics";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type CutoverResult =
   | { status: "declined"; reason: string }
@@ -31,13 +33,7 @@ export type PublishSdkSession = (publication: SdkSessionPublication) => SdkSessi
 
 export interface CutoverDeps {
   editHistory: {
-    recordEdit: (entry: {
-      label: string;
-      targets?: EditContextTarget[];
-      coalesceKey?: string;
-      coalesceMs?: number;
-      files: Record<string, { before: string; after: string }>;
-    }) => Promise<void>;
+    recordEdit: (entry: RecordEditInput) => Promise<void>;
   };
   /**
    * Must be bound to one project. Its identity plus path scopes the shared
@@ -66,6 +62,7 @@ export interface CutoverOptions {
   /** Coalesce window (ms); Infinity folds across a slow round-trip. */
   coalesceMs?: number;
   skipRefresh?: boolean;
+  editIds?: StudioEditIds;
 }
 
 interface CandidateEdit {
@@ -289,12 +286,15 @@ async function rollbackWrite(
   }
 }
 
-function historyEntryOptions(options?: CutoverOptions) {
+type RecordedCutoverOptions = CutoverOptions & { editIds: StudioEditIds };
+
+function historyEntryOptions(options: RecordedCutoverOptions) {
   return {
-    label: options?.label ?? "Edit layer",
-    ...(options?.targets && { targets: options.targets }),
-    ...(options?.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
-    ...(options?.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    label: options.label ?? "Edit layer",
+    ...(options.targets && { targets: options.targets }),
+    ...(options.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
+    ...(options.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    editIds: options.editIds,
   };
 }
 
@@ -303,7 +303,7 @@ async function writeAndRecord(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<Error | null> {
   markSelfWrite(targetPath, after);
   try {
@@ -337,7 +337,7 @@ async function commitCandidateEdit(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<CutoverResult> {
   const writeError = await writeAndRecord(edit.after, targetPath, originalContent, deps, options);
   if (writeError) {
@@ -386,29 +386,34 @@ export async function persistSdkCandidateMutation(
   options?: CutoverOptions,
   sourceSnapshot?: string,
 ): Promise<CutoverResult> {
-  return serializeStudioFileMutation(
-    deps.writeProjectFile,
-    targetPath,
-    async (): Promise<CutoverResult> => {
-      // Re-read only after acquiring the path queue. This makes each candidate
-      // clone the latest committed bytes, even when React has not yet re-rendered
-      // and the caller still holds the preceding live-session object.
-      const serializedFallback = sourceSnapshot ?? originalContent;
-      let onDiskBefore: string;
-      try {
-        onDiskBefore = await captureOnDiskBefore(deps, targetPath, serializedFallback);
-      } catch (error) {
-        return { status: "failed", error: asCutoverError(error) };
-      }
-      // Preserve the live-session path for adapters without a reader (notably
-      // isolated consumers/tests). Production Studio supplies a reader so
-      // queued edits always clone the latest durable source.
-      const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
-      const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
-      if (isCutoverResult(candidate)) return candidate;
-      return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, options);
-    },
-  );
+  const persist = (editIds: StudioEditIds) =>
+    serializeStudioFileMutation(
+      deps.writeProjectFile,
+      targetPath,
+      async (): Promise<CutoverResult> => {
+        // Re-read only after acquiring the path queue. This makes each candidate
+        // clone the latest committed bytes, even when React has not yet re-rendered
+        // and the caller still holds the preceding live-session object.
+        const serializedFallback = sourceSnapshot ?? originalContent;
+        let onDiskBefore: string;
+        try {
+          onDiskBefore = await captureOnDiskBefore(deps, targetPath, serializedFallback);
+        } catch (error) {
+          return { status: "failed", error: asCutoverError(error) };
+        }
+        // Preserve the live-session path for adapters without a reader (notably
+        // isolated consumers/tests). Production Studio supplies a reader so
+        // queued edits always clone the latest durable source.
+        const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
+        const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
+        if (isCutoverResult(candidate)) return candidate;
+        return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, {
+          ...options,
+          editIds,
+        });
+      },
+    );
+  return options?.editIds ? persist(options.editIds) : openStudioEdit(persist);
 }
 
 /** Transactional writer for non-SDK islands and throwaway composition sessions. */
@@ -419,12 +424,17 @@ export async function persistSdkSerialize(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<void> {
-  await serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
-    const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
-    const after = await buildAfter(onDiskBefore);
-    if (after === onDiskBefore) return;
-    const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, options);
-    if (error) throw error;
-    refreshCommittedEdit(after, deps, options);
-  });
+  const persist = (editIds: StudioEditIds) =>
+    serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
+      const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
+      const after = await buildAfter(onDiskBefore);
+      if (after === onDiskBefore) return;
+      const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, {
+        ...options,
+        editIds,
+      });
+      if (error) throw error;
+      refreshCommittedEdit(after, deps, options);
+    });
+  await (options?.editIds ? persist(options.editIds) : openStudioEdit(persist));
 }
