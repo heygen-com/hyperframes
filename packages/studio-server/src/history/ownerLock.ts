@@ -292,6 +292,13 @@ async function servedBy(file: string, urlFile: string, pid: number): Promise<str
   }
 }
 
+/** The url `home`'s lock holder serves the history at, only while that process still holds the lock. */
+export async function servedHistoryUrl(home: string): Promise<string | undefined> {
+  const file = join(home, "owner.pid");
+  const pid = await ownerOf(file).catch(() => null);
+  return pid === null ? undefined : servedBy(file, join(home, "owner-url.json"), pid);
+}
+
 type Attempt = "claimed" | "retry" | "wait";
 
 async function claimOrBusy(file: string, urlFile: string): Promise<boolean> {

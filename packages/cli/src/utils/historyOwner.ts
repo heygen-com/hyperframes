@@ -28,7 +28,8 @@ import {
   removeRecord,
   writeRecord,
 } from "./projectRecords.js";
-import { findPreviewServerForProject, studioApiUrl } from "./studioSelectionClient.js";
+import { previewHistoryRoute } from "./historyPreviewRoute.js";
+import { findPreviewServerForProject } from "./studioSelectionClient.js";
 
 export type { UndoMode };
 
@@ -397,9 +398,8 @@ async function connect(
   projectDir: string,
   ownerWaitMs?: number,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
-  const server = await historyDeps.findServer(projectDir);
-  if (server) {
-    const route = (path: string) => studioApiUrl(server, `history${path}`);
+  const route = await previewHistoryRoute(projectDir, historyDeps);
+  if (route) {
     // 404, 401 (no key this CLI can send), silent or gone: no preview serves this history; the engine's lock guards the rest.
     const answer = {
       headers: studioKeyHeaders(),
