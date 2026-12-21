@@ -197,6 +197,57 @@ describe("layout-audit.browser", () => {
     });
   });
 
+  const ZOOMED = { left: -29, top: -16, width: 1018, height: 572 };
+  const GRADED = '<video></video><canvas id="art" data-hf-color-grading-canvas></canvas>';
+  it.each([
+    ["a zoomed video", '<video id="art"></video>', ZOOMED, "clips", false],
+    ["a zoomed photo", '<img id="art">', ZOOMED, "clips", false],
+    [
+      "a photo as wide as its frame",
+      '<img id="art">',
+      { ...ZOOMED, left: 0, width: 960 },
+      "clips",
+      false,
+    ],
+    ["a zoomed graded video", GRADED, ZOOMED, "clips", false],
+    [
+      "a video that leaves its frame part empty",
+      '<video id="art"></video>',
+      { ...ZOOMED, left: 40 },
+      "clips",
+      true,
+    ],
+    ["a drawing cut on every side", '<canvas id="art"></canvas>', ZOOMED, "clips", true],
+    ["a box cut on every side", '<div id="art">Words</div>', ZOOMED, "clips", true],
+    [
+      "a zoomed video in a boundary that does not clip",
+      '<video id="art"></video>',
+      ZOOMED,
+      "boundary",
+      true,
+    ],
+  ])(
+    "reports overflow unless the frame crops media that covers it: %s",
+    (_, art, box, frame, flagged) => {
+      document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" ${frame === "boundary" ? "data-layout-boundary" : ""}>${art}</div>
+      </div>
+    `;
+      installGeometry(
+        {
+          root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+          frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+          art: rect(box),
+        },
+        frame === "clips" ? { frame: { overflow: "hidden" } } : {},
+      );
+      installAuditScript();
+
+      expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
+    },
+  );
+
   it("clears nowrap container overflow when the container allows overflow", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
@@ -1583,7 +1634,7 @@ describe("layout-audit.browser coordinate-frame findings", () => {
           {
             root: FULL_FRAME,
             frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
-            art: rect({ left: -48, top: -27, width: 1056, height: 594 }),
+            art: rect({ left: 48, top: 0, width: 960, height: 540 }),
           },
           { frame: { overflow: "hidden" } },
         );
