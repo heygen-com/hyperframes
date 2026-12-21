@@ -870,7 +870,7 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   tmp.innerHTML = html;
   if (queryIncludingTemplates(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
-  if (!node || node.nextElementSibling) return null;
+  if (!node || node.nextElementSibling || isNonContentElement(node)) return null;
   return node;
 }
 
@@ -1915,6 +1915,8 @@ export function validateOp(
           "<script> elements are not permitted in addElement html.",
           "GSAP is managed by the composition's single script block; add tweens via addGsapTween.",
         );
+      if (isNonContentElement(tmp.firstElementChild))
+        return canErr("E_INVALID_HTML", "addElement requires an editable root element.");
       if (!opensInAPage(op.html, parent))
         return canErr(
           "E_INVALID_HTML",

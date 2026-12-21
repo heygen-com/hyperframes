@@ -84,7 +84,6 @@ export function querySelectorAllDeep(root: Document | Element, selector: string)
     }
   };
   if (start) {
-    if (start.tagName.toLowerCase() === "template" && !isCompositionTemplate(start)) return out;
     // When rooted at an Element (scoped-path step), the root itself is the
     // context, not a candidate — only descendants match, like querySelectorAll.
     walk(start);
