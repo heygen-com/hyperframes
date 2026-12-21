@@ -25,6 +25,11 @@ export function formatSizeOverLimit(
   return { size: `${sizeBytes} B`, limit: `${limitBytes} B` };
 }
 
+export function formatGigabytes(bytes: number, round: "up" | "down"): string {
+  const tenths = Math[round === "up" ? "ceil" : "floor"]((bytes / 2 ** 30) * 10);
+  return `${(tenths / 10).toFixed(1)} GB`;
+}
+
 export function formatDuration(ms: number): string {
   const tenths = Math.round(ms / 100);
   if (tenths < 600) return `${(tenths / 10).toFixed(1)}s`;
