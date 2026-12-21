@@ -9,6 +9,63 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.59"
+  description="Released - 2026-12-21"
+  tags={["Release", "Studio", "CLI", "Engine"]}
+>
+Local previews now require a Studio link to start a session, and links match the preview server address. Lint runs faster on long timelines, and HDR renders use less memory for 16-bit RGB images.
+
+## Changes you may notice
+
+- **CLI:** Local previews now require a Studio link to start a session. Unauthenticated requests return HTTP 401. Link codes expire after an hour. After a restart, get a fresh link with `hyperframes preview --status --json` ([690fe87d7e](https://github.com/heygen-com/hyperframes/commit/690fe87d7ec3e0944914eba558af1d8394d5d2d4), [#10368](https://github.com/heygen-com/hyperframes/pull/10368)).
+
+## Features
+
+- **Engine:** Log which font and host stalled when an export times out waiting for fonts ([dd83b14c92](https://github.com/heygen-com/hyperframes/commit/dd83b14c923e10a40d899cd51a00be6c297dface), [#10600](https://github.com/heygen-com/hyperframes/pull/10600)).
+- **Share:** Let hosts pass an optional `extendExportBody` callback to add fields to a fresh export request ([59f8b5040b](https://github.com/heygen-com/hyperframes/commit/59f8b5040bc9b0ebcd7a24cd7b6f853b33d9ec6b), [#10590](https://github.com/heygen-com/hyperframes/pull/10590)).
+- **CLI:** Let another local app ask a running preview to undo one named history step ([148faad757](https://github.com/heygen-com/hyperframes/commit/148faad757026b1a9cd9308c43c0d9bd1d762058), [#10443](https://github.com/heygen-com/hyperframes/pull/10443)).
+- **Studio:** Assign an ID to each pending edit and send it with its history claim so embedding hosts can match flushed edits ([0ca08e124e](https://github.com/heygen-com/hyperframes/commit/0ca08e124e088b3bd7ef69c1b1717d630ba8c6de), [#10534](https://github.com/heygen-com/hyperframes/pull/10534)).
+- **Share:** Include the render receipt with shared project files when one exists ([0230f1d2ff](https://github.com/heygen-com/hyperframes/commit/0230f1d2ffffdbd2444eb73cad2e8aec22df3031), [#10580](https://github.com/heygen-com/hyperframes/pull/10580)).
+
+## Fixes
+
+- **Skills:** Reference the launcher rules as an inline path so every skill stays self-contained inside its folder ([78a0dea702](https://github.com/heygen-com/hyperframes/commit/78a0dea70297f70025aa852c665f801e70549bf3), [#10554](https://github.com/heygen-com/hyperframes/pull/10554)).
+- **Studio:** Wait for follow-up writes under an open edit ID when flushing pending edits ([e7cc030091](https://github.com/heygen-com/hyperframes/commit/e7cc030091f15c9faabcf5372e2495af0ee665bc), [#10589](https://github.com/heygen-com/hyperframes/pull/10589)).
+- **Studio:** Load timeline clips in browsers that do not implement `URL.canParse` ([8fc8907f6b](https://github.com/heygen-com/hyperframes/commit/8fc8907f6b62c041173272555c8cafc97810bebd), [#10588](https://github.com/heygen-com/hyperframes/pull/10588)).
+- **CLI:** On filesystems without a stable folder identity, pass `--include-outside-files` on each trusted render that needs files outside the project ([6e1b263ec8](https://github.com/heygen-com/hyperframes/commit/6e1b263ec8117916f2f35e8819186a9f1d97b4e1), [#10584](https://github.com/heygen-com/hyperframes/pull/10584)).
+- **Studio:** Studio links open without leaving the link code in the page address ([d7baeeea3a](https://github.com/heygen-com/hyperframes/commit/d7baeeea3a512f60d3c6cce397a1b957d5385951), [#10583](https://github.com/heygen-com/hyperframes/pull/10583)).
+- **Studio Server:** Preserve outside saves and keep grouped edits together when Studio cannot undo a step ([0909a779e6](https://github.com/heygen-com/hyperframes/commit/0909a779e627a7c47c1110565181727e28b36810), [#10538](https://github.com/heygen-com/hyperframes/pull/10538)).
+- **Studio:** Show an undo notice only for the latest step ([376368798e](https://github.com/heygen-com/hyperframes/commit/376368798e44b683e5ea34934f7b90e9f6ce1291), [#10568](https://github.com/heygen-com/hyperframes/pull/10568)).
+- **CLI:** Use the preview server’s address in Studio links ([909ec09101](https://github.com/heygen-com/hyperframes/commit/909ec09101b8043c21eb94f6e38504f0fe0f2a36), [#10566](https://github.com/heygen-com/hyperframes/pull/10566)).
+- **Studio:** Show which files blocked an undo or redo and who changed them when a single writer is known ([6ec9f25f57](https://github.com/heygen-com/hyperframes/commit/6ec9f25f576be3f4aefb21a1f32df5a7aacd9206), [#10567](https://github.com/heygen-com/hyperframes/pull/10567)).
+- **Studio:** Keep track of the current preview when it takes over an editing session ([a6cbef2a17](https://github.com/heygen-com/hyperframes/commit/a6cbef2a173da2b06e209a8bb0775ac2b831c86f), [#10565](https://github.com/heygen-com/hyperframes/pull/10565)).
+- **CLI:** Replacing a project folder no longer gives the new folder automatic access to outside files during rendering ([ea3bb3330f](https://github.com/heygen-com/hyperframes/commit/ea3bb3330feb6de81294c544c54417e3dde55a96), [#10562](https://github.com/heygen-com/hyperframes/pull/10562)).
+- **CLI:** Keep Studio sessions open on localhost in Safari versions before 16.4 ([56a7e4428a](https://github.com/heygen-com/hyperframes/commit/56a7e4428a7c7e271abb714351d6a21c3442179a), [#10563](https://github.com/heygen-com/hyperframes/pull/10563)).
+
+## Performance
+
+- **Engine:** Use less memory when preparing 16-bit RGB PNGs for HDR renders ([d60ce37949](https://github.com/heygen-com/hyperframes/commit/d60ce3794926a53bbc874e65ba7a9d714e182d22), [#10577](https://github.com/heygen-com/hyperframes/pull/10577)).
+- **Lint:** Look up element IDs once per file to locate warnings faster on long timelines ([95e201613b](https://github.com/heygen-com/hyperframes/commit/95e201613bce3822498c867c30eb4107ca3c9d85), [#10574](https://github.com/heygen-com/hyperframes/pull/10574)).
+- **Engine:** Skip redundant audio sample writes where a volume fade leaves the level unchanged ([4ce36b1c27](https://github.com/heygen-com/hyperframes/commit/4ce36b1c27114a2093c4e803841b95a6bf83eeb6), [#10572](https://github.com/heygen-com/hyperframes/pull/10572)).
+- **Studio:** Compute peaks in batches when drawing long audio waveforms ([4ad3f613fe](https://github.com/heygen-com/hyperframes/commit/4ad3f613feac65855bb71c15d1a10cab929e31e7), [#10570](https://github.com/heygen-com/hyperframes/pull/10570)).
+
+## Docs & Examples
+
+- **Docs:** Allow search crawlers to load `/_next/` assets in `robots.txt` ([b9c201737a](https://github.com/heygen-com/hyperframes/commit/b9c201737a7bb17cbef37eb00f79937ab266fee3), [#10555](https://github.com/heygen-com/hyperframes/pull/10555)).
+
+## Catalog
+
+- **Examples:** Load media for examples and test projects from the shared asset library ([6b510265bc](https://github.com/heygen-com/hyperframes/commit/6b510265bc0ae05645691e936b864bf624a6ddc8), [#10578](https://github.com/heygen-com/hyperframes/pull/10578)).
+
+## Internal
+
+- **CLI:** Rewrite the history lock start record on reclaim and cover holder checks in tests ([599116e8bf](https://github.com/heygen-com/hyperframes/commit/599116e8bfd9e3956de9daff364ff1819b3ebb9d), [#10444](https://github.com/heygen-com/hyperframes/pull/10444)).
+- **Studio Server:** Test how Studio reads large files ([fc8917e716](https://github.com/heygen-com/hyperframes/commit/fc8917e71625dae3f700d48eac72b2a3eba9ac93), [#10575](https://github.com/heygen-com/hyperframes/pull/10575)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.58...v0.10.59).
+</Update>
+
+<Update
   label="HyperFrames v0.10.58"
   description="Released - 2026-12-20"
   tags={["Release", "CLI", "Producer", "Engine"]}
