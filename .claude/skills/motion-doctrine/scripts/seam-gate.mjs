@@ -282,14 +282,28 @@ class CDP {
   }
 }
 
+// Only the preview's own requests carry the key; fonts and other sites load untouched.
+async function sendStudioKeyToOrigin(cdp, sessionId, origin) {
+  const key = Object.entries(studioKeyHeaders());
+  if (!key.length) return;
+  cdp.listeners.push((msg) => {
+    if (msg.method !== "Fetch.requestPaused" || msg.sessionId !== sessionId) return;
+    const { requestId, request } = msg.params;
+    const headers = Object.entries(request.headers).map(([name, value]) => ({ name, value }));
+    if (new URL(request.url).origin === origin)
+      headers.push(...key.map(([name, value]) => ({ name, value })));
+    cdp.send("Fetch.continueRequest", { requestId, headers }, sessionId).catch(() => {});
+  });
+  await cdp.send("Fetch.enable", { patterns: [{ urlPattern: `${origin}/*` }] }, sessionId);
+}
+
 async function openPage(compUrl) {
   const cdp = await CDP.connect(await launchChrome());
   const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
   const { sessionId } = await cdp.send("Target.attachToTarget", { targetId, flatten: true });
   await cdp.send("Page.enable", {}, sessionId);
   await cdp.send("Runtime.enable", {}, sessionId);
-  await cdp.send("Network.enable", {}, sessionId);
-  await cdp.send("Network.setExtraHTTPHeaders", { headers: studioKeyHeaders() }, sessionId);
+  await sendStudioKeyToOrigin(cdp, sessionId, new URL(compUrl).origin);
   await cdp.send(
     "Emulation.setDeviceMetricsOverride",
     { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false },
