@@ -3244,12 +3244,66 @@ export async function applyVideoMetadataHints(
 
 async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
-  const family = await askPage(page, () =>
-    Array.from(document.fonts)
-      .find((face) => face.status === "loading")
-      ?.family.replace(/["']/g, ""),
+  const face = await askPage(page, firstUnloadedFont);
+  console.warn(
+    `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}`,
   );
-  throw new PageNotReadyError("font", family);
+  throw new PageNotReadyError("font", face?.status === "loading" ? face.family : undefined);
+}
+
+interface UnloadedFont {
+  family: string;
+  status: "loading" | "error";
+  source?: string;
+}
+
+/** Runs in the page. Null when it answers with no font loading or failed; a loading face wins over a failed one. */
+function firstUnloadedFont(): UnloadedFont | null {
+  const faces = Array.from(document.fonts ?? []);
+  const face =
+    faces.find((item) => item.status === "loading") ??
+    faces.find((item) => item.status === "error");
+  if (!face) return null;
+  const family = face.family.replace(/["']/g, "");
+  let source: string | undefined;
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue;
+    }
+    for (const rule of Array.from(rules)) {
+      if (!(rule instanceof CSSFontFaceRule)) continue;
+      if (rule.style.getPropertyValue("font-family").replace(/["']/g, "").trim() !== family)
+        continue;
+      const url = /url\(\s*["']?([^"')]+)/.exec(rule.style.getPropertyValue("src"))?.[1];
+      try {
+        if (url) source = new URL(url, sheet.href ?? document.baseURI).href;
+      } catch {
+        source = url;
+      }
+      break;
+    }
+    if (source) break;
+  }
+  return { family, status: face.status === "loading" ? "loading" : "error", source };
+}
+
+function describeUnloadedFont(face: UnloadedFont | null | undefined): string {
+  if (face === undefined) return "page did not answer";
+  if (face === null) return "no font loading or failed";
+  return `font=${terminalText(face.family).slice(0, 80)} status=${face.status} host=${fontHostOf(face.source)}`;
+}
+
+function fontHostOf(source: string | undefined): string {
+  if (!source) return "unknown";
+  if (/^(data|blob):/.test(source)) return "inline";
+  try {
+    return new URL(sanitizeDiagnosticUrl(source)).host || "local";
+  } catch {
+    return "local";
+  }
 }
 
 function stopOnUndecoded(sources: readonly string[]): void {
