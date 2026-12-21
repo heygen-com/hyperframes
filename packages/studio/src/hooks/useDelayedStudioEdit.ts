@@ -23,6 +23,7 @@ export interface DelayedStudioEdit {
 // A save held back by a timer is a pending edit from its first change, and a flush commits it at once.
 export function useDelayedStudioEdit(onUnmount: "commit" | "drop"): DelayedStudioEdit {
   const delayedRef = useRef<DelayedCommit | null>(null);
+  const mountedRef = useRef(false);
   const take = () => {
     const delayed = delayedRef.current;
     delayedRef.current = null;
@@ -30,6 +31,7 @@ export function useDelayedStudioEdit(onUnmount: "commit" | "drop"): DelayedStudi
     return delayed;
   };
   const hold = (run: () => unknown, delayMs: number | null) => {
+    if (!mountedRef.current) return void (onUnmount === "commit" && run());
     const edit = take()?.edit ?? holdStudioPendingEdit();
     const timer = delayMs === null ? null : setTimeout(() => delayedEdit.commitHeld(), delayMs);
     delayedRef.current = { edit, run, timer };
@@ -57,8 +59,10 @@ export function useDelayedStudioEdit(onUnmount: "commit" | "drop"): DelayedStudi
     drop: () => take()?.edit.settle(),
   }).current;
   useMountEffect(() => {
+    mountedRef.current = true;
     const stopCommitOnFlush = addStudioPendingEditFlushListener(() => delayedEdit.commitHeld());
     return () => {
+      mountedRef.current = false;
       stopCommitOnFlush();
       if (onUnmount === "commit") delayedEdit.commitHeld();
       else delayedEdit.drop();
