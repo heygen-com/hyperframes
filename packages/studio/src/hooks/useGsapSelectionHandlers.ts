@@ -8,6 +8,7 @@ import {
   isStudioSaveErrorAlreadyToasted,
   trackStudioSaveFailure,
 } from "../utils/studioSaveDiagnostics";
+import { startStudioPendingEdit } from "../utils/studioPendingEdits";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { selectionDataAttribute } from "../components/editor/previewSelection";
 import type { CommitMutationOptions } from "./gsapScriptCommitTypes";
@@ -463,14 +464,16 @@ export function useGsapSelectionHandlers({
     if (!domEditSelection) return false;
     const withKeyframes = selectedGsapAnimations.find((a) => a.keyframes);
     if (!withKeyframes) return false;
-    void removeAllKeyframes(domEditSelection, withKeyframes.id, "reset").catch((error) => {
-      trackGsapHandlerFailure(
-        error,
-        domEditSelection,
-        "remove-all-keyframes",
-        "Remove all keyframes",
-      );
-    });
+    void startStudioPendingEdit(() =>
+      removeAllKeyframes(domEditSelection, withKeyframes.id, "reset").catch((error) => {
+        trackGsapHandlerFailure(
+          error,
+          domEditSelection,
+          "remove-all-keyframes",
+          "Remove all keyframes",
+        );
+      }),
+    );
     return true;
   }, [domEditSelection, trackGsapHandlerFailure, removeAllKeyframes, selectedGsapAnimations]);
 

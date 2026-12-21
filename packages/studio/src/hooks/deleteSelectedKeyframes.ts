@@ -15,10 +15,10 @@ export function deleteSelectedKeyframes(session: {
     animId: string,
     pct: number,
     options?: Partial<CommitMutationOptions>,
-  ) => void;
-}): void {
+  ) => Promise<unknown> | undefined;
+}): Promise<unknown> {
   const { selectedKeyframes, selectedElementId } = usePlayerStore.getState();
-  if (!selectedElementId) return;
+  if (!selectedElementId) return Promise.resolve();
   const keyframedAnimations = session.selectedGsapAnimations.filter((anim) => anim.keyframes);
   // A collapsed selection key (an ungrouped animation) carries no animation id,
   // so it only resolves when there is exactly one keyframed animation it could
@@ -37,15 +37,17 @@ export function deleteSelectedKeyframes(session: {
     removals.set(`${animation.id}\0${percentage}`, { animationId: animation.id, percentage });
   }
   const targets = [...removals.values()];
-  if (targets.length === 0) return;
+  if (targets.length === 0) return Promise.resolve();
   const coalesceOptions = {
     coalesceKey: `delete-keyframes:${++deleteKeyframesCommitCounter}`,
     coalesceMs: Number.POSITIVE_INFINITY,
   };
-  for (const [index, target] of targets.entries()) {
-    session.handleGsapRemoveKeyframe(target.animationId, target.percentage, {
-      ...coalesceOptions,
-      ...(index === targets.length - 1 ? { softReload: true } : { skipReload: true }),
-    });
-  }
+  return Promise.all(
+    targets.map((target, index) =>
+      session.handleGsapRemoveKeyframe(target.animationId, target.percentage, {
+        ...coalesceOptions,
+        ...(index === targets.length - 1 ? { softReload: true } : { skipReload: true }),
+      }),
+    ),
+  );
 }

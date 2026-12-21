@@ -172,9 +172,9 @@ function trackStudioPendingEdit(result: Promise<unknown> | unknown): Promise<unk
 function register(result: unknown, editId: string): Promise<unknown> | undefined {
   if (!result) return undefined;
   const promise = Promise.resolve(result);
-  if (adopting) return promise;
+  if (adopting || pendingEdits.has(promise)) return promise;
   pendingEdits.set(promise, {
-    editId: pendingEdits.get(promise)?.editId ?? editId,
+    editId,
     revert: null,
     landed: NOT_SAVED,
     redraws: [],

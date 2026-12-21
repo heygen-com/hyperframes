@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   addStudioPendingEditFlushListener,
   adoptingStudioPendingEdit,
@@ -9,6 +9,7 @@ import {
   inCapturedStudioEdit,
   inStudioEdit,
   openStudioEdit,
+  setStudioPendingEditsSettled,
   startStudioPendingEdit,
   trackedStudioEdit,
   type StudioEditInFlight,
@@ -110,6 +111,17 @@ describe("a write inside an open edit that no pending promise carries", () => {
     const writing = capturedWrite();
     const { editIds } = await flushStudioPendingEdits();
     expect(editIds).toEqual(await writing);
+  });
+});
+
+describe("an edit registered twice", () => {
+  it("settles once when a tracked edit returns the promise openStudioEdit registered", async () => {
+    const settled = vi.fn();
+    setStudioPendingEditsSettled(settled);
+    await trackedStudioEdit(() => openStudioEdit(async () => Promise.resolve()))();
+    await Promise.resolve();
+    setStudioPendingEditsSettled(null);
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 });
 
