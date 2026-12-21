@@ -558,7 +558,7 @@
               },
               {
                 "group": "Transitions",
-                "tag": "31",
+                "tag": "32",
                 "expanded": false,
                 "pages": [
                   {
@@ -584,9 +584,10 @@
                   },
                   {
                     "group": "CSS Transitions",
-                    "tag": "17",
+                    "tag": "18",
                     "expanded": false,
                     "pages": [
+                      "catalog/blocks/avatar-match-cut",
                       "catalog/blocks/beat-freeze-cut",
                       "catalog/blocks/hw-scribble-transition",
                       "catalog/blocks/mk-clone-wall-transition",
@@ -642,12 +643,12 @@
               },
               {
                 "group": "Scenes & demos",
-                "tag": "93",
+                "tag": "95",
                 "expanded": false,
                 "pages": [
                   {
                     "group": "Showcases",
-                    "tag": "23",
+                    "tag": "25",
                     "expanded": false,
                     "pages": [
                       "catalog/blocks/ai-chat-reveal",
@@ -657,10 +658,12 @@
                       "catalog/blocks/camera-dolly-zoom",
                       "catalog/blocks/chatgpt-exchange",
                       "catalog/blocks/claude-exchange",
+                      "catalog/blocks/converge-to-mark",
                       "catalog/blocks/cosmic-orb",
                       "catalog/blocks/gallery-tunnel",
                       "catalog/blocks/goo",
                       "catalog/blocks/heygen-avatar-promo-card",
+                      "catalog/blocks/mark-to-wordmark",
                       "catalog/blocks/message-thread-reveal",
                       "catalog/blocks/north-korea-locked-down",
                       "catalog/blocks/notes-reveal",
@@ -791,12 +794,12 @@
               },
               {
                 "group": "Motion & effects",
-                "tag": "97",
+                "tag": "98",
                 "expanded": false,
                 "pages": [
                   {
                     "group": "Motion Primitives",
-                    "tag": "29",
+                    "tag": "30",
                     "expanded": false,
                     "pages": [
                       "catalog/components/arc-motion-path",
@@ -809,6 +812,7 @@
                       "catalog/components/dynamic-grid",
                       "catalog/components/icon-swap",
                       "catalog/blocks/lt-neon-border",
+                      "catalog/components/mascot-rig",
                       "catalog/components/menu-morph",
                       "catalog/components/number-pop-in",
                       "catalog/components/number-wheel",
@@ -1071,7 +1075,7 @@
           },
           {
             "label": "Download the app",
-            "href": "https://hyperframes.studio/studio/download?src=docs-footer"
+            "href": "https://hyperframes.studio/download?src=docs-footer"
           },
           {
             "label": "Blog",
@@ -1098,24 +1102,16 @@
       }
     ]
   },
-  "banner": {
-    "content": "**New** HyperFrames Studio is here: the free AI video editor, right in your browser. [Try it free →](https://hyperframes.studio/agent?src=docs-banner)",
-    "dismissible": true
-  },
   "navbar": {
     "links": [
       {
         "type": "github",
         "href": "https://github.com/heygen-com/hyperframes"
-      },
-      {
-        "type": "discord",
-        "href": "https://discord.gg/7uMDe3PwQn"
       }
     ],
     "primary": {
       "type": "button",
-      "label": "Open Studio",
+      "label": "Try it free",
       "href": "https://hyperframes.studio/agent?src=docs-navbar"
     }
   },
@@ -1436,6 +1432,141 @@
     },
     {
       "source": "/guides/choose-creation-path",
+      "destination": "/quickstart",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/app-showcase",
+      "destination": "/catalog/blocks/app-showcase",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/apple-money-count",
+      "destination": "/catalog/blocks/apple-money-count",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/data-chart",
+      "destination": "/catalog/blocks/data-chart",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/instagram-follow",
+      "destination": "/catalog/blocks/instagram-follow",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/nyc-paris-flight",
+      "destination": "/catalog/blocks/nyc-paris-flight",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/components/oversized-cursor.html",
+      "destination": "/catalog/components/oversized-cursor",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/components/touch-indicator.html",
+      "destination": "/catalog/components/touch-indicator",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-basic",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-clear-dark",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-grass",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-homebrew",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-man-page",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-novel",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-red-sands",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-apple-terminal-silver-aerogel",
+      "destination": "/catalog/blocks/code-snippet-apple-terminal-pro",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-dark-plus",
+      "destination": "/catalog/blocks/code-snippet-dark-modern",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-visual-studio-dark",
+      "destination": "/catalog/blocks/code-snippet-dark-modern",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-high-contrast-light",
+      "destination": "/catalog/blocks/code-snippet-dark-modern",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/code-snippet-flight",
+      "destination": "/catalog/blocks/code-snippet-dark-modern",
+      "permanent": true
+    },
+    {
+      "source": "/catalog/blocks/captions-karaoke",
+      "destination": "/catalog/components/caption-pill-karaoke",
+      "permanent": true
+    },
+    {
+      "source": "/guides/4k",
+      "destination": "/guides/4k-rendering",
+      "permanent": true
+    },
+    {
+      "source": "/guides/gsap",
+      "destination": "/guides/gsap-animation",
+      "permanent": true
+    },
+    {
+      "source": "/guides/hdr-rendering",
+      "destination": "/guides/hdr",
+      "permanent": true
+    },
+    {
+      "source": "/guides/gcp-cloud-run",
+      "destination": "/deploy/gcp-cloud-run",
+      "permanent": true
+    },
+    {
+      "source": "/examples/aws-lambda",
+      "destination": "/deploy/aws-lambda",
+      "permanent": true
+    },
+    {
+      "source": "/docs/skills/pr-to-video",
+      "destination": "/guides/pr-to-video",
+      "permanent": true
+    },
+    {
+      "source": "/quickstart-0",
       "destination": "/quickstart",
       "permanent": true
     }

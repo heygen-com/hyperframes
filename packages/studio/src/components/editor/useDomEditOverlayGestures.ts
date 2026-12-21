@@ -38,9 +38,8 @@ import {
 } from "./domEditOverlayGeometry";
 import {
   BLOCKED_MOVE_THRESHOLD_PX,
-  drawChromeOrigin,
-  drawGroupOutline,
-  drawOutline,
+  drawDraftGroupOutline,
+  drawDraftOverlayRect,
   type GestureState,
   type GroupGestureState,
   type UseDomEditOverlayGesturesOptions,
@@ -56,6 +55,7 @@ import { createGroupDragMover } from "./groupDragMove";
 import { DomEditSaveQueueOpenError } from "../../utils/domEditSaveQueue";
 import { beginStudioPendingEdit } from "../../utils/studioPendingEdits";
 import { releaseEndedGestureHolds } from "../../player/lib/previewChannel";
+import { endChromeInFrameIfReleased } from "./frameDragChrome";
 import { snappedDragDelta } from "./snappedDragDelta";
 import { resizeSizeAt, rotationAt } from "./gestureSteps";
 
@@ -64,27 +64,30 @@ function logGestureCommitFailure(message: string, error: unknown): void {
   console.error(message, error);
 }
 
+const releaseHolds = () => {
+  releaseEndedGestureHolds();
+  endChromeInFrameIfReleased();
+};
+
 export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGesturesOptions) {
-  const setDraftOverlayRect = (next: OverlayRect) => {
-    if (!opts.waitingPressRef.current) opts.setOverlayRect(next);
-  };
+  const setDraftOverlayRect = (next: OverlayRect, syncCropFrame = false) =>
+    drawDraftOverlayRect(opts, next, syncCropFrame);
   const restoreGestureOverlayRect = (g: GestureState) => {
-    setDraftOverlayRect({
-      left: g.originLeft,
-      top: g.originTop,
-      width: g.originWidth,
-      height: g.originHeight,
-      editScaleX: g.editScaleX,
-      editScaleY: g.editScaleY,
-      // Rotation keeps the chrome aligned with the element during its draft.
-      angle: g.actualRotation,
-    });
+    setDraftOverlayRect(
+      {
+        left: g.originLeft,
+        top: g.originTop,
+        width: g.originWidth,
+        height: g.originHeight,
+        editScaleX: g.editScaleX,
+        editScaleY: g.editScaleY,
+        // Rotation keeps the chrome aligned with the element during its draft.
+        angle: g.actualRotation,
+      },
+      g.kind === "drag",
+    );
   };
-  const setDraftGroupOverlayItems = (next: GroupOverlayItem[]) => {
-    if (opts.waitingPressRef.current) return;
-    opts.setGroupOverlayItems(next);
-    drawGroupOutline(opts.overlayRef.current, next);
-  };
+  const setDraftGroupOverlayItems = (next: GroupOverlayItem[]) => drawDraftGroupOutline(opts, next);
 
   const restoreGroupPathOffsets = (g: GroupGestureState) => {
     restoreManualOffsetDragMembers(g.members);
@@ -125,9 +128,6 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
     const g = opts.gestureRef.current;
     const groupG = opts.groupGestureRef.current;
     const sel = g?.selection ?? opts.selectionRef.current;
-    const outline = opts.waitingPressRef.current
-      ? []
-      : [opts.boxRef.current, opts.handlesRef.current];
     const blockedMove = opts.blockedMoveRef.current;
     if (!blockedMove && !g && !groupG) {
       opts.onCanvasPointerMoveRef.current(e, { preferClipAncestor: false });
@@ -143,6 +143,10 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       }
       return;
     }
+
+    const raw = held?.rawStep;
+    if (raw && raw.x === e.clientX && raw.y === e.clientY) return raw.showReadout();
+    if (held) held.rawStep = undefined;
 
     if (groupG) {
       if (!isDomEditGestureTap(groupG, e)) groupG.travelled = true;
@@ -179,13 +183,11 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
         angle: g.actualRotation,
       };
       readout.updateGestureReadout(g.readout, draftRect);
-      setDraftOverlayRect(draftRect);
-      drawOutline(outline, { left: nextBoxLeft, top: nextBoxTop });
-      drawChromeOrigin(outline[0], draftRect);
+      setDraftOverlayRect(draftRect, true);
       if (g.pathOffsetMember) applyManualOffsetDragDraft(g.pathOffsetMember, dx, dy);
     } else {
       const nextSize = resizeSizeAt(g, e);
-      const writtenSize = applyStudioBoxSizeDraft(sel.element, nextSize);
+      const writtenSize = applyStudioBoxSizeDraft(sel.element, nextSize, g.startLayout);
 
       const overlayEl = opts.overlayRef.current;
       const iframe = opts.iframeRef.current;
@@ -207,8 +209,6 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
         draftRect,
         liveInlineStyle: sel.element.getAttribute("style"),
       });
-      drawOutline(outline, draftRect);
-      drawChromeOrigin(outline[0], draftRect);
       readout.updateGestureReadoutSize(g.readout, draftRect, writtenSize);
       setDraftOverlayRect(draftRect);
     }
@@ -230,15 +230,12 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
     const g = opts.gestureRef.current;
     const groupG = opts.groupGestureRef.current;
     const sel = g?.selection ?? opts.selectionRef.current;
-    const outline = opts.waitingPressRef.current
-      ? []
-      : [opts.boxRef.current, opts.handlesRef.current];
     opts.blockedMoveRef.current = null;
     opts.rafPausedRef.current = opts.waitingPressRef.current !== null;
 
     if (groupG) {
       opts.groupGestureRef.current = null;
-      releaseEndedGestureHolds();
+      releaseHolds();
       const rawDx = e.clientX - groupG.startX;
       const rawDy = e.clientY - groupG.startY;
       // Consume the release click so it cannot deselect the moved group.
@@ -302,13 +299,12 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
     }
 
     opts.gestureRef.current = null;
-    releaseEndedGestureHolds();
+    releaseHolds();
     if (!g || !sel) return;
     const movedDistance = Math.hypot(e.clientX - g.startX, e.clientY - g.startY);
 
     if (g.kind === "drag" && isDomEditGestureTap(g, e)) {
       if (g.pathOffsetMember) restoreManualOffsetDragMembers([g.pathOffsetMember]);
-      drawOutline(outline, { left: g.originLeft, top: g.originTop });
       restoreGestureOverlayRect(g);
       opts.suppressNextBoxClickRef.current = true;
       opts.onCanvasMouseDown(e as unknown as React.MouseEvent<HTMLDivElement>, {
@@ -325,7 +321,6 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       } else {
         endStudioManualEditGesture(sel.element, g.manualEditDragToken);
       }
-      drawOutline(outline, { width: g.originWidth, height: g.originHeight });
       restoreGestureOverlayRect(g);
       opts.suppressNextBoxClickRef.current = true;
       return;
@@ -371,16 +366,18 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       const finalOffset = applyManualOffsetDragCommit(g.pathOffsetMember, dx, dy);
       const nextBoxLeft = g.originLeft + dx;
       const nextBoxTop = g.originTop + dy;
-      setDraftOverlayRect({
-        left: nextBoxLeft,
-        top: nextBoxTop,
-        width: g.originWidth,
-        height: g.originHeight,
-        editScaleX: g.editScaleX,
-        editScaleY: g.editScaleY,
-        angle: g.actualRotation,
-      });
-      drawOutline(outline, { left: nextBoxLeft, top: nextBoxTop });
+      setDraftOverlayRect(
+        {
+          left: nextBoxLeft,
+          top: nextBoxTop,
+          width: g.originWidth,
+          height: g.originHeight,
+          editScaleX: g.editScaleX,
+          editScaleY: g.editScaleY,
+          angle: g.actualRotation,
+        },
+        true,
+      );
       const member = g.pathOffsetMember;
       const edit = beginStudioPendingEdit(manualOffsetMoveRevert([member]));
       const saved = Promise.resolve(
@@ -406,7 +403,7 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
     } else {
       opts.suppressNextBoxClickRef.current = true;
       const finalSize = readStudioBoxSize(sel.element);
-      applyStudioBoxSize(sel.element, finalSize);
+      applyStudioBoxSize(sel.element, finalSize, g.startLayout);
       // Save size and center-preserving offset together under one undo entry.
       const member = g.pathOffsetMember;
       const anchor = g.lastResizeAnchor;
@@ -485,7 +482,7 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
     opts.blockedMoveRef.current = null;
     opts.groupGestureRef.current = null;
     opts.gestureRef.current = null;
-    releaseEndedGestureHolds();
+    releaseHolds();
     opts.rafPausedRef.current = opts.waitingPressRef.current !== null;
   };
 

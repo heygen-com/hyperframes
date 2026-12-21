@@ -8,7 +8,8 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveConfig } from "@hyperframes/engine";
 import { createRenderJob, executeRenderJob } from "../renderOrchestrator.js";
-import { FFMPEG, HAS_FFMPEG, frameLevels } from "./frameLevelsTestFixtures.js";
+import { frameLevels } from "./frameLevelsTestFixtures.js";
+import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
 
 const WIDTH = 160;
 const HEIGHT = 90;
@@ -58,7 +59,7 @@ function makeClip(path: string, black: number, white: number): void {
 
 let root: string;
 
-describe.skipIf(!HAS_FFMPEG)("a clip bound through its mount — real render", () => {
+describe.skipIf(NO_FFMPEG)("a clip bound through its mount — real render", () => {
   let levels: number[];
 
   beforeAll(async () => {

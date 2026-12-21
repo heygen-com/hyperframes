@@ -10,13 +10,19 @@
     "./server": {
       "source": "./src/server.ts",
       "runtime": "./dist/public-server.js",
-      "types": null,
+      "types": "./dist/server.d.ts",
       "environments": ["bun", "node"]
     },
     "./distributed": {
       "source": "./src/distributed.ts",
       "runtime": "./dist/distributed.js",
       "types": "./dist/distributed.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./s3": {
+      "source": "./src/s3.ts",
+      "runtime": "./dist/s3.js",
+      "types": "./dist/s3.d.ts",
       "environments": ["bun", "node"]
     }
   }

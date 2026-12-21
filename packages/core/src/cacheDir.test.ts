@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
-  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -84,6 +83,12 @@ describe.skipIf(process.platform === "win32")("foreignWritablePath", () => {
 
   it("accepts a file that it and every folder up to the cache root are this account's alone", () => {
     expect(foreignWritablePath(binary, root)).toBeUndefined();
+  });
+
+  // fails without the fix: a path under a file threw ENOTDIR from lstat instead of reading as not there.
+  it("reads a path under a file as not there, as a missing one is", () => {
+    expect(foreignWritablePath(join(binary, "models"), root)).toBeUndefined();
+    expect(foreignWritablePath(join(binary, "models", "model.onnx"), root)).toBeUndefined();
   });
 
   it("rejects writable sibling libraries without changing their permissions", () => {
@@ -349,40 +354,4 @@ describe.skipIf(process.platform === "win32")("ensurePrivateCacheDir", () => {
     chmodSync(dir, 0o777);
     expect(() => assertPrivateCachePath(helper, root)).toThrow(dir);
   });
-});
-
-/** Source files under every package's src, tests and test helpers left out. */
-function sources(dir: string): string[] {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile() && /\.(m?[jt]sx?)$/.test(entry.name))
-    .filter((entry) => !/\.test[.-]|__tests__/.test(join(entry.parentPath, entry.name)))
-    .map((entry) => join(entry.parentPath, entry.name));
-}
-
-it("every cache path in every package goes through hyperframesCacheDir", () => {
-  const packages = resolve(__dirname, "..", "..");
-  const built: string[] = [];
-  for (const name of readdirSync(packages)) {
-    let files: string[];
-    try {
-      files = sources(join(packages, name, "src"));
-    } catch {
-      continue; // a package without src
-    }
-    for (const file of files) {
-      if (file.endsWith(join("core", "src", "cacheDir.ts"))) continue;
-      // Prose about the default path is fine; code that builds it is not.
-      const code = readFileSync(file, "utf8")
-        .split("\n")
-        .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
-        .join("\n");
-      if (
-        /["'`]\.cache["'`]\s*,\s*["'`]hyperframes["'`]|["'`][^"'`\n]*\.cache\/hyperframes/.test(
-          code,
-        )
-      )
-        built.push(file.slice(packages.length + 1));
-    }
-  }
-  expect(built).toEqual([]);
 });

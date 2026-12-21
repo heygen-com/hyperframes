@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -27,6 +27,42 @@ describe("hyperframes contract docs", () => {
     expect(pull).toMatch(/every time, resuming included, before using `templates\/<slug>\/`/);
     expect(pull).toMatch(/Never run a kit tool from a template this session did not pull/);
     expect(pull).not.toMatch(/not downloaded again/);
+  });
+
+  it("tells agents a later fromTo needs immediateRender: false", () => {
+    const runtimes = read("skills", "hyperframes", "references", "runtimes.md");
+
+    expect(runtimes).toContain("`immediateRender: false`");
+  });
+
+  it("tells agents what else each hand retime of a clip changes", () => {
+    const format = read("skills", "hyperframes", "references", "format.md");
+    const retiming = format.match(/\n## Retiming a clip\n[\s\S]*?(?=\n## )/)?.[0] ?? "";
+
+    expect(format).toMatch(
+      /- Every member keeps the same [^\n]*`data-playback-rate` and `rate` lane/,
+    );
+    expect(read("skills", "hyperframes", "SKILL.md")).toMatch(
+      /\| [^\n]*retiming[^\n]*`references\/format\.md`/,
+    );
+    expect(retiming).toMatch(/helper calls included/);
+    expect(retiming).toMatch(/everything in a scene's file already follow `data-start`/);
+    expect(retiming).toMatch(/- Move[^\n]*shift[^\n]*by the change in `data-start`, never below 0/);
+    expect(retiming).toMatch(/`"\+=0\.5"` the timeline's end[^\n]*write the absolute time/);
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*`data-media-start` on media[^\n]*`data-playback-start` on a scene host/,
+    );
+    expect(retiming).toMatch(
+      /- Start trim[^\n]*move the entrance to the new start; leave tweens timed to the content/,
+    );
+    expect(retiming).toMatch(
+      /- Start trim with the clip's own `data-automation`, never its group's: subtract the trimmed seconds from every point's `t`[^\n]*one at `t: 0` at the lane's value there/,
+    );
+    expect(retiming).toMatch(/`rate`[^\n]*lanes ease by ratio[^\n]*halfway from 1 to 4 is 2/);
+    expect(retiming).toMatch(
+      /Under a `rate` lane the in-point moves by the footage[^\n]*not by `data-playback-rate`: per segment, \(v2 − v1\) \/ ln\(v2 \/ v1\) × seconds/,
+    );
+    expect(retiming).toMatch(/- New end, earlier or later: move the exit/);
   });
 
   it("teaches check as the canonical quality gate", () => {
@@ -81,6 +117,48 @@ describe("hyperframes contract docs", () => {
     expect(cloudReference).toContain(".hyperframesignore");
     expect(cloudReference).toContain("Never ignore all of `assets/`");
     expect(cloudReference).toContain("dynamically computed asset path");
+  });
+});
+
+describe("agent preview instructions", () => {
+  // A preview that opens the browser on every start pulls the person away from what they are doing;
+  // `--background` opens Studio once per folder and then only the link is handed over.
+  it("starts every preview in the background without forcing the browser open", () => {
+    const files = [
+      ...readdirSync(join(REPO_ROOT, "skills"), { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile() && /\.(md|mjs|js|ts|py|sh)$/.test(entry.name))
+        .map((entry) => join(entry.parentPath, entry.name).slice(REPO_ROOT.length + 1)),
+      "packages/cli/src/templates/_shared/AGENTS.md",
+      "packages/cli/src/templates/_shared/CLAUDE.md",
+    ];
+    const problems: string[] = [];
+    for (const file of files) {
+      read(file)
+        .split("\n")
+        .forEach((line, index) => {
+          for (const [command] of line.matchAll(/hyperframes preview\b[^`\n#]*/g)) {
+            // These read or stop a running preview, or name the browser the person asked for.
+            if (/--(stop|status|list|kill-all|context|selection|browser-path)\b/.test(command))
+              continue;
+            const at = `${file}:${index + 1}: ${command.trim()}`;
+            if (!command.includes("--background")) problems.push(`no --background: ${at}`);
+            if (/(^|\s)--open\b/.test(command) && !/asks? to see/.test(line))
+              problems.push(`forces the browser open: ${at}`);
+          }
+        });
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it("has agents read and add to the person's memory", () => {
+    const skill = read("skills", "hyperframes", "SKILL.md");
+    expect(skill).toContain("npx hyperframes memory --json");
+    expect(skill).toContain('npx hyperframes memory add "<their words>"');
+    for (const file of ["AGENTS.md", "CLAUDE.md"]) {
+      expect(read("packages", "cli", "src", "templates", "_shared", file)).toContain(
+        "npx hyperframes memory --json",
+      );
+    }
   });
 });
 

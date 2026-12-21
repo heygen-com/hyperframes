@@ -1,3 +1,6 @@
+import { teachModalPseudoClass } from "./utils/modalDialog.test-helpers";
+import { allowPortStandInsForTests } from "../../core/src/runtime/runtimePort";
+
 if (typeof globalThis.CSS === "undefined") {
   (globalThis as Record<string, unknown>).CSS = {};
 }
@@ -14,3 +17,7 @@ if (typeof globalThis.confirm !== "function") {
 }
 
 (globalThis as Record<string, unknown>).BASE_UI_ANIMATIONS_DISABLED = true;
+
+allowPortStandInsForTests();
+
+if (typeof HTMLDialogElement !== "undefined") teachModalPseudoClass(globalThis);

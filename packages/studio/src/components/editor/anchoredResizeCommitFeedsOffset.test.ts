@@ -222,6 +222,7 @@ async function finishResize(handlers: ReturnType<typeof createDomEditOverlayGest
 afterEach(() => {
   document.body.innerHTML = "";
   authored.percent = 0;
+  vi.restoreAllMocks();
 });
 
 describe("anchored corner resize — the release commit feeds the center-pin offset", () => {

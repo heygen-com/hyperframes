@@ -1,8 +1,16 @@
 import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import {
+  truncateSync,
+  appendFileSync,
+  mkdirSync,
+  mkdtempSync,
+  writeFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Sources, mergeSnippets, fingerprint } from "../src/sources";
+import { TraceMap, originalPositionFor } from "@jridgewell/trace-mapping";
+import { authoredHtml, Sources, mergeSnippets, fingerprint } from "../src/sources";
 import { fingerprint as liveFingerprint } from "../src/live";
 import { PREVIEW_IGNORED_DIRS } from "../../core/src/projectFolders";
 import {
@@ -11,6 +19,25 @@ import {
 } from "../../core/src/compiler/htmlBundler";
 
 describe("source records", () => {
+  it("hashes oversized HTML as raw chunks and notices a change at the end", () => {
+    const dir = mkdtempSync(join(tmpdir(), "inspect-sized-"));
+    try {
+      const file = join(dir, "big.html");
+      writeFileSync(file, '<div data-hf-id="hf-x">中</div>');
+      truncateSync(file, 16 * 1024 * 1024);
+      expect(liveFingerprint(dir)).not.toBe(fingerprint(dir));
+      appendFileSync(file, "a");
+      const before = liveFingerprint(dir);
+      expect(before).toBe(fingerprint(dir));
+      expect(authoredHtml(dir).files.size).toBe(0);
+      expect(new Sources(dir).files.size).toBe(0);
+      appendFileSync(file, "b");
+      expect(liveFingerprint(dir)).not.toBe(before);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("ignores the generated folders Studio's preview signature ignores", () => {
     const dir = mkdtempSync(join(tmpdir(), "inspect-source-"));
     try {
@@ -107,6 +134,68 @@ describe("source records", () => {
       });
     } finally {
       dirs.forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+    }
+  });
+  it("maps indented and post-comment statements back through TraceMap originalPositionFor and Sources.mapper", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "inspect-strip-map-"));
+    try {
+      const scriptBody = [
+        "// header comment",
+        'const a = 1; /* mid-line comment */ gsap.to("#first", { x: 50 });',
+        '  gsap.to("#second", { y: 80 });',
+      ].join("\n");
+      writeFileSync(
+        join(dir, "index.html"),
+        `<!doctype html><html><head></head><body><div data-composition-id="root" data-start="0" data-duration="10" data-width="1920" data-height="1080"><h1 id="first">A</h1><h2 id="second">B</h2></div><script>\n${scriptBody}\n</script></body></html>`,
+      );
+      const maps: BundleScriptProvenance[] = [];
+      const mapped = await bundleToSingleHtml(dir, {
+        runtime: "placeholder",
+        staticGuard: false,
+        scriptProvenance: (p) => maps.push(p),
+      });
+      const entry = maps.find((m) => m.input.includes("#first"))!;
+      expect(entry).toBeDefined();
+      expect(entry.sourceURL).toMatch(/^hf-inspect-[a-f0-9]+\.js$/);
+      const trace = new TraceMap(entry.sourceMap);
+      const outLines = entry.output.split("\n");
+      const inLines = entry.input.split("\n");
+
+      const firstOutLine = outLines.findIndex((line) => line.includes('gsap.to("#first"'));
+      const firstOutCol = outLines[firstOutLine]!.indexOf('gsap.to("#first"');
+      const firstInLine = inLines.findIndex((line) => line.includes('gsap.to("#first"'));
+      const firstInCol = inLines[firstInLine]!.indexOf('gsap.to("#first"');
+      expect(
+        originalPositionFor(trace, { line: firstOutLine + 1, column: firstOutCol }),
+      ).toMatchObject({
+        line: firstInLine + 1,
+        column: firstInCol,
+      });
+
+      const secondOutLine = outLines.findIndex((line) => line.includes('gsap.to("#second"'));
+      const secondOutCol = outLines[secondOutLine]!.indexOf('gsap.to("#second"');
+      const secondInLine = inLines.findIndex((line) => line.includes('gsap.to("#second"'));
+      const secondInCol = inLines[secondInLine]!.indexOf('gsap.to("#second"');
+      expect(
+        originalPositionFor(trace, { line: secondOutLine + 1, column: secondOutCol }),
+      ).toMatchObject({
+        line: secondInLine + 1,
+        column: secondInCol,
+      });
+
+      const mapper = new Sources(dir).mapper(mapped, maps);
+      const firstSnippets = mapper(
+        `Error\n    at ${entry.sourceURL}:${firstOutLine + 1}:${firstOutCol + 1}`,
+        0,
+      );
+      expect(firstSnippets[0]?.code).toContain('gsap.to("#first"');
+      const secondSnippets = mapper(
+        `Error\n    at ${entry.sourceURL}:${secondOutLine + 1}:${secondOutCol + 1}`,
+        1,
+      );
+      expect(secondSnippets[0]?.code).toContain('gsap.to("#second"');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
   it("finds an element's tag before its served data-hf-id reaches the source", () => {

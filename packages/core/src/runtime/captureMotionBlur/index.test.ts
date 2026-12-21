@@ -127,7 +127,7 @@ afterEach(() => {
 });
 
 /** A root with one 10×10 element that slides 300 px over the 1 s composition (10 px/frame). */
-function movingHost(attrs?: Record<string, string>) {
+function movingHost(attrs?: Record<string, string>, pxPerSecond = 300) {
   const root = makeRoot(attrs);
   const el = document.createElement("div");
   el.id = "slider";
@@ -145,7 +145,7 @@ function movingHost(attrs?: Record<string, string>) {
   el.getBoundingClientRect = () =>
     ({ left: x(), top: 0, right: x() + 10, bottom: 10, width: 10, height: 10 }) as DOMRect;
   const seek = vi.fn((t: number) => {
-    el.style.transform = `matrix(1, 0, 0, 1, ${300 * t}, 0)`;
+    el.style.transform = `matrix(1, 0, 0, 1, ${pxPerSecond * t}, 0)`;
   });
   return { root, el, h: host(root, seek) };
 }
@@ -1952,6 +1952,8 @@ describe("filter fallback", () => {
 
   /** A root whose opacity tweens late, which a scan sees and capture cannot draw. */
   const CAPTURE = { "data-motion-blur": "on", "data-motion-blur-tier": "capture" };
+  /** Fast enough that its path needs every copy the tier allows. */
+  const FAST = 3000;
   function fadingRoot(fade: { on: boolean }) {
     const { root, el, h } = movingHost(CAPTURE);
     const slide = h.seek;
@@ -1963,7 +1965,7 @@ describe("filter fallback", () => {
   }
 
   it("draws with filters where html-in-canvas is missing and capture was asked for", () => {
-    const { root, el, h } = movingHost(CAPTURE);
+    const { root, el, h } = movingHost(CAPTURE, FAST);
     initCaptureMotionBlur(h);
     expect(win.__hfMotionBlur?.report()).toMatchObject({
       state: "on",
@@ -1979,7 +1981,7 @@ describe("filter fallback", () => {
   });
 
   it("draws fewer copies in preview below Full, and the full 32 in a render", () => {
-    const { el, h } = movingHost(CAPTURE);
+    const { el, h } = movingHost(CAPTURE, FAST);
     initCaptureMotionBlur(h);
     expect(motionBlurLighterLevels()).toEqual([]);
     setMotionBlurPreviewQuality(0.5);
@@ -2018,6 +2020,35 @@ describe("filter fallback", () => {
     });
     expect(root.parentElement).toBe(document.body);
     expect(el.style.filter).toMatch(/url\("?#hf-mb-0"?\)/);
+  });
+
+  it("reuses capture discovery on filter handoff without scanning the timeline a second time", () => {
+    installHtmlInCanvas();
+    const { root, el, h } = movingHost({
+      ...CAPTURE,
+      "data-motion-blur-events": "on",
+    });
+    const slide = h.seek;
+    const seek = vi.fn((t: number, quiet: boolean) => {
+      slide(t, quiet);
+      root.style.opacity = t > 0.5 ? "0.5" : "1";
+    });
+    initCaptureMotionBlur({ ...h, seek });
+    const report = win.__hfMotionBlur?.probe();
+    expect(report).toMatchObject({
+      state: "on",
+      tier: "filter",
+      reasonCode: "root-opacity",
+      movers: 1,
+      readEvents: false,
+    });
+    // One 30-step loud scan + one 30-step quiet box check + rewinds (~65 seeks), NOT a second scan (~130).
+    expect(seek.mock.calls.length).toBeLessThan(80);
+    seek.mockClear();
+    void paintCaptureMotionBlur(0.2, { engineMode: true });
+    expect(el.style.filter).toMatch(/url\("?#hf-mb-0"?\)/);
+    // Painting the first frame on the handed-off filter tier only reads poses, never re-scans.
+    expect(seek.mock.calls.length).toBeLessThan(15);
   });
 
   it("falls back after repeated capture failures in preview", async () => {

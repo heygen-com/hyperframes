@@ -5,10 +5,10 @@ import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
 import { buildStudioBundle, openPreview, type Studio } from "../../tests/sealedPreviewHarness";
+import { PARITY_MODES as MODES } from "../../tests/parityModes";
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 const require = createRequire(import.meta.url);
-const MODES = process.env.HF_PARITY_MODE ? [process.env.HF_PARITY_MODE] : ["unsealed", "sealed"];
 type Reads = Studio & {
   settleGsapSnapshot: typeof import("./gsapFrameSnapshot").settleGsapSnapshot;
   previewGestureStart: typeof import("../player/lib/previewElements").previewGestureStart;

@@ -678,6 +678,26 @@ describe("a press while a script write is out", () => {
   });
 });
 
+describe("focus entering a frame on the page", () => {
+  // fails without the fix: a sealed preview took the keyboard just after a press, the window's
+  // blur dropped the held press, and the drag never moved or saved (seqfastkeys under load).
+  it("keeps a held drag, which still lands where it is let go", async () => {
+    const editor = mountEditor(false);
+    const host = document.body.appendChild(document.createElement("div"));
+    const frame = host.attachShadow({ mode: "open" }).appendChild(document.createElement("iframe"));
+    pointer(editor.box, "pointerdown", 150, 150);
+    pointer(editor.overlay, "pointermove", 170, 160);
+    act(() => {
+      frame.focus();
+      window.dispatchEvent(new Event("blur"));
+    });
+    pointer(editor.overlay, "pointermove", 190, 170);
+    pointer(editor.overlay, "pointerup", 190, 170);
+    await waitFor(() => expect(file.title).toBe("translate: 40px 20px"));
+    expect(editor.onPathOffsetCommit).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("Escape on a drag queued behind a write", () => {
   /** A released drop whose write is still out, then a second press on the box. */
   function secondPressBehindAWrite() {

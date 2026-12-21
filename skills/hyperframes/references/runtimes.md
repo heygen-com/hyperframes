@@ -6,6 +6,7 @@ HyperFrames seeks each frame on its own, so motion must be a function of time, n
 
 - Register the timeline last. Building inside `document.fonts.ready.then(…)` or another async callback is fine if you register at the end of it; registering first renders blank (`gsap_timeline_registered_before_async_build`).
 - Place tweens at absolute seconds (`tl.to(el, {…}, 2.4)`). Set start states in the tween (`fromTo`), not in CSS.
+- A `fromTo` shows its from-state from 0 s, not from its position (GSAP's `immediateRender: true`). That hides an entrance, but a later `fromTo` whose from-state is visible (a montage layer, a white flash, an exit) covers everything before it, and only a snapshot shows it: give that tween `immediateRender: false`.
 - Measure layout once before building tweens, never inside `onUpdate`.
 - Finite repeats only: `repeat: Math.max(0, Math.floor(duration / cycle) - 1)`.
 - Seed randomness with a small PRNG (mulberry32).
@@ -23,7 +24,11 @@ HyperFrames seeks each frame on its own, so motion must be a function of time, n
 | anime.js v4                  | Existing anime code               | `autoplay: false`, push to `window.__hfAnime`, `anime.createSeededRandom`                        |
 | Three.js, WebGPU, p5, canvas | 3D and generative                 | Draw from `e.detail.time` in an `hf-seek` listener; set `data-duration` on the root              |
 
+A WAAPI animation already running when the runtime finds it is anchored at composition 0, and a `currentTime` set on it before then is not kept. Start it later with `delay`; a paused animation keeps the `currentTime` you set.
+
 Charts and map overlays: drive them from a GSAP tween's `onUpdate`, not the library's own transitions. A real place is shown on baked imagery, not drawn (`film.md` "Maps and real places"). Heavy setup (big meshes, shader compiles) registers a `window.__hf.buildReady["<key>"]` promise. Setup awaits library promises such as `renderer.compileAsync(...)`, never `requestAnimationFrame`, the clock, its own timers or `scheduler.yield()` (`path-tracing.md`).
+
+For lottie-web, load the light build by default; a captured or downloaded animation is never played with expressions running. When layer effects are needed, load the full build and pass `rendererSettings: { runExpressions: false }`.
 
 ## dotLottie browser setup
 

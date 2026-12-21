@@ -15,7 +15,7 @@ import { saveProjectFilesWithHistory } from "../utils/studioFileHistory";
 import { formatTimelineAttributeNumber } from "../player/components/timelineEditing";
 import { findElementForSelection } from "../components/editor/domEditingElement";
 import { findTimelineElementInDocument, readFileContent } from "./timelineEditingHelpers";
-import { previewDocumentCopy, previewFrameOpaque } from "../player/lib/previewChannel";
+import { previewFrameOpaque, readPreviewDocumentCopy } from "../player/lib/previewChannel";
 import { buildTimelineElementKey } from "../player/lib/timelineElementHelpers";
 import { timeRangesOverlap } from "../player/components/timelineCollision";
 import {
@@ -27,6 +27,8 @@ import {
 import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordinator";
 import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/clipboardMarkup";
 import { knownCompositionFile } from "../components/editor/domEditingDom";
+import type { RecordEditInput } from "../utils/studioFileHistory";
+import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
 
 type InPlace = { inPlace?: boolean };
 
@@ -47,12 +49,6 @@ const pasteWords = (payload: ClipboardPayload) =>
         toast: clipToast("Pasted", payload.clips.length),
       }
     : { label: "Paste element", toast: "Pasted element" };
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
 
 export interface UseClipboardOptions {
   projectId: string | null;
@@ -96,7 +92,7 @@ function inPreviewDocument<T>(
   iframe: HTMLIFrameElement | null,
   find: (doc: Document | null) => T,
 ): T | Promise<T> {
-  if (iframe && previewFrameOpaque(iframe)) return previewDocumentCopy(iframe).then(find);
+  if (iframe && previewFrameOpaque(iframe)) return readPreviewDocumentCopy(iframe, find);
   let doc: Document | null = null;
   try {
     doc = iframe?.contentDocument ?? null;
@@ -404,14 +400,17 @@ export function useClipboard({
 
         const { label, toast } = pasteWords(payload);
 
-        await saveProjectFilesWithHistory({
-          projectId: pid,
-          label,
-          files: { [targetPath]: paste },
-          readFile: (path) => readFileContent(pid, path),
-          writeFile: writeProjectFile,
-          recordEdit,
-        });
+        await openTrackedStudioEdit((editIds) =>
+          saveProjectFilesWithHistory({
+            projectId: pid,
+            label,
+            files: { [targetPath]: paste },
+            readFile: (path) => readFileContent(pid, path),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          }),
+        );
 
         // CapCut: the pasted clip(s) become the selection; the playhead does not
         // move. reloadPreview is a bare refresh-key bump with no selection
@@ -475,14 +474,17 @@ export function useClipboard({
           return pasted.content;
         };
 
-        await saveProjectFilesWithHistory({
-          projectId: pid,
-          label: clipLabel("Duplicate", clips.length),
-          files: { [targetPath]: duplicate },
-          readFile: (path) => readFileContent(pid, path),
-          writeFile: writeProjectFile,
-          recordEdit,
-        });
+        await openTrackedStudioEdit((editIds) =>
+          saveProjectFilesWithHistory({
+            projectId: pid,
+            label: clipLabel("Duplicate", clips.length),
+            files: { [targetPath]: duplicate },
+            readFile: (path) => readFileContent(pid, path),
+            writeFile: writeProjectFile,
+            recordEdit,
+            editIds,
+          }),
+        );
 
         // The duplicate becomes the selection, mirroring CapCut's own paste
         // convention — there is no CapCut Duplicate to match directly (Cmd+D is

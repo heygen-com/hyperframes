@@ -61,6 +61,40 @@ describe("useCompositionStack — drilling into a composition file", () => {
   });
 });
 
+describe("useCompositionStack — a source that climbs out of the composition route", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  // fails without the fix: a `..` source opened a preview address the browser resolved onto a plain project file.
+  for (const compositionSrc of ["../index.html", "compositions/../../x.html", "/a/../../b.html"]) {
+    it(`opens nothing for ${compositionSrc}`, async () => {
+      const host = document.createElement("div");
+      document.body.append(host);
+      const root = createRoot(host);
+      let stack!: ReturnType<typeof useCompositionStack>;
+      function Harness(props: { activeCompositionPath?: string }) {
+        stack = useCompositionStack({ projectId: "p", ...props });
+        return null;
+      }
+      await act(async () => {
+        root.render(<Harness />);
+      });
+      await act(async () => {
+        stack.handleDrillDown({ id: "x", compositionSrc });
+      });
+      expect(stack.compositionStack).toHaveLength(1);
+      await act(async () => {
+        root.render(<Harness activeCompositionPath={compositionSrc.replace(/^\//, "")} />);
+      });
+      expect(stack.compositionStack.map((level) => level.previewUrl)).toEqual([
+        "/api/projects/p/preview",
+      ]);
+      act(() => root.unmount());
+    });
+  }
+});
+
 describe("useCompositionStack — project scoping", () => {
   afterEach(() => {
     document.body.innerHTML = "";

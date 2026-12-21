@@ -52,6 +52,7 @@ function AppHotkeyHarness() {
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => undefined),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async () => undefined),
     settlePendingEdits: vi.fn(async () => undefined),
     handleCopy: vi.fn(() => false),
@@ -97,6 +98,28 @@ describe("SnapToolbar keyboard shortcuts", () => {
       JSON.parse(window.localStorage.getItem("hf-studio-ui-preferences") ?? "{}").snapEnabled,
     ).toBe(false);
     act(() => root.unmount());
+  });
+
+  it("does not toggle snap while a dialog is open", () => {
+    const { root } = renderToolbar();
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    const pressS = () =>
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "s", bubbles: true, cancelable: true }),
+        );
+      });
+    const snap = () =>
+      JSON.parse(window.localStorage.getItem("hf-studio-ui-preferences") ?? "{}").snapEnabled;
+    try {
+      const before = snap();
+      pressS();
+      expect(snap()).toBe(before);
+    } finally {
+      dialog.remove();
+      act(() => root.unmount());
+    }
   });
 
   it("does not toggle snap when another handler already prevented S", () => {

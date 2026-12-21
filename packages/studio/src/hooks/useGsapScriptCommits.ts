@@ -16,7 +16,7 @@ import type { SoftReloadResult } from "../utils/gsapSoftReload";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { trackKeyframeCommit } from "../utils/keyframeUsage";
 import { serializeStudioFileMutation } from "../utils/studioFileMutationCoordinator";
-import { trackedStudioEdit } from "../utils/studioPendingEdits";
+import { trackedStudioEdit, openStudioEdit } from "../utils/studioPendingEdits";
 import {
   getStudioSaveErrorMessage,
   isStudioSaveErrorAlreadyToasted,
@@ -59,6 +59,7 @@ import {
 import { requestGsapMutation } from "./gsapMutationClient";
 import { studioFileRevision } from "../utils/studioFileVersion";
 import { whileScriptWrites } from "../player/previewReloading";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 async function mutateGsapScript(
   projectId: string,
@@ -357,18 +358,17 @@ function instantPatchesFor(
   ];
 }
 
+type RecordedCommitOptions = CommitMutationOptions & { editIds: StudioEditIds };
+
 // oxfmt-ignore
 // fallow-ignore-next-line complexity
 export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIframeRef, editHistory, reloadPreview, onCacheInvalidate, onFileContentChanged, showToast, sdkSession, publishSdkSession, writeProjectFile, forceReloadSdkSession }: GsapScriptCommitsParams) {
   const activeProjectId = projectIdRef.current;
   const activeCompPathRef = useRef(activeCompPath);
   activeCompPathRef.current = activeCompPath;
-  // Serializer for per-key commits (options.serializeKey). Keyed by
-  // `gsap:${animationId}:meta`, it chains a meta commit onto the prior one for
-  // the same animationId so their POSTs can't interleave. Held in a ref so the
-  // chain survives re-renders.
+  // Chains commits sharing options.serializeKey (e.g. one animation's meta) across re-renders.
   const serializerRef = useRef(createKeyedSerializer());
-  const recordMutationEdit = useCallback(async (targetPath: string, selection: DomEditSelection, result: MutationResult, options: CommitMutationOptions) => {
+  const recordMutationEdit = useCallback(async (targetPath: string, selection: DomEditSelection, result: MutationResult, options: RecordedCommitOptions) => {
     if (result.before == null || result.after == null) return;
     await editHistory.recordEdit({
       label: options.label,
@@ -376,10 +376,11 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
       coalesceMs: options.coalesceMs,
       targets: [editContextTarget(targetPath, selection)],
       files: { [targetPath]: { before: result.before, after: result.after } },
+      editIds: options.editIds,
     });
   }, [editHistory]);
 
-  const finalizeSuccessfulMutation = useCallback(async (projectId: string, compositionPath: string | null, selection: DomEditSelection, mutation: Record<string, unknown>, targetPath: string, result: MutationResult, options: CommitMutationOptions) => {
+  const finalizeSuccessfulMutation = useCallback(async (projectId: string, compositionPath: string | null, selection: DomEditSelection, mutation: Record<string, unknown>, targetPath: string, result: MutationResult, options: RecordedCommitOptions) => {
     if (projectIdRef.current !== projectId) return;
     const previewIsActive = isActiveCommitTarget(
       projectIdRef,
@@ -420,7 +421,7 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     });
   }, [projectIdRef, previewIframeRef, reloadPreview, onCacheInvalidate, onFileContentChanged, forceReloadSdkSession, recordMutationEdit]);
 
-  const runCommit = useCallback((pid: string, compositionPath: string | null, targetPath: string, selection: DomEditSelection, mutation: Record<string, unknown>, options: CommitMutationOptions) => whileScriptWrites(async () => {
+  const runCommit = useCallback((pid: string, compositionPath: string | null, targetPath: string, selection: DomEditSelection, mutation: Record<string, unknown>, options: RecordedCommitOptions) => whileScriptWrites(async () => {
     const result = await runMutationRequest([mutation], options, showToast, () =>
       mutateGsapScript(pid, "gsap-mutations", targetPath, mutation),
     );
@@ -430,7 +431,7 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     await finalizeSuccessfulMutation(pid, compositionPath, selection, mutation, targetPath, result, options);
   }), [showToast, finalizeSuccessfulMutation]);
 
-  const runBatchCommit = useCallback((pid: string, compositionPath: string | null, targetPath: string, calls: CommitMutationCall[], options: CommitMutationOptions) => whileScriptWrites(async () => {
+  const runBatchCommit = useCallback((pid: string, compositionPath: string | null, targetPath: string, calls: CommitMutationCall[], options: RecordedCommitOptions) => whileScriptWrites(async () => {
     const first = calls[0];
     const last = calls.at(-1);
     if (!first || !last) return;
@@ -451,10 +452,7 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     await finalizeSuccessfulMutation(pid, compositionPath, last.selection, last.mutation, targetPath, result, allPatched ? { ...batchOptions, instantPatches } : batchOptions);
   }), [showToast, finalizeSuccessfulMutation]);
 
-  // Every GSAP-script commit is a read-modify-write of one file. Overlapping
-  // commits to the SAME file (any op type, any animation) interleave server-side,
-  // so every legacy request takes the same project/file lock as SDK writes. An
-  // explicit key adds ordering for related calls but never replaces the file lock.
+  // Each commit rewrites one file under the same file lock as SDK writes; a serializeKey only adds ordering.
   const commitMutation = useMemo<CommitMutation>(() => {
     const serializeFile = <T,>(file: string, task: () => Promise<T>): Promise<T> => {
       if (writeProjectFile) {
@@ -477,16 +475,12 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     const commit: CommitMutation = trackedStudioEdit((selection, mutation, options) => {
       if (!activeProjectId) return Promise.resolve();
       const file = gsapWriteFile(selection, activeCompPath);
-      return serializeCommit(file, options.serializeKey, () =>
-        runCommit(activeProjectId, activeCompPath, file, selection, mutation, options),
-      );
+      return openStudioEdit((editIds) => serializeCommit(file, options.serializeKey, () => runCommit(activeProjectId, activeCompPath, file, selection, mutation, { ...options, editIds })));
     }) as CommitMutation;
     commit.batch = trackedStudioEdit((calls: CommitMutationCall[], options: CommitMutationOptions) => {
       if (!activeProjectId) return Promise.resolve();
       const file = calls[0] ? gsapWriteFile(calls[0].selection, activeCompPath) : "index.html";
-      return serializeCommit(file, options.serializeKey, () =>
-        runBatchCommit(activeProjectId, activeCompPath, file, calls, options),
-      );
+      return openStudioEdit((editIds) => serializeCommit(file, options.serializeKey, () => runBatchCommit(activeProjectId, activeCompPath, file, calls, { ...options, editIds })));
     });
     return commit;
   }, [runCommit, runBatchCommit, activeCompPath, activeProjectId, writeProjectFile]);

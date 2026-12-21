@@ -51,8 +51,14 @@ const leg = (a, b) => legN(a, b, Math.max(1, Math.ceil(dist(a, b) / STEP_PX)));
 const legs = (start, points) => points.flatMap((p, i) => leg(i ? points[i - 1] : start, p));
 const at = (v, [fx, fy]) => [v.x0 + fx * (v.x1 - v.x0), v.y0 + fy * (v.y1 - v.y0)];
 
+// Keep fixed screen-px drags inside visibleCanvas at zoom 50 so #target stays within 1920x1080.
+const boundedDelta = (p, v, dx, dy) => [
+  Math.min(dx, Math.max(40, (v.x1 - p[0]) * 0.55)),
+  Math.min(dy, Math.max(20, (v.y1 - p[1]) * 0.55)),
+];
+
 /** Screen paths from the press point `p` inside `v`, the part of the canvas the preview shows. */
-const ROUTES = {
+export const ROUTES = {
   zigzag: (p, v) =>
     legs(
       p,
@@ -74,12 +80,16 @@ const ROUTES = {
     return [...ring, ...leg(p, [p[0] + 0.08 * (v.x1 - v.x0), p[1] + 0.08 * (v.y1 - v.y0)])];
   },
   flick: (p, v) => legN(p, at(v, [0.75, 0.7]), 4),
-  pause: (p) => {
-    const half = legN(p, [p[0] + 90, p[1] + 45], 20);
-    return [...half, { pause: 1000 }, ...legN(half.at(-1), [p[0] + 180, p[1] + 90], 20)];
+  pause: (p, v) => {
+    const [dx, dy] = boundedDelta(p, v, 180, 90);
+    const half = legN(p, [p[0] + dx / 2, p[1] + dy / 2], 20);
+    return [...half, { pause: 1000 }, ...legN(half.at(-1), [p[0] + dx, p[1] + dy], 20)];
   },
   // Just before the release, Chromium resends the press point with no button down; the drop must not take it.
-  stray: (p) => [...legN(p, [p[0] + 180, p[1] + 90], 20), { stray: p }],
+  stray: (p, v) => {
+    const [dx, dy] = boundedDelta(p, v, 180, 90);
+    return [...legN(p, [p[0] + dx, p[1] + dy], 20), { stray: p }];
+  },
   edge: (p, v) => {
     const out = [Math.min(v.edge + 60, VIEWPORT.width - 2), p[1]];
     return legs(p, [out, [p[0] + 60, p[1] + 30]]);
@@ -148,11 +158,14 @@ function watchHistory(page) {
   return { replies, at, stop: () => page.off("response", read) };
 }
 
+const studioKeyOf = (url) => new URL(url).searchParams.get("hf_key");
+
 /** Whether every group the gestures took is already an entry in the history list, polled for `ms`. */
-async function groupsListed(listUrl, ids, ms = 3000) {
+async function groupsListed(listUrl, ids, key, ms = 3000) {
   if (!listUrl || !ids.length) return null;
+  const headers = key ? { "x-hyperframes-studio-key": key } : {};
   for (const deadline = Date.now() + ms; ; await sleep(100)) {
-    const view = await fetch(listUrl)
+    const view = await fetch(listUrl, { headers })
       .then((r) => r.json())
       .catch(() => null);
     const listed = new Set((view?.entries ?? []).map((entry) => entry.id));
@@ -517,7 +530,13 @@ export async function runSequence(args) {
 }
 
 // fallow-ignore-next-line complexity
-async function measureSequence({ spec, dir, files, evidence }, session, control, watcher, history) {
+async function measureSequence(
+  { spec, dir, files, evidence, url },
+  session,
+  control,
+  watcher,
+  history,
+) {
   const { page, pre, zoom, shoot, consoleErrors } = session;
   const ctx = { A: session.ctx, B: { ...session.ctx, handles: null, selector: "#other" } };
   const state = {
@@ -592,13 +611,16 @@ async function measureSequence({ spec, dir, files, evidence }, session, control,
   await shoot("committed");
   const committedFiles = readFiles(dir, files);
   evidence.files = committedFiles;
+  evidence.dragMisses = state.drags.flatMap(({ drive }, i) =>
+    drive.miss ? [{ drag: i, ...drive.miss }] : [],
+  );
 
   // The groups the history took, against the steps: each gesture one group, each undo the newest.
   const groups = historyGroups(await Promise.all(history.replies));
   const ids = groups.stack.toReversed();
   const groupsOk = !groups.faults.length && groups.stack.length === state.depth;
   // Each gesture is its own entry in the list once its saves are in, before anything else happens.
-  const listed = await groupsListed(history.at.list, groups.stack);
+  const listed = await groupsListed(history.at.list, groups.stack, studioKeyOf(url));
   // A settled case knows each step's bytes (its saves ended before the next step); a fast one only
   // where all are undone and all redone, since one gesture may write more than once.
   const stack = [];

@@ -3,7 +3,7 @@ import { buildProjectApiPath } from "../../utils/projectRouting";
 import { useState, useCallback, useRef, useEffect } from "react";
 import { liveTime, usePlayerStore } from "../../player/store/playerStore";
 import type { CompositionLevel } from "./CompositionBreadcrumb";
-import { encodePreviewPath } from "../../player/components/thumbnailUtils";
+import { climbsOut, encodePreviewPath } from "../../player/components/thumbnailUtils";
 import { normalizeTimelineCompositionSource } from "../editor/domEditingDom";
 
 interface UseCompositionStackOptions {
@@ -83,6 +83,7 @@ export function useCompositionStack({
       const src = compIdToSrcRef.current.get(element.id) ?? element.compositionSrc;
       const normalized = normalizeTimelineCompositionSource(src) ?? src;
       const resolvedPath = normalized.replace(/^(\.\/|\/)+/, "");
+      if (climbsOut(resolvedPath)) return;
 
       usePlayerStore.getState().setElements([]);
 
@@ -118,7 +119,7 @@ export function useCompositionStack({
     if (activeCompositionPath === "index.html") {
       usePlayerStore.getState().setElements([]);
       updateCompositionStack([master]);
-    } else if (activeCompositionPath) {
+    } else if (activeCompositionPath && !climbsOut(activeCompositionPath)) {
       // Any composition file that isn't the root, wherever it lives. Gating
       // this on a `compositions/` prefix meant a project laying its comps out
       // anywhere else (`parts/part-1.html`, generated multi-part builds) hit

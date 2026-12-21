@@ -1,6 +1,7 @@
-import { existsSync, realpathSync, rmSync, statSync } from "node:fs";
+import { sameFile } from "../utils/sameFile.js";
+import { existsSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
@@ -34,6 +35,7 @@ import { TRANSCRIPT_FILE } from "../whisper/transcriptFile.js";
 import {
   transcribe as transcribeWithWhisper,
   type TranscribeProgress,
+  removePreparedWav,
 } from "../whisper/transcribe.js";
 import { PLAYLIST_LEAVES_FOLDER, playlistLeavingItsFolder } from "../utils/playlistInput.js";
 
@@ -246,21 +248,6 @@ function outputProblem(output: string, outPath: string, to: CaptionFormat): stri
 function overwriteProblem(outPath: string, keep: string[]): string | undefined {
   const hit = keep.find((file) => sameFile(outPath, file));
   return hit && `The caption file would overwrite ${hit}; choose another file with --output`;
-}
-
-function sameFile(out: string, file: string): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const [a, b] = [statSync(out, { bigint: true }), statSync(file, { bigint: true })];
-    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
-  }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  return (
-    realDir(out) === realDir(file) && basename(out).toLowerCase() === basename(file).toLowerCase()
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -580,6 +567,6 @@ async function transcribeAudio(
     throw new TranscribeError("failed", message, { cause: err });
   } finally {
     cancellation?.dispose();
-    if (wavPath !== inputPath) rmSync(wavPath, { force: true });
+    removePreparedWav(wavPath, inputPath);
   }
 }

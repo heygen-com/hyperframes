@@ -166,7 +166,7 @@ function findNestedMediaStartBasisFindings(ctx: LintContext): HyperframeLintFind
       severity: "warning",
       message: `<${tag.name}${elementId ? ` id="${elementId}"` : ""}> has data-start="${rawStart}" inside a sub-composition. Nested media timing is local to its composition by default; a nonzero value can be confused with a legacy root-global timestamp.`,
       elementId,
-      fixHint: `Keep data-start="${rawStart}" if it is composition-local. If this is a legacy root-global timestamp, add data-hf-media-start-basis="global"; otherwise convert it to local time by subtracting the host start.`,
+      fixHint: `Add data-hf-media-start-basis="local" to mark data-start="${rawStart}" as composition-local and clear this warning, or add data-hf-media-start-basis="global" if it is a legacy root-global timestamp.`,
       snippet: truncateSnippet(tag.raw),
     });
   }
@@ -236,7 +236,9 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 
   if (mediaTags.length === 0 || ctx.scripts.length === 0) return findings;
 
+  const imperativeHint = /\b(?:play|pause|currentTime|muted)\b/;
   for (const script of ctx.scripts) {
+    if (!imperativeHint.test(script.content)) continue;
     const code = stripJsCode(script.content);
     const mediaVars = new Map<string, string | undefined>();
     const assignmentPatterns = [
@@ -387,10 +389,13 @@ function findImperativeMediaControlFindings(ctx: LintContext): HyperframeLintFin
 }
 
 function findRuntimeMediaSrcMutationFindings(ctx: LintContext): HyperframeLintFinding[] {
-  const { document } = parseHTML(ctx.source);
+  let document: Document | null = null;
   const findings: HyperframeLintFinding[] = [];
   for (const script of ctx.scripts) {
-    for (const mutation of extractMediaSrcMutations(script.content)) {
+    const mutations = extractMediaSrcMutations(script.content);
+    if (mutations.length === 0) continue;
+    document ??= parseHTML(ctx.source).document;
+    for (const mutation of mutations) {
       let targets: Element[];
       try {
         const id = /^#[A-Za-z_][\w-]*$/.test(mutation.selector) ? mutation.selector.slice(1) : null;
@@ -503,6 +508,8 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         existing.push(tag);
         mediaById.set(elementId, existing);
       }
+      const timedByEnclosingScene = !readAttr(tag.raw, "data-start");
+      if (timedByEnclosingScene) continue;
       const fingerprint = [
         tag.name,
         readAttr(tag.raw, "src") || "",
@@ -531,7 +538,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
       findings.push({
         code: "duplicate_media_discovery_risk",
         severity: "warning",
-        message: `Detected ${count} matching ${tagName} entries with the same source/start/duration.`,
+        message: `Detected ${count} matching ${tagName} entries with the same source/start/duration (src="${src}", data-start="${dataStart}", data-duration="${dataDuration}").`,
         fixHint: "Avoid duplicated media nodes that can be discovered twice during compilation.",
         snippet: truncateSnippet(
           `${tagName} src=${src} data-start=${dataStart} data-duration=${dataDuration}`,
@@ -704,13 +711,18 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
   // base64_media_prohibited
   ({ source }) => {
     const findings: HyperframeLintFinding[] = [];
-    const base64MediaRe =
-      /src\s*=\s*["'](data:(?:audio|video)\/[^;]+;base64,([A-Za-z0-9+/=]{20,}))["']/gi;
+    const base64MediaSrcRe = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    const base64MediaValueRe = /^data:(?:audio|video)\/[^,]*?;base64,([A-Za-z0-9+/=\t\n\f\r ]*)$/i;
     let b64Match: RegExpExecArray | null;
-    while ((b64Match = base64MediaRe.exec(source)) !== null) {
-      const sample = (b64Match[2] || "").slice(0, 200);
+    while ((b64Match = base64MediaSrcRe.exec(source)) !== null) {
+      const src = b64Match[1] ?? b64Match[2] ?? "";
+      const dataMatch = base64MediaValueRe.exec(src);
+      if (!dataMatch) continue;
+      const payload = (dataMatch[1] ?? "").replace(/[\t\n\f\r ]/g, "");
+      if (payload.length < 20) continue;
+      const sample = payload.slice(0, 200);
       const uniqueChars = new Set(sample.replace(/[A-Za-z0-9+/=]/g, (c) => c)).size;
-      const dataSize = Math.round(((b64Match[2] || "").length * 3) / 4);
+      const dataSize = Math.round((payload.length * 3) / 4);
       const isSuspicious = uniqueChars < 15 || (dataSize > 1000 && dataSize < 50000);
       findings.push({
         code: "base64_media_prohibited",
@@ -718,7 +730,7 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
         message: `Inline base64 audio/video detected (${(dataSize / 1024).toFixed(0)} KB)${isSuspicious ? ", likely fabricated data" : ""}. Base64 media is prohibited: it bloats file size and breaks rendering.`,
         fixHint:
           "Use a relative path (assets/music.mp3) or HTTPS URL for the audio/video src. Never embed media as base64.",
-        snippet: truncateSnippet((b64Match[1] ?? "").slice(0, 80) + "..."),
+        snippet: truncateSnippet(src.slice(0, 80) + "..."),
       });
     }
     return findings;
@@ -872,6 +884,9 @@ export const mediaRules: Array<(ctx: LintContext) => HyperframeLintFinding[]> = 
 
   // audio_volume_tween_overrides_gain
   findVolumeTweenOverridesGainFindings,
+
+  // media_invalid_data_volume
+  findInvalidDataVolumeFindings,
   // audio_carve_ungrouped_sources
   findCarveUngroupedSourcesFindings,
 
@@ -931,6 +946,44 @@ function findVolumeTweenOverridesGainFindings(ctx: LintContext): HyperframeLintF
           ? 'This clip is authored silent (`data-volume="0"`). To keep it silent, drop the volume tween; to let the tween carry the level, set `data-volume="1"` and choose its absolute volume targets deliberately. '
           : `Keep the level you set: use an absolute gain for each level the tween should reach. Use \`volume: ${volume}\` where it should reach this clip's authored level; keep \`volume: 0\` at endpoints intended to be silent. `) +
         "If the level is in doubt, measure the rendered file with `hyperframes audio render.mp4` (replace render.mp4 with your output file) before changing it.",
+      snippet: truncateSnippet(tag.raw),
+    });
+  }
+  return findings;
+}
+
+/** +12 dB as Studio's fader writes it; core's audio gain test keeps it equal to `MAX_AUDIO_GAIN`, which lint cannot import. */
+export const MAX_DATA_VOLUME = 3.981072;
+
+function gainText(gain: number): string {
+  if (gain === 0) return "0 (silence)";
+  const db = 20 * Math.log10(gain);
+  const dbText = Math.abs(db) < 0.05 ? "0 dB" : `${db > 0 ? "+" : ""}${db.toFixed(1)} dB`;
+  return `${Number(gain.toFixed(2))} (${dbText})`;
+}
+
+/** The runtime clamps `data-volume` to 0..+12 dB and plays a non-number at 1, silently: "80" meant as 80% is +12 dB. */
+function findInvalidDataVolumeFindings(ctx: LintContext): HyperframeLintFinding[] {
+  const findings: HyperframeLintFinding[] = [];
+  for (const tag of ctx.tags) {
+    if (tag.name !== "video" && tag.name !== "audio" && tag.name !== "hf-audio-group") continue;
+    const raw = readAttr(tag.raw, "data-volume");
+    if (raw === null) continue;
+    const parsed = Number.parseFloat(raw);
+    const value = raw.trim() !== "" && Number(raw) === parsed ? parsed : Number.NaN;
+    if (value >= 0 && value <= MAX_DATA_VOLUME) continue;
+    const plays = Number.isFinite(parsed) ? Math.max(0, Math.min(MAX_DATA_VOLUME, parsed)) : 1;
+    const id = readAttr(tag.raw, "id");
+    const problem = Number.isNaN(value)
+      ? "is not a number"
+      : "is outside the supported range of 0 to 3.98 (+12 dB)";
+    findings.push({
+      code: "media_invalid_data_volume",
+      severity: "warning",
+      message: `${id ? `#${id}` : `<${tag.name}>`} has data-volume="${raw}", which ${problem}, so it plays at ${gainText(plays)}.`,
+      elementId: id || undefined,
+      fixHint:
+        'Write a linear gain from 0 (silence) to 3.98 (+12 dB), where 1 is the source level. For a percentage, divide by 100: 80% is `data-volume="0.8"`.',
       snippet: truncateSnippet(tag.raw),
     });
   }

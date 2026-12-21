@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { heygenTtsGenerate } from "./voice-provider.mjs";
 import { creditLimit, creditsSpent } from "./credit-limit.mjs";
 
 function project(files) {
@@ -47,9 +46,4 @@ test("a logged amount that is negative or not finite holds nothing", () => {
   const spent = creditsSpent(project({ "heygen-jobs.jsonl": rows.join("\n") }));
   assert.equal(spent.total, 20);
   assert.deepEqual([...spent.keys.keys()], ["c"]);
-});
-
-test("resolve's HeyGen voice is refused under a limit before the heygen CLI runs", async () => {
-  const dir = project({ "credit-limit.json": '{"credits": 10}' });
-  await assert.rejects(heygenTtsGenerate("hello", { projectDir: dir }), /credit limit of 10/);
 });

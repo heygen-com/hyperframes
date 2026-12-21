@@ -1,0 +1,13 @@
+// fallow-ignore-file unused-file
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+const writeFileSync = fs.writeFileSync;
+fs.writeFileSync = ((path, data, options) => {
+  if (String(path).endsWith("ready.json")) {
+    writeFileSync(path, "");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+  }
+  writeFileSync(path, data, options);
+}) as typeof fs.writeFileSync;
+syncBuiltinESMExports();

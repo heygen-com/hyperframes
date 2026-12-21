@@ -576,6 +576,74 @@ describe("createStudioPositionSeekReapplyScript", () => {
     expect(card.style.getPropertyValue("width")).toBe("260px");
   });
 
+  // fails without the fix: the load's 50 ms timer, and a frame that moved, put the saved size, position or turn back
+  // over the one a gesture was drawing.
+  describe("while a gesture draws a layer with saved edits", () => {
+    const SAVED = {
+      size: ["width", "200px"],
+      translate: ["translate", "var(--hf-studio-offset-x, 0px) var(--hf-studio-offset-y, 0px)"],
+      rotate: ["rotate", "var(--hf-studio-rotation, 0deg)"],
+    } as const;
+    type Part = keyof typeof SAVED;
+    const DRAWN = { size: "260px", translate: "9px 9px", rotate: "45deg" };
+
+    function drawing(drawn: readonly Part[]) {
+      const window = new Window();
+      window.document.body.innerHTML = `<div id="card" data-hf-studio-box-size="true"
+        data-hf-studio-path-offset="true" data-hf-studio-rotation="true"
+        style="--hf-studio-width: 200px; --hf-studio-height: 100px; --hf-studio-offset-x: 1px;
+          --hf-studio-offset-y: 2px; --hf-studio-rotation: 5deg"></div>`;
+      const card = window.document.getElementById("card") as unknown as HTMLElement;
+      const hf = {
+        redraws: 0,
+        seek: () => {},
+        draftDraws: (el: Element, part: Part) => el === card && drawn.includes(part),
+      };
+      Object.defineProperty(window, "parent", { value: SEALED });
+      const frames: Array<() => void> = [];
+      let tick = () => {};
+      Object.assign(window, {
+        __hf: hf,
+        __player: { getTime: () => 0 },
+        requestAnimationFrame: (callback: () => void) => frames.push(callback),
+        setTimeout: (callback: () => void) => callback(),
+      });
+      runPositionScript(window, {
+        script: createSealedPreviewSeekReapplyScript(),
+        setInterval: ((callback: () => void) => ((tick = callback), 0)) as never,
+      });
+      const drawFrame = () => frames.splice(0).forEach((callback) => callback());
+      drawFrame();
+      for (const part of Object.keys(DRAWN) as Part[])
+        card.style.setProperty(SAVED[part][0], DRAWN[part]);
+      const shown = (part: Part) => card.style.getPropertyValue(SAVED[part][0]);
+      const moveFrame = () => {
+        hf.redraws += 1;
+        drawFrame();
+      };
+      return { shown, by: { timer: () => tick(), "a moved frame": moveFrame } };
+    }
+
+    const cases = (["size", "translate", "rotate"] as const).flatMap((part) =>
+      (["timer", "a moved frame"] as const).map((how) => [part, how] as const),
+    );
+    it.each(cases)(
+      "leaves the drawn %s alone on the %s, and puts back what it isn't drawing",
+      (part, how) => {
+        const { shown, by } = drawing([part]);
+        by[how]();
+        for (const other of Object.keys(SAVED) as Part[])
+          expect(shown(other)).toBe(other === part ? DRAWN[other] : SAVED[other][1]);
+      },
+    );
+
+    it("puts every saved edit back once no gesture draws", () => {
+      const { shown, by } = drawing([]);
+      by.timer();
+      for (const part of Object.keys(SAVED) as Part[]) expect(shown(part)).toBe(SAVED[part][1]);
+    });
+  });
+
   /** The sealed preview script in a sealed frame whose page loaded with no Studio edit. */
   function unmarkedSealedPreview() {
     const window = new Window();

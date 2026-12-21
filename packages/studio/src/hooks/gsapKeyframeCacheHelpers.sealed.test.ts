@@ -2,13 +2,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
 
-const { previewDocumentCopy, previewFrameOpaque } = vi.hoisted(() => ({
-  previewDocumentCopy: vi.fn(),
+const { readPreviewDocumentCopy, previewFrameOpaque } = vi.hoisted(() => ({
+  readPreviewDocumentCopy: vi.fn(),
   previewFrameOpaque: vi.fn(),
 }));
 vi.mock("../player/lib/previewChannel", async (importOriginal) => {
   const original = await importOriginal<typeof import("../player/lib/previewChannel")>();
-  return { ...original, previewFrameOpaque, previewDocumentCopy };
+  return { ...original, previewFrameOpaque, readPreviewDocumentCopy };
 });
 
 import { usePlayerStore } from "../player/store/playerStore";
@@ -32,7 +32,7 @@ const shown = {
 };
 
 beforeEach(() => {
-  previewDocumentCopy.mockReset();
+  readPreviewDocumentCopy.mockReset();
   previewFrameOpaque.mockReset().mockReturnValue(true);
   usePlayerStore.setState({
     keyframeCache: new Map([["index.html#d1", shown]]),
@@ -43,23 +43,24 @@ beforeEach(() => {
 
 it("files a class tween under the sealed frame's matching elements", async () => {
   const markup = '<div id="d1" class="dot"></div><div id="d2" class="dot"></div><div id="x"></div>';
-  previewDocumentCopy.mockResolvedValue(new DOMParser().parseFromString(markup, "text/html"));
+  const copy = new DOMParser().parseFromString(markup, "text/html");
+  readPreviewDocumentCopy.mockImplementation(async (_frame, read) => read(copy));
   await cacheCommittedKeyframes(iframe, [dots], "index.html", "d1", {});
-  expect(previewDocumentCopy).toHaveBeenCalledWith(iframe);
+  expect(readPreviewDocumentCopy).toHaveBeenCalledWith(iframe, expect.any(Function));
   const keys = [...usePlayerStore.getState().keyframeCache.keys()].filter((k) => k.includes("#"));
   expect(keys.sort()).toEqual(["index.html#d1", "index.html#d2"]);
 });
 
 it("keeps the shown markers when the sealed frame does not answer", async () => {
-  previewDocumentCopy.mockResolvedValue(null);
+  readPreviewDocumentCopy.mockImplementation(async (_frame, read) => read(null));
   await cacheCommittedKeyframes(iframe, [dots], "index.html", "d1", {});
   expect(usePlayerStore.getState().keyframeCache.get("index.html#d1")).toBe(shown);
 });
 
 it("keeps the shown markers when the sealed frame is removed while it is read", async () => {
-  previewDocumentCopy.mockImplementation(async () => {
+  readPreviewDocumentCopy.mockImplementation(async (_frame, read) => {
     previewFrameOpaque.mockReturnValue(false);
-    return null;
+    return read(null);
   });
   await cacheCommittedKeyframes(iframe, [dots], "index.html", "d1", {});
   expect(usePlayerStore.getState().keyframeCache.get("index.html#d1")).toBe(shown);

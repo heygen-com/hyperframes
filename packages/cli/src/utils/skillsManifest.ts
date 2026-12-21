@@ -50,6 +50,7 @@ export interface SkillEntry {
   hash: string;
   /** Number of files in the bundle (for a quick human sanity signal). */
   files: number;
+  community?: true;
 }
 
 export interface SkillsManifest {
@@ -66,6 +67,7 @@ export interface SkillDiff {
   status: SkillStatus;
   installedHash?: string;
   latestHash?: string;
+  community?: true;
 }
 
 /** The pure manifest diff (current / outdated / missing — what `diffSkills` returns). */
@@ -253,23 +255,38 @@ export function hashSkillBundle(skillDir: string): SkillEntry {
   return { hash: h.digest("hex").slice(0, 16), files: files.length };
 }
 
+const COMMUNITY_SKILLS_DIR = "community";
+
+function skillFoldersIn(dir: string): [string, string][] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((n) => existsSync(join(dir, n, "SKILL.md")))
+    .map((n) => [n, join(dir, n)]);
+}
+
 /**
- * Build a manifest from a `skills/` root directory (a folder of
- * `<name>/SKILL.md` skill bundles). Used by the manifest generator. Output is
+ * Build a manifest from a `skills/` root directory (`<name>/SKILL.md` bundles
+ * plus `community/<name>/SKILL.md`). Used by the manifest generator. Output is
  * fully deterministic — same content in, byte-identical manifest out.
  */
 export function buildManifest(skillsRoot: string, meta: { source: string }): SkillsManifest {
-  const names = readdirSync(skillsRoot)
-    .filter((n) => existsSync(join(skillsRoot, n, "SKILL.md")))
-    .sort();
+  const bundled = skillFoldersIn(skillsRoot).filter(([n]) => n !== COMMUNITY_SKILLS_DIR);
+  const communityFolders = skillFoldersIn(join(skillsRoot, COMMUNITY_SKILLS_DIR));
+  const community = new Set(communityFolders.map(([, dir]) => dir));
+  const folders = [...bundled, ...communityFolders];
+  folders.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const skills: Record<string, SkillEntry> = {};
-  for (const name of names) skills[name] = hashSkillBundle(join(skillsRoot, name));
+  for (const [name, dir] of folders) {
+    if (skills[name]) throw new Error(`Skill "${name}" is published twice under ${skillsRoot}`);
+    const entry = hashSkillBundle(dir);
+    skills[name] = community.has(dir) ? { ...entry, community: true } : entry;
+  }
   return { source: meta.source, skills };
 }
 
 // ── Locating installed skills ────────────────────────────────────────────────
 
-interface SkillRoot {
+export interface SkillRoot {
   /** Absolute path to a `.../skills` directory. */
   dir: string;
   /** Agent convention this directory belongs to. */
@@ -291,7 +308,10 @@ function agentLabel(hostDir: string): string {
 function agentFromDir(dir: string): string {
   const parts = dir.split(sep).filter(Boolean);
   const i = parts.lastIndexOf("skills");
-  return agentLabel(i > 0 ? parts[i - 1]! : (parts[parts.length - 1] ?? ""));
+  if (i >= 2 && parts[i - 2]?.replace(/^\.+/, "") === "gemini" && parts[i - 1] === "config") {
+    return "antigravity";
+  }
+  return agentLabel(i > 0 ? (parts[i - 1] ?? "") : (parts[parts.length - 1] ?? ""));
 }
 
 /** Immediate subdirectory names of `dir` (including symlinked dirs); [] if unreadable. */
@@ -313,16 +333,32 @@ function listSubdirs(dir: string): string[] {
  * as upstream adds agents. claude-code is ordered first; the rest
  * deterministically by agent then path.
  */
-function discoverSkillRoots(base: string, scope: "project" | "global"): SkillRoot[] {
+function discoverSkillRoots(
+  base: string,
+  scope: "project" | "global",
+  extraGlobalDirs: ReadonlyArray<{ agent: string; sub: string }> = [],
+): SkillRoot[] {
   const candidates: SkillRoot[] = [];
+  const seen = new Set<string>();
+  const addDir = (dir: string, agent: string): void => {
+    if (seen.has(dir)) return;
+    if (existsSync(dir) && statSync(dir).isDirectory()) {
+      seen.add(dir);
+      candidates.push({ dir, agent, scope });
+    }
+  };
   const add = (hostBase: string, host: string): void => {
-    const dir = join(hostBase, host, "skills");
-    if (existsSync(dir) && statSync(dir).isDirectory())
-      candidates.push({ dir, agent: agentLabel(host), scope });
+    addDir(join(hostBase, host, "skills"), agentLabel(host));
   };
   for (const host of listSubdirs(base)) add(base, host);
   const xdg = join(base, ".config");
   for (const host of listSubdirs(xdg)) add(xdg, host);
+  if (scope === "global") {
+    for (const { agent, sub } of extraGlobalDirs) {
+      const segs = sub.split("/").filter(Boolean);
+      if (segs.length > 0) addDir(join(base, ...segs), agent);
+    }
+  }
   return candidates.sort((a, b) => {
     if (a.agent !== b.agent) {
       if (a.agent === "claude-code") return -1;
@@ -376,7 +412,12 @@ function scopeForDir(dir: string, home: string, cwd: string): "project" | "globa
  */
 function locateInstall(
   skillNames: string[],
-  opts: { dir?: string; cwd?: string; home?: string } = {},
+  opts: {
+    dir?: string;
+    cwd?: string;
+    home?: string;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
+  } = {},
 ): SkillRoot | null {
   if (opts.dir) {
     return existsSync(opts.dir)
@@ -388,7 +429,7 @@ function locateInstall(
       : null;
   }
   const roots = [
-    ...discoverSkillRoots(opts.home ?? homedir(), "global"),
+    ...discoverSkillRoots(opts.home ?? homedir(), "global", opts.extraGlobalDirs),
     ...discoverSkillRoots(opts.cwd ?? process.cwd(), "project"),
   ];
   for (const root of roots) {
@@ -397,12 +438,11 @@ function locateInstall(
   return null;
 }
 
-function globalInstallRoot(home = homedir()): SkillRoot {
-  return {
-    dir: join(process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude"), "skills"),
-    agent: "claude-code",
-    scope: "global",
-  };
+export function globalInstallRoot(home = homedir()): SkillRoot {
+  const claudeHome = process.env.CLAUDE_CONFIG_DIR?.trim() || join(home, ".claude");
+  return existsSync(claudeHome)
+    ? { dir: join(claudeHome, "skills"), agent: "claude-code", scope: "global" }
+    : { dir: join(home, ".agents", "skills"), agent: "universal", scope: "global" };
 }
 
 /**
@@ -412,7 +452,13 @@ function globalInstallRoot(home = homedir()): SkillRoot {
  */
 export function presentSkills(
   skillNames: readonly string[],
-  opts: { dir?: string; cwd?: string; home?: string; installTarget?: boolean } = {},
+  opts: {
+    dir?: string;
+    cwd?: string;
+    home?: string;
+    installTarget?: boolean;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
+  } = {},
 ): string[] {
   const root = opts.installTarget
     ? globalInstallRoot(opts.home)
@@ -464,6 +510,7 @@ export function diffSkills(
       status,
       installedHash: installedEntry?.hash,
       latestHash: latestEntry.hash,
+      ...(latestEntry.community ? { community: true as const } : {}),
     });
   }
 
@@ -800,6 +847,7 @@ export async function checkSkills(
     cliVersion?: string;
     /** Check the global store written by the installer, even before it exists. */
     installTarget?: boolean;
+    extraGlobalDirs?: ReadonlyArray<{ agent: string; sub: string }>;
   } = {},
 ): Promise<SkillsCheckResult> {
   const { manifest: latest, ref } = await resolveLatestManifest(opts.source, opts.cwd, {

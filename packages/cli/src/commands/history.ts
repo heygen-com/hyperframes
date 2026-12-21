@@ -234,9 +234,13 @@ function conflictText(
  * What `undo --who` reverts: every entry of the agent's last turn still in effect, newest first. An agent that never
  * ended a turn here gets its newest entry.
  */
-function turnTargets(entries: HistoryListItem[], who: HistoryWho, dir: string): HistoryListItem[] {
+async function turnTargets(
+  entries: HistoryListItem[],
+  who: HistoryWho,
+  dir: string,
+): Promise<HistoryListItem[]> {
   const inEffect = (entry: HistoryListItem) => !entry.undone && !entry.undoes;
-  const parts = lastTurnParts(dir, who.name);
+  const parts = await lastTurnParts(dir, who.name);
   const newest = entries[lastIndex(entries, (e) => e.who.name === who.name && inEffect(e))];
   const targets = parts
     ? entries.filter((entry) => parts.includes(entry.id) && inEffect(entry)).reverse()
@@ -255,6 +259,15 @@ function turnTargets(entries: HistoryListItem[], who: HistoryWho, dir: string): 
 type Undone = { target: HistoryListItem; undo: HistoryEntry };
 type Refused = { target: HistoryListItem; result: Extract<HistoryResult, { ok: false }> };
 
+const redone = (owner: Owner, done: Undone, who: HistoryWho) =>
+  owner.undo(done.undo.id, who).then(
+    (redo) => redo.ok,
+    (error: unknown) => {
+      if (error instanceof HistoryRefusedError) return false;
+      throw error;
+    },
+  );
+
 /** A turn is undone whole or not at all: on a conflict, the parts this run already undid are redone. */
 async function undoWhole(
   owner: Owner,
@@ -266,8 +279,10 @@ async function undoWhole(
   for (const target of targets) {
     const result = await owner.undo(target.id, who, mode);
     if (!result.ok) {
-      for (const done of undid.reverse()) await owner.undo(done.undo.id, who);
-      return { undid: [], refused: { target, result } };
+      const stillUndone: Undone[] = [];
+      for (const done of undid.reverse())
+        if (!(await redone(owner, done, who))) stillUndone.push(done);
+      return { undid: stillUndone, refused: { target, result } };
     }
     if (result.entry) undid.push({ target, undo: result.entry });
   }
@@ -292,7 +307,9 @@ async function runUndo(args: {
     // Undo ends the caller's own open turn first, so its entries can be undone.
     if (turn?.who.name === who.name) await endTurn(owner, turn, projectDir);
     const entries = await owner.list();
-    const targets = args.ref ? [entryOf(entries, args.ref)] : turnTargets(entries, who, projectDir);
+    const targets = args.ref
+      ? [entryOf(entries, args.ref)]
+      : await turnTargets(entries, who, projectDir);
     const { undid, refused } = await undoWhole(owner, targets, who, mode);
     if (refused) {
       const { target, result } = refused;
@@ -300,7 +317,14 @@ async function runUndo(args: {
       const now = await owner.list();
       const newer = result.conflict.newer.map((id) => entryOf(now, id));
       const again = args.ref ? `undo ${short(target.id)}` : `undo --who ${who.name}`;
-      return print(args.json, result, conflictText(target, newer, result.conflict.files, again));
+      const stuck = undid.map(
+        (done) => `${short(done.target.id)} stays undone: ${line(done.undo)}`,
+      );
+      return print(
+        args.json,
+        { ...result, ...(undid.length && { stillUndone: undid.map((d) => publicEntry(d.undo)) }) },
+        [conflictText(target, newer, result.conflict.files, again), ...stuck].join("\n"),
+      );
     }
     print(
       args.json,
@@ -502,15 +526,20 @@ export default defineCommand({
               args.label,
               args.exclusive && owner.via === "preview",
             );
-            writeTurn(projectDir, {
-              via: owner.via,
-              id,
-              who,
-              label: args.label,
-              startedAt,
-              lastWriteAt: startedAt,
-              parts: [],
-            });
+            try {
+              await writeTurn(projectDir, {
+                via: owner.via,
+                id,
+                who,
+                label: args.label,
+                startedAt,
+                lastWriteAt: startedAt,
+                parts: [],
+              });
+            } catch (error) {
+              await owner.end(id).catch(() => null);
+              throw error;
+            }
             print(args.json, { entryId: id }, short(id));
           }),
       ),

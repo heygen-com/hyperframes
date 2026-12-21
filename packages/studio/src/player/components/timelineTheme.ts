@@ -79,10 +79,11 @@ export const defaultTimelineTheme: TimelineTheme = {
   transitionBadgeInk: "var(--timeline-transition-badge-ink)",
 };
 
-export type ClipWidthLadder = "labeled" | "picture" | "frame";
+export type ClipWidthLadder = "labeled" | "picture" | "frame" | "bare";
 
-/** Label chip from 60px. Under 24px the clip is one cropped frame. */
+/** Label chip from 60px. Under 24px the clip is one cropped frame; under 8px (a dense film at fit zoom) a bare box. */
 export function clipWidthLadder(widthPx: number): ClipWidthLadder {
+  if (widthPx < 8) return "bare";
   if (widthPx < 24) return "frame";
   if (widthPx < 60) return "picture";
   return "labeled";

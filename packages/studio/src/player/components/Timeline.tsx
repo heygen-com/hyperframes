@@ -51,7 +51,7 @@ function TimelineView() {
   );
 }
 
-const TimelineComposed = memo(function TimelineComposed(props: TimelineProps = {}) {
+const TimelineComposed = memo(function TimelineComposed(props: TimelineProps) {
   return (
     <TimelineProvider {...props}>
       <TimelineView />

@@ -13,10 +13,10 @@
     "declarationMap": true,
     "sourceMap": true,
     "types": ["@webgpu/types"],
-    "baseUrl": ".",
     "paths": {
       "@hyperframes/producer": ["./src/index.ts"],
-      "@hyperframes/producer/distributed": ["./src/distributed.ts"]
+      "@hyperframes/producer/distributed": ["./src/distributed.ts"],
+      "@hyperframes/producer/s3": ["./src/s3.ts"]
     }
   },
   "include": ["src/**/*"],

@@ -44,6 +44,12 @@
       "types": "./dist/beats/index.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./timeline-import": {
+      "source": "./src/timelineImport/index.ts",
+      "runtime": "./dist/timelineImport/index.js",
+      "types": "./dist/timelineImport/index.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./html-attr-safety": {
       "source": "./src/utils/htmlAttrSafety.ts",
       "runtime": "./dist/utils/htmlAttrSafety.js",
@@ -86,6 +92,24 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./page-progress": {
+      "source": "./src/pageProgress.ts",
+      "runtime": "./dist/pageProgress.js",
+      "types": "./dist/pageProgress.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./bounded-text": {
+      "source": "./src/boundedText.ts",
+      "runtime": "./dist/boundedText.js",
+      "types": "./dist/boundedText.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./load-limit": {
+      "source": "./src/loadLimit.ts",
+      "runtime": "./dist/loadLimit.js",
+      "types": "./dist/loadLimit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./preview-proof": {
       "source": "./src/previewProof.ts",
       "runtime": "./dist/previewProof.js",
@@ -114,6 +138,12 @@
       "source": "./src/missingPath.ts",
       "runtime": "./dist/missingPath.js",
       "types": "./dist/missingPath.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./failed-response": {
+      "source": "./src/failedResponse.ts",
+      "runtime": "./dist/failedResponse.js",
+      "types": "./dist/failedResponse.d.ts",
       "environments": ["bun", "node"]
     },
     "./terminal-text": {
@@ -230,6 +260,12 @@
       "types": "./dist/gsapCdn.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./parse-url": {
+      "source": "./src/utils/parseUrl.ts",
+      "runtime": "./dist/utils/parseUrl.js",
+      "types": "./dist/utils/parseUrl.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./media-timing": {
       "source": "./src/mediaTiming.ts",
       "runtime": "./dist/mediaTiming.js",
@@ -338,6 +374,12 @@
       "types": "./dist/audio/audioFxTail.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./audio-fx-processors": {
+      "source": "./src/audio/audioFxProcessors.ts",
+      "runtime": "./dist/audio/audioFxProcessors.js",
+      "types": "./dist/audio/audioFxProcessors.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audio-fx-runtime": {
       "source": "./src/generated/audio-fx-runtime-inline.ts",
       "runtime": "./dist/generated/audio-fx-runtime-inline.js",
@@ -356,6 +398,12 @@
       "types": "./dist/mediaLink.d.ts",
       "environments": ["browser", "bun", "node"]
     },
+    "./clip-split": {
+      "source": "./src/clipSplit.ts",
+      "runtime": "./dist/clipSplit.js",
+      "types": "./dist/clipSplit.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./audio-groups": {
       "source": "./src/audioGroups.ts",
       "runtime": "./dist/audioGroups.js",
@@ -372,6 +420,18 @@
       "source": "./src/clipFacts.ts",
       "runtime": "./dist/clipFacts.js",
       "types": "./dist/clipFacts.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./timeline-lanes": {
+      "source": "./src/timelineLanes.ts",
+      "runtime": "./dist/timelineLanes.js",
+      "types": "./dist/timelineLanes.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./timeline-lanes-html": {
+      "source": "./src/timelineLanesHtml.ts",
+      "runtime": "./dist/timelineLanesHtml.js",
+      "types": "./dist/timelineLanesHtml.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./audible-video": {
@@ -602,6 +662,12 @@
       "types": "./dist/compiler/pngColourTags.d.ts",
       "environments": ["bun", "node"]
     },
+    "./runtime/hit-test": {
+      "source": "./src/runtime/hitTest.ts",
+      "runtime": "./dist/runtime/hitTest.js",
+      "types": "./dist/runtime/hitTest.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
     "./runtime/position-edits": {
       "source": "./src/runtime/positionEdits.ts",
       "runtime": "./dist/runtime/positionEdits.js",
@@ -755,6 +821,12 @@
     "./schemas/registry-item.json": {
       "source": "./schemas/registry-item.json",
       "runtime": "./schemas/registry-item.json",
+      "types": null,
+      "environments": ["browser", "bun", "node"]
+    },
+    "./schemas/timeline-import.json": {
+      "source": "./schemas/timeline-import.json",
+      "runtime": "./schemas/timeline-import.json",
       "types": null,
       "environments": ["browser", "bun", "node"]
     },

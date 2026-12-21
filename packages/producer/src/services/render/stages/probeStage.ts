@@ -48,6 +48,7 @@ import {
   initializeSession,
   isMemoryExhaustionError,
   isTransientBrowserError,
+  PageNotReadyError,
   probeBeginFrameLiveness,
   resolveProjectRelativeSrc,
   videoAudioId,
@@ -63,7 +64,7 @@ import {
   terminalText,
 } from "@hyperframes/core";
 import { parseHostVariableValues, readDeclaredDefaults } from "@hyperframes/core/compiler";
-import { extractMediaSrcMutations } from "@hyperframes/parsers";
+import { extractMediaSrcMutations, hasUntracedSrcWrite } from "@hyperframes/parsers";
 import type { BrowserMediaElement, CompiledComposition } from "../../htmlCompiler.js";
 import {
   discoverMediaFromBrowser,
@@ -97,12 +98,14 @@ import {
 } from "../../assetMediaType.js";
 import { resolveCaptureSurface } from "../captureImageFormat.js";
 import { computeCompositionObservabilityHash } from "../observability.js";
+import { materializeBlobAudioSources, materializeDataAudioSources } from "./runtimeAudio.js";
 
 export interface ProbeStageInput {
   projectDir: string;
   workDir: string;
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
+  onSetupPassed?: CaptureOptions["onSetupPassed"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -279,6 +282,7 @@ export async function probeVideoHold(
   html: string,
   projectDir: string,
   compiledDir: string,
+  signal?: AbortSignal,
 ): Promise<Pick<CaptureOptions, "skipReadinessVideoIds" | "videoMetadataHints">> {
   const { document } = parseHTML(html);
   const bound = new Set<string>();
@@ -289,10 +293,10 @@ export async function probeVideoHold(
   }
   const hints = await Promise.all(
     videos.map(async ({ id, src }): Promise<CaptureVideoMetadataHint | null> => {
-      if (bound.has(id) || /^https?:\/\//i.test(src)) return null;
+      if (signal?.aborted || bound.has(id) || /^https?:\/\//i.test(src)) return null;
       try {
         const path = resolveProjectRelativeSrc(src, projectDir, compiledDir);
-        const { width, height } = await extractMediaMetadata(path);
+        const { width, height } = await extractMediaMetadata(path, { signal });
         return width > 0 && height > 0 ? { id, width, height } : null;
       } catch {
         return null;
@@ -454,6 +458,8 @@ export function hasRuntimeMediaChanges(html: string): boolean {
 
   const managed = managedMediaElements(document, false);
   if (managed.length === 0) return false;
+  if (scriptBodies.some((script) => /\bcreateObjectURL\s*\(/.test(script))) return true;
+  if (scriptBodies.some(hasUntracedSrcWrite)) return true;
   const managedIds = new Set(managed.map((m) => m.element.getAttribute("id")).filter(Boolean));
   const selectors = new Set<string>();
   let work = 0;
@@ -545,6 +551,7 @@ async function probeStep<T>(step: string, call: () => Promise<T>): Promise<T> {
     if (
       error instanceof Error &&
       !error.message.startsWith(STOPPED) &&
+      !(error instanceof PageNotReadyError) &&
       !isMemoryExhaustionError(error)
     )
       error.message = `${STOPPED}${step}: ${error.message}`;
@@ -629,6 +636,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         port: 0,
         preHeadScripts: [VIRTUAL_TIME_SHIM],
         fps: job.config.fps,
+        captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
       });
@@ -639,19 +647,28 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
       // reads the result rather than re-deriving it, so the two cannot disagree about what
       // is on disk.
       const motionBlur = job.config.motionBlur;
+      const videoHold = await probeVideoHold(
+        composition.videos,
+        compiled.html,
+        projectDir,
+        join(workDir, "compiled"),
+        abortSignal,
+      );
+      if (abortSignal?.aborted) assertNotAborted();
       const captureOpts: CaptureOptions = {
-        ...(await probeVideoHold(
-          composition.videos,
-          compiled.html,
-          projectDir,
-          join(workDir, "compiled"),
-        )),
+        ...videoHold,
         recordReferenceBackground: input.recordReferenceBackground,
+        onSetupPassed: input.onSetupPassed,
         width,
         height,
         fps: job.config.fps,
         ...resolveCaptureSurface(
-          { needsAlpha, motionBlur, chromaSubsampling: job.config.chromaSubsampling },
+          {
+            needsAlpha,
+            motionBlur,
+            chromaSubsampling: job.config.chromaSubsampling,
+            videoCount: composition.videos.length,
+          },
           job.config.quality,
         ),
         variables: job.config.variables,
@@ -993,6 +1010,21 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
       }
 
+      if (fileServer && composition.audios.length > 0) {
+        const compiledDir = join(workDir, "compiled");
+        const serverUrl = fileServer.url;
+        await probeStep("reading runtime audio from the browser", () =>
+          materializeBlobAudioSources({
+            page: session.page,
+            fileServerUrl: serverUrl,
+            audios: composition.audios,
+            compiledDir,
+            log,
+            assertNotAborted,
+          }),
+        );
+      }
+
       if (composition.audios.length > 0) {
         log.info("Discovering audio volume automation...", {
           audioCount: composition.audios.length,
@@ -1043,6 +1075,12 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         }
       }
     }
+
+    materializeDataAudioSources({
+      audios: composition.audios,
+      compiledDir: join(workDir, "compiled"),
+      log,
+    });
 
     dropMediaOutsideProject({
       projectDir,

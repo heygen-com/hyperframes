@@ -1,0 +1,64 @@
+name: History handover
+
+# The built preview gives a project's edit history to another process and takes it back, on every system:
+# locks, killed processes and loopback connections differ between them.
+on:
+  pull_request:
+    paths:
+      - packages/cli/src/commands/preview.ts
+      - packages/cli/src/server/previewHistory.ts
+      - packages/cli/src/server/writeGate.ts
+      - packages/cli/src/server/studioServer.ts
+      - packages/cli/src/server/history*.ts
+      - packages/cli/src/server/provenHistoryRoute.ts
+      - packages/cli/src/utils/processTestUtils.ts
+      - packages/core/src/previewProof.ts
+      - packages/studio-server/src/createStudioApi.ts
+      - packages/studio-server/src/helpers/requestIdentity.ts
+      - packages/studio-server/src/routes/files.ts
+      - packages/studio-server/src/routes/history.ts
+      - packages/studio-server/src/history/*.ts
+      - "!packages/studio-server/src/history/*.test.ts"
+      - packages/cli/src/server/studioKeyGate.ts
+      - .github/workflows/history-handover.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: history-handover-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  handover:
+    name: "History handover (${{ matrix.os }})"
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: "true"
+      OLD_CLI_DIR: ${{ github.workspace }}/../old-cli
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+      - name: Install dependencies
+        if: runner.os != 'Windows'
+        run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
+      - name: Install dependencies
+        if: runner.os == 'Windows'
+        run: bun install --frozen-lockfile --ignore-scripts --linker=hoisted
+      - run: bun run build
+        env:
+          HF_SKIP_DTS: "1"
+      - name: Install a published CLI from before the handover
+        run: npm install --prefix "${{ env.OLD_CLI_DIR }}" --ignore-scripts --no-audit --no-fund hyperframes@0.10.46
+      - run: bun run --cwd packages/cli test src/server/historyHandover.process.test.ts --reporter=verbose
+        env:
+          HF_HANDOVER_CLI: ${{ github.workspace }}/packages/cli/dist/cli.js
+          HF_HANDOVER_OLD_CLI: ${{ env.OLD_CLI_DIR }}/node_modules/hyperframes/dist/cli.js

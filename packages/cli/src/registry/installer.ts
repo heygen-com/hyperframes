@@ -229,6 +229,10 @@ const CONFIG_TARGET_RULES: TargetRule[] = [
   ],
   ["it writes into node_modules", (dirs) => dirs.includes("node_modules")],
   [
+    "it writes a Git repository file",
+    (_dirs, _file, _example, _installDirs, trusted) => trusted === "git-directory",
+  ],
+  [
     "it writes an agent instruction file",
     (_dirs, _file, _example, _installDirs, trusted) => trusted === "agent-instructions",
   ],

@@ -180,6 +180,16 @@ describe("an agent step that began while a file's first copy was pending", () =>
     expect(read("parts/p1.js")).toBe("// agent\n");
   });
 
+  it("names the pending copy as what keeps the history from being handed over, until it lands", async () => {
+    const { file, historyRoot, opts } = project();
+    const release = stallRead(file("parts/p1.js"));
+    const history = await open(opts);
+    expect(history.releaseBlocker()).toBe("first_copy");
+    release();
+    await landed(historyRoot);
+    await vi.waitFor(() => expect(history.releaseBlocker()).toBeNull());
+  });
+
   it("stops Cmd+Z at a step whose only write was the pending file", async () => {
     const { file, read, opts } = project();
     stallRead(file("parts/p1.js"));
@@ -505,7 +515,7 @@ describe("an agent step that began while a file's first copy was pending", () =>
     await history.undo(entry.id, { who: agent }).catch(() => undefined);
     expect(read("parts/p1.js")).toBe("// person\n");
     expect(history.list().find((item) => item.id === entry.id)).toBeDefined();
-    const log = readLog(join(homeIn(historyRoot), "log.jsonl"), () => {});
+    const log = await readLog(join(homeIn(historyRoot), "log.jsonl"), () => {});
     const agentEntry = log!.entries.find((logged) => logged.id === entry.id)!;
     const recorded = agentEntry.files.filter((change) => change.before !== change.after);
     expect(recorded.map((change) => change.path)).toEqual(["index.html"]);

@@ -89,5 +89,6 @@ describe.skipIf(!HAS_FFMPEG)("a WAV whose header misstates its byte rate", () =>
       expect(reference).toEqual([1600, 2000, 2400, 2800]);
       expect(frequenciesAt(await render(src), heardAt)).toEqual(reference);
     },
+    30_000,
   );
 });

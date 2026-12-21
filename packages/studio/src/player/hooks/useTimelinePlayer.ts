@@ -6,6 +6,7 @@ import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
 import { useShadowPreviewReload } from "./useShadowPreviewReload";
 import { resolveFramePlaybackAdapter } from "./playbackAdapterResolution";
 import { subscribePreviewFrame, transportAdapter } from "../store/previewFrameStore";
+import type { PreviewErrorOrigin } from "../lib/bridgePlayback";
 import { clampToDuration } from "../lib/time";
 import { useTimelinePlayerLoop } from "./useTimelinePlayerLoop";
 import { logReload } from "../../utils/reloadDebug";
@@ -19,6 +20,7 @@ export {
   getTimelineElementSelector,
   mergeTimelineElementsPreservingDowngrades,
   parseTimelineFromDOM,
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   resolveStandaloneRootCompositionSrc,
 } from "../lib/timelineDOM";
@@ -28,7 +30,6 @@ export {
 } from "../lib/playbackShortcuts";
 
 import type { PlaybackAdapter, IframeWindow } from "../lib/playbackTypes";
-import { setFrameLoopStart } from "../lib/previewChannel";
 import { releaseStaticSeekCache, type StaticSeekCacheEntry } from "../lib/playbackAdapter";
 import { mergeTimelineElementsPreservingDowngrades } from "../lib/timelineDOM";
 import { findTimelineElementInIframe } from "../../hooks/timelineEditingHelpers";
@@ -42,7 +43,7 @@ import { applyPreviewVariablesToUrl } from "../../hooks/previewVariablesStore";
 import { isStudioManualEditGestureLiveIn } from "../../components/editor/manualEditGesture";
 import { createPreviewMessageHandler } from "./previewMessageRouter";
 import { usePreviewQualityForwarding } from "./usePreviewQualityForwarding";
-import { timelineElementsChanged } from "./timelinePlayerSync";
+import { keepUnchangedElements, timelineElementsChanged } from "./timelinePlayerSync";
 import { safeContentDocument } from "./timelineSyncHydration";
 import { gestureDocumentOf } from "../../components/editor/previewSelection";
 import { sceneSwapFor, supersededByNewerEdit, swapFreshly } from "../sceneSwap";
@@ -51,8 +52,9 @@ export interface UseTimelinePlayerOptions {
   /** Runs right after a reloaded preview becomes the live iframe. */
   onShadowPromoted?: () => void;
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
-  onPreviewReloadFailed?: (message: string) => void;
+  onPreviewReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   holdPreviewStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
+  beforePreviewShown?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 }
 
 const publishSeek = (time: number, options?: { follow?: boolean }) =>
@@ -63,6 +65,7 @@ export function useTimelinePlayer({
   onShadowPromoted,
   onPreviewReloadFailed,
   holdPreviewStill,
+  beforePreviewShown,
 }: UseTimelinePlayerOptions = {}) {
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const rafRef = useRef<number>(0);
@@ -112,7 +115,7 @@ export function useTimelinePlayer({
       );
 
       if (timelineElementsChanged(state.elements, mergedElements)) {
-        setElements(mergedElements);
+        setElements(keepUnchangedElements(state.elements, mergedElements));
       }
       if (
         Number.isFinite(nextDuration) &&
@@ -165,16 +168,13 @@ export function useTimelinePlayer({
     [],
   );
 
-  const setLoopStart = useCallback((seconds: number | null) => {
-    if (iframeRef.current) setFrameLoopStart(iframeRef.current, seconds);
-  }, []);
-  const { startRAFLoop, stopRAFLoop, stopReverseLoop } = useTimelinePlayerLoop({
+  const { startRAFLoop, stopRAFLoop, stopReverseLoop, stopPlayhead } = useTimelinePlayerLoop({
     rafRef,
     reverseRafRef,
     getAdapter,
     setCurrentTime,
     setIsPlaying,
-    setLoopStart,
+    iframeRef,
   });
 
   const applyPlaybackRate = useCallback((rate: number) => {
@@ -289,12 +289,12 @@ export function useTimelinePlayer({
     stopReverseLoop();
     const adapter = getAdapter();
     adapter?.pause();
-    if (adapter) setCurrentTime(adapter.getTime()); // sync store so Split/Delete have accurate time
+    if (adapter) stopPlayhead(adapter);
     setIsPlaying(false);
     shuttleDirectionRef.current = null;
     shuttleSpeedIndexRef.current = 0;
     stopRAFLoop();
-  }, [getAdapter, setCurrentTime, setIsPlaying, stopRAFLoop, stopReverseLoop]);
+  }, [getAdapter, stopPlayhead, setIsPlaying, stopRAFLoop, stopReverseLoop]);
   const seek = useCallback(
     (time: number, options?: { keepPlaying?: boolean; follow?: boolean; settled?: boolean }) => {
       const wasReverseShuttle = shuttleDirectionRef.current === "backward";
@@ -439,6 +439,7 @@ export function useTimelinePlayer({
     onPromoted: onShadowPromoted,
     onReloadFailed: onPreviewReloadFailed,
     holdStill: holdPreviewStill,
+    beforePromote: beforePreviewShown,
     handOverPlayback: (time, playing) => {
       // keepPlaying: move the playhead without the paused-seek audio scrub.
       seek(time, { keepPlaying: true, follow: false });

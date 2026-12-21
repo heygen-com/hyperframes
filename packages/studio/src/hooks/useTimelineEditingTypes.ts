@@ -4,12 +4,8 @@ import type { Composition } from "@hyperframes/sdk";
 import type { TimelineElement } from "../player";
 import type { PublishSdkSession } from "../utils/sdkCutover";
 import type { CanEditTimelineElement } from "./timelineEditPermission";
-
-interface RecordEditInput {
-  label: string;
-  coalesceKey?: string;
-  files: Record<string, { before: string; after: string }>;
-}
+import type { StudioToastFailure } from "../utils/studioSaveDiagnostics";
+import type { RecordEditInput } from "../utils/studioFileHistory";
 
 // Resolves once the z-index patches are persisted, so a caller that also writes
 // the same file (e.g. a timing move) can order its write after this one.
@@ -32,7 +28,7 @@ export interface UseTimelineEditingOptions {
   projectId: string | null;
   activeCompPath: string | null;
   timelineElements: TimelineElement[];
-  showToast: (message: string, tone?: "error" | "info") => void;
+  showToast: (message: string, tone?: "error" | "info", failure?: StudioToastFailure) => void;
   writeProjectFile: (path: string, content: string, expectedContent?: string) => Promise<void>;
   observeProjectFileVersion?: (path: string, version: string | null) => void;
   recordEdit: (input: RecordEditInput) => Promise<void>;

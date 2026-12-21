@@ -7,6 +7,7 @@ import type { RightPanelTab } from "../utils/studioHelpers";
 import type { PatchTarget } from "../utils/sourcePatcher";
 import type { Composition } from "@hyperframes/sdk";
 import { sdkCutoverPersist, sdkDeletePersist, type PublishSdkSession } from "../utils/sdkCutover";
+import { listStudioProjectFiles } from "../utils/sdkEditTransaction";
 import { runResolverShadow, recordResolverParity } from "../utils/sdkResolverShadow";
 import { useAskAgentModal } from "./useAskAgentModal";
 import { useDomSelection } from "./useDomSelection";
@@ -61,7 +62,11 @@ export interface UseDomEditSessionParams extends DomEditTimelineParams {
   forceReloadSdkSession?: () => void;
   /** The timeline context menu's delete op — a canvas selection that IS a
    *  timeline row hands off here instead of the REST remove-elements path. */
-  handleTimelineElementsDelete: (elements: TimelineElement[]) => Promise<void>;
+  handleTimelineElementsDelete: (
+    elements: TimelineElement[],
+    alsoUnlink?: readonly TimelineElement[],
+    onSettled?: (ok: boolean) => void,
+  ) => Promise<void>;
   readOnlyPreview: boolean;
 }
 
@@ -239,8 +244,7 @@ export function useDomEditSession({
     readOnlyPreview,
     onTrySdkPersist: sdkSession
       ? (selection, operations, originalContent, targetPath, options) => {
-          // Decoupled tripwire, regardless of the cutover flag. originalContent lets the runtime-node
-          // filter drop hf-ids absent from source; the paths skip a cross-file edit, not a not-found.
+          // Decoupled tripwire, regardless of the cutover flag.
           runResolverShadow(sdkSession, selection.hfId, operations, originalContent, {
             targetPath,
             compositionPath: activeCompPath,
@@ -264,22 +268,28 @@ export function useDomEditSession({
         }
       : undefined,
     onTrySdkDelete: sdkSession
-      ? (hfId, originalContent, targetPath) =>
-          sdkDeletePersist(hfId, originalContent, targetPath, sdkSession, {
-            editHistory,
-            writeProjectFile,
-            reloadPreview,
-            compositionPath: activeCompPath,
-            readProjectFile,
-            publishSession: publishSdkSession,
-          })
+      ? (hfId, originalContent, targetPath, editIds) =>
+          sdkDeletePersist(
+            hfId,
+            originalContent,
+            targetPath,
+            sdkSession,
+            {
+              editHistory,
+              writeProjectFile,
+              reloadPreview,
+              compositionPath: activeCompPath,
+              readProjectFile,
+              ...(projectId ? { listProjectFiles: () => listStudioProjectFiles(projectId) } : {}),
+              publishSession: publishSdkSession,
+            },
+            editIds,
+          )
       : undefined,
-    // Z-index reorder takes the server path (no SDK persist); this decoupled
-    // tripwire still records whether the SDK resolves each reordered target.
+    // Z-index reorder takes the server path; this tripwire only records SDK resolution.
     onReorderShadow: sdkSession
       ? (targets: string[]) => {
-          // Single-flight: every target in one reorder batch shares the same file, so
-          // memoize the read instead of firing one fetch per unresolved target.
+          // Single-flight: the batch shares one file, so memoize the read.
           let reorderSrcPromise: Promise<string> | undefined;
           const reorderSrc = activeCompPath
             ? () => (reorderSrcPromise ??= readProjectFile(activeCompPath))
@@ -304,20 +314,33 @@ export function useDomEditSession({
   });
 
   const handleDomEditElementDelete = useCallback(
-    async (selection: DomEditSelection, options?: { expandGroup?: boolean }) => {
+    async (
+      selection: DomEditSelection,
+      options?: {
+        expandGroup?: boolean;
+        members?: readonly DomEditSelection[];
+        onSettled?: (ok: boolean) => void;
+      },
+    ) => {
       // Same structural edit the timeline delete refuses mid-recording.
       if (isRecordingRef?.current) {
         showToast("Cannot edit timeline while recording", "error");
+        options?.onSettled?.(false);
         return;
       }
       const members = membersForDelete(selection, domEditGroupSelectionsRef.current, options);
       // A selection that is itself timeline rows shares the context menu's delete op.
       const timelineTargets = timelineElementsForDelete(members, timelineElements);
       if (timelineTargets) {
-        await handleTimelineElementsDelete(timelineTargets);
+        if (options?.onSettled) {
+          await handleTimelineElementsDelete(timelineTargets, [], options.onSettled);
+        } else {
+          await handleTimelineElementsDelete(timelineTargets);
+        }
         return;
       }
-      await handleDomEditElementsDelete(members);
+      const outcome = await handleDomEditElementsDelete(members);
+      options?.onSettled?.(outcome.ok);
     },
     [
       domEditGroupSelectionsRef,

@@ -76,8 +76,16 @@ describe("runtime start-up failure", () => {
       },
     }));
 
+    const post = vi.spyOn(window.parent, "postMessage");
+
     await expect(evaluateRuntime()).rejects.toThrow("boom");
     expect(window.__hfStartupError).toContain("HyperFrames runtime failed: TypeError: boom");
+    // A parent that cannot read these flags (a sealed preview) is told each step.
+    const steps = post.mock.calls
+      .map(([message]) => message as { type?: string; step?: string })
+      .filter((message) => message.type === "page-step")
+      .map((message) => message.step);
+    expect(steps).toEqual(["scripts-waiting", "no-player", "startup-error"]);
     expect(window.__hfStartupError).toContain(
       "Check the composition's scripts and window.__timelines",
     );

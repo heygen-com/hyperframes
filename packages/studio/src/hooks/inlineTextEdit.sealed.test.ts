@@ -7,6 +7,7 @@ import {
   EDITING_PROTOCOL_VERSION,
   EDITING_REQUEST_TIMEOUT_MS,
 } from "@hyperframes/core/runtime/editing-port";
+import { MAX_TEXT_MARKUP } from "../../../core/src/runtime/editing/textMarkup";
 import {
   findPreviewElementForSelection,
   resolveFoundSelection,
@@ -31,6 +32,7 @@ import { useDomEditTextCommits } from "./useDomEditTextCommits";
 import { previewReloadBegun, requestPreviewReload } from "../player/previewReloading";
 import { useInlineTextEdit, type InlineTextEditCommit } from "./useInlineTextEdit";
 import { hasStudioPendingEdits } from "../utils/studioPendingEdits";
+import { setStudioTextEditAway, type StudioTextEditAway } from "./textEditAway";
 import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -300,11 +302,12 @@ function wiredEditor(
   let controls!: ReturnType<typeof useInlineTextEdit>;
   let commits!: ReturnType<typeof useDomEditTextCommits>;
   const reloads = vi.fn();
+  const showToast = vi.fn();
   mount(() => {
     commits = useDomEditTextCommits({
       activeCompPath: PATH,
       previewIframeRef: { current: iframe },
-      showToast: vi.fn(),
+      showToast,
       reloadPreview: reloads,
       domEditSelection: selection,
       applyDomSelection: vi.fn(),
@@ -321,7 +324,7 @@ function wiredEditor(
     });
     controls = useInlineTextEdit({ onCommit: commits.handleDomRichTextCommit });
   });
-  return { controls: () => controls, commits: () => commits, reloads };
+  return { controls: () => controls, commits: () => commits, reloads, showToast };
 }
 
 /** A sealed heading whose frame answers `end` only when the test lets it. */
@@ -330,6 +333,7 @@ async function sealedTitleHoldingEnds(markup = ORIGINAL, action: "end" | "start"
   let holding: MessageEvent[] | null = null;
   const ends = new Set<unknown>();
   let deliver: (event: MessageEvent) => void = () => {};
+  let starts = 0;
   const title = (await sealedTitle(
     [],
     (port) => {
@@ -337,6 +341,7 @@ async function sealedTitleHoldingEnds(markup = ORIGINAL, action: "end" | "start"
       port.postMessage = (data: unknown) => {
         const message = data as { id?: unknown; kind?: string; params?: { action?: string } };
         if (message.kind === "text-edit" && message.params?.action === action) ends.add(message.id);
+        if (message.kind === "text-edit" && message.params?.action === "start") starts += 1;
         send(data);
       };
       const accessor = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(port), "onmessage")!;
@@ -362,7 +367,7 @@ async function sealedTitleHoldingEnds(markup = ORIGINAL, action: "end" | "start"
     };
     return Object.assign(release, { held: () => holding?.length ?? 0 });
   };
-  return { ...title, holdEndReplies };
+  return { ...title, holdEndReplies, starts: () => starts };
 }
 
 const enter = (el: HTMLElement) =>
@@ -854,7 +859,8 @@ it("wakes the selection box as the frame's text grows, and stops watching when t
   grown(100);
   grown(100);
   grown(140);
-  expect(wake).toHaveBeenCalledTimes(2);
+  await nextTask();
+  await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2));
   act(() => controls().cancel());
   await vi.waitFor(() => expect(watched().at(-1)).toEqual([]));
 });
@@ -999,7 +1005,7 @@ it("holds the pending-edit drain until a save the frame started on blur lands", 
 });
 
 it("leaves Enter to playback on text too long for the frame to edit", async () => {
-  const long = "x".repeat(200_001);
+  const long = "x".repeat(MAX_TEXT_MARKUP + 1);
   document.body.innerHTML = `<p id="long">${long}</p><p id="short">${long.slice(1)}</p>`;
   const { iframe } = sealedFrame();
   expect(canEditSealedTextInline(await select(iframe, "long"))).toBe(false);
@@ -1086,22 +1092,8 @@ it("redraws the last saved text when a newer draft is cancelled before that save
   act(unmounts.pop()!);
 });
 
-/** Acts as a person does once the caret shows: at once if it already does, else after `wait` lets the edit open. */
-async function whenCaretShows(
-  title: HTMLElement,
-  action: () => void,
-  wait: () => Promise<unknown>,
-) {
-  await nextTask();
-  const shown = title.isContentEditable;
-  if (shown) action();
-  await wait();
-  await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
-  if (!shown) action();
-}
-
 it("lands a draft and the panel save that ended it before a new edit on the element saves", async () => {
-  const { title, iframe, selection, holdEndReplies } = await sealedTitleHoldingEnds(SPANS);
+  const { title, iframe, selection, holdEndReplies, starts } = await sealedTitleHoldingEnds(SPANS);
   const { persist, text } = sourceFile(undefined, SPANS);
   const { controls, commits } = wiredEditor(iframe, selection, persist);
   act(() => void controls().start(selection.element));
@@ -1112,17 +1104,21 @@ it("lands a draft and the panel save that ended it before a new edit on the elem
   let panel!: Promise<unknown>;
   act(() => void (panel = commits().handleDomTextCommitForSelection(selection, "Blue", second)));
   act(() => void controls().start(selection.element));
-  const typeAndSave = () => {
-    title.querySelector("span")!.textContent = "Tres";
-    act(() => controls().commit());
-  };
-  await whenCaretShows(title, typeAndSave, () => (release(), act(() => panel)));
+  await nextTask();
+  expect(starts()).toBe(1);
+  release();
+  await act(() => panel);
+  expect(text("title")).toBe("<span>One</span> <span>Blue</span>");
+  await vi.waitFor(() => expect(starts()).toBe(2));
+  await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+  title.querySelector("span")!.textContent = "Tres";
+  act(() => controls().commit());
   await vi.waitFor(() => expect(hasStudioPendingEdits()).toBe(false));
   expect(text("title")).toBe("<span>Tres</span> <span>Blue</span>");
 });
 
 it("saves a queued panel change without the draft of an edit opened after it", async () => {
-  const { title, iframe, selection, holdEndReplies } = await sealedTitleHoldingEnds(SPANS);
+  const { title, iframe, selection, holdEndReplies, starts } = await sealedTitleHoldingEnds(SPANS);
   const { persist, text } = sourceFile(undefined, SPANS);
   const { controls, commits } = wiredEditor(iframe, selection, persist);
   act(() => void controls().start(selection.element));
@@ -1132,8 +1128,11 @@ it("saves a queued panel change without the draft of an edit opened after it", a
   let removing!: Promise<unknown>;
   act(() => void (removing = commits().handleDomRemoveTextField(selection.textFields[1]!.key)));
   act(() => void controls().start(selection.element));
-  const type = () => void (title.querySelector("span")!.textContent = "Dos");
-  await whenCaretShows(title, type, () => (release(), act(() => removing)));
+  release();
+  await act(() => removing);
+  await vi.waitFor(() => expect(starts()).toBe(2));
+  await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+  title.querySelector("span")!.textContent = "Dos";
   act(() => controls().cancel());
   await vi.waitFor(() => expect(hasStudioPendingEdits()).toBe(false));
   expect(text("title")).toBe("<span>Uno</span>");
@@ -1387,4 +1386,147 @@ it("ends a sealed text edit the frame never ends once Studio takes focus back, a
   focus.inFrame = true;
   window.dispatchEvent(new Event("blur"));
   await vi.waitFor(() => expect(focus.inFrame).toBe(false));
+});
+
+describe("a host's picker and menu for presses in the film during a sealed edit", () => {
+  function hostTakesAway() {
+    const host = vi.fn<StudioTextEditAway>();
+    setStudioTextEditAway(host);
+    onTestFinished(() => setStudioTextEditAway(null));
+    return host;
+  }
+  const rightClick = (target: Element) =>
+    target.dispatchEvent(
+      new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }),
+    );
+
+  it("asks the frame for no presses with no host, so the frame's own menu stays", async () => {
+    const { title, selection } = await sealedTitle();
+    const { controls } = inlineEditor();
+    act(() => void controls().start(selection.element));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    expect(rightClick(document.getElementById("other")!)).toBe(true);
+  });
+
+  // fails without the fix: a sealed frame's presses never reached the host, so it could not re-pick or open a menu.
+  it("hands the host a right-click during the edit, and a click away only after the text it ended is saved", async () => {
+    const host = hostTakesAway();
+    const { title, iframe, selection } = await sealedTitle();
+    const { onCommit, controls } = inlineEditor();
+    act(() => void controls().start(selection.element));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const other = document.getElementById("other")!;
+    expect(rightClick(other)).toBe(false);
+    await vi.waitFor(() =>
+      expect(host).toHaveBeenCalledWith(
+        expect.objectContaining({ handle: selection.handle, button: 2 }),
+        iframe,
+      ),
+    );
+    title.innerHTML = "Kept";
+    other.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    title.dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() =>
+      expect(host).toHaveBeenLastCalledWith(expect.objectContaining({ button: 0 }), iframe),
+    );
+    const saved = onCommit.mock.invocationCallOrder[0]!;
+    expect(onCommit).toHaveBeenCalledWith(expect.objectContaining({ html: "Kept" }));
+    expect(saved).toBeLessThan(host.mock.invocationCallOrder.at(-1)!);
+  });
+
+  it("drops an away press for another element, and any after the ended edit's own", async () => {
+    const host = hostTakesAway();
+    const ports: MessagePort[] = [];
+    const { title, selection } = await sealedTitle(ports);
+    const { controls } = inlineEditor();
+    act(() => void controls().start(selection.element));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const forge = (handle: string) => {
+      const data = {
+        v: EDITING_PROTOCOL_VERSION,
+        event: "text-edit-away",
+        handle,
+        button: 0,
+        point: { x: 1, y: 1 },
+        viewportWidth: 100,
+        keys: { shiftKey: false, metaKey: false, ctrlKey: false },
+      };
+      act(() => void ports[0]!.onmessage?.(new MessageEvent("message", { data })));
+    };
+    forge("0123456789abcdef:999");
+    expect(host).not.toHaveBeenCalled();
+    document
+      .getElementById("other")!
+      .dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    title.dispatchEvent(new FocusEvent("blur"));
+    await vi.waitFor(() => expect(host).toHaveBeenCalledOnce());
+    forge(selection.handle!);
+    expect(host).toHaveBeenCalledOnce();
+  });
+});
+
+/** A sealed heading that counts the `describe` requests Studio sends its frame. */
+async function sealedTitleCountingDescribes() {
+  let describes = 0;
+  const title = await sealedTitle([], (port) => {
+    const send = port.postMessage.bind(port);
+    port.postMessage = (data: unknown) => {
+      if ((data as { kind?: string }).kind === "describe") describes += 1;
+      send(data);
+    };
+    return port;
+  });
+  return { ...title, describes: () => describes };
+}
+
+describe("a sealed save reads the frame no more than the edit it closes", () => {
+  const endings: Array<
+    [string, (controls: ReturnType<typeof useInlineTextEdit>, el: HTMLElement) => void]
+  > = [
+    ["Studio closes the edit", (controls) => controls.commit()],
+    ["the frame ends it on blur", (_controls, el) => void el.dispatchEvent(new FocusEvent("blur"))],
+  ];
+
+  // fails without the fix: the save described the element over the port again and resolved it afresh.
+  it.each(endings)("saves from the selection the edit opened on when %s", async (_name, end) => {
+    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
+    const { saved, persist } = fileWrites();
+    const { controls } = wiredEditor(iframe, selection, persist);
+    act(() => void controls().start(selection.element, undefined, selection));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const opened = describes();
+    title.innerHTML = "Typed";
+    act(() => end(controls(), title));
+    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
+    expect(describes()).toBe(opened);
+  });
+
+  it("describes the element again when the edit opened on no selection", async () => {
+    const { title, iframe, selection, describes } = await sealedTitleCountingDescribes();
+    const { saved, persist } = fileWrites();
+    const { controls } = wiredEditor(iframe, selection, persist);
+    act(() => void controls().start(selection.element));
+    await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+    const opened = describes();
+    title.innerHTML = "Typed";
+    act(() => controls().commit());
+    await vi.waitFor(() => expect(saved).toContain("title=Typed"));
+    expect(describes()).toBeGreaterThan(opened);
+  });
+
+  // fails without the fix: the kept selection's text was from before the edit, so a cleared text saved empty.
+  it.each(["", " ", "<br>"])(
+    "saves no blank text %j, as an open preview refuses it",
+    async (blank) => {
+      const { title, iframe, selection } = await sealedTitleCountingDescribes();
+      const { saved, persist } = fileWrites();
+      const { controls, showToast } = wiredEditor(iframe, selection, persist);
+      act(() => void controls().start(selection.element, undefined, selection));
+      await vi.waitFor(() => expect(title.getAttribute("contenteditable")).toBe("true"));
+      title.innerHTML = blank;
+      act(() => controls().commit());
+      await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.any(String), "error"));
+      expect(saved).toEqual([]);
+    },
+  );
 });

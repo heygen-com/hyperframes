@@ -1,24 +1,60 @@
 import { PREVIEW_SEEK_HOLD_ATTR } from "../studioPreviewMark";
 import { isUnplayable, mediaSourceTimeAt } from "./media";
+import { freezesIfSoughtBeforeFirstPicture, hasKeptSeek } from "./mediaClock";
+import { currentSrcValue } from "./mediaSourceLookup";
+import { runtimeLoad } from "./runtimeLoad";
 import type { RuntimeMediaClip } from "./types";
 import { isVideoElement } from "./domRealm";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { applyNativeVideoLook } from "./nativeVideoLook";
 import {
+  type BorrowPicture,
   nativeSnapshotStyle,
   captureNativeVideoFrame,
   type PreparedPausedVideoFrames,
 } from "./pausedVideoFrames";
 
+function waitingForFirstPicture(el: HTMLMediaElement): boolean {
+  return (
+    hasKeptSeek(el) &&
+    el.readyState === el.HAVE_METADATA &&
+    el.networkState === el.NETWORK_IDLE &&
+    el.paused &&
+    !el.seeking &&
+    !el.error &&
+    el.isConnected
+  );
+}
+
 const HELD_VIDEO_ATTR = "data-hf-seek-video";
 const SEEK_CAP_MS = 5000;
-const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "error"] as const;
+const EVENTS = ["loadedmetadata", "loadeddata", "canplay", "seeked", "suspend", "error"] as const;
 
-/** Keep a displayed video in its layout slot while its decoder moves independently of the page. */
-function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
+const HELD_VIDEO_RULES = `[${HELD_VIDEO_ATTR}] { position: absolute !important; top: 0 !important; left: 0 !important; visibility: hidden !important; }`;
+const LAYER_OUTRANKING_THE_FILM_WHEN_FIRST = "hf-seek-hold";
+const HELD_VIDEO_CSS = `@layer ${LAYER_OUTRANKING_THE_FILM_WHEN_FIRST} { ${HELD_VIDEO_RULES} } ${HELD_VIDEO_RULES}`;
+
+function stopItsTransition(video: HTMLVideoElement): () => void {
+  const { style } = video;
+  const longhands = Array.from(style).filter((name) => name.startsWith("transition"));
+  const names = style.getPropertyValue("transition") ? ["transition"] : longhands;
+  const authored = names.map(
+    (name) => [name, style.getPropertyValue(name), style.getPropertyPriority(name)] as const,
+  );
+  style.setProperty("transition", "none", "important");
+  return () => {
+    style.removeProperty("transition");
+    for (const [name, value, priority] of authored) style.setProperty(name, value, priority);
+  };
+}
+
+/** A still takes the video's layout slot; the video stays rendered: WebKit seeks far slower under display: none. */
+function holdVideoFrame(video: HTMLVideoElement, borrow?: BorrowPicture): (() => void) | undefined {
   const css = nativeSnapshotStyle(video);
   if (!css) return;
-  const canvas = captureNativeVideoFrame(video);
+  const picture = borrow?.(video);
+  if (picture === null) return;
+  const canvas = picture ? picture.canvas : captureNativeVideoFrame(video);
   if (!canvas) return;
   for (const name of Array.from(css)) canvas.style.setProperty(name, css.getPropertyValue(name));
   applyNativeVideoLook(canvas, video, css.filter || "none");
@@ -27,23 +63,36 @@ function holdVideoFrame(video: HTMLVideoElement): (() => void) | undefined {
   canvas.style.setProperty("pointer-events", "none", "important");
   canvas.setAttribute("data-layout-ignore", "");
   canvas.setAttribute("aria-hidden", "true");
-  video.before(canvas);
+  if (!picture) video.before(canvas);
+  const giveTransitionBack = stopItsTransition(video);
   video.setAttribute(HELD_VIDEO_ATTR, "");
   return () => {
+    picture?.release();
     video.removeAttribute(HELD_VIDEO_ATTR);
+    void getComputedStyle(video).visibility;
+    giveTransitionBack();
+    if (picture) return;
     canvas.remove();
+    canvas.width = canvas.height = 0;
   };
 }
 
-function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
-  const restore = videos.map(holdVideoFrame);
-  const style = document.createElement("style");
-  style.textContent = `[${HELD_VIDEO_ATTR}] { display: none !important; }`;
-  if (restore.some(Boolean)) document.head.appendChild(style);
+let holdSheet: HTMLStyleElement | null = null;
+
+function keepHoldSheetFirstInHead(): void {
+  if (!holdSheet) {
+    holdSheet = document.createElement("style");
+    holdSheet.textContent = HELD_VIDEO_CSS;
+  }
+  if (document.head.firstElementChild !== holdSheet) document.head.prepend(holdSheet);
+}
+
+function holdVideoFrames(videos: HTMLVideoElement[], borrow?: BorrowPicture): () => void {
+  const restore = videos.map((video) => holdVideoFrame(video, borrow));
+  if (restore.some(Boolean)) keepHoldSheetFirstInHead();
   document.documentElement.setAttribute(PREVIEW_SEEK_HOLD_ATTR, "");
   return () => {
     for (const putBack of restore) putBack?.();
-    style.remove();
     document.documentElement.removeAttribute(PREVIEW_SEEK_HOLD_ATTR);
   };
 }
@@ -51,6 +100,7 @@ function holdVideoFrames(videos: HTMLVideoElement[]): () => void {
 type SeekHost = {
   clipsAt: (time: number) => RuntimeMediaClip[];
   videosToHold: () => HTMLVideoElement[];
+  borrowPicture?: BorrowPicture;
   scenesReadyAt: (time: number) => boolean;
   prepare: (clips: RuntimeMediaClip[], time: number) => void;
   commit: (time: number) => void;
@@ -64,6 +114,7 @@ type SeekHost = {
       time: number,
       signal: AbortSignal,
       settled?: boolean,
+      seekMode?: "drag" | "commit",
     ): Promise<PreparedPausedVideoFrames | null>;
     suspend?(): Promise<void> | undefined;
     prepareNative(): void;
@@ -77,6 +128,8 @@ export function createPreviewSeek(host: SeekHost) {
     time: number;
     native: boolean;
     settled: boolean;
+    seekMode: "drag" | "commit";
+    reloaded?: WeakMap<HTMLMediaElement, Set<string>>;
     deadline?: ReturnType<typeof wallSetTimeout>;
     decoderRelease?: Promise<void> | null;
     force: () => void;
@@ -132,7 +185,7 @@ export function createPreviewSeek(host: SeekHost) {
     const videos = host.videosToHold();
     const release = host.frames?.hold?.(videos);
     if (release) frameHolds.push(release);
-    releasePicture ??= holdVideoFrames(videos);
+    releasePicture ??= holdVideoFrames(videos, host.borrowPicture);
   };
   const cancel = (keepPicture = false) => {
     const request = pending ?? recovery;
@@ -253,9 +306,39 @@ export function createPreviewSeek(host: SeekHost) {
         request.force();
       }
     };
+    const wakeIdleVideos = (current: RuntimeMediaClip[]) => {
+      for (const { el } of current) {
+        if (!live()) return;
+        if (!waitingForFirstPicture(el) || host.frames?.skipped?.(el)) continue;
+        const source = currentSrcValue(el);
+        const reloaded = (request.reloaded ??= new WeakMap());
+        const sources = reloaded.get(el) ?? new Set<string>();
+        if (sources.has(source)) continue;
+        sources.add(source);
+        reloaded.set(el, sources);
+        runtimeLoad(el);
+      }
+    };
     const check = () => {
       if (preparing || !live()) return;
-      if (frame ? host.scenesReadyAt(time) : ready(host.clipsAt(time), time)) finish();
+      if (frame) {
+        if (host.scenesReadyAt(time)) finish();
+        return;
+      }
+      const current = host.clipsAt(time);
+      if (ready(current, time)) return finish();
+      wakeIdleVideos(current);
+    };
+    const retryPendingSeek = (clip: RuntimeMediaClip) => {
+      const { el } = clip;
+      if (!el.seeking || !freezesIfSoughtBeforeFirstPicture(el)) return;
+      const landed = () => {
+        if (el.seeking) return;
+        el.removeEventListener("seeked", landed);
+        if (!nativeReady(clip, time)) metadata();
+      };
+      el.addEventListener("seeked", landed);
+      listeners.push(() => el.removeEventListener("seeked", landed));
     };
     const native = () => {
       if (!live() || nativePhase) return;
@@ -264,7 +347,10 @@ export function createPreviewSeek(host: SeekHost) {
       frame?.release();
       frame = null;
       host.frames?.prepareNative();
-      host.prepare(host.clipsAt(time), time);
+      if (!live()) return;
+      const current = host.clipsAt(time);
+      current.forEach(retryPendingSeek);
+      host.prepare(current, time);
       preparing = false;
       check();
     };
@@ -311,7 +397,7 @@ export function createPreviewSeek(host: SeekHost) {
     if (request.native) afterDecoderRelease(request, native);
     else if (recovery !== request && host.frames && needsPreparation(request.native)) {
       void host.frames
-        .prepare(clips, time, controller.signal, request.settled)
+        .prepare(clips, time, controller.signal, request.settled, request.seekMode)
         .then((decoded) => {
           if (!live() || controller.signal.aborted) {
             decoded?.release();
@@ -339,9 +425,18 @@ export function createPreviewSeek(host: SeekHost) {
     }
     return request.done;
   };
-  const seek = (time: number, native = false, settled = false): Promise<void> | void => {
-    if (recovery) cancel(true);
-    if (pending && (pending.native !== native || pending.settled !== settled)) cancel(true);
+  const matchesPending = (native: boolean, settled: boolean, seekMode: "drag" | "commit") =>
+    pending !== null &&
+    pending.native === native &&
+    pending.settled === settled &&
+    pending.seekMode === seekMode;
+  const seek = (
+    time: number,
+    native = false,
+    settled = false,
+    seekMode: "drag" | "commit" = "commit",
+  ): Promise<void> | void => {
+    if (recovery || (pending && !matchesPending(native, settled, seekMode))) cancel(true);
     if (pending) return retarget(time);
     if (!needsPreparation(native) && ready(host.clipsAt(time), time)) {
       releaseHeldPicture();
@@ -353,7 +448,7 @@ export function createPreviewSeek(host: SeekHost) {
     const done = new Promise<void>((settle) => {
       resolve = settle;
     });
-    const request = { time, native, settled, done, resolve, force: () => {} };
+    const request = { time, native, settled, seekMode, done, resolve, force: () => {} };
     pending = request;
     // Refreshing a run must not restart the wall-clock budget for Play.
     if (native) pending.deadline = wallSetTimeout(() => request.force(), SEEK_CAP_MS * 2);

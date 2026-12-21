@@ -2,6 +2,8 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Worker } from "node:worker_threads";
+import { STUDIO_PREVIEW_PAGE_DEADLINE_MS } from "@hyperframes/core/studio-preview-mark";
+import type { ParsedGsap } from "@hyperframes/parsers";
 
 export interface BuildJob {
   kind: "build";
@@ -33,6 +35,7 @@ export interface BaseJob {
   kind: "base";
   html: string;
   projectId: string;
+  projectDir: string;
   runtimeUrl: string;
 }
 
@@ -49,24 +52,39 @@ export interface CompositionsJob {
   keptBackForPageInProgressMs: number;
 }
 
-export type SubCompositionJob = BuildJob | BaseJob | FinishJob | PartsJob | CompositionsJob;
+export interface GsapParseJob {
+  kind: "gsap";
+  html: string;
+}
+
+export type SubCompositionJob =
+  | BuildJob
+  | BaseJob
+  | FinishJob
+  | PartsJob
+  | CompositionsJob
+  | GsapParseJob;
 type Result<J> = J extends BuildJob
   ? { html: string; references: string[] } | { refused: string } | null
   : J extends BaseJob
     ? { html: string; references: string[] }
     : J extends CompositionsJob
       ? { compositions: string[]; unchecked: number }
-      : string;
+      : J extends GsapParseJob
+        ? ParsedGsap
+        : string;
 
 export class SubCompositionDeadlineError extends Error {
-  constructor(compPath: string) {
+  readonly queued: boolean;
+  constructor(compPath: string, queued = false) {
     super(`${compPath} took too long to build`);
     this.name = "SubCompositionDeadlineError";
+    this.queued = queued;
   }
 }
 
 export const SUB_COMPOSITION_DEADLINE_MS = 30_000;
-export const ROOT_PREVIEW_DEADLINE_MS = 120_000;
+export const ROOT_PREVIEW_DEADLINE_MS = STUDIO_PREVIEW_PAGE_DEADLINE_MS;
 
 interface Pending {
   job: SubCompositionJob;
@@ -152,6 +170,12 @@ function replace(from: Worker, failed?: Error): void {
   handOverNext();
 }
 
+export function warmSubCompositionWorker(): void {
+  if (worker) return;
+  worker = startWorker();
+  holdHostWhileBusy();
+}
+
 /** `job` on the build worker, refused past `deadline` (performance.now() time). Only the running job's deadline ends
  * the worker; a queued job past its own is dropped. @param compPath names the page in the refusal */
 export function runOffThread<J extends SubCompositionJob>(
@@ -165,7 +189,7 @@ export function runOffThread<J extends SubCompositionJob>(
       () => {
         const wasRunning = running === id;
         untrack(id);
-        reject(new SubCompositionDeadlineError(compPath));
+        reject(new SubCompositionDeadlineError(compPath, !wasRunning));
         if (wasRunning && worker) replace(worker);
       },
       Math.max(0, deadline - performance.now()),

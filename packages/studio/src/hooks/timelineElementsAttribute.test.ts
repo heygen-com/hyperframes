@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { configurable: true, value: true });
 import type { TimelineElement } from "../player";
@@ -29,6 +29,10 @@ const clip = (id: string, sourceFile?: string): TimelineElement => ({
 });
 
 describe("useSetElementsAttribute", () => {
+  beforeEach(() => {
+    saved.inputs.length = 0;
+  });
+
   it("writes every clip's attribute in one history entry, one builder per file", async () => {
     const showToast = vi.fn();
     let write: ReturnType<typeof useSetElementsAttribute> | null = null;

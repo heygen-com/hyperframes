@@ -19,12 +19,14 @@ import type { RunAddResult } from "./add.js";
 import addCommand, {
   AddError,
   buildSnippet,
+  componentMount,
   compositionRootId,
   describeInstallFailure,
   parseVariableValues,
   remapTarget,
   runAdd,
   tagAddJson,
+  timelineIntegrationLines,
 } from "./add.js";
 import { DEFAULT_REGISTRY_URL } from "../registry/index.js";
 import { stagePublishFiles } from "../utils/publishProject.js";
@@ -271,6 +273,36 @@ function writeRegistryConfig(
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
+describe("timelineIntegrationLines", () => {
+  it("reads the lines between the note heading and the comment end", () => {
+    const html = [
+      "<!--",
+      "  Timeline integration: add these",
+      '  tl.from(".card", { y: 40 }, 0);',
+      "",
+      '  tl.to(".card", { opacity: 0 }, 2);',
+      "-->",
+      '<div class="card"></div>',
+    ].join("\n");
+    expect(timelineIntegrationLines(html)).toEqual([
+      'tl.from(".card", { y: 40 }, 0);',
+      'tl.to(".card", { opacity: 0 }, 2);',
+    ]);
+  });
+
+  it("finds no lines when the note is never closed", () => {
+    expect(timelineIntegrationLines("<!-- Timeline integration:\n tl.to(a, {});")).toEqual([]);
+    expect(timelineIntegrationLines("<!-- Timeline integration: no newline")).toEqual([]);
+    expect(timelineIntegrationLines("<div></div>")).toEqual([]);
+  });
+
+  it("reads a file of many unclosed note headings in one pass", () => {
+    const html = "Timeline integration: x\n".repeat(200_000);
+    expect(html.length).toBeGreaterThan(4_000_000);
+    expect(timelineIntegrationLines(html)).toEqual([]);
+  });
+});
+
 describe("add command pure helpers", () => {
   describe("remapTarget", () => {
     const PATHS = { blocks: "src/scenes", components: "src/fx" };
@@ -342,8 +374,36 @@ describe("add command pure helpers", () => {
 
     it("emits a paste hint for components", () => {
       const snip = buildSnippet(COMPONENT_ITEM, "src/fx/my-component/my-component.html");
-      expect(snip).toContain("paste from");
+      expect(snip).toContain("paste the markup, <style> and <script> from");
       expect(snip).toContain("my-component.html");
+    });
+
+    it("mounts a sub-composition component by its root id and length", () => {
+      const html = `<!doctype html><html data-composition-id="cursor" data-composition-duration="4.8"><body><template><div id="root" data-composition-id="cursor" data-duration="4.8"></div></template></body></html>`;
+      expect(componentMount(html)).toEqual({ id: "cursor", duration: "4.8" });
+      expect(
+        buildSnippet(COMPONENT_ITEM, "compositions/components/cursor.html", null, undefined, html),
+      ).toBe(
+        '<div id="cursor" data-composition-id="cursor" data-composition-src="compositions/components/cursor.html" data-duration="4.8"></div>',
+      );
+    });
+
+    it("gives a paste component's timeline recipe from its integration note", () => {
+      const html = `<div class="pop"></div><style>.pop{}</style>\n<!--\n  Timeline integration:\n  tl.from('.pop', { scale: 0 }, 0.2);\n  tl.to('.pop', { y: 4 }, 0.6);\n-->\n`;
+      expect(componentMount(html)).toBeNull();
+      const snip = buildSnippet(
+        COMPONENT_ITEM,
+        "compositions/components/pop.html",
+        null,
+        undefined,
+        html,
+      );
+      expect(snip.split("\n")).toEqual([
+        "<!-- paste the markup, <style> and <script> from compositions/components/pop.html into your composition, then add to your GSAP timeline:",
+        "  tl.from('.pop', { scale: 0 }, 0.2);",
+        "  tl.to('.pop', { y: 4 }, 0.6);",
+        "-->",
+      ]);
     });
 
     it("returns empty string for examples", () => {

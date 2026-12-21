@@ -16,17 +16,17 @@ beforeEach(() => {
 });
 afterEach(() => {
   for (const session of sessions.splice(0)) session.destroy();
-  document.body.innerHTML = "";
   vi.restoreAllMocks();
+  document.body.innerHTML = "";
 });
 
-function fixture() {
+function fixture(root: HTMLElement = document.body) {
   const session = createPausedVideoFrames();
   sessions.push(session);
   const video = document.createElement("video");
   video.src = "/original.webm";
   video.style.cssText = "position:absolute;width:64px;height:36px;transform:translateX(10px)";
-  document.body.append(video);
+  root.append(video);
   Object.defineProperty(video, "videoWidth", { value: 64 });
   Object.defineProperty(video, "videoHeight", { value: 36 });
   const release = vi.fn();
@@ -356,11 +356,13 @@ it("draws a held picture through a VideoFrame closed after the draw, else from t
 
 // fails without the fix: seeking a film of 16 1080p videos, Safari never came back from making a VideoFrame of a
 // video it had just paused. The frame route is for Chromium's image cache, which WebKit does not have.
-it("draws a held picture from the video itself in WebKit, making no VideoFrame", () => {
+it("holds readable WebKit pictures without VideoFrame and leaves empty or unreadable ones native", () => {
   const draws: unknown[] = [];
   let framesMade = 0;
+  const getImageData = vi.fn(() => ({ data: [0, 0, 0, 255] }));
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({
     drawImage: (source: unknown) => draws.push(source),
+    getImageData,
   } as unknown as CanvasRenderingContext2D);
   const video = document.createElement("video");
   Object.defineProperty(video, "videoWidth", { value: 64 });
@@ -378,5 +380,47 @@ it("draws a held picture from the video itself in WebKit, making no VideoFrame",
   expect(captureNativeVideoFrame(video)?.width).toBe(64);
   expect(framesMade).toBe(0);
   expect(draws).toEqual([video]);
+  getImageData.mockReturnValueOnce({ data: [0, 0, 0, 0] });
+  expect(captureNativeVideoFrame(video)).toBeNull();
+  getImageData.mockImplementationOnce(() => {
+    throw new DOMException("Cross-origin video", "SecurityError");
+  });
+  expect(captureNativeVideoFrame(video)).toBeNull();
+  vi.stubGlobal("origin", window.location.origin);
+  let source = `${window.location.origin}/clip.mp4`;
+  Object.defineProperty(video, "currentSrc", { get: () => source });
+  expect(captureNativeVideoFrame(video)).not.toBeNull();
+  source = "https://example.org/movie.mp4";
+  expect(captureNativeVideoFrame(video)).toBeNull();
+  expect(draws).toHaveLength(4);
+  video.crossOrigin = "anonymous";
+  expect(captureNativeVideoFrame(video)).not.toBeNull();
   vi.unstubAllGlobals();
+});
+
+// fails without the fix: createPausedVideoFrames passed document.body directly to
+// MutationObserver.observe, throwing TypeError when a document has no body yet.
+it("starts without throwing when document.body is null and still watches documentElement", async () => {
+  vi.spyOn(document, "body", "get").mockReturnValue(null as unknown as HTMLElement);
+  const { session, video, request } = fixture(document.documentElement);
+  const batch = await session.prepare(request, new AbortController().signal);
+  expect(batch!.present()).toBe(true);
+  batch!.refresh();
+  expect(getPausedVideoFrame(video)).not.toBeNull();
+  video.src = "/changed.webm";
+  await Promise.resolve();
+  expect(getPausedVideoFrame(video)).toBeNull();
+  video.remove();
+});
+
+// fails without the fix: presenting a paused frame called document.head.append(style)
+// unconditionally, throwing TypeError when document.head is null.
+it("falls back to documentElement when document.head is null on present", async () => {
+  vi.spyOn(document, "head", "get").mockReturnValue(null as unknown as HTMLHeadElement);
+  const { session, video, request } = fixture();
+  const batch = await session.prepare(request, new AbortController().signal);
+  expect(batch!.present()).toBe(true);
+  expect(getPausedVideoFrame(video)).not.toBeNull();
+  session.clear();
+  expect(getPausedVideoFrame(video)).toBeNull();
 });

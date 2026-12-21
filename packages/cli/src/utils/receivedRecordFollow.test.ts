@@ -82,6 +82,20 @@ describe("following a rename in the received-files record", () => {
     expect(listed(dir)).toEqual(["opening.html"]);
   });
 
+  it("keeps a refused move's new line when another move put received content there", async () => {
+    const dir = project(["intro.html", "clip.png"]);
+    const toOpening = (from: string) =>
+      plannedReceivedChange(dir, join(dir, from), join(dir, "opening.html")).then(
+        recordReceivedArrivals,
+      );
+    const refused = await toOpening("clip.png");
+    const done = await toOpening("intro.html");
+    renameSync(join(dir, "intro.html"), join(dir, "opening.html"));
+    await dropReceivedLeavers(done);
+    await dropReceivedArrivals(refused);
+    expect(listed(dir)).toContain("opening.html");
+  });
+
   it("takes back the new line of a refused rename when the file did not move", async () => {
     const dir = project(["intro.html"]);
     const change = await plannedReceivedChange(

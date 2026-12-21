@@ -1,4 +1,4 @@
-// fallow-ignore-file code-duplication
+import { setRuntimeVolume } from "./runtimeVolume";
 import { describe, it, expect, vi, afterEach, onTestFinished } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import {
@@ -92,6 +92,12 @@ describe("readElementPlaybackStart fallback", () => {
     el.setAttribute("data-media-start", media);
     expect(readElementPlaybackStart(el)).toBe(expected);
   });
+});
+
+// Seeks and starts in any test feed module-wide state the next test reads, in whatever order tests run.
+afterEach(() => {
+  resetSeekDispatchState();
+  resetVideoStartLatency();
 });
 
 describe("refreshRuntimeMediaCache", () => {
@@ -413,6 +419,54 @@ describe("syncRuntimeMedia", () => {
     document.body.innerHTML = "";
   });
 
+  describe("on iPhone, before a video has a picture", () => {
+    function unpicturedClip(overrides: Partial<RuntimeMediaClip>) {
+      vi.stubGlobal("navigator", {
+        userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15",
+        maxTouchPoints: 0,
+      });
+      onTestFinished(() => void vi.unstubAllGlobals());
+      const clip = createMockClip(overrides);
+      Object.defineProperty(clip.el, "readyState", { value: 1, writable: true });
+      const load = vi.spyOn(clip.el, "load").mockImplementation(() => {});
+      const sync = (timeSeconds: number, playing: boolean) =>
+        syncRuntimeMedia({ clips: [clip], timeSeconds, playing, playbackRate: 1 });
+      const getsPicture = () => {
+        (clip.el as { readyState: number }).readyState = 2;
+        clip.el.dispatchEvent(new Event("loadeddata"));
+      };
+      return { el: clip.el, load, sync, getsPicture };
+    }
+
+    it("sends a trimmed video to its in-point once it has a picture, without loading it again", () => {
+      const { el, load, sync, getsPicture } = unpicturedClip({ mediaStart: 3 });
+      sync(0, true);
+      expect(el.currentTime).toBe(0);
+      expect(load).not.toHaveBeenCalled();
+      getsPicture();
+      expect(el.currentTime).toBe(mediaElementTime(3));
+    });
+
+    it("sends it to where the playhead is by then, also back at the start", () => {
+      const { el, sync, getsPicture } = unpicturedClip({});
+      sync(5, false);
+      sync(0, false);
+      getsPicture();
+      expect(el.currentTime).toBe(mediaElementTime(0));
+    });
+
+    it("does not move a video that is about to be due", () => {
+      const { el, sync, getsPicture } = unpicturedClip({ start: 5, end: 15, mediaStart: 3 });
+      Object.defineProperty(el, "buffered", {
+        value: { length: 1, start: () => 0, end: () => 12 },
+      });
+      sync(4, true);
+      expect(el.currentTime).toBe(0);
+      getsPicture();
+      expect(el.currentTime).toBe(mediaElementTime(3));
+    });
+  });
+
   it("seeks a clip whose start is a float sum to its first frame, never before it", () => {
     const clip = createMockClip({ start: 19.8 + 0.1, end: 25 });
     Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });
@@ -559,6 +613,27 @@ describe("syncRuntimeMedia", () => {
       expect(at(11.5)).toBeCloseTo(0.4, 5); // halfway through the 1 s fade-out
       expect(at(11.9)).toBeCloseTo(0.08, 5); // almost at the clip's end
     });
+
+    it.each([1, 0.4, 0])(
+      "leaves gain %s intact for the export timeline probe during a fade",
+      (volume) => {
+        vi.stubGlobal("window", { __HF_EXPORT_RENDER_SEEK_CONFIG: { fps: 30 } });
+        onTestFinished(() => vi.unstubAllGlobals());
+        const clip = createMockClip({ start: 0, end: 4, duration: 4 });
+        clip.el.volume = volume;
+        clip.fades = { fadeIn: 0.03, fadeOut: 0.03 };
+        const onElementVolume = vi.fn();
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds: 0,
+          playing: false,
+          playbackRate: 1,
+          onElementVolume,
+        });
+        expect(onElementVolume.mock.lastCall?.[1]).toBe(0);
+        expect(clip.el.volume).toBe(volume);
+      },
+    );
 
     it("also hands a transport the level without the fade, so one that books fades on its own clock does not fade twice", () => {
       const clip = createMockClip({ start: 2, end: 12, duration: 10, volume: 0.8 });
@@ -791,8 +866,6 @@ describe("syncRuntimeMedia", () => {
   });
 
   describe("video seek completion", () => {
-    afterEach(() => resetSeekDispatchState());
-
     function seekColdVideo(): RuntimeMediaClip {
       const clip = createMockClip({ start: 7.1, end: 18.24 });
       Object.defineProperty(clip.el, "seeking", { value: true, configurable: true });
@@ -1700,6 +1773,59 @@ describe("syncRuntimeMedia", () => {
     expect(onElementVolume.mock.calls.at(-1)).toEqual([clip.el, 0.4, 0.8, 1]);
   });
 
+  describe("a script's volume write on an element preview plays through Web Audio", () => {
+    const tick = (clip: RuntimeMediaClip, routed: boolean) =>
+      syncRuntimeMedia({
+        clips: [clip],
+        timeSeconds: 1,
+        playing: true,
+        playbackRate: 1,
+        isWebAudioRouted: () => routed,
+      });
+    const warnings = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    // Fails without the fix: the routed element ignored the script's volume and nothing said so.
+    it("is named once on a routed element", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      clip.el.id = "music";
+      tick(clip, true);
+      for (const volume of [0.3, 0.6]) {
+        clip.el.volume = volume;
+        tick(clip, true);
+      }
+      expect(warn.mock.calls).toEqual([
+        [
+          "[hyperframes] a script changed the volume of #music; preview plays it through Web Audio and ignores that",
+        ],
+      ]);
+      warn.mockRestore();
+    });
+
+    it("stays silent when the runtime itself wrote the volume, as scrubbing and the volume control do", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, true);
+      for (const volume of [0.2, 0.9]) {
+        setRuntimeVolume(clip.el, volume);
+        tick(clip, true);
+      }
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+
+    it("stays silent on an element that is not routed, which follows the script", () => {
+      const warn = warnings();
+      const clip = createMockClip({ start: 0, end: 10 });
+      tick(clip, false);
+      clip.el.volume = 0.3;
+      tick(clip, false);
+      expect(clip.el.volume).toBeCloseTo(0.3, 5);
+      expect(warn).not.toHaveBeenCalled();
+      warn.mockRestore();
+    });
+  });
+
   it("does not mistake routed upstream unity for an authored volume change", () => {
     const clip = createMockClip({ start: 0, end: 10, volume: 0.8 });
     clip.el.volume = 1;
@@ -2174,12 +2300,15 @@ describe("syncRuntimeMedia", () => {
       const muted = createMockClip({ start: 20, end: 30 }).el;
       const sounding = createMockClip({ start: 0, end: 10 }).el;
       const order: string[] = [];
-      idle.play = vi.fn(() => (order.push("play"), Promise.resolve()));
+      idle.play = vi.fn(() => {
+        order.push(idle.hasAttribute("playsinline") ? "play in page" : "play");
+        return Promise.resolve();
+      });
       idle.pause = vi.fn(() => void order.push("pause"));
       muted.setAttribute("muted", "");
       Object.defineProperty(sounding, "paused", { value: false });
       primeMediaForLaterStarts([idle, muted, sounding]);
-      expect(order).toEqual(["play", "pause"]);
+      expect(order).toEqual(["play in page", "pause"]);
       expect(muted.play).not.toHaveBeenCalled();
       expect(sounding.pause).not.toHaveBeenCalled();
     });
@@ -2501,8 +2630,6 @@ describe("syncRuntimeMedia", () => {
     });
 
     describe("start latency", () => {
-      afterEach(() => resetVideoStartLatency());
-
       // Plays `clip` at `playAt`, then has its element `lag` s behind the playhead at `sampleAt`.
       const startWithLag = (
         clip: RuntimeMediaClip,

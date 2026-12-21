@@ -46,6 +46,10 @@ interface NodeLike {
   readonly localName?: unknown;
 }
 
+export function isDomNode(value: unknown): value is Node {
+  return value != null && typeof (value as NodeLike).nodeType === "number";
+}
+
 /** Any element node, from any realm (HTML, SVG, MathML). Mirrors `instanceof Element`. */
 export function isElementNode(value: unknown): value is Element {
   return value != null && (value as NodeLike).nodeType === 1;
@@ -119,5 +123,14 @@ export function isStylableElement(value: unknown): value is StylableElement {
     isElementNode(value) &&
     ((value as NodeLike).namespaceURI === XHTML_NS ||
       (value as NodeLike).namespaceURI === "http://www.w3.org/2000/svg")
+  );
+}
+
+export function isSvgGraphicsElement(el: unknown): el is SVGGraphicsElement {
+  return (
+    isElementNode(el) &&
+    el.namespaceURI === "http://www.w3.org/2000/svg" &&
+    "getScreenCTM" in el &&
+    "getBBox" in el
   );
 }

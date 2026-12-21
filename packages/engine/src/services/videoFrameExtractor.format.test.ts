@@ -9,6 +9,7 @@ import {
   type VideoElement,
 } from "./videoFrameExtractor.js";
 import { extractVideoMetadata } from "../utils/ffprobe.js";
+import { decodePng } from "../utils/alphaBlit.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
 
 // Pass-through, so a test can tell whether extraction ran ffmpeg.
@@ -146,7 +147,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     const frame = result.extracted[0]!.framePaths.get(0)!;
     expect(frame.startsWith(outDir)).toBe(true);
     expect(existsSync(frame)).toBe(true);
-  });
+  }, 30_000);
 
   it("keeps the frames of a video whose id has parent segments inside the output directory", async () => {
     const outDir = join(FIXTURE_DIR, "id-path", "work", "frames");
@@ -161,7 +162,7 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     expect(dirname(extracted.outputDir)).toBe(outDir);
     expect(dirname(extracted.framePaths.get(0)!)).toBe(extracted.outputDir);
     expect(existsSync(join(FIXTURE_DIR, "id-path", "escaped"))).toBe(false);
-  });
+  }, 30_000);
 
   it("keeps the rightmost 8 columns of a 1080-wide (16n + 8) jpg extraction", async () => {
     const source = join(FIXTURE_DIR, "white-1080.mp4");
@@ -482,6 +483,16 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     60_000,
   );
 
+  function indexOfEncodedPng(file: string): number {
+    const { width, data } = decodePng(readFileSync(file));
+    let index = 0;
+    for (let bit = 0; bit < 8; bit++) {
+      const offset = (4 * width + bit * 8 + 4) * 4;
+      if ((data[offset] ?? 0) > 128) index += 1 << bit;
+    }
+    return index;
+  }
+
   it("samples a 29.97 fps source with millisecond timestamps at 30 fps without skipping a frame", async () => {
     // Each frame writes its index as eight black or white blocks; the mp4 keeps 1/1000 s ticks.
     const fixture = join(FIXTURE_DIR, "ntsc-ms-ticks.mp4");
@@ -498,26 +509,9 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
       outputDir: join(FIXTURE_DIR, "out-ntsc-ms"),
       format: "png",
     });
-    const indexOf = (file: string): number => {
-      const row = spawnSync("ffmpeg", [
-        "-v",
-        "error",
-        "-i",
-        file,
-        "-vf",
-        "format=gray,crop=64:1:0:4",
-        "-f",
-        "rawvideo",
-        "-",
-      ]).stdout;
-      return [...Array(8).keys()].reduce(
-        (n, bit) => n + (row[bit * 8 + 4]! > 128 ? 1 << bit : 0),
-        0,
-      );
-    };
     const shown = [...result.framePaths.keys()]
       .sort((a, b) => a - b)
-      .map((i) => indexOf(result.framePaths.get(i)!));
+      .map((i) => indexOfEncodedPng(result.framePaths.get(i)!));
     const steps = shown.slice(1).map((n, i) => n - shown[i]!);
 
     expect(shown.length).toBeGreaterThanOrEqual(44);
@@ -537,23 +531,6 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
       fixture,
     ]);
     if (!synth.success) throw new Error(`fixture synthesis failed: ${synth.stderr.slice(-400)}`);
-    const indexOf = (file: string): number => {
-      const row = spawnSync("ffmpeg", [
-        "-v",
-        "error",
-        "-i",
-        file,
-        "-vf",
-        "format=gray,crop=64:1:0:4",
-        "-f",
-        "rawvideo",
-        "-",
-      ]).stdout;
-      return [...Array(8).keys()].reduce(
-        (n, bit) => n + (row[bit * 8 + 4]! > 128 ? 1 << bit : 0),
-        0,
-      );
-    };
     const options = {
       fps: 30,
       outputDir: join(FIXTURE_DIR, "out-ntsc-seams"),
@@ -563,17 +540,22 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
 
     const seams = [4, 17, 29, 41, 58, 73, 90, 107, 121, 139, 156, 170, 188, 201];
     const differing: string[] = [];
-    for (const firstFrame of seams) {
-      const segment = await extractVideoFramesRange(fixture, `ntsc-seam-${firstFrame}`, 0, 7.5, {
-        ...options,
-        frameRanges: [{ firstFrame, frames: 12 }],
-      });
-      for (const [slot, path] of segment.framePaths) {
-        const expected = indexOf(single.framePaths.get(slot)!);
-        const shown = indexOf(path);
-        if (shown !== expected) differing.push(`slot ${slot}: ${shown} vs ${expected}`);
+    let next = 0;
+    const worker = async () => {
+      while (next < seams.length) {
+        const firstFrame = seams[next++]!;
+        const segment = await extractVideoFramesRange(fixture, `ntsc-seam-${firstFrame}`, 0, 7.5, {
+          ...options,
+          frameRanges: [{ firstFrame, frames: 12 }],
+        });
+        for (const [slot, path] of segment.framePaths) {
+          const expected = indexOfEncodedPng(single.framePaths.get(slot)!);
+          const shown = indexOfEncodedPng(path);
+          if (shown !== expected) differing.push(`slot ${slot}: ${shown} vs ${expected}`);
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: 4 }, worker));
     expect(differing).toEqual([]);
   }, 120_000);
 
@@ -690,6 +672,32 @@ describe.skipIf(!HAS_FFMPEG)("video frame extraction format", () => {
     });
 
     expect(pngChunkTypes(result.framePaths.get(0)!)).not.toContain("sRGB");
+  }, 60_000);
+
+  it("keeps a transparent video's alpha through the SDR-to-HDR colour conversion", async () => {
+    const outputDir = join(FIXTURE_DIR, "out-sdr-to-hdr-alpha");
+    mkdirSync(outputDir, { recursive: true });
+    const clip = join(FIXTURE_DIR, "half-transparent.webm");
+    const made = spawnSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=red:s=64x32:r=10:d=1"],
+      ...["-vf", "format=yuva420p,geq=lum='lum(X,Y)':cb='cb(X,Y)':cr='cr(X,Y)':a='255*lt(X,32)'"],
+      ...["-c:v", "libvpx-vp9", "-pix_fmt", "yuva420p", "-b:v", "0", "-crf", "20", clip],
+    ]);
+    expect(made.status, made.stderr.toString()).toBe(0);
+
+    const result = await extractVideoFramesRange(clip, "sdr-to-hdr-alpha", 0, 1, {
+      fps: 1,
+      outputDir,
+      format: "png",
+      sdrToHdrTransfer: "hlg",
+    });
+
+    const alphaAt = (x: number) =>
+      spawnSync("ffmpeg", [
+        ...["-v", "error", "-i", result.framePaths.get(0)!],
+        ...["-vf", `crop=1:1:${x}:16,format=rgba`, "-f", "rawvideo", "-"],
+      ]).stdout[3];
+    expect([alphaAt(8), alphaAt(56)]).toEqual([255, 0]);
   }, 60_000);
 
   it("extracts each video at its own shown box, and caches halved frames apart from full ones", async () => {

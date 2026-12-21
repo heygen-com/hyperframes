@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { PreviewReadOnlyProvider } from "../components/editor/previewReadOnlyContext";
 import { useInlineTextEdit, type InlineTextEditControls } from "./useInlineTextEdit";
 import { applyUndoRestoreToPreview } from "../utils/gsapUndoRestore";
+import { currentStudioEditIds } from "../utils/studioPendingEdits";
 import { usePlayerStore } from "../player/store/playerStore";
+import { claimIdsSeenByFlush, UUID_PATTERN } from "../utils/trackedClaim.testUtils";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -90,6 +92,23 @@ describe("useInlineTextEdit", () => {
 
     expect(selection.toString()).toBe("");
     act(() => root.unmount());
+  });
+
+  it("commits an edited text under the id the flush names", async () => {
+    const element = heading("Hello");
+    const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+      const onCommit = vi.fn(async () => {
+        const editIds = currentStudioEditIds();
+        if (!editIds) throw new Error("the commit ran outside an open edit");
+        await recordEdit({ label: "Edit text", files: {}, editIds });
+      });
+      const { controls } = mount(onCommit);
+      act(() => void controls().start(element));
+      element.textContent = "Hello world";
+      act(() => controls().commit());
+    });
+    expect(claimed).toEqual([expect.stringMatching(UUID_PATTERN)]);
+    expect(flushed).toContain(claimed[0]);
   });
 
   it("leaves a selection outside the edited element alone", () => {
@@ -359,6 +378,38 @@ describe("useInlineTextEdit", () => {
       expect(controls().session).not.toBeNull();
       act(() => root.unmount());
     });
+
+    // Mid-composition the key finishes or cancels the IME's text (a Japanese conversion, a Korean
+    // syllable), so the edit stays open; Safari only marks that keydown with keyCode 229.
+    it.each([
+      { key: "Enter", isComposing: true, keyCode: 13 },
+      { key: "Escape", isComposing: true, keyCode: 27 },
+      { key: "Enter", isComposing: false, keyCode: 229 },
+    ])(
+      "leaves $key to an IME that is composing (keyCode $keyCode)",
+      ({ key, isComposing, keyCode }) => {
+        const element = heading();
+        const { controls, root, onCommit } = mount();
+        act(() => {
+          controls().start(element);
+        });
+
+        act(() => {
+          const event = new KeyboardEvent("keydown", { key, isComposing, bubbles: true });
+          Object.defineProperty(event, "keyCode", { value: keyCode });
+          element.dispatchEvent(event);
+        });
+
+        expect(onCommit).not.toHaveBeenCalled();
+        expect(controls().session).not.toBeNull();
+        element.textContent = "Renamed";
+        press(element, "Enter");
+        expect(onCommit.mock.calls).toEqual([
+          [{ element, html: "Renamed", previousHtml: "Motion Playground" }],
+        ]);
+        act(() => root.unmount());
+      },
+    );
 
     it("commits on Escape", () => {
       const element = heading("Original");

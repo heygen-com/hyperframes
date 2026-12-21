@@ -2,15 +2,14 @@
 // executeGsapMutationRecast and executeGsapMutationAcorn are intentionally
 // parallel — two writers, same switch-case interface. Structural duplication
 // is load-bearing (both paths must remain testable in isolation).
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import type { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
   closeSync,
   existsSync,
-  lstatSync,
   openSync,
   readFileSync,
-  readlinkSync,
   unlinkSync,
   rmSync,
   statSync,
@@ -20,9 +19,11 @@ import {
   realpathSync,
   type Dirent,
 } from "node:fs";
+import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/promises";
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
+import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
@@ -42,7 +43,19 @@ import {
   resolveWithinProject,
   resolveWritableWithinProject,
   walkDir,
+  walkDirAsync,
 } from "../helpers/safePath.js";
+import {
+  folderGoneOff,
+  isSafePathOff,
+  resolveWithinProjectOff,
+  statOrNull,
+} from "../helpers/projectDisk.js";
+import {
+  runOffThread,
+  SUB_COMPOSITION_DEADLINE_MS,
+  SubCompositionDeadlineError,
+} from "../helpers/subCompositionBuild.js";
 import { backupPathForResponse, snapshotBeforeWrite } from "../helpers/backupJournal.js";
 import { projectDirMissing } from "../helpers/projectDirMissing.js";
 import {
@@ -89,7 +102,6 @@ import {
   dedupePositionWritesInScript,
   syncPositionHoldsBeforeKeyframes,
   trimTrailingKeyframeSpans,
-  clipQueryRoot,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import {
   removeElementFromHtml,
@@ -108,6 +120,10 @@ import {
 } from "../helpers/sourceMutation.js";
 import { ensureStudioFontFaceCss, isStudioFontFaceCss } from "../helpers/studioFontFace.js";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
+import {
+  collectExternalCompositionReferences,
+  type HoldsCompositionRootOptions,
+} from "@hyperframes/parsers/sub-composition-validity";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import {
   CompositionInsertionError,
@@ -115,7 +131,8 @@ import {
 } from "../helpers/compositionInsertion.js";
 import { resolveGsapWriter } from "./gsapMutationCapabilities.js";
 import { requestSubPath } from "../helpers/requestSubPath.js";
-import { canNameFiles, referenceRewriter, referenceSyntax } from "../helpers/fileReferences.js";
+import { savesUnderItsOwnName, uploadedFileName } from "../helpers/uploadedFileName.js";
+import { canNameFiles, renameRewriter } from "../helpers/fileReferences.js";
 import {
   hasCompositionOutsideTemplates,
   insertBeforeCloseTag,
@@ -181,19 +198,22 @@ interface ResolvedGsapFile {
  * instead of a path-traversal-shaped "forbidden" for a case that scans as
  * broken plumbing, not an attack.
  */
-function isDanglingSymlinkInProject(projectDir: string, lexicalPath: string): boolean {
-  if (!isSafePath(projectDir, dirname(lexicalPath))) return false;
+async function isDanglingSymlinkInProjectOff(
+  projectDir: string,
+  lexicalPath: string,
+): Promise<boolean> {
+  if (!(await isSafePathOff(projectDir, dirname(lexicalPath)))) return false;
   let stats;
   try {
-    stats = lstatSync(lexicalPath);
+    stats = await lstat(lexicalPath);
   } catch {
     return false;
   }
   if (!stats.isSymbolicLink()) return false;
-  const target = resolve(dirname(lexicalPath), readlinkSync(lexicalPath));
-  if (!isSafePath(projectDir, target)) return false;
+  const target = resolve(dirname(lexicalPath), await readlink(lexicalPath));
+  if (!(await isSafePathOff(projectDir, target))) return false;
   try {
-    statSync(lexicalPath);
+    await stat(lexicalPath);
     return false;
   } catch {
     return true;
@@ -221,7 +241,7 @@ async function resolveProjectPath(
   // `realpathSync(base)` throws when the base itself is gone) and reported as
   // `403 forbidden` — indistinguishable from a real path-traversal attempt.
   // Checked here, once, so every route built on this shares the fix.
-  if (folderGone(project.dir)) {
+  if (await folderGoneOff(project.dir)) {
     return { error: projectDirMissing(c) } as const;
   }
 
@@ -232,9 +252,11 @@ async function resolveProjectPath(
   }
 
   // An edit pins its target; create-only writes use `wx`, and a delete or rename acts on a link itself.
-  const absPath = (opts?.pin ? pinWithinProject : resolveWithinProject)(project.dir, filePath);
+  const absPath = opts?.pin
+    ? pinWithinProject(project.dir, filePath)
+    : await resolveWithinProjectOff(project.dir, filePath);
   if (!absPath) {
-    if (isDanglingSymlinkInProject(project.dir, resolve(project.dir, filePath))) {
+    if (await isDanglingSymlinkInProjectOff(project.dir, resolve(project.dir, filePath))) {
       return { error: c.json({ error: "not found", why: "dangling_symlink" }, 404) } as const;
     }
     return { error: c.json({ error: "forbidden", why: "outside_project" }, 403) } as const;
@@ -246,7 +268,7 @@ async function resolveProjectPath(
     return { error: c.json({ error: "forbidden", why: "not_html" }, 403) } as const;
   }
 
-  if (opts?.mustExist && !existsSync(absPath)) {
+  if (opts?.mustExist && !(await statOrNull(absPath))) {
     return { error: c.json({ error: "not found" }, 404) } as const;
   }
 
@@ -583,7 +605,11 @@ function writeMutationResult(
   original: string,
 ): { backupPath: string | null; version: string } | Response {
   const backup = snapshotBeforeWrite(projectDir, absPath);
-  if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+  if (backup.error) {
+    return (
+      heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+    );
+  }
   if (readFileSync(absPath, "utf-8") !== original) {
     return c.json({ error: "file changed", conflict: true, path: filePath }, 409);
   }
@@ -771,7 +797,7 @@ function updateReferences(
 ): { updated: number; unchanged: string[] } {
   const textFiles = walkFiles(projectDir, canNameFiles);
 
-  const rewrite = referenceRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
+  const rewrite = renameRewriter(oldPath, newPath, isDirectory, projectPaths(projectDir));
   let updatedCount = 0;
   const unchanged: string[] = [];
   for (const file of textFiles) {
@@ -779,10 +805,11 @@ function updateReferences(
     const content = readableText(file);
     if (content === null) continue;
 
-    const updated = rewrite(content, referenceSyntax(file));
+    const at = projectRelativePath(projectDir, file);
+    const updated = rewrite(content, at);
     if (updated === content) continue;
     if (!isWritableProjectFile(projectDir, file)) {
-      unchanged.push(projectRelativePath(projectDir, file));
+      unchanged.push(at);
       continue;
     }
     replaceFileAtomically(file, updated, statSync(file).mode);
@@ -795,30 +822,46 @@ function updateReferences(
 
 const escapeScriptEndTags = (code: string) => code.replace(/<\/(script)/gi, "<\\/$1");
 
+interface GsapScriptBlock {
+  script: Element;
+  scriptText: string;
+  document: Document;
+  root: ParentNode;
+  replaceScript: (newText: string) => string;
+}
+
 /**
  * Mint the HTML's ids (so a tween saved on a served id writes that id too), parse it with
  * linkedom, locate the inline `<script>` holding GSAP timeline code, and return its text and
  * a function that replaces that script block and serialises back to HTML.
  */
-function extractGsapScriptBlock(html: string): {
-  scriptText: string;
-  document: Document;
-  root: ParentNode;
-  replaceScript: (newText: string) => string;
-} | null {
+function extractGsapScriptBlock(html: string): GsapScriptBlock | null {
   const { document } = parseHTML(ensureHfIds(html));
-  const scripts = [
-    ...document.querySelectorAll("script:not([src])"),
-    ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
-      Array.from(tmpl.querySelectorAll("script:not([src])")),
-    ),
-  ];
-  const script = findTimelineScript(scripts);
-  if (!script) return null;
+  const script = findTimelineScript(inlineScripts(document));
+  return script && scriptBlockOf(script);
+}
+
+const inlineScripts = (document: Document): Element[] => [
+  ...document.querySelectorAll("script:not([src])"),
+  ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
+    Array.from(tmpl.querySelectorAll("script:not([src])")),
+  ),
+];
+
+function timelineBlocks(first: GsapScriptBlock): GsapScriptBlock[] {
+  const others = inlineScripts(first.document).filter(
+    (script) => script !== first.script && findTimelineScript([script]),
+  );
+  return [first, ...others.map(scriptBlockOf)];
+}
+
+function scriptBlockOf(script: Element): GsapScriptBlock {
+  const document = script.ownerDocument;
   return {
+    script,
     scriptText: script.textContent || "",
     document,
-    root: clipQueryRoot(script),
+    root: scriptQueryRoot(script),
     replaceScript(newText: string): string {
       script.textContent = escapeScriptEndTags(newText);
       return document.toString();
@@ -1281,6 +1324,7 @@ export type GsapMutationRequest =
   | {
       type: "shift-positions";
       targetSelector: string;
+      hfId?: string;
       delta: number;
     }
   | {
@@ -1293,6 +1337,7 @@ export type GsapMutationRequest =
   | {
       type: "scale-positions";
       targetSelector: string;
+      hfId?: string;
       oldStart: number;
       oldDuration: number;
       newStart: number;
@@ -1374,7 +1419,7 @@ const HOLD_SYNC_MUTATION_TYPES = new Set<string>([
 
 async function executeGsapMutation(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
   writer: "recast" | "acorn",
 ): Promise<GsapMutationResult | Response> {
@@ -1423,7 +1468,7 @@ async function prepareGsapMutationScript(
   | {
       html: string;
       beforeHtml: string;
-      block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>;
+      block: GsapScriptBlock;
     }
 > {
   const beforeHtml = readFileSync(res.absPath, "utf-8");
@@ -1473,18 +1518,6 @@ async function prepareGsapMutationScript(
 
 type RetimeSlot = ClipTweenRetime | "no-op";
 
-function retimeRuns(mutations: readonly GsapMutationRequest[]): Map<number, RetimeSlot[]> {
-  const runs = new Map<number, RetimeSlot[]>();
-  let start = -1;
-  mutations.forEach((mutation, index) => {
-    const retime = clipRetimeOf(mutation);
-    if (!retime) return void (start = -1);
-    if (start < 0) runs.set((start = index), []);
-    runs.get(start)!.push(retime);
-  });
-  return runs;
-}
-
 // The one owner of the clip-retime no-op rules; a no-op keeps its slot so flags line up.
 function clipRetimeOf(mutation: GsapMutationRequest): RetimeSlot | null {
   if (mutation.type === "shift-positions") {
@@ -1511,6 +1544,28 @@ function retimeRun(script: string, run: readonly RetimeSlot[], root: ParentNode 
   return { script: synced, changed: synced === script ? changed.map(() => false) : changed };
 }
 
+type RetimeRequest = Extract<GsapMutationRequest, { type: "shift-positions" | "scale-positions" }>;
+const isRetime = (mutation: GsapMutationRequest | undefined): mutation is RetimeRequest =>
+  mutation?.type === "shift-positions" || mutation?.type === "scale-positions";
+
+function retimeBlocks(
+  blocks: readonly GsapScriptBlock[],
+  run: readonly RetimeRequest[],
+  seenBy: ReturnType<typeof clipRetimesByScript>,
+): boolean[] {
+  const changed = run.map(() => false);
+  for (const block of blocks) {
+    const slots = run.map((request): RetimeSlot => {
+      const seen = seenBy(request, block.script);
+      return (seen && clipRetimeOf(seen)) ?? "no-op";
+    });
+    const retimed = retimeRun(block.scriptText, slots, block.root);
+    block.scriptText = retimed.script;
+    retimed.changed.forEach((hit, i) => (changed[i] ||= hit));
+  }
+  return changed;
+}
+
 async function applyGsapMutations(
   c: RouteContext,
   res: ResolvedGsapFile,
@@ -1520,10 +1575,12 @@ async function applyGsapMutations(
   if (!firstMutation) return c.json({ error: "mutations array required" }, 400);
   const prepared = await prepareGsapMutationScript(c, res, firstMutation);
   if (prepared instanceof Response) return prepared;
-  const { html, beforeHtml, block } = prepared;
+  const { html, beforeHtml, block: firstBlock } = prepared;
   let lengthIsAuthored: boolean | undefined;
 
-  const initialScript = block.scriptText;
+  const blocks = mutations.some(isRetime) ? timelineBlocks(firstBlock) : [firstBlock];
+  const seenBy = clipRetimesByScript(firstBlock.document);
+  const initialScripts = blocks.map(({ scriptText }) => scriptText);
   const skippedSelectors = new Set<string>();
   const respond = (data: unknown, status?: number) =>
     status ? c.json(data, status) : c.json(data);
@@ -1537,38 +1594,45 @@ async function applyGsapMutations(
   }
 
   const mutationChanges: boolean[] = [];
-  const retimes = writer === "acorn" ? retimeRuns(mutations) : new Map<number, RetimeSlot[]>();
   for (let index = 0; index < mutations.length; index++) {
-    const run = retimes.get(index);
-    if (run) {
-      const retimed = retimeRun(block.scriptText, run, block.root);
-      mutationChanges.push(...retimed.changed);
-      block.scriptText = retimed.script;
+    let end = index;
+    while (writer === "acorn" && isRetime(mutations[end])) end++;
+    const run = mutations.slice(index, end).filter(isRetime);
+    if (run.length > 0) {
+      mutationChanges.push(...retimeBlocks(blocks, run, seenBy));
       index += run.length - 1;
       continue;
     }
-    const mutation = mutations[index]!;
-    const previousScript = block.scriptText;
-    const result = await executeGsapMutation(mutation, block, respond, writer);
-    if (result instanceof Response) return result;
-    let newScript = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
+    const asked = mutations[index]!;
+    let mutationChanged = false;
+    for (const block of isRetime(asked) ? blocks : [firstBlock]) {
+      const mutation = isRetime(asked) ? seenBy(asked, block.script) : asked;
+      if (!mutation) continue;
+      const previousScript = block.scriptText;
+      const result = await executeGsapMutation(mutation, block, respond, writer);
+      if (result instanceof Response) return result;
+      let newScript = typeof result === "string" ? result : result.script;
+      if (typeof result !== "string") {
+        for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
+      }
+      if (HOLD_SYNC_MUTATION_TYPES.has(mutation.type)) {
+        lengthIsAuthored ??= !lengthIsTimeline(res.project.dir, res.filePath);
+        if (lengthIsAuthored) newScript = trimTrailingKeyframeSpans(previousScript, newScript);
+        newScript =
+          writer === "acorn"
+            ? syncPositionHoldsBeforeKeyframes(newScript, previousScript)
+            : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(newScript, previousScript);
+      }
+      mutationChanged ||= newScript !== previousScript;
+      block.scriptText = newScript;
     }
-    if (HOLD_SYNC_MUTATION_TYPES.has(mutation.type)) {
-      lengthIsAuthored ??= !lengthIsTimeline(res.project.dir, res.filePath);
-      if (lengthIsAuthored) newScript = trimTrailingKeyframeSpans(previousScript, newScript);
-      newScript =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(newScript, previousScript)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(newScript, previousScript);
-    }
-    mutationChanges.push(newScript !== previousScript);
-    block.scriptText = newScript;
+    mutationChanges.push(mutationChanged);
   }
 
-  const changed = block.scriptText !== initialScript;
-  const newHtml = changed ? block.replaceScript(block.scriptText) : html;
+  const changedBlocks = blocks.filter(({ scriptText }, i) => scriptText !== initialScripts[i]);
+  const changed = changedBlocks.length > 0;
+  const newHtml = changedBlocks.reduce((_, b) => b.replaceScript(b.scriptText), html);
+  const shownScript = (changedBlocks[0] ?? firstBlock).scriptText;
   let backupPath: string | null = null;
   // Parsing can await lazy imports. Revalidate before EVERY successful response,
   // including semantic no-ops: a stale no-op response would otherwise claim
@@ -1594,10 +1658,11 @@ async function applyGsapMutations(
     changed,
     mutated: changed,
     mutationChanges,
-    parsed: parseGsapScriptAcorn(block.scriptText),
+    parsed: parseGsapScriptAcorn(shownScript),
     before: beforeHtml,
     after: newHtml,
-    scriptText: block.scriptText,
+    // The preview swaps in one script; without one it loads the whole file.
+    scriptText: changedBlocks.length > 1 ? null : shownScript,
     path: res.filePath,
     version: fileContentVersion(newHtml),
     backupPath,
@@ -1609,7 +1674,7 @@ async function applyGsapMutations(
 
 function executeGsapMutationAcorn(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
 ): GsapMutationResult | Response {
   function requireAnimation(
@@ -1917,7 +1982,7 @@ function executeGsapMutationAcorn(
 
 async function executeGsapMutationRecast(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
 ): Promise<GsapMutationResult | Response> {
   const parser = await loadGsapParser();
@@ -1942,7 +2007,6 @@ async function executeGsapMutationRecast(
     addMotionPathToScript,
     removeArcPathFromScript,
     addAnimationWithKeyframesToScript,
-    splitAnimationsInScript,
     splitIntoPropertyGroups,
     dedupePositionWritesInScript,
   } = parser;
@@ -2298,19 +2362,16 @@ const CUT_REFUSALS: Record<SplitRefusal, string> = {
   "outside-clip": "Cut point was outside the clip's start and end",
 };
 
-async function foldAtomicCutFile(
+function foldAtomicCutFile(
   c: RouteContext,
   file: AtomicCutFileRequest,
   absPath: string,
   before: string,
-  writer: "recast" | "acorn",
-): Promise<FoldedAtomicCutFile | Response> {
+): FoldedAtomicCutFile | Response {
   let after = before;
   let splitCount = 0;
   const skippedSelectors = new Set<string>();
   const rightHalfIds: string[] = [];
-  const respond = (data: unknown, status?: number) =>
-    status ? c.json(data, status) : c.json(data);
 
   const orderedTargets = file.targets
     .map((cut, index) => ({ cut, index }))
@@ -2349,35 +2410,7 @@ async function foldAtomicCutFile(
     after = split.html;
     splitCount++;
     rightHalfIds.push(split.newId);
-
-    if (!split.originalId) continue;
-    const block = extractGsapScriptBlock(after);
-    if (!block) continue;
-    const result = await executeGsapMutation(
-      {
-        type: "split-animations",
-        originalId: split.originalId,
-        newId: split.newId,
-        splitTime: cut.splitTime,
-        elementStart: cut.elementStart,
-        elementDuration: cut.elementDuration,
-      },
-      block,
-      respond,
-      writer,
-    );
-    if (result instanceof Response) return result;
-    let script = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
-    }
-    if (script !== block.scriptText) {
-      script =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(script, block.scriptText)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(script, block.scriptText);
-      after = block.replaceScript(script);
-    }
+    for (const selector of split.skippedSelectors ?? []) skippedSelectors.add(selector);
   }
 
   after = relinkSplitHalvesInHtml(after, rightHalfIds);
@@ -2430,9 +2463,12 @@ async function processUploadedFiles(
   for (const [, value] of entries) {
     if (typeof value === "string") continue;
 
-    // Strip path separators — browsers may include directory components
-    const name = value.name.split("/").pop()?.split("\\").pop() ?? "";
-    if (!name || name.includes("\0") || name.includes("..")) continue;
+    const name = uploadedFileName(value.name);
+    if (!name) continue;
+    if (!savesUnderItsOwnName(name)) {
+      skipped.push(name);
+      continue;
+    }
 
     // Reject individual files that exceed the size limit
     if (value.size > MAX_UPLOAD_BYTES) {
@@ -2547,11 +2583,14 @@ async function sendAgainOnceFree(api: Hono, replay: () => Request): Promise<Resp
   return null;
 }
 
-function heldFileAnswer(c: RouteContext, error: unknown) {
+const heldToTheEnd = new WeakSet<object>();
+
+function heldFileAnswer(c: RouteContext, error: unknown, more: Record<string, unknown> = {}) {
   const code = (error as NodeJS.ErrnoException | null)?.code;
-  if (code === "EBUSY") return c.json({ error: "file in use", why: "busy" }, 423);
+  if (code === "EBUSY" || heldToTheEnd.has(error as object))
+    return c.json({ error: "file in use", why: "busy", ...more }, 423);
   if (code === "EPERM" || code === "EACCES") {
-    return c.json({ error: "permission denied", why: "permission" }, 403);
+    return c.json({ error: "permission denied", why: "permission", ...more }, 403);
   }
   return null;
 }
@@ -2581,7 +2620,10 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const again = await waiting.finally(() => {
       if (heldEdits.get(project) === waiting) heldEdits.delete(project);
     });
-    if (!again) throw held;
+    if (!again) {
+      if (held instanceof Object) heldToTheEnd.add(held);
+      throw held;
+    }
     c.res = again;
   });
 
@@ -2594,9 +2636,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     // Opened once and checked/read through the same descriptor, not the path,
     // so a directory-for-file swap (or anything else) between the check below
     // and the read can't land a stale answer — both act on the identical inode.
-    let fd: number;
+    let file: FileHandle;
     try {
-      fd = await retryWindowsHold(() => openSync(res.absPath, "r"));
+      file = await retryWindowsHold(() => open(res.absPath, "r"));
     } catch (error) {
       const held = heldFileAnswer(c, error);
       if (held) return held;
@@ -2620,7 +2662,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       // Hono answers as a plain-text 500. The caller already handles a 404
       // with `why`; this reports the same shape instead of an opaque server
       // error for something that is not one.
-      const stat = fstatSync(fd);
+      const stat = await file.stat();
       if (!stat.isFile()) {
         return c.json({ error: "not found", why: "not_a_file" }, 404);
       }
@@ -2628,7 +2670,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         return c.json({ error: "too large to read as text", why: "too_large" }, 413);
       }
 
-      const content = readFileSync(fd);
+      const content = await file.readFile();
       const version = fileContentVersion(content);
       c.header("ETag", version);
       if (content.subarray(0, GIT_BINARY_SNIFF_BYTES).includes(0)) {
@@ -2645,7 +2687,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         missing: false,
       });
     } finally {
-      closeSync(fd);
+      await file.close();
     }
   });
 
@@ -2736,7 +2778,12 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           );
         }
         backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-        if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+        if (backup.error) {
+          return (
+            heldFileAnswer(c, backup.cause) ??
+            c.json({ error: `backup failed: ${backup.error}` }, 500)
+          );
+        }
         const mode = fstatSync(fd).mode;
         closeSync(fd);
         fd = null;
@@ -2791,7 +2838,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       return c.json({ error: "forbidden", why: "protected_path" }, 403);
     }
     const backup = snapshotBeforeWrite(res.project.dir, res.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     if (stat.isDirectory()) {
       rmSync(res.absPath, { recursive: true });
     } else {
@@ -2859,7 +2910,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const backup = snapshotBeforeWrite(ctx.project.dir, ctx.absPath);
-    if (backup.error) return c.json({ error: `backup failed: ${backup.error}` }, 500);
+    if (backup.error) {
+      return (
+        heldFileAnswer(c, backup.cause) ?? c.json({ error: `backup failed: ${backup.error}` }, 500)
+      );
+    }
     const current = readFileSync(ctx.absPath, "utf-8");
     if (current !== before) {
       const currentVersion = fileContentVersion(current);
@@ -2886,6 +2941,27 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     });
   });
 
+  async function readExternalCompositionReferences(
+    projectDir: string,
+    targetFilePath: string,
+  ): Promise<HoldsCompositionRootOptions> {
+    const siblings = new Map<string, string>();
+    const files = await walkDirAsync(projectDir);
+    for (const rel of files) {
+      if (!/\.html?$/i.test(rel)) continue;
+      try {
+        siblings.set(rel, await readFile(join(projectDir, rel), "utf-8"));
+      } catch {
+        // Skip unreadable or vanished sibling files during scan.
+      }
+    }
+    return collectExternalCompositionReferences(
+      targetFilePath,
+      siblings,
+      (html) => parseHTML(html).document,
+    );
+  }
+
   api.post("/projects/:id/file-mutations/remove-element/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "remove-element");
     if ("error" in ctx) return ctx.error;
@@ -2898,13 +2974,14 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if ("error" in parsed) return parsed.error;
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     return writeIfChanged(
       c,
       ctx.project.dir,
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementFromHtml(originalContent, parsed.target),
+      removeElementFromHtml(originalContent, parsed.target, externalRefs),
     );
   });
 
@@ -2928,6 +3005,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     }
 
     const originalContent = readFileSync(ctx.absPath, "utf-8");
+    const externalRefs = await readExternalCompositionReferences(ctx.project.dir, ctx.filePath);
     // The response says whether the file changed, not how many of the targets landed, so a
     // caller can tell a no-op from a write, but not a partial pass from a complete one.
     return writeIfChanged(
@@ -2936,7 +3014,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       ctx.filePath,
       ctx.absPath,
       originalContent,
-      removeElementsFromHtml(originalContent, targets),
+      removeElementsFromHtml(originalContent, targets, externalRefs),
     );
   });
 
@@ -2955,14 +3033,6 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     const files = body.files as AtomicCutFileRequest[];
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
-    let writer: "recast" | "acorn";
-    try {
-      writer = resolveGsapWriter({
-        HYPERFRAMES_GSAP_WRITER: process.env["HYPERFRAMES_GSAP_WRITER"],
-      });
-    } catch (error) {
-      return c.json({ error: error instanceof Error ? error.message : String(error) }, 400);
-    }
 
     return serializeAtomicCut(async () => {
       const seen = new Set<string>();
@@ -2976,8 +3046,11 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         let before: string;
         try {
           before = readFileSync(absPath, "utf-8");
-        } catch {
-          return c.json({ error: `not found: ${file.path}` }, 404);
+        } catch (error) {
+          return (
+            heldFileAnswer(c, error, { path: file.path }) ??
+            c.json({ error: `not found: ${file.path}` }, 404)
+          );
         }
         const currentVersion = fileContentVersion(before);
         if (currentVersion !== file.expectedVersion) {
@@ -2993,7 +3066,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
         }
         let folded: FoldedAtomicCutFile | Response;
         try {
-          folded = await foldAtomicCutFile(c, file, absPath, before, writer);
+          folded = foldAtomicCutFile(c, file, absPath, before);
         } catch (error) {
           const message = error instanceof Error ? error.message : "Cut transform failed";
           return c.json({ error: message }, 400);
@@ -3022,9 +3095,9 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       for (const file of prepared) {
         const backup = snapshotBeforeWrite(project.dir, file.absPath);
         if (backup.error) {
-          return c.json(
-            { error: `Failed to create backup for ${file.path}: ${backup.error}` },
-            500,
+          return (
+            heldFileAnswer(c, backup.cause, { path: file.path }) ??
+            c.json({ error: `Failed to create backup for ${file.path}: ${backup.error}` }, 500)
           );
         }
         backups.set(file.path, backupPathForResponse(project.dir, backup.backupPath));
@@ -3048,6 +3121,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
           });
         }
       } catch (error) {
+        const failed = prepared[written.length];
         const conflicts: string[] = [];
         for (const file of written.reverse()) {
           try {
@@ -3066,10 +3140,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
             conflicts.push(file.path);
           }
         }
+        const outcome = conflicts.length ? "aborted-with-conflicts" : "aborted-restored";
+        const refused = conflicts.length
+          ? null
+          : heldFileAnswer(c, error, { outcome, conflicts, path: failed?.path });
+        if (refused) return refused;
         return c.json(
           {
             error: error instanceof Error ? error.message : "Cut write failed",
-            outcome: conflicts.length ? "aborted-with-conflicts" : "aborted-restored",
+            outcome,
             conflicts,
           },
           conflicts.length ? 409 : 500,
@@ -3114,8 +3193,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = splitElementInHtml(
       originalContent,
@@ -3337,8 +3416,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = wrapElementsInHtml(
       originalContent,
@@ -3402,8 +3481,8 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     let originalContent: string;
     try {
       originalContent = readFileSync(ctx.absPath, "utf-8");
-    } catch {
-      return c.json({ error: "not found" }, 404);
+    } catch (error) {
+      return heldFileAnswer(c, error) ?? c.json({ error: "not found" }, 404);
     }
     const result = unwrapElementsFromHtml(originalContent, parsed.target, childTracks);
     if (!result.unwrapped) {
@@ -3428,7 +3507,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return writeIfChanged(c, ctx.project.dir, ctx.filePath, ctx.absPath, originalContent, cleaned);
   });
 
-  api.post("/projects/:id/file-mutations/probe-element/*", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/file-mutations/probe-element/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "probe-element");
     if ("error" in ctx) return ctx.error;
 
@@ -3446,7 +3525,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     return c.json({ exists });
   });
 
-  api.post("/projects/:id/file-mutations/probe-elements/*", async (c) => {
+  readOnlyRoute(api, "post", "/projects/:id/file-mutations/probe-elements/*", async (c) => {
     const ctx = await resolveFileMutationContext(c, adapter, "probe-elements");
     if ("error" in ctx) return ctx.error;
 
@@ -3589,21 +3668,32 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
 
     // The parse is a pure function of the file and the parser, so a client that revalidates on
     // every read gets a 304 for every unchanged file; bump the `v1` salt when the parser changes.
-    const html = readFileSync(res.absPath, "utf-8");
+    let html: string;
+    try {
+      html = await readFile(res.absPath, "utf-8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException | null)?.code === "ENOENT") {
+        return c.json({ error: "not found" }, 404);
+      }
+      throw error;
+    }
     const etag = `${fileContentVersion(html).slice(0, -1)}:gsap-animations:v1"`;
     const headers = { ETag: etag, "Cache-Control": "no-cache" };
     if (c.req.header("If-None-Match") === etag) return new Response(null, { status: 304, headers });
 
-    const block = extractGsapScriptBlock(html);
-    if (!block) {
-      return c.json(
-        { animations: [], timelineVar: "tl", preamble: "", postamble: "" },
-        200,
-        headers,
+    try {
+      const parsed = await runOffThread(
+        { kind: "gsap", html },
+        performance.now() + SUB_COMPOSITION_DEADLINE_MS,
+        res.filePath,
       );
+      return c.json(parsed, 200, headers);
+    } catch (error) {
+      if (error instanceof SubCompositionDeadlineError) {
+        return c.text(error.message, 503, error.queued ? { "Retry-After": "5" } : undefined);
+      }
+      throw error;
     }
-
-    return c.json(parseGsapScriptAcorn(block.scriptText), 200, headers);
   });
 
   // ── GSAP Mutations ──

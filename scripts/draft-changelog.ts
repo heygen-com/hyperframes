@@ -12,7 +12,13 @@ import {
   type InlineValueOption,
 } from "./cli-options.ts";
 import { releaseVersionOf, skipsChangelog } from "./changelog-skip.mjs";
-import { CHANGELOG_REVIEW_TODO, CHANGELOG_STYLE_NOTE, compareSemver } from "./set-version.ts";
+import { commitsSinceLastRelease, unlistedCommits } from "./ci/release-only-diff.mjs";
+import {
+  CHANGELOG_REVIEW_TODO,
+  CHANGELOG_STYLE_NOTE,
+  compareSemver,
+  tagReachableFrom,
+} from "./set-version.ts";
 
 /**
  * The generator only ever produces mechanical bullets from commit subjects. The
@@ -65,6 +71,7 @@ export type ParsedCommit = RawCommit & {
 type DraftOutput = {
   releaseNotes: string;
   docsUpdate: string;
+  base: Baseline;
 };
 
 type MutableOptions = Omit<Options, "version"> & {
@@ -109,15 +116,17 @@ function main() {
 function createDraft(options: Options): DraftOutput {
   const versionTag = `v${options.version}`;
   const to = options.to ?? (tagExists(versionTag) ? versionTag : fetchDraftHead());
-  const from = options.from ?? resolvePreviousTag(versionTag, to, options.version);
-  assertHasCommit(from);
-  const commits = getCommits(from, to).filter((commit) => !shouldSkipCommit(commit));
+  const base = options.from
+    ? { ref: options.from, label: options.from }
+    : resolvePreviousTag(versionTag, to, options.version);
+  assertHasCommit(base.ref);
+  const commits = getCommits(base.ref, to).filter((commit) => !shouldSkipCommit(commit));
   const parsedCommits = commits.map(parseCommit);
 
-  const releaseNotes = renderReleaseNotes(options.version, options.date, from, parsedCommits);
-  const docsUpdate = renderDocsUpdate(options.version, options.date, from, parsedCommits);
+  const releaseNotes = renderReleaseNotes(options.version, options.date, base.label, parsedCommits);
+  const docsUpdate = renderDocsUpdate(options.version, options.date, base.label, parsedCommits);
 
-  return { releaseNotes, docsUpdate };
+  return { releaseNotes, docsUpdate, base };
 }
 
 function outputDraft(options: Options, draft: DraftOutput) {
@@ -133,6 +142,63 @@ function outputDraft(options: Options, draft: DraftOutput) {
 
   writeReleaseNotes(options.version, draft.releaseNotes, options.force);
   prependDocsUpdate(options.version, draft.docsUpdate);
+  backfillRelease(draft.base);
+}
+
+/** The commits in the release at `releaseRef` that `notes` does not link: merged after its notes were cut. */
+export function lateCommits(releaseRef: string, notes: string): RawCommit[] {
+  return unlistedCommits(commitsSinceLastRelease(`${releaseRef}^1`), notes).map(
+    ({ sha, subject }: { sha: string; subject: string }) => ({
+      sha,
+      shortSha: sha.slice(0, 10),
+      author: "",
+      subject,
+    }),
+  );
+}
+
+export function alsoInThisRelease(
+  late: RawCommit[],
+  renderBullet: (commit: ParsedCommit) => string,
+) {
+  return `## Also in this release\n\n${late.map((commit) => renderBullet(parseCommit(commit))).join("\n")}`;
+}
+
+/** `changelog` with `section` at the end of the v`version` entry, above its commit-range link. */
+export function withSectionInEntry(changelog: string, version: string, section: string) {
+  const start = changelog.indexOf(`label="HyperFrames v${version}"`);
+  if (start < 0) return changelog;
+  const end = changelog.indexOf("</Update>", start);
+  const range = changelog.indexOf("[View the full commit range]", start);
+  const at = range >= 0 && range < end ? range : end;
+  return `${changelog.slice(0, at)}${section}\n\n${changelog.slice(at)}`;
+}
+
+function backfillRelease(base: Baseline) {
+  const version = base.label.replace(/^v/, "");
+  const notesPath = join(ROOT, "releases", `v${version}.md`);
+  let notes: string;
+  try {
+    notes = readFileSync(notesPath, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const late = lateCommits(base.ref, notes);
+  if (late.length === 0) return;
+  writeFileSync(
+    notesPath,
+    `${notes.trimEnd()}\n\n${alsoInThisRelease(late, renderCommitBullet)}\n`,
+  );
+  const changelogPath = join(ROOT, "docs", "changelog.mdx");
+  const changelog = readFileSync(changelogPath, "utf-8");
+  writeFileSync(
+    changelogPath,
+    withSectionInEntry(changelog, version, alsoInThisRelease(late, renderMdxCommitBullet)),
+  );
+  console.log(
+    `Added ${late.length} commit(s) merged after the v${version} cut to its notes and changelog entry`,
+  );
 }
 
 export function parseArgs(args: string[]): Options {
@@ -229,17 +295,33 @@ function tagExists(tag: string) {
   }
 }
 
-function resolvePreviousTag(versionTag: string, to: string, version: string) {
+function resolvePreviousTag(versionTag: string, to: string, version: string): Baseline {
   const ref = tagExists(versionTag) ? `${versionTag}^` : to;
-  let from: string;
+  let tag: string;
   try {
-    from = git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref]);
+    tag = git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*", ref]);
   } catch {
     fail("Could not resolve the previous release tag. Pass --from <tag> explicitly.");
   }
+  const log = git(["log", "--format=%H%x09%s", `${tag}..${ref}`]).split("\n");
+  const base = baselineAfter(tag, log, version);
   // Only guards an auto-resolved baseline; an explicit --from never reaches here.
-  assertNoSkippedTags(from, version, ref);
-  return from;
+  assertNoSkippedTags(base, version, ref);
+  return base;
+}
+
+export type Baseline = { ref: string; label: string };
+
+/** The newest release commit below `version` in `log` (`%H<TAB>%s`, newest first), else `tag`: Publish tags a
+ * release only once it is on npm, so a merged release waiting there has no tag yet. */
+export function baselineAfter(tag: string, log: string[], version: string): Baseline {
+  for (const line of log) {
+    const [sha = "", subject = ""] = line.split("\t");
+    const released = releaseVersionOf(subject);
+    if (sha && released && compareSemver(released, version) < 0)
+      return { ref: sha, label: `v${released}` };
+  }
+  return { ref: tag, label: tag };
 }
 
 /**
@@ -287,13 +369,15 @@ function listReleasedVersions(from: string, ref: string): string[] {
   return releaseVersionsInSubjects(git(["log", "--format=%s", `${from}..${ref}`]).split("\n"));
 }
 
-function assertNoSkippedTags(from: string, version: string, ref: string) {
-  const known = [...new Set([...listStableTags(), ...listReleasedVersions(from, ref)])];
-  const skipped = findSkippedReleaseTags(known, from, version);
+function assertNoSkippedTags(base: Baseline, version: string, ref: string) {
+  // A local tag off this history (an abandoned cut) was never released here.
+  const tags = listStableTags().filter((tag) => tagReachableFrom(tag, ref));
+  const known = [...new Set([...tags, ...listReleasedVersions(base.ref, ref)])];
+  const skipped = findSkippedReleaseTags(known, base.label, version);
   if (skipped.length === 0) return;
   const names = skipped.map((tag) => `v${tag}`).join(", ");
   fail(
-    `Baseline v${from.replace(/^v/, "")} skips ${names} — released in this history, but the tag is stale or missing here.\n` +
+    `Baseline v${base.label.replace(/^v/, "")} skips ${names} — released in this history, but the tag is stale or missing here.\n` +
       "The draft would re-list work that already shipped.\n\n" +
       "  git fetch origin --tags --force\n\n" +
       "Then re-run. Pass --from <tag> to override when the baseline is deliberate.",

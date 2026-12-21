@@ -2,8 +2,18 @@
 export type {
   PlaybackHealthReport,
   PlaybackHeldBy,
+  PlaybackMotionBlurReport,
+  PreviewFrameShape,
+  PreviewShape,
+  PreviewSizeBuckets,
+  PreviewStuckCause,
+  PreviewUnheardCause,
+  PreviewTiming,
+  PreviewTrouble,
+  RuntimeSeekOptions,
   RuntimeTimelineClipIdentity,
 } from "./runtime/types.js";
+export type { HfMediaElement, HfProtocol, HfTransitionMeta } from "./runtime/hfProtocol.js";
 export type {
   ExecutionMode,
   Orientation,
@@ -62,6 +72,13 @@ export type {
   AuthoredTimingWindow,
 } from "./runtime/authoredTiming.js";
 export { resolveAuthoredTimingWindow } from "./runtime/authoredTiming.js";
+export {
+  GIF_VIDEO_ATTR,
+  RUNTIME_GIF_UNREADABLE_PREFIX,
+  markAuthoredGifs,
+  runtimeGifCheckMessage,
+} from "./runtime/runtimeGif.js";
+export type { RuntimeGifFinding } from "./runtime/runtimeGif.js";
 
 export {
   CANVAS_DIMENSIONS,
@@ -161,6 +178,7 @@ export {
 
 export {
   AUDIO_GROUP_RENDER_ID_ATTR,
+  HF_HELD_POSTER_ATTR,
   MEDIA_RENDER_ID_ATTR,
   assignMediaRenderIds,
 } from "./compiler/mediaRenderIds";
@@ -302,10 +320,15 @@ export {
   HEAVY_BITRATE,
   HEAVY_PIXEL_SHARE,
   PREVIEW_PROXY_BOX_PARAM,
+  PREVIEW_PROXY_ERROR_HEADER,
   PREVIEW_PROXY_LIGHT_PARAM,
   PREVIEW_PROXY_PRIORITY_HEADER,
+  formatProxyPriorityHeader,
+  parseProxyPriorityHeader,
+  type ProxyPriorityHint,
   PREVIEW_PROXY_PROGRESS_HEADER,
   PREVIEW_PROXY_RETRY_PARAM,
+  PREVIEW_PROXY_REV_HEADER,
   PREVIEW_PROXY_STILL_PARAM,
   PREVIEW_QUALITY_LEVELS,
   formatPreviewProxyBox,
@@ -390,7 +413,7 @@ export { formatRenderOutputTimestamp } from "./utils/renderOutputTimestamp.js";
 
 // Runtime helpers (composition-side)
 export { getVariables } from "./runtime/getVariables.js";
-export { SCENE_CALLBACK_ERROR_PREFIX } from "./runtime/diagnostics.js";
+export { hasFrameLocation, SCENE_CALLBACK_ERROR_PREFIX } from "./runtime/diagnostics.js";
 export {
   parseStartExpression,
   parseNumeric,
@@ -511,4 +534,5 @@ export {
   type MotionBlurFingerprint,
   type MotionBlurFingerprintField,
 } from "./motionBlurFingerprint.js";
-export { terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { terminalFailure, terminalLines, terminalText, terminalTextDeep } from "./terminalText.js";
+export { HF_PAGE_PROGRESS_BINDING } from "./pageProgress.js";

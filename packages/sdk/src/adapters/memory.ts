@@ -42,6 +42,10 @@ class MemoryAdapter implements PersistAdapter {
     return hist.find((v) => v.key === versionKey)?.content;
   }
 
+  async listFiles(): Promise<string[]> {
+    return [...this.store.keys()];
+  }
+
   on(event: "persist:error", handler: (e: PersistErrorEvent) => void): () => void {
     if (event !== "persist:error") return () => {};
     this.errorListeners.push(handler);

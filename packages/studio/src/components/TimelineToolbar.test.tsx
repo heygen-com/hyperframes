@@ -26,11 +26,7 @@ vi.mock("../contexts/StudioContext", () => ({
 
 afterEach(() => {
   document.body.innerHTML = "";
-  usePlayerStore.setState({
-    autoKeyframeEnabled: true,
-    thumbnailMode: "adaptive",
-    zoomMode: "fit",
-  });
+  usePlayerStore.setState(usePlayerStore.getInitialState());
 });
 
 function renderToolbar(
@@ -221,7 +217,7 @@ describe("TimelineToolbar snap key", () => {
     usePlayerStore.getState().setTimelineSnapEnabled(snapBefore);
   });
 
-  it("N toggles snapping, but not while a picker that owns typing has focus", () => {
+  it("N toggles snapping, but not while a picker that owns typing has focus or a dialog is open", () => {
     root = renderToolbar().root;
     const pressN = (target: EventTarget) =>
       act(() => {
@@ -235,6 +231,15 @@ describe("TimelineToolbar snap key", () => {
     pressN(picker);
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(before);
     pressN(document.body);
+    expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
+
+    const dialog = document.body.appendChild(document.createElement("dialog"));
+    dialog.showModal();
+    try {
+      pressN(document.body);
+    } finally {
+      dialog.remove();
+    }
     expect(usePlayerStore.getState().timelineSnapEnabled).toBe(!before);
   });
 });
@@ -642,14 +647,21 @@ describe("TimelineToolbar split hint", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    const label = document.querySelector('[role="tooltip"]')?.textContent;
+    const tip = document.querySelector('[role="tooltip"]');
+    const hint = {
+      spoken: tip?.getAttribute("aria-label"),
+      keys: Array.from(tip?.querySelectorAll("kbd") ?? [], (k) => k.textContent),
+    };
     act(() => root.unmount());
     usePlayerStore.setState({ elements: [], selectedElementId: null, currentTime: 0 });
-    return label;
+    return hint;
   }
 
   it("names S unless the host binds Split to another key", async () => {
-    expect(await splitTooltip({})).toBe("Split at playhead (S)");
-    expect(await splitTooltip({ splitShortcut: "⌘B" })).toBe("Split at playhead (⌘B)");
+    expect(await splitTooltip({})).toEqual({ spoken: "Split at playhead, S", keys: ["S"] });
+    expect(await splitTooltip({ splitShortcut: "⌘B" })).toEqual({
+      spoken: "Split at playhead, ⌘B",
+      keys: ["⌘", "B"],
+    });
   });
 });

@@ -5,12 +5,19 @@ import {
   lstatSync,
   mkdirSync,
   openSync,
-  readSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
+import {
+  lstatIfAny,
+  plainTailSync,
+  runSteps,
+  step,
+  type PlainTail,
+  type Steps,
+} from "./fsSteps.js";
 
 // The records the CLI and the desktop app keep in a project's .hyperframes/. A project can be a clone of someone
 // else's repo, so a link in place of the folder or of a record is never followed, on reading or on writing.
@@ -18,23 +25,44 @@ const NO_FOLLOW = constants.O_NOFOLLOW ?? 0;
 const NON_BLOCK = constants.O_NONBLOCK ?? 0;
 
 /** A record's folder, each level made if asked; null when anything but a real folder holds a level's name. */
-function recordsDir(projectDir: string, name: string, create = false): string | null {
+function* recordsDirSteps(projectDir: string, name: string): Steps<string | null> {
   let dir = projectDir;
   for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
     dir = join(dir, part);
     try {
-      if (!lstatSync(dir).isDirectory()) return null;
+      if (!(yield* step("lstat", dir)).isDirectory()) return null;
     } catch {
-      if (!create) return null;
-      try {
-        mkdirSync(dir);
-      } catch {
-        return null;
-      }
+      return null;
     }
   }
   return dir;
 }
+
+function madeRecordsDir(projectDir: string, name: string): { dir: string } | { refused: string } {
+  let dir = projectDir;
+  for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
+    dir = join(dir, part);
+    try {
+      if (!lstatSync(dir).isDirectory())
+        return { refused: `a link or anything but a folder holds ${relative(projectDir, dir)}` };
+    } catch {
+      try {
+        mkdirSync(dir);
+      } catch (err) {
+        return { refused: `${relative(projectDir, dir)} could not be made (${codeOf(err)})` };
+      }
+    }
+  }
+  return { dir };
+}
+
+function recordsDir(projectDir: string, name: string, create = false): string | null {
+  if (!create) return runSteps(recordsDirSteps(projectDir, name));
+  const made = madeRecordsDir(projectDir, name);
+  return "dir" in made ? made.dir : null;
+}
+
+const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(err);
 
 const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 
@@ -46,45 +74,23 @@ function plainFileAt(fd: number, path: string) {
     : null;
 }
 
-/** The last `maxBytes` of a plain file, and whether that is all of it; null for a link, a device, or a missing file.
- * The file is opened first and read only when `lstat` then finds the same plain file at the path, so nothing
- * path-based follows the check. */
-export function readPlainTail(
-  path: string,
-  maxBytes: number,
-): { text: string; whole: boolean } | null {
-  let fd: number;
-  try {
-    fd = openSync(path, constants.O_RDONLY | NO_FOLLOW | NON_BLOCK);
-  } catch {
-    return null;
-  }
-  try {
-    const stats = plainFileAt(fd, path);
-    if (!stats) return null;
-    const length = Math.min(stats.size, maxBytes);
-    const buffer = Buffer.alloc(length);
-    readSync(fd, buffer, 0, length, stats.size - length);
-    return { text: buffer.toString("utf8"), whole: length === stats.size };
-  } catch {
-    return null;
-  } finally {
-    closeSync(fd);
-  }
-}
+const readPlainTail = plainTailSync;
 
 export function readPlainFile(path: string, maxBytes: number): string {
   return readPlainTail(path, maxBytes)?.text ?? "";
 }
 
-export function readRecordTail(
+export function* readRecordTailSteps(
   projectDir: string,
   name: string,
   maxBytes: number,
-): { text: string; whole: boolean } | null {
-  const dir = recordsDir(projectDir, name);
-  return dir ? readPlainTail(join(dir, recordFile(name)), maxBytes) : null;
+): Steps<PlainTail | null> {
+  const dir = yield* recordsDirSteps(projectDir, name);
+  return dir ? yield* step("plainTail", join(dir, recordFile(name)), maxBytes) : null;
 }
+
+export const readRecordTail = (projectDir: string, name: string, maxBytes: number) =>
+  runSteps(readRecordTailSteps(projectDir, name, maxBytes));
 
 export function readRecord(projectDir: string, name: string, maxBytes: number): string {
   return readRecordTail(projectDir, name, maxBytes)?.text ?? "";
@@ -118,36 +124,42 @@ export function writeRecord(projectDir: string, name: string, data: string): boo
   return dir !== null && replaceFile(join(dir, recordFile(name)), data, 0o600);
 }
 
-export function appendRecord(projectDir: string, name: string, data: string): boolean {
-  const dir = recordsDir(projectDir, name, true);
-  if (!dir) return false;
-  const path = join(dir, recordFile(name));
-  if (recordKind(projectDir, name) === "other") return false;
+export function appendRecord(projectDir: string, name: string, data: string): string | undefined {
+  const made = madeRecordsDir(projectDir, name);
+  if ("refused" in made) return made.refused;
+  const path = join(made.dir, recordFile(name));
+  if (recordKind(projectDir, name) === "other")
+    return "a link or anything but a plain file holds its name";
   let fd: number;
   try {
     const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
     fd = openSync(path, flags | NO_FOLLOW | NON_BLOCK, 0o600);
-  } catch {
-    return false;
+  } catch (err) {
+    return `it could not be opened (${codeOf(err)})`;
   }
   try {
-    if ((plainFileAt(fd, path)?.nlink ?? 2) > 1) return false;
+    const nlink = plainFileAt(fd, path)?.nlink;
+    if (nlink === undefined) return "another file took its name while it was opened";
+    if (nlink > 1) return "it is a hard link, so writing it would change another file too";
     writeSync(fd, data);
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (err) {
+    return `it could not be written (${codeOf(err)})`;
   } finally {
     closeSync(fd);
   }
 }
 
-export function recordKind(projectDir: string, name: string): "absent" | "file" | "other" {
+export function* recordKindSteps(
+  projectDir: string,
+  name: string,
+): Steps<"absent" | "file" | "other"> {
   const parts = [".hyperframes", ...name.split("/")];
   let path = projectDir;
   for (const [index, part] of parts.entries()) {
     path = join(path, part);
     try {
-      const stats = lstatSync(path, { throwIfNoEntry: false });
+      const stats = yield* lstatIfAny(path);
       if (!stats) return "absent";
       if (!(index === parts.length - 1 ? stats.isFile() : stats.isDirectory())) return "other";
     } catch {
@@ -156,6 +168,9 @@ export function recordKind(projectDir: string, name: string): "absent" | "file" 
   }
   return "file";
 }
+
+export const recordKind = (projectDir: string, name: string) =>
+  runSteps(recordKindSteps(projectDir, name));
 
 export function recordFolder(projectDir: string, folder: string): string | null {
   return recordsDir(projectDir, `${folder.replaceAll("\\", "/")}/`, true);

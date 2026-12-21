@@ -24,17 +24,27 @@ function makeSummary(
 }
 
 describe("renderObservabilityTelemetryPayload — render-reliability counters", () => {
-  it("maps the transient-retry and OOM counters through to the telemetry payload", () => {
+  it("maps the transient-retry, screenshot-retry, and OOM counters through to the telemetry payload", () => {
     const payload = renderObservabilityTelemetryPayload(
-      makeSummary({ transientRetries: 2, memoryExhaustionDetected: true }),
+      makeSummary({ transientRetries: 2, screenshotRetries: 3, memoryExhaustionDetected: true }),
     );
     expect(payload.captureTransientRetries).toBe(2);
+    expect(payload.captureScreenshotRetries).toBe(3);
     expect(payload.captureMemoryExhaustionDetected).toBe(true);
+  });
+
+  it("maps how a video lost its one frame, and the encoder that wrote it", () => {
+    const payload = renderObservabilityTelemetryPayload(
+      makeSummary({ missingFrame: "short_timeline", missingFrameEncoder: "h264_videotoolbox" }),
+    );
+    expect(payload.captureMissingFrame).toBe("short_timeline");
+    expect(payload.captureMissingFrameEncoder).toBe("h264_videotoolbox");
   });
 
   it("leaves the counters undefined when the render didn't retry or OOM", () => {
     const payload = renderObservabilityTelemetryPayload(makeSummary({}));
     expect(payload.captureTransientRetries).toBeUndefined();
+    expect(payload.captureScreenshotRetries).toBeUndefined();
     expect(payload.captureMemoryExhaustionDetected).toBeUndefined();
   });
 });

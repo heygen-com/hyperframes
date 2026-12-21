@@ -10,6 +10,7 @@ const state = vi.hoisted(() => ({
   closeServer: vi.fn(),
   create: vi.fn(),
   read: vi.fn(),
+  hold: vi.fn(),
 }));
 vi.mock("@hyperframes/engine", () => ({
   createCaptureSession: state.create,
@@ -22,6 +23,7 @@ vi.mock("../fileServer.js", () => ({
   closeFileServerSafely: state.closeServer,
   VIRTUAL_TIME_SHIM: "",
 }));
+vi.mock("./stages/probeStage.js", () => ({ probeVideoHold: state.hold }));
 import { readPlanReferenceBackground } from "./planReferenceBackground.js";
 
 const input = () => ({
@@ -29,6 +31,8 @@ const input = () => ({
   workDir: "/work",
   cfg: resolveConfig(),
   options: { width: 320, height: 240, fps: { num: 30, den: 1 } },
+  compositionVideos: [{ id: "clip", src: "clip.mp4" }] as never[],
+  html: '<video id="clip" src="clip.mp4"></video><video id="dropped" src="../outside.mp4"></video>',
   log: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
 });
 
@@ -42,9 +46,32 @@ beforeEach(() => {
   });
   state.close.mockResolvedValue(undefined);
   state.read.mockResolvedValue({ kind: "solid", rgb: [10, 46, 138] });
+  state.hold.mockResolvedValue({});
 });
 
 describe("optional plan reference read", () => {
+  it("holds the composition's videos as the probe page would, never one it dropped", async () => {
+    const held = {
+      skipReadinessVideoIds: ["clip"],
+      videoMetadataHints: [{ id: "clip", width: 1920, height: 1080 }],
+    };
+    state.hold.mockResolvedValue(held);
+    await readPlanReferenceBackground(input());
+    expect(state.hold).toHaveBeenCalledWith(
+      [{ id: "clip", src: "clip.mp4" }],
+      expect.stringContaining('id="dropped"'),
+      "/project",
+      "/work/compiled",
+    );
+    expect(state.create).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining(held),
+      null,
+      expect.anything(),
+    );
+  });
+
   it("reads a page without WebGPU, BeginFrame, capture initialization or media reconciliation", async () => {
     const request = input();
     const result = await readPlanReferenceBackground(request);
@@ -74,5 +101,17 @@ describe("optional plan reference read", () => {
     });
     expect(state.close).toHaveBeenCalledTimes(1);
     expect(state.closeServer).toHaveBeenCalledTimes(1);
+  });
+  it("reads the page's other facts even when the background cannot be read", async () => {
+    state.read.mockRejectedValueOnce(new Error("background unreadable"));
+    const alsoRead = vi.fn().mockResolvedValue(undefined);
+    await readPlanReferenceBackground({ ...input(), alsoRead });
+    expect(alsoRead).toHaveBeenCalledTimes(1);
+  });
+  it("keeps the background when the page's other facts cannot be read", async () => {
+    const alsoRead = vi.fn().mockRejectedValue(new Error("transitions unreadable"));
+    expect(await readPlanReferenceBackground({ ...input(), alsoRead })).toEqual({
+      reference_background: { kind: "solid", rgb: [10, 46, 138] },
+    });
   });
 });

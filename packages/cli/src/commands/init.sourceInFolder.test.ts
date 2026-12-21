@@ -39,6 +39,23 @@ const encode = (out: string, codec: string[]) =>
     ...codec,
     ...["-pix_fmt", "yuv420p", out],
   ]);
+const highBitDepth =
+  ffmpeg &&
+  spawnSync("ffmpeg", ["-hide_banner", "-h", "encoder=libx264"]).stdout.includes("yuv420p10le");
+const pixelFormatOf = (file: string) =>
+  execFileSync("ffprobe", [
+    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=pix_fmt"],
+    ...["-of", "csv=p=0", "--", file],
+  ])
+    .toString()
+    .trim();
+const sizeOf = (file: string) =>
+  execFileSync("ffprobe", [
+    ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height"],
+    ...["-of", "csv=p=0:s=x", "--", file],
+  ])
+    .toString()
+    .trim();
 const codecOf = (file: string) =>
   execFileSync("ffprobe", [
     ...["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name"],
@@ -119,6 +136,49 @@ it.skipIf(!ffmpeg).each(["index.html", "meta.json", "AGENTS.md"])(
       false,
     );
   },
+);
+
+// fails without the fix: init kept a 10-bit H.264 video as web-ready, so the preview showed a blank frame; and its
+// conversion kept a 10-bit source's format, so a converted copy played no better.
+it.skipIf(!highBitDepth)(
+  "converts a 10-bit H.264 original.mp4 beside it to 8-bit 4:2:0, keeping the original",
+  async () => {
+    const source = join(project, "original.mp4");
+    execFileSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=1"],
+      ...["-c:v", "libx264", "-pix_fmt", "yuv420p10le", source],
+    ]);
+    const video = readFileSync(source);
+    await initWithVideo(source, false);
+    expect(readFileSync(source).equals(video)).toBe(true);
+    const out = join(project, "original.h264.mp4");
+    expect(codecOf(out)).toBe("h264");
+    expect(pixelFormatOf(out)).toBe("yuv420p");
+    expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("original.h264.mp4");
+  },
+  60_000,
+);
+
+// fails without the fix: 4:2:0 needs even sides, so libx264 refused an odd-sized 4:4:4 source and init kept the
+// original it had just found unplayable.
+it.skipIf(!ffmpeg)(
+  "converts an odd-sized 4:4:4 H.264 original.mp4 to even sides",
+  async () => {
+    const source = join(project, "original.mp4");
+    execFileSync("ffmpeg", [
+      ...["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=160x90:rate=24:duration=1"],
+      ...["-vf", "scale=161:91", "-c:v", "libx264", "-pix_fmt", "yuv444p", source],
+    ]);
+    expect(sizeOf(source)).toBe("161x91");
+    const video = readFileSync(source);
+    await initWithVideo(source, false);
+    expect(readFileSync(source).equals(video)).toBe(true);
+    const out = join(project, "original.h264.mp4");
+    expect(pixelFormatOf(out)).toBe("yuv420p");
+    expect(sizeOf(out)).toBe("160x90");
+    expect(readFileSync(join(project, "index.html"), "utf-8")).toContain("original.h264.mp4");
+  },
+  60_000,
 );
 
 it.skipIf(!hevc).each(["original.mp4", "original.MP4"])(

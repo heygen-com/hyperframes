@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerLoudnessRoutes, type MeasureLoudness } from "./loudness";
+import { withPrivateFilesAndStudioPreparedFile } from "./privateMedia.test-helpers";
 import type { StudioApiAdapter } from "../types";
 
 const dirs: string[] = [];
@@ -102,5 +103,26 @@ describe("POST /projects/:id/loudness/normalize", () => {
     const silent = await post({ src: "talk.mp4" });
     expect(silent.status).toBe(422);
     expect((await silent.json()).error).toMatch(/silent/);
+  });
+
+  // fails without the fix: a private file was measured and its loudness returned to the project's script.
+  it("measures no private file, and answers it exactly as a missing one", async () => {
+    const measure = vi.fn<MeasureLoudness>(async () => ({ integratedLufs: -20, truePeakDbfs: -6 }));
+    const { post, projectDir } = setup(measure);
+    const body = (src: string) => ({
+      id: "a",
+      src,
+      mediaStart: 0,
+      duration: 1,
+      playbackRate: 1,
+      volume: 1,
+    });
+    const missing = await post(body("nothing.wav"));
+    const missingBody = await missing.json();
+    for (const path of await withPrivateFilesAndStudioPreparedFile(projectDir)) {
+      const res = await post(body(path));
+      expect([res.status, await res.json()], path).toEqual([missing.status, missingBody]);
+    }
+    expect(measure).not.toHaveBeenCalled();
   });
 });

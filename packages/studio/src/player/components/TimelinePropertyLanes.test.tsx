@@ -9,6 +9,7 @@ import {
   getTimelinePropertyLanes,
   resolveAnimIdForProperty,
   TimelinePropertyLanes,
+  type TimelineKeyframeHandlers,
   type TimelinePropertyLanesProps,
 } from "./TimelinePropertyLanes";
 import { timelineKeyframeSelectionKey } from "./timelineKeyframeIdentity";
@@ -60,7 +61,11 @@ function flatAnimation(
   };
 }
 
-function renderPropertyLanes(overrides: Partial<TimelinePropertyLanesProps> = {}): {
+function renderPropertyLanes({
+  onClickKeyframe,
+  onSelectSegment,
+  ...overrides
+}: Partial<TimelinePropertyLanesProps> & TimelineKeyframeHandlers = {}): {
   host: HTMLDivElement;
   root: Root;
 } {
@@ -81,6 +86,7 @@ function renderPropertyLanes(overrides: Partial<TimelinePropertyLanesProps> = {}
         currentPercentage={-10}
         elementId="clip-1"
         selectedKeyframes={new Set()}
+        handlers={{ onClickKeyframe, onSelectSegment }}
         {...overrides}
       />,
     );
@@ -379,6 +385,7 @@ describe("TimelinePropertyLanes", () => {
           currentPercentage={-10}
           elementId="clip-1"
           selectedKeyframes={new Set([timelineKeyframeSelectionKey("clip-1", target)])}
+          handlers={{}}
         />,
       );
     });
@@ -430,7 +437,7 @@ describe("TimelinePropertyLanes", () => {
           currentPercentage={-10}
           elementId="clip-1"
           selectedKeyframes={new Set()}
-          onSelectSegment={vi.fn()}
+          handlers={{ onSelectSegment: vi.fn() }}
         />,
       );
     });

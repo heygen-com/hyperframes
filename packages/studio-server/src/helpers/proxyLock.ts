@@ -1,12 +1,4 @@
-import {
-  closeSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeSync,
-} from "node:fs";
+import { open, readdir, readFile, rm, stat } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
 const POLL_MS = 500;
@@ -14,6 +6,18 @@ const UNREADABLE_LOCK_MS = 10_000;
 
 function lockPathFor(cachePath: string): string {
   return join(dirname(cachePath), `.lock-${basename(cachePath)}`);
+}
+
+const namesNoOwner = () => undefined;
+
+export async function copyLockOwners(cacheDir: string): Promise<Set<number>> {
+  const owners = new Set<number>();
+  for (const marker of await readdir(cacheDir, { withFileTypes: true })) {
+    if (!marker.isFile() || !marker.name.startsWith(".lock-")) continue;
+    const pid = Number(await readFile(join(cacheDir, marker.name), "utf8").catch(namesNoOwner));
+    if (pid) owners.add(pid);
+  }
+  return owners;
 }
 
 export class CopyLockStalledError extends Error {
@@ -34,12 +38,12 @@ function changedNoLaterThanFirstSeen(sightings: Sightings, file: string, mtimeMs
   return Math.min(mtimeMs, seenAt);
 }
 
-function lastActivityMs(
+async function lastActivityMs(
   cachePath: string,
   lockPath: string,
   unguessablePieceName: string | undefined,
   sightings: Sightings,
-): number {
+): Promise<number> {
   const name = basename(cachePath);
   const isPiece = (file: string) =>
     unguessablePieceName !== undefined &&
@@ -50,28 +54,32 @@ function lastActivityMs(
     (file.startsWith(".tmp-") && file.endsWith(`-${name}`)) ||
     isPiece(file);
   let newest = 0;
-  for (const file of readdirSync(dirname(cachePath))) {
+  for (const file of await readdir(dirname(cachePath))) {
     if (!mine(file)) continue;
-    const changed = statSync(join(dirname(cachePath), file), { throwIfNoEntry: false })?.mtimeMs;
+    const changed = (await stat(join(dirname(cachePath), file)).catch(() => undefined))?.mtimeMs;
     newest = Math.max(newest, changedNoLaterThanFirstSeen(sightings, file, changed ?? 0));
   }
   return newest;
 }
 
-function ownerIsAlive(lockPath: string): boolean {
+async function ownerIsAlive(lockPath: string): Promise<boolean> {
   try {
-    const pid = Number(readFileSync(lockPath, "utf8"));
+    const pid = Number(await readFile(lockPath, "utf8"));
     if (!Number.isInteger(pid) || pid <= 0) {
-      return Date.now() - statSync(lockPath).mtimeMs < UNREADABLE_LOCK_MS;
+      return Date.now() - (await stat(lockPath)).mtimeMs < UNREADABLE_LOCK_MS;
     }
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch (err) {
-      return (err as NodeJS.ErrnoException).code === "EPERM";
-    }
+    return processIsAlive(pid);
   } catch {
     return false;
+  }
+}
+
+export function processIsAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 
@@ -96,25 +104,28 @@ export async function acquireCopyLock(
   signal: AbortSignal,
   stallMs: number,
   unguessablePieceName?: string,
-): Promise<(() => void) | null> {
+): Promise<(() => Promise<void>) | null> {
   const lockPath = lockPathFor(cachePath);
   const sightings: Sightings = new Map();
   for (;;) {
     signal.throwIfAborted();
     if (copyMade(cachePath)) return null;
     try {
-      const fd = openSync(lockPath, "wx");
-      writeSync(fd, String(process.pid));
-      closeSync(fd);
-      if (!copyMade(cachePath)) return () => rmSync(lockPath, { force: true });
-      rmSync(lockPath, { force: true });
+      const lock = await open(lockPath, "wx");
+      try {
+        await lock.writeFile(String(process.pid));
+      } finally {
+        await lock.close();
+      }
+      if (!copyMade(cachePath)) return () => rm(lockPath, { force: true });
+      await rm(lockPath, { force: true });
       return null;
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
     }
-    if (!ownerIsAlive(lockPath)) rmSync(lockPath, { force: true });
+    if (!(await ownerIsAlive(lockPath))) await rm(lockPath, { force: true });
     else if (
-      Date.now() - lastActivityMs(cachePath, lockPath, unguessablePieceName, sightings) >
+      Date.now() - (await lastActivityMs(cachePath, lockPath, unguessablePieceName, sightings)) >
       stallMs
     )
       throw new CopyLockStalledError(basename(cachePath), stallMs);

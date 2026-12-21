@@ -38,17 +38,31 @@ export function applyFileMutations(
   for (const mutation of mutations)
     if (!isSafePath(projectDir, mutation.absPath))
       throw new FileOutsideProjectError(mutation.sourceFile);
-  const prepared = mutations.map((mutation) => ({
-    ...mutation,
-    before: mutation.before ?? readFileSync(mutation.absPath, "utf-8"),
-  }));
+  const prepared = mutations.map((mutation) => {
+    const rawCurrent = readFileSync(mutation.absPath);
+    const current = rawCurrent.toString("utf-8");
+    const entry = {
+      ...mutation,
+      before: mutation.before ?? current,
+    };
+    assertExpectedVersion(entry, current);
+    return { entry, rawCurrent, current };
+  });
   const results: AppliedFileMutation[] = [];
   const attempted: AttemptedMutation[] = [];
-  for (const mutation of prepared)
-    assertExpectedVersion(mutation, readFileSync(mutation.absPath, "utf-8"));
   try {
-    for (const mutation of prepared) {
-      results.push(applyOneMutation(projectDir, mutation, requestToken, writeFile, attempted));
+    for (let i = 0; i < prepared.length; i++) {
+      const { entry, rawCurrent, current } = prepared[i]!;
+      results.push(
+        applyOneMutation(
+          projectDir,
+          entry,
+          requestToken,
+          writeFile,
+          attempted,
+          i === 0 ? { raw: rawCurrent, text: current } : undefined,
+        ),
+      );
     }
     return results;
   } catch (error) {
@@ -92,9 +106,11 @@ function applyOneMutation(
   requestToken: string | undefined,
   writeFile: WriteFile,
   attempted: AttemptedMutation[],
+  prefetchedCurrent?: { raw: Buffer; text: string },
 ): AppliedFileMutation {
-  const current = readFileSync(mutation.absPath, "utf-8");
-  assertExpectedVersion(mutation, current);
+  const rawCurrent = prefetchedCurrent ? prefetchedCurrent.raw : readFileSync(mutation.absPath);
+  const current = prefetchedCurrent ? prefetchedCurrent.text : rawCurrent.toString("utf-8");
+  if (prefetchedCurrent === undefined) assertExpectedVersion(mutation, current);
   if (mutation.after === mutation.before) {
     return {
       ...mutation,
@@ -105,7 +121,9 @@ function applyOneMutation(
       writeToken: null,
     };
   }
-  const backup = snapshotBeforeWrite(projectDir, mutation.absPath);
+  const backup = snapshotBeforeWrite(projectDir, mutation.absPath, {
+    content: rawCurrent,
+  });
   if (backup.error) throw new Error(`backup failed: ${backup.error}`);
   assertExpectedVersion(mutation, readFileSync(mutation.absPath, "utf-8"));
   const before = current;

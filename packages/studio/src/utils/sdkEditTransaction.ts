@@ -1,6 +1,8 @@
-import type { EditContextTarget } from "./studioFileHistory";
-import { openComposition, type Composition } from "@hyperframes/sdk";
+import type { EditContextTarget, RecordEditInput } from "./studioFileHistory";
+import { openStudioEdit } from "./studioPendingEdits";
+import { openComposition, resolveLiveExternalRefs, type Composition } from "@hyperframes/sdk";
 import { hashContent, markSelfWrite } from "../hooks/sdkSelfWriteRegistry";
+import { studioApiFetch } from "./studioApiFetch";
 import { trackStudioEvent } from "./studioTelemetry";
 import { serializeStudioFileMutation } from "./studioFileMutationCoordinator";
 import type { StudioSdkOperationFamily } from "./sdkCutoverPolicy";
@@ -9,6 +11,7 @@ import {
   StudioSaveHttpError,
   StudioSaveNetworkError,
 } from "./studioSaveDiagnostics";
+import type { StudioEditIds } from "./studioPendingEdits";
 
 export type CutoverResult =
   | { status: "declined"; reason: string }
@@ -30,13 +33,7 @@ export type PublishSdkSession = (publication: SdkSessionPublication) => SdkSessi
 
 export interface CutoverDeps {
   editHistory: {
-    recordEdit: (entry: {
-      label: string;
-      targets?: EditContextTarget[];
-      coalesceKey?: string;
-      coalesceMs?: number;
-      files: Record<string, { before: string; after: string }>;
-    }) => Promise<void>;
+    recordEdit: (entry: RecordEditInput) => Promise<void>;
   };
   /**
    * Must be bound to one project. Its identity plus path scopes the shared
@@ -47,6 +44,7 @@ export interface CutoverDeps {
   refresh?: (after: string) => void;
   compositionPath?: string | null;
   readProjectFile?: (path: string) => Promise<string>;
+  listProjectFiles?: () => Promise<readonly string[]>;
   /**
    * Takes ownership only when it returns `published`. Rejection identifies
    * whether target-sensitive preview refresh is still safe. MUST NOT throw
@@ -64,6 +62,7 @@ export interface CutoverOptions {
   /** Coalesce window (ms); Infinity folds across a slow round-trip. */
   coalesceMs?: number;
   skipRefresh?: boolean;
+  editIds?: StudioEditIds;
 }
 
 interface CandidateEdit {
@@ -168,14 +167,63 @@ function disposeCandidate(candidate: Composition | undefined, live: Composition)
   if (candidate && candidate !== live) candidate.dispose();
 }
 
-function createCandidateSession(
+export async function listStudioProjectFiles(projectId: string): Promise<string[]> {
+  const res = await studioApiFetch(`/api/projects/${encodeURIComponent(projectId)}`);
+  if (!res.ok) {
+    throw new Error(`Cannot read project files for ${projectId} (HTTP ${res.status})`);
+  }
+  const body = (await res.json()) as { files?: unknown };
+  if (!Array.isArray(body.files)) {
+    throw new Error(`Invalid project file listing for ${projectId}`);
+  }
+  return body.files
+    .map((entry) =>
+      typeof entry === "string"
+        ? entry
+        : entry && typeof entry === "object" && "path" in entry && typeof entry.path === "string"
+          ? entry.path
+          : null,
+    )
+    .filter((rel): rel is string => rel !== null);
+}
+
+async function readTransactionProjectFiles(
+  targetPath: string,
+  targetContent: string,
+  deps: CutoverDeps,
+): Promise<Map<string, string> | undefined> {
+  if (!deps.listProjectFiles || !deps.readProjectFile) return undefined;
+  const listed = await deps.listProjectFiles();
+  const files = new Map<string, string>([[targetPath, targetContent]]);
+  const htmlPaths = listed.filter((rel) => /\.html?$/i.test(rel) && rel !== targetPath);
+  await Promise.all(
+    htmlPaths.map(async (rel) => {
+      files.set(rel, await deps.readProjectFile!(rel));
+    }),
+  );
+  return files;
+}
+
+async function createCandidateSession(
   serializedBefore: string,
   live: Composition,
   deps: CutoverDeps,
+  targetPath: string,
 ): Promise<Composition> {
-  return deps.createCandidateSession
-    ? deps.createCandidateSession(serializedBefore, live)
-    : openComposition(serializedBefore, { history: false });
+  if (deps.createCandidateSession) return deps.createCandidateSession(serializedBefore, live);
+  const projectFiles = await readTransactionProjectFiles(targetPath, serializedBefore, deps);
+  if (projectFiles) {
+    return openComposition(serializedBefore, {
+      history: false,
+      persistPath: targetPath,
+      projectFiles,
+    });
+  }
+  const externalRefs = await resolveLiveExternalRefs(live, targetPath, serializedBefore);
+  return openComposition(serializedBefore, {
+    history: false,
+    ...(externalRefs ? { externalRefs } : {}),
+  });
 }
 
 function candidatePublisherAvailable(
@@ -188,6 +236,7 @@ function candidatePublisherAvailable(
 
 async function buildCandidateEdit(
   live: Composition,
+  targetPath: string,
   deps: CutoverDeps,
   mutate: (candidate: Composition) => void,
   sourceSnapshot?: string,
@@ -195,10 +244,11 @@ async function buildCandidateEdit(
   let candidate: Composition | undefined;
   try {
     const serializedBefore = sourceSnapshot ?? live.serialize();
-    candidate = await createCandidateSession(serializedBefore, live, deps);
+    candidate = await createCandidateSession(serializedBefore, live, deps, targetPath);
+    const candidateBefore = candidate !== live ? candidate.serialize() : null;
     candidate.batch(() => mutate(candidate!));
     const after = candidate.serialize();
-    if (after === serializedBefore) {
+    if (after === serializedBefore || (candidateBefore !== null && after === candidateBefore)) {
       disposeCandidate(candidate, live);
       return declinedCutover("no_change");
     }
@@ -236,12 +286,15 @@ async function rollbackWrite(
   }
 }
 
-function historyEntryOptions(options?: CutoverOptions) {
+type RecordedCutoverOptions = CutoverOptions & { editIds: StudioEditIds };
+
+function historyEntryOptions(options: RecordedCutoverOptions) {
   return {
-    label: options?.label ?? "Edit layer",
-    ...(options?.targets && { targets: options.targets }),
-    ...(options?.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
-    ...(options?.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    label: options.label ?? "Edit layer",
+    ...(options.targets && { targets: options.targets }),
+    ...(options.coalesceKey ? { coalesceKey: options.coalesceKey } : {}),
+    ...(options.coalesceMs != null ? { coalesceMs: options.coalesceMs } : {}),
+    editIds: options.editIds,
   };
 }
 
@@ -250,7 +303,7 @@ async function writeAndRecord(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<Error | null> {
   markSelfWrite(targetPath, after);
   try {
@@ -284,7 +337,7 @@ async function commitCandidateEdit(
   targetPath: string,
   originalContent: string,
   deps: CutoverDeps,
-  options?: CutoverOptions,
+  options: RecordedCutoverOptions,
 ): Promise<CutoverResult> {
   const writeError = await writeAndRecord(edit.after, targetPath, originalContent, deps, options);
   if (writeError) {
@@ -333,29 +386,30 @@ export async function persistSdkCandidateMutation(
   options?: CutoverOptions,
   sourceSnapshot?: string,
 ): Promise<CutoverResult> {
-  return serializeStudioFileMutation(
-    deps.writeProjectFile,
-    targetPath,
-    async (): Promise<CutoverResult> => {
-      // Re-read only after acquiring the path queue. This makes each candidate
-      // clone the latest committed bytes, even when React has not yet re-rendered
-      // and the caller still holds the preceding live-session object.
-      const serializedFallback = sourceSnapshot ?? originalContent;
-      let onDiskBefore: string;
-      try {
-        onDiskBefore = await captureOnDiskBefore(deps, targetPath, serializedFallback);
-      } catch (error) {
-        return { status: "failed", error: asCutoverError(error) };
-      }
-      // Preserve the live-session path for adapters without a reader (notably
-      // isolated consumers/tests). Production Studio supplies a reader so
-      // queued edits always clone the latest durable source.
-      const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
-      const candidate = await buildCandidateEdit(live, deps, mutate, candidateSource);
-      if (isCutoverResult(candidate)) return candidate;
-      return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, options);
-    },
-  );
+  const persist = (editIds: StudioEditIds) =>
+    serializeStudioFileMutation(
+      deps.writeProjectFile,
+      targetPath,
+      async (): Promise<CutoverResult> => {
+        // Read inside the path queue, so each candidate clones the latest committed bytes.
+        const serializedFallback = sourceSnapshot ?? originalContent;
+        let onDiskBefore: string;
+        try {
+          onDiskBefore = await captureOnDiskBefore(deps, targetPath, serializedFallback);
+        } catch (error) {
+          return { status: "failed", error: asCutoverError(error) };
+        }
+        // Without a reader, fall back to the live session's snapshot.
+        const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
+        const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
+        if (isCutoverResult(candidate)) return candidate;
+        return commitCandidateEdit(candidate, targetPath, onDiskBefore, deps, {
+          ...options,
+          editIds,
+        });
+      },
+    );
+  return options?.editIds ? persist(options.editIds) : openStudioEdit(persist);
 }
 
 /** Transactional writer for non-SDK islands and throwaway composition sessions. */
@@ -366,12 +420,17 @@ export async function persistSdkSerialize(
   deps: CutoverDeps,
   options?: CutoverOptions,
 ): Promise<void> {
-  await serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
-    const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
-    const after = await buildAfter(onDiskBefore);
-    if (after === onDiskBefore) return;
-    const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, options);
-    if (error) throw error;
-    refreshCommittedEdit(after, deps, options);
-  });
+  const persist = (editIds: StudioEditIds) =>
+    serializeStudioFileMutation(deps.writeProjectFile, targetPath, async () => {
+      const onDiskBefore = await captureOnDiskBefore(deps, targetPath, originalContent);
+      const after = await buildAfter(onDiskBefore);
+      if (after === onDiskBefore) return;
+      const error = await writeAndRecord(after, targetPath, onDiskBefore, deps, {
+        ...options,
+        editIds,
+      });
+      if (error) throw error;
+      refreshCommittedEdit(after, deps, options);
+    });
+  await (options?.editIds ? persist(options.editIds) : openStudioEdit(persist));
 }

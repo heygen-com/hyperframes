@@ -26,6 +26,7 @@ function readSchedule(): {
   timings?: Record<string, number>;
   excluded?: Record<string, string>;
   distributed?: Record<string, string>;
+  lambdaLocal?: Record<string, string>;
   nightly?: Record<string, string>;
 } {
   return JSON.parse(readFileSync(join(TESTS_DIR, "shard-schedule.json"), "utf-8"));
@@ -34,8 +35,8 @@ function readSchedule(): {
 describe("shard planner fixture discovery", () => {
   it("sees every fixture the harness can actually run", () => {
     // The planner matches on directory layout only; the harness additionally
-    // validates meta.json and drops invalid fixtures with a warning. So the
-    // harness set is a subset. It must never contain something the planner
+    // validates meta.json and fails on an invalid one. So the harness set is
+    // never larger. It must never contain something the planner
     // missed — that would be a fixture CI silently stops scheduling.
     const harnessIds = discoverTestSuites(TESTS_DIR, []).map((suite) => suite.id);
     const plannerIds = new Set(discoverFixtures(TESTS_DIR));
@@ -44,20 +45,18 @@ describe("shard planner fixture discovery", () => {
   });
 
   it("schedules exactly the fixtures the harness can run, minus explicit exclusions", () => {
-    // Subset alone is not enough. The matrix is built from planner discovery,
-    // which only looks at directory layout, while the harness additionally
-    // validates meta.json and drops what fails. So a scheduled fixture whose
-    // meta.json later goes invalid would keep its slot in a shard, be skipped
-    // at run time with a console warning, and leave the shard green — the
-    // fixture stops running and nothing goes red. Pinning set equality is what
-    // makes that show up as a failing test.
+    // Subset alone is not enough: the matrix comes from planner discovery
+    // (directory layout only). Set equality makes a fixture on disk that is
+    // neither scheduled nor excluded fail here; an invalid meta.json already
+    // fails the harness itself.
     const excluded = new Set(Object.keys(readSchedule().excluded ?? {}));
     const harnessRunnable = discoverTestSuites(TESTS_DIR, [])
       .map((suite) => suite.id)
       .filter((id) => !excluded.has(id))
       .sort();
     const scheduled = planShards({ nightly: true })
-      .include.flatMap((row) => row.args.split(" "))
+      .include.filter((row) => row.mode !== "lambda-local")
+      .flatMap((row) => row.args.split(" "))
       .sort();
     expect(scheduled).toEqual(harnessRunnable);
   });
@@ -84,6 +83,7 @@ describe("shard planner fixture discovery", () => {
     const { include } = planShards();
     const distributed = new Set(Object.keys(readSchedule().distributed ?? {}));
     for (const row of include) {
+      if (row.mode === "lambda-local") continue;
       const fixtures = row.args.split(" ");
       const chunked = fixtures.filter((f) => distributed.has(f));
       expect(chunked.length === 0 || chunked.length === fixtures.length).toBe(true);
@@ -107,6 +107,30 @@ describe("shard planner fixture discovery", () => {
       JSON.stringify({
         ...schedule,
         nightly: { ...schedule.nightly, "not-a-real-fixture": "typo" },
+      }),
+    );
+    expect(() => planShards({ scheduleFile: tainted })).toThrow(/are not scheduled/);
+  });
+
+  it("runs each lambdaLocal fixture through the Lambda handler as well as in its own shard", () => {
+    const lambdaLocal = Object.keys(readSchedule().lambdaLocal ?? {});
+    expect(lambdaLocal.length).toBeGreaterThan(0);
+    const { include } = planShards();
+    const shardsOf = (fixture: string) =>
+      include.filter((row) => row.args.split(" ").includes(fixture)).map((row) => row.mode);
+    for (const fixture of lambdaLocal) {
+      expect(shardsOf(fixture).sort()).toEqual(["in-process", "lambda-local"]);
+    }
+  });
+
+  it("rejects a lambdaLocal fixture that is not scheduled", () => {
+    const schedule = readSchedule();
+    const tainted = join(mkdtempSync(join(tmpdir(), "hf-shard-schedule-")), "shard-schedule.json");
+    writeFileSync(
+      tainted,
+      JSON.stringify({
+        ...schedule,
+        lambdaLocal: { ...schedule.lambdaLocal, "not-a-real-fixture": "typo" },
       }),
     );
     expect(() => planShards({ scheduleFile: tainted })).toThrow(/are not scheduled/);
@@ -244,8 +268,10 @@ describe("planShards()", () => {
       expect(row.shard).toMatch(/^shard-\d+$/);
       expect(row.args.length).toBeGreaterThan(0);
     }
-    // Every scheduled fixture appears exactly once across all shards.
-    const scheduled = include.flatMap((row) => row.args.split(" "));
+    // Every scheduled fixture appears exactly once across its own shards; lambda-local runs are extra.
+    const scheduled = include
+      .filter((row) => row.mode !== "lambda-local")
+      .flatMap((row) => row.args.split(" "));
     expect(new Set(scheduled).size).toBe(scheduled.length);
   });
 

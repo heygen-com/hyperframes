@@ -23,7 +23,8 @@ afterEach(() => {
 });
 
 function devApiPlugin(): Plugin {
-  const plugin = (config.plugins ?? [])
+  // Vite's plugin type nests without bound; the guard below checks each entry's shape itself.
+  const plugin = ((config.plugins ?? []) as unknown[])
     .flat(Infinity)
     .find(
       (p): p is Plugin =>
@@ -36,7 +37,10 @@ function devApiPlugin(): Plugin {
 // Stands in for the studio-server module so an allowed /api/ request has something to reach.
 function fakeStudioServerModule(): Record<string, unknown> {
   return {
-    createStudioApi: () => ({ fetch: async () => Response.json({ ok: true }) }),
+    createStudioApi: () => ({
+      fetch: async () => Response.json({ ok: true }),
+      onError: () => {},
+    }),
     previewAllowedHostsFromEnv: () => [],
     identifyFileWrite: () => null,
     fileContentVersion: () => "v",
@@ -146,6 +150,10 @@ describe("studio dev server host check", () => {
     vi.resetModules();
     const { default: fresh } = await import("./vite.config");
     expect(fresh.server?.allowedHosts).toEqual(["studio.tunnel.example"]);
+  });
+
+  it("gives the frames Studio embeds only its origin as referrer, never its path or query", () => {
+    expect(config.server?.headers).toMatchObject({ "Referrer-Policy": "strict-origin" });
   });
 });
 

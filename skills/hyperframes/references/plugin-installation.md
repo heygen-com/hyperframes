@@ -24,7 +24,7 @@ Without a plugin manifest, the launcher runs the newest compatible published CLI
 release, put `--cli-version latest` or `--cli-version <exact-version>` before the command.
 Take an exact version from the person, from the version an upgrade moves the pins to, or from
 `--cli-version latest --version`. Never take it from the project's own files: a `package.json`
-pin does not choose the CLI unless the person asks for that release. The launcher refuses a release older than its floor (currently 0.9.80), the oldest one with
+pin does not choose the CLI unless the person asks for that release. The launcher refuses a release older than its floor (currently 0.10.33), the oldest one with
 the protections for received projects, and its error names the floor.
 Use the launcher from the loaded skill installation for commands shown in CLI output, too.
 For example, run `node "<SKILLS>/hyperframes/scripts/plugin-cli.mjs" --cli-version latest --version`
@@ -34,10 +34,11 @@ updates standalone skills with `npx hyperframes skills update`.
 
 ## Plugin installs
 
-Check the directory two levels above the loaded `SKILL.md` for `plugin.json`,
+Check the directory one or two levels above the loaded `SKILL.md` for `plugin.json`,
 `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, or
 `.cursor-plugin/plugin.json` identifying `hyperframes`, or a Gemini extension manifest.
-That directory is `<PLUGIN_ROOT>`, and `<SKILLS>` is `<PLUGIN_ROOT>/skills`.
+That directory is `<PLUGIN_ROOT>`; `<SKILLS>` is `<PLUGIN_ROOT>` when the manifest sits beside
+the skill folders (Claude Code marketplace installs) or `<PLUGIN_ROOT>/skills` otherwise.
 
 Call the directory you run the launcher in the working directory. It is a plugin install only
 when all three of these hold:
@@ -55,7 +56,7 @@ For a plugin installation, these rules also apply in every skill and reference:
 
 - Do not run `hyperframes skills update`, `skills check`, or `npx skills add`.
   The agent's plugin manager owns installation and updates. Read the skill at
-  `<PLUGIN_ROOT>/skills/<name>/SKILL.md`; report a missing bundled skill instead
+  `<SKILLS>/<name>/SKILL.md`; report a missing bundled skill instead
   of downloading a different release. Resolve all skill references inside this
   bundle, even if a standalone copy is also installed. Claude exposes the router
   as `/hyperframes:hyperframes`; other clients may expose `/hyperframes`.

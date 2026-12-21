@@ -54,9 +54,7 @@ beforeEach(() => {
   server = createStudioServer({ projectDir: fixture.projectDir });
 });
 
-afterEach(() => {
-  cleanupStudioServerRoot(server, root, () => (hooks.studioDir = ""));
-});
+afterEach(() => cleanupStudioServerRoot(server, root, () => (hooks.studioDir = "")));
 
 describe("studio bundle cache policy", () => {
   it("serves everything under /assets/ as immutable", async () => {
@@ -110,6 +108,13 @@ describe("studio shell framing", () => {
     }
   });
 
+  it("gives the frames it embeds only its origin as referrer, never its path or query", async () => {
+    for (const route of ["/", "/index.html"]) {
+      const response = await server.app.request(route);
+      expect(response.headers.get("Referrer-Policy")).toBe("strict-origin");
+    }
+  });
+
   it("refuses other sites' framing of the missing-bundle page too", async () => {
     fs.rmSync(path.join(hooks.studioDir, "index.html"));
 
@@ -131,9 +136,13 @@ describe("a project page opened by direct navigation", () => {
     );
     const id = encodeURIComponent(path.basename(project));
     for (const file of ["page.html", "comp/page.html"]) {
-      const response = await server.app.request(`/api/projects/${id}/preview/${file}`, {
-        headers: { "sec-fetch-site": "none", "sec-fetch-dest": "document" },
-      });
+      const headers = { "sec-fetch-site": "none", "sec-fetch-dest": "document" };
+      const address = `http://localhost/api/projects/${id}/preview/${file}`;
+      const sent = await server.app.request(address, { headers });
+      expect(sent.status).toBe(302);
+      const tokenAddress = new URL(sent.headers.get("location") ?? "", address);
+      expect(tokenAddress.pathname).toMatch(/\/preview\/~[\w-]{43}\//);
+      const response = await server.app.request(tokenAddress, { headers });
       expect(response.status).toBe(200);
       expect(response.headers.get("Content-Security-Policy")).toBe("sandbox allow-scripts");
     }

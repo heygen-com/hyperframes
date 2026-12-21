@@ -34,6 +34,7 @@ import {
 } from "@hyperframes/parsers/composition";
 import { isHtmlElement } from "./domRealm";
 import { unproxiedSrc } from "./proxySrc";
+import { keepPreparedGifs } from "./runtimeGif";
 
 // data-var-src only rebinds media `src` on media elements. A user-controlled
 // variable value assigned to a src is an XSS surface on tags whose src executes
@@ -196,6 +197,7 @@ export function applyVariableBindings(doc: Document, within?: Element): void {
     const url = variableSrcFor(el, cache);
     if (url !== null && unproxiedSrc(el) !== url) el.setAttribute("src", url);
   }
+  keepPreparedGifs(doc);
   bindText(all("[data-var-text]"), cache);
 }
 

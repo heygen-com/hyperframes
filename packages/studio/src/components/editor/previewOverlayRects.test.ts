@@ -2,10 +2,11 @@
 
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeSelection, installReactActEnvironment } from "../../hooks/domSelectionTestHarness";
 import { watchPreviewFrame } from "../../player/lib/bridgePlayback";
 import { queryPreviewElements } from "../../player/lib/previewElements";
+import { watchStudioNavigations } from "../../player/lib/previewChannel";
 import { detachedFakeIframe } from "../../player/hooks/timelinePlayerTestHarness";
 import type { DomEditSelection } from "./domEditing";
 import { orientedGroupAwareOverlayRect, type OverlayRect } from "./domEditOverlayGeometry";
@@ -364,7 +365,7 @@ describe("overlay rects on an opaque frame match a scriptable one", () => {
 });
 
 /** A sealed frame whose runtime never answers, as a frame the page has dropped. */
-function silentFrame() {
+function silentFrame({ loaded = true } = {}) {
   const frameWindow = new Proxy({ postMessage() {} } as Record<string, unknown>, {
     get: (target, key) => {
       if (key === "postMessage") return target.postMessage;
@@ -373,6 +374,10 @@ function silentFrame() {
   });
   const iframe = detachedFakeIframe(frameWindow);
   Object.defineProperty(iframe, "contentDocument", { value: null });
+  // Studio's write, and unless still loading, that write's load with no runtime port.
+  onTestFinished(watchStudioNavigations(iframe));
+  iframe.setAttribute("src", "/api/projects/demo/preview");
+  if (loaded) queueMicrotask(() => iframe.dispatchEvent(new Event("load")));
   return sized(iframe, [100, 50, 960, 540]) as HTMLIFrameElement;
 }
 
@@ -759,7 +764,7 @@ describe("a press held across a preview change on an opaque frame", () => {
     const turned = document.getElementById("turned")!;
     const drawn = { left: 1, top: 2, width: 3, height: 4 } as OverlayRect;
     const { opts, overlay } = await pressDuringChange(makeSelection("turned", turned), {
-      iframe: silentFrame(),
+      iframe: silentFrame({ loaded: false }),
       overlayRect: drawn,
     });
     await new Promise((resolve) => setTimeout(resolve, 50));

@@ -21,6 +21,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { posix } from "node:path";
 
 const BASE_FLAG = "--base";
 
@@ -737,6 +738,9 @@ const RETIRED_ROUTING_FILES = [
   "skills/hyperframes/references/workflow-catalog.md",
 ];
 
+const AGENT_COMMIT_HOOK_REASON =
+  "held only an agent hook that built, linted and typechecked before each commit; lefthook lints and typechecks every commit, and CI builds";
+
 const FALLOW_PRUNE_REASON =
   "fallow 3 reuses one audit snapshot per checkout and the hook prunes with `fallow audit-cache prune`, replacing this script";
 
@@ -774,6 +778,22 @@ const PLAN_PARITY_HARNESS_FILES = [
 ];
 
 export const ALLOWED_DELETIONS = new Map([
+  [
+    "packages/core/src/noBareMkdtemp.test.ts",
+    "the same rule runs as scripts/check-no-bare-mkdtemp.mjs in the core test job; walking every package timed out in core's unit suite",
+  ],
+  [
+    "packages/parsers/src/timelineLanesHtml.ts",
+    "laneClipsOfHtml moved to @hyperframes/core/timeline-lanes-html with laneClipsOf; in no release, nothing imported it",
+  ],
+  [
+    "packages/producer/tests/transparency-regression/meta.json",
+    "checked by src/transparency-test.ts, not the regression harness; its description is the folder's README.md so the harness and shard planner no longer see it as a fixture",
+  ],
+  [
+    "packages/producer/tests/transparency-regression-root-bg/meta.json",
+    "same as its sibling transparency-regression: not a harness fixture; its description is the folder's README.md",
+  ],
   [
     "packages/cli/src/capture/fixtures/capture-fixture-key.pem",
     "owner-directed removal of committed plaintext key material; capture integration tests generate ephemeral TLS fixtures in memory",
@@ -1238,6 +1258,46 @@ export const ALLOWED_DELETIONS = new Map([
     "#4056 the avatar promo card hosts its video, audio and fonts on the CDN instead of the repo",
   ],
   [
+    "docs/public/catalog/assets/33e36a8542f94c35.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/57dacd2ef96ca543.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/68c23b7290680c2b.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/6ea12fa77b5d9e7c.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/9fca1e9095ed2949.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/b7ee14896537ab8f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/bf2af2f207d8289f.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/d446a78da686ab7e.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/e3292e3f83690316.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
+    "docs/public/catalog/assets/fa10510792f83e65.woff2",
+    "the catalog publish (#6008) re-hashes these content-hashed fonts; its payloads point at the new files and none at these",
+  ],
+  [
     "docs/public/catalog/assets/0743c9b7b918b0d9.woff2",
     "#4056 regenerated catalog font files are content-hashed, so a re-hashed file replaces the old one",
   ],
@@ -1314,6 +1374,10 @@ export const ALLOWED_DELETIONS = new Map([
     "computed fixed left/right panel widths for the old EditorShell layout; the dock sizes its own panels",
   ],
   ["packages/studio/src/utils/fitPanels.test.ts", "tests for fitPanels.ts, removed with it"],
+  [
+    "packages/core/src/runtime/editingAgent.pageLife.test.ts",
+    "tests for the runtime's page-shown and page-left notes, removed with them",
+  ],
   ...[
     "docs/studio/storyboard.mdx",
     "packages/studio-server/src/routes/storyboard.test.ts",
@@ -2167,18 +2231,40 @@ export const ALLOWED_DELETIONS = new Map([
     "packages/studio/src/utils/htmlAttrSafety.ts",
     "Studio's hand-synced copy of core's html-attr-safety rules; Studio imports core's now, one source",
   ],
-  ...[
-    "packages/cli/src/registry/envProxy.fixture.ts",
-    "packages/cli/src/registry/envProxy.process.test.ts",
-    "packages/cli/src/utils/envProxyFetch.ts",
-  ].map((path) => [
-    path,
-    "held for v0.10.0 with #8311, the change that added it; drop this entry when it re-lands",
-  ]),
   [
     "packages/studio/src/components/editor/anchoredResizeReleaseShift.test.ts",
     "tested computeNextResizeAnchor, deleted with the per-frame convergence; the pin is now one measured formula",
   ],
+  [
+    "packages/studio/src/components/editor/gestureStartLayouts.ts",
+    "the stored press layouts' last reader, the sealed crop handles, now reads the layout the selection carries",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/heygen-video-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/cli/src/media-use/lib/voice-provider.test.mjs",
+    "media-use resolve makes HeyGen voice and video through `media-use generate` (lib/heygen-generate.mjs); the heygen-CLI providers and their tests have no callers left",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.ts",
+    "fed only the render's 're-export it' warning, which fired on every opaque Chrome recording; the decoded alpha plane probe in ffprobe.ts decides alpha now",
+  ],
+  [
+    "packages/engine/src/utils/alphaPlaneProbe.test.ts",
+    "tests for alphaPlaneProbe.ts, removed with it",
+  ],
+  [".claude/settings.json", AGENT_COMMIT_HOOK_REASON],
+  [".codex/hooks.json", AGENT_COMMIT_HOOK_REASON],
 ]);
 
 export function parseBase(argv, fallback = "origin/main") {
@@ -2212,6 +2298,60 @@ export function classify(nameStatus) {
   return { deleted, renamed };
 }
 
+const CATALOG_ASSETS = "docs/public/catalog/assets/";
+
+/**
+ * Agreed catalog font deletions that the branch still uses.
+ *
+ * A catalog font is named by its content hash and loaded by the block payloads
+ * that ask for that name. Its entry above says nothing uses it, which holds only
+ * once the regenerated payloads land in the same change; deleting it in any
+ * other branch would break the published blocks that still load it.
+ * `findUses(path)` returns the files on the branch whose references resolve to `path`.
+ */
+export function catalogFontsInUse(paths, findUses) {
+  return paths.filter((path) => path.startsWith(CATALOG_ASSETS) && findUses(path).length > 0);
+}
+
+const SITE = "https://hyperframes.heygen.com";
+
+/**
+ * Where each reference to the file `name` in `text` (the contents of the repo file `file`) points, as a repo path:
+ * a site path `/public/…` or the docs site's own URL is served from `docs/`, anything else is relative to `file`, as
+ * a stylesheet's `url('./x.woff2')` is. Another host's copy is not this file.
+ */
+export function referencesTo(file, text, name) {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const refs = text.match(new RegExp(`[^\\s"'()<>\`]*${escaped}`, "g")) ?? [];
+  return refs.flatMap((ref) => {
+    if (/^https?:\/\//.test(ref))
+      return ref.startsWith(`${SITE}/`) ? [`docs${new URL(ref).pathname}`] : [];
+    if (ref.startsWith("/")) return [posix.normalize(`docs${ref}`)];
+    return [posix.normalize(posix.join(posix.dirname(file), ref))];
+  });
+}
+
+function docsFilesUsing(path) {
+  const name = posix.basename(path);
+  let out;
+  try {
+    out = execFileSync("git", ["grep", "-l", "-F", name, "HEAD", "--", "docs"], {
+      encoding: "utf8",
+    });
+  } catch (error) {
+    if (error.status === 1) return []; // git grep exits 1 when nothing matches
+    throw error;
+  }
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.replace(/^HEAD:/, ""))
+    .filter((file) => {
+      const text = execFileSync("git", ["show", `HEAD:${file}`], { encoding: "utf8" });
+      return referencesTo(file, text, name).includes(path);
+    });
+}
+
 // a script entry point
 // fallow-ignore-next-line complexity
 function main() {
@@ -2229,8 +2369,22 @@ function main() {
   }
 
   const { deleted: allDeleted, renamed } = classify(diff);
-  const agreed = allDeleted.filter((path) => ALLOWED_DELETIONS.has(path));
-  const deleted = allDeleted.filter((path) => !ALLOWED_DELETIONS.has(path));
+  const inUse = new Set(
+    catalogFontsInUse(
+      allDeleted.filter((path) => ALLOWED_DELETIONS.has(path)),
+      docsFilesUsing,
+    ),
+  );
+  const isAgreed = (path) => ALLOWED_DELETIONS.has(path) && !inUse.has(path);
+  const agreed = allDeleted.filter(isAgreed);
+  // A moved catalog asset is gone from the URL its payloads load, like a deleted one.
+  const movedInUse = catalogFontsInUse(
+    renamed.map(({ from }) => from),
+    docsFilesUsing,
+  );
+  const deleted = [...allDeleted.filter((path) => !isAgreed(path)), ...movedInUse];
+  for (const path of [...inUse, ...movedInUse])
+    console.error(`${path} is gone on this branch, but docs/ still loads it`);
 
   if (agreed.length > 0) {
     console.log(`${agreed.length} deletion(s) agreed in ALLOWED_DELETIONS:`);

@@ -1,9 +1,11 @@
 // Shared Puppeteer browser management and thumbnail generation for Studio dev server.
 
+import { terminalText } from "../core/src/terminalText";
 import {
   getElementScreenshotClip,
   grantCaptureLoads,
   thumbnailDeviceScaleFactor,
+  thumbnailLoadLimitMs,
   thumbnailSeekReadyInBrowser,
   type ScreenshotClip,
 } from "@hyperframes/studio-server";
@@ -35,6 +37,8 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
     try {
       browser = await puppeteer.default.launch({
         headless: true,
+        // Over a pipe, Chrome exits with this process however it dies; over a websocket it outlived a killed server.
+        pipe: true,
         executablePath,
         args: [
           "--no-sandbox",
@@ -48,8 +52,8 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
       });
     } catch (error) {
       console.warn(
-        `[Studio] Thumbnail browser launch failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail browser launch failed (${terminalText(describeBrowser())}):`,
+        terminalText(error instanceof Error ? error.message : String(error)),
       );
       throw error;
     }
@@ -61,6 +65,16 @@ async function getSharedBrowser(): Promise<import("puppeteer-core").Browser | nu
   } finally {
     if (browserLaunch === launch) browserLaunch = null;
   }
+}
+
+/** Closes the shared Chrome, or the one still launching; the next thumbnail starts a new one. */
+export async function closeSharedBrowser(): Promise<void> {
+  const launching = browserLaunch;
+  const open = browser;
+  browser = null;
+  browserLaunch = null;
+  const started = open ?? (await launching?.catch(() => null));
+  await started?.close().catch(() => started.process()?.kill("SIGKILL"));
 }
 
 async function applyStudioRenderBodyScriptsToThumbnailPage(
@@ -110,7 +124,10 @@ async function prepareThumbnailPage(
     deviceScaleFactor: thumbnailDeviceScaleFactor(opts),
   });
   await grantCaptureLoads(await page.createCDPSession(), opts.previewUrl);
-  await page.goto(opts.previewUrl, { waitUntil: "domcontentloaded", timeout: 10000 });
+  await page.goto(opts.previewUrl, {
+    waitUntil: "domcontentloaded",
+    timeout: thumbnailLoadLimitMs(),
+  });
   await page.evaluate(() => {
     document.documentElement.style.background = "#1c2028";
     document.body.style.background = "#1c2028";
@@ -159,8 +176,8 @@ export async function generateThumbnail(opts: GenerateThumbnailOptions): Promise
   } catch (error) {
     if (!opts.signal.aborted) {
       console.warn(
-        `[Studio] Thumbnail generation failed (${describeBrowser()}):`,
-        error instanceof Error ? error.message : error,
+        `[Studio] Thumbnail generation failed (${terminalText(describeBrowser())}):`,
+        terminalText(error instanceof Error ? error.message : String(error)),
       );
     }
     return null;

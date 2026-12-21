@@ -108,7 +108,7 @@ async function waitForRealIo(done: () => boolean, budgetMs = 10_000): Promise<vo
 }
 
 /** Real I/O (cache lock, file writes) settles on the real event loop; the fake clock stays put. */
-async function waitForIo(done: () => boolean, turns = 100_000): Promise<void> {
+async function waitForIo(done: () => boolean, turns: number): Promise<void> {
   for (let i = 0; i < turns && !done(); i += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
@@ -121,21 +121,30 @@ async function advanceSeconds(seconds: number): Promise<void> {
   }
 }
 
-const fetchCalls = (fetchMock: { mock: { calls: unknown[] } }, count: number) => () =>
-  fetchMock.mock.calls.length >= count;
-
-/** Starts a download whose every attempt gets a fresh `response()`, once the first fetch is made. */
+/** Starts a download whose every attempt gets a fresh `response()`, once the first fetch is made. `fetched(n)`
+ * and `settled` resolve on the download's own events, so a slow disk only makes them later, never misses them. */
 async function startDownload(response: () => Response) {
-  const fetchMock = vi.fn(async () => response());
+  let calls = 0;
+  const waiting: { count: number; resolve: () => void }[] = [];
+  const fetched = (count: number) =>
+    new Promise<void>((resolve) => {
+      if (calls >= count) resolve();
+      else waiting.push({ count, resolve });
+    });
+  const fetchMock = vi.fn(async () => {
+    calls += 1;
+    for (const waiter of waiting) if (calls >= waiter.count) waiter.resolve();
+    return response();
+  });
   stubFetch(fetchMock);
   const outcome: { path?: string; error?: unknown } = {};
   const dir = tempDir();
-  void downloadToTemp("https://cdn.example/media.mp4", dir).then(
-    (path) => (outcome.path = path),
-    (error: unknown) => (outcome.error = error),
+  const settled = downloadToTemp("https://cdn.example/media.mp4", dir).then(
+    (path) => void (outcome.path = path),
+    (error: unknown) => void (outcome.error = error),
   );
-  await waitForIo(fetchCalls(fetchMock, 1));
-  return { fetchMock, outcome, dir };
+  await fetched(1);
+  return { fetchMock, outcome, dir, fetched, settled };
 }
 
 const disableThroughputFloor = (): void =>
@@ -150,16 +159,16 @@ const tooSlow = {
 describe("downloadToTemp's timeout", () => {
   it("cuts a sized download that sends a chunk every 100 s at the throughput floor", async () => {
     const chunks = ["chunk-1 ", "chunk-2 ", "chunk-3 ", "chunk-4"];
-    const { fetchMock, outcome, dir } = await startDownload(() =>
+    const { fetchMock, outcome, dir, fetched, settled } = await startDownload(() =>
       trickle(chunks, 100_000, { contentLength: chunks.join("").length }),
     );
     await advanceSeconds(159);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await advanceSeconds(1);
-    await waitForIo(fetchCalls(fetchMock, 2));
+    await fetched(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advanceSeconds(160);
-    await waitForIo(() => "error" in outcome);
+    await settled;
 
     expect(outcome.error).toMatchObject(tooSlow);
     expect(readdirSync(dir)).toEqual([]);
@@ -168,11 +177,11 @@ describe("downloadToTemp's timeout", () => {
   it("lets the same 100 s trickle finish when the floor is disabled with 0", async () => {
     disableThroughputFloor();
     const chunks = ["chunk-1 ", "chunk-2 ", "chunk-3 ", "chunk-4"];
-    const { fetchMock, outcome } = await startDownload(() =>
+    const { fetchMock, outcome, settled } = await startDownload(() =>
       trickle(chunks, 100_000, { contentLength: chunks.join("").length }),
     );
     await advanceSeconds(400);
-    await waitForIo(() => "path" in outcome || "error" in outcome);
+    await settled;
 
     expect(outcome.error).toBeUndefined();
     expect(readFileSync(outcome.path!, "utf8")).toBe(chunks.join(""));
@@ -181,16 +190,16 @@ describe("downloadToTemp's timeout", () => {
 
   it("cuts a 1 KiB/s trickle that declares a huge Content-Length and removes the partial", async () => {
     vi.stubEnv("HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES", "0");
-    const { fetchMock, outcome, dir } = await startDownload(() =>
+    const { fetchMock, outcome, dir, fetched, settled } = await startDownload(() =>
       trickle(["x".repeat(1024)], 1_000, { contentLength: 6 * 1024 ** 3, then: "repeat" }),
     );
     await advanceSeconds(60);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await advanceSeconds(1);
-    await waitForIo(fetchCalls(fetchMock, 2));
+    await fetched(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advanceSeconds(61);
-    await waitForIo(() => "error" in outcome);
+    await settled;
 
     expect(outcome.error).toMatchObject(tooSlow);
     expect(readdirSync(dir)).toEqual([]);
@@ -236,16 +245,16 @@ describe("downloadToTemp's timeout", () => {
 
   it("cuts a body with no Content-Length at the fixed 300 s cap even while it streams", async () => {
     disableThroughputFloor();
-    const { fetchMock, outcome } = await startDownload(() =>
+    const { fetchMock, outcome, fetched, settled } = await startDownload(() =>
       trickle(["tick "], 10_000, { then: "repeat" }),
     );
     await advanceSeconds(299);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await advanceSeconds(1);
-    await waitForIo(fetchCalls(fetchMock, 2));
+    await fetched(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advanceSeconds(300);
-    await waitForIo(() => "error" in outcome);
+    await settled;
 
     expect(outcome.error).toMatchObject({
       kind: "timeout",
@@ -255,14 +264,14 @@ describe("downloadToTemp's timeout", () => {
   });
 
   it("fails a silent body after 300 s, retries once, and fails with today's error", async () => {
-    const { fetchMock, outcome } = await startDownload(() => trickle([], 0));
+    const { fetchMock, outcome, fetched, settled } = await startDownload(() => trickle([], 0));
     await advanceSeconds(299);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await advanceSeconds(1);
-    await waitForIo(fetchCalls(fetchMock, 2));
+    await fetched(2);
     expect(fetchMock).toHaveBeenCalledTimes(2);
     await advanceSeconds(300);
-    await waitForIo(() => "error" in outcome);
+    await settled;
 
     expect(outcome.error).toMatchObject({
       kind: "timeout",
@@ -273,15 +282,15 @@ describe("downloadToTemp's timeout", () => {
 
   it("fails a sized body 300 s after its last chunk and says it stalled", async () => {
     disableThroughputFloor();
-    const { fetchMock, outcome } = await startDownload(() =>
+    const { fetchMock, outcome, fetched, settled } = await startDownload(() =>
       trickle(["part-1 "], 100_000, { contentLength: 1_000, then: "hang" }),
     );
     await advanceSeconds(399);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     await advanceSeconds(1);
-    await waitForIo(fetchCalls(fetchMock, 2));
+    await fetched(2);
     await advanceSeconds(400);
-    await waitForIo(() => "error" in outcome);
+    await settled;
 
     expect(outcome.error).toMatchObject({
       kind: "timeout",

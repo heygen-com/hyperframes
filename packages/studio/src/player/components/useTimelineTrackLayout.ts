@@ -1,6 +1,6 @@
 import { useMemo, useRef } from "react";
 import type { GsapAnimation } from "@hyperframes/core/gsap-parser";
-import { animationLaneGroups } from "./TimelinePropertyLanes";
+import { animationLaneGroups, trackPropertyGroups } from "./TimelinePropertyLanes";
 import { isAudioOrVideoTimelineElement } from "../../utils/timelineInspector";
 import { elementAutomationLanes, groupAutomationLanes } from "./automationLaneData";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
@@ -174,9 +174,7 @@ function useTimelineRowHeights(
   const expandedLaneOwnerIds = usePlayerStore((s) => s.expandedLaneOwnerIds);
   const { laneCounts, rowGeometry } = useMemo(() => {
     const laneCounts = computeLaneCounts(tracks, gsapAnimations);
-    // Keyframe lanes follow only the active clip, so a track with several
-    // keyframed elements never reserves empty lanes for the ones not shown.
-    // Automation lanes follow the whole row: they are shared per property.
+    // Keyframe and automation lanes both follow the whole row: one row per property across its clips.
     const heightTracks: TimelineTrackHeightClip[][] = tracks.map(([, elements]) => {
       const active = resolveTrackKeyframeClip(
         elements,
@@ -188,15 +186,17 @@ function useTimelineRowHeights(
       const clipId = active.key ?? active.id;
       // `trackHeights` gates the reserved lanes on this id being expanded, and the
       // row is expanded when ANY of its clips is — so hand it whichever clip holds
-      // the row open, while the lane counts stay the active clip's (keyframes) and
-      // the track's (automation, shared across the row).
+      // the row open; both lane counts are the whole track's.
       const holdingOpen = elements.find((element) =>
         expandedClipIds.has(element.key ?? element.id),
       );
       return [
         {
           clipId: holdingOpen ? (holdingOpen.key ?? holdingOpen.id) : clipId,
-          laneCount: laneCounts.get(clipId) ?? 0,
+          laneCount: trackPropertyGroups(
+            elements,
+            (element) => gsapAnimations.get(element.key ?? element.id) ?? [],
+          ).length,
           automationLaneCount: trackAutomationLaneCount(elements),
         },
       ];

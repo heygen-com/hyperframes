@@ -6,16 +6,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { TranscriptionCreateRequest } from "../cloud/_gen/types.js";
 import { ffmpegInput, projectOf, runFfmpeg } from "../measure/media.js";
-import { idempotencyKey, runJob, type JobRoute } from "./v3.js";
+import { idempotencyKey, Refused, runJob, type JobRoute } from "./v3.js";
 
-const ROUTE: JobRoute = {
+const ROUTE: JobRoute<TranscriptionCreateRequest> = {
   path: "/v3/audio/transcriptions",
-  start: (c, body, key, signal) =>
-    c.createTranscription({
-      body: body as TranscriptionCreateRequest,
-      idempotencyKey: key,
-      signal,
-    }),
+  start: (c, body, key, signal) => c.createTranscription({ body, idempotencyKey: key, signal }),
   status: (c, id, signal) => c.getTranscription({ transcription_id: id, signal }),
 };
 const MODEL = "scribe-v2";
@@ -51,6 +46,10 @@ export function wordsOf(job: Record<string, unknown>) {
   );
 }
 
+const HEYGEN_SAYS_SILENT = "The audio is silent, so there is nothing to transcribe.";
+const silentClip = (err: unknown) =>
+  err instanceof Refused && err.status === 400 && err.heygenSaid === HEYGEN_SAYS_SILENT;
+
 export async function transcribeWithHeygen(
   inputPath: string,
   transcriptPath: string,
@@ -77,7 +76,7 @@ export async function transcribeWithHeygen(
     const audio = readFileSync(mp3);
     const diarize = opts.diarize === true;
     opts.onStatus?.("Transcribing on HeyGen...");
-    const job = await runJob(
+    const job: Record<string, unknown> = await runJob(
       ROUTE,
       {
         model: MODEL,
@@ -87,12 +86,16 @@ export async function transcribeWithHeygen(
       idempotencyKey(ROUTE.path, [audio, String(diarize)]),
       {
         log: {
-          projectDir: projectOf(dirname(transcriptPath)) ?? process.cwd(),
+          projectDir:
+            projectOf(process.cwd()) ?? projectOf(dirname(transcriptPath)) ?? process.cwd(),
           what: `transcribe ${inputPath}`,
         },
         timeoutMs: 10 * 60_000,
       },
-    );
+    ).catch((err: unknown) => {
+      if (silentClip(err)) return {};
+      throw err;
+    });
     const words = wordsOf(job);
     replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
     return {

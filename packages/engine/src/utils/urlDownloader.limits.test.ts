@@ -149,6 +149,7 @@ describe("downloadToTemp's byte limit", () => {
   );
 });
 
+const KiB = 1024;
 const MiB = 1024 ** 2;
 
 function bytesUnder(dir: string): number {
@@ -170,32 +171,33 @@ function fakeVolume(dir: string, capacity: number): { lowestFree: () => number }
   return { lowestFree: () => lowest };
 }
 
-function mibBody(chunks: number | "endless", declare: boolean): Response {
+function sizedBody(chunks: number | "endless", chunkBytes: number, declare: boolean): Response {
   let sent = 0;
   const body = new ReadableStream<Uint8Array>({
     pull(controller) {
-      controller.enqueue(new Uint8Array(MiB).fill(0x61));
+      controller.enqueue(new Uint8Array(chunkBytes).fill(0x61));
       sent += 1;
       if (chunks !== "endless" && sent === chunks) controller.close();
     },
   });
   const headers =
-    declare && chunks !== "endless" ? { "content-length": `${chunks * MiB}` } : undefined;
+    declare && chunks !== "endless" ? { "content-length": `${chunks * chunkBytes}` } : undefined;
   return new Response(body, { headers });
 }
 
-const lowDisk = {
+const lowDisk = (minFreeBytes: number) => ({
   kind: "filesystem",
   retryable: false,
-  message: `Download stopped: it would leave less than ${32 * MiB} bytes free on the download volume`,
-};
+  message: `Download stopped: it would leave less than ${minFreeBytes} bytes free on the download volume`,
+});
 
 describe("downloadToTemp's free-space guard", () => {
   it("refuses parallel declared bodies that together would cut into the free-space minimum", async () => {
-    vi.stubEnv("HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES", `${32 * MiB}`);
+    const minFree = 32 * KiB;
+    vi.stubEnv("HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES", `${minFree}`);
     const dir = tempDir();
-    const volume = fakeVolume(dir, 96 * MiB);
-    const fetchMock = vi.fn(async () => mibBody(40, true));
+    const volume = fakeVolume(dir, 96 * KiB);
+    const fetchMock = vi.fn(async () => sizedBody(40, KiB, true));
     stubFetch(fetchMock);
 
     const results = await Promise.allSettled(
@@ -206,18 +208,22 @@ describe("downloadToTemp's free-space guard", () => {
     const refusals = results.flatMap((result) =>
       result.status === "rejected" ? [result.reason] : [],
     );
-    expect(refusals).toEqual([expect.objectContaining(lowDisk), expect.objectContaining(lowDisk)]);
+    expect(refusals).toEqual([
+      expect.objectContaining(lowDisk(minFree)),
+      expect.objectContaining(lowDisk(minFree)),
+    ]);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(readdirSync(dir)).toHaveLength(1);
-    expect(volume.lowestFree()).toBeGreaterThanOrEqual(32 * MiB);
+    expect(volume.lowestFree()).toBeGreaterThanOrEqual(minFree);
   });
 
   it("stops parallel endless bodies with no Content-Length before the volume fills", async () => {
-    vi.stubEnv("HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES", `${32 * MiB}`);
-    vi.stubEnv("HYPERFRAMES_MAX_DOWNLOAD_BYTES", `${128 * MiB}`);
+    const minFree = 16 * MiB;
+    vi.stubEnv("HYPERFRAMES_DOWNLOAD_MIN_FREE_BYTES", `${minFree}`);
+    vi.stubEnv("HYPERFRAMES_MAX_DOWNLOAD_BYTES", `${64 * MiB}`);
     const dir = tempDir();
-    const volume = fakeVolume(dir, 96 * MiB);
-    const fetchMock = vi.fn(async () => mibBody("endless", false));
+    const volume = fakeVolume(dir, 32 * MiB);
+    const fetchMock = vi.fn(async () => sizedBody("endless", MiB, false));
     stubFetch(fetchMock);
 
     const results = await Promise.allSettled(
@@ -225,7 +231,10 @@ describe("downloadToTemp's free-space guard", () => {
     );
 
     expect(results).toEqual(
-      [1, 2, 3].map(() => ({ status: "rejected", reason: expect.objectContaining(lowDisk) })),
+      [1, 2, 3].map(() => ({
+        status: "rejected",
+        reason: expect.objectContaining(lowDisk(minFree)),
+      })),
     );
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(readdirSync(dir)).toEqual([]);

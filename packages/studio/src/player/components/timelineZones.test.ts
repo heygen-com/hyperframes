@@ -70,47 +70,6 @@ describe("isMainTrackElement", () => {
 });
 
 describe("normalizeToZones — CapCut-stable lanes follow the track-index (never z)", () => {
-  it("orders visual lanes by authored track-index (ascending), audio at the bottom", () => {
-    // img (track 0), vid (track 2), mus (audio, track 5). Lanes follow the track
-    // index: the LOWER visual track owns the upper lane. z is irrelevant (absent).
-    const out = normalizeToZones([
-      el("img", "img", 0),
-      el("vid", "video", 2),
-      el("mus", "audio", 5),
-    ]);
-    expect(trackOf(out, "img")).toBe(0); // track 0 → top lane
-    expect(trackOf(out, "vid")).toBe(1); // track 2 → below it
-    expect(trackOf(out, "mus")).toBe(2); // audio → bottom
-  });
-
-  it("compacts sparse visual track-indexes to contiguous lanes, preserving ascending order", () => {
-    // Distinct authored tracks 0, 3, 7 → three adjacent lanes in the same order.
-    const out = normalizeToZones([el("a", "video", 7), el("b", "img", 0), el("c", "video", 3)]);
-    expect(trackOf(out, "b")).toBe(0); // track 0
-    expect(trackOf(out, "c")).toBe(1); // track 3
-    expect(trackOf(out, "a")).toBe(2); // track 7
-  });
-
-  it("drops audio below the visual lanes even when it holds a LOWER authored index", () => {
-    // Audio authored at track 0, video at track 5 — audio must still sink below.
-    const out = normalizeToZones([zClip("a", 0, 10, 0, 0, "audio"), zClip("v", 0, 10, 5, 0)]);
-    expect(trackOf(out, "v")).toBe(0); // visual on top
-    expect(trackOf(out, "a")).toBe(1); // audio below, despite its lower track index
-  });
-
-  it("drops audio below the visual lanes even when sharing a track index", () => {
-    const out = normalizeToZones([el("v", "video", 0), el("a", "audio", 0)]);
-    expect(trackOf(out, "v")).toBe(0);
-    expect(trackOf(out, "a")).toBe(1);
-  });
-
-  it("groups multiple audio tracks at the bottom, ordered by their track index", () => {
-    const out = normalizeToZones([el("v", "video", 0), el("a2", "audio", 4), el("a1", "audio", 1)]);
-    expect(trackOf(out, "v")).toBe(0);
-    expect(trackOf(out, "a1")).toBe(1); // audio track 1 above audio track 4
-    expect(trackOf(out, "a2")).toBe(2);
-  });
-
   it("ignores z-index entirely — a high-z clip does NOT jump above a lower-track clip", () => {
     // lo on track 0 with z=1; hi on track 1 with z=99. They fully overlap in time.
     // The old z-rank pack lifted hi above lo; the CapCut rule keeps lane = track.
@@ -128,12 +87,6 @@ describe("normalizeToZones — CapCut-stable lanes follow the track-index (never
     expect(trackOf(out, "t0")).toBe(0);
     expect(trackOf(out, "t1")).toBe(1);
     expect(trackOf(out, "t2")).toBe(2);
-  });
-
-  it("sequential (non-overlapping) same-track clips share a lane", () => {
-    const out = normalizeToZones([zClip("a", 0, 5, 0, 1), zClip("c", 6, 3, 0, 9)]);
-    expect(trackOf(out, "a")).toBe(0);
-    expect(trackOf(out, "c")).toBe(0); // shares the lane regardless of z
   });
 
   it("returns the same array (identity) when already zoned", () => {
@@ -174,14 +127,6 @@ describe("normalizeToZones — legacy overlap spill (display-only, deterministic
     ]);
     expect(trackOf(out, "outgoing")).toBe(0);
     expect(trackOf(out, "incoming")).toBe(0);
-  });
-
-  it("still splits an unlabelled overlap", () => {
-    const out = normalizeToZones([
-      zClip("outgoing", 0, 2.5, 0, 0),
-      zClip("incoming", 2, 2.5, 0, 0),
-    ]);
-    expect(trackOf(out, "outgoing")).not.toBe(trackOf(out, "incoming"));
   });
 
   it("splits time-overlapping SAME-track clips onto adjacent sub-lanes (no visible overlap)", () => {

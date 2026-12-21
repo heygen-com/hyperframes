@@ -1,5 +1,6 @@
 import { useStudioShellContextOptional } from "../contexts/StudioContext";
 import { RotateCcw, RotateCw } from "../icons/SystemIcons";
+import { keyHint, useStudioKeys } from "../player/components/studioShortcuts";
 import { trackStudioEvent } from "../utils/studioTelemetry";
 import { historyTooltipLabel } from "../utils/studioHelpers";
 import { flatDisabled, flatIdle } from "./timelineToolbarStyles";
@@ -15,8 +16,9 @@ interface HistoryButtonProps {
 function HistoryButton({ action, can, label, onClick }: HistoryButtonProps) {
   const Icon = action === "undo" ? RotateCcw : RotateCw;
   const enabled = Boolean(onClick) && can;
+  const keys = useStudioKeys();
   return (
-    <Tooltip label={historyTooltipLabel(action, label)}>
+    <Tooltip label={historyTooltipLabel(action, label)} shortcut={keyHint(action, keys)}>
       <button
         type="button"
         aria-label={action === "undo" ? "Undo" : "Redo"}

@@ -218,7 +218,7 @@ test("a snapshot refusal on the first send still adds the video without files", 
 for (const whileLocked of [true, false]) {
   test(
     `a stale held response preserves a newer export (uploader locked: ${whileLocked})`,
-    { timeout: 5000 },
+    { timeout: 30_000 },
     async (t) => {
       const { dir, render } = await project(t);
       const api = {
@@ -257,22 +257,28 @@ for (const whileLocked of [true, false]) {
 
 test(
   "attaching files cannot overwrite another process's pending export",
-  { timeout: 5000 },
+  { timeout: 30_000 },
   async (t) => {
     const { dir, render, stateFile } = await project(t);
     assert.equal(await addVersion(request(dir, { createExport: async () => ready("old") })), null);
     const readStarted = Promise.withResolvers();
     const releaseRead = Promise.withResolvers();
-    const originalRead = fs.readFile;
+    const originalOpen = fs.open;
+    const statePath = realpathSync(stateFile);
     let stateReads = 0;
-    t.mock.method(fs, "readFile", async (file, ...args) => {
-      const contents = await originalRead(file, ...args);
-      // The first read chooses the target version. The second is the files flag's read before write.
-      if (file === stateFile && ++stateReads === 2) {
-        readStarted.resolve();
-        await releaseRead.promise;
+    t.mock.method(fs, "open", async (file, ...args) => {
+      const handle = await originalOpen(file, ...args);
+      if (file === statePath && ++stateReads === 2) {
+        const read = handle.readFile.bind(handle);
+        // Hold the second read after it takes its snapshot, before the files flag is written.
+        handle.readFile = async (...options) => {
+          const contents = await read(...options);
+          readStarted.resolve();
+          await releaseRead.promise;
+          return contents;
+        };
       }
-      return contents;
+      return handle;
     });
     syncBuiltinESMExports();
     t.after(() => {

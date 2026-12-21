@@ -55,6 +55,23 @@ describe("localizeWithProducer", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it("hands the injector a logger that keeps its info lines out of a normal run", async () => {
+    vi.stubEnv("HF_DEBUG_RENDER", "");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const inject = vi.fn(async (html: string, options?: { logger?: { info(m: string): void } }) => {
+      options?.logger?.info('[Compiler] Fetched 9 font face(s) for "Outfit"');
+      return html;
+    });
+    try {
+      await localizeWithProducer("<html></html>", async () => inject, vi.fn());
+      expect(inject.mock.calls[0]?.[1]?.logger).toBeDefined();
+      expect(error).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("fails open silently when producer is unavailable (module absent → null)", async () => {
     const warn = vi.fn();
     const out = await localizeWithProducer("<html>plain</html>", async () => null, warn);

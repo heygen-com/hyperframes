@@ -1,0 +1,164 @@
+// Every word a template's page shows, by data-slot or id: effect.json does not always list them all.
+import { escapeHtml } from "./tags.js";
+import type { Json, JsonObject } from "./json.js";
+
+/** How compose tells of the page's own sentences left after the values. */
+export const PAGE_LEFT = "still the template's own words on its page: ";
+
+export interface PageText {
+  key: string;
+  text: string;
+  by: "slot" | "id";
+}
+
+const OPEN = /<([a-z][\w-]*)\b([^>]*)>/gi;
+const MEDIA = /^(video|audio|img|source|canvas|svg|iframe|picture|script|style)$/i;
+const VOID = /^(br|img|input|hr|meta|link|source|wbr)$/i;
+const attr = (attrs: string, name: string) =>
+  new RegExp(`\\s${name}="([^"]*)"`).exec(attrs)?.[1] ?? null;
+
+/** Where the element opened at `from` closes: the end of its inner markup, or -1. */
+function closeOf(page: string, tag: string, from: number): number {
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+  re.lastIndex = from;
+  let depth = 1;
+  for (let m = re.exec(page); m; m = re.exec(page)) {
+    depth += m[1] ? -1 : 1;
+    if (depth === 0) return m.index;
+  }
+  return -1;
+}
+
+const withoutTags = (html: string): string => {
+  let text = html;
+  for (let last = ""; last !== text; ) {
+    last = text;
+    text = text.replace(/<[^>]+>/g, "");
+  }
+  return text;
+};
+
+const textOf = (inner: string): string =>
+  withoutTags(inner.replace(/<br\s*\/?>/gi, " "))
+    .replace(/&nbsp;/g, " ")
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+
+const bodyOf = (template: string): string => {
+  const at = template.search(/<body\b/i);
+  return (at < 0 ? template : template.slice(at))
+    .replace(/<script\b[\s\S]*?<\/script\b[^>]*>/gi, (s) => " ".repeat(s.length))
+    .replace(/<style\b[\s\S]*?<\/style\s*>/gi, (s) => " ".repeat(s.length));
+};
+
+const holdsText = (tag: string, attrs: string) =>
+  !MEDIA.test(tag) && !VOID.test(tag) && !/data-footage-slot=/.test(attrs);
+
+/** The text an element shows of its own, from where it opens; "" for a box holding other named elements. */
+function ownText(body: string, tag: string, from: number): string {
+  const end = closeOf(body, tag, from);
+  const inner = end < 0 ? "" : body.slice(from, end);
+  if (/\s(?:id|data-slot)="/.test(inner)) return "";
+  const text = textOf(inner);
+  return /[\p{L}\p{N}]/u.test(text) ? text : "";
+}
+
+/** The named element opened by `m`, with the text it shows of its own; null when it shows none. */
+function textElement(body: string, m: RegExpMatchArray): PageText | null {
+  const [whole, tag = "", attrs = ""] = m;
+  const slot = attr(attrs, "data-slot");
+  const key = slot ?? attr(attrs, "id");
+  if (!key || !holdsText(tag, attrs)) return null;
+  const text = ownText(body, tag, (m.index ?? 0) + whole.length);
+  return text ? { key, text, by: slot ? "slot" : "id" } : null;
+}
+
+/** Elements with text of their own: a data-slot one, or an id one not inside another named element. */
+export function pageTexts(template: string): PageText[] {
+  const body = bodyOf(template);
+  const out: PageText[] = [];
+  for (const m of body.matchAll(OPEN)) {
+    const one = textElement(body, m);
+    if (one && !out.some((was) => was.key === one.key)) out.push(one);
+  }
+  return out;
+}
+
+/** Words that read as a sentence: two words or more with letters, not a figure, a mark or one word. */
+const isSentence = (text: string): boolean => (text.match(/\p{L}{2,}/gu) ?? []).length >= 2;
+
+export function pageWordsLine(template: string): string {
+  const found = pageTexts(template);
+  return found.length
+    ? `words on the page as the template has them, the original film's: ${found
+        .map((one) => `${one.key} = ${JSON.stringify(one.text.slice(0, 80))}`)
+        .join(
+          "; ",
+        )}. Give each in slots with this clip's words, or null to hide it; an app's own words (a placeholder, a button, a menu) may be given as they are.`
+    : "";
+}
+
+/** What a value given for a name shows: its text, null when turned off, undefined when nothing is given. */
+const givenText = (values: JsonObject, key: string): string | null | undefined => {
+  const value: Json | undefined = values[key];
+  if (value === null) return null;
+  return typeof value === "string" || typeof value === "number" ? String(value) : undefined;
+};
+
+/** The template's own sentences no value was given for; one given unchanged was kept on purpose. */
+export function pageLeft(template: string, values: JsonObject): PageText[] {
+  return pageTexts(template).filter(
+    (one) => isSentence(one.text) && givenText(values, one.key) === undefined,
+  );
+}
+
+/** The page's main words: the first sentence of the text the effect declares, else its longest sentence. */
+export function mainText(template: string, declared: string[] = []): string | null {
+  const sentences = pageTexts(template).filter((one) => isSentence(one.text));
+  const named = declared.map((slot) => sentences.find((one) => one.key === slot)).find(Boolean);
+  return (
+    (
+      named ??
+      sentences.reduce<PageText | null>(
+        (best, one) => (!best || one.text.length > best.text.length ? one : best),
+        null,
+      )
+    )?.key ?? null
+  );
+}
+
+/** The text the page shows under each name, given and left: what two uses of one effect are told apart by. */
+export function shownWords(template: string, values: JsonObject): string {
+  return pageTexts(template)
+    .filter((one) => isSentence(one.text))
+    .map((one) => {
+      const given = givenText(values, one.key);
+      return `${one.key}=${given === undefined ? one.text : (given ?? "")}`;
+    })
+    .join("\n");
+}
+
+/** The page with its id-named words set or hidden and its turned-off slots hidden: `values` by name, null to hide. */
+export function pageWordsSet(page: string, template: string, values: JsonObject): string {
+  let out = page;
+  for (const one of pageTexts(template)) {
+    const given = givenText(values, one.key);
+    if (given === undefined) continue;
+    const named = one.by === "slot" ? `data-slot="${one.key}"` : `id="${one.key}"`;
+    const at = new RegExp(`<([a-z][\\w-]*)\\b[^>]*\\s${named}[^>]*>`, "i").exec(out);
+    if (!at) continue;
+    const from = at.index + at[0].length;
+    const end = closeOf(out, at[1] ?? "div", from);
+    if (end < 0) continue;
+    const open =
+      given === null
+        ? at[0].replace(/^<([a-z][\w-]*)/i, '<$1 data-hidden-text style="visibility:hidden"')
+        : at[0];
+    const inner = given !== null && one.by === "id" ? escapeHtml(given) : out.slice(from, end);
+    out = out.slice(0, at.index) + open + inner + out.slice(end);
+  }
+  return out;
+}

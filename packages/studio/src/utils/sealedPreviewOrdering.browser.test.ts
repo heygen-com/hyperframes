@@ -4,7 +4,7 @@
 // The reviewer's sequences and the pinned seeds; sealedPreviewOrderingGenerated.browser.test.ts runs fresh seeds.
 import type { Browser } from "puppeteer-core";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { closeTestChrome, launchTestChrome } from "../../tests/chromeTestUtils";
+import { closeTestChrome, launchTestChromeWith } from "../../tests/chromeTestUtils";
 import { playOrdering, type Step } from "../../tests/sealedOrderingFixture";
 import { buildStudioBundle } from "../../tests/sealedPreviewHarness";
 
@@ -13,8 +13,7 @@ let browser: Browser;
 let studioBundle: string;
 
 beforeAll(async () => {
-  browser = await launchTestChrome();
-  studioBundle = await buildStudioBundle();
+  [browser, studioBundle] = await launchTestChromeWith(() => buildStudioBundle());
 });
 afterAll(() => closeTestChrome(browser));
 const play = (steps: Step[], seed = 1, two = false) =>
@@ -355,7 +354,7 @@ const SEEDS: Fixed[] = [
 ];
 
 describe("sealed preview after late answers in any order", () => {
-  it.each(SEEDS)("%s", async (name, steps, { seed, two, reloads: expected } = {}) => {
+  it.concurrent.each(SEEDS)("%s", async (name, steps, { seed, two, reloads: expected } = {}) => {
     const { shown, fresh, reloads, reloadRefusals, playhead } = await play(steps, seed, two);
     expect(shown).toEqual(fresh);
     expect(playhead.shown).toBeCloseTo(playhead.studio, 1);

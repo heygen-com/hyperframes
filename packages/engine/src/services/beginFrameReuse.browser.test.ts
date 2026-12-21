@@ -94,4 +94,44 @@ describe.skipIf(!hasBrowser)("beginFrameCapture reuse", () => {
     expect(frames.at(-1)?.buffer.equals(fresh.buffer)).toBe(true);
     await page.close();
   }, 30_000);
+
+  it("captures sustained animation accurately and resumes reuse once motion stops", async () => {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 160, height: 90 });
+    await page.setContent(
+      `<body style="margin:0"><div id="b" style="width:160px;height:90px;background:#000"></div></body>`,
+    );
+    const grab = (tick: number) => beginFrameCapture(page, options, tick * INTERVAL, INTERVAL);
+    const paint = (color: string) =>
+      page.evaluate(
+        (c) => ((document.getElementById("b") as HTMLElement).style.background = c),
+        color,
+      );
+
+    // Animate across 12 distinct colors (past the probe-backoff threshold into direct mode).
+    let tick = 1;
+    let prev: Buffer | null = null;
+    for (let i = 0; i < 12; i++) {
+      const hex = `rgb(${i * 20}, ${255 - i * 20}, ${(i * 37) % 256})`;
+      await paint(hex);
+      const frame = await grab(tick++);
+      expect(frame.hasDamage).toBe(true);
+      if (prev) expect(frame.buffer.equals(prev)).toBe(false);
+      prev = frame.buffer;
+    }
+
+    // Hold the final color: adaptive re-probing must catch the static hold and reuse the buffer.
+    let reused = false;
+    for (let i = 0; i < 24; i++) {
+      const frame = await grab(tick++);
+      if (!frame.hasDamage) {
+        expect(frame.buffer.equals(prev!)).toBe(true);
+        reused = true;
+        break;
+      }
+      prev = frame.buffer;
+    }
+    expect(reused).toBe(true);
+    await page.close();
+  }, 30_000);
 });

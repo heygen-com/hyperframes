@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
 import {
   buildDraftCommandArgs,
   buildSetVersionCommandArgs,
+  findReleaseInProgress,
   parsePrepareOptions,
   resolveStableReleaseAction,
 } from "./release-prepare.ts";
@@ -134,5 +139,48 @@ ${CHANGELOG_REVIEW_TODO}
 
     assert.equal(docsChangelogEntryHasGeneratedTodo(docs, "HyperFrames v1.2.3"), true);
     assert.equal(docsChangelogEntryHasGeneratedTodo(docs, "HyperFrames v1.2.4"), false);
+  });
+});
+
+describe("release already in progress", () => {
+  const root = mkdtempSync(join(tmpdir(), "release-prepare-remote-"));
+  after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+      cwd,
+      stdio: "ignore",
+    });
+  const origin = join(root, "origin.git");
+  const clone = join(root, "clone");
+  git(root, "init", "--bare", "-q", origin);
+  git(root, "clone", "-q", origin, clone);
+  git(clone, "commit", "-q", "--allow-empty", "-m", "base");
+  git(clone, "push", "-q", "origin", "HEAD:refs/heads/main", "HEAD:refs/heads/release/v9.9.9");
+
+  it("names the open PR when origin already has the release branch", () => {
+    const asked: string[] = [];
+    const found = findReleaseInProgress("9.9.9", clone, (branch) => {
+      asked.push(branch);
+      return "https://github.com/example/repo/pull/1";
+    });
+    assert.deepEqual(asked, ["release/v9.9.9"]);
+    assert.equal(
+      found,
+      "release/v9.9.9 already has an open PR: https://github.com/example/repo/pull/1",
+    );
+  });
+
+  it("stops on the branch alone when no open PR is found", () => {
+    assert.equal(
+      findReleaseInProgress("9.9.9", clone, () => undefined),
+      "origin already has release/v9.9.9",
+    );
+  });
+
+  it("lets a version through when origin has no branch for it", () => {
+    assert.equal(
+      findReleaseInProgress("9.9.10", clone, () => assert.fail("no branch, no PR lookup")),
+      undefined,
+    );
   });
 });

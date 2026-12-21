@@ -8,6 +8,7 @@
  * Pure functions (no React, no store reads) — testable in isolation.
  */
 
+import { withoutAssetRevision } from "@hyperframes/core/preview-quality";
 import type { TimelineElement } from "../store/playerStore";
 import type { ClipManifestClip, IframeWindow, TimelineLike } from "./playbackTypes";
 import { withSelectorIndexPass } from "../../utils/sourceScopedSelectorIndex";
@@ -39,6 +40,7 @@ import {
 // existing import sites (hook + tests) don't need to change.
 // fallow-ignore-next-line unused-exports
 export {
+  readRootDeclaredDuration,
   readTimelineDurationFromDocument,
   // fallow-ignore-next-line unused-exports
   resolveMediaElement,
@@ -103,13 +105,17 @@ export function createTimelineElementFromManifestClip(params: {
     selectorIndex =
       doc && selector ? getTimelineElementSelectorIndex(doc, hostEl, selector) : undefined;
     sourceFile = getTimelineElementSourceFile(hostEl);
+  } else if ((clip.compositionAncestors?.length ?? 0) <= 1) {
+    domId = clip.domId ?? undefined;
+    hfId = clip.hfId ?? undefined;
+    selector = domId ? `#${CSS.escape(domId)}` : undefined;
   }
 
   const identity = buildTimelineElementIdentity({
     preferredId: clip.id,
     label,
     fallbackIndex,
-    domId,
+    domId: clip.id || domId,
     selector,
     selectorIndex,
     sourceFile,
@@ -406,13 +412,22 @@ function scanTimelineFromDOM(
 // Merge helpers
 // ---------------------------------------------------------------------------
 
+export function withAuthoredSrc(elements: TimelineElement[]): TimelineElement[] {
+  return elements.map((element) => {
+    if (!element.src) return element;
+    const authored = withoutAssetRevision(element.src);
+    return authored === element.src ? element : { ...element, src: authored };
+  });
+}
+
 export function mergeTimelineElementsPreservingDowngrades(
   currentElements: TimelineElement[],
-  nextElements: TimelineElement[],
+  next: TimelineElement[],
   currentDuration: number,
   nextDuration: number,
   stillInPreview: (element: TimelineElement) => boolean = () => true,
 ): TimelineElement[] {
+  const nextElements = withAuthoredSrc(next);
   const safeCurrentDuration = Number.isFinite(currentDuration) ? currentDuration : 0;
   const safeNextDuration = Number.isFinite(nextDuration) ? nextDuration : 0;
 

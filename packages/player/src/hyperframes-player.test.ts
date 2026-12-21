@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
 import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
 import { PLAYER_FRAME_NAME } from "@hyperframes/core/studio-preview-mark";
-import { formatTime, formatSpeed, SPEED_PRESETS } from "./controls.js";
+import { createControls, formatTime, formatSpeed } from "./controls.js";
 import { ParentAudio, type ParentAudioHost } from "./parent-audio.js";
 import { PLAY_START_GRACE_MS } from "./playback-state.js";
 
@@ -80,13 +80,35 @@ function createForeignFrameMediaDocument(): {
 
 // ── Controls unit tests ──
 
-describe("SPEED_PRESETS", () => {
-  it("contains logarithmic speed steps", () => {
-    expect(SPEED_PRESETS).toEqual([0.25, 0.5, 1, 1.5, 2, 4]);
-  });
-
-  it("includes 1x as default speed", () => {
-    expect(SPEED_PRESETS).toContain(1);
+describe("createControls speed menu", () => {
+  it("renders the default logarithmic speed steps with 1x active", () => {
+    const host = document.createElement("div");
+    const noop = () => {};
+    const controls = createControls(host, {
+      onPlay: noop,
+      onPause: noop,
+      onSeek: noop,
+      onSpeedChange: noop,
+      onMuteToggle: noop,
+      onVolumeChange: noop,
+    });
+    try {
+      const items = [...host.querySelectorAll<HTMLButtonElement>(".hfp-speed-option")];
+      expect(items.map((el) => Number(el.dataset.speed))).toEqual([0.25, 0.5, 1, 1.5, 2, 4]);
+      expect(items.map((el) => el.textContent)).toEqual([
+        "0.25x",
+        "0.5x",
+        "1x",
+        "1.5x",
+        "2x",
+        "4x",
+      ]);
+      expect(
+        items.filter((el) => el.classList.contains("hfp-active")).map((el) => el.textContent),
+      ).toEqual(["1x"]);
+    } finally {
+      controls.destroy();
+    }
   });
 });
 
@@ -147,7 +169,10 @@ describe("HyperframesPlayer parent-frame media", () => {
   type PlayerElement = HTMLElement & {
     play: () => void;
     pause: () => void;
-    seek: (t: number) => void;
+    seek: (t: number, options?: { keepPlaying?: boolean }) => void;
+    readonly iframeElement: HTMLIFrameElement;
+    readonly currentTime: number;
+    readonly paused: boolean;
     _audioOwner?: "runtime" | "parent";
     _promoteToParentProxy?: () => void;
     _ready?: boolean;
@@ -278,6 +303,61 @@ describe("HyperframesPlayer parent-frame media", () => {
 
     player.pause();
     expect(mockAudio.pause).toHaveBeenCalled();
+  });
+
+  it("holds parent audio while waiting and resumes at the runtime's time after a seek", async () => {
+    const starts: number[] = [];
+    const error = vi.fn();
+    player.addEventListener("playbackerror", error);
+    mockAudio.play.mockImplementation(async () => {
+      starts.push(mockAudio.currentTime);
+      mockAudio.paused = false;
+      if (starts.length === 1) throw new DOMException("interrupted", "AbortError");
+    });
+    mockAudio.pause.mockImplementation(() => {
+      mockAudio.paused = true;
+    });
+    player.setAttribute("audio-src", "tone.mp3");
+    document.body.appendChild(player);
+    player._promoteToParentProxy?.();
+    const state = (playSeq: number, currentTime: number, buffering: boolean) =>
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: player.iframeElement.contentWindow,
+          data: {
+            source: "hf-preview",
+            type: "state",
+            isPlaying: true,
+            playSeq,
+            currentTime,
+            buffering,
+          },
+        }),
+      );
+
+    player.play();
+    state(1, 0, true);
+    state(1, 0, true);
+    expect(player.paused).toBe(false);
+    expect(mockAudio.paused).toBe(true);
+
+    player.seek(4, { keepPlaying: true });
+    player.seek(5, { keepPlaying: true });
+    state(1, 0, false);
+    state(2, 4, true);
+    expect(player.currentTime).toBe(5);
+    expect(starts).toEqual([0]);
+    state(3, 5.125, false);
+    expect(starts).toEqual([0, mediaElementTime(5.125)]);
+    await Promise.resolve();
+    expect(error).not.toHaveBeenCalled();
+
+    mockAudio.play.mockRejectedValueOnce(new DOMException("blocked", "NotAllowedError"));
+    state(3, 5.25, true);
+    state(3, 5.25, false);
+    state(3, 5.25, true);
+    await Promise.resolve();
+    expect(error).toHaveBeenCalledOnce();
   });
 
   it("hands audio back to the iframe and pauses the proxy as soon as the source changes", () => {
@@ -813,8 +893,16 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
 
     player._observeDynamicMedia?.(fakeDoc);
 
-    expect(observeSpy).toHaveBeenCalledTimes(2);
-    const observedTargets = observeSpy.mock.calls.map((call) => call[0]);
+    expect(observeSpy).toHaveBeenCalledTimes(3);
+    expect(observeSpy).toHaveBeenCalledWith(fakeDoc.documentElement, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-hidden", "data-audio-group"],
+    });
+    const mediaCalls = observeSpy.mock.calls.filter(
+      ([target]) => target !== fakeDoc.documentElement,
+    );
+    const observedTargets = mediaCalls.map((call) => call[0]);
     expect(observedTargets.map((t) => (t as Element).getAttribute("data-composition-id"))).toEqual([
       "root-a",
       "root-b",
@@ -824,7 +912,7 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
     // inside the host (e.g. wrapper div around the `<audio>`).
     // Attribute observation on "preload" and "src" is required so the player creates
     // parent proxies when the preloader promotes a clip, and follows a re-pointed one.
-    for (const call of observeSpy.mock.calls) {
+    for (const call of mediaCalls) {
       expect(call[1]).toEqual({
         childList: true,
         subtree: true,
@@ -848,8 +936,11 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
 
     player._observeDynamicMedia?.(fakeDoc);
 
-    expect(observeSpy).toHaveBeenCalledTimes(1);
-    expect(observeSpy.mock.calls[0]?.[0]).toBe(fakeDoc.body);
+    expect(observeSpy).toHaveBeenCalledTimes(2);
+    expect(observeSpy).toHaveBeenCalledWith(
+      fakeDoc.body,
+      expect.objectContaining({ childList: true }),
+    );
   });
 });
 
@@ -1498,6 +1589,33 @@ describe("HyperframesPlayer seek() sync path", () => {
     expect(timeline.pause).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ action: "play" }), "*");
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ action: "pause" }), "*");
+  });
+
+  // fails without the fix: the runtime still started a Play it held for media after a plain seek to where it began.
+  it("tells the runtime to pause when a plain seek lands a playing film paused", () => {
+    const post = vi.fn();
+    stubContentWindow({ __player: { play: vi.fn(), pause: vi.fn() }, postMessage: post });
+    const actions = () => post.mock.calls.map(([message]) => message.action);
+
+    player.seek(3);
+    expect(actions()).toEqual(["seek"]);
+
+    player.play();
+    post.mockClear();
+    player.seek(3, { keepPlaying: true });
+    expect(actions()).not.toContain("pause");
+
+    post.mockClear();
+    player.seek(3);
+    expect(actions()).toEqual(["pause", "seek"]);
+
+    const seek = vi.fn();
+    stubContentWindow({ __player: { play: vi.fn(), pause: vi.fn(), seek }, postMessage: post });
+    player.play();
+    post.mockClear();
+    player.seek(3);
+    expect(seek).toHaveBeenCalledWith(3);
+    expect(actions()).toEqual(["pause"]);
   });
 
   it("falls back to postMessage when __player exists but lacks seek()", () => {
@@ -3056,28 +3174,17 @@ describe("HyperframesPlayer audio lock — Claude desktop UA fallback", () => {
   // `audio-locked` attribute is lost. The player self-imposes the lock based
   // on UA detection so chat-host audio stays muted even without the attribute.
   let player: HTMLElement & { muted: boolean; audioLocked: boolean };
-  let originalUserAgent: PropertyDescriptor | undefined;
 
   function stubUserAgent(ua: string) {
-    Object.defineProperty(navigator, "userAgent", {
-      value: ua,
-      configurable: true,
-    });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue(ua);
   }
 
   beforeEach(async () => {
-    originalUserAgent = Object.getOwnPropertyDescriptor(
-      Object.getPrototypeOf(navigator),
-      "userAgent",
-    );
     await import("./hyperframes-player.js");
     player = document.createElement("hyperframes-player") as typeof player;
   });
 
   afterEach(() => {
-    if (originalUserAgent) {
-      Object.defineProperty(Object.getPrototypeOf(navigator), "userAgent", originalUserAgent);
-    }
     vi.restoreAllMocks();
     document.body.innerHTML = "";
   });
@@ -4244,8 +4351,8 @@ describe("HyperframesPlayer retained runtime data", () => {
     expect(player.iframeElement.sandbox.contains("allow-top-navigation")).toBe(false);
   });
 
-  it("sends its host page's URL only to a composition on the same origin", () => {
-    expect(player.iframeElement.referrerPolicy).toBe("same-origin");
+  it("sends a composition only its host page's origin, never the page's path or query", () => {
+    expect(player.iframeElement.referrerPolicy).toBe("strict-origin");
   });
 
   it("supports an opaque-origin sandbox for hosts that do not need direct iframe DOM access", () => {
@@ -4986,6 +5093,35 @@ describe("HyperframesPlayer asset-ready gate", () => {
     player.remove();
   });
 
+  // fails without the fix: the handler dropped the runtime's buffering flag, and a stale playing state undid a pause.
+  it("tells the host it waits while the runtime holds for media, and keeps a pause a stale state overtook", async () => {
+    const player = (await createConnectedPlayer()) as PlayerInternal & {
+      _onMessage: (event: MessageEvent) => void;
+      paused: boolean;
+    };
+    const events: string[] = [];
+    for (const type of ["play", "pause", "waiting", "playing"])
+      player.addEventListener(type, () => events.push(type));
+    const post = (buffering: boolean) =>
+      player._onMessage(
+        new MessageEvent("message", {
+          source: player.iframe.contentWindow,
+          data: { source: "hf-preview", type: "state", frame: 30, isPlaying: true, buffering },
+        }),
+      );
+
+    post(true);
+    post(false);
+    expect(events).toEqual(["play", "waiting", "playing"]);
+
+    player.pause();
+    post(false);
+    expect(events).toEqual(["play", "waiting", "playing", "pause"]);
+    expect(player.paused).toBe(true);
+
+    player.remove();
+  });
+
   it("keeps a shader load drawn over the loading card when assets-loading-ui switches to none", async () => {
     const player = await createConnectedPlayer();
     const { doc } = createStalledVideoDoc();
@@ -5281,6 +5417,146 @@ describe("HyperframesPlayer asset-ready gate", () => {
 
     expect(playSpy).toHaveBeenCalledTimes(1);
 
+    player.remove();
+  });
+});
+
+describe("HyperframesPlayer sealed src", () => {
+  type SealedPlayer = HTMLElement & {
+    iframe: HTMLIFrameElement;
+    _pageRead: boolean;
+    _pageUnreadable: boolean;
+    _onIframeLoad(): void;
+    _showSealedDocument(html: string, base: string | undefined, load: number): void;
+  };
+  const SRC = "/api/projects/p/preview/~T";
+  const RUNTIME_PAGE = `<script src="/hyperframe.runtime.iife.js"></script>`;
+
+  beforeEach(async () => {
+    await import("./hyperframes-player.js");
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  /** A sealed player for SRC, with every navigation recorded with whether the frame was sealed when it began. */
+  function sealedPlayer(vouched: boolean): {
+    player: SealedPlayer;
+    navigations: [string, boolean][];
+  } {
+    const player = document.createElement("hyperframes-player") as SealedPlayer;
+    player.setAttribute("sandbox-origin", "");
+    if (vouched) player.setAttribute("src-carries-runtime", "");
+    player.setAttribute("src", SRC);
+    const navigations: [string, boolean][] = [];
+    const src = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, "src")!;
+    Object.defineProperty(player.iframe, "src", {
+      configurable: true,
+      get() {
+        return src.get!.call(this);
+      },
+      set(value: string) {
+        navigations.push([value, !this.sandbox.contains("allow-same-origin")]);
+        src.set!.call(this, value);
+      },
+    });
+    return { player, navigations };
+  }
+
+  const page = (body: string, headers: Record<string, string> = {}) =>
+    ({
+      ok: true,
+      type: "basic",
+      url: `${location.origin}${SRC}`,
+      headers: new Headers({ "content-type": "text/html", ...headers }),
+      arrayBuffer: async () => new TextEncoder().encode(body).buffer,
+    }) as unknown as Response;
+  const settle = async () => {
+    for (let i = 0; i < 10; i += 1) await Promise.resolve();
+  };
+
+  // fails without the fix: the player read the page first, and set src only once that read came back.
+  it("loads a src its host vouches for at once, sealed before it navigates, without reading it", () => {
+    const read = vi.spyOn(globalThis, "fetch");
+    const { player, navigations } = sealedPlayer(true);
+    document.body.appendChild(player);
+
+    expect(navigations).toEqual([[SRC, true]]);
+    expect(read).not.toHaveBeenCalled();
+    expect(player._pageRead).toBe(true);
+    player.setAttribute("src", `${SRC}?v=2`);
+    expect(navigations).toEqual([
+      [SRC, true],
+      [`${SRC}?v=2`, true],
+    ]);
+    expect(player.iframe.getAttribute("src")).toBe(`${SRC}?v=2`);
+    player.remove();
+  });
+
+  it("reports an error by the load limit when a vouched page never brings the runtime", () => {
+    vi.useFakeTimers();
+    try {
+      const { player } = sealedPlayer(true);
+      document.body.appendChild(player);
+      const errors: Event[] = [];
+      player.addEventListener("error", (event) => errors.push(event));
+      player._onIframeLoad();
+      vi.advanceTimersByTime(130_000);
+      expect(errors).toHaveLength(1);
+      player.remove();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("still reads a page no one vouches for, then loads one that brings the runtime by src, once", async () => {
+    const read = vi.spyOn(globalThis, "fetch").mockResolvedValue(page(RUNTIME_PAGE));
+    const { player, navigations } = sealedPlayer(false);
+    document.body.appendChild(player);
+    expect(navigations).toEqual([]);
+    await settle();
+
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(navigations).toEqual([[SRC, true]]);
+    expect(player._pageRead).toBe(true);
+    player.remove();
+  });
+
+  it("loads a page that may carry its own policy by src, unread, as before", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      page(RUNTIME_PAGE, { "content-security-policy": "default-src 'self'" }),
+    );
+    const { player, navigations } = sealedPlayer(false);
+    document.body.appendChild(player);
+    await settle();
+
+    expect(navigations).toEqual([[SRC, true]]);
+    expect(player._pageRead).toBe(false);
+    expect(player._pageUnreadable).toBe(true);
+    player.remove();
+  });
+
+  it("loads a page its read could not reach by src, as before", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("Failed to fetch"));
+    const { player, navigations } = sealedPlayer(false);
+    document.body.appendChild(player);
+    await settle();
+
+    expect(navigations).toEqual([[SRC, true]]);
+    player.remove();
+  });
+
+  it("shows a page without the runtime as a sealed document, never by src, as before", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(page("<p>no runtime</p>"));
+    const { player, navigations } = sealedPlayer(false);
+    const shown = vi.spyOn(player, "_showSealedDocument").mockImplementation(() => {});
+    document.body.appendChild(player);
+    await settle();
+
+    expect(navigations).toEqual([]);
+    expect(shown).toHaveBeenCalledWith(
+      "<p>no runtime</p>",
+      `${location.origin}${SRC}`,
+      expect.any(Number),
+    );
     player.remove();
   });
 });

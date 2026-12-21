@@ -35,6 +35,7 @@ export const MEDIA_USE_COPY_NAMES = [
   "telemetry-opt-out.mjs",
   "terminal-text.mjs",
   "transcriptCutFade.mjs",
+  "walk-budget.mjs",
   "words.mjs",
 ];
 

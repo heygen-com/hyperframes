@@ -27,6 +27,7 @@ describe("limitDeliveryPeaks", () => {
     const d = deps(-1);
     await expect(limitDeliveryPeaks(INPUT, d as unknown as Deps)).resolves.toEqual({
       success: true,
+      measuredPeakDbfs: -1,
     });
     expect(d.applyChain).not.toHaveBeenCalled();
     expect(d.encode).not.toHaveBeenCalled();
@@ -65,11 +66,14 @@ describe("limitDeliveryPeaks", () => {
     expect(ceilings(deep)).toEqual([-1, -3]);
   });
 
-  it("keeps the last good pass when a later limit cannot run", async () => {
+  it("keeps the last good pass and its measured peak when a later limit cannot run", async () => {
     const d = deps(2.4, -0.5);
     d.applyChain.mockResolvedValueOnce({ path: LIMITED[0]!, envelopeBaked: false });
     d.applyChain.mockRejectedValueOnce(new Error("browser gone"));
-    await limitDeliveryPeaks(INPUT, d as unknown as Deps);
+    await expect(limitDeliveryPeaks(INPUT, d as unknown as Deps)).resolves.toEqual({
+      success: true,
+      measuredPeakDbfs: -0.5,
+    });
     expect(d.encode).toHaveBeenCalledTimes(1);
     expect(d.rename).toHaveBeenCalledWith(LIMITED[0], INPUT.sourcePath, { copyFallback: true });
   });
@@ -80,6 +84,7 @@ describe("limitDeliveryPeaks", () => {
     const warn = vi.fn();
     await expect(limitDeliveryPeaks({ ...INPUT, warn }, d as unknown as Deps)).resolves.toEqual({
       success: true,
+      measuredPeakDbfs: 2.4,
     });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("whole-mix"), {
       error: "no browser",
@@ -104,7 +109,23 @@ describe("limitDeliveryPeaks", () => {
   it("does nothing when the mix left no source to limit", async () => {
     const d = deps(2.4);
     d.sourceExists.mockReturnValueOnce(false);
-    await limitDeliveryPeaks(INPUT, d as unknown as Deps);
+    await expect(limitDeliveryPeaks(INPUT, d as unknown as Deps)).resolves.toEqual({
+      success: true,
+    });
     expect(d.measure).not.toHaveBeenCalled();
+  });
+
+  it("reports the last encoded peak when limiting finishes under or still over the ceiling", async () => {
+    const under = deps(2.4, -1.2);
+    await expect(limitDeliveryPeaks(INPUT, under as unknown as Deps)).resolves.toEqual({
+      success: true,
+      measuredPeakDbfs: -1.2,
+    });
+
+    const stillOver = deps(2.4, 0.3, -0.2, -0.4);
+    await expect(limitDeliveryPeaks(INPUT, stillOver as unknown as Deps)).resolves.toEqual({
+      success: true,
+      measuredPeakDbfs: -0.4,
+    });
   });
 });

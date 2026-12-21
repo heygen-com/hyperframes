@@ -1,0 +1,19 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "incremental": false,
+    "rootDir": "../.."
+  },
+  "include": ["src", "tests/*.ts", "*.ts"],
+  "exclude": [
+    "dist",
+    "node_modules",
+    "src/**/*.test-helpers.ts",
+    "src/*.test.ts",
+    "src/captions/**/*.test.ts",
+    "src/components/**/*.test.ts",
+    "src/hooks/**/*.test.ts",
+    "src/player/**/*.test.ts",
+    "src/webmcp/**/*.test.ts"
+  ]
+}

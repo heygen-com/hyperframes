@@ -25,6 +25,7 @@ export interface ResolveOptions {
   skipCache?: boolean;
   /** Reach the registry only on public addresses (`fetchRegistryHttps`). */
   publicOnly?: boolean;
+  types?: readonly ItemType[];
   /**
    * Called once with a summary when items fail to load inside `loadAllItems`.
    * Defaults to writing a diagnostic line to stderr. Pass a quieter
@@ -170,13 +171,14 @@ export async function resolveItemWithDependencies(
   const entries = manifest.items;
   const entry = entries.find((e) => e.name === name);
   if (!entry) {
-    const available = entries.map((e) => e.name).join(", ");
-    const close = closestNames(
-      name,
-      entries.map((e) => e.name),
+    const wanted = options.types;
+    const candidates = (wanted ? entries.filter((e) => wanted.includes(e.type)) : entries).map(
+      (e) => e.name,
     );
+    const available = candidates.join(", ");
+    const close = closestNames(name, candidates);
     throw new Error(
-      available.length > 0
+      entries.length > 0
         ? `Item "${name}" not found in registry.${close.length > 0 ? ` Closest: ${close.join(", ")}.` : ""} Available: ${available}`
         : unreachableRegistryMessage(name, options.baseUrl),
     );

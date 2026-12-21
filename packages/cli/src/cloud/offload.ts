@@ -14,7 +14,6 @@ import {
   openSync,
   readFileSync,
   readSync,
-  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -24,7 +23,7 @@ import { promisify } from "node:util";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAnimatedGifMetadata } from "@hyperframes/core";
 import { rewriteAssetPath } from "@hyperframes/parsers/asset-paths";
-import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
+import { queryIncludingTemplates } from "@hyperframes/parsers/sub-composition-validity";
 import {
   cleanAssetUrl,
   isRemoteOrInlineUrl,
@@ -32,7 +31,7 @@ import {
 } from "@hyperframes/parsers/asset-resolution";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { probeAudio } from "../audio/analysis/decode.js";
-import { formatBytes } from "../ui/format.js";
+import { formatSizeOverLimit } from "../ui/format.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
 import {
   AUDIO_EXTS,
@@ -47,6 +46,7 @@ import {
   archiveKey,
   assertUnchanged,
   type HtmlAttributeResolver,
+  rewriteHtmlSrcsets,
   readChecked,
   rewriteCssUrls,
   rewriteHtmlAttributes,
@@ -55,7 +55,12 @@ import {
   stagedSize,
   TEXT_FILE_EXTS,
 } from "../utils/publishProject.js";
-import { hyperframesCacheDir } from "@hyperframes/core/cache-dir";
+import {
+  ensurePrivateCacheDir,
+  foreignWritablePath,
+  trustedCacheRoot,
+} from "@hyperframes/core/cache-dir";
+import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { runWithConcurrencyLimit } from "../utils/concurrency.js";
 
 const execFileAsync = promisify(execFile);
@@ -66,21 +71,21 @@ export const OFFLOAD_MIN_BYTES = 5 * 1024 * 1024;
 const OFFLOAD_CONCURRENCY = 8;
 
 const MiB = 1024 * 1024;
-const AUDIO_MAX_BYTES = 1_500_000_000;
+const MEDIA_MAX_BYTES = 2 ** 31;
 export const CACHE_CHECK_TIMEOUT_MS = 10_000;
 
 // What POST /v3/assets/direct-uploads takes as-is, and its per-type cap.
 const ACCEPTED: Record<string, { contentType: string; maxBytes: number }> = {
-  ".mp4": { contentType: "video/mp4", maxBytes: 200 * MiB },
-  ".m4v": { contentType: "video/mp4", maxBytes: 200 * MiB },
-  ".mov": { contentType: "video/quicktime", maxBytes: 200 * MiB },
-  ".webm": { contentType: "video/webm", maxBytes: 200 * MiB },
+  ".mp4": { contentType: "video/mp4", maxBytes: MEDIA_MAX_BYTES },
+  ".m4v": { contentType: "video/mp4", maxBytes: MEDIA_MAX_BYTES },
+  ".mov": { contentType: "video/quicktime", maxBytes: MEDIA_MAX_BYTES },
+  ".webm": { contentType: "video/webm", maxBytes: MEDIA_MAX_BYTES },
   ".png": { contentType: "image/png", maxBytes: 200 * MiB },
   ".jpg": { contentType: "image/jpeg", maxBytes: 200 * MiB },
   ".jpeg": { contentType: "image/jpeg", maxBytes: 200 * MiB },
   ".webp": { contentType: "image/webp", maxBytes: 200 * MiB },
-  ".wav": { contentType: "audio/wav", maxBytes: AUDIO_MAX_BYTES },
-  ".mp3": { contentType: "audio/mpeg", maxBytes: AUDIO_MAX_BYTES },
+  ".wav": { contentType: "audio/wav", maxBytes: MEDIA_MAX_BYTES },
+  ".mp3": { contentType: "audio/mpeg", maxBytes: MEDIA_MAX_BYTES },
 };
 
 /** Visually lossless re-encodes for media the asset API refuses or caps. Quality lives here. */
@@ -88,7 +93,7 @@ const REENCODE_PRESETS = {
   video: {
     ext: ".mp4",
     contentType: "video/mp4",
-    args: ["-c:v", "libx264", "-preset", "slow", "-crf", "18", "-pix_fmt", "yuv420p"],
+    args: ["-c:v", "libx264", "-preset", "faster", "-crf", "18", "-pix_fmt", "yuv420p"],
     audio: ["-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart"],
   },
   hdrVideo: {
@@ -138,11 +143,18 @@ export type UploadableFile = { filename: string; contentType: string } & (
   | { path: string; size: number }
 );
 
+export interface OffloadUploadInfo {
+  relativePath: string;
+}
+
 export interface OffloadOptions {
   /** Cache key namespace, so assets from one API host are never reused on another. */
   apiBaseUrl: string;
   /** Absent on a dry run: nothing is encoded, uploaded or fetched. */
-  upload?: (file: UploadableFile) => Promise<{ asset_id: string; url: string }>;
+  upload?: (
+    file: UploadableFile,
+    info: OffloadUploadInfo,
+  ) => Promise<{ asset_id: string; url: string }>;
   fetchImpl?: typeof fetch;
   cachePath?: string;
   /** The composition the render starts from; its animated GIFs are prepared as video. */
@@ -154,11 +166,10 @@ export interface OffloadOptions {
   onFile?: (item: OffloadedMedia) => void;
   /** Hears a re-encode's output seconds made so far; `totalSeconds` is null when the length is unknown. */
   onReencodeProgress?: (event: ReencodeProgress) => void;
-  variablesText?: string;
   /** Media leaves the zip, largest first, only while the zip is over this; absent, all used media leaves. */
   zipBudgetBytes?: number;
   /** Runs once candidates are planned, on the projected post-offload archive, before any upload or encode. */
-  beforeUpload?: (projectedFileMap: Map<string, StagedFile>) => void;
+  beforeUpload?: (projectedFileMap: Map<string, StagedFile>) => void | Promise<void>;
 }
 
 export interface ReencodeProgress {
@@ -197,17 +208,36 @@ export type GifPrep = (
   },
 ) => Promise<{ html: string; preparedGifs: Array<{ sourceSrc: string; outputPath: string }> }>;
 
+const CLOUD_ASSET_CACHE = "cloud-assets.json";
+
 interface CacheEntry {
   asset_id: string;
   url: string;
   size_bytes: number;
 }
 
-function defaultOffloadCachePath(): string {
-  return hyperframesCacheDir("cloud-assets.json");
+function privateCacheEntry(
+  name: string,
+  { file = false, create = false } = {},
+): string | undefined {
+  const root = trustedCacheRoot();
+  const path = join(root, name);
+  try {
+    if (create) ensurePrivateCacheDir(file ? root : path, root);
+  } catch {
+    return undefined;
+  }
+  return foreignWritablePath(path, root) ? undefined : path;
 }
 
-function readCache(path: string): Record<string, CacheEntry> {
+const offloadCachePath = (opts: OffloadOptions, create: boolean) =>
+  opts.cachePath ?? privateCacheEntry(CLOUD_ASSET_CACHE, { file: true, create });
+
+const gifCacheDir = (fallback: string) =>
+  privateCacheEntry("animated-gif", { create: true }) ?? fallback;
+
+function readCache(path: string | undefined): Record<string, CacheEntry> {
+  if (path === undefined) return {};
   try {
     return (JSON.parse(readFileSync(path, "utf-8")) as Record<string, CacheEntry> | null) ?? {};
   } catch {
@@ -215,11 +245,10 @@ function readCache(path: string): Record<string, CacheEntry> {
   }
 }
 
-function writeCache(path: string, cache: Record<string, CacheEntry>): void {
+function writeCache(path: string | undefined, cache: Record<string, CacheEntry>): void {
+  if (path === undefined) return;
   mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(cache, null, 2));
-  renameSync(tmp, path);
+  replaceFileAtomically(path, JSON.stringify(cache, null, 2), 0o600);
 }
 
 // Asset URLs are public and unsigned, so HEAD needs no auth; a deleted or replaced asset fails it.
@@ -372,7 +401,7 @@ export function sizeLimitArgs(opts: {
 }): string[] {
   if (!(opts.seconds > 0)) return [];
   const bits = (opts.maxBytes * 8 * LIMITED_SHARE) / opts.seconds - opts.audioBitsPerSecond;
-  if (!(bits >= 1000)) return [];
+  if (!(bits >= 1000 && bits < 2 ** 31)) return [];
   const rate = `${Math.floor(bits / 1000)}k`;
   return ["-maxrate", rate, "-bufsize", rate];
 }
@@ -624,11 +653,7 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
     if (text === undefined) continue;
     if (/\.html?$/i.test(path)) {
       const { document } = parseHTML(text);
-      const pages = [
-        document,
-        ...[...document.querySelectorAll("template")].flatMap((t) => templateContent(t) ?? []),
-      ];
-      for (const script of pages.flatMap((p) => [...p.querySelectorAll("script:not([src])")])) {
+      for (const script of queryIncludingTemplates(document, "script:not([src])")) {
         parts.push(script.textContent ?? "");
       }
     } else if (/\.(m?js|cjs|json)$/i.test(path)) parts.push(text);
@@ -639,8 +664,9 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
 function assertFitsAsset(path: string, filename: string, size: number): void {
   const maxBytes = ACCEPTED[extname(filename).toLowerCase()]?.maxBytes ?? 0;
   if (size > maxBytes) {
+    const shown = formatSizeOverLimit(size, maxBytes);
     throw new Error(
-      `${path} is ${formatBytes(size)} after re-encoding at visually lossless quality, over the ${formatBytes(maxBytes)} a HeyGen asset can hold.`,
+      `${path} is ${shown.size} after re-encoding at visually lossless quality, over the ${shown.limit} a HeyGen asset can hold.`,
     );
   }
 }
@@ -648,7 +674,6 @@ function assertFitsAsset(path: string, filename: string, size: number): void {
 interface OffloadContext {
   absDir: string;
   opts: OffloadOptions;
-  cachePath: string;
   cache: Record<string, CacheEntry>;
   cachedSizes: Set<number>;
   fetchImpl: typeof fetch;
@@ -827,11 +852,11 @@ async function uploadOnce(
   if (plan.preset && !Buffer.isBuffer(staged)) assertUnchanged(staged);
   const size = "bytes" in file ? file.bytes.byteLength : file.size;
   assertFitsAsset(path, file.filename, size);
-  const asset = await upload(file);
+  const asset = await upload(file, { relativePath: path });
   if (!Buffer.isBuffer(staged)) assertUnchanged(staged);
   if (plan.key !== undefined) {
     ctx.cache[plan.key] = { asset_id: asset.asset_id, url: asset.url, size_bytes: size };
-    writeCache(ctx.cachePath, ctx.cache);
+    writeCache(offloadCachePath(ctx.opts, true), ctx.cache);
   }
   return { url: asset.url, asset_id: asset.asset_id };
 }
@@ -857,7 +882,7 @@ async function prepareEntryGifs(
     downloadDir: outputDir,
     outputDir,
     outputSrcPrefix: posix.relative(posix.dirname(entryPath), GIF_PREFIX),
-    cacheDir: hyperframesCacheDir("animated-gif"),
+    cacheDir: gifCacheDir(outputDir),
     sourceAssets,
     assetRoot: outputDir,
   });
@@ -892,22 +917,17 @@ function entryGifSources(
   return heavy ? sourceAssets : null;
 }
 
-/**
- * Moves used media out of the zip as assets (cached ones reused), largest first, until the zip fits the budget.
- * Without `upload`, nothing uploads and only animated GIFs are encoded.
- */
+/** Moves rewritable media to assets, largest first. A dry run only encodes animated GIFs. */
 export async function offloadHeavyMedia(
   projectDir: string,
   fileMap: Map<string, StagedFile>,
   opts: OffloadOptions,
 ): Promise<OffloadedMedia[]> {
-  const cachePath = opts.cachePath ?? defaultOffloadCachePath();
-  const cache = readCache(cachePath);
+  const cache = readCache(offloadCachePath(opts, false));
   const apiPrefix = `${opts.apiBaseUrl} `;
   const ctx: OffloadContext = {
     absDir: resolve(projectDir),
     opts,
-    cachePath,
     cache,
     cachedSizes: new Set(
       Object.entries(cache).flatMap(([key, entry]) =>
@@ -923,47 +943,22 @@ export async function offloadHeavyMedia(
   };
   const urls = new Map<string, string>();
   const report: OffloadedMedia[] = [];
-  let referenced = new Set<string>();
   try {
     await prepareEntryGifs(ctx, fileMap);
-    // Only files a reference points at: one used through render-time --variables must stay in the zip.
-    referenced = referencedFiles(ctx.absDir, fileMap);
+    // Scripts and variables can select files by a name absent from the page. Keep every unmatched file.
+    const referenced = referencedFiles(ctx.absDir, fileMap);
+    dropConvertedGifSources(ctx, referenced);
     const budget = opts.zipBudgetBytes ?? 0;
     const zipped = [...fileMap.values()].reduce((sum, file) => sum + stagedSize(file), 0);
-    const left = dropUnusedMediaWhileOver(ctx, referenced, zipped, budget);
-    await uploadLargestWhileOver(ctx, referenced, left, budget, urls, report);
+    await uploadLargestWhileOver(ctx, referenced, zipped, budget, urls, report);
     report.sort((a, b) => a.path.localeCompare(b.path));
   } finally {
     for (const dir of ctx.tempFiles) rmSync(dir, { recursive: true, force: true });
   }
 
   if (urls.size > 0) rewriteReferences(ctx.absDir, fileMap, (key) => urls.get(key) ?? null);
-  dropReplacedFiles(fileMap, report, ctx.preparedGifSources, [...urls.values()]);
+  dropReplacedFiles(fileMap, report, [...urls.values()]);
   return report;
-}
-
-/** Drops media no page, script or variable names, largest first, while the zip is over budget; returns its size. */
-function dropUnusedMediaWhileOver(
-  ctx: OffloadContext,
-  referenced: Set<string>,
-  zipped: number,
-  budget: number,
-): number {
-  const { fileMap } = ctx;
-  const code = scriptCode(fileMap);
-  const variables = ctx.opts.variablesText ?? "";
-  const unused = [...fileMap]
-    .filter(([path]) => !referenced.has(path) && mediaKind(path) !== null)
-    .filter(([path]) => !variables.includes(basename(path)))
-    .filter(([path]) => !isStillMentioned(fileMap, path, code, (text) => text))
-    .sort(byLargest);
-  let left = zipped;
-  for (const [path, file] of unused) {
-    if (left <= budget) break;
-    fileMap.delete(path);
-    left -= stagedSize(file);
-  }
-  return left;
 }
 
 const byLargest = ([a, x]: [string, StagedFile], [b, y]: [string, StagedFile]) =>
@@ -1008,7 +1003,7 @@ function projectAfterOffload(
     return { ...item };
   });
   if (urls.size > 0) rewriteReferences(ctx.absDir, projected, (key) => urls.get(key) ?? null);
-  dropReplacedFiles(projected, dryReport, ctx.preparedGifSources, [...urls.values()]);
+  dropReplacedFiles(projected, dryReport, [...urls.values()]);
   return projected;
 }
 
@@ -1022,7 +1017,7 @@ async function uploadLargestWhileOver(
 ): Promise<void> {
   const planned = await planLargestWhileOver(ctx, referenced, zipped, budget);
   if (ctx.opts.upload && ctx.opts.beforeUpload && planned.length > 0) {
-    ctx.opts.beforeUpload(projectAfterOffload(ctx, planned));
+    await ctx.opts.beforeUpload(projectAfterOffload(ctx, planned));
   }
   const items = await runWithConcurrencyLimit(planned, OFFLOAD_CONCURRENCY, async (entry) => {
     const item = await executePlannedOffload(ctx, entry);
@@ -1039,7 +1034,6 @@ async function uploadLargestWhileOver(
 function dropReplacedFiles(
   fileMap: Map<string, StagedFile>,
   report: OffloadedMedia[],
-  preparedGifSources: string[],
   assetUrls: string[],
 ): void {
   // Asset URLs end in names like original.mp4 that can collide with a project file's name.
@@ -1050,12 +1044,32 @@ function dropReplacedFiles(
     if (isStillMentioned(fileMap, item.path, code, withoutUrls)) item.kept_in_archive = true;
     else fileMap.delete(item.path);
   }
-  for (const gif of preparedGifSources) {
-    if (!isStillMentioned(fileMap, gif, code, withoutUrls)) fileMap.delete(gif);
+}
+
+function dropConvertedGifSources(ctx: OffloadContext, referenced: Set<string>): void {
+  if (!ctx.preparedGifSources.length) return;
+  const code = scriptCode(ctx.fileMap);
+  for (const gif of ctx.preparedGifSources) {
+    if (!referenced.has(gif) && !isStillMentioned(ctx.fileMap, gif, code, (text) => text))
+      ctx.fileMap.delete(gif);
   }
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const SHOW_COMMENT = 0x80;
+function withoutHtmlComments(html: string): string {
+  const { document } = parseHTML(html);
+  for (const root of [...document.childNodes]) {
+    if (root.nodeType === 8) root.remove();
+    if (root.nodeType !== 1) continue;
+    const walker = document.createTreeWalker(root, SHOW_COMMENT);
+    const comments = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) comments.push(node);
+    for (const comment of comments) comment.parentNode?.removeChild(comment);
+  }
+  return document.toString();
+}
 
 function namesFile(text: string, path: string): boolean {
   const tokens = text.match(new RegExp(`[\\w./-]*${escapeRegExp(basename(path))}`, "g")) ?? [];
@@ -1079,7 +1093,11 @@ function isStillMentioned(
   for (const [entryPath, content] of fileMap) {
     const contentText = textOf(entryPath, content);
     if (entryPath === path || !contentText?.includes(name)) continue;
-    if (namesFile(withoutUrls(contentText), path)) return true;
+    const visible =
+      /\.html?$/i.test(entryPath) && contentText.includes("<!--")
+        ? withoutHtmlComments(contentText)
+        : contentText;
+    if (namesFile(withoutUrls(visible), path)) return true;
   }
   return false;
 }
@@ -1166,29 +1184,7 @@ function rewriteCssEntry(absDir: string, entryPath: string, css: string, urlFor:
   return result.modified ? result.css : null;
 }
 
-const TEMPLATE_SCENE_RE = /(<template\b[^>]*>)([\s\S]*?)(<\/template>)/gi;
-
-/** An entry's HTML with each <template> scene rewritten too: the runtime stamps those scenes into the page. */
 function rewriteHtmlEntry(
-  absDir: string,
-  entryPath: string,
-  source: string,
-  urlFor: UrlFor,
-  fileMap: Map<string, StagedFile>,
-): string | null {
-  const html = source.replace(
-    TEMPLATE_SCENE_RE,
-    (full, open: string, inner: string, close: string) => {
-      const next = rewriteHtmlEntry(absDir, entryPath, inner, urlFor, fileMap);
-      return next === null ? full : open + next + close;
-    },
-  );
-  return (
-    rewriteHtmlDocument(absDir, entryPath, html, urlFor, fileMap) ?? (html === source ? null : html)
-  );
-}
-
-function rewriteHtmlDocument(
   absDir: string,
   entryPath: string,
   html: string,
@@ -1207,10 +1203,10 @@ function rewriteHtmlDocument(
   const attrs = rewriteHtmlAttributes(document, referrerAbsDir, entryPath, resolveTarget, {
     attrs: ["src", "poster", "href"],
   });
-  const srcsets = rewriteSrcsets(document, resolveTarget);
+  const srcsets = rewriteHtmlSrcsets(document, referrerAbsDir, entryPath, resolveTarget);
   const styles = rewriteStyleBlocks(document, referrerAbsDir, entryPath, resolveTarget);
   let scripts = false;
-  for (const script of document.querySelectorAll("script")) {
+  for (const script of queryIncludingTemplates(document, "script")) {
     if (script.hasAttribute("src")) continue;
     const next = rewriteStringLiterals(script.textContent ?? "", urlFor);
     if (next === null) continue;
@@ -1233,29 +1229,4 @@ function rewriteStringLiterals(code: string, urlFor: UrlFor): string | null {
     return `${quote}${url}${quote}`;
   });
   return modified ? next : null;
-}
-
-function rewriteSrcsets(document: Document, resolveTarget: HtmlAttributeResolver): boolean {
-  let modified = false;
-  for (const el of document.querySelectorAll("[srcset]")) {
-    const srcset = el.getAttribute("srcset") ?? "";
-    // A data: candidate carries its own commas; leave such a srcset as authored.
-    if (srcset.includes("data:")) continue;
-    let changed = false;
-    const next = srcset
-      .split(",")
-      .map((part) => {
-        const [url, ...descriptors] = part.trim().split(/\s+/);
-        const target = url ? resolveTarget(url, "") : null;
-        if (!target) return part.trim();
-        changed = true;
-        return [target, ...descriptors].join(" ");
-      })
-      .join(", ");
-    if (changed) {
-      el.setAttribute("srcset", next);
-      modified = true;
-    }
-  }
-  return modified;
 }

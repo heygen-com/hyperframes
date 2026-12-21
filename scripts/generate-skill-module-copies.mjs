@@ -16,6 +16,10 @@ export const skillModuleCopies = [
     "packages/cli/src/media-use/lib/received-env.mjs",
     ["skills/media-use/scripts/lib/received-env.mjs"],
   ],
+  [
+    "packages/cli/src/media-use/lib/walk-budget.mjs",
+    ["skills/media-use/scripts/lib/walk-budget.mjs"],
+  ],
   ["packages/cli/src/media-use/lib/telemetry.mjs", ["skills/media-use/scripts/lib/telemetry.mjs"]],
   [
     "packages/cli/src/media-use/lib/telemetry-opt-out.mjs",
@@ -46,6 +50,10 @@ export const skillModuleCopies = [
       "skills/figma/scripts/lib/literal-media-input.mjs",
       "packages/cli/src/media-use/lib/literal-media-input.mjs",
     ],
+  ],
+  [
+    "skills/media-use/audio/scripts/trusted_program.py",
+    ["skills/community/agent-wrapped/scripts/trusted_program.py"],
   ],
   [
     "skills/hyperframes/scripts/lib/windows-exe-search.mjs",
