@@ -881,6 +881,13 @@ describe("foreground preview JSON", () => {
     });
   });
 
+  it("keeps the bound IPv6 address in the foreground session", () => {
+    const origin = "http://[::1]:4567";
+    expect(foregroundPreviewReadyPayload("demo", origin, tempProject(), 4321)).toMatchObject({
+      result: { host: "[::1]", serverUrl: origin, studioUrl: expect.stringContaining(origin) },
+    });
+  });
+
   it("keeps embedded shutdown silent after the readiness envelope", () => {
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
 
