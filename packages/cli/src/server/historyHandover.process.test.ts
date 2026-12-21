@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -17,7 +18,12 @@ import {
   historyUndoProof,
   studioKeyHeaders,
 } from "@hyperframes/core/preview-proof";
-import { openProjectHistory, recordedHistoryDir } from "@hyperframes/studio-server/history";
+import {
+  HISTORY_START,
+  openProjectHistory,
+  recordedHistoryDir,
+  type ProjectHistory,
+} from "@hyperframes/studio-server/history";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { waitForTestCondition } from "../utils/processTestUtils.js";
 
@@ -222,6 +228,17 @@ async function logRecords(): Promise<Array<{ type: string; entry?: { id: string 
   return lines.map((line) => JSON.parse(line));
 }
 
+function expectLogMatchesDisk(history: ProjectHistory): void {
+  const onDisk = Object.fromEntries(
+    readdirSync(projectDir)
+      .filter((path) => /\.(txt|html)$/.test(path))
+      .map((path) => [path, createHash("sha256").update(read(path)).digest("hex")]),
+  );
+  const files = history.peek(history.list().at(-1)?.id ?? HISTORY_START);
+  expect(files).toMatchObject(onDisk);
+  expect(Object.keys(files ?? {}).filter((path) => !(path in onDisk))).toEqual([]);
+}
+
 describe.skipIf(!CLI)("a project's history handed to another app and back", () => {
   it(
     "has one writer at a time, and keeps every save made through the preview meanwhile",
@@ -275,6 +292,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
         record.type === "entry" && record.entry ? [record.entry.id] : [],
       );
       expect(new Set(ids).size).toBe(ids.length);
+      expectLogMatchesDisk(history);
     },
     LIMIT_MS,
   );
@@ -383,6 +401,7 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
       cleanup.push(() => other.close());
       expect(other.list().map((entry) => entry.label)).toEqual(["Edit"]);
       await logRecords();
+      expectLogMatchesDisk(other);
     },
     LIMIT_MS,
   );

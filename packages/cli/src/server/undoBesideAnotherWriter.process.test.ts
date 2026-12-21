@@ -48,7 +48,7 @@ async function startPreview(projectDir: string, env: NodeJS.ProcessEnv) {
   return async (path: string, body: object = {}) => {
     const response = await fetch(`http://127.0.0.1:${port()}/api/projects/film/history${path}`, {
       method: "POST",
-      headers: { "content-type": "application/json", ...studioKeyHeaders() },
+      headers: { ...studioKeyHeaders(), "content-type": "application/json" },
       body: JSON.stringify(body),
     });
     const answer = await response.json();

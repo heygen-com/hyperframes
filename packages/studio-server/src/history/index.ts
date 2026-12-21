@@ -25,6 +25,7 @@ export {
   lockBusyOnWindows,
   mayStillHold,
   namesLiveOwner,
+  servedHistoryUrl,
 } from "./ownerLock.js";
 export {
   createHeldHistory,
