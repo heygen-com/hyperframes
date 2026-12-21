@@ -68,6 +68,7 @@ import {
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { refusesOutsideLink } from "../../utils/paths.js";
+import { placePlanMedia } from "./planMediaLinks.js";
 import {
   applyRenderWarningPolicy,
   type RenderJob,
@@ -353,6 +354,8 @@ export interface BuildLocalExecutionPlanOptions {
    * chunks write those frames into their own work directory.
    */
   readonly deferVideoExtraction?: boolean;
+  /** Hard link the project's media into the plan. Plan v2 only: its chunks check each file's hash. */
+  readonly linkProjectMedia?: boolean;
   /** Project files absent locally: probe their URL and publish their existing digest. */
   readonly remoteFiles?: Readonly<Record<string, RemoteProjectFile>>;
   /** Shared with the publisher so each plan file is hashed once. */
@@ -1241,6 +1244,7 @@ async function compilePlanComposition(
     BuildLocalExecutionPlanOptions,
     | "executionPlanSizeLimitBytes"
     | "remoteFiles"
+    | "linkProjectMedia"
     | "allowOutsideProjectAssets"
     | "includeOutsideScripts"
   >,
@@ -1320,7 +1324,7 @@ async function compilePlanComposition(
   cpSync(projectDir, compiledDir, {
     recursive: true,
     dereference: true,
-    filter: (src) => {
+    filter: (src, dest) => {
       // cpSync passes the absolute source path. Compare relative-to-projectDir
       // so a parent directory of projectDir matching a skip name doesn't
       // false-positive every descendant.
@@ -1333,7 +1337,9 @@ async function compilePlanComposition(
         if (refusesOutsideLink(projectDir, src, warn, policy)) return false;
       } else if (!isSafePath(projectDir, src)) return false;
       const firstSegment = rel.split(sep, 1)[0];
-      return firstSegment === undefined || !PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment);
+      if (firstSegment !== undefined && PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment))
+        return false;
+      return !(options.linkProjectMedia === true && placePlanMedia(src, dest, rel));
     },
   });
   logPlanStage(log, "copy", stageStarted);
@@ -1954,6 +1960,7 @@ export async function buildPlanAudio(
 ): Promise<{ hasAudio: boolean }> {
   const c = await compilePlanComposition(projectDir, config, workRoot, {
     ...options,
+    linkProjectMedia: true,
     executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
   });
   try {

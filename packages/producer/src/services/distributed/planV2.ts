@@ -62,6 +62,7 @@ import {
 } from "./planV2Publisher.js";
 import { PLAN_V2_INTEGRITY_UNRECOVERABLE, PlanV2IntegrityError } from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
+import { placePlanMedia } from "./planMediaLinks.js";
 import { chunkAudioSliceTarget } from "./chunkAudio.js";
 import { resolveRenderFpsConfig } from "../fileServer.js";
 import {
@@ -779,6 +780,7 @@ export async function planV2WithPublisher(
     const planned = await buildLocalExecutionPlan(projectDir, config, stagingRoot, {
       executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
       deferVideoExtraction: true,
+      linkProjectMedia: true,
       remoteFiles: options.remoteFiles,
       digests,
       // artifactTargets ships every compiled/ file to all chunks, so each is in the manifest.
@@ -1084,7 +1086,9 @@ export function materializePlanV2Target(
     for (const { artifact, sourcePath } of verified) {
       const destinationPath = join(tempDir, ...artifact.path.split("/"));
       mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath);
+      const linked =
+        target.role === "chunk" && placePlanMedia(sourcePath, destinationPath, artifact.path);
+      if (!linked) copyFileSync(sourcePath, destinationPath);
     }
     // Plan v2 transports only files, so a chunk where a video is inactive has
     // no selected frame artifact from which to create its per-video directory.

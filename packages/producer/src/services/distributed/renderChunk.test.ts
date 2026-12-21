@@ -925,6 +925,67 @@ describe("renderChunk() — a video the chunk does not show", () => {
   }, 120_000);
 });
 
+describe("renderChunk() — project media linked into the plan", () => {
+  // Guards the user's files: the plan and the chunk share their bytes, so one write in place would change the project.
+  it("leaves every project file's bytes as they were after a full plan and chunk render", async () => {
+    if (!hasChrome) {
+      console.warn(
+        "[renderChunk.test] skipping linked-media test — chrome-headless-shell not available on this host",
+      );
+      return;
+    }
+    const mediaDir = join(runRoot, "project-linked-media");
+    mkdirSync(mediaDir, { recursive: true });
+    const ffmpeg = (...args: string[]) => {
+      const run = spawnSync("ffmpeg", ["-nostdin", "-v", "error", "-y", "-f", "lavfi", ...args]);
+      if (run.status !== 0) throw new Error(run.stderr.toString());
+    };
+    const video = join(mediaDir, "clip.mp4");
+    ffmpeg("-i", "testsrc2=s=64x36:r=30:d=2", "-c:v", "libx264", "-pix_fmt", "yuv420p", video);
+    ffmpeg("-i", "color=red:s=16x16", "-frames:v", "1", join(mediaDir, "still.png"));
+    ffmpeg("-i", "anullsrc=r=44100:cl=mono", "-t", "2", join(mediaDir, "voice.wav"));
+    writeFileSync(
+      join(mediaDir, "index.html"),
+      FIXTURE_HTML.replace('data-duration="0.16667"', 'data-duration="1.5"').replace(
+        "</div>",
+        '<video id="clip" src="clip.mp4" muted data-start="0" data-duration="1.5" style="width:64px"></video>' +
+          '<img src="still.png"><audio id="voice" src="voice.wav" data-start="0" data-duration="1.5"></audio></div>',
+      ),
+      "utf-8",
+    );
+    const media = ["clip.mp4", "still.png", "voice.wav"];
+    const hashes = () =>
+      [...media, "index.html"].map((name) =>
+        createHash("sha256")
+          .update(readFileSync(join(mediaDir, name)))
+          .digest("hex"),
+      );
+    const before = hashes();
+
+    const v2Dir = join(runRoot, "plan-linked-media");
+    await planV2(mediaDir, { fps: 30, width: 160, height: 120, format: "png-sequence" }, v2Dir);
+    const chunkDir = join(runRoot, "chunk-linked-media");
+    materializePlanV2Target(v2Dir, { role: "chunk", chunkIndex: 0 }, chunkDir);
+    for (const name of media) {
+      expect(statSync(join(chunkDir, "compiled", name)).ino).toBe(
+        statSync(join(mediaDir, name)).ino,
+      );
+    }
+    try {
+      await renderChunk(chunkDir, 0, join(runRoot, "chunk-linked-media-out"));
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      if (!HOST_CHROME_FAILURE_PATTERNS.test(message)) throw err;
+      console.warn(
+        "[renderChunk.test] linked-media test — host Chrome stack can't render. Diagnostic:",
+        message.slice(0, 240),
+      );
+    }
+
+    expect(hashes()).toEqual(before);
+  }, 120_000);
+});
+
 describe("renderChunk() — a video shown smaller than its source", () => {
   it("measures the box each video is drawn in before extracting its frames", async () => {
     if (!hasChrome) {
