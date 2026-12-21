@@ -247,8 +247,9 @@ export type {
   UseTimelineEditingOptions,
 } from "./hooks/useTimelineEditingTypes";
 export type { RecordEditInput } from "./utils/studioFileHistory";
-// Start host actions with openTrackedStudioEdit to flush older debounced edits.
-// Use openStudioEdit inside a flush. Await flushStudioPendingEdits before undo or redo.
+// openStudioEdit supplies history IDs without flushing. openTrackedStudioEdit also
+// starts older debounced saves and returns immediately. For ordered writes, await
+// flushStudioPendingEdits and check for a clean result before opening the edit.
 export {
   flushStudioPendingEdits,
   openStudioEdit,
