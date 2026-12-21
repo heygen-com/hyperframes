@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { openStudioEdit } from "../../utils/studioPendingEdits";
+import { openStudioEdit, type StudioEditIds } from "../../utils/studioPendingEdits";
 import { claimSeenByFlushAtStart } from "../../utils/trackedClaim.testUtils";
 import type { DomEditSelection } from "./domEditing";
 import { ColorGradingSection } from "./propertyPanelColorGradingSection";
@@ -29,7 +29,7 @@ function videoClip(id: string, dataAttributes: Record<string, string>): DomEditS
 }
 
 it("saves a LUT Strength drag that a flush commits under an id the flush names and waits on", async () => {
-  let claim: (editIds: string[]) => Promise<void> = async () => {};
+  let claim: (editIds: StudioEditIds) => Promise<void> = async () => {};
   const onSetAttributeQuiet = vi.fn(() => claim(openStudioEdit((ids) => ids)));
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -54,8 +54,7 @@ it("saves a LUT Strength drag that a flush commits under an id the flush names a
   const slider = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="range"]')).find(
     (input) => input.parentElement?.parentElement?.textContent?.includes("LUT Strength"),
   );
-  if (!slider)
-    throw new Error(`expected the LUT Strength slider: ${host.textContent?.slice(0, 400)}`);
+  if (!slider) throw new Error("expected the LUT Strength slider");
   const { claimed, flushed, flushWaitedForClaim } = await claimSeenByFlushAtStart(
     async (recordEdit) => {
       claim = (editIds) => recordEdit({ label: "Grade", files: {}, editIds });
