@@ -55,6 +55,24 @@ test("comment markers inside strings are still strings", { skip: !python }, () =
   assert.ok(rulesFor(`    const s = "it's /* not a comment";`).includes("r2hf/use-effect-deps"));
 });
 
+/** Whether a one-line effect body depending on `url` is reported as an effect blocker. */
+const blocksUrlEffect = (line) => rulesFor(line, "[url]").includes("r2hf/use-effect-deps");
+
+test("slashes inside a regular expression literal are not a comment", { skip: !python }, () => {
+  const line = String.raw`    const path = url.replace(/^https?:\/\//, ''); document.title = path;`;
+  assert.ok(blocksUrlEffect(line));
+  assert.ok(blocksUrlEffect(String.raw`    document.title = url.split(/[//]+/).pop();`));
+  assert.ok(blocksUrlEffect(String.raw`    document.title = url.split(/[/)]/).join("-");`));
+  assert.ok(blocksUrlEffect(String.raw`    document.title = url.replace(/'/g, "");`));
+  assert.ok(blocksUrlEffect(String.raw`    if (url) return /\/\(/.test(url) ? null : undefined;`));
+});
+
+test("a slash after a value is still division", { skip: !python }, () => {
+  assert.ok(blocksUrlEffect("    document.title = String(url.length / 2); // don't round"));
+  assert.ok(blocksUrlEffect("    const r = (url.length / 2) / (url.length / 3); // it's a ratio"));
+  assert.ok(blocksUrlEffect("    const r = [url.length][0] / 4 /* don't */;"));
+});
+
 test(
   "an effect with empty deps stays allowed when its body has a comment",
   { skip: !python },

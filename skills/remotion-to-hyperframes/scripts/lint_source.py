@@ -241,22 +241,64 @@ RULES: list[Rule] = [
 ]
 
 
+# After one of these words a `/` starts a regular expression, not a division.
+_REGEX_AFTER_WORDS = frozenset(
+    "return typeof instanceof in of new delete void throw case do else yield await".split()
+)
+
+
+def _regex_literal_end(src: str, i: int, after_value: bool) -> int | None:
+    """If the `/` at `i` opens a regular expression literal, return the index just past it.
+
+    `after_value` says whether the last significant token ended a value (an
+    identifier, a number, a literal, `)` or `]`). There a `/` divides, unless
+    the identifier is a keyword such as `return`; anywhere else it opens a regex.
+    """
+    if after_value:
+        word_end = i
+        while src[word_end - 1].isspace():
+            word_end -= 1
+        word_start = word_end
+        while word_start > 0 and (src[word_start - 1].isalnum() or src[word_start - 1] in "_$"):
+            word_start -= 1
+        if src[word_start:word_end] not in _REGEX_AFTER_WORDS:
+            return None
+    j = i + 1
+    in_class = False
+    while j < len(src) and src[j] != "\n":
+        c = src[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "[":
+            in_class = True
+        elif c == "]":
+            in_class = False
+        elif c == "/" and not in_class:
+            return j + 1
+        j += 1
+    return None
+
+
 def _find_matching_paren(src: str, open_idx: int) -> int | None:
     """Given the index of an open `(`, return the index of its matching `)`.
 
     Skips parens that appear inside `'...'`, `"..."`, or `` `...` `` string
-    literals and `//` / `/* */` comments. Returns None if no matching close
-    paren is found.
+    literals, `/.../` regular expression literals and `//` / `/* */` comments.
+    Returns None if no matching close paren is found.
 
     Comments have to be skipped, not just parens in them: the apostrophe in
     `// don't` would otherwise open a string that swallows the call's `)`.
-    Template-literal interpolations `${...}` are not handled recursively.
+    A regular expression is skipped whole, so an escaped slash followed by its
+    closing `/` is not read as a `//` comment. Template-literal interpolations
+    `${...}` are not handled recursively.
     """
     if open_idx >= len(src) or src[open_idx] != "(":
         return None
     depth = 0
     i = open_idx
     in_str: str | None = None
+    after_value = False
     while i < len(src):
         c = src[i]
         if in_str is not None:
@@ -265,6 +307,7 @@ def _find_matching_paren(src: str, open_idx: int) -> int | None:
                 continue
             if c == in_str:
                 in_str = None
+                after_value = True
             i += 1
             continue
         if c in ("'", '"', "`"):
@@ -279,12 +322,20 @@ def _find_matching_paren(src: str, open_idx: int) -> int | None:
             close = src.find("*/", i + 2)
             i = len(src) if close == -1 else close + 2
             continue
+        if c == "/":
+            end = _regex_literal_end(src, i, after_value)
+            if end is not None:
+                i = end
+                after_value = True
+                continue
         if c == "(":
             depth += 1
         elif c == ")":
             depth -= 1
             if depth == 0:
                 return i
+        if not c.isspace():
+            after_value = c.isalnum() or c in "_$)]"
         i += 1
     return None
 
