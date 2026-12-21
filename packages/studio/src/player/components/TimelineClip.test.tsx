@@ -513,6 +513,10 @@ describe("TimelineClip", () => {
       });
       expect(document.activeElement).toBe(clip);
       act(() => {
+        const press = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
+        clip.dispatchEvent(press);
+        expect(press.defaultPrevented).toBe(true);
+        expect(document.activeElement).toBe(document.body);
         clip.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
       });
       expect(document.activeElement).toBe(document.body);
