@@ -65,7 +65,7 @@ export function killServers() {
   for (const child of liveServers) signalGroup(child, "SIGKILL");
 }
 
-const announcedPort = (log) => /http:\/\/localhost:(\d+)/.exec(log.join(""))?.[1];
+const announcedPort = (log) => /http:\/\/(?:localhost|127\.0\.0\.1):(\d+)/.exec(log.join(""))?.[1];
 const announcedKey = (log) => /[?&]hf_key=(\d+\.[0-9a-f]{32})/.exec(log.join(""))?.[1];
 
 /** The real node binary: a version manager's shim (Volta) finds node through HOME, which the server's env replaces. */

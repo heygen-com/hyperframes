@@ -7,7 +7,7 @@ import { startServer, stopServer } from "./case.mjs";
 // Stands in for the CLI when the asked-for port is busy: it binds another port and announces that one.
 const FAKE_CLI = `
 const server = require("node:http").createServer((req, res) => res.end("[]"));
-server.listen(0, "127.0.0.1", () => console.log("Studio: http://localhost:" + server.address().port));
+server.listen(0, "127.0.0.1", () => console.log("Studio: http://127.0.0.1:" + server.address().port));
 `;
 
 describe("starting the bench's Studio server", () => {
