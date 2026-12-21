@@ -346,6 +346,22 @@ describe("copy order", () => {
     expect(writes[0]?.match(/>Title v2<\/h1>/g)).toHaveLength(2);
   });
 
+  it("duplicates after a DOM edit save still in flight", async () => {
+    selectTitle();
+    const { clipboard, writes, files } = mountClipboard();
+    void trackedStudioEdit(
+      () =>
+        new Promise<void>((resolve) =>
+          setTimeout(() => {
+            files["index.html"] = ensureHfIds(SAVED).replace(">Title<", ">Title v2<");
+            resolve();
+          }, 5),
+        ),
+    )();
+    await clipboard().handleDuplicate();
+    expect(writes[0]?.match(/>Title v2<\/h1>/g)).toHaveLength(2);
+  });
+
   it("still copies after a DOM edit save failed", async () => {
     selectTitle();
     const { clipboard, writes } = mountClipboard();

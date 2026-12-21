@@ -68,8 +68,7 @@ export interface UseClipboardOptions {
   previewIframeRef: React.MutableRefObject<HTMLIFrameElement | null>;
 }
 
-/** The timeline element(s) a copy/cut/duplicate acts on: the multi-selection
- *  when one is active, else the single primary selection. */
+/** What a copy/cut/duplicate acts on: the multi-selection when active, else the primary selection. */
 function getSelectedElements(): TimelineElement[] {
   const { selectedElementId, selectedElementIds, elements } = usePlayerStore.getState();
   if (!selectedElementId) return [];
@@ -439,6 +438,7 @@ export function useClipboard({
       openTrackedStudioEdit(async (editIds) => {
         const selected = getSelectedElements();
         const pid = projectIdRef.current;
+        const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
         const read = inCapturedStudioEdit(readClips);
         const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
           findSelectedClips(selected, doc),
@@ -457,7 +457,7 @@ export function useClipboard({
         );
 
         try {
-          const clips = await read(targets, pid);
+          const clips = await read(targets, pid, earlierSaves);
           const targetPath = copiedFile(elements[0]!.sourceFile, activeCompPath);
           let ids: string[] = [];
           const duplicate = (originalContent: string) => {
