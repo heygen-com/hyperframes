@@ -48,7 +48,7 @@ Credential resolution order (first match wins): `HEYGEN_ACCESS_TOKEN` (an OAuth 
 
 ## Archive size and `.hyperframesignore`
 
-The direct-upload limit is 2 GB. HyperFrames automatically excludes root-level `renders/` and `snapshots/`, along with its existing development exclusions such as `.git`, `node_modules`, `dist`, `.next`, `coverage`, and dotfiles. Add project-specific gitignore-style rules to `<project>/.hyperframesignore` when other generated or intermediate assets are not required at render time. The same rules affect `hyperframes publish`.
+Read the direct-upload limit from `upload_limit_bytes` in the dry-run result. HyperFrames automatically excludes root-level `renders/` and `snapshots/`, along with its existing development exclusions such as `.git`, `node_modules`, `dist`, `.next`, `coverage`, and dotfiles. Add project-specific gitignore-style rules to `<project>/.hyperframesignore` when other generated or intermediate assets are not required at render time. The same rules affect `hyperframes publish`.
 
 Inspect the archive without authenticating, uploading, spending credits, or starting a render:
 
