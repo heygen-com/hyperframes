@@ -1354,6 +1354,7 @@ export function foregroundPreviewReadyPayload(
   serverUrl: string,
   projectDir: string,
   pid: number | null,
+  linkCode?: string | null,
 ): PreviewLifecyclePayload {
   const { hostname, port } = new URL(serverUrl);
   return lifecyclePayload(
@@ -1366,6 +1367,7 @@ export function foregroundPreviewReadyPayload(
       host: hostname === "localhost" ? undefined : hostname,
       port: Number(port),
       pid,
+      linkCode,
     }),
   );
 }
@@ -1380,6 +1382,8 @@ function previewLifecycleSession(options: {
   host?: string;
   logPath?: string;
   browserOpened?: boolean;
+  /** null for a Studio that checks no key (the Vite modes); omitted for the current code. */
+  linkCode?: string | null;
 }): PreviewLifecycleSession {
   const host = options.host ?? "127.0.0.1";
   const serverUrl = previewBaseUrl(options.port, host);
@@ -1392,7 +1396,7 @@ function previewLifecycleSession(options: {
     port: options.port,
     pid: options.pid,
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, options.projectName),
+    studioUrl: studioDeepLink(serverUrl, options.projectName, options.linkCode),
     ready: true,
     ...(options.logPath ? { logPath: options.logPath } : {}),
     ...(options.browserOpened === undefined ? {} : { browserOpened: options.browserOpened }),
@@ -1404,9 +1408,10 @@ function openStudioBrowser(
   projectName: string,
   projectDir: string,
   options?: BrowserLaunchOptions,
+  linkCode?: string | null,
 ): void {
   if (options?.noOpen) return;
-  openBrowser(studioDeepLink(url, projectName), {
+  openBrowser(studioDeepLink(url, projectName, linkCode), {
     browserPath: options?.browserPath,
     userDataDir: options?.userDataDir,
     remoteDebuggingPort: options?.remoteDebuggingPort,
@@ -1419,9 +1424,14 @@ function printStudioSummary(
   projectName: string,
   serverUrl: string,
   projectDir: string,
-  opts: { details?: string[]; footer?: string; preview?: "background" | "foreground" } = {},
+  opts: {
+    details?: string[];
+    footer?: string;
+    preview?: "background" | "foreground";
+    linkCode?: string | null;
+  } = {},
 ): void {
-  const urls = studioSummaryUrls(projectName, serverUrl);
+  const urls = studioSummaryUrls(projectName, serverUrl, opts.linkCode);
   console.log();
   console.log(`  ${c.dim("Project")}   ${c.accent(terminalText(projectName))}`);
   console.log(`  ${c.dim("Studio")}    ${c.accent(terminalText(urls.studioUrl))}`);
@@ -1507,6 +1517,9 @@ export function waitForStudioChildClose(
   });
 }
 
+// The Vite modes serve Studio with no key gate, so their link carries no code for another preview to take.
+const VITE_STUDIO_LINK_CODE = null;
+
 function attachStudioReadyHandler(
   child: StudioChildProcess,
   spinner: ReturnType<typeof clack.spinner>,
@@ -1530,6 +1543,7 @@ function attachStudioReadyHandler(
           url,
           projectDir,
           publicPreviewPid(server?.pid, child.pid ?? null),
+          VITE_STUDIO_LINK_CODE,
         ),
       );
     } else {
@@ -1537,9 +1551,10 @@ function attachStudioReadyHandler(
       printStudioSummary(projectName, url, projectDir, {
         preview: "foreground",
         footer: "Press Ctrl+C to stop",
+        linkCode: VITE_STUDIO_LINK_CODE,
       });
     }
-    openStudioBrowser(url, projectName, projectDir, options);
+    openStudioBrowser(url, projectName, projectDir, options, VITE_STUDIO_LINK_CODE);
     child.stdout.removeListener("data", handleOutput);
     child.stderr.removeListener("data", handleOutput);
   }
