@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { extractVideoFramesRange } from "@hyperframes/engine";
 import { describe, expect, it } from "vitest";
 import { extractVideoFrameToBuffer } from "./snapshot.js";
 
@@ -12,42 +13,71 @@ const hasZscale =
 
 function hlgClip(dir: string): string {
   const clip = join(dir, "clip.mp4");
+  // FFmpeg 8 can leave the H.264 transfer unspecified even with -color_trc on the container.
   const made = spawnSync(
     "ffmpeg",
     ["-v", "error", "-y", "-f", "lavfi", "-i", "smptehdbars=size=320x180:rate=10:duration=1"]
       .concat(["-pix_fmt", "yuv420p", "-c:v", "libx264", "-crf", "12"])
       .concat(["-color_primaries", "bt2020", "-color_trc", "arib-std-b67"])
-      .concat(["-colorspace", "bt2020nc", "-color_range", "tv", clip]),
+      .concat(["-colorspace", "bt2020nc", "-color_range", "tv"])
+      .concat([
+        "-bsf:v",
+        "h264_metadata=colour_primaries=9:transfer_characteristics=18:matrix_coefficients=9",
+        clip,
+      ]),
   );
   expect(made.status).toBe(0);
+  expect(transfer(clip)).toBe("arib-std-b67");
   return clip;
+}
+
+function transfer(file: string): string {
+  return execFileSync(
+    "ffprobe",
+    ["-v", "error", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", "--", file],
+    { encoding: "utf8" },
+  ).trim();
+}
+
+function greyBar(file: string): Buffer {
+  return execFileSync("ffmpeg", [
+    "-v",
+    "error",
+    "-i",
+    file,
+    "-vf",
+    "format=rgb24,crop=1:1:25:75",
+    "-frames:v",
+    "1",
+    "-f",
+    "rawvideo",
+    "-",
+  ]);
 }
 
 describe.runIf(hasZscale)("a snapshot still of HDR footage", () => {
   it("is tone-mapped to SDR like the export, not left tagged HLG for the browser to map", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-hdr-"));
-    const buffer = await extractVideoFrameToBuffer(hlgClip(dir), 0.5);
+    const clip = hlgClip(dir);
+    const buffer = await extractVideoFrameToBuffer(clip, 0.5);
     expect(buffer).not.toBeNull();
     const png = join(dir, "still.png");
     writeFileSync(png, buffer!);
-    const tags = spawnSync(
-      "ffprobe",
-      ["-v", "error", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", "--", png],
-      { encoding: "utf8" },
-    ).stdout.trim();
-    expect(tags).not.toBe("arib-std-b67");
-    const rgb = spawnSync(
-      "ffmpeg",
-      ["-v", "error", "-i", png, "-vf", "crop=1:1:25:75,format=rgb24"].concat([
-        "-frames:v",
-        "1",
-        "-f",
-        "rawvideo",
-        "-",
-      ]),
-    ).stdout;
-    // The 40% grey bar: the export's tone map gives about 102 (an untouched HLG decode gives the same
-    // number but stays tagged HLG, which the browser then maps darker).
-    expect(Math.abs(rgb[0]! - 102)).toBeLessThanOrEqual(8);
+    expect(transfer(png)).not.toBe("arib-std-b67");
+
+    // Compare the same frame at 0.5 s. A fixed grey level goes stale when export reference white changes.
+    const frames = await extractVideoFramesRange(clip, "sdr", 0, 1, {
+      fps: 2,
+      outputDir: join(dir, "export"),
+      format: "png",
+      toneMapHdrToSdr: true,
+    });
+    const reference = greyBar(frames.framePaths.get(1)!);
+    expect(reference[0]!).toBeLessThan(greyBar(clip)[0]! - 8);
+    const actual = greyBar(png);
+    expect(actual).toHaveLength(3);
+    for (const [channel, value] of actual.entries()) {
+      expect(Math.abs(value - reference[channel]!)).toBeLessThanOrEqual(8);
+    }
   }, 60_000);
 });
