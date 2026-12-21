@@ -321,7 +321,9 @@ export function paintBackNewestStudioPendingEdit(): {
   landed: () => Promise<boolean>;
   claimsAtBegin: number;
 } | null {
-  const newest = [...pendingEdits.values()].at(-1);
+  const entries = [...pendingEdits.values()];
+  const editId = entries.at(-1)?.editId;
+  const newest = entries.findLast((entry) => entry.editId === editId && entry.revert);
   const revert = newest?.revert;
   if (!newest || !revert) return null;
   newest.revert = null;
