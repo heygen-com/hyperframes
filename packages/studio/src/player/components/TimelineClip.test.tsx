@@ -500,6 +500,27 @@ describe("TimelineClip", () => {
     act(() => root.unmount());
   });
 
+  it("leaves Space for playback after a pointer click and preserves keyboard focus", () => {
+    const { host, root } = renderClip({
+      element: { id: "first", tag: "div", start: 0, duration: 2, track: 0 },
+      tabIndex: 0,
+    });
+    const clip = host.querySelector<HTMLButtonElement>(".timeline-clip")!;
+    try {
+      act(() => {
+        clip.focus();
+        clip.click();
+      });
+      expect(document.activeElement).toBe(clip);
+      act(() => {
+        clip.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+      });
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it("does not open the tooltip on pointerdown followed by non-keyboard focus", async () => {
     const { host, root } = renderClip({
       element: {

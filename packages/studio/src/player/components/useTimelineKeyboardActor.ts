@@ -1,3 +1,4 @@
+import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useCallback, useMemo, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
 import { matchesKey } from "./studioShortcuts";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
@@ -220,4 +221,23 @@ export function useTimelineKeyboardActor({
   );
 
   return { rovingTargetId, onFocus, onKeyDown };
+}
+
+export function listenForClipPickup(
+  scrollRef: RefObject<HTMLDivElement | null>,
+  handleKey: (event: globalThis.KeyboardEvent) => void,
+  cancelPickup: () => void,
+) {
+  const onKey = (event: globalThis.KeyboardEvent) => {
+    if (!isTypingTarget(event.target)) handleKey(event);
+  };
+  const onPress = (event: PointerEvent) => {
+    if (event.target instanceof Node && scrollRef.current?.contains(event.target)) cancelPickup();
+  };
+  window.addEventListener("keydown", onKey, true);
+  window.addEventListener("pointerdown", onPress, true);
+  return () => {
+    window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("pointerdown", onPress, true);
+  };
 }

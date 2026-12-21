@@ -173,3 +173,46 @@ it("picks up a clip held in a selection of any size", () => {
   expect(view.onBlockedEditAttempt).not.toHaveBeenCalled();
   act(() => view.root.unmount());
 });
+
+it("leaves text editing keys alone during keyboard pickup", () => {
+  const view = mount();
+  const input = document.createElement("input");
+  document.body.append(input);
+  try {
+    view.key(" ");
+    input.focus();
+    for (const key of [" ", "ArrowDown", "ArrowUp", "Enter", "Escape"]) {
+      const event = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      act(() => {
+        input.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(view.drag?.insertRow).toBe(1);
+  } finally {
+    act(() => view.root.unmount());
+  }
+});
+
+it.each(["move", "trim", "razor"])("releases keyboard pickup on a %s press", (action) => {
+  const view = mount();
+  const target =
+    action === "trim" ? view.clip.appendChild(document.createElement("span")) : view.clip;
+  if (action === "razor") usePlayerStore.setState({ activeTool: "razor" });
+  try {
+    view.key(" ");
+    expect(view.drag?.pointerId).toBeNull();
+    const event = new PointerEvent("pointerdown", {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+    });
+    act(() => {
+      target.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expectCanceledPickup(view);
+  } finally {
+    act(() => view.root.unmount());
+  }
+});

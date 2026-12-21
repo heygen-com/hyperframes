@@ -38,6 +38,7 @@ import { useTimelineClipCapabilities } from "./timelineReadOnly";
 import { timelineClipFocusId } from "./timelineNavigationIdentity";
 import {
   handleClipPickupKeyboardEvent,
+  listenForClipPickup,
   scrollKeyboardInsertRow,
   timelineKeyboardEventTarget,
 } from "./useTimelineKeyboardActor";
@@ -556,8 +557,9 @@ export function useTimelineClipDrag({
       if (!matchesKey(event, "pickupClip") || event.repeat) return;
       if (viewport) pickup(event, viewport);
     };
-    window.addEventListener("keydown", handleKeyDown, true);
-    return () => window.removeEventListener("keydown", handleKeyDown, true);
+    return listenForClipPickup(scrollRef, handleKeyDown, () => {
+      if (draggedClipRef.current?.pointerId === null) cancelGestureRef.current();
+    });
   }, [
     getClipCapabilities,
     publishDraggedClip,
