@@ -1,7 +1,6 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
 // Timeline clip deletion: the marquee/multi path and the single-clip wrapper
-// the context menu uses. Extracted verbatim from useTimelineEditing.ts to keep
-// it under the studio 600-line cap, following useTimelineAssetDropOps.
+// the context menu uses.
 import { useCallback, useRef, type MutableRefObject, type RefObject } from "react";
 import type { TimelineElement } from "../player";
 import { usePlayerStore } from "../player";

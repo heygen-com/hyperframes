@@ -52,8 +52,7 @@ interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
 }
 
 // One coalesce key per z-reorder gesture. A monotonic counter — NOT Date.now()
-// / Math.random(), which the determinism rules forbid — matches the
-// laneChangeGestureSeq precedent in timelineClipDragCommit.ts: the key only has
+// / Math.random(), which the determinism rules forbid — is enough: the key only has
 // to be unique per gesture and identical across the gesture's records.
 let zReorderGestureSeq = 0;
 

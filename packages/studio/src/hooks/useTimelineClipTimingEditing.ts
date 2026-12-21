@@ -269,8 +269,6 @@ export function useTimelineClipTimingEditing({
           updates,
           activeCompPath,
         );
-        // Snapshot the duration BEFORE the optimistic updates below so a failed
-        // persist can roll the readout + live root back (see captureDurationRollback).
         const rollbackDuration = captureDurationRollback(previewIframeRef.current);
         // Read before the readout sync below: the SDK path (setTiming) can't grow the root duration.
         const needsExtension = extendRootDurationIfNeeded(updates.start + updates.duration);
