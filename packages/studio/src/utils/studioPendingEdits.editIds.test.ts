@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   addStudioPendingEditFlushListener,
   adoptingStudioPendingEdit,
@@ -180,6 +180,9 @@ describe("the ids a flush returns", () => {
 });
 
 describe("a flush that crosses a focused field's blur", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   it("names an edit the blur's follow-up work begins while the flush waits for it", async () => {
     const field = document.createElement("input");
     document.body.append(field);
@@ -194,12 +197,10 @@ describe("a flush that crosses a focused field's blur", () => {
         })(),
       );
     });
-    vi.useFakeTimers();
     const flushing = flushStudioPendingEdits();
     await vi.advanceTimersByTimeAsync(0);
     save();
     const { editIds } = await flushing;
-    vi.useRealTimers();
     field.remove();
     expect(begun).toHaveLength(1);
     expect(editIds).toContain(begun[0]);
@@ -207,8 +208,10 @@ describe("a flush that crosses a focused field's blur", () => {
 });
 
 describe("a flush started inside an edit", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
   it("ends without waiting for that edit or naming it, while an older edit is still saving", async () => {
-    vi.useFakeTimers();
     const order: string[] = [];
     let release!: () => void;
     let inner!: ReturnType<typeof flushStudioPendingEdits>;
@@ -223,7 +226,6 @@ describe("a flush started inside an edit", () => {
     setTimeout(() => (order.push("edit saved"), release()), 10);
     await vi.advanceTimersByTimeAsync(10);
     await outer;
-    vi.useRealTimers();
     expect(order).toEqual(["flush", "edit saved"]);
     expect(await innerIds).not.toContain(opened[0]);
   });

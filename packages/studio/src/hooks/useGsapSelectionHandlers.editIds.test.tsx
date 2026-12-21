@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
+import type { SafeGsapCommitMutation } from "./gsapScriptCommitTypes";
 import { DomEditProvider, useDomEditActionsContext } from "../contexts/DomEditContext";
 import { openStudioEdit, trackedStudioEdit } from "../utils/studioPendingEdits";
 import {
@@ -148,7 +149,7 @@ it("saves a GSAP property drag once, under the id a flush started right after it
   let root!: ReturnType<typeof createRoot>;
   const { claimed, flushed, flushWaitedForClaim } = await claimSeenByFlushAtStart(
     async (recordEdit) => {
-      const commit = async () => {
+      const commit: SafeGsapCommitMutation = async () => {
         const editIds = openStudioEdit((ids) => ids);
         claims.push(editIds);
         return recordEdit({ label: "Edit GSAP x", files: {}, editIds });
@@ -159,7 +160,7 @@ it("saves a GSAP property drag once, under the id a flush started right after it
         return null;
       }
       function Harness() {
-        const ops = useGsapPropertyDebounce(commit as never, undefined);
+        const ops = useGsapPropertyDebounce(commit, undefined);
         const value = {
           handleGsapUpdateProperty: (animId: string, prop: string, next: number) =>
             ops.updateGsapProperty(selection, animId, prop, next),
