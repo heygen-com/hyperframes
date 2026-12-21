@@ -1,4 +1,4 @@
-import { pointerFocusedClip } from "../lib/timelineClipFocus";
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
 import { useRef, useState, useCallback, useMemo, useEffect } from "react";
 import { matchesKey } from "./studioShortcuts";
 import { useMountEffect } from "../../hooks/useMountEffect";
@@ -534,7 +534,7 @@ export function useTimelineClipDrag({
       const target = timelineKeyboardEventTarget(event.target, viewport);
       const key = target?.dataset.elId;
       if (key === undefined || !onMoveElementRef.current) return;
-      if (pointerFocusedClip(target) && matchesKey(event, "playPause")) return;
+      if (playsFromPointerClip(event)) return;
       const element = getTimelineElementIndexes(elementsRef.current).byKey.get(key);
       if (!element || !getClipCapabilities(element).canMove) return;
       event.preventDefault();

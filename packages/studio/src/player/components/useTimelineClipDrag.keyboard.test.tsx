@@ -1,5 +1,5 @@
-import { setStudioKeys } from "./studioShortcuts";
 // @vitest-environment happy-dom
+import { setStudioKeys } from "./studioShortcuts";
 import { shouldIgnorePlaybackShortcutEvent } from "../lib/playbackShortcuts";
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -42,7 +42,7 @@ function mount(order = [0, 1, 2]) {
   usePlayerStore.getState().setElements(elements);
   const scroll = document.createElement("div");
   configureTimelineTestViewport(scroll, 400);
-  const clip = document.createElement("div");
+  const clip = document.createElement("button");
   clip.dataset.elId = "hero";
   clip.dataset.timelineFocusId = "clip-hero";
   clip.tabIndex = 0;
@@ -221,6 +221,17 @@ it.each(["move", "trim", "razor"])("releases keyboard pickup on a %s press", (ac
 
 it.each(["context menu", "asset reveal"])("plays after %s restores clip focus", (route) => {
   const view = mount();
+  const ignored = () =>
+    shouldIgnorePlaybackShortcutEvent({
+      key: " ",
+      code: "Space",
+      target: view.clip,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      shiftKey: false,
+    });
+  expect(ignored()).toBe(true);
   const origin = route === "context menu" ? view.clip : document.body;
   try {
     origin.dispatchEvent(
@@ -232,20 +243,11 @@ it.each(["context menu", "asset reveal"])("plays after %s restores clip focus", 
     view.clip.focus();
     view.key(" ");
     expectCanceledPickup(view);
-    expect(
-      shouldIgnorePlaybackShortcutEvent({
-        key: " ",
-        code: "Space",
-        target: view.clip,
-        ctrlKey: false,
-        altKey: false,
-        metaKey: false,
-        shiftKey: false,
-      }),
-    ).toBe(false);
+    expect(ignored()).toBe(false);
     view.clip.blur();
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
     view.clip.focus();
+    expect(ignored()).toBe(true);
     view.key(" ");
     expect(view.drag?.pointerId).toBeNull();
   } finally {
@@ -260,6 +262,19 @@ it("keeps a dedicated pickup shortcut after a pointer click", () => {
     view.clip.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
     view.key(" ");
     expect(view.drag?.pointerId).toBeNull();
+  } finally {
+    setStudioKeys(null);
+    act(() => view.root.unmount());
+  }
+});
+
+it("keeps playback on a shared navigation shortcut after a click", () => {
+  const view = mount();
+  try {
+    setStudioKeys({ playPause: "Home", pickupClip: "Home" });
+    view.clip.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    view.key("Home");
+    expectCanceledPickup(view);
   } finally {
     setStudioKeys(null);
     act(() => view.root.unmount());

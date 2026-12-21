@@ -1,3 +1,4 @@
+import { playsFromPointerClip } from "../lib/timelineClipFocus";
 import { isTypingTarget } from "@hyperframes/core/typing-target";
 import { useCallback, useMemo, type FocusEvent, type KeyboardEvent, type RefObject } from "react";
 import { matchesKey } from "./studioShortcuts";
@@ -167,6 +168,7 @@ export function useTimelineKeyboardActor({
     // One handler owns navigation, context-menu, and disclosure keyboard semantics.
     // fallow-ignore-next-line complexity
     (event: KeyboardEvent<HTMLElement>) => {
+      if (playsFromPointerClip(event)) return;
       const targetElement = timelineKeyboardEventTarget(event.target, event.currentTarget);
       const id = targetElement?.dataset.timelineFocusId;
       if (!targetElement || !id) return;
@@ -232,6 +234,7 @@ export function listenForClipPickup(
     if (
       event.key === "Tab" ||
       (isTimelineNavigationKey(event.key) &&
+        !playsFromPointerClip(event) &&
         !isTypingTarget(event.target) &&
         event.target instanceof Node &&
         scrollRef.current?.contains(event.target))
