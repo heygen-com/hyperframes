@@ -3,7 +3,10 @@ import { resolve } from "node:path";
 import { PREVIEW_ASSET_REVISION_PARAM } from "@hyperframes/core/preview-quality";
 import { mapStartTagsAndStyles } from "@hyperframes/core/compiler/html-document";
 import { fileStatStamp } from "./fileVersion.js";
-import { isWithinProjectRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  existingInAnyUnicodeForm,
+  isWithinProjectRoot,
+} from "@hyperframes/parsers/asset-resolution";
 
 // No href: a link and the page's own <base> are not assets. <a> and <base> stay whole, as withRootPathsRelative.
 const PATH_ATTR = /(\s(?:src|poster|xlink:href)\s*=\s*)(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/gi;
@@ -22,8 +25,11 @@ function stampOf(
   let stamp = cache.get(path);
   if (stamp === undefined) {
     try {
-      const file = resolve(projectDir, decodeURIComponent(path));
-      const stat = isWithinProjectRoot(projectDir, file) ? statSync(file) : null;
+      const asWritten = resolve(projectDir, decodeURIComponent(path));
+      const file = isWithinProjectRoot(projectDir, asWritten)
+        ? existingInAnyUnicodeForm(projectDir, asWritten)
+        : null;
+      const stat = file && isWithinProjectRoot(projectDir, file) ? statSync(file) : null;
       stamp = stat?.isFile() ? fileStatStamp(stat) : null;
     } catch {
       // expected: a URL naming no file, or carrying no valid encoding, gets no stamp

@@ -90,7 +90,11 @@ Emits a **second** transparent video alongside the cutout: same source RGB, alph
 | `-o subject.webm`                | mask — subject opaque, background transparent           | Foreground layer (top)                                           |
 | `--background-output plate.webm` | inverse mask — surroundings opaque, subject transparent | Bottom layer; place text / graphics between this and the subject |
 
-Both share the same `--quality` and run from a single inference pass — only encode cost roughly doubles. Only valid for video inputs with `.webm` / `.mov` outputs.
+Both layers come from one inference pass. For video, use `.webm` or `.mov`. For a still image, use two PNG outputs.
+
+```bash
+hyperframes remove-background portrait.jpg -o cutout.png --background-output plate.png
+```
 
 **Hole-cut, not inpainted.** The subject region in `plate.webm` is fully transparent — composite something opaque under it to fill the hole.
 

@@ -2,8 +2,14 @@ import { afterEach, expect, it, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { resolveConfig } from "@hyperframes/engine";
-import { createRenderJob, executeRenderJob, RenderQualityError } from "./renderOrchestrator.js";
+import { isPageBusyOnly, PageScriptBusyError, resolveConfig } from "@hyperframes/engine";
+import {
+  createRenderJob,
+  executeRenderJob,
+  RenderCancelledError,
+  RenderQualityError,
+} from "./renderOrchestrator.js";
+import { checkRenderEta, type RenderTooSlowError } from "./render/renderEtaGuard.js";
 import { AUDIO_STAGE } from "./render/shared.js";
 
 // Entry: executeRenderJob. The audio mix is held open; every capture stage records that it started, then waits for the
@@ -12,9 +18,11 @@ const trace = vi.hoisted(() => ({
   events: [] as string[],
   finishAudio: (_result: object): void => {},
   failAudio: (_error: Error): void => {},
-  finishCapture: (): void => {},
+  finishCapture: (_error?: Error): void => {},
   assertCaptureActive: (): void => {},
   cpus: 8,
+  workersResolved: (): void => {},
+  calibratedTooSlow: undefined as RenderTooSlowError | undefined,
 }));
 
 vi.mock("@hyperframes/engine", async (importOriginal) => ({
@@ -30,6 +38,10 @@ vi.mock("./render/shared.js", async (importOriginal) => ({
     peakHeapUsedBytes: () => 0,
     stop: () => {},
   }),
+}));
+vi.mock("./render/renderEtaGuard.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./render/renderEtaGuard.js")>()),
+  checkCalibratedRenderEta: () => trace.calibratedTooSlow,
 }));
 vi.mock("./fileServer.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./fileServer.js")>()),
@@ -96,7 +108,10 @@ vi.mock("./render/stages/audioStage.js", () => ({
 }));
 vi.mock("./render/captureCost.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./render/captureCost.js")>()),
-  resolveRenderWorkerCount: () => 1,
+  resolveRenderWorkerCount: () => {
+    trace.workersResolved();
+    return 1;
+  },
 }));
 
 /** Started, then held until the test finishes it (it then stops the render) or the render's signal aborts it. */
@@ -110,7 +125,7 @@ function heldCapture({
   trace.events.push("capture started");
   trace.assertCaptureActive = () => assertNotAborted?.();
   return new Promise((_resolve, reject) => {
-    trace.finishCapture = () => reject(new Error("stop after capture"));
+    trace.finishCapture = (error = new Error("stop after capture")) => reject(error);
     abortSignal?.addEventListener("abort", () => {
       trace.events.push("capture aborted");
       reject(abortSignal.reason);
@@ -134,6 +149,8 @@ const dirs: string[] = [];
 afterEach(() => {
   trace.events.length = 0;
   trace.cpus = 8;
+  trace.calibratedTooSlow = undefined;
+  trace.workersResolved = () => {};
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
@@ -144,7 +161,7 @@ async function until(condition: () => boolean): Promise<boolean> {
   return condition();
 }
 
-function startRender() {
+function startRender(maxRenderMs?: number, signal?: AbortSignal) {
   const root = mkdtempSync(join(tmpdir(), "hf-capture-during-audio-"));
   dirs.push(root);
   writeFileSync(join(root, "index.html"), "<div></div>");
@@ -153,10 +170,11 @@ function startRender() {
     quality: "draft",
     format: "mp4",
     hdrMode: "force-sdr",
+    maxRenderMs,
     producerConfig: resolveConfig({ enablePageSideCompositing: false }),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   });
-  const failure = executeRenderJob(job, root, join(root, "out.mp4")).then(
+  const failure = executeRenderJob(job, root, join(root, "out.mp4"), undefined, signal).then(
     () => undefined,
     (error: unknown) => error,
   );
@@ -211,6 +229,68 @@ it("an audio stage that throws while frames are drawn stops them and fails the r
   expect(String(error)).toContain("the mix's FFmpeg exited with code 1");
   expect(job.status).not.toBe("cancelled");
   expect(job.failedStage).toBe(AUDIO_STAGE);
+});
+
+// fails without the fix: the render read the mix's result one turn too early and said only the page had failed.
+it("a mix that fails after a busy page stopped the capture is still the render's error", async () => {
+  const { job, root, failure } = startRender();
+  expect(await until(() => trace.events.includes("capture started"))).toBe(true);
+
+  trace.finishCapture(new PageScriptBusyError(5_000));
+  let settled = false;
+  void failure.then(() => (settled = true));
+  expect(await until(() => settled)).toBe(false);
+  trace.finishAudio({
+    audioOutputPath: join(root, "audio.wav"),
+    hasAudio: false,
+    audioProcessMs: 0,
+    audioError: "the music track could not be read",
+    audioFailures: [],
+  });
+  const error = await failure;
+
+  expect(error).toBeInstanceOf(RenderQualityError);
+  expect(isPageBusyOnly(error)).toBe(false);
+  expect(job.failedStage).toBe(AUDIO_STAGE);
+});
+
+const MAX_RENDER_MS = 600_000;
+function calledTooSlow() {
+  trace.calibratedTooSlow = checkRenderEta("capture_calibration", {
+    maxRenderMs: MAX_RENDER_MS,
+    elapsedMs: 0,
+    framesCompleted: 0,
+    totalFrames: 40,
+    msPerFrame: MAX_RENDER_MS,
+  });
+  return trace.calibratedTooSlow;
+}
+
+it("a render that calibration called too slow says so even when its mix fails afterwards", async () => {
+  const tooSlow = calledTooSlow();
+  const { job, failure } = startRender(MAX_RENDER_MS);
+  let settled = false;
+  void failure.then(() => (settled = true));
+  expect(await until(() => settled)).toBe(false);
+
+  trace.failAudio(new Error("the mix's FFmpeg exited with code 1"));
+  expect(tooSlow).toBeDefined();
+  expect(await failure).toBe(tooSlow);
+  expect(trace.events).toEqual(["audio started"]);
+  expect(job.failedStage).not.toBe(AUDIO_STAGE);
+});
+
+it("a render cancelled before calibration calls it too slow is cancelled", async () => {
+  calledTooSlow();
+  const cancel = new AbortController();
+  trace.workersResolved = () => {
+    cancel.abort();
+    trace.failAudio(new Error("stopped"));
+  };
+  const { job, failure } = startRender(MAX_RENDER_MS, cancel.signal);
+
+  expect(await failure).toBeInstanceOf(RenderCancelledError);
+  expect(job.status).toBe("cancelled");
 });
 
 it("on fewer than 4 CPUs draws frames only after the mix", async () => {

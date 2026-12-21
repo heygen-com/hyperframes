@@ -959,6 +959,12 @@
     return Array.from(element.children).some(isNowrapTextChild);
   }
 
+  // An absolute child is sized by its own text, so a shrink-to-fit container is not an edge it can overflow.
+  function isAbsoluteOrFixed(element) {
+    const position = getComputedStyle(element).position;
+    return position === "absolute" || position === "fixed";
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -979,6 +985,7 @@
       for (const child of Array.from(container.children)) {
         if (!isVisibleElement(child) || hasAllowOverflowFlag(child)) continue;
         if (!checksEveryChild && !isNowrapTextChild(child)) continue;
+        if (!checksEveryChild && isAbsoluteOrFixed(child)) continue;
         const childRect = toRect(child.getBoundingClientRect());
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
@@ -1562,7 +1569,17 @@
 
   // "opaque" keeps a video's whole box occluding; "matte" judges each point by the decoded
   // frame's alpha; "unread" falls back to opaque and is reported, never guessed.
+  // check draws some videos from FFmpeg: Chrome holds no frame of them, their size is known and none is see-through.
+  function heldFrameSize(video) {
+    return window.__hyperframesHeldVideos?.[window.__hfMediaId?.(video) || video.id];
+  }
+
   function readVideoAlphaFrame(video) {
+    const held = heldFrameSize(video);
+    if (held)
+      return paintedSourceMapping(video, held.width, held.height)
+        ? { kind: "opaque" }
+        : unreadVideoFrame("it is rotated, skewed or transformed in 3D");
     if (video.seeking) return unreadVideoFrame("the seek had not landed");
     if (video.readyState < 2) return unreadVideoFrame("no frame was decoded at this time");
     if (!video.videoWidth || !video.videoHeight)
@@ -2234,7 +2251,8 @@
   // Where the video's whole frame lands after object-fit and object-position (it can spill past
   // the element's box, which crops it), and the part of the box the canvas shows.
   function videoPlacement(video, rootRect) {
-    const mapping = paintedSourceMapping(video, video.videoWidth, video.videoHeight);
+    const size = heldFrameSize(video) ?? { width: video.videoWidth, height: video.videoHeight };
+    const mapping = paintedSourceMapping(video, size.width, size.height);
     if (!mapping) return null;
     const { rect, offsets, paintedWidth, paintedHeight } = mapping;
     const left = Math.max(rect.left, rootRect.left);
@@ -3221,17 +3239,39 @@
   function addTextToBlock(blocks, block, element, textRect) {
     const rect = textRect(element);
     if (!rect) return;
-    const entry = blocks.get(block) ?? { rects: [], texts: [] };
+    const entry = blocks.get(block) ?? { rects: [], owners: new Set() };
     entry.rects.push(rect);
-    entry.texts.push(textContentFor(element, true));
+    entry.owners.add(element);
     blocks.set(block, entry);
+  }
+
+  function textInReadingOrder(block, owners) {
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+    let text = "";
+    let lastOwner = null;
+    let lineBroken = false;
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.nodeType === 1) {
+        if (breaksLine(node)) lineBroken = true;
+        continue;
+      }
+      const owner = node.parentElement;
+      if (!owners.has(owner) || !/\S/.test(node.textContent || "")) continue;
+      const sameRun =
+        !lineBroken && lastOwner && (lastOwner.contains(owner) || owner.contains(lastOwner));
+      if (lastOwner && !sameRun) text += " ";
+      text += node.textContent;
+      lastOwner = owner;
+      lineBroken = false;
+    }
+    return text.replace(/\s+/g, " ").trim();
   }
 
   function blockCandidates(blocks) {
     return Array.from(blocks, ([block, entry]) => ({
       kind: "block",
       tag: block.tagName.toLowerCase(),
-      text: entry.texts.join(" "),
+      text: textInReadingOrder(block, entry.owners),
       rect: unionRects(entry.rects),
       elementRect: toRect(block.getBoundingClientRect()),
       ...candidateAnchor(block),

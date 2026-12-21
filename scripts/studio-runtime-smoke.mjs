@@ -49,6 +49,10 @@ const GET_RESPONSES = new Map([
   [`${PROJECT_PATH}/selection`, json({ selection: null, updatedAt: null })],
   [`${PROJECT_PATH}/recovery-drafts/index.html`, json({ draft: null })],
   [`${PROJECT_PATH}/history`, json({ entries: [], back: null, forward: null })],
+  [
+    `${PROJECT_PATH}/history/state`,
+    json({ state: "open", entries: [], back: null, forward: null }),
+  ],
   ["/api/registry/blocks", json([])],
   ["/api/fonts", json({ fonts: [] })],
   ["/api/fonts/google", json({ fonts: [] })],

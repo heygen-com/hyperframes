@@ -9,6 +9,7 @@
  * exactly why it lives here rather than being copy-pasted per adapter.
  */
 
+import { terminalText } from "@hyperframes/core/terminal-text";
 import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -167,7 +168,7 @@ const printablePath = (path: string): string =>
  */
 export function listSiteFilesForUpload(
   projectDir: string,
-  onNotice: (message: string) => void = (message) => console.warn(message),
+  onNotice: (message: string) => void = (message) => console.warn(terminalText(message)),
   includeOutsideFiles = false,
 ): string[] {
   const leftOut: string[] = [];

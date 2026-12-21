@@ -1,4 +1,5 @@
 import type { Hono } from "hono";
+import { readOnlyRoute } from "../helpers/readOnlyRoute.js";
 import type {
   StudioApiAdapter,
   StudioSelectionResponse,
@@ -110,7 +111,7 @@ export function registerSelectionRoutes(api: Hono, adapter: StudioApiAdapter): v
     } satisfies StudioSelectionResponse);
   });
 
-  api.put("/projects/:id/selection", async (c) => {
+  readOnlyRoute(api, "put", "/projects/:id/selection", async (c) => {
     const project = await adapter.resolveProject(c.req.param("id"));
     if (!project) return c.json({ error: "not found" }, 404);
 

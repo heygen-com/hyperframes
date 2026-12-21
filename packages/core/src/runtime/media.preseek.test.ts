@@ -2,10 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { syncRuntimeMedia, type RuntimeMediaClip } from "./media";
 
+function fakeBuffered(el: HTMLMediaElement, ranges: Array<[number, number]>): void {
+  Object.defineProperty(el, "buffered", {
+    configurable: true,
+    get: () => ({
+      length: ranges.length,
+      start: (i: number) => ranges[i][0],
+      end: (i: number) => ranges[i][1],
+    }),
+  });
+}
+
 function fixture(overrides: Partial<RuntimeMediaClip> = {}, tag = "video") {
   const el = document.createElement(tag) as HTMLMediaElement;
   document.body.appendChild(el);
   Object.defineProperty(el, "readyState", { value: 4, configurable: true });
+  fakeBuffered(el, [[0, 20]]);
   el.play = vi.fn(() => Promise.resolve());
   el.pause = vi.fn();
   const seek = vi.spyOn(el, "currentTime", "set");
@@ -54,6 +66,17 @@ describe("incoming media preparation", () => {
       expect(el.play).toHaveBeenCalledTimes(1);
     },
   );
+
+  it("skips the hidden pre-seek until the in-point is buffered", () => {
+    const { el, seek, tick } = fixture();
+    fakeBuffered(el, [[0, 7.99]]);
+    tick(2.5);
+    expect(seek).not.toHaveBeenCalled();
+    fakeBuffered(el, [[0, 8.01]]);
+    tick(2.6);
+    expect(el.currentTime).toBe(mediaElementTime(8));
+    expect(seek).toHaveBeenCalledTimes(1);
+  });
 
   it("retries after metadata arrives without interrupting an outstanding seek", () => {
     const { el, seek, tick } = fixture();
