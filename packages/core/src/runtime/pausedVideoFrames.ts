@@ -92,8 +92,6 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
-/** Chromium's preload="metadata" reaches readyState 4 before decoding frame 0; drawImage draws
- * zero pixels (and does not taint a cross-origin canvas) until a frame is actually decoded. */
 export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
   if (!isChromium() || sourceFactsOf(video)?.hasAlpha || !hasFrame(video)) return true;
   const sample = document.createElement("canvas");
@@ -294,8 +292,6 @@ export type BorrowPicture = (
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
-/** Places a synchronous canvas behind a newly revealed opaque Chromium video while its VideoLayer
- * attaches to the compositor, preventing 1-4 blank frames on hidden-to-visible cuts. */
 export function createRevealBacking() {
   const active = new Map<HTMLVideoElement, () => void>();
   const clear = (only?: (video: HTMLVideoElement) => boolean) => {
