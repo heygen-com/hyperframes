@@ -9,6 +9,41 @@ Recent HyperFrames releases, including user-facing features, fixes, and migratio
 {/* New release entries are prepended by `bun run changelog:draft <version> --write`. */}
 
 <Update
+  label="HyperFrames v0.10.60"
+  description="Released - 2026-12-21"
+  tags={["Release", "Studio", "CLI", "Core"]}
+>
+Space plays and pauses again after you click a clip in the Studio timeline, and trim, split and drag keep working. Checks finish faster on cards with many short lines, and review videos can be up to 3 GiB.
+
+## Features
+
+- **Core:** Export `durationToFrameCount(seconds, fps)` so callers can predict how many frames a render will have ([3775780005](https://github.com/heygen-com/hyperframes/commit/377578000535fcea2282087927d5a0b73a83f8bc), [#10615](https://github.com/heygen-com/hyperframes/pull/10615)).
+- **Share:** Export `MAX_REVIEW_EXPORT_BYTES`, the largest review video `addVersion` accepts ([3b892f4a30](https://github.com/heygen-com/hyperframes/commit/3b892f4a30ec229a9a1d91f426686e52218d34ef), [#10611](https://github.com/heygen-com/hyperframes/pull/10611)).
+- **Share:** Accept review videos up to 3 GiB ([54952055ec](https://github.com/heygen-com/hyperframes/commit/54952055ec0463ea958c132ff2e2926291aad0ec), [#10540](https://github.com/heygen-com/hyperframes/pull/10540)).
+
+## Fixes
+
+- **Studio:** Space plays and pauses after you click a clip. Typing in a text field no longer moves clips, and trim, split and drag work after a keyboard move. Tab to a clip to move it with Space, the arrow keys and Enter ([0201a738cb](https://github.com/heygen-com/hyperframes/commit/0201a738cbd88fe7f7cb1fc677d340a5e222e640), [#10613](https://github.com/heygen-com/hyperframes/pull/10613)).
+- **CLI:** Check readability with fewer browser seeks when many lines appear together, and name the current step in progress messages ([91ea865c20](https://github.com/heygen-com/hyperframes/commit/91ea865c20e23e9c2b4eb1df46c05182269338e9), [#10612](https://github.com/heygen-com/hyperframes/pull/10612)).
+- **Skills:** `seam-gate.mjs` works again with previews that require the Studio key ([7b25325ba8](https://github.com/heygen-com/hyperframes/commit/7b25325ba865ce0e1f6e80ca3f6d761cc683d668), [#10609](https://github.com/heygen-com/hyperframes/pull/10609)).
+- **CLI:** Show exact byte counts when an upload and its limit round to the same size ([23e6c09207](https://github.com/heygen-com/hyperframes/commit/23e6c092078847c9a13577cc9a119ba7ef7c3bbf), [#10595](https://github.com/heygen-com/hyperframes/pull/10595)).
+
+## Docs & Examples
+
+- **Docs:** Add the weekly changelog digest for December 14 to 21 ([9ca4d83c04](https://github.com/heygen-com/hyperframes/commit/9ca4d83c04c5b2f83cff947ce22084f4ca8c2b25), [#10608](https://github.com/heygen-com/hyperframes/pull/10608)).
+
+## Catalog
+
+- **Docs:** List every catalog item as plain links on the catalog page ([4a6c90c54b](https://github.com/heygen-com/hyperframes/commit/4a6c90c54b9c7f6587a5ba77e953f7d602691099), [#10601](https://github.com/heygen-com/hyperframes/pull/10601)).
+
+## Internal
+
+- **CLI:** Compare HLG snapshots with the SDR export frame in tests ([efdf5d8b79](https://github.com/heygen-com/hyperframes/commit/efdf5d8b79bc7a15bff0a45e4a528034ee891816), [#10597](https://github.com/heygen-com/hyperframes/pull/10597)).
+
+[View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.59...v0.10.60).
+</Update>
+
+<Update
   label="HyperFrames v0.10.59"
   description="Released - 2026-12-21"
   tags={["Release", "Studio", "CLI", "Engine"]}
@@ -61,6 +96,10 @@ Local previews now require a Studio link to start a session, and links match the
 
 - **CLI:** Rewrite the history lock start record on reclaim and cover holder checks in tests ([599116e8bf](https://github.com/heygen-com/hyperframes/commit/599116e8bfd9e3956de9daff364ff1819b3ebb9d), [#10444](https://github.com/heygen-com/hyperframes/pull/10444)).
 - **Studio Server:** Test how Studio reads large files ([fc8917e716](https://github.com/heygen-com/hyperframes/commit/fc8917e71625dae3f700d48eac72b2a3eba9ac93), [#10575](https://github.com/heygen-com/hyperframes/pull/10575)).
+
+## Also in this release
+
+- **CLI:** Update the generated cloud client to match the current service ([63561dba24](https://github.com/heygen-com/hyperframes/commit/63561dba24a248c420585cf4a6f900e2c366c4b7), [#10582](https://github.com/heygen-com/hyperframes/pull/10582)).
 
 [View the full commit range](https://github.com/heygen-com/hyperframes/compare/v0.10.58...v0.10.59).
 </Update>
