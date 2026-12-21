@@ -1,3 +1,4 @@
+import { parseUrl } from "@hyperframes/core/parse-url";
 import { decodedUrlPath } from "@hyperframes/parsers";
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { MAX_VISIBLE_THUMBNAIL_FRAMES } from "../lib/timelineViewportBudgets";
@@ -131,8 +132,8 @@ export function resolveMediaPreviewUrl(
   let relativePath: string | null = src;
   let hash = "";
   if (/^https?:/i.test(src)) {
-    if (!URL.canParse(src)) return "";
-    const url = new URL(src);
+    const url = parseUrl(src);
+    if (!url) return "";
     if (url.origin !== studioOrigin) return src;
     relativePath = sameOriginProjectPath(url, projectId);
     hash = url.hash;

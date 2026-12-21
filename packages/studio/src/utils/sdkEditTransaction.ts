@@ -391,9 +391,7 @@ export async function persistSdkCandidateMutation(
       deps.writeProjectFile,
       targetPath,
       async (): Promise<CutoverResult> => {
-        // Re-read only after acquiring the path queue. This makes each candidate
-        // clone the latest committed bytes, even when React has not yet re-rendered
-        // and the caller still holds the preceding live-session object.
+        // Read inside the path queue, so each candidate clones the latest committed bytes.
         const serializedFallback = sourceSnapshot ?? originalContent;
         let onDiskBefore: string;
         try {
@@ -401,9 +399,7 @@ export async function persistSdkCandidateMutation(
         } catch (error) {
           return { status: "failed", error: asCutoverError(error) };
         }
-        // Preserve the live-session path for adapters without a reader (notably
-        // isolated consumers/tests). Production Studio supplies a reader so
-        // queued edits always clone the latest durable source.
+        // Without a reader, fall back to the live session's snapshot.
         const candidateSource = deps.readProjectFile ? onDiskBefore : sourceSnapshot;
         const candidate = await buildCandidateEdit(live, targetPath, deps, mutate, candidateSource);
         if (isCutoverResult(candidate)) return candidate;

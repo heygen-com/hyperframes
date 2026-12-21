@@ -114,6 +114,29 @@ describe("a write inside an open edit that no pending promise carries", () => {
   });
 });
 
+describe("a second write under an edit that is still pending", () => {
+  it("is waited on by a flush when it outlives the first write", async () => {
+    let finishFirst!: () => void;
+    let failSecond!: () => void;
+    let writeAgain!: () => Promise<void>;
+    let opened: string[] = [];
+    void openStudioEdit((editIds) => {
+      opened = editIds;
+      writeAgain = inCapturedStudioEdit(
+        () => new Promise<void>((_, reject) => (failSecond = () => reject(new Error("late")))),
+      );
+      return new Promise<void>((resolve) => (finishFirst = resolve));
+    });
+    void writeAgain().catch(() => undefined);
+    const flushing = flushStudioPendingEdits();
+    finishFirst();
+    failSecond();
+    const drained = await flushing;
+    expect(drained.status).toBe("failed");
+    expect(drained.editIds).toEqual(opened);
+  });
+});
+
 describe("an edit registered twice", () => {
   it("settles once when a tracked edit returns the promise openStudioEdit registered", async () => {
     const settled = vi.fn();
