@@ -6,6 +6,8 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import {
   ConnectedDomEditOverlay,
   openStudioEdit,
+  openTrackedStudioEdit,
+  flushStudioPendingEdits,
   type RecordEditInput,
   DomEditProvider,
   PreviewReadOnlyProvider,
@@ -26,17 +28,23 @@ import { makeSelection } from "./hooks/domSelectionTestHarness";
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 describe("DOM editing package exports", () => {
-  it("provides a nonempty ID list for a host history entry", () => {
-    const entry = openStudioEdit(
-      (editIds): RecordEditInput => ({
-        label: "Change heading",
-        files: { "index.html": { before: "One", after: "Two" } },
-        editIds,
-      }),
-    );
-    expect(entry.editIds[0]).toBeTruthy();
-    expectTypeOf(entry.editIds).toEqualTypeOf<[string, ...string[]]>();
-  });
+  it.each([openStudioEdit, openTrackedStudioEdit])(
+    "tracks host history IDs until the save completes with %s",
+    async (open) => {
+      const save = open(
+        async (editIds): Promise<RecordEditInput> => ({
+          label: "Change heading",
+          files: { "index.html": { before: "One", after: "Two" } },
+          editIds,
+        }),
+      );
+      const drain = flushStudioPendingEdits();
+      const entry = await save;
+      expect(entry.editIds[0]).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
+      expectTypeOf(entry.editIds).toEqualTypeOf<[string, ...string[]]>();
+      await expect(drain).resolves.toEqual({ status: "clean", editIds: entry.editIds });
+    },
+  );
 
   it("exposes the session and persistence hooks with their params types", () => {
     expect(typeof useDomEditSession).toBe("function");

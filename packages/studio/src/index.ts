@@ -246,10 +246,14 @@ export type {
   TimelineZIndexReorderCommit,
   UseTimelineEditingOptions,
 } from "./hooks/useTimelineEditingTypes";
-// A host's own waitForPendingDomEditSaves must also call this, or undo/redo
-// can race a write still in flight (see useTrackPendingTimelineEdit.ts).
 export type { RecordEditInput } from "./utils/studioFileHistory";
-export { flushStudioPendingEdits, openStudioEdit } from "./utils/studioPendingEdits";
+// Start host actions with openTrackedStudioEdit to flush older debounced edits.
+// Use openStudioEdit inside a flush. Await flushStudioPendingEdits before undo or redo.
+export {
+  flushStudioPendingEdits,
+  openStudioEdit,
+  openTrackedStudioEdit,
+} from "./utils/studioPendingEdits";
 export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
