@@ -258,6 +258,15 @@ export function openTrackedStudioEdit<T>(run: (editIds: StudioEditIds) => T): T 
 
 export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
   commitOlderDebouncedEdits();
+  return openPendingEdit(revert);
+}
+
+// A held-back save leaves older debounced edits alone; its write commits them when it runs.
+export function holdStudioPendingEdit() {
+  return openPendingEdit(null);
+}
+
+function openPendingEdit(revert: StudioEditRevert | null) {
   let settle!: (saved?: Promise<unknown>) => void;
   const promise = trackStudioPendingEdit(new Promise<unknown>((resolve) => (settle = resolve)))!;
   const entry = pendingEdits.get(promise)!;
@@ -292,6 +301,7 @@ export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
     markSaved: () => void (saved = true),
   };
   return {
+    editIds: [entry.editId] as StudioEditIds,
     settle,
     reverted: inFlight.reverted,
     // Only what `start` registers synchronously is adopted; a later write joins only through `within`.

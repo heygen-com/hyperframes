@@ -1,23 +1,12 @@
-/**
- * SlideshowPanel — Studio right-panel tab for authoring the slideshow island.
- *
- * Four sub-surfaces:
- *   1. Slide list: scenes → toggle main-line slide; reorder via up/down arrows.
- *   2. Slide inspector: notes textarea; fragment hold-points.
- *   3. Branch tree: create/rename sequences; assign scenes to a branch.
- *   4. Hotspot tool: mark selected element as a hotspot on the active slide.
- *
- * State: the manifest is parsed from the current composition HTML on mount and
- * on each `compHtml` change. Every edit calls `onPersist(manifest)` and
- * updates local state.
- *
- * All manifest transforms are pure helpers — see slideshowPanelHelpers.ts.
- */
-
 import { useState, useEffect, useCallback, useRef } from "react";
 import { parseSlideshowManifest } from "@hyperframes/core/slideshow";
 import type { SlideshowManifest, SlideHotspot } from "@hyperframes/core/slideshow";
 import { usePlayerStore } from "../../player";
+import {
+  addStudioPendingEditFlushListener,
+  holdStudioPendingEdit,
+  inStudioEdit,
+} from "../../utils/studioPendingEdits";
 import { useDomEditSelectionContext } from "../../contexts/DomEditContext";
 import { useFileManagerContext } from "../../contexts/FileManagerContext";
 import { generateId } from "../../utils/generateId";
@@ -70,10 +59,7 @@ import {
   removeHotspot,
 } from "./slideshowPanelHelpers";
 
-// ── Notes-attribution controller (pure, testable) ─────────────────────────
-//
-// The React component delegates debounce scheduling to these functions so
-// the flush-attribution invariant can be tested without a DOM or React renderer.
+// Notes debounce, kept outside React so flush attribution is tested without a renderer.
 
 export interface NotesController {
   /** Record a notes keystroke; returns the timer id. */
@@ -83,7 +69,7 @@ export interface NotesController {
     delayMs: number,
   ) => ReturnType<typeof setTimeout>;
   /** Flush any pending notes synchronously (e.g. on comp-switch or unmount). */
-  flush: () => void;
+  flush: () => Promise<void> | undefined;
   /** Cancel without flushing (used when a discrete action absorbs the notes). */
   cancel: () => void;
   /** Merge any pending notes into an incoming discrete manifest, then clear. */
@@ -94,21 +80,33 @@ export function makeSlideshowNotesController(): NotesController {
   type Pending = { manifest: SlideshowManifest; persist: (m: SlideshowManifest) => Promise<void> };
   let pending: Pending | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  // Typed notes are a pending edit from the first keystroke until they save.
+  let edit: ReturnType<typeof holdStudioPendingEdit> | null = null;
+  const endEdit = (saved?: Promise<void>) => {
+    edit?.settle(saved);
+    edit = null;
+  };
 
   // Atomically swap the pending entry out and fire its persist (if any).
-  // Used by both the debounce timer's tail and the explicit flush() path.
-  const drainPending = (): void => {
+  const drainPending = (): Promise<void> | undefined => {
     const p = pending;
-    if (p === null) return;
+    if (p === null) {
+      endEdit();
+      return undefined;
+    }
     pending = null;
-    p.persist(p.manifest).catch((err: unknown) => {
+    const persist = () => p.persist(p.manifest);
+    const saved = (edit ? inStudioEdit(edit.editIds, persist) : persist()).catch((err: unknown) => {
       console.error("[slideshow] notes persist failed:", err);
     });
+    endEdit(saved);
+    return saved;
   };
 
   return {
     schedule(manifest, persist, delayMs) {
       if (timer !== null) clearTimeout(timer);
+      edit ??= holdStudioPendingEdit();
       pending = { manifest, persist };
       timer = setTimeout(() => {
         timer = null;
@@ -122,7 +120,7 @@ export function makeSlideshowNotesController(): NotesController {
         clearTimeout(timer);
         timer = null;
       }
-      drainPending();
+      return drainPending();
     },
 
     cancel() {
@@ -131,12 +129,14 @@ export function makeSlideshowNotesController(): NotesController {
         timer = null;
       }
       pending = null;
+      endEdit();
     },
 
     mergeIntoDiscrete(next) {
       const p = pending;
       if (p === null) return next;
       pending = null;
+      endEdit();
       if (timer !== null) {
         clearTimeout(timer);
         timer = null;
@@ -167,10 +167,7 @@ export function isPanelUndoKey(
 export interface SlideshowPanelProps {
   /** Scenes from the live clip manifest (passed from StudioRightPanels). */
   scenes: import("./slideshowPanelHelpers").SceneInfo[];
-  /**
-   * Called with the updated manifest after every discrete edit (toggle, add,
-   * delete, reorder, hotspot).  Notes changes use the debounced variant instead.
-   */
+  /** Called with the updated manifest after every discrete edit; notes use onPersistNotes. */
   onPersist: (manifest: SlideshowManifest) => Promise<void>;
   /** Called with the updated manifest after the notes idle delay (~450 ms). */
   onPersistNotes: (manifest: SlideshowManifest) => Promise<void>;
@@ -275,13 +272,7 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     }
   }, [onPersist]);
 
-  /**
-   * Notes path: update in-memory state immediately for a responsive UI, but
-   * debounce the disk persist to ~450 ms after the last keystroke.  The pending
-   * notes are paired with the callback that owns them (the one bound to the
-   * current composition path), so a composition switch before the timer fires
-   * will flush to the correct file.
-   */
+  // Notes show at once and save 450 ms after the last keystroke, to the file they were typed in.
   const applyNotesManifest = useCallback(
     (next: SlideshowManifest) => {
       setManifest(next);
@@ -291,11 +282,12 @@ export function SlideshowPanel({ scenes, onPersist, onPersistNotes }: SlideshowP
     [onPersistNotes],
   );
 
-  // Flush any pending notes persist when the component unmounts so we never
-  // silently drop an edit the user made right before navigating away.
+  // Pending notes save at a flush, and on unmount so the last keystrokes are kept.
   useEffect(() => {
     const ctrl = notesCtrlRef.current;
+    const stopFlushingNotes = addStudioPendingEditFlushListener(() => ctrl.flush());
     return () => {
+      stopFlushingNotes();
       ctrl.flush();
     };
   }, []);
