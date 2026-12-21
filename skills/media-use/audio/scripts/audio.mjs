@@ -34,9 +34,11 @@
 //     total_duration_s }
 //
 // --only tts,bgm,sfx  runs a subset and MERGES into an existing --out (so a
-// caller can do TTS+BGM early, then SFX later once cues exist). When BGM uses
-// the generate path it is spawned detached (bgm_pending:true) — run wait-bgm.mjs
-// before assembling.
+// caller can do TTS+BGM early, then SFX later once cues exist). With --only,
+// voices merge by id: a request that lists only some lines re-voices those and
+// keeps the rest. Without --only, the voices are replaced, as before.
+// When BGM uses the generate path it is spawned detached (bgm_pending:true) —
+// run wait-bgm.mjs before assembling.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -55,7 +57,7 @@ import { BUNDLED_SFX_DIR, resolveSfx } from "./lib/sfx.mjs";
 import { voiceCredit } from "./lib/voice-credit.mjs";
 import { parseWords, recordingSource, scaleWords, stretchToWav } from "./lib/recording.mjs";
 import { mapWithConcurrency } from "./lib/concurrency.mjs";
-import { openAudioMeta } from "./lib/audio-meta.mjs";
+import { mergeVoices, openAudioMeta } from "./lib/audio-meta.mjs";
 import { recordInManifest, voicePaths, writtenAssets } from "./lib/media-record.mjs";
 import { engineBgmLog, projectPath } from "./lib/project-path.mjs";
 import { terminalText } from "../../scripts/lib/terminal-text.mjs";
@@ -191,6 +193,7 @@ const anomalies = [];
 
 // ── TTS ───────────────────────────────────────────────────────────────────────
 let voices = prev.voices ?? [];
+let freshVoices = [];
 let ttsProvider = prev.tts_provider ?? null;
 let voiceId = prev.voice_id ?? null;
 // Lines that asked for a voice (text or a recording) and how many of them came out empty-handed.
@@ -282,20 +285,26 @@ if (only.has("tts") && lines.length) {
     };
   };
   const results = await mapWithConcurrency(lines, ttsConcurrency, synthLine);
-  voices = results.filter(Boolean);
+  freshVoices = results.filter(Boolean);
   voiceAsked = lines.filter((l) => l.audio || String(l.text ?? "").trim()).length;
-  voiceFailed = voiceAsked - voices.length;
-  if (voiceFailed > 0 && voices.length > 0)
+  voiceFailed = voiceAsked - freshVoices.length;
+  if (voiceFailed > 0 && freshVoices.length > 0)
     console.error(`⚠ tts: ${voiceFailed} of ${voiceAsked} voice line(s) failed — see anomalies`);
-  for (const v of voices)
+  for (const v of freshVoices)
     console.error(
       terminalText(`  voice ${v.id}: ${v.path} (${v.duration_s}s, ${v.words.length} words)`),
     );
+  voices = has("only")
+    ? mergeVoices(voices, freshVoices, {
+        requested: lines.map((line) => String(line.id)),
+        exists: (rel) => existsSync(join(hyperframesDir, rel)),
+      })
+    : freshVoices;
 }
 const hasVoice = voices.length > 0;
 // Every line failed: music sized to a voice that isn't there, or cues for it, would be wasted work
 // (and a paid generate). Voices, BGM and SFX keep what an earlier run left; the run ends non-zero below.
-const noVoiceMade = voiceAsked > 0 && voices.length === 0;
+const noVoiceMade = voiceAsked > 0 && freshVoices.length === 0;
 if (noVoiceMade) {
   for (const part of ["bgm", "sfx"])
     if (only.delete(part)) anomalies.push(`${part}: not run — no voice line was made`);
@@ -429,7 +438,15 @@ const meta = {
 };
 mkdirSync(dirname(outPath), { recursive: true });
 audioMeta.write(meta);
-const written = writtenAssets({ only, lines, voices, ttsProvider, bgm, bgmFields, sfx });
+const written = writtenAssets({
+  only,
+  lines,
+  voices: freshVoices,
+  ttsProvider,
+  bgm,
+  bgmFields,
+  sfx,
+});
 anomalies.push(...recordInManifest(hyperframesDir, written));
 
 console.log(terminalText(`${noVoiceMade ? "✗" : "✓"} audio engine → ${outPath}`));
@@ -440,7 +457,7 @@ console.log(
 );
 console.log(
   terminalText(
-    `  voices: ${voiceFailed > 0 ? `${voices.length} of ${voiceAsked}` : voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
+    `  voices: ${voiceFailed > 0 ? `${freshVoices.length} of ${voiceAsked}` : voices.length}  ·  bgm: ${bgm ? `${bgmFields.bgm_provider}${bgmFields.bgm_pending ? " (pending)" : ""}` : "none"}  ·  sfx: ${sfx.length}`,
   ),
 );
 console.log(`  total voice duration: ${totalDuration}s`);
