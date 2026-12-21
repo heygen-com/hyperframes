@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -45,6 +45,23 @@ it("reports held, free and open without taking the history for itself", async ()
   const opened = await held.get();
   expect(opened).not.toBe(HISTORY_HELD_ELSEWHERE);
   expect(await held.state()).toMatchObject({ state: "open" });
+});
+
+it("judges a holder it saw by its pid for 30 s, then by its start time, which shows the pid was reused", async () => {
+  vi.useFakeTimers({ toFake: ["performance"] });
+  const held = createHeldHistory({ projectDir, historyRoot });
+  cleanup.push(() => held.close());
+  const other = await openProjectHistory({ projectDir, historyRoot });
+  cleanup.push(() => other.close());
+  expect(await held.state()).toEqual({ state: "held" });
+
+  const record = join(historyRoot, other.projectId, "owner.pid.start");
+  const [head] = readFileSync(record, "utf-8").split("\n");
+  writeFileSync(record, `${head}\n1000000000000`);
+  vi.advanceTimersByTime(29_999);
+  expect(await held.state()).toEqual({ state: "held" });
+  vi.advanceTimersByTime(1);
+  expect(await held.state()).toMatchObject({ state: "free" });
 });
 
 const eperm = (path?: string) =>

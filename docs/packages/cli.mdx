@@ -2223,6 +2223,17 @@ its own location.
 outbound connections are fenced and every refused probe is reported: history then always opens
 directly, as when no preview is running. `--selection` and `--context` still look for a preview.
 
+A preview that keeps a project's history records its address in the history's lock. `history` reads
+that address first, checks that it is a loopback address of a preview it can prove is the holder,
+and uses it on any port, so a preview started with `--port` outside 3002-3101 is found. When the
+address is missing or cannot be proven, the port probe above runs instead, and a preview on a port
+outside its range is not found: the command opens the history directly. With
+`HYPERFRAMES_NO_PREVIEW_DISCOVERY=1` neither is tried. While a preview that is found keeps
+the history, `begin`, `end`, `undo`, `restore` and `pin` wait 5 seconds for it, write nothing, exit
+2 and name the preview's process as the app that keeps the history; the list, `show` and `peek`
+print the history as last saved. While the preview does not keep it, the command records directly,
+as when no preview is running.
+
 When a file in the entry has changed since, `undo` writes nothing, exits 2 and
 lists the newer entries. Run it again with `--just-this` to put back only that
 entry's files over the newer edits, or `--back-to-before` to go back to before

@@ -5,19 +5,19 @@ name: History handover
 on:
   pull_request:
     paths:
+      - packages/cli/src/commands/preview.ts
       - packages/cli/src/server/previewHistory.ts
       - packages/cli/src/server/writeGate.ts
       - packages/cli/src/server/studioServer.ts
       - packages/cli/src/server/history*.ts
+      - packages/cli/src/utils/processTestUtils.ts
       - packages/core/src/previewProof.ts
       - packages/studio-server/src/createStudioApi.ts
-      - packages/studio-server/src/history/historyId.ts
-      - packages/studio-server/src/history/heldHistory.ts
-      - packages/studio-server/src/history/historyCache.ts
-      - packages/studio-server/src/history/ownerLock.ts
-      - packages/studio-server/src/history/projectHistory.ts
-      - packages/studio-server/src/history/heldElsewhere.ts
+      - packages/studio-server/src/helpers/requestIdentity.ts
+      - packages/studio-server/src/routes/files.ts
       - packages/studio-server/src/routes/history.ts
+      - packages/studio-server/src/history/*.ts
+      - "!packages/studio-server/src/history/*.test.ts"
       - packages/cli/src/server/studioKeyGate.ts
       - .github/workflows/history-handover.yml
 
