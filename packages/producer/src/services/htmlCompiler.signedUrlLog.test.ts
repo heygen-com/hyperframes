@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import type { ProducerLogger } from "../logger.js";
+import { defaultLogger, type ProducerLogger } from "../logger.js";
 
 vi.mock("../utils/urlDownloader.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../utils/urlDownloader.js")>()),
@@ -13,6 +13,9 @@ vi.mock("../utils/urlDownloader.js", async (importOriginal) => ({
   },
   fetchPublicHttpsText: async () => {
     throw new Error("offline test");
+  },
+  fetchPublicHttpsBytes: async (url: string) => {
+    throw new Error(`HTTP 403 for ${url}`);
   },
 }));
 
@@ -32,11 +35,12 @@ vi.mock("../utils/ffprobe.js", async (importOriginal) => ({
   extractMediaMetadata: async () => ({ durationSeconds: 1, isVFR: false }),
 }));
 
-import { compileForRender } from "./htmlCompiler.js";
+import { compileForRender, inlineExternalScripts } from "./htmlCompiler.js";
 
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 it("names a shortened signed audio clip without the link's signature", async () => {
@@ -60,4 +64,19 @@ it("names a shortened signed audio clip without the link's signature", async () 
   expect(shortened).toHaveLength(1);
   expect(shortened[0]).toContain("https://cdn.example.com/media/audio/voice.mp3?…");
   expect(shortened[0]).not.toMatch(/Signature=|Key-Pair-Id=|Expires=/);
+});
+
+it("names a script that failed to download without the link's signature", async () => {
+  const url =
+    "https://cdn.example.com/lib/app.js?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+  const warn = vi.spyOn(defaultLogger, "warn").mockImplementation(() => {});
+
+  await inlineExternalScripts(`<html><body><script src="${url}"></script></body></html>`);
+
+  const failed = warn.mock.calls
+    .map(([message]) => String(message))
+    .filter((message) => message.includes("Failed to download CDN script"));
+  expect(failed).toHaveLength(1);
+  expect(failed[0]).toContain("https://cdn.example.com/lib/app.js?…");
+  expect(failed[0]).not.toMatch(/Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/);
 });
