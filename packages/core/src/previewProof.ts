@@ -118,16 +118,38 @@ export interface HistoryReleaseRequest {
   challenge: string;
 }
 
+/** A key of its own per purpose, so a proof made for one request never serves as another's. */
+function historyProof(
+  purpose: "release" | "undo",
+  endpoint: PreviewEndpoint,
+  signed: readonly (string | number)[],
+  token: string | null,
+): string | null {
+  if (!token) return null;
+  const key = createHmac("sha256", token).update(`hyperframes history-${purpose} v1`).digest();
+  return createHmac("sha256", key)
+    .update([purpose, endpointKey(endpoint), ...signed].join("\n"))
+    .digest("hex");
+}
+
 export function historyReleaseProof(
   { historyId, holderPid, challenge }: HistoryReleaseRequest,
   endpoint: PreviewEndpoint,
   token = previewToken(),
 ): string | null {
-  if (!token) return null;
-  const key = createHmac("sha256", token).update("hyperframes history-release v1").digest();
-  return createHmac("sha256", key)
-    .update(["release", endpointKey(endpoint), holderPid, historyId, challenge].join("\n"))
-    .digest("hex");
+  return historyProof("release", endpoint, [holderPid, historyId, challenge], token);
+}
+
+export interface HistoryUndoRequest extends HistoryReleaseRequest {
+  entryId: string;
+}
+
+export function historyUndoProof(
+  { historyId, holderPid, entryId, challenge }: HistoryUndoRequest,
+  endpoint: PreviewEndpoint,
+  token = previewToken(),
+): string | null {
+  return historyProof("undo", endpoint, [holderPid, historyId, entryId, challenge], token);
 }
 
 /** Carries this user's Studio key on requests the CLI and Studio make to a preview. */

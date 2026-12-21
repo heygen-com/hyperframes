@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { previewRequest } from "../player/lib/previewChannel";
 import { addBlockToProject } from "./blockInstaller";
+import { claimIdsSeenByFlush } from "./trackedClaim.testUtils";
 
 vi.mock("../player/lib/previewChannel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../player/lib/previewChannel")>();
@@ -101,5 +102,13 @@ describe("addBlockToProject", () => {
       const { source } = await addHud({ previewIframe: document.createElement("iframe") });
       expect(source).toContain('z-index: 1"');
     }
+  });
+
+  it("claims under an edit a flush waits on, after the install request", async () => {
+    const { claimed, flushed } = await claimIdsSeenByFlush(async (recordEdit) => {
+      await addHud({ recordEdit });
+    });
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed[0]);
   });
 });

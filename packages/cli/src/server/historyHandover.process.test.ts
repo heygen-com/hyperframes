@@ -13,7 +13,11 @@ import { request, type OutgoingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { historyReleaseProof, studioKeyHeaders } from "@hyperframes/core/preview-proof";
+import {
+  historyReleaseProof,
+  historyUndoProof,
+  studioKeyHeaders,
+} from "@hyperframes/core/preview-proof";
 import {
   HISTORY_START,
   openProjectHistory,
@@ -139,32 +143,54 @@ async function startPreview(cli = CLI) {
       "x-hyperframes-release": "1",
       "content-type": "application/json",
     });
+  const askUndo = (body: object) =>
+    send(port, "POST", "/__hyperframes_history/undo", body, {
+      "x-hyperframes-history-undo": "1",
+      "content-type": "application/json",
+    });
+  const historyId = async () => {
+    const home = await recordedHistoryDir(projectDir, historyRoot);
+    if (!home) throw new Error("the project has no history yet");
+    return basename(home);
+  };
   return {
     child,
     port,
     ask,
+    askUndo,
     create: (path: string, content: string) =>
       api("PUT", `files/${path}`, content, { "if-none-match": "*" }),
-    async edit(content: string, label: string) {
-      const current = await api("PUT", "files/index.html", content);
-      const saved = await api("PUT", "files/index.html", content, {
+    async edit(content: string, label: string, path = "index.html") {
+      const current = await api("PUT", `files/${path}`, content);
+      const saved = await api("PUT", `files/${path}`, content, {
         "if-match": String(current.body.currentVersion),
       });
       expect(saved.status).toBe(200);
-      const claimed = await api("POST", "history/claim", { label, paths: ["index.html"] });
+      const claimed = await api("POST", "history/claim", { label, paths: [path] });
       expect(claimed.status).toBe(200);
     },
     undo: () => api("POST", "history/step", { direction: "back" }),
     list: () => api("GET", "history"),
     state: () => api("GET", "history/state"),
     async release(holderPid = child.pid ?? 0) {
-      const home = await recordedHistoryDir(projectDir, historyRoot);
-      if (!home) throw new Error("the project has no history yet");
-      const historyId = basename(home);
-      const first = await ask({ historyId, holderPid });
+      const named = { historyId: await historyId(), holderPid };
+      const first = await ask(named);
       const challenge = String(first.body.challenge);
-      const proof = historyReleaseProof({ historyId, holderPid, challenge }, first.endpoint);
-      return (await ask({ historyId, holderPid, challenge, proof })).body;
+      const proof = historyReleaseProof({ ...named, challenge }, first.endpoint);
+      return (await ask({ ...named, challenge, proof })).body;
+    },
+    async undoNamed(entryId: string) {
+      const named = { historyId: await historyId(), holderPid: child.pid ?? 0, entryId };
+      const first = await askUndo(named);
+      const challenge = String(first.body.challenge);
+      const proof = historyUndoProof({ ...named, challenge }, first.endpoint);
+      return askUndo({ ...named, challenge, proof });
+    },
+    async stepIds(): Promise<Record<string, string>> {
+      const { entries } = (await api("GET", "history")).body as {
+        entries: Array<{ id: string; label: string }>;
+      };
+      return Object.fromEntries(entries.map((entry) => [entry.label, entry.id]));
     },
     openTab: () =>
       new Promise<void>((opened, fail) => {
@@ -394,12 +420,47 @@ describe.skipIf(!CLI)("a project's history handed to another app and back", () =
     LIMIT_MS,
   );
 
+  it(
+    "undoes exactly the one step another app names, and changes nothing when it refuses",
+    async () => {
+      writeFileSync(join(projectDir, "notes.html"), "N");
+      const preview = await startPreview();
+      await preview.edit("B", "Edit page");
+      await preview.edit("N2", "Edit notes", "notes.html");
+      const undone = await preview.undoNamed((await preview.stepIds())["Edit page"]!);
+      expect([undone.status, undone.body]).toEqual([
+        200,
+        { protocol: 1, outcome: "undone", entryId: expect.any(String) },
+      ]);
+      expect([read(), read("notes.html")]).toEqual(["A", "N2"]);
+
+      const redone = await preview.undoNamed(String(undone.body.entryId));
+      expect([redone.status, redone.body.outcome]).toEqual([200, "undone"]);
+      expect([read(), read("notes.html")]).toEqual(["B", "N2"]);
+
+      await preview.edit("C", "Edit page again");
+      await preview.edit("D", "Edit page once more");
+      const steps = Object.keys(await preview.stepIds()).length;
+      const refused = await preview.undoNamed((await preview.stepIds())["Edit page again"]!);
+      expect([refused.status, refused.body]).toEqual([
+        409,
+        { protocol: 1, outcome: "not_undone", reason: "not_newest" },
+      ]);
+      expect([read(), read("notes.html")]).toEqual(["D", "N2"]);
+      expect(Object.keys(await preview.stepIds())).toHaveLength(steps);
+    },
+    LIMIT_MS,
+  );
+
   it.skipIf(!OLD_CLI)(
     "an older preview answers that it knows no such request, and takes no lock for it",
     async () => {
       await (await otherApp()).close();
       const preview = await startPreview(OLD_CLI);
       expect((await preview.ask({ historyId: "any", holderPid: 1 })).status).toBe(404);
+      expect((await preview.askUndo({ historyId: "any", holderPid: 1, entryId: "x" })).status).toBe(
+        404,
+      );
       expect(await holder()).not.toBe(preview.child.pid);
     },
     LIMIT_MS,
