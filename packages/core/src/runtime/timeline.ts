@@ -224,7 +224,7 @@ function textPreview(node: Element): string | null {
   return graphemes.length > 32 ? `${graphemes.slice(0, 31).join("")}...` : text;
 }
 
-const UNICODE_WORD_START_LETTER = /(?<![\p{L}\p{N}])\p{L}/gu;
+const UNICODE_WORD_START_LETTER = /(?<![\p{L}\p{M}\p{N}])\p{L}/gu;
 
 function humanizeTimelineToken(value: string): string {
   const normalized = value
