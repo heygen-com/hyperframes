@@ -18,6 +18,7 @@ on:
       - packages/studio-server/src/routes/history.ts
       - packages/studio-server/src/history/*.ts
       - "!packages/studio-server/src/history/*.test.ts"
+      - packages/cli/src/server/studioKeyGate.ts
       - .github/workflows/history-handover.yml
 
 permissions:
