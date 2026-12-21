@@ -1,6 +1,7 @@
-import { existsSync, realpathSync, statSync } from "node:fs";
+import { sameFile } from "../utils/sameFile.js";
+import { existsSync, statSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { transcribeWithHeygen } from "../heygen/transcribe.js";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import {
@@ -247,21 +248,6 @@ function outputProblem(output: string, outPath: string, to: CaptionFormat): stri
 function overwriteProblem(outPath: string, keep: string[]): string | undefined {
   const hit = keep.find((file) => sameFile(outPath, file));
   return hit && `The caption file would overwrite ${hit}; choose another file with --output`;
-}
-
-function sameFile(out: string, file: string): boolean {
-  if (existsSync(out) && existsSync(file)) {
-    const [a, b] = [statSync(out, { bigint: true }), statSync(file, { bigint: true })];
-    if (a.ino !== 0n && b.ino !== 0n) return a.dev === b.dev && a.ino === b.ino;
-    // Some network shares report inode 0, which proves nothing; let the OS resolve the paths.
-    return realpathSync.native(out) === realpathSync.native(file);
-  }
-  // Letter case is ignored so a case-insensitive disk cannot alias.
-  const realDir = (p: string) =>
-    existsSync(dirname(p)) ? realpathSync.native(dirname(p)) : dirname(p);
-  return (
-    realDir(out) === realDir(file) && basename(out).toLowerCase() === basename(file).toLowerCase()
-  );
 }
 
 // ---------------------------------------------------------------------------

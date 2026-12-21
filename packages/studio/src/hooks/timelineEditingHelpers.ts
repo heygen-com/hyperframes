@@ -1,3 +1,9 @@
+import {
+  HF_AUDIO_AUTOMATION_ATTR,
+  HF_AUDIO_AUTOMATION_DATA_KEY,
+} from "@hyperframes/core/audio-automation";
+import { HF_AUDIO_FX_ATTR } from "@hyperframes/core/audio-fx";
+import { sourceTimeAt } from "@hyperframes/core/speed-ramp";
 import { type TimelineElement, usePlayerStore } from "../player/store/playerStore";
 import { toAuthoredStart } from "../player/store/timelineElement";
 import {
@@ -17,7 +23,8 @@ import {
   playbackStartAttributeForElement,
   readPlaybackStartAttributes,
 } from "../player/lib/timelineElementHelpers";
-import { resolveTimelinePlaybackRate } from "../player/components/timelineGroupEditing";
+import { clipRateSpec, trimmedAutomation } from "../player/components/timelineGroupEditing";
+import { UNADDRESSABLE_CLIP } from "../player/components/timelineEditCapabilities";
 import {
   editContextTarget,
   saveProjectFilesWithHistory,
@@ -66,6 +73,19 @@ export function buildPatchTarget(element: {
   return null;
 }
 export type PatchTarget = NonNullable<ReturnType<typeof buildPatchTarget>>;
+
+class TimelineClipUnaddressableError extends Error {
+  override name = "TimelineClipUnaddressableError";
+  constructor() {
+    super(UNADDRESSABLE_CLIP);
+  }
+}
+
+export function requirePatchTarget(element: Parameters<typeof buildPatchTarget>[0]): PatchTarget {
+  const target = buildPatchTarget(element);
+  if (!target) throw new TimelineClipUnaddressableError();
+  return target;
+}
 
 /** A clip's entry in the history: how to find the element again, and the name the clip wears on the timeline. */
 function timelineEditTarget(path: string, element: TimelineElement): EditContextTarget | null {
@@ -139,7 +159,14 @@ function resolveResizePlaybackStart(
     attrName,
     value: Math.max(
       0,
-      source.playbackStart + trimDelta * resolveTimelinePlaybackRate(element.playbackRate),
+      source.playbackStart +
+        sourceTimeAt(
+          clipRateSpec({
+            playbackRate: element.playbackRate,
+            automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+          }),
+          trimDelta,
+        ),
     ),
   };
 }
@@ -239,7 +266,21 @@ export function applyTimelineResizeAttributes(
       value: formatTimelineMediaOffset(pbs.value),
     });
   }
-  return patched;
+  const automation = trimmedAutomation(
+    {
+      start: element.start,
+      automation: readAttributeByTarget(original, target, HF_AUDIO_AUTOMATION_ATTR),
+      fxChain: readAttributeByTarget(original, target, HF_AUDIO_FX_ATTR),
+    },
+    updates.start,
+  );
+  return automation && updates.start !== element.start
+    ? applyPatchByTarget(patched, target, {
+        type: "attribute",
+        property: HF_AUDIO_AUTOMATION_DATA_KEY,
+        value: automation,
+      })
+    : patched;
 }
 
 export function buildTimelineResizeTimingPatch(
@@ -263,10 +304,7 @@ export interface PersistTimelineEditInput {
 
 export async function persistTimelineEdit(input: PersistTimelineEditInput): Promise<void> {
   const targetPath = input.element.sourceFile || input.activeCompPath || "index.html";
-  const patchTarget = buildPatchTarget(input.element);
-  if (!patchTarget) {
-    throw new Error(`Timeline element ${input.element.id} is missing a patchable target`);
-  }
+  const patchTarget = requirePatchTarget(input.element);
 
   await saveProjectFilesWithHistory({
     projectId: input.projectId,
@@ -327,8 +365,7 @@ export function patchTimelineChangesInSource(
 ): string {
   let current = source;
   for (const { element, buildPatches } of changes) {
-    const target = buildPatchTarget(element);
-    if (!target) throw new Error(`Timeline element ${element.id} is missing a patchable target`);
+    const target = requirePatchTarget(element);
     current = servedSource(current, target);
     // Resolve first: a member already at its target values patches to the same string, a missing one must throw.
     if (!findTagByTarget(current, target)) {
@@ -414,7 +451,7 @@ export function readTargetAttribute(
   return readAttributeByTarget(html, patchTarget, attr) ?? null;
 }
 
-export { formatTimelineAttributeNumber, formatTimelineMediaOffset };
+export { formatTimelineAttributeNumber };
 
 export { patchDocumentRootDuration } from "./timelineEditingGsap";
 

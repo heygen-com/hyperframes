@@ -24,7 +24,10 @@ import {
   renameWithRetry,
   urlInputArgs,
 } from "@hyperframes/engine";
-import { namesAnotherNetworkRoot } from "@hyperframes/parsers/asset-resolution";
+import {
+  existingInAnyUnicodeForm,
+  namesAnotherNetworkRoot,
+} from "@hyperframes/parsers/asset-resolution";
 import { isHttpUrl } from "../utils/urlDownloader.js";
 import { escapesAssetRoot, outsideAssetRefusal } from "../utils/paths.js";
 import { encoderFailureError } from "./render/encoderInterruption.js";
@@ -136,7 +139,15 @@ export function resolveLocalImageSourcePath(
     ((!escapesAssetRoot(candidate, assetRoot) &&
       outsideAssetRefusal(options.projectDir, candidate) !== "blocklisted") ||
       !escapesAssetRoot(candidate, options.downloadDir));
-  return candidates.find((candidate) => allowed(candidate) && existsSync(candidate)) ?? null;
+  const asWritten = candidates.find((candidate) => allowed(candidate) && existsSync(candidate));
+  if (asWritten) return asWritten;
+  const roots = [options.projectDir, options.downloadDir];
+  for (const [at, candidate] of candidates.entries()) {
+    if (!allowed(candidate)) continue;
+    const found = existingInAnyUnicodeForm(roots[at]!, candidate);
+    if (found && allowed(found)) return found;
+  }
+  return null;
 }
 
 function isUsableFile(path: string): boolean {

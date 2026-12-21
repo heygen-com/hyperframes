@@ -134,4 +134,59 @@ describe("extractAllVideoFrames download failure metadata", () => {
       },
     });
   });
+
+  // fails without the fix: a 429 that spent both of its waited retries reported "used 1 of 1".
+  it("reports a rate-limited download's own retry budget, spent", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "0" } }));
+    stubFetch(fetchMock);
+
+    const result = await extractAllVideoFrames(
+      [
+        {
+          id: "v1",
+          src: "https://limited-cdn.example/clip.mp4",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          playbackRate: 1,
+          loop: false,
+          hasAudio: false,
+        },
+      ],
+      extractionOutputDir(),
+      { fps: 30, outputDir: extractionOutputDir() },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 2, budget: 2 });
+  });
+
+  it("reports a rate-limited download that waited no retry against its own budget", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 429, headers: { "retry-after": "60" } }));
+    stubFetch(fetchMock);
+
+    const result = await extractAllVideoFrames(
+      [
+        {
+          id: "v1",
+          src: "https://limited-cdn.example/clip.mp4",
+          start: 0,
+          end: 1,
+          mediaStart: 0,
+          playbackRate: 1,
+          loop: false,
+          hasAudio: false,
+        },
+      ],
+      extractionOutputDir(),
+      { fps: 30, outputDir: extractionOutputDir() },
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(result.errors[0]?.group?.retry).toEqual({ phase: "download", used: 0, budget: 2 });
+  });
 });

@@ -3,9 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { CaptureSession } from "./frameCapture.js";
 import type { ParallelWorkerPhaseDiagnostic } from "./parallelCoordinator.js";
+import { preloadParallelCoordinator } from "./__test_utils__/preloadParallelCoordinator.js";
+
+beforeAll(preloadParallelCoordinator, 60_000);
 
 setFlagsFromString("--expose-gc");
 const gc = runInNewContext("gc") as () => void;

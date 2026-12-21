@@ -718,6 +718,21 @@ function findInlinedLibrarySpans(source: string): Array<[number, number]> {
   return [...owners].map((call): [number, number] => [call.start, call.end]);
 }
 
+export function parseScript(source: string): Program | null {
+  for (const sourceType of ["script", "module"] as const) {
+    try {
+      return parse(source, {
+        ecmaVersion: "latest",
+        sourceType,
+        allowReturnOutsideFunction: sourceType === "script",
+      });
+    } catch {
+      // Module scripts may use top-level import/await.
+    }
+  }
+  return null;
+}
+
 export function blankInlinedLibraries(source: string): string {
   let out = source;
   for (const [start, end] of findInlinedLibrarySpans(source)) {

@@ -117,7 +117,7 @@ describe("runAssembleStage audio duration parity", () => {
       "/tmp/video-only.mp4",
       "/tmp/output.mp4",
       undefined,
-      { ffmpegProcessTimeout: 1_234_000 },
+      { ffmpegProcessTimeout: 1_234_000, consumeInput: true },
       { num: 30, den: 1 },
       expect.any(Function),
     );

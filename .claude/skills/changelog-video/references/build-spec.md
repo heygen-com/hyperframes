@@ -47,6 +47,9 @@ Glass card: chip-bg fill, 1px glass-line border, radius 22,
 18-22px, radius 12, 1px rgba(255,255,255,.14) border on rgba(255,255,255,.05).
 Display type: ABC Solar Display 700. Body: TT Norms Pro. Everything
 code/UI-label: TT Norms Mono. Safe margins x/y ∈ [76, 1004].
+For scene text, keep the bottom edge of the element box (including padding
+and borders) at y ≤ 972 px, even during animation. Gate 1 checks the bottom
+10% across the full width.
 
 ## Animated background (the house pattern)
 

@@ -64,10 +64,11 @@ ARG FFMPEG_RELEASE=https://github.com/BtbN/FFmpeg-Builds/releases/download/autob
 ARG FFMPEG_BUILD=ffmpeg-n8.0.1-66-g27b8d1a017
 ARG FFMPEG_SHA256_AMD64=26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
 ARG FFMPEG_SHA256_ARM64=d72cc324cb65dd92a9ffe699cc95ccbacfef4def8d3ad9fe2b5164a6a71b9595
-RUN case "$TARGETARCH" in \
-      amd64) FF_ARCH=linux64; FF_SHA256="$FFMPEG_SHA256_AMD64" ;; \
-      arm64) FF_ARCH=linuxarm64; FF_SHA256="$FFMPEG_SHA256_ARM64" ;; \
-      *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "$ARCH" in \
+      amd64|x86_64) FF_ARCH=linux64; FF_SHA256="$FFMPEG_SHA256_AMD64" ;; \
+      arm64|aarch64) FF_ARCH=linuxarm64; FF_SHA256="$FFMPEG_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH '$ARCH'" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o /tmp/ffmpeg.tar.xz "$FFMPEG_RELEASE/$FFMPEG_BUILD-$FF_ARCH-gpl-8.0.tar.xz" \
     && echo "$FF_SHA256  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
@@ -84,9 +85,10 @@ RUN case "$TARGETARCH" in \
 # was taken from the archive itself; bump the version and hash together.
 ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.107
 ARG CHROME_HEADLESS_SHELL_SHA256_AMD64=a471489f6d63a8bf235009d2a74f4465e9adff3c79eb8620602775a284b999af
-RUN case "$TARGETARCH" in \
-      amd64) CHS_SHA256="$CHROME_HEADLESS_SHELL_SHA256_AMD64" ;; \
-      *) echo "no pinned chrome-headless-shell for TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "$ARCH" in \
+      amd64|x86_64) CHS_SHA256="$CHROME_HEADLESS_SHELL_SHA256_AMD64" ;; \
+      *) echo "no pinned chrome-headless-shell for TARGETARCH '$ARCH'" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o /tmp/chs.zip "https://storage.googleapis.com/chrome-for-testing-public/$CHROME_HEADLESS_SHELL_VERSION/linux64/chrome-headless-shell-linux64.zip" \
     && echo "$CHS_SHA256  /tmp/chs.zip" | sha256sum -c - \
@@ -113,10 +115,11 @@ WORKDIR /app
 ARG BUN_VERSION=1.4.4
 ARG BUN_SHA256_AMD64=bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c
 ARG BUN_SHA256_ARM64=baa6bb36f51d6e58561e02bbea825038a9df454f673d6d776e8bbf86f8c7850e
-RUN case "$TARGETARCH" in \
-      amd64) BUN_ARCH=x64; BUN_SHA256="$BUN_SHA256_AMD64" ;; \
-      arm64) BUN_ARCH=aarch64; BUN_SHA256="$BUN_SHA256_ARM64" ;; \
-      *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+RUN ARCH="${TARGETARCH:-$(uname -m)}"; \
+    case "$ARCH" in \
+      amd64|x86_64) BUN_ARCH=x64; BUN_SHA256="$BUN_SHA256_AMD64" ;; \
+      arm64|aarch64) BUN_ARCH=aarch64; BUN_SHA256="$BUN_SHA256_ARM64" ;; \
+      *) echo "unsupported TARGETARCH '$ARCH'" >&2; exit 1 ;; \
     esac \
     && curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v$BUN_VERSION/bun-linux-$BUN_ARCH.zip" \
     && echo "$BUN_SHA256  /tmp/bun.zip" | sha256sum -c - \

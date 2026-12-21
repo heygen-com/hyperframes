@@ -237,7 +237,8 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
     historyDeps.turnIdleMs = 300;
     await hf("begin", "--who", "claude", "--label", "Retitle");
     await agentWrites("index.html", "A2");
-    advance(600);
+    // Long past the limit: preview's real timer may fire before or after the edit, and neither may take it in.
+    advance(60_000);
     await personWrites("notes.html", "N2");
 
     const undo = await hf("undo", "--who", "claude");
@@ -515,13 +516,41 @@ describe("hyperframes history, one owner", () => {
     expect(files()).toEqual(["A", "N"]);
   });
 
+  it.each(["text", "json"])(
+    "undo --who names the part of a turn it could not redo after a conflict, in %s",
+    async (as) => {
+      const { dir, write, hf, json, files } = project();
+      await hf();
+      await hf("begin", "--who", "claude", "--label", "Retitle");
+      write("index.html", "A2");
+      await hf();
+      write("notes.html", "N2");
+      const [, second] = (await json("end")).parts as string[];
+      write("index.html", "A3");
+      const held = await preview(dir);
+      const undo = held.undo;
+      let asked = 0;
+      vi.spyOn(held, "undo").mockImplementation((id, options) => {
+        if (++asked === 3) write("notes.html", "N3");
+        return undo(id, options);
+      });
+
+      const refused = await hf("undo", "--who", "claude", ...(as === "json" ? ["--json"] : []));
+
+      expect([asked, refused.code, files()]).toEqual([3, 2, ["A3", "N3"]]);
+      if (as === "json")
+        expect(JSON.parse(refused.out).stillUndone).toMatchObject([{ files: ["notes.html"] }]);
+      else expect(refused.out).toContain(`${second!.slice(0, 8)} stays undone`);
+    },
+  );
+
   it("a turn marker with no last write time has ended, so the next edit is not the agent's", async () => {
     const { dir, write, json, hf } = project();
     await hf();
     const who = { kind: "agent", name: "claude" };
     const id = "7f3c2a1e-0b4d-4c8e-9a6f-2d1b3c4e5f61";
     const marker = { via: "direct", id, who, label: "Retitle", startedAt: 1, parts: [] };
-    writeTurn(dir, marker as unknown as Turn);
+    await writeTurn(dir, marker as unknown as Turn);
     write("index.html", "A2");
 
     expect((await json()).entries[0]).toMatchObject({ who: { kind: "outside" } });

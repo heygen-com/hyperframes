@@ -22,7 +22,9 @@ if (error) {
   // Reuses V8 bytecode across runs, from HyperFrames' private cache folder only; Node 22.0 has no such API.
   (await import("../dist/compileCache.js")).enablePrivateCompileCache();
   if (process.env.HYPERFRAMES_HANG_REPORT) (await import("../dist/hangReport.js")).watchForHang();
-  const warm = process.argv[2] === "check" ? await import("../dist/warmCheckClient.js") : undefined;
+  const warm = ["check", "snapshot"].includes(process.argv[2])
+    ? await import("../dist/warmCheckClient.js")
+    : undefined;
   if (warm?.warmCheckEligible()) process.once("exit", () => warm.startNextWarmCheck());
   if (!(warm?.warmCheckEligible() && (await warm.runWarmCheck()))) await import("../dist/cli.js");
 }

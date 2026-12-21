@@ -6,6 +6,8 @@ import type { BeatEditState } from "../../utils/beatEditing";
 import type { ClipManifestClip } from "../lib/playbackTypes";
 import {
   readStudioUiPreferences,
+  isAudibleVolume,
+  keepVolume,
   writeStudioUiPreferences,
   type TimelineTimeDisplayMode,
 } from "../../utils/studioUiPreferences";
@@ -276,7 +278,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
   elements: [],
   selectedElementId: null,
   playbackRate: readStudioUiPreferences().playbackRate ?? 1,
-  audioMuted: readStudioUiPreferences().audioMuted ?? false,
+  audioMuted: false,
   audioVolume: readStudioUiPreferences().audioVolume ?? 1,
   loopEnabled: false,
   zoomMode: "fit",
@@ -425,15 +427,8 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     writeStudioUiPreferences({ playbackRate: rate });
     set({ playbackRate: rate });
   },
-  setAudioMuted: (muted) => {
-    writeStudioUiPreferences({ audioMuted: muted });
-    set({ audioMuted: muted });
-  },
-  setAudioVolume: (volume) => {
-    const nextVolume = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 1;
-    writeStudioUiPreferences({ audioVolume: nextVolume });
-    set({ audioVolume: nextVolume });
-  },
+  setAudioMuted: (muted) => set({ audioMuted: muted }),
+  setAudioVolume: (volume) => set({ audioVolume: keepVolume(volume) }),
   setLoopEnabled: (enabled) => set({ loopEnabled: enabled }),
   setZoomMode: (mode) => set({ zoomMode: mode }),
   clearSelectedElementIds: () => set({ selectedElementIds: new Set() }),
@@ -553,7 +548,7 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
     if (queueElementPatch(elementId, updates)) return;
     set((state) => ({ elements: patchElements(state.elements, new Map([[elementId, updates]])) }));
   },
-  // UI preferences intentionally survive reset. So do timelineSessionEpoch and
+  // Saved UI preferences survive reset. So do timelineSessionEpoch and
   // focusedEaseRequestNonce: the epoch advances only when project identity
   // changes, while a monotonic nonce prevents collisions with stale consumers.
   beginTimelineSession: (projectId) =>
@@ -561,6 +556,10 @@ export const usePlayerStore = create<PlayerState>((set, get) => ({
       if (state.timelineProjectId === projectId) return state;
       return {
         ...createTimelineResetState(),
+        audioMuted: false,
+        audioVolume: isAudibleVolume(state.audioVolume)
+          ? state.audioVolume
+          : (readStudioUiPreferences().audioVolume ?? 1),
         timelineSessionEpoch: state.timelineSessionEpoch + 1,
         timelineProjectId: projectId,
       };

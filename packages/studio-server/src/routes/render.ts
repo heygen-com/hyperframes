@@ -1,3 +1,4 @@
+import { responseBody } from "@hyperframes/core/failed-response";
 import type { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import {
@@ -10,7 +11,6 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
-import { Readable } from "node:stream";
 import type { StudioApiAdapter, RenderJobState } from "../types.js";
 import { VALID_CANVAS_RESOLUTIONS, type CanvasResolution } from "@hyperframes/parsers";
 import { formatRenderOutputTimestamp, parseFps, fpsToNumber } from "@hyperframes/core";
@@ -52,8 +52,7 @@ function resolveRenderArtifacts(directories: readonly string[], jobId: string): 
 }
 
 function fileWebStream(filePath: string, range?: { start: number; end: number }): ReadableStream {
-  // Node and DOM stream declarations differ; the response receives a web byte stream.
-  return Readable.toWeb(createReadStream(filePath, range)) as unknown as ReadableStream;
+  return responseBody(createReadStream(filePath, range));
 }
 
 function contentDispositionHeader(disposition: "inline" | "attachment", filename: string): string {

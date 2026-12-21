@@ -205,11 +205,28 @@ async function serveBundledGsap(cdp: CDPSession): Promise<void> {
   });
 }
 
+const WINDOWS_SOMETIMES_REFUSES_AN_IDLE_SOCKET = "net::ERR_NO_BUFFER_SPACE";
+
 export async function gotoWhenSent(
   page: Page,
   url: string,
   timeoutMs: number,
   coldChromeFirstRequestTimeoutMs = PUPPETEER_LAUNCH_DEFAULT_TIMEOUT_MS,
+): Promise<HTTPResponse | null> {
+  try {
+    return await gotoOnceWhenSent(page, url, timeoutMs, coldChromeFirstRequestTimeoutMs);
+  } catch (err) {
+    if (!(err instanceof Error && err.message.includes(WINDOWS_SOMETIMES_REFUSES_AN_IDLE_SOCKET)))
+      throw err;
+    return await gotoOnceWhenSent(page, url, timeoutMs, coldChromeFirstRequestTimeoutMs);
+  }
+}
+
+async function gotoOnceWhenSent(
+  page: Page,
+  url: string,
+  timeoutMs: number,
+  coldChromeFirstRequestTimeoutMs: number,
 ): Promise<HTTPResponse | null> {
   const { TimeoutError } = await import("puppeteer-core");
   const cdp = await page.createCDPSession();

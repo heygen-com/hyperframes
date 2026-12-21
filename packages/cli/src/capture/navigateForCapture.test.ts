@@ -372,6 +372,28 @@ describe("gotoWhenSent", () => {
     await opened;
   });
 
+  it.each([
+    ["net::ERR_NO_BUFFER_SPACE", 2, "resolves"],
+    ["net::ERR_CONNECTION_REFUSED", 1, "rejects"],
+  ] as const)(
+    "after %s on Windows' local socket, makes %i attempt(s)",
+    async (code, attempts, outcome) => {
+      const chrome = fakeChromePage();
+      const response = { status: () => 200 };
+      const goto = vi.fn(async () => {
+        if (goto.mock.calls.length === 1) throw new Error(`${code} at http://127.0.0.1:1/`);
+        return response;
+      });
+      (chrome.page as unknown as { goto: typeof goto }).goto = goto;
+
+      const opened = gotoWhenSent(chrome.page, "http://127.0.0.1:1/", 10_000);
+
+      if (outcome === "resolves") await expect(opened).resolves.toBe(response);
+      else await expect(opened).rejects.toThrow(code);
+      expect(goto).toHaveBeenCalledTimes(attempts);
+    },
+  );
+
   it("gives the page its whole budget after a cold Chrome is slow to send the request", async () => {
     vi.useFakeTimers();
     const chrome = fakeChromePage();

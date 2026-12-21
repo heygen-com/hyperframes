@@ -109,18 +109,23 @@ export function listAbandonedRenderDirs(
     .filter((dir) => isAbandoned(dir, options.ownerlessIdleMs, now));
 }
 
-/** Creates a render's work dir after reclaiming dirs of renders that were killed outright (no cleanup ran). */
+/** Removes the dirs under `parent` left by renders that were killed outright (no cleanup ran). */
+export function reclaimAbandonedRenderDirs(
+  parent: string,
+  options?: AbandonedRenderDirOptions,
+): void {
+  for (const dir of listAbandonedRenderDirs(parent, options)) {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    } catch {
+      // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
+    }
+  }
+}
+
 export function createRenderWorkDir(prefix: string, outputDir: string): string {
   const workParent = dirname(prefix);
   mkdirSync(toWin32LongPath(workParent), { recursive: true });
-  for (const parent of new Set([outputDir, workParent])) {
-    for (const dir of listAbandonedRenderDirs(parent)) {
-      try {
-        rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-      } catch {
-        // Reclaiming a dead render's dir is best-effort; it must never fail the render that found it.
-      }
-    }
-  }
+  for (const parent of new Set([outputDir, workParent])) reclaimAbandonedRenderDirs(parent);
   return createOwnedRenderDir(prefix);
 }

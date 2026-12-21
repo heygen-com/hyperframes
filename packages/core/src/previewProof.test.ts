@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import {
   chmodSync,
   linkSync,
@@ -11,12 +12,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
+  historyReleaseProof,
   newPreviewNonce,
   previewProof,
   previewToken,
   previewTokenDir,
   previewTokenPath,
   provesPreviewOwner,
+  sameDigest,
+  STUDIO_KEY_HEADER,
+  STUDIO_LINK_LIFETIME_MS,
+  studioClientKey,
+  studioKeyHeaders,
+  studioLinkCode,
+  studioLinkCodeState,
+  withStudioKey,
 } from "./previewProof";
 
 const KNOWN = "a".repeat(64);
@@ -97,5 +107,79 @@ describe("preview proof", () => {
     for (const nonce of [null, "", "short", "../x", "G".repeat(32)]) {
       expect(previewProof(nonce, endpoint, config, token)).toBeNull();
     }
+  });
+});
+
+describe("studio key", () => {
+  const token = "e".repeat(64);
+
+  it("is the same for one user's token and different for another's", () => {
+    expect(studioClientKey(token)).toMatch(/^[0-9a-f]{64}$/);
+    expect(studioClientKey(token)).toBe(studioClientKey(token));
+    expect(studioClientKey("f".repeat(64))).not.toBe(studioClientKey(token));
+    expect(studioClientKey(null)).toBeNull();
+    expect(studioKeyHeaders(null)).toEqual({});
+    expect(studioKeyHeaders("k")).toEqual({ [STUDIO_KEY_HEADER]: "k" });
+  });
+
+  it("goes into a link before its fragment", () => {
+    expect(withStudioKey("http://localhost:3002/#project/demo", "k")).toBe(
+      "http://localhost:3002/?hf_key=k#project/demo",
+    );
+    expect(withStudioKey("http://localhost:3002/thumb?t=2", "k")).toBe(
+      "http://localhost:3002/thumb?t=2&hf_key=k",
+    );
+    expect(withStudioKey("http://localhost:3002/", null)).toBe("http://localhost:3002/");
+  });
+});
+
+describe("studio link code", () => {
+  const key = "e".repeat(64);
+  const now = Date.UTC(2026, 11, 16, 12);
+
+  it("holds for an hour, for the key that made it", () => {
+    const code = studioLinkCode(key, now);
+    expect(code).toMatch(/^\d+\.[0-9a-f]{32}$/);
+    expect(code).not.toContain(key);
+    expect(studioLinkCodeState(code, key, now)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS - 1000)).toBe("valid");
+    expect(studioLinkCodeState(code, key, now + STUDIO_LINK_LIFETIME_MS + 1000)).toBe("expired");
+    expect(studioLinkCodeState(code, "f".repeat(64), now)).toBe("invalid");
+  });
+
+  it("refuses a code whose time was moved or that is not one", () => {
+    const [expires, mac] = studioLinkCode(key, now).split(".");
+    expect(studioLinkCodeState(`${Number(expires) + 3600}.${mac}`, key, now)).toBe("invalid");
+    for (const code of [null, "", key, "123.abc", `${expires}.${mac}x`])
+      expect(studioLinkCodeState(code, key, now)).toBe("invalid");
+  });
+});
+
+describe("history release proof", () => {
+  const request = { historyId: "h1", holderPid: 7, challenge: "c1" };
+  const proof = historyReleaseProof(request, endpoint, KNOWN);
+
+  it("holds for one request, endpoint and token", () => {
+    expect(sameDigest(historyReleaseProof({ ...request }, endpoint, KNOWN), proof)).toBe(true);
+    for (const other of [
+      historyReleaseProof({ ...request, historyId: "h2" }, endpoint, KNOWN),
+      historyReleaseProof({ ...request, holderPid: 8 }, endpoint, KNOWN),
+      historyReleaseProof({ ...request, challenge: "c2" }, endpoint, KNOWN),
+      historyReleaseProof(request, { ...endpoint, port: 3003 }, KNOWN),
+      historyReleaseProof(request, endpoint, "b".repeat(64)),
+    ])
+      expect(sameDigest(other, proof)).toBe(false);
+  });
+
+  it("is made with a key of its own, not with the token the config proof uses", () => {
+    const lines = ["release", "127.0.0.1:3002", 7, "h1", "c1"].join("\n");
+    expect(proof).not.toBe(createHmac("sha256", KNOWN).update(lines).digest("hex"));
+  });
+
+  it("is missing without a token, and a missing proof matches nothing", () => {
+    expect(historyReleaseProof(request, endpoint, null)).toBeNull();
+    expect(sameDigest(null, proof)).toBe(false);
+    expect(sameDigest(proof, undefined)).toBe(false);
+    expect(sameDigest(proof, "é".repeat(64))).toBe(false);
   });
 });

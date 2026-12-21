@@ -200,7 +200,7 @@ These ops mutate document structure (add/remove/reorder elements, apply class-le
 
 ### addElement
 
-`parent` is the hf-id of the parent element, or `null` to insert at the document body root. `index` is the zero-based sibling index (append if `>= childCount`). `html` must be a single-root HTML fragment and must not contain `<script>`.
+`parent` is the hf-id of the parent element, or `null` to insert at the document body root. `index` is the zero-based sibling index (append if `>= childCount`). `html` must be a single-root HTML fragment and must not contain `<script>`. It is refused if a page containing it could not be opened again.
 
 ```typescript
 comp.dispatch({

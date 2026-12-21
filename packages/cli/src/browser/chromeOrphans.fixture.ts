@@ -25,8 +25,8 @@ puppeteer.launch = async (options) => {
     writeFileSync(
       processFile,
       JSON.stringify({
-        chrome: serialize([testOwnedProcess(pid), ...testOwnedDescendants(pid)]),
-        watchdog: serialize(testOwnedDescendants(process.pid, /^node/i)),
+        chrome: serialize([await testOwnedProcess(pid), ...(await testOwnedDescendants(pid))]),
+        watchdog: serialize(await testOwnedDescendants(process.pid, /^node/i)),
       }),
     );
     return page;

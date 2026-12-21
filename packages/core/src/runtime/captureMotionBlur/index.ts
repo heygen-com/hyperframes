@@ -11,6 +11,7 @@
  * Needs html-in-canvas (`drawElementImage`); without it nothing changes.
  */
 
+import { SVG_DRAWN_BY_REFERENCE, type Mover } from "./mover";
 import { wallClearTimeout, wallSetTimeout } from "../wallClock";
 import {
   htmlInCanvasForm,
@@ -69,13 +70,12 @@ const HIDE_ATTR = "data-hf-motion-blur-hide";
 /** On the root while the movers alone are captured; the movers carry MOVER_ATTR. */
 const ONLY_ATTR = "data-hf-motion-blur-only";
 const MOVER_ATTR = "data-hf-motion-blur-mover";
-const SVG_DRAWN_BY_REFERENCE = ["defs", "clipPath", "mask", "pattern", "marker", "symbol"];
 const IN_SVG_RESOURCE = SVG_DRAWN_BY_REFERENCE.flatMap((tag) => [tag, `${tag} *`]).join(", ");
 const NESTED_CANVAS_KEEPS_ITS_PLACE = `:where([data-hf-motion-blur="capture"] canvas) { translate: 0 0 0; }`;
 
 interface Job {
   seq: number;
-  els: HTMLElement[];
+  els: Mover[];
   frames: MoverFrame[];
   kept: boolean[];
   /** What the next paint captures: the sharp frame, the movers alone, or the background. */
@@ -181,8 +181,8 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     NESTED_CANVAS_KEEPS_ITS_PLACE,
   ].join("\n");
 
-  let movers: HTMLElement[] = [];
-  let pads = new Map<HTMLElement, number>();
+  let movers: Mover[] = [];
+  let pads = new Map<Mover, number>();
   let reader: ReturnType<typeof createPoseReader> | null = null;
   let pending: Job | null = null;
   // While a frame is in flight (two paints), newer requests collapse into the latest one.
@@ -295,7 +295,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
     };
   }
 
-  function frames(t: number, reads: number): { els: HTMLElement[]; frames: MoverFrame[] } {
+  function frames(t: number, reads: number): { els: Mover[]; frames: MoverFrame[] } {
     if (!reader) return { els: [], frames: [] };
     const poseReader = reader;
     return whileCallbacksMuted(host, readEvents, () =>
@@ -308,6 +308,7 @@ function createInstance(host: CaptureMotionBlurHost, config: Config, form: HtmlI
         reads,
         ...shutterTimes(config.shutterDeg, config.phaseDeg, host.fps),
         taps: config.samples,
+        svgCropInCssPixels: true,
         pads,
         frameW: width,
         scene: root,

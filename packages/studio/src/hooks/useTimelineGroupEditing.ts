@@ -14,15 +14,14 @@ import {
   applyTimelineResizeAttributes,
   extendRootDurationIfNeeded,
   formatTimelineAttributeNumber,
-  formatTimelineMediaOffset,
   persistTimelineBatchEdit,
   type PersistTimelineBatchChange,
   type RecordEditInput,
 } from "./timelineEditingHelpers";
-import { playbackStartAttributeForElement } from "../player/lib/timelineElementHelpers";
 import {
   captureDurationRollback,
   patchIframeDomTiming,
+  patchIframeTrim,
   syncPreviewContentDuration,
 } from "./previewTimingPatch";
 import {
@@ -119,10 +118,11 @@ function toSdkTimingChanges<T extends { element: TimelineElement }>(
   );
 }
 
-function resizeHasPlaybackStartAdjustment(change: TimelineGroupResizeChange): boolean {
+function resizeTrimsMedia(change: TimelineGroupResizeChange): boolean {
   return (
     change.playbackStart != null ||
-    (change.start !== change.element.start && change.element.playbackStart != null)
+    (change.start !== change.element.start &&
+      (change.element.playbackStart != null || change.element.automation != null))
   );
 }
 
@@ -363,7 +363,7 @@ export function useTimelineGroupEditing({
             sdkGsap: sdk?.sdkGsap,
             resolveChangePath: (element) => targetPathFor(element, activeCompPath),
             mutationFor: (change) =>
-              shiftGsapMutation(change.element.domId, change.start - change.element.start),
+              shiftGsapMutation(change.element, change.start - change.element.start),
           });
         } finally {
           whileShown(editQueueRef, () => invalidateGsapCache?.());
@@ -402,20 +402,9 @@ export function useTimelineGroupEditing({
   const handleTimelineGroupResize = useCallback(
     (changes: TimelineGroupResizeChange[], options?: TimelineGroupCommitOptions) => {
       if (changes.length === 0) return Promise.resolve();
-      for (const change of changes) {
-        const liveAttrs: Array<[string, string]> = [
-          [
-            "data-start",
-            formatTimelineAttributeNumber(toAuthoredStart(change.element, change.start)),
-          ],
-          ["data-duration", formatTimelineAttributeNumber(change.duration)],
-        ];
-        if (change.playbackStart != null) {
-          const liveAttr = playbackStartAttributeForElement(change.element);
-          liveAttrs.push([liveAttr, formatTimelineMediaOffset(change.playbackStart)]);
-        }
-        patchIframeDomTiming(previewIframeRef.current, change.element, liveAttrs, activeCompPath);
-      }
+      const rollbackTrims = changes.map((change) =>
+        patchIframeTrim(previewIframeRef.current, change.element, change, activeCompPath),
+      );
 
       const maxEnd = Math.max(...changes.map((change) => change.start + change.duration));
       // Snapshot the duration BEFORE the optimistic updates below so a failed
@@ -439,7 +428,7 @@ export function useTimelineGroupEditing({
             start: toAuthoredStart(change.element, change.start),
             duration: change.duration,
           })),
-          eligible: changes.every((change) => !resizeHasPlaybackStartAdjustment(change)),
+          eligible: changes.every((change) => !resizeTrimsMedia(change)),
           needsExtension,
           label: "Resize timeline clips",
           coalesceKey,
@@ -480,7 +469,7 @@ export function useTimelineGroupEditing({
             resolveChangePath: (element) => targetPathFor(element, activeCompPath),
             mutationFor: (change) =>
               scaleGsapMutation(
-                change.element.domId,
+                change.element,
                 toCompositionTime(change.element, change.element.start),
                 change.element.duration,
                 toCompositionTime(change.element, change.start),
@@ -493,6 +482,7 @@ export function useTimelineGroupEditing({
       }).catch((error) => {
         // Failed persist: revert the optimistic duration readout + live root
         // alongside the gesture owner's store rollback.
+        whileShown(editQueueRef, () => rollbackTrims.forEach((rollback) => rollback()));
         whileShown(editQueueRef, rollbackDuration);
         showToast(
           getStudioSaveErrorMessage(error),

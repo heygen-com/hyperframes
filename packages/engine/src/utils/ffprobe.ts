@@ -29,10 +29,17 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
+import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
 import { trackChildProcess } from "./processTracker.js";
 import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
+import { usableCpuCount } from "../services/systemMemory.js";
+
+const FFPROBE_DEADLINE_MS = 30_000;
+const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
+const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
+const shareProbe = createSharedProbes();
 
 const FFPROBE_STDERR_MAX_BYTES = 8 * 1024;
 /** Bound on collected stdout. Generous — real -show_streams JSON is well
@@ -83,21 +90,33 @@ const localPathOf = (input: string): string => {
   }
 };
 
+// Concurrent probes of one file and args share a child; `signal` only unsubscribes the caller.
 export function runFfprobe(
   filePath: string,
   argsWithoutInput: string[],
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
-  return retrySpawnWhileLocked(getFfprobeBinary(), () =>
-    runFfprobeOnce(filePath, argsWithoutInput, signal, stdoutOptions),
+  const key = JSON.stringify([
+    filePath,
+    mediaFileIdentity(filePath),
+    argsWithoutInput,
+    stdoutOptions ?? null,
+  ]);
+  return shareProbe(
+    key,
+    (probeSignal) =>
+      retrySpawnWhileLocked(getFfprobeBinary(), () =>
+        runFfprobeOnce(filePath, argsWithoutInput, probeSignal, stdoutOptions),
+      ),
+    signal,
   );
 }
 
 async function runFfprobeOnce(
   filePath: string,
   argsWithoutInput: string[],
-  signal?: AbortSignal,
+  signal: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
   // `--` stops option parsing so a path like "-intro.mp4" is a filename, but
@@ -110,9 +129,12 @@ async function runFfprobeOnce(
     throw new Error('[FFmpeg] Refusing to probe "-": stdin is not a supported input path.');
   }
 
+  signal.throwIfAborted();
   // urlInputArgs lets ffprobe read playlists; render preflight walks them, a CLI probe may not have.
+  // TODO(#10252): the playlist walk and proxy start take no signal, so an abort only drops their result.
   if (!/^https?:\/\//i.test(filePath) && (await playlistLeavesItsFolder(localPathOf(filePath))))
     throw new PlaylistLeavesFolderError();
+  signal.throwIfAborted();
 
   const command = getFfprobeBinary();
   const args = [
@@ -127,14 +149,20 @@ async function runFfprobeOnce(
   const proxying = withPublicOnlyProxy(args, [args.length - 1]);
   const routed = proxying && (await proxying);
   try {
-    return await spawnFfprobe(
-      command,
-      routed?.args ?? args,
-      routed?.env,
-      filePath,
-      signal,
-      stdoutOptions,
-    );
+    signal.throwIfAborted();
+    const releaseSlot = await ffprobeSlots.acquire(signal);
+    try {
+      return await spawnFfprobe(
+        command,
+        routed?.args ?? args,
+        routed?.env,
+        filePath,
+        signal,
+        stdoutOptions,
+      );
+    } finally {
+      releaseSlot();
+    }
   } finally {
     await routed?.close();
   }
@@ -148,6 +176,7 @@ async function spawnFfprobe(
   signal?: AbortSignal,
   stdoutOptions?: { retainTail?: boolean; maxChars?: number },
 ): Promise<string> {
+  signal?.throwIfAborted();
   const proc = spawn(command, args, {
     ...(env && { env }),
     // Nothing is ever written to the child's stdin; leaving it as a pipe is
@@ -187,7 +216,7 @@ async function spawnFfprobe(
   });
   const managed = new ManagedChildProcess(proc, {
     signal,
-    deadlineAtMs: Date.now() + 30_000,
+    deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
   });
   const outcome = await managed.wait();
@@ -577,17 +606,23 @@ function ffprobeMajor(): Promise<number | undefined> {
   return runtimeFfprobeMajor;
 }
 
-function readFfprobeMajor(): Promise<number | undefined> {
-  return new Promise((resolve) => {
-    let out = "";
-    const proc = spawn(getFfprobeBinary(), ["-version"], {
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    proc.stdout.on("data", (chunk) => (out += String(chunk)));
-    proc.on("error", () => resolve(undefined));
-    proc.on("close", () => resolve(Number(/version n?(\d+)/.exec(out)?.[1]) || undefined));
+async function readFfprobeMajor(): Promise<number | undefined> {
+  let out = "";
+  const proc = spawn(getFfprobeBinary(), ["-version"], {
+    stdio: ["ignore", "pipe", "ignore"],
+    windowsHide: true,
   });
+  trackChildProcess(proc);
+  proc.stdout.on("data", (chunk) => {
+    out += String(chunk);
+  });
+  const managed = new ManagedChildProcess(proc, {
+    deadlineAtMs: Date.now() + 10_000,
+    stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
+  });
+  const outcome = await managed.wait();
+  if (outcome.reason !== "exit") return undefined;
+  return Number(/version n?(\d+)/.exec(out)?.[1]) || undefined;
 }
 
 /** What a site stores beside a video: its ffprobe JSON and the final-frame facts a plan would otherwise probe for. */
@@ -1099,7 +1134,7 @@ export async function probeDecodedAlphaPlane(
     const args = decodeFirstFrameArgs(filePath, decoder, framePath, urlInputArgs(filePath));
     const decoded = await runFfmpeg(args, { timeout: 30_000, signal });
     if (!decoded.success) return undefined;
-    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS]));
+    return decodedFrameHasAlpha(await runFfprobe(framePath, [...DECODED_PIX_FMT_ARGS], signal));
   } catch {
     return undefined;
   } finally {
@@ -1696,13 +1731,24 @@ export interface KeyframeAnalysis {
   isProblematic: boolean;
 }
 
-const keyframeCache = new Map<
-  string,
-  { promise?: Promise<KeyframeAnalysis>; value?: KeyframeAnalysis }
->();
+interface KeyframeCacheEntry {
+  identity: string;
+  promise?: Promise<KeyframeAnalysis>;
+  value?: KeyframeAnalysis;
+}
+
+const keyframeCache = new Map<string, KeyframeCacheEntry>();
 
 /** Advisory threshold for seeking cost; GOP length alone does not establish incorrect output. */
 const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
+
+function setBoundedKeyframeCache(cacheKey: string, entry: KeyframeCacheEntry): void {
+  keyframeCache.set(cacheKey, entry);
+  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
+    const oldestKey = keyframeCache.keys().next().value;
+    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
+  }
+}
 
 /**
  * Checks keyframe intervals in a video stream; intervals over the threshold below flag `isProblematic`.
@@ -1711,30 +1757,41 @@ const PROBLEMATIC_KEYFRAME_INTERVAL_SECONDS = 2;
 export async function analyzeKeyframeIntervals(
   filePath: string,
   metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
+  signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
+  signal?.throwIfAborted();
   const { videoStreamStartSeconds, videoStreamDurationSeconds, cacheKey } = resolveStreamWindow(
     filePath,
     metadata,
   );
+  const identity = mediaFileIdentity(filePath);
   const cached = keyframeCache.get(cacheKey);
-  if (cached) {
-    return "value" in cached ? Promise.resolve(cached.value!) : cached.promise!;
+  if (identity !== null && cached?.identity === identity) {
+    if ("value" in cached) return cached.value!;
+    if (!signal && cached.promise) return cached.promise;
   }
 
   const promise = analyzeKeyframeIntervalsUncached(
     filePath,
     videoStreamStartSeconds,
     videoStreamDurationSeconds,
+    signal,
   );
-  const entry = { promise };
-  keyframeCache.set(cacheKey, entry);
-  if (keyframeCache.size > MEDIA_PROBE_OUTPUT_CACHE_MAX_ENTRIES) {
-    const oldestKey = keyframeCache.keys().next().value;
-    if (oldestKey !== undefined) keyframeCache.delete(oldestKey);
+  if (identity === null) return promise;
+  if (signal) {
+    void promise.then(
+      (value) => {
+        setBoundedKeyframeCache(cacheKey, { identity, value });
+      },
+      () => {},
+    );
+    return promise;
   }
+  const entry = { identity, promise };
+  setBoundedKeyframeCache(cacheKey, entry);
   void promise.then(
     (value) => {
-      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { value });
+      if (keyframeCache.get(cacheKey) === entry) keyframeCache.set(cacheKey, { identity, value });
     },
     () => {
       if (keyframeCache.get(cacheKey) === entry) keyframeCache.delete(cacheKey);
@@ -1785,17 +1842,22 @@ async function analyzeKeyframeIntervalsUncached(
   filePath: string,
   videoStreamStartSeconds: number,
   videoStreamDurationSeconds: number,
+  signal?: AbortSignal,
 ): Promise<KeyframeAnalysis> {
-  const stdout = await runFfprobe(filePath, [
-    "-select_streams",
-    "v:0",
-    "-skip_frame",
-    "nokey",
-    "-show_entries",
-    "frame=pts_time",
-    "-of",
-    "csv=p=0",
-  ]);
+  const stdout = await runFfprobe(
+    filePath,
+    [
+      "-select_streams",
+      "v:0",
+      "-skip_frame",
+      "nokey",
+      "-show_entries",
+      "frame=pts_time",
+      "-of",
+      "csv=p=0",
+    ],
+    signal,
+  );
 
   const timestamps = stdout
     .split("\n")

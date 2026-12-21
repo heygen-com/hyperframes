@@ -3,6 +3,7 @@ import { redactTelemetryString } from "@hyperframes/core";
 import { CaptureFailure, classifyCaptureFailure, createStallClock } from "@hyperframes/engine";
 import type { ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
+import type { MissingFrame } from "./missingFrame.js";
 
 export type RenderObservationStatus = "start" | "end" | "error" | "checkpoint";
 export type RenderObservationValue = string | number | boolean | null;
@@ -190,6 +191,8 @@ export interface RenderCaptureObservability {
    * out-of-memory exhaustion (`Set maximum size exceeded` and friends).
    */
   transientRetries?: number;
+  missingFrame?: MissingFrame;
+  missingFrameEncoder?: string;
   screenshotRetries?: number;
   memoryExhaustionDetected?: boolean;
   /**

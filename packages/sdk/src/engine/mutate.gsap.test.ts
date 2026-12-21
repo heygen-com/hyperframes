@@ -1156,6 +1156,66 @@ window.__timelines["t"] = tl;</script>
     expect(script).toContain('tl.to("#side", { y: 1, duration: 0.5 });');
   });
 
+  it("moving a clip by the gap between two of its tweens moves each one once", () => {
+    const parsed = timingDoc(
+      `data-start="7" data-duration="4"`,
+      `tl.to("#box", { opacity: 1, duration: 0.3 }, 7.5);
+tl.to("#box", { opacity: 0, duration: 0.3 }, 9.5);`,
+    );
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 9 });
+    expect(getScript(parsed)).toContain(`tl.to("#box", { opacity: 1, duration: 0.3 }, 9.5);
+tl.to("#box", { opacity: 0, duration: 0.3 }, 11.5);`);
+  });
+
+  it("moving a clip with its length unchanged keeps each tween's length as written", () => {
+    const parsed = timingDoc(
+      `data-start="2" data-duration="4"`,
+      `const D = 0.33333; tl.to("#box", { x: 1, duration: D }, 2);`,
+    );
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 5, duration: 4 });
+    expect(getScript(parsed)).toContain('tl.to("#box", { x: 1, duration: D }, 5);');
+  });
+
+  it("moving or trimming a clip rewrites the helper call that times its tween", () => {
+    const doc = () =>
+      timingDoc(
+        `data-start="10" data-duration="8"`,
+        `function explode(sel, t, dur) { tl.to(sel, { opacity: 0, duration: dur }, t); }
+explode("#box", 17, 1);
+explode("#other", 17, 1);`,
+      );
+    const moved = doc();
+    applyOp(moved, { type: "setTiming", target: "hf-box", start: 12 });
+    expect(getScript(moved)).toContain('explode("#box", 19, 1);\nexplode("#other", 17, 1);');
+    const trimmed = doc();
+    applyOp(trimmed, { type: "setTiming", target: "hf-box", duration: 4 });
+    expect(getScript(trimmed)).toContain('explode("#box", 13.5, 0.5);\nexplode("#other", 17, 1);');
+  });
+
+  it("moving a clip leaves times the script counts as it runs", () => {
+    const script = `let t = 0.8;
+for (const c of steps) { tl.set("#box", { textContent: prompt.slice(0, c) }, t); t += 0.05; }`;
+    const parsed = timingDoc(`data-start="0" data-duration="4"`, script);
+    applyOp(parsed, { type: "setTiming", target: "hf-box", start: 2 });
+    expect(getScript(parsed)).toContain(script);
+  });
+
+  it("moving two clips at once carries each one's tweens by its own distance", () => {
+    const parsed =
+      parseMutable(`<div data-hf-id="hf-stage" data-hf-root style="width: 1280px; height: 720px">
+  <div id="a" data-hf-id="hf-a" data-start="1" data-duration="3"></div>
+  <div id="b" data-hf-id="hf-b" data-start="5" data-duration="3"></div>
+  <script>var tl = gsap.timeline({ paused: true });
+tl.to("#a", { x: 1, duration: 1 }, 1);
+tl.to('[data-hf-id="hf-b"]', { x: 1, duration: 1 }, 5.5);
+window.__timelines["t"] = tl;</script>
+</div>`);
+    applyOp(parsed, { type: "setTiming", target: ["hf-a", "hf-b"], start: 10 });
+    const script = getScript(parsed);
+    expect(script).toContain('tl.to("#a", { x: 1, duration: 1 }, 10);');
+    expect(script).toContain(`tl.to('[data-hf-id="hf-b"]', { x: 1, duration: 1 }, 10.5);`);
+  });
+
   it("moving a clip syncs the timeline script even when a config script comes first", () => {
     const parsed =
       parseMutable(`<div data-hf-id="hf-stage" data-hf-root style="width: 1280px; height: 720px">

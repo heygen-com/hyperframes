@@ -19,7 +19,8 @@
     "chrome/",
     "packages/cli/src/media-use/lib/svg-sanitize.mjs",
     "skills/media-use/audio/scripts/lib/audio-carve.mjs",
-    "packages/cli/src/audio/scripts/lib/audio-carve.mjs"
+    "packages/cli/src/audio/scripts/lib/audio-carve.mjs",
+    "skills/community/agent-wrapped/scripts/**"
   ],
   "overrides": [
     {

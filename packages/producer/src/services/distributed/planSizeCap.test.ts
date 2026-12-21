@@ -15,16 +15,18 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  measurePlanDirBytes,
-  PLAN_DIR_SIZE_LIMIT_BYTES,
-  PLAN_TOO_LARGE,
-  PlanTooLargeError,
-  plan,
-} from "./plan.js";
+import { measurePlanDirBytes, PLAN_TOO_LARGE, PlanTooLargeError, plan } from "./plan.js";
 import { getPlanV2ExecutionPlanHash, planV2, readPlanV2Manifest } from "./planV2.js";
 import { spanPlanConfig } from "./renderSpan.js";
 import { measurePlanSizeBreakdown } from "./planSize.js";
@@ -150,12 +152,6 @@ describe("measurePlanSizeBreakdown path boundaries", () => {
   });
 });
 
-describe("PLAN_DIR_SIZE_LIMIT_BYTES constant", () => {
-  it("is the documented 2 GB ceiling", () => {
-    expect(PLAN_DIR_SIZE_LIMIT_BYTES).toBe(2 * 1024 * 1024 * 1024);
-  });
-});
-
 describe("PlanTooLargeError", () => {
   it("carries the typed PLAN_TOO_LARGE code", () => {
     const err = new PlanTooLargeError(3 * 1024 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
@@ -216,6 +212,35 @@ describe("plan() PLAN_TOO_LARGE throw path", () => {
 
 describe("plan() under size cap", () => {
   const TIMEOUT_MS = 30_000;
+  const GIB = 1024 * 1024 * 1024;
+
+  // A sparse file takes its length on stat but no disk, so the 2 GiB default is checked without writing 2 GiB.
+  const planWithSparseFile = async (name: string, bytes: number) => {
+    const projectDir = mkdtempSync(join(runRoot, `project-${name}-`));
+    writeFileSync(join(projectDir, "index.html"), FIXTURE_HTML, "utf-8");
+    const planDir = mkdtempSync(join(runRoot, `plandir-${name}-`));
+    writeFileSync(join(planDir, "sparse.bin"), "");
+    truncateSync(join(planDir, "sparse.bin"), bytes);
+    return plan(projectDir, { fps: 30, width: 320, height: 240, format: "mp4" }, planDir);
+  };
+
+  it(
+    "holds a plan to 2 GiB by default: one byte over fails, 1.5 GiB passes",
+    async () => {
+      let caught: unknown;
+      try {
+        await planWithSparseFile("over-default", 2 * GIB + 1);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PlanTooLargeError);
+      expect((caught as PlanTooLargeError).limitBytes).toBe(2 * GIB);
+
+      const result = await planWithSparseFile("under-default", 1.5 * GIB);
+      expect(result.planHash).toMatch(/^[0-9a-f]{64}$/);
+    },
+    TIMEOUT_MS,
+  );
 
   it(
     "succeeds when the default ceiling is well above the produced planDir size",

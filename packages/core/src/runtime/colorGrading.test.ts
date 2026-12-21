@@ -13,6 +13,7 @@ import {
   calculateObjectFitUv,
   createColorGradingRuntime,
   installAuthoredOpacityCapture,
+  resetColorGradingLutCacheForTests,
 } from "./colorGrading";
 import type { RuntimeColorGradingApi } from "./colorGradingApi";
 
@@ -236,6 +237,7 @@ describe("createColorGradingRuntime", () => {
   afterEach(() => {
     runtime?.destroy();
     runtime = null;
+    resetColorGradingLutCacheForTests();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     getContextSpy.mockRestore();

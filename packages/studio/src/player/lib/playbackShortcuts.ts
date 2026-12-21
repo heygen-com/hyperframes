@@ -8,6 +8,7 @@
 
 import { shouldIgnorePlaybackShortcutTarget } from "@hyperframes/core/typing-target";
 import type { ComboEvent } from "@hyperframes/core/key-combo";
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { matchesKey } from "../components/studioShortcuts";
 import { usePlayerStore } from "../store/playerStore";
 
@@ -19,23 +20,6 @@ const FRAME_STEP_ACTIONS = [
 ] as const;
 
 export { shouldIgnorePlaybackShortcutTarget };
-
-const MODAL_DIALOG_SELECTOR = "[role=dialog][aria-modal=true]";
-
-// An open modal owns the keyboard wherever focus sits, preview iframe included. It counts only
-// when shown: visible, not inert, and not behind a fullscreen element that leaves it out.
-function isModalDialogOpen(): boolean {
-  const doc = globalThis.document;
-  if (!doc) return false;
-  const fullscreen = doc.fullscreenElement;
-  return Array.from(doc.querySelectorAll(MODAL_DIALOG_SELECTOR)).some(
-    (dialog) =>
-      (!fullscreen || fullscreen.contains(dialog)) &&
-      !dialog.closest("[inert]") &&
-      (typeof dialog.checkVisibility !== "function" ||
-        dialog.checkVisibility({ visibilityProperty: true })),
-  );
-}
 
 interface PlaybackShortcutCaptionState {
   isCaptionEditMode: boolean;

@@ -10,6 +10,7 @@ export function VisibilityButton({
   trackNumber,
   trackDisplayNumber,
   asMute,
+  addressable,
   onToggle,
 }: {
   hidden: boolean;
@@ -17,6 +18,8 @@ export function VisibilityButton({
   trackDisplayNumber: number | null;
   /** `data-hidden` silences an audio-only track, so its toggle is a mute. */
   asMute: boolean;
+  /** False when a clip on the track can't be written to: the eye is then off, and says who can. */
+  addressable: boolean;
   onToggle: TimelineEditCallbacks["onToggleTrackHidden"];
 }) {
   // Display number in the text, real key in the callback. The two must not be
@@ -27,11 +30,18 @@ export function VisibilityButton({
     <button
       type="button"
       aria-label={label}
-      title={label}
+      title={
+        addressable
+          ? label
+          : `Ask the agent to ${hiddenToggleVerb(asMute, hidden).toLowerCase()} this track.`
+      }
+      disabled={!addressable}
       className={`flex h-6 w-6 shrink-0 items-center justify-center rounded border-0 bg-transparent p-0 transition-colors focus-visible:outline-solid focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-[var(--timeline-accent)] ${
-        hidden
-          ? "text-[var(--timeline-accent)] hover:text-[var(--timeline-text-solid)]"
-          : "text-[var(--timeline-text-faint)] hover:text-[var(--timeline-text-soft)]"
+        !addressable
+          ? "cursor-not-allowed text-[var(--timeline-text-faint)] opacity-50"
+          : hidden
+            ? "text-[var(--timeline-accent)] hover:text-[var(--timeline-text-solid)]"
+            : "text-[var(--timeline-text-faint)] hover:text-[var(--timeline-text-soft)]"
       }`}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
@@ -57,6 +67,7 @@ export function PlainTrackHeader({
   isTrackHidden,
   isAudioTrack,
   isAudioOnly,
+  addressable,
   onToggleTrackHidden,
   trailing,
 }: {
@@ -67,6 +78,7 @@ export function PlainTrackHeader({
   isTrackHidden: boolean;
   isAudioTrack: boolean;
   isAudioOnly: boolean;
+  addressable: boolean;
   onToggleTrackHidden: TimelineEditCallbacks["onToggleTrackHidden"];
   showTrackLabel: boolean;
   /** Trailing controls that belong on the control line — the FX entry points,
@@ -107,6 +119,7 @@ export function PlainTrackHeader({
             trackNumber={trackNumber}
             trackDisplayNumber={trackDisplayNumber}
             asMute={isAudioOnly}
+            addressable={addressable}
             onToggle={onToggleTrackHidden}
           />
           {trailing}

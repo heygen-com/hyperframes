@@ -31,7 +31,8 @@ let telemetryEnabled: boolean | null = null;
 /**
  * Check if telemetry should be active.
  * Disabled when: a privacy env var is set, this is a development or
- * telemetry-disabled build, or the persisted preference is off.
+ * telemetry-disabled build, the persisted preference is off, or this is the
+ * run that printed the first-run notice.
  */
 export function shouldTrack(): boolean {
   if (telemetryEnabled !== null) return telemetryEnabled;
@@ -145,8 +146,8 @@ export function hasShownTelemetryNotice(): boolean {
 
 /**
  * Show the first-run telemetry notice if it hasn't been shown yet.
- * Must be called BEFORE any tracking calls so the user sees the disclosure
- * before any data is sent.
+ * The run that prints it sends nothing; events start on the next run unless
+ * the person turned telemetry off in between.
  */
 export function showTelemetryNotice(): boolean {
   if (!shouldTrack()) return false;
@@ -154,8 +155,10 @@ export function showTelemetryNotice(): boolean {
   const config = readConfig();
   if (config.telemetryNoticeShown) return false;
 
-  // Persist the notice flag first, before any tracking occurs,
-  // so the user is never tracked without having seen the disclosure.
+  // Silence this run first, through the same opt-out a person can set, so the
+  // canary check and any CLI process this run starts stay silent with it.
+  process.env.HYPERFRAMES_NO_TELEMETRY = "1";
+  telemetryEnabled = false;
   config.telemetryNoticeShown = true;
   writeConfig(config);
 
@@ -171,7 +174,8 @@ export function showTelemetryNotice(): boolean {
     `  ${c.dim("If you sign in to HeyGen, your account (email and username) is linked to your usage.")}`,
   );
   diag.notice();
-  diag.notice(`  ${c.dim("Disable anytime:")} ${c.accent("hyperframes telemetry disable")}`);
+  diag.notice(`  ${c.dim("Nothing is sent on this first run. To keep it that way:")}`);
+  diag.notice(`  ${c.accent("hyperframes telemetry disable")}`);
   diag.notice();
 
   return true;

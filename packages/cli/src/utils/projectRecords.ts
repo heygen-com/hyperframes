@@ -38,23 +38,31 @@ function* recordsDirSteps(projectDir: string, name: string): Steps<string | null
   return dir;
 }
 
-function recordsDir(projectDir: string, name: string, create = false): string | null {
-  if (!create) return runSteps(recordsDirSteps(projectDir, name));
+function madeRecordsDir(projectDir: string, name: string): { dir: string } | { refused: string } {
   let dir = projectDir;
   for (const part of [".hyperframes", ...name.split("/").slice(0, -1)]) {
     dir = join(dir, part);
     try {
-      if (!lstatSync(dir).isDirectory()) return null;
+      if (!lstatSync(dir).isDirectory())
+        return { refused: `a link or anything but a folder holds ${relative(projectDir, dir)}` };
     } catch {
       try {
         mkdirSync(dir);
-      } catch {
-        return null;
+      } catch (err) {
+        return { refused: `${relative(projectDir, dir)} could not be made (${codeOf(err)})` };
       }
     }
   }
-  return dir;
+  return { dir };
 }
+
+function recordsDir(projectDir: string, name: string, create = false): string | null {
+  if (!create) return runSteps(recordsDirSteps(projectDir, name));
+  const made = madeRecordsDir(projectDir, name);
+  return "dir" in made ? made.dir : null;
+}
+
+const codeOf = (err: unknown) => (err as NodeJS.ErrnoException).code ?? String(err);
 
 const recordFile = (name: string) => name.split("/").at(-1) ?? name;
 
@@ -116,24 +124,27 @@ export function writeRecord(projectDir: string, name: string, data: string): boo
   return dir !== null && replaceFile(join(dir, recordFile(name)), data, 0o600);
 }
 
-export function appendRecord(projectDir: string, name: string, data: string): boolean {
-  const dir = recordsDir(projectDir, name, true);
-  if (!dir) return false;
-  const path = join(dir, recordFile(name));
-  if (recordKind(projectDir, name) === "other") return false;
+export function appendRecord(projectDir: string, name: string, data: string): string | undefined {
+  const made = madeRecordsDir(projectDir, name);
+  if ("refused" in made) return made.refused;
+  const path = join(made.dir, recordFile(name));
+  if (recordKind(projectDir, name) === "other")
+    return "a link or anything but a plain file holds its name";
   let fd: number;
   try {
     const flags = constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT;
     fd = openSync(path, flags | NO_FOLLOW | NON_BLOCK, 0o600);
-  } catch {
-    return false;
+  } catch (err) {
+    return `it could not be opened (${codeOf(err)})`;
   }
   try {
-    if ((plainFileAt(fd, path)?.nlink ?? 2) > 1) return false;
+    const nlink = plainFileAt(fd, path)?.nlink;
+    if (nlink === undefined) return "another file took its name while it was opened";
+    if (nlink > 1) return "it is a hard link, so writing it would change another file too";
     writeSync(fd, data);
-    return true;
-  } catch {
-    return false;
+    return undefined;
+  } catch (err) {
+    return `it could not be written (${codeOf(err)})`;
   } finally {
     closeSync(fd);
   }
