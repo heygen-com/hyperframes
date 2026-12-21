@@ -76,7 +76,7 @@ it("ignores embedded PDFs, image requests and a previous attempt", async () => {
   ).resolves.toBeDefined();
 });
 
-it("reads a delayed download response only for the aborted request", async () => {
+it.each([false, true])("checks for supersession during delayed headers (%s)", async (supersede) => {
   const { page, run } = browser();
   const request = { isNavigationRequest: () => true, frame: page.mainFrame, response: () => null };
   Object.assign(page, {
@@ -89,6 +89,7 @@ it("reads a delayed download response only for the aborted request", async () =>
         ok: () => true,
       };
       expect(matches(pdf)).toBe(true);
+      if (supersede) page.emit("request", { ...request, redirectChain: () => [] });
       return pdf;
     },
   });
@@ -97,7 +98,7 @@ it("reads a delayed download response only for the aborted request", async () =>
       page.emit("request", request);
       throw new Error("net::ERR_ABORTED");
     }),
-  ).rejects.toThrow("non-html");
+  ).rejects.toThrow(supersede ? "net::ERR_ABORTED" : "non-html");
 });
 
 it("keeps an abort retryable when another navigation supersedes it", async () => {

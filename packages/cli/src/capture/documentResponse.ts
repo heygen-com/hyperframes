@@ -31,7 +31,7 @@ export async function navigateWebsite(
     result = await navigate();
   } catch (error) {
     const response = !superseded && document && (await abortedResponse(page, document, error));
-    if (response && isFile(response)) onFile();
+    if (!superseded && response && isFile(response)) onFile();
     throw error;
   } finally {
     page.off("request", start);
