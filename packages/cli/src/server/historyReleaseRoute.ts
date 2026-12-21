@@ -11,7 +11,8 @@ export function mountHistoryRelease(app: Hono, release: PreviewHistory["release"
     extra: () => ({}),
     proof: historyReleaseProof,
     act: async (ask) => {
-      const answer = await release(ask);
+      const answer = await release(ask).catch(() => null);
+      if (!answer) return { answer: { outcome: "failed" }, status: 500 };
       const gave = answer.outcome === "released" || answer.outcome === "releasing";
       return { answer, status: gave ? 200 : 409 };
     },

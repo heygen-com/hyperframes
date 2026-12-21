@@ -131,7 +131,7 @@ export interface HistoryListItem extends HistoryEntry {
 
 export type HistoryResult =
   | { ok: true; entry: HistoryEntry | null }
-  | { ok: false; conflict: { files: string[]; newer: string[] } };
+  | { ok: false; conflict: { files: string[]; newer: string[]; writers: HistoryWho[] } };
 
 export type ReleaseBlocker = "turn_open" | "first_copy";
 
@@ -1947,7 +1947,9 @@ class Engine {
     try {
       await writeStep(this, changes);
     } catch (error) {
-      if (error instanceof ChangedMeanwhileError) await this.settle("leave");
+      if (!(error instanceof ChangedMeanwhileError)) throw error;
+      await this.sweep("every", Infinity, "all", "leave");
+      await this.commitOutside();
       throw error;
     }
     const spelled = await this.asSpelledOnDisk(changes);
@@ -1975,8 +1977,19 @@ class Engine {
       }
       throw error;
     }
-    await this.sweep(new Set(), Infinity, "all", "leave");
+    await this.sweep(new Set(), Infinity, "all", "leave").catch((error) => {
+      this.nextSweepReadsAll = true;
+      this.options.onError?.(error);
+    });
     return entry;
+  }
+
+  async recordOutside(path: string, hash: string): Promise<void> {
+    const known = this.tracked.get(path)?.hash ?? null;
+    if (hash === known) return;
+    this.tracked.set(path, { hash, stat: "" });
+    await this.record(path, known, hash, { at: this.now() });
+    await this.commitOutside();
   }
 
   async asSpelledOnDisk(
@@ -2140,11 +2153,14 @@ class Engine {
   conflict(
     entry: HistoryEntry,
     changed: readonly { path: string }[],
-  ): { files: string[]; newer: string[] } {
+  ): { files: string[]; newer: string[]; writers: HistoryWho[] } {
     const paths = new Set(changed.map((file) => file.path));
     const after = this.log.entries.slice(this.log.entries.indexOf(entry) + 1);
     const newer = after.filter((later) => later.files.some((file) => paths.has(file.path)));
-    return { files: [...paths], newer: newer.map((later) => later.id) };
+    const writers = newer
+      .map((later) => later.who)
+      .filter((who, at, all) => all.findIndex((seen) => sameWho(seen, who)) === at);
+    return { files: [...paths], newer: newer.map((later) => later.id), writers };
   }
 
   async restoreNow(point: string, who: HistoryWho, label: string): Promise<HistoryEntry | null> {

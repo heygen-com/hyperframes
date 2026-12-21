@@ -1268,6 +1268,10 @@ The Studio link `preview` prints and opens carries a code, `?hf_key=…`, and th
 preview answers only requests that carry a key. Opening the link trades the
 code for a key the preview makes when it starts. The browser keeps that key in
 a cookie for that port until it closes, and the code leaves the address bar.
+The code leaves the address bar even when the browser already holds the
+cookie: any page opened with a code in its address is sent to the same address
+without it. Studio and the player give a composition only their origin as its
+referrer, never their path or query.
 The cookie counts only on requests from the Studio page itself or on an
 address you open yourself. Studio sends its key with its own requests, and the
 CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints
@@ -2270,6 +2274,17 @@ its own location.
 outbound connections are fenced and every refused probe is reported: history then always opens
 directly, as when no preview is running. `--selection` and `--context` still look for a preview.
 
+A preview that keeps a project's history records its address in the history's lock. `history` reads
+that address first, checks that it is a loopback address of a preview it can prove is the holder,
+and uses it on any port, so a preview started with `--port` outside 3002-3101 is found. When the
+address is missing or cannot be proven, the port probe above runs instead, and a preview on a port
+outside its range is not found: the command opens the history directly. With
+`HYPERFRAMES_NO_PREVIEW_DISCOVERY=1` neither is tried. While a preview that is found keeps
+the history, `begin`, `end`, `undo`, `restore` and `pin` wait 5 seconds for it, write nothing, exit
+2 and name the preview's process as the app that keeps the history; the list, `show` and `peek`
+print the history as last saved. While the preview does not keep it, the command records directly,
+as when no preview is running.
+
 When a file in the entry has changed since, `undo` writes nothing, exits 2 and
 lists the newer entries. Run it again with `--just-this` to put back only that
 entry's files over the newer edits, or `--back-to-before` to go back to before
@@ -2277,6 +2292,11 @@ it, undoing the newer entries too.
 
 When someone else changes one of those files while `undo` or `restore` is writing, the command stops, exits 2
 and puts back the files it had written. The file they changed keeps their version.
+
+`undo --who` undoes a turn's entries one by one. When a later entry stops it, the entries it
+already undid are redone. An entry whose redo is refused, because someone changed its files
+meanwhile, stays undone: the command lists it after the conflict, and `--json` lists it under
+`stillUndone`.
 
 `undo` and `restore` put back only files that Studio itself may write. Package
 and lock files, tool and agent configuration, scripts that Node tooling may run,
@@ -2484,7 +2504,10 @@ the list came in, if it is still the folder you opened then. A folder you open i
 Studio or approve outside files for later is not added that way. The list holds
 the folder itself, not only its path: if you delete or move a listed project, a
 different folder put at its old path is not your own project, even under the
-same name. A project that is not on the list, such as a cloned or
+same name. On a file system that reports no inode number or no creation time
+for a folder, such as some network shares, the CLI cannot tell one folder from
+another, so no project there counts as your own: pass `--include-outside-files`
+each time you render one. A project that is not on the list, such as a cloned or
 unzipped folder, renders without its outside files, and a warning names the ones
 its HTML and CSS point at. If you trust it, render it once with
 `--include-outside-files`: that brings them in and adds the project to the list,

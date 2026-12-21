@@ -11,6 +11,7 @@ export const ownProjectsFile = () => hyperframesConfigDir("own-projects.json");
 
 interface Pin {
   at: string;
+  dev: string;
   ino: string;
   bornNs: string;
 }
@@ -30,6 +31,7 @@ const isWholeNumber = (value: unknown): value is string =>
 const isPin = (value: unknown): value is Pin =>
   isObject(value) &&
   isTimestamp(value.at) &&
+  isWholeNumber(value.dev) &&
   isWholeNumber(value.ino) &&
   isWholeNumber(value.bornNs);
 
@@ -41,7 +43,9 @@ const folderKey = (projectDir: string): string => {
   }
 };
 
+/** A folder as its file system tells it apart: `null` when it gives no inode or no creation time to do that with. */
 interface Folder {
+  dev: bigint;
   ino: bigint;
   bornNs: bigint;
   bornMs: number;
@@ -50,8 +54,14 @@ interface Folder {
 function folderAt(path: string): Folder | null {
   try {
     const stat = statSync(path, { bigint: true });
-    if (!stat.isDirectory()) return null;
-    return { ino: stat.ino, bornNs: stat.birthtimeNs, bornMs: Number(stat.birthtimeMs) };
+    // Some shares report inode 0, and some file systems keep no creation time: neither tells one folder from another.
+    if (!stat.isDirectory() || stat.ino <= 0n || stat.birthtimeNs <= 0n) return null;
+    return {
+      dev: stat.dev,
+      ino: stat.ino,
+      bornNs: stat.birthtimeNs,
+      bornMs: Number(stat.birthtimeMs),
+    };
   } catch {
     return null;
   }
@@ -59,19 +69,21 @@ function folderAt(path: string): Folder | null {
 
 const pinFor = (at: string, folder: Folder): Pin => ({
   at,
+  dev: folder.dev.toString(),
   ino: folder.ino.toString(),
   bornNs: folder.bornNs.toString(),
 });
 
 // A reused inode comes with a later creation time; macOS moves creation time back to an earlier modified time.
+// A different volume mounted at the path has a different device id.
 const isPinnedFolder = (pin: Pin, folder: Folder): boolean =>
-  folder.ino === BigInt(pin.ino) && folder.bornNs <= BigInt(pin.bornNs);
+  folder.dev === BigInt(pin.dev) &&
+  folder.ino === BigInt(pin.ino) &&
+  folder.bornNs <= BigInt(pin.bornNs);
 
-// A creation time of 0 means the file system keeps none, which is no evidence either way.
 const FILE_CLOCK_MAY_LEAD_DATE_MS = 5_000;
 const bornBy = (folder: Folder, time: number): boolean =>
-  Number.isFinite(time) &&
-  (folder.bornMs === 0 || folder.bornMs <= time + FILE_CLOCK_MAY_LEAD_DATE_MS);
+  Number.isFinite(time) && folder.bornMs <= time + FILE_CLOCK_MAY_LEAD_DATE_MS;
 
 const OWN_PROJECTS_RULE_SINCE = Date.parse("2026-12-17T05:53:30Z");
 

@@ -591,7 +591,7 @@ export default defineCommand({
         );
         return;
       }
-      const url = `http://localhost:${background.port}`;
+      const url = previewBaseUrl(background.port);
       const opensBrowser = backgroundPreviewOpens({
         open: openFlag,
         browserPath,
@@ -947,8 +947,6 @@ export function previewViteArgs(port: number | undefined): string[] {
   return ["--host", "127.0.0.1", ...(port === undefined ? [] : ["--port", String(port)])];
 }
 
-// All preview modes bind the same IPv4 loopback so lifecycle probes and handed
-// URLs agree on the reachable server.
 function previewBaseUrl(port: number, host = "127.0.0.1"): string {
   return `http://${host}:${port}`;
 }
@@ -1356,8 +1354,9 @@ export function foregroundPreviewReadyPayload(
   serverUrl: string,
   projectDir: string,
   pid: number | null,
+  linkCode?: string | null,
 ): PreviewLifecyclePayload {
-  const port = Number(new URL(serverUrl).port);
+  const { hostname, port } = new URL(serverUrl);
   return lifecyclePayload(
     "start",
     previewLifecycleSession({
@@ -1365,8 +1364,10 @@ export function foregroundPreviewReadyPayload(
       mode: "foreground",
       projectName,
       projectDir,
-      port,
+      host: hostname === "localhost" ? undefined : hostname,
+      port: Number(port),
       pid,
+      linkCode,
     }),
   );
 }
@@ -1381,6 +1382,7 @@ function previewLifecycleSession(options: {
   host?: string;
   logPath?: string;
   browserOpened?: boolean;
+  linkCode?: string | null;
 }): PreviewLifecycleSession {
   const host = options.host ?? "127.0.0.1";
   const serverUrl = previewBaseUrl(options.port, host);
@@ -1393,7 +1395,7 @@ function previewLifecycleSession(options: {
     port: options.port,
     pid: options.pid,
     serverUrl,
-    studioUrl: studioDeepLink(serverUrl, options.projectName),
+    studioUrl: studioDeepLink(serverUrl, options.projectName, options.linkCode),
     ready: true,
     ...(options.logPath ? { logPath: options.logPath } : {}),
     ...(options.browserOpened === undefined ? {} : { browserOpened: options.browserOpened }),
@@ -1405,9 +1407,10 @@ function openStudioBrowser(
   projectName: string,
   projectDir: string,
   options?: BrowserLaunchOptions,
+  linkCode?: string | null,
 ): void {
   if (options?.noOpen) return;
-  openBrowser(studioDeepLink(url, projectName), {
+  openBrowser(studioDeepLink(url, projectName, linkCode), {
     browserPath: options?.browserPath,
     userDataDir: options?.userDataDir,
     remoteDebuggingPort: options?.remoteDebuggingPort,
@@ -1420,9 +1423,14 @@ function printStudioSummary(
   projectName: string,
   serverUrl: string,
   projectDir: string,
-  opts: { details?: string[]; footer?: string; preview?: "background" | "foreground" } = {},
+  opts: {
+    details?: string[];
+    footer?: string;
+    preview?: "background" | "foreground";
+    linkCode?: string | null;
+  } = {},
 ): void {
-  const urls = studioSummaryUrls(projectName, serverUrl);
+  const urls = studioSummaryUrls(projectName, serverUrl, opts.linkCode);
   console.log();
   console.log(`  ${c.dim("Project")}   ${c.accent(terminalText(projectName))}`);
   console.log(`  ${c.dim("Studio")}    ${c.accent(terminalText(urls.studioUrl))}`);
@@ -1508,6 +1516,8 @@ export function waitForStudioChildClose(
   });
 }
 
+const VITE_STUDIO_LINK_CODE = null;
+
 function attachStudioReadyHandler(
   child: StudioChildProcess,
   spinner: ReturnType<typeof clack.spinner>,
@@ -1531,6 +1541,7 @@ function attachStudioReadyHandler(
           url,
           projectDir,
           publicPreviewPid(server?.pid, child.pid ?? null),
+          VITE_STUDIO_LINK_CODE,
         ),
       );
     } else {
@@ -1538,9 +1549,10 @@ function attachStudioReadyHandler(
       printStudioSummary(projectName, url, projectDir, {
         preview: "foreground",
         footer: "Press Ctrl+C to stop",
+        linkCode: VITE_STUDIO_LINK_CODE,
       });
     }
-    openStudioBrowser(url, projectName, projectDir, options);
+    openStudioBrowser(url, projectName, projectDir, options, VITE_STUDIO_LINK_CODE);
     child.stdout.removeListener("data", handleOutput);
     child.stderr.removeListener("data", handleOutput);
   }
@@ -1774,11 +1786,11 @@ export async function runEmbeddedMode(
   }
 
   if (result.type === "already-running") {
+    const url = previewBaseUrl(result.port);
     // createStudioServer acquires an fs.watch handle before port discovery.
     // Reuse owns no local server, so release that handle before returning or
     // the otherwise-finished CLI process remains alive indefinitely.
     watcher.close();
-    const url = `http://localhost:${result.port}`;
     if (options?.json) {
       const server = await activeServerOnPort(result.port);
       writeLifecycleJson(
@@ -1804,14 +1816,15 @@ export async function runEmbeddedMode(
     return;
   }
 
-  const url = `http://localhost:${result.port}`;
   const clearPortRecord = recordPreviewPort(dir, result.port);
+  const bindHost = process.env.HYPERFRAMES_PREVIEW_HOST?.trim();
   listening =
     originForListeningAddress(
       result.server.address(),
       "http",
-      process.env.HYPERFRAMES_PREVIEW_HOST,
-    ) ?? `http://127.0.0.1:${result.port}`;
+      bindHost?.toLowerCase() === "localhost" ? undefined : bindHost,
+    ) ?? previewBaseUrl(result.port);
+  const url = listening;
   if (options?.json) {
     writeLifecycleJson(foregroundPreviewReadyPayload(pName, url, dir, process.pid));
   } else {

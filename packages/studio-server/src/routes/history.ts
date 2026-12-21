@@ -7,6 +7,7 @@ import {
 import type { Context, Hono } from "hono";
 import type { ResolvedProject, StudioApiAdapter } from "../types.js";
 import { createWriteToken } from "../helpers/fileVersion.js";
+import { searchWithoutStudioKey } from "../helpers/searchWithoutStudioKey.js";
 import {
   MAX_WINDOW_IDLE_MS,
   UNDO_MODES,
@@ -177,7 +178,7 @@ function ownerRoute(c: Context, error: unknown): string | null {
   const owner = new URL(error.url);
   if (owner.protocol !== "http:" || !LOOPBACK.has(owner.hostname)) return null;
   const rest = c.req.path.replace(/^.*?\/projects\/[^/]+\/history/, "");
-  return `${owner.href.replace(/\/$/, "")}${rest}${new URL(c.req.url).search}`;
+  return `${owner.href.replace(/\/$/, "")}${rest}${searchWithoutStudioKey(new URL(c.req.url))}`;
 }
 
 async function ownerProvesItself(owner: URL, signal: AbortSignal): Promise<boolean> {
