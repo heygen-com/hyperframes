@@ -781,6 +781,43 @@ export async function removeDomLayerMask(page: Page, _extraHideIds: string[]): P
   );
 }
 
+const BACKDROP_SHAPE_STYLE_ID = "__hf_backdrop_shape__";
+const BACKDROP_SHAPE_ATTR = "data-hf-backdrop-shape";
+
+/**
+ * Paints element `id` as an opaque border box and nothing else, keeping its transform, radius, clip and opacity: the
+ * region its `backdrop-filter` shows in. Install it over the element's DOM layer mask; it outranks the mask's rules.
+ */
+export async function applyBackdropShapeMask(page: Page, id: string): Promise<void> {
+  await page.evaluate(
+    (args: { id: string; styleId: string; attr: string }) => {
+      const el = window.__hfMediaEl?.(args.id) ?? document.getElementById(args.id);
+      if (!el) return;
+      el.setAttribute(args.attr, "1");
+      const self = `#${CSS.escape(args.id)}[${args.attr}]`;
+      const style = document.createElement("style");
+      style.id = args.styleId;
+      style.textContent =
+        `${self}{background:#000 !important;background-clip:border-box !important;border-color:transparent !important;` +
+        `border-image:none !important;box-shadow:none !important;outline:none !important;color:transparent !important;` +
+        `text-shadow:none !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important}` +
+        `${self} *,${self}::before,${self}::after{visibility:hidden !important}`;
+      document.head.appendChild(style);
+    },
+    { id, styleId: BACKDROP_SHAPE_STYLE_ID, attr: BACKDROP_SHAPE_ATTR },
+  );
+}
+
+export async function removeBackdropShapeMask(page: Page): Promise<void> {
+  await page.evaluate(
+    (args: { styleId: string; attr: string }) => {
+      document.getElementById(args.styleId)?.remove();
+      for (const el of document.querySelectorAll(`[${args.attr}]`)) el.removeAttribute(args.attr);
+    },
+    { styleId: BACKDROP_SHAPE_STYLE_ID, attr: BACKDROP_SHAPE_ATTR },
+  );
+}
+
 /**
  * Pre-create hidden `__render_frame__` sibling `<img>`s for every
  * `video[data-start]` in the page. Idempotent — videos that already

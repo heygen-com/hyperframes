@@ -229,6 +229,8 @@ export {
   captureAlphaPng,
   applyDomLayerMask,
   removeDomLayerMask,
+  applyBackdropShapeMask,
+  removeBackdropShapeMask,
   DOM_LAYER_MASK_STYLE_ID,
   type BeginFrameResult,
 } from "./services/screenshotService.js";
@@ -566,6 +568,23 @@ export {
 } from "./utils/alphaBlit.js";
 
 export { groupIntoLayers, type CompositeLayer } from "./utils/layerCompositor.js";
+
+export {
+  parseCssFilters,
+  cssFilterOpacity,
+  hasCssBlur,
+  filterRgb48leColours,
+  filterRgb48leLayer,
+  blitFilteredLayer,
+  blendRgba8OverRgb48le,
+  filterBackdropUnder,
+  isSupportedBlendMode,
+  SUPPORTED_BLEND_MODES,
+  SUPPORTED_FILTER_FUNCTIONS,
+  type CanvasTransfer,
+  type CssFilterOp,
+  type CssFilterSource,
+} from "./utils/hdrCssEffects.js";
 
 export {
   diffGpuParityFrames,
