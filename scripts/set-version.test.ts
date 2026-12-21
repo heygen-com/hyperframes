@@ -1,3 +1,4 @@
+import { evaluate } from "./check-pr-captures.mjs";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
@@ -8,6 +9,7 @@ import {
   isPrerelease,
   parseReleaseOptions,
   releaseAllowedPaths,
+  releasePrCommand,
   releaseRequiresChangelog,
   splitNulList,
 } from "./set-version.ts";
@@ -174,5 +176,25 @@ describe("changed-path guard", () => {
       findUnexpectedChanges(["packages/core/package.json", "packages/core/src/index.ts"], allowed),
       ["packages/core/src/index.ts"],
     );
+  });
+});
+
+describe("stable release PR command", () => {
+  const files = ["packages/studio/package.json", "packages/player/package.json"];
+  const before = () => '{"version":"1.2.2"}';
+  const after = () => '{"version":"1.2.3"}';
+
+  it("supplies a body accepted by the captures check for version bumps", () => {
+    const command = releasePrCommand("1.2.3", files, before, after);
+    const body = command.match(/--body '([^']+)'/)?.[1] ?? "";
+    assert.ok(evaluate({ body, files: files.map((path) => ({ path })) }).ok, command);
+  });
+
+  it("leaves the body alone for source or other manifest changes", () => {
+    for (const command of [
+      releasePrCommand("1.2.3", [...files, "packages/player/src/player.ts"], before, after),
+      releasePrCommand("1.2.3", files, before, () => '{"version":"1.2.3","main":"new.js"}'),
+    ])
+      assert.doesNotMatch(command, /No visible change/);
   });
 });
