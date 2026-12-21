@@ -214,14 +214,29 @@ function startEdit(start: () => unknown): Promise<unknown> | undefined {
   return register(asEdit(editId, start), editId);
 }
 
+let committingHeldEdits = false;
+
+export function committingStudioPendingEdits(): boolean {
+  return committingHeldEdits;
+}
+
+function dispatchFlush(detail: StudioFlushPendingEditsDetail): void {
+  committingHeldEdits = true;
+  try {
+    window.dispatchEvent(
+      new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
+    );
+  } finally {
+    committingHeldEdits = false;
+  }
+}
+
 let flushedSavesStillWriting: Promise<unknown> | null = null;
 
 function commitOlderDebouncedEdits(): void {
   if (typeof window === "undefined" || adopting) return;
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
-  window.dispatchEvent(
-    new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
-  );
+  dispatchFlush(detail);
   if (!detail.promises.length) return;
   const saves = Promise.allSettled([flushedSavesStillWriting, ...detail.promises]);
   flushedSavesStillWriting = saves;
@@ -372,9 +387,7 @@ export async function flushStudioPendingEdits({
   const counted = insideEdit ? pendingAtCall : idsOf();
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
-  window.dispatchEvent(
-    new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
-  );
+  dispatchFlush(detail);
   for (const edit of [...started, ...detail.promises]) {
     const editId = edit && pendingEdits.get(edit)?.editId;
     if (edit && editId) counted.set(edit, editId);
