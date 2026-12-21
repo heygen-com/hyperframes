@@ -591,7 +591,7 @@ export default defineCommand({
         );
         return;
       }
-      const url = `http://localhost:${background.port}`;
+      const url = previewBaseUrl(background.port);
       const opensBrowser = backgroundPreviewOpens({
         open: openFlag,
         browserPath,
@@ -1773,12 +1773,12 @@ export async function runEmbeddedMode(
     return;
   }
 
+  const url = previewBaseUrl(result.port);
   if (result.type === "already-running") {
     // createStudioServer acquires an fs.watch handle before port discovery.
     // Reuse owns no local server, so release that handle before returning or
     // the otherwise-finished CLI process remains alive indefinitely.
     watcher.close();
-    const url = `http://localhost:${result.port}`;
     if (options?.json) {
       const server = await activeServerOnPort(result.port);
       writeLifecycleJson(
@@ -1804,14 +1804,13 @@ export async function runEmbeddedMode(
     return;
   }
 
-  const url = `http://localhost:${result.port}`;
   const clearPortRecord = recordPreviewPort(dir, result.port);
   listening =
     originForListeningAddress(
       result.server.address(),
       "http",
       process.env.HYPERFRAMES_PREVIEW_HOST,
-    ) ?? `http://127.0.0.1:${result.port}`;
+    ) ?? url;
   if (options?.json) {
     writeLifecycleJson(foregroundPreviewReadyPayload(pName, url, dir, process.pid));
   } else {

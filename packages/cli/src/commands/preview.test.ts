@@ -16,6 +16,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
 import { PreviewServerPortMismatchError } from "../utils/studioSelectionClient.js";
 import { PreviewPortUnavailableError } from "./previewLifecycle.js";
+import * as browser from "../utils/openBrowser.js";
+import * as studioOpened from "../utils/studioOpened.js";
 import * as previewLifecycle from "./previewLifecycle.js";
 import {
   default as previewCommand,
@@ -699,6 +701,36 @@ describe("startup lint", () => {
       lint.worker.mockReset();
       killOrphanedProcesses.mockClear();
     }
+  });
+
+  it("prints and opens Studio on the background preview's IPv4 address", async () => {
+    const dir = tempProject();
+    writeFileSync(join(dir, "index.html"), "<html></html>");
+    vi.spyOn(previewLifecycle, "startBackgroundPreview").mockResolvedValue({
+      type: "reused",
+      port: 43127,
+      pid: 4321,
+      logPath: null,
+    });
+    vi.spyOn(studioOpened, "studioOpenedBefore").mockReturnValue(false);
+    vi.spyOn(studioOpened, "recordStudioOpened").mockImplementation(() => {});
+    lint.worker.mockResolvedValueOnce({ totalErrors: 0, totalWarnings: 0 });
+    const open = vi.spyOn(browser, "openBrowser").mockImplementation(() => {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    try {
+      await runCommand(previewCommand, { rawArgs: [dir, "--background", "--open"] });
+    } finally {
+      lint.worker.mockReset();
+      killOrphanedProcesses.mockClear();
+    }
+
+    const origin = "http://127.0.0.1:43127";
+    const summary = log.mock.calls.map(([line]) => String(line));
+    for (const label of ["Studio", "Server"]) {
+      expect(summary.some((line) => line.includes(label) && line.includes(origin))).toBe(true);
+    }
+    expect(open.mock.calls.map(([url]) => new URL(url).origin)).toEqual([origin]);
   });
 
   it("starts the background preview on the project's full path, however it was typed", async () => {
