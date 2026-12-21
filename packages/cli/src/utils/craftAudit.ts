@@ -164,7 +164,7 @@ function signatureRunEnd(frames: CraftFrame[], first: CraftFrame, index: number)
   return index;
 }
 
-/** Runs of identical liveness signatures longer than 3 s, outside the end card and data-hold. */
+/** Split fixed layouts at pixel changes so a canvas cut preserves the holds on either side. */
 export async function detectDeadStretches(
   frames: CraftFrame[],
   duration: number,
@@ -181,8 +181,6 @@ export async function detectDeadStretches(
     const end = Math.min(frames[index - 1]!.time, endCardStart);
     if (end - first.time <= T.deadStretchSec) continue;
 
-    // A fixed box can still repaint (canvas, SVG paths). Split at pixel changes so
-    // a single cut doesn't hide a real hold on either side.
     const span = frames.slice(from, index).filter((frame) => frame.time <= end);
     const changes = await frameChanges?.(span, T.deadStretchSec / 2);
     let start = first.time;

@@ -1029,8 +1029,6 @@ function markFrameChanges(frames: MotionFrame[], scope: string, changes: Set<num
   }
 }
 
-// Both liveness checks confirm apparent holds against the rendered picture. Keep only one
-// reference capture, even for a long film with no changes in the DOM.
 async function frameChanges(
   driver: CheckAuditDriver,
   frames: readonly { time: number }[],
