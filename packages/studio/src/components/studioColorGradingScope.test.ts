@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { applyColorGradingScopeUpdate } from "./studioColorGradingScope";
 import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
-import { claimIdsSeenByFlush } from "../utils/trackedClaim.testUtils";
+import { claimIdsSeenByFlush, claimSeenByFlushAtStart } from "../utils/trackedClaim.testUtils";
 
 function project(files: Record<string, string>) {
   const showToast = vi.fn();
@@ -65,5 +65,21 @@ describe("applyColorGradingScopeUpdate", () => {
     );
     expect(claimed).toHaveLength(1);
     expect(flushed).toContain(claimed[0]);
+  });
+
+  it("is named by a flush started right after it, which waits for its claim", async () => {
+    const { options } = project({ "index.html": `<video src="a.mp4"></video>` });
+    const { claimed, flushed, flushWaitedForClaim } = await claimSeenByFlushAtStart((recordEdit) =>
+      applyColorGradingScopeUpdate({
+        ...options,
+        recordEdit,
+        waitForPendingDomEditSaves: () => flushStudioPendingEdits().then(() => undefined),
+        scope: "project",
+        value: JSON.stringify({ adjust: { exposure: 0.2 } }),
+      }),
+    );
+    expect(claimed).toHaveLength(1);
+    expect(flushed).toContain(claimed?.[0]);
+    expect(flushWaitedForClaim).toBe(true);
   });
 });

@@ -28,7 +28,11 @@ import { serializeStudioFileMutations } from "../utils/studioFileMutationCoordin
 import { copiedFile, idsInFile, prepareCopy, refuseAddedMarkup } from "../utils/clipboardMarkup";
 import { knownCompositionFile } from "../components/editor/domEditingDom";
 import type { RecordEditInput } from "../utils/studioFileHistory";
-import { openTrackedStudioEdit } from "../utils/studioPendingEdits";
+import {
+  inCapturedStudioEdit,
+  inStudioEdit,
+  openTrackedStudioEdit,
+} from "../utils/studioPendingEdits";
 
 type InPlace = { inPlace?: boolean };
 
@@ -297,11 +301,12 @@ export function useClipboard({
   const copyTimelineSelection = useCallback((): Promise<ClipboardPayload> | null => {
     const selected = getSelectedElements();
     const pid = projectIdRef.current;
+    const read = inCapturedStudioEdit(readClips);
     const found = inPreviewDocument(previewIframeRef.current, (doc) =>
       findSelectedClips(selected, doc),
     );
     const copy = (targets: { elements: TimelineElement[]; lives: Element[] }) => {
-      return readClips(targets, pid).then((clips): ClipboardPayload => {
+      return read(targets, pid).then((clips): ClipboardPayload => {
         showToast(clips.length > 1 ? `Copied ${clips.length} clips` : "Copied clip", "info");
         return {
           kind: "timeline-clip",
@@ -318,13 +323,14 @@ export function useClipboard({
   const copyDomSelection = useCallback(
     (domSelection: DomEditSelection): Promise<ClipboardPayload> | null => {
       const pid = projectIdRef.current;
+      const read = inCapturedStudioEdit(readSaved);
       const found = inPreviewDocument(previewIframeRef.current, (doc) => {
         const live = doc && findElementForSelection(doc, domSelection, activeCompPath);
         return live ?? { refused: "Unable to copy this element." };
       });
       const copy = async (live: Element): Promise<ClipboardPayload> => {
         const sourceFile = copiedFile(domSelection.sourceFile, activeCompPath);
-        const content = await readSaved(sourceFile, pid);
+        const content = await read(sourceFile, pid);
         showToast("Copied element", "info");
         return {
           kind: "dom-element",
@@ -368,40 +374,40 @@ export function useClipboard({
   // Two independent paste modes (timeline clip vs DOM element) behind one guarded save.
   // fallow-ignore-next-line complexity
   const handlePaste = useCallback(
-    async (options?: InPlace) => {
-      const payload = await clipboardRef.current;
-      if (!payload) {
-        showToast("Nothing to paste.", "info");
-        return;
-      }
-      const pid = projectIdRef.current;
-      if (!pid) return;
+    (options?: InPlace) =>
+      openTrackedStudioEdit(async (editIds) => {
+        const payload = await clipboardRef.current;
+        if (!payload) {
+          showToast("Nothing to paste.", "info");
+          return;
+        }
+        const pid = projectIdRef.current;
+        if (!pid) return;
 
-      const targetPath = activeCompPath || "index.html";
-      try {
-        let pastedIds: string[] = [];
-        const fromThisFile = payload.sourceFile === targetPath && payload.projectId === pid;
-        const writeTo = payload.projectId === pid ? targetPath : null;
-        const paste = (originalContent: string) => {
-          if (payload.kind !== "timeline-clip")
-            return pasteElementHtml(originalContent, payload, fromThisFile, writeTo);
-          const { currentTime, elements } = usePlayerStore.getState();
-          const pasted = pasteTimelineClips(
-            originalContent,
-            payload.clips,
-            pasteStart(payload, targetPath, currentTime, options),
-            elements,
-            fromThisFile,
-            writeTo,
-          );
-          pastedIds = pasted.ids;
-          return pasted.content;
-        };
+        const targetPath = activeCompPath || "index.html";
+        try {
+          let pastedIds: string[] = [];
+          const fromThisFile = payload.sourceFile === targetPath && payload.projectId === pid;
+          const writeTo = payload.projectId === pid ? targetPath : null;
+          const paste = (originalContent: string) => {
+            if (payload.kind !== "timeline-clip")
+              return pasteElementHtml(originalContent, payload, fromThisFile, writeTo);
+            const { currentTime, elements } = usePlayerStore.getState();
+            const pasted = pasteTimelineClips(
+              originalContent,
+              payload.clips,
+              pasteStart(payload, targetPath, currentTime, options),
+              elements,
+              fromThisFile,
+              writeTo,
+            );
+            pastedIds = pasted.ids;
+            return pasted.content;
+          };
 
-        const { label, toast } = pasteWords(payload);
+          const { label, toast } = pasteWords(payload);
 
-        await openTrackedStudioEdit((editIds) =>
-          saveProjectFilesWithHistory({
+          await saveProjectFilesWithHistory({
             projectId: pid,
             label,
             files: { [targetPath]: paste },
@@ -409,73 +415,69 @@ export function useClipboard({
             writeFile: writeProjectFile,
             recordEdit,
             editIds,
-          }),
-        );
+          });
 
-        // CapCut: the pasted clip(s) become the selection; the playhead does not
-        // move. reloadPreview is a bare refresh-key bump with no selection
-        // snapshot of its own; calling setSelection before it is what makes the
-        // post-reload store state land on the pasted ids instead of stale ones.
-        if (pastedIds.length > 0) {
-          usePlayerStore.getState().setSelection(pastedIds.map((id) => elementKey(id, targetPath)));
+          // Select before the reload, so the reloaded store lands on the pasted ids.
+          if (pastedIds.length > 0) {
+            usePlayerStore
+              .getState()
+              .setSelection(pastedIds.map((id) => elementKey(id, targetPath)));
+          }
+          reloadPreview();
+          showToast(toast, "info");
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Failed to paste";
+          showToast(message);
         }
-        reloadPreview();
-        showToast(toast, "info");
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to paste";
-        showToast(message);
-      }
-    },
+      }),
     [activeCompPath, recordEdit, reloadPreview, showToast, writeProjectFile],
   );
 
-  // Duplicates the selection right after it, or with `inPlace` at its own time on a track of its own,
-  // without touching the clipboard — a pending copy must survive a Cmd+D. Shares
-  // pasteTimelineClips with handlePaste; only the anchor and clip source differ (the
-  // selection's end or start here, the playhead or the copy's own time there).
+  // Leaves the clipboard alone, so a pending copy survives a Cmd+D.
   const handleDuplicate = useCallback(
-    async (options?: InPlace): Promise<boolean> => {
-      const selected = getSelectedElements();
-      const pid = projectIdRef.current;
-      const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
-        findSelectedClips(selected, doc),
-      );
-      const targets = foundOrToast(found, showToast);
-      if (!targets || !pid || projectIdRef.current !== pid) return false;
+    (options?: InPlace): Promise<boolean> =>
+      openTrackedStudioEdit(async (editIds) => {
+        const selected = getSelectedElements();
+        const pid = projectIdRef.current;
+        const read = inCapturedStudioEdit(readClips);
+        const found = await inPreviewDocument(previewIframeRef.current, (doc) =>
+          findSelectedClips(selected, doc),
+        );
+        const targets = foundOrToast(found, showToast);
+        if (!targets || !pid || projectIdRef.current !== pid) return false;
 
-      const { elements } = targets;
-      const pathOf = (el: TimelineElement) => knownCompositionFile(el.sourceFile, activeCompPath);
-      // The copy lands in targetPath's own clock, so anchor and lane check are local to it.
-      const anchorTime = toAuthoredStart(
-        elements[0]!,
-        options?.inPlace
-          ? Math.min(...elements.map((el) => el.start))
-          : Math.max(...elements.map((el) => el.start + el.duration)),
-      );
+        const { elements } = targets;
+        const pathOf = (el: TimelineElement) => knownCompositionFile(el.sourceFile, activeCompPath);
+        // The copy lands in targetPath's own clock, so anchor and lane check are local to it.
+        const anchorTime = toAuthoredStart(
+          elements[0]!,
+          options?.inPlace
+            ? Math.min(...elements.map((el) => el.start))
+            : Math.max(...elements.map((el) => el.start + el.duration)),
+        );
 
-      try {
-        const clips = await readClips(targets, pid);
-        const targetPath = copiedFile(elements[0]!.sourceFile, activeCompPath);
-        let ids: string[] = [];
-        const duplicate = (originalContent: string) => {
-          const liveElements = usePlayerStore
-            .getState()
-            .elements.filter((el) => pathOf(el) === targetPath)
-            .map((el) => ({ ...el, start: toAuthoredStart(el, el.start) }));
-          const pasted = pasteTimelineClips(
-            originalContent,
-            clips,
-            anchorTime,
-            liveElements,
-            true,
-            targetPath,
-          );
-          ids = pasted.ids;
-          return pasted.content;
-        };
+        try {
+          const clips = await read(targets, pid);
+          const targetPath = copiedFile(elements[0]!.sourceFile, activeCompPath);
+          let ids: string[] = [];
+          const duplicate = (originalContent: string) => {
+            const liveElements = usePlayerStore
+              .getState()
+              .elements.filter((el) => pathOf(el) === targetPath)
+              .map((el) => ({ ...el, start: toAuthoredStart(el, el.start) }));
+            const pasted = pasteTimelineClips(
+              originalContent,
+              clips,
+              anchorTime,
+              liveElements,
+              true,
+              targetPath,
+            );
+            ids = pasted.ids;
+            return pasted.content;
+          };
 
-        await openTrackedStudioEdit((editIds) =>
-          saveProjectFilesWithHistory({
+          await saveProjectFilesWithHistory({
             projectId: pid,
             label: clipLabel("Duplicate", clips.length),
             files: { [targetPath]: duplicate },
@@ -483,25 +485,21 @@ export function useClipboard({
             writeFile: writeProjectFile,
             recordEdit,
             editIds,
-          }),
-        );
+          });
 
-        // The duplicate becomes the selection, mirroring CapCut's own paste
-        // convention — there is no CapCut Duplicate to match directly (Cmd+D is
-        // a no-op there); this is our own choice for consistency with paste.
-        // Select before reloading, same reason as handlePaste above.
-        if (ids.length > 0) {
-          usePlayerStore.getState().setSelection(ids.map((id) => elementKey(id, targetPath)));
+          // The duplicate becomes the selection, as a paste does.
+          if (ids.length > 0) {
+            usePlayerStore.getState().setSelection(ids.map((id) => elementKey(id, targetPath)));
+          }
+          reloadPreview();
+          showToast(clipToast("Duplicated", clips.length), "info");
+          return true;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : "Failed to duplicate";
+          showToast(message);
+          return false;
         }
-        reloadPreview();
-        showToast(clipToast("Duplicated", clips.length), "info");
-        return true;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : "Failed to duplicate";
-        showToast(message);
-        return false;
-      }
-    },
+      }),
     [
       activeCompPath,
       findSelectedClips,
@@ -514,32 +512,34 @@ export function useClipboard({
     ],
   );
 
-  const handleCut = useCallback(async (): Promise<boolean> => {
-    const selected = getSelectedElements();
-    const domSelection = domEditSelectionRef.current;
-    const pid = projectIdRef.current;
-    const copied = copyToClipboard();
-    if (!copied || !(await copied) || projectIdRef.current !== pid) return false;
+  const handleCut = useCallback(
+    (): Promise<boolean> =>
+      openTrackedStudioEdit(async (editIds) => {
+        const selected = getSelectedElements();
+        const domSelection = domEditSelectionRef.current;
+        const pid = projectIdRef.current;
+        const copied = copyToClipboard();
+        if (!copied || !(await copied) || projectIdRef.current !== pid) return false;
 
-    if (selected.length > 0) {
-      // One call for the whole selection, not one per element: the batched
-      // delete writes and records history once, so a multi-clip Cmd+X undoes
-      // in a single Cmd+Z instead of needing one per clip.
-      await handleTimelineElementsDelete(selected);
-      return true;
-    }
+        if (selected.length > 0) {
+          // One batched delete, so a multi-clip Cmd+X is one undo step.
+          await inStudioEdit(editIds, () => handleTimelineElementsDelete(selected));
+          return true;
+        }
 
-    if (domSelection) {
-      await handleDomEditElementDelete(domSelection);
-      return true;
-    }
-    return true;
-  }, [
-    copyToClipboard,
-    domEditSelectionRef,
-    handleTimelineElementsDelete,
-    handleDomEditElementDelete,
-  ]);
+        if (domSelection) {
+          await inStudioEdit(editIds, () => handleDomEditElementDelete(domSelection));
+          return true;
+        }
+        return true;
+      }),
+    [
+      copyToClipboard,
+      domEditSelectionRef,
+      handleTimelineElementsDelete,
+      handleDomEditElementDelete,
+    ],
+  );
 
   const canPaste = useCallback(() => clipboardRef.current !== null, []);
 

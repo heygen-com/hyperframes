@@ -78,10 +78,6 @@ export function inCapturedStudioEdit<Args extends unknown[], R>(
   return (...args) => (editIds ? runInEdit(editIds[0], () => run(...args)) : run(...args));
 }
 
-export function newStudioEditIds(): StudioEditIds {
-  return [generateId()];
-}
-
 export function inStudioEdit<T>(editIds: StudioEditIds, run: () => T): T {
   return asEdit(editIds[0], run);
 }
@@ -352,14 +348,17 @@ export function settleOnDrain(settle: () => unknown): () => void {
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
+  // A flush started inside an edit is part of it, so it does not wait for that edit.
+  const own = editing;
+  const others = () => [...pendingEdits].filter(([, edit]) => edit.editId !== own);
   const active = focusedField();
-  if (active) startEdit(() => void active.blur());
-  const editIds = new Set([...pendingEdits.values()].map((edit) => edit.editId));
   if (active) {
+    startEdit(() => void active.blur());
     // ponytail: keep blur commits, then cross one task so effects the blur runs can add their listener.
     await Promise.resolve();
     await waitForPostBlurEffects();
   }
+  const editIds = new Set(others().map(([, edit]) => edit.editId));
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   window.dispatchEvent(
@@ -369,8 +368,11 @@ export async function flushStudioPendingEdits({
     const editId = edit && pendingEdits.get(edit)?.editId;
     if (editId) editIds.add(editId);
   }
-  const current = onlyCurrent ? new Set(pendingEdits.keys()) : null;
-  const waiting = () => [...pendingEdits.keys()].filter((edit) => !current || current.has(edit));
+  const current = onlyCurrent ? new Set(others().map(([promise]) => promise)) : null;
+  const waiting = () =>
+    others()
+      .map(([promise]) => promise)
+      .filter((promise) => !current || current.has(promise));
   let conflict: StudioFileConflictError | undefined;
   let firstFailure: PromiseRejectedResult | undefined;
   while (detail.promises.length > 0 || waiting().length > 0) {

@@ -178,3 +178,53 @@ describe("the ids a flush returns", () => {
     expect(editIds).not.toContain(laterId[0]);
   });
 });
+
+describe("a flush that crosses a focused field's blur", () => {
+  it("names an edit the blur's follow-up work begins while the flush waits for it", async () => {
+    const field = document.createElement("input");
+    document.body.append(field);
+    field.focus();
+    let begun: string[] = [];
+    let save!: () => void;
+    field.addEventListener("blur", () => {
+      void Promise.resolve().then(() =>
+        trackedStudioEdit(() => {
+          begun = currentStudioEditIds() ?? [];
+          return new Promise<void>((resolve) => (save = resolve));
+        })(),
+      );
+    });
+    vi.useFakeTimers();
+    const flushing = flushStudioPendingEdits();
+    await vi.advanceTimersByTimeAsync(0);
+    save();
+    const { editIds } = await flushing;
+    vi.useRealTimers();
+    field.remove();
+    expect(begun).toHaveLength(1);
+    expect(editIds).toContain(begun[0]);
+  });
+});
+
+describe("a flush started inside an edit", () => {
+  it("ends without waiting for that edit or naming it, while an older edit is still saving", async () => {
+    vi.useFakeTimers();
+    const order: string[] = [];
+    let release!: () => void;
+    let inner!: ReturnType<typeof flushStudioPendingEdits>;
+    let opened: string[] = [];
+    void trackedStudioEdit(() => new Promise<void>((resolve) => setTimeout(resolve, 5)))();
+    const outer = openStudioEdit((editIds) => {
+      opened = editIds;
+      inner = flushStudioPendingEdits();
+      return new Promise<void>((resolve) => (release = resolve));
+    });
+    const innerIds = inner.then(({ editIds }) => (order.push("flush"), editIds));
+    setTimeout(() => (order.push("edit saved"), release()), 10);
+    await vi.advanceTimersByTimeAsync(10);
+    await outer;
+    vi.useRealTimers();
+    expect(order).toEqual(["flush", "edit saved"]);
+    expect(await innerIds).not.toContain(opened[0]);
+  });
+});
