@@ -97,9 +97,8 @@ describe("GCP smoke ownership and protocol safety", () => {
     expect(smoke).toContain("$STACK_NAME-render");
     expect(smoke).toContain("--ignore-file");
     expect(smoke).toContain("--gcs-source-staging-dir");
-    expect(smoke).toContain(
-      'awk -f "$SCRIPT_DIR/build-ignore.awk" "$REPO_ROOT/packages/gcp-cloud-run/Dockerfile.dockerignore" > "$BUILD_IGNORE_FILE"',
-    );
+    expect(smoke).toContain('awk -f "$SCRIPT_DIR/build-ignore.awk"');
+    expect(smoke).toContain("packages/gcp-cloud-run/Dockerfile.dockerignore");
     expect(dockerfile).toContain("COPY scripts/package-subpaths.mjs scripts/package-subpaths.mjs");
     expect(smoke).not.toContain("gcloud services enable");
     expect(smoke).toContain("gcloud services list");

@@ -1,6 +1,6 @@
 # gcloud must descend through each parent before it can include a nested file.
 { sub(/\r$/, "") }
-/^#/ || /^[[:space:]]*$/ { next }
+/^#/ || /^[ \t]*$/ { next }
 !started && $0 == "*" { started = 1; print "**"; next }
 !started || !/^![a-zA-Z0-9_@.-]+(\/[a-zA-Z0-9_@.-]+)*\/?$/ || /(^!|\/)\.\.?($|\/)/ {
   print "Invalid image allowlist entry at line " NR > "/dev/stderr"
