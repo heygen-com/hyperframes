@@ -12,7 +12,7 @@ import {
   type PresenterMediaMessage,
 } from "./slideshowPresenter";
 import { OwnedMediaRegistry } from "./owned-media-registry";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { mediaElementTime, playInPage } from "@hyperframes/core/runtime/media-clock";
 
 interface Hotspot {
   id: string;
@@ -819,8 +819,7 @@ export class HyperframesSlideshow extends HTMLElement {
     this.syncRemoteMediaState(el, msg, true);
     el.muted = true;
     try {
-      void el
-        .play()
+      void playInPage(el)
         .then(() => {
           this.blockedAudienceMedia.delete(msg.key);
           this.hideAudienceMediaUnlockIfClear();
@@ -1263,8 +1262,8 @@ export class HyperframesSlideshow extends HTMLElement {
   private findSceneVideo(safeId: string): HTMLVideoElement | null {
     for (const player of this.mediaPlayerElements()) {
       const doc = this.playerFrameDocument(player);
-      const video = doc?.querySelector(`[data-composition-id="${safeId}"] video`) ?? null;
-      if (video instanceof HTMLVideoElement) return video;
+      const video = doc?.querySelector<HTMLVideoElement>(`[data-composition-id="${safeId}"] video`);
+      if (video) return video;
     }
     return null;
   }
@@ -1275,7 +1274,7 @@ export class HyperframesSlideshow extends HTMLElement {
     if (!video) return false;
     if (!state.started) {
       state.started = true;
-      video.muted = this._muted || video.defaultMuted;
+      if (this._muted || video.defaultMuted) video.muted = true;
       try {
         video.currentTime = 0;
       } catch {
@@ -1286,11 +1285,11 @@ export class HyperframesSlideshow extends HTMLElement {
     state.lastTime = video.currentTime;
     if (advancing) return ++state.advancingTicks >= 2; // confirmed playing — stop polling
     state.advancingTicks = 0;
-    void video.play().catch((err: unknown) => {
+    void playInPage(video).catch((err: unknown) => {
       // Expected during the poll: AbortError (a timeline-sync seek interrupts
       // the play) and NotAllowedError (autoplay gated on a user gesture). Surface
       // anything else once — a real failure (bad src, decode) shouldn't be silent.
-      const name = err instanceof DOMException ? err.name : "";
+      const name = (err as { name?: unknown } | null)?.name;
       if (name !== "AbortError" && name !== "NotAllowedError" && !state.warned) {
         state.warned = true;
         console.warn("[hyperframes-slideshow] autoplay play() failed:", err);

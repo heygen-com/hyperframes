@@ -13,6 +13,7 @@ import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { HLS_MASTER_PLAYLIST, HLS_VIDEO_PLAYLIST, renameWithRetry } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { extractMediaMetadata } from "../../utils/ffprobe.js";
+import { findMissingFrame, type MissingFrame } from "./missingFrame.js";
 import type { RenderOutputFormat } from "./renderFormat.js";
 import { TRANSACTION_BACKUP, createOwnedRenderDir } from "./renderDirOwner.js";
 
@@ -338,17 +339,19 @@ export class ArtifactTransaction {
     this.durationProbe = durationProbe;
   }
 
+  /** Throws for an artifact that must not be published. A video one frame short passes: resolves to the lost frame. */
   async validate(
     expected?: ArtifactValidationExpectation,
     options?: { signal?: AbortSignal },
-  ): Promise<void> {
+  ): Promise<MissingFrame | undefined> {
     if (this.kind === "file") {
       assertReadableNonEmptyFile(this.stagingPath);
-      if (expected) await this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
-      return;
+      if (!expected) return undefined;
+      return this.assertArtifactDuration(expected, this.stagingPath, options?.signal);
     }
     const files = this.assertReadableNonEmptyDirectory();
     if (expected) await this.assertDirectoryExpectation(expected, files, options?.signal);
+    return undefined;
   }
 
   private assertReadableNonEmptyDirectory(): string[] {
@@ -417,9 +420,9 @@ export class ArtifactTransaction {
     expected: ArtifactValidationExpectation,
     probePath: string = this.stagingPath,
     signal?: AbortSignal,
-  ): Promise<void> {
+  ): Promise<MissingFrame | undefined> {
     const expectedSeconds = expected.expectedDurationSeconds;
-    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return;
+    if (!Number.isFinite(expectedSeconds) || expectedSeconds <= 0) return undefined;
 
     const probed = await this.runDurationProbe(probePath, signal);
     assertUsableProbedDuration(probed.durationSeconds, expectedSeconds, probePath);
@@ -450,6 +453,9 @@ export class ArtifactTransaction {
       assertFrameCountWithinTolerance(expected.expectedFrames, probed.frames, probePath);
     }
     assertSizeMatches(expected, probed, probePath);
+    const { expectedFrames, fps } = expected;
+    if (!expectedFrames || !fps || probed.frames !== expectedFrames - 1) return undefined;
+    return findMissingFrame(probePath, expectedFrames, fps, signal);
   }
 
   private async runDurationProbe(

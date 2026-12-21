@@ -749,6 +749,24 @@ describe("scanProjectMediaCodecMap", () => {
     expect(map["/assets/my clip.mp4"]).toBeUndefined();
   });
 
+  it("finds a template video beside its composition when there is no root copy", async () => {
+    const project = tmpProject();
+    mkdirSync(join(project, "compositions"));
+    const clip = join(project, "compositions", "clip.mp4");
+    writeFileSync(clip, "fake video bytes");
+    const map = await scanProjectMediaCodecMap(
+      project,
+      [
+        {
+          html: `<template>${videoHtml("clip.mp4?v={{version}}")}</template>`,
+          compSrcPath: "compositions/a.html",
+        },
+      ],
+      { runner: makeRunner({ [clip]: "hevc" }) },
+    );
+    expect(map["/compositions/clip.mp4"]?.browserHostile).toBe(true);
+  });
+
   it("rewrites a sub-composition's ../-traversing src via compSrcPath before resolving (rewriteAssetPath)", async () => {
     const project = tmpProject();
     mkdirSync(join(project, "assets"), { recursive: true });

@@ -14,7 +14,13 @@ import {
   projectPathSegments,
 } from "@hyperframes/core/safe-path";
 import { registryRoot } from "../registry/publication.js";
-import { recordFolder, writeRecord } from "./projectRecords.js";
+import {
+  readRecord as readProjectRecord,
+  recordFolder,
+  recordKindSteps,
+  removeRecord,
+  writeRecord,
+} from "./projectRecords.js";
 import { lstatIfAny, runSteps, step, type Steps } from "./fsSteps.js";
 import { isHeldError } from "./renderLockOwners.js";
 import { walkBudget } from "./walkBudget.js";
@@ -386,6 +392,33 @@ export function recordReceivedFiles(root: string, paths: string[]): string[] {
   return added;
 }
 
+const UNSETTLED_RECORD = "received-files.unsettled.json";
+
+export function unsettledReceived(projectDir: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(
+      readProjectRecord(registryRoot(projectDir), UNSETTLED_RECORD, 1024 * 1024) || "{}",
+    );
+    const files = (parsed as { files?: unknown }).files;
+    return Array.isArray(files) ? files.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function markReceivedUnsettled(projectDir: string, paths: string[]): void {
+  const fromProject = paths.map((path) => relative(resolve(projectDir), path));
+  const files = [...new Set([...unsettledReceived(projectDir), ...fromProject])].sort();
+  writeRecord(registryRoot(projectDir), UNSETTLED_RECORD, `${JSON.stringify({ files })}\n`);
+}
+
+export const settleReceived = (projectDir: string): void =>
+  void removeRecord(registryRoot(projectDir), UNSETTLED_RECORD);
+
+function* unsettledSteps(projectDir: string): Steps<boolean> {
+  return (yield* recordKindSteps(registryRoot(projectDir), UNSETTLED_RECORD)) !== "absent";
+}
+
 export function forgetReceivedFiles(root: string, paths: string[]): void {
   if (paths.length === 0) return;
   changeReceivedRecord(root, (files) => paths.map((path) => files.delete(path)).some(Boolean));
@@ -602,6 +635,7 @@ function holdsReceivedContent(projectDir: string, hashes: Set<string>) {
 }
 
 export function receivedFiles(projectDir: string): ReceivedFiles {
+  if (runSteps(unsettledSteps(projectDir))) return () => true;
   const records = receivedRecords(projectDir);
   if (records === null) return Object.assign(() => true, { unchecked: true });
   if (records.some((record) => !Array.isArray(record.listed))) return () => true;
@@ -651,6 +685,12 @@ export type ReceivedRecordStatus =
   | null;
 
 export function* receivedRecordStatusSteps(projectDir: string): Steps<ReceivedRecordStatus> {
+  if (yield* unsettledSteps(projectDir))
+    return {
+      path: join(registryRoot(projectDir), ".hyperframes", UNSETTLED_RECORD),
+      listed: null,
+      hashes: [],
+    };
   const records = yield* receivedRecordsSteps(projectDir);
   if (records === null) return "unchecked";
   const [nearest] = records;

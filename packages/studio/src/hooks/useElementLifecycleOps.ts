@@ -1,5 +1,5 @@
 import { buildProjectApiPath } from "../utils/projectRouting";
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { usePlayerStore } from "../player";
 import {
   readProjectFileContent,
@@ -33,6 +33,11 @@ import { cutoverCommittedOrThrow, type CutoverResult } from "../utils/sdkCutover
 import { studioWriteHeaders } from "../utils/studioFileVersion";
 import { studioApiFetch } from "../utils/studioApiFetch";
 import { deletedNotice } from "../utils/studioHelpers";
+import {
+  inCapturedStudioEdit,
+  openingStudioEdit,
+  type StudioEditIds,
+} from "../utils/studioPendingEdits";
 
 interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
   /** Route delete through SDK when session resolves the hf-id. */
@@ -40,6 +45,7 @@ interface UseElementLifecycleOpsParams extends DomEditCommitBaseParams {
     hfId: string,
     originalContent: string,
     targetPath: string,
+    editIds: StudioEditIds,
   ) => Promise<CutoverResult>;
   /** Resolver-shadow tripwire for the reordered targets (telemetry-only, decoupled from cutover). */
   onReorderShadow?: (targets: string[]) => void;
@@ -95,9 +101,12 @@ export function useElementLifecycleOps({
   onElementDeleted,
 }: UseElementLifecycleOpsParams) {
   // fallow-ignore-next-line complexity
-  const handleDomEditElementsDelete = useCallback(
+  const handleDomEditElementsDeleteInEdit = useCallback(
     // fallow-ignore-next-line complexity
-    async (selections: DomEditSelection[]): Promise<DomEditCommitOutcome> => {
+    async (
+      editIds: StudioEditIds,
+      selections: DomEditSelection[],
+    ): Promise<DomEditCommitOutcome> => {
       const pid = projectIdRef.current;
       if (!pid) return domEditCommitDeclined("no-project");
       const [selection] = selections;
@@ -137,7 +146,7 @@ export function useElementLifecycleOps({
           for (const hfId of hfIds) {
             // The SDK owns the document it edits, so every member is removed
             // against the same starting content rather than a threaded copy.
-            const handled = await onTrySdkDelete(hfId, originalContent, targetPath);
+            const handled = await onTrySdkDelete(hfId, originalContent, targetPath, editIds);
             if (!cutoverCommittedOrThrow(handled)) {
               allHandled = false;
               break;
@@ -161,6 +170,7 @@ export function useElementLifecycleOps({
           label: "Delete element",
           writeFile: writeProjectFile,
           recordEdit: editHistory.recordEdit,
+          editIds,
           rewrite: async (originalContent) => {
             const removeResponse = await studioApiFetch(
               buildProjectApiPath(
@@ -230,6 +240,10 @@ export function useElementLifecycleOps({
       writeProjectFile,
     ],
   );
+  const handleDomEditElementsDelete = useMemo(
+    () => openingStudioEdit(handleDomEditElementsDeleteInEdit),
+    [handleDomEditElementsDeleteInEdit],
+  );
 
   // Z-index reorder folds patches by source file, then sends one aggregate cross-file
   // patch-element-batches request. The server refuses the whole gesture on any unmatched
@@ -250,6 +264,7 @@ export function useElementLifecycleOps({
       actionKind?: string,
     ) => {
       if (entries.length === 0) return Promise.resolve();
+      const commitBatches = inCapturedStudioEdit(commitDomEditPatchBatches);
       // One async owner must bracket reveal tokens, optimistic DOM/store state,
       // atomic persistence, rollback, and the final persistence-count release.
       // Splitting those phases would make transaction ownership less explicit.
@@ -384,7 +399,7 @@ export function useElementLifecycleOps({
               ? Promise.all(sealedEdits.map((edit) => edit.drawn)).then((all) => all.every(Boolean))
               : null;
             const result = await afterSealedDraw(drawn && { drawn }, (allDrawn) =>
-              commitDomEditPatchBatches(batches, {
+              commitBatches(batches, {
                 label: "Reorder layers",
                 coalesceKey,
                 // Unbounded: each key is unique per gesture, and one gesture's records sit a

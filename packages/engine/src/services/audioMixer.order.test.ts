@@ -10,12 +10,10 @@ vi.mock("../utils/runFfmpeg.js", async (importOriginal) => ({
   runFfmpeg: runFfmpegMock,
 }));
 
-// Enough cores that every preparation starts at once, so they can finish in reverse.
-vi.mock("node:os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("node:os")>()),
-  availableParallelism: () => 16,
-  cpus: () =>
-    Array.from({ length: 16 }, () => ({}) as ReturnType<typeof import("node:os").cpus>[number]),
+// All four preparations must enter the pool before any can finish, even on a CPU-limited host.
+vi.mock("./systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemMemory.js")>()),
+  usableCpuCount: () => 8,
 }));
 
 // The AAC encode is aacEncode.test.ts's subject; here the mix only has to hand it the float sum.

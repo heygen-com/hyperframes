@@ -343,3 +343,28 @@ it("gives the native-only held picture the look of its video layer", async () =>
   delete window.__HF_MEDIA_SOURCE_FACTS__;
   vi.unstubAllGlobals();
 });
+
+it("retries a prior iOS seek that started while the frame provider was preparing", async () => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue("iPhone");
+  const { job, video, native, pending, commit } = fixture();
+  let seeking = false;
+  Object.defineProperties(video, {
+    seeking: { get: () => seeking },
+    readyState: { get: () => (seeking ? 1 : 4) },
+  });
+  const done = job.seek(2);
+  video.currentTime = 5;
+  seeking = true;
+  pending[0]!.resolve(null);
+  await Promise.resolve();
+  expect(native).toHaveBeenCalledTimes(1);
+  video.dispatchEvent(new Event("seeked"));
+  expect(native).toHaveBeenCalledTimes(1);
+  seeking = false;
+  video.dispatchEvent(new Event("seeked"));
+  expect(native).toHaveBeenCalledTimes(2);
+  video.currentTime = 2;
+  video.dispatchEvent(new Event("seeked"));
+  await done;
+  expect(commit).toHaveBeenCalledWith(2);
+});

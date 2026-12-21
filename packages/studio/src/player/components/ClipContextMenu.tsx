@@ -2,6 +2,7 @@ import { memo, useLayoutEffect, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { usePlayerStore, type TimelineElement } from "../store/playerStore";
 import { canSplitElement } from "../../utils/timelineElementSplit";
+import { getTimelineEditCapabilities, UNADDRESSABLE_CLIP } from "./timelineEditCapabilities";
 import { useContextMenuDismiss } from "../../hooks/useContextMenuDismiss";
 import { useMenuKeyboardNav } from "./menuKeyboardNav";
 import type { TimelineClipMenuItem } from "./TimelineTypes";
@@ -110,6 +111,7 @@ export const ClipContextMenu = memo(function ClipContextMenu({
       : 1;
   });
 
+  const canDelete = getTimelineEditCapabilities(element).canWrite;
   const isSplittable = canSplitElement(element) && ["video", "audio", "img"].includes(element.tag);
   const canSplit =
     isSplittable && currentTime > element.start && currentTime < element.start + element.duration;
@@ -251,7 +253,13 @@ export const ClipContextMenu = memo(function ClipContextMenu({
         <button
           type="button"
           role="menuitem"
-          className="w-full flex items-center justify-between px-3 py-1.5 text-xs text-danger-ink hover:bg-neutral-800 focus-visible:bg-neutral-800 outline-hidden cursor-pointer text-left"
+          className={`w-full flex items-center justify-between px-3 py-1.5 text-xs text-left outline-hidden focus-visible:bg-neutral-800 ${
+            canDelete
+              ? "text-danger-ink hover:bg-neutral-800 cursor-pointer"
+              : "text-neutral-600 cursor-not-allowed"
+          }`}
+          disabled={!canDelete}
+          title={canDelete ? undefined : UNADDRESSABLE_CLIP}
           onClick={() => {
             onDelete(element);
             onClose();
