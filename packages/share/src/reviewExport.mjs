@@ -54,7 +54,14 @@ import { versionSentence } from "./reviewVersionSentences.mjs";
  * @typedef {VersionHooks & { projectPath: string, title: string, client: ReviewClient, put?: typeof putFile,
  *   sleep?: (ms: number) => Promise<void>, probe?: (file: string) => Promise<VideoFacts | null>, now?: () => number,
  *   projectId?: string | null, filesForExport?: FilesForRender, fromReview?: FromReview | null,
- *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean }} VersionRequest */
+ *   allowPending?: boolean, requireSource?: boolean, omitSource?: boolean,
+ *   extendExportBody?: ExtendExportBody | null }} VersionRequest */
+
+/** `extendExportBody`: called once, when a new create body is built, with a copy of it. The fields it returns are
+ * stored in the pending body and so are resent unchanged on every retry, which never calls it again. Fields the
+ * body already has are kept as they are, and a throw fails the export before anything is stored or sent.
+ * @typedef {(body: ExportRequest, context: { projectPath: string, projectId: string }) =>
+ *   Promise<Record<string, unknown> | null | undefined> | Record<string, unknown> | null | undefined} ExtendExportBody */
 
 /** The snapshot of `rendered`, the project as the export was rendered; null when the folder is not that render.
  * @typedef {(projectPath: string, rendered: string | null) => Promise<import("./types/reviewWire.js").SnapshotRef | null>}
@@ -681,6 +688,22 @@ async function alreadyUploaded(client, id, state, body) {
     return false;
   return (await client.project(id)).latest_ready_version_id === last.versionId;
 }
+/** Only a new body is extended: a replayed pending body already carries what the host added, and must go out as stored.
+ * Extras are round-tripped through JSON so what is stored is what is sent, and a core field is never overridden.
+ * @param {Required<VersionRequest>} r @param {NonNullable<VersionRecord["pending"]>} pending @param {string} id */
+async function extendedPending(r, pending, id) {
+  if (!r.extendExportBody) return pending;
+  const extras = await r.extendExportBody(structuredClone(pending.body), {
+    projectPath: r.projectPath,
+    projectId: id,
+  });
+  if (extras == null) return pending;
+  if (typeof extras !== "object" || Array.isArray(extras))
+    throw new TypeError("extendExportBody must return an object, null or undefined");
+  const added = JSON.parse(JSON.stringify(extras));
+  return { ...pending, body: { ...added, ...pending.body } };
+}
+
 /** @param {Required<VersionRequest>} r @param {(progress: ReviewExportProgress) => void} report
  * @param {{file: string, body: ExportRequest}} source @param {string} id @param {VersionRecord} state */
 async function sendVersion(r, report, source, id, state) {
@@ -688,6 +711,7 @@ async function sendVersion(r, report, source, id, state) {
   let pending = await bindRenderKey(bodyToSend(state, source.body, id), r.projectPath);
   const sourceConflict = pendingSourceConflict(r, pending, source.body);
   if (sourceConflict) return local(sourceConflict);
+  if (pending.body === source.body) pending = await extendedPending(r, pending, id);
   await writeState(r.projectPath, (state = { ...state, pending, failure: null }));
   try {
     const answer = await createdExport(r, id, pending, (next) =>
@@ -775,6 +799,7 @@ export async function addVersion(request) {
     fromReview: null,
     requireSource: false,
     omitSource: false,
+    extendExportBody: null,
     onAdded: () => {},
     ...request,
     projectId: request.projectId ?? null,

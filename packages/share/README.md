@@ -41,6 +41,8 @@ Before first registration the host must obtain explicit audience consent. For a 
 
 `addFirstVersion` starts background work and is for long-lived hosts only. `open: () => boolean` on `addVersion` bounds the polling lifetime without discarding the saved operation. `filesForExport(projectPath, renderedFingerprint)` optionally supplies an already-synced matching snapshot. Omit it for ordinary video sharing.
 
+`extendExportBody(body, { projectPath, projectId })` on `addVersion` optionally lets a host add fields to a new export request. It is called once, when a new request body is built, with a copy of that body, and may return an object of extra fields (or nothing). The extras are stored with the pending request, so every retry resends the same body and never calls the hook again. Fields the request already has are not overridden. If the hook throws, the export fails before anything is stored or sent, and the next attempt calls it again.
+
 `reviewClient` exposes workspace capabilities, project listing/removal, grants, revision-checked access changes and export operations. `setReviewAccess`, `turnOffReviewLink`, and `removeReviewProject` retain the Desktop behavior. Enabling a revoked link produces a new URL. Disabling keeps the project and comments; removal is a separate operation.
 
 Hosts can sync a renamed project with `client.updateTitle(id, { title, expected_title })`. An optional `fromReview` hook on `addVersion` supplies feedback attribution after sign-in on each send. Pass the same hook to `recheckHeld` or `refreshReviewExport` to clear the recorded activity when a pending version becomes ready.
