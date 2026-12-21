@@ -499,7 +499,6 @@ export function useTimelineClipDrag({
       lifecycleRef,
     }),
   );
-
   useEffect(() => {
     const movePickup = (drag: DraggedClipState, step: -1 | 1, viewport: HTMLDivElement | null) => {
       const audioTracks = getTimelineElementIndexes(elementsRef.current).audioTracks;
@@ -534,7 +533,8 @@ export function useTimelineClipDrag({
     const pickup = (event: KeyboardEvent, viewport: HTMLDivElement) => {
       const target = timelineKeyboardEventTarget(event.target, viewport);
       const key = target?.dataset.elId;
-      if (key === undefined || pointerFocusedClip(target) || !onMoveElementRef.current) return;
+      if (key === undefined || !onMoveElementRef.current) return;
+      if (pointerFocusedClip(target) && matchesKey(event, "playPause")) return;
       const element = getTimelineElementIndexes(elementsRef.current).byKey.get(key);
       if (!element || !getClipCapabilities(element).canMove) return;
       event.preventDefault();

@@ -1,3 +1,4 @@
+import { setStudioKeys } from "./studioShortcuts";
 // @vitest-environment happy-dom
 import { shouldIgnorePlaybackShortcutEvent } from "../lib/playbackShortcuts";
 import React, { act } from "react";
@@ -248,6 +249,19 @@ it.each(["context menu", "asset reveal"])("plays after %s restores clip focus", 
     view.key(" ");
     expect(view.drag?.pointerId).toBeNull();
   } finally {
+    act(() => view.root.unmount());
+  }
+});
+
+it("keeps a dedicated pickup shortcut after a pointer click", () => {
+  const view = mount();
+  try {
+    setStudioKeys({ playPause: "p" });
+    view.clip.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
+    view.key(" ");
+    expect(view.drag?.pointerId).toBeNull();
+  } finally {
+    setStudioKeys(null);
     act(() => view.root.unmount());
   }
 });
