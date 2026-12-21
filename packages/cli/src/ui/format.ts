@@ -19,10 +19,10 @@ export function formatSizeOverLimit(
   const size = formatBytes(sizeBytes);
   const limit = formatBytes(limitBytes);
   if (size !== limit) return { size, limit };
-  return {
-    size: `${(sizeBytes / 1024 ** 2).toFixed(1)} MB`,
-    limit: `${(limitBytes / 1024 ** 2).toFixed(1)} MB`,
-  };
+  const sizeMB = (sizeBytes / 1024 ** 2).toFixed(1);
+  const limitMB = (limitBytes / 1024 ** 2).toFixed(1);
+  if (sizeMB !== limitMB) return { size: `${sizeMB} MB`, limit: `${limitMB} MB` };
+  return { size: `${sizeBytes} B`, limit: `${limitBytes} B` };
 }
 
 export function formatDuration(ms: number): string {

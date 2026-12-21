@@ -212,6 +212,21 @@ describe("formatSizeOverLimit", () => {
     });
   });
 
+  it.each([1, 52_428])("shows exact bytes when %i bytes over rounds to the limit in MB", (over) => {
+    const limit = 2 ** 31;
+    expect(formatSizeOverLimit(limit + over, limit)).toEqual({
+      size: `${limit + over} B`,
+      limit: "2147483648 B",
+    });
+  });
+
+  it("keeps MB at the first distinguishable tenth", () => {
+    expect(formatSizeOverLimit(2 ** 31 + 52_429, 2 ** 31)).toEqual({
+      size: "2048.1 MB",
+      limit: "2048.0 MB",
+    });
+  });
+
   it("prints both in MB when GB would show the same text", () => {
     expect(formatSizeOverLimit(2049 * 1024 ** 2, 2048 * 1024 ** 2)).toEqual({
       size: "2049.0 MB",
