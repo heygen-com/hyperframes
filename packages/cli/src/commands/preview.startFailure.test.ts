@@ -25,6 +25,7 @@ vi.mock("@clack/prompts", async (importOriginal) => {
 vi.mock("../server/studioServer.js", async () => ({
   resolveStudioBundle: () => ({ available: true, checkedPaths: [] }),
   loadPreviewServerBuildSignature: async () => "test",
+  preloadStudioRenderModules: async () => {},
   originForListeningAddress: (await import("@hyperframes/studio-server")).originForListeningAddress,
   createStudioServer: () => ({
     app: { fetch: () => new Response() },

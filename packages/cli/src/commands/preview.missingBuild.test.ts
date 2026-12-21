@@ -17,6 +17,7 @@ vi.mock("@clack/prompts", async (importOriginal) => ({
 vi.mock("../server/studioServer.js", () => ({
   resolveStudioBundle: () => ({ available: false, checkedPaths: [`/opt/${ODD}/studio`] }),
   loadPreviewServerBuildSignature: async () => "test",
+  preloadStudioRenderModules: async () => {},
   originForListeningAddress: () => undefined,
   createStudioServer: () => {
     throw new Error("the server is not started without a studio build");
