@@ -1,4 +1,4 @@
-import { restoredFrame } from "./restoredFrame.js";
+import { replaySampler } from "./restoredFrame.js";
 import { DEFAULT_CONFIG, resolveRestrictPageNetwork } from "@hyperframes/engine";
 import { runtimeGifCheckMessage, type RuntimeGifFinding } from "@hyperframes/core";
 import { publicRequest } from "@hyperframes/engine/public-network";
@@ -1451,7 +1451,7 @@ export function createPageDriver(
       return issues;
     },
     collectLayoutGeometry: () => collectLayoutGeometry(page),
-    restoredFrame: restoreUrl ? (time) => restoredFrame(page, restoreUrl, time, held) : undefined,
+    restoredFrame: restoreUrl ? replaySampler(page, restoreUrl, held) : undefined,
     captureFrame: (scope) => held.shoot(page, at, () => captureFrame(page, scope)),
     framesDiffer: async (first, second) => framesDiffer(first, second),
     collectSeekClock: () => collectSeekClock(page),

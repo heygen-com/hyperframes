@@ -111,7 +111,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
           const ctx=document.querySelector("canvas").getContext("2d");
           ctx.fillStyle="rgb("+((value*69)%255)+",100,50)";
           ctx.fillRect(0,0,160,90);
-          }; ${_name === "deferred canvas paint" ? "setTimeout(paint,10)" : "paint()"};
+          }; ${_name === "deferred canvas paint" ? "setTimeout(paint,150)" : "paint()"};
         }};
       </script>`;
       const page = await browser.newPage();

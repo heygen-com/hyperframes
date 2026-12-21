@@ -1774,7 +1774,9 @@ screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
 Check replays only possible holds, loading a fresh page and seeking once per
 sample. It samples every 0.5 s (1.5 s for spans over 12 s) and repeats the
-first frame. Brief changes between samples can be missed. If a frame cannot
+first frame. Each seek gets 500 ms of virtual time to settle. Register asynchronous
+paint with the seek completion hook. Changes between samples or after settling
+can be missed. Replay has a 30 s capture budget per check. If a frame cannot
 be captured or the first frame differs on replay, `hold_unverified` asks for
 a preview check at info level.
 

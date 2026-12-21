@@ -46,7 +46,7 @@ function ready() {
 async function waitForDraws() {
   const wait = Reflect.get(window, "__hfWaitForSeekCompletion");
   if (typeof wait === "function")
-    await Reflect.apply(wait, window, [{ videoFrames: true, timeoutMs: 100 }]);
+    await Reflect.apply(wait, window, [{ videoFrames: true, timeoutMs: 500 }]);
 }
 
 async function sample(
@@ -63,30 +63,53 @@ async function sample(
   await held.onLoaded(fresh);
   if (!(await fresh.evaluate(ready))) return undefined;
   await fresh.evaluate(seekInPage, time, true, true, false);
-  await Promise.all([fresh.evaluate(waitForDraws), advance(session, 100)]);
+  await Promise.all([fresh.evaluate(waitForDraws), advance(session, 500)]);
   if (!(await fresh.evaluate(ready))) return undefined;
   return held.shoot(fresh, time, () => fresh.screenshot({ encoding: "base64", type: "png" }));
 }
 
-async function capture(page: Page, url: string, time: number, held: HeldVideos) {
+export async function restoredFrame(
+  page: Page,
+  url: string,
+  time: number,
+  held: HeldVideos,
+  budget = 5000,
+) {
   const viewport = page.viewport();
   if (!viewport) return undefined;
-  const context = await page.browser().createBrowserContext();
+  const opening = page.browser().createBrowserContext();
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= opening.then((context) => context.close()));
+  const capture = opening
+    .then(async (context) => {
+      if (closing) return undefined;
+      const fresh = await context.newPage();
+      return sample(fresh, url, viewport, time, held);
+    })
+    .finally(close);
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => {
+      void close().catch(() => undefined);
+      resolve(undefined);
+    }, budget);
+  });
   try {
-    const timeout = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), 5000);
-    });
-    return await Promise.race([
-      context.newPage().then((fresh) => sample(fresh, url, viewport, time, held)),
-      timeout,
-    ]);
+    return await Promise.race([capture, timeout]);
+  } catch {
+    return undefined;
   } finally {
     clearTimeout(timer);
-    await context.close();
   }
 }
 
-export async function restoredFrame(page: Page, url: string, time: number, held: HeldVideos) {
-  return capture(page, url, time, held).catch(() => undefined);
+export function replaySampler(page: Page, url: string, held: HeldVideos) {
+  let remaining = 30000;
+  return async (time: number) => {
+    if (remaining <= 0) return undefined;
+    const start = performance.now();
+    const frame = await restoredFrame(page, url, time, held, Math.min(remaining, 5000));
+    remaining -= performance.now() - start;
+    return frame;
+  };
 }
