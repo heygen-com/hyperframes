@@ -1,8 +1,9 @@
 // Real-Chromium pins for sweep_static and keepsMoving: paint the DOM signature cannot read must still count as motion.
 // Skipped without a local Chrome; opt-in on Windows (HYPERFRAMES_BROWSER_TESTS=1), like the other Chromium suites.
+import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import type { Browser, Page } from "puppeteer-core";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { restoredFrame } from "./restoredFrame.js";
 import { NO_HELD_VIDEOS } from "./checkHeldVideos.js";
 import { deadStretch } from "./craftAudit.js";
@@ -86,6 +87,60 @@ const STILL_FILM = film(
 
 describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () => {
   let browser: Browser;
+  it.sequential.each([true, false])(
+    "honors hf-seek waitUntil (rejected %s)",
+    async (reject) => {
+      const { build } = await import("esbuild");
+      const { outputFiles } = await build({
+        entryPoints: [
+          fileURLToPath(
+            new URL("../../../core/src/runtime/adapters/seek-dispatch.ts", import.meta.url),
+          ),
+        ],
+        bundle: true,
+        write: false,
+        format: "iife",
+        globalName: "adapter",
+      });
+      const html = `<!doctype html><body><script>
+      ${outputFiles[0]!.text}
+      window.__renderReady=true;
+      window.__hf={seek:adapter.dispatchSeekEvent};
+      window.__hfWaitForSeekCompletion=adapter.waitForSeekCompletion;
+      addEventListener("hf-seek",({detail})=>detail.waitUntil(new Promise((resolve,fail)=>{
+        setTimeout(()=>{
+          if(${reject})return fail(new Error("paint failed"));
+          document.body.style.background=detail.time%1?"red":"blue";
+          resolve();
+        },150);
+      })));
+    </script>`;
+      const page = await browser.newPage();
+      const server = await serveStaticProjectHtml(process.cwd(), html, undefined, [], false);
+      try {
+        await page.setViewport({ width: 160, height: 90 });
+        const driver = createPageDriver(
+          page,
+          undefined,
+          undefined,
+          undefined,
+          true,
+          undefined,
+          server.url,
+        );
+        const restore = vi.spyOn(driver, "restoredFrame");
+        const findings = await verifyHolds(driver, [deadStretch(0, 4)], false);
+        expect(findings.map((f) => f.code)).toEqual(reject ? ["hold_unverified"] : []);
+        expect(restore.mock.calls.map(([time]) => time)).toEqual([
+          0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 0,
+        ]);
+      } finally {
+        await page.close();
+        await server.close();
+      }
+    },
+    60000,
+  );
   it.sequential("does not seek after the replay timeout while disposal stalls", async () => {
     const context = await browser.createBrowserContext();
     const fresh = await context.newPage();
@@ -135,6 +190,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
     ["deferred canvas paint", "t * 2", 0, 6, false],
     ["real clock", "ticks", 0, 6, true],
     ["seek-loaded image", "0", 0, 6, true],
+    ["offscreen lazy image", "0", 0, 6, true],
     ["continuous after unstable start", "t <= 1 ? i : t * 2", 0, 6, false],
     ["cuts after unstable start", "t === 0 ? i : Math.floor(t / 2)", 0, 6, false],
   ] as const)(
@@ -143,12 +199,13 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
       const html = `<!doctype html><body style="margin:0"><canvas width="160" height="90"></canvas>
       <script>
         let counter=0;
+        if(${_name === "offscreen lazy image"})document.body.insertAdjacentHTML("beforeend",'<img loading="lazy" style="position:absolute;top:50000px" width="20" height="20" src="later.png">');
         if(${_name === "seek-loaded image"})document.body.append(new Image());
         let ticks=0;setInterval(()=>ticks++,17);
         window.__renderReady=true;
         window.__hf={seek(t){
           const i=counter++;
-          if(document.images.length)document.images[0].src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
+          if(${_name === "seek-loaded image"})document.images[0].src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
           if(i || localStorage.length)throw Error("state carried over");
           localStorage.setItem("visited","yes");
           const paint=()=>{

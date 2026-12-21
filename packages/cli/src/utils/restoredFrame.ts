@@ -35,15 +35,22 @@ async function loadAtFixedAge(page: Page, url: string) {
 }
 
 function ready(checkAssets: boolean) {
+  if (!Reflect.get(window, "__renderReady") || Reflect.get(window, "__hfStartupError"))
+    return false;
+  if (!checkAssets) return true;
+  const deferred = (img: HTMLImageElement) => {
+    if (img.loading !== "lazy") return false;
+    const box = img.getBoundingClientRect();
+    return box.bottom <= 0 || box.right <= 0 || box.top >= innerHeight || box.left >= innerWidth;
+  };
   return (
-    Boolean(Reflect.get(window, "__renderReady")) &&
-    !Reflect.get(window, "__hfStartupError") &&
-    (!checkAssets ||
-      (document.fonts.status === "loaded" &&
-        [...document.images].every(
-          (img) =>
-            (!img.currentSrc && !img.src && !img.srcset) || (img.complete && img.naturalWidth > 0),
-        )))
+    document.fonts.status === "loaded" &&
+    [...document.images].every(
+      (img) =>
+        (!img.currentSrc && !img.src && !img.srcset) ||
+        (img.complete && img.naturalWidth > 0) ||
+        deferred(img),
+    )
   );
 }
 
@@ -94,7 +101,7 @@ export async function restoredFrame(
   const viewport = page.viewport();
   if (!viewport) return undefined;
   const controller = new AbortController();
-  const opening = page.browser().createBrowserContext();
+  const opening = Promise.resolve().then(() => page.browser().createBrowserContext());
   let closing: Promise<void> | undefined;
   const close = () => (closing ??= opening.then((context) => context.close()));
   const capture = opening
