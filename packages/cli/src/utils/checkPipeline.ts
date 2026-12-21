@@ -986,40 +986,106 @@ async function frameAt(driver: CheckAuditDriver, time: number, scope?: string): 
   return driver.captureFrame(scope);
 }
 
-async function* holdCaptures(driver: CheckAuditDriver, times: number[]) {
-  // Reverse small batches so periodic wall-clock paint cannot replay at the same fixed offset.
-  for (let i = 0; i < times.length; i += 4) {
-    const batch = times.slice(i, i + 4);
-    const captures: string[] = [];
-    for (const time of [...batch].reverse()) captures.push(await frameAt(driver, time));
-    for (const time of batch) {
-      yield { time, first: captures.pop()!, second: await frameAt(driver, time) };
+function frameTracker(driver: CheckAuditDriver) {
+  const times: number[] = [];
+  const changes: number[] = [];
+  let previous: string | undefined;
+  async function observe(time: number, frame: string) {
+    times.push(time);
+    if (previous === undefined) previous = frame;
+    else if (await driver.framesDiffer(previous, frame)) {
+      changes.push(time);
+      previous = frame;
+    }
+  }
+  return { result: { times, changes }, observe };
+}
+
+async function majorityFrame(
+  driver: CheckAuditDriver,
+  first: string,
+  second: string,
+  third: string,
+) {
+  const mismatch = await driver.framesDiffer(first, second);
+  if (!(await driver.framesDiffer(first, third))) return { frame: first, mismatch };
+  if (!mismatch) return { frame: first, mismatch: true };
+  if (!(await driver.framesDiffer(second, third))) return { frame: second, mismatch: true };
+  return { frame: undefined, mismatch: true };
+}
+
+function replayTracker(driver: CheckAuditDriver, time: number) {
+  const initial: string[] = [];
+  let anchor: string | undefined;
+  let misses = 0;
+  async function replay() {
+    const frame = await frameAt(driver, time);
+    if (initial.length < 3) {
+      initial.push(frame);
+      if (initial.length === 3) {
+        const vote = await majorityFrame(driver, initial[0]!, initial[1]!, initial[2]!);
+        anchor = vote.frame;
+        misses = Number(vote.mismatch);
+      }
+    } else if (anchor !== undefined && (await driver.framesDiffer(anchor, frame))) misses++;
+  }
+  return { replay, misses: () => (anchor === undefined ? Infinity : misses) };
+}
+
+async function* holdCaptures(
+  driver: CheckAuditDriver,
+  times: number[],
+  opening: () => Promise<void>,
+  closing: () => Promise<void>,
+) {
+  await opening();
+  for (let i = 0; i < times.length; ) {
+    const batch = times.slice(i, i + (times.length - i === 5 ? 3 : 4));
+    i += batch.length;
+    const first: string[] = [];
+    const second: string[] = [];
+    for (const time of [...batch].reverse()) first.push(await frameAt(driver, time));
+    await opening();
+    for (const time of batch) second.push(await frameAt(driver, time));
+    await closing();
+    for (const [index, time] of batch.entries()) {
+      if (index === 1) await opening();
+      if (index === batch.length - 1) await closing();
+      const third = await frameAt(driver, time);
+      yield { time, ...(await majorityFrame(driver, first.pop()!, second[index]!, third)) };
     }
   }
 }
 
-async function craftFrameChanges(driver: CheckAuditDriver, times: number[]): Promise<number[]> {
-  const changes: number[] = [];
-  let reference: string | undefined;
-  let disputed: { time: number; first: string; second: string } | undefined;
-  for await (const pair of holdCaptures(driver, times)) {
-    const { time, first, second } = pair;
-    if (await driver.framesDiffer(first, second)) {
-      disputed = pair;
-      continue;
-    }
-    if (reference === undefined) reference = first;
-    else if (await driver.framesDiffer(reference, first)) {
-      const earlier =
-        disputed &&
-        (!(await driver.framesDiffer(disputed.first, first)) ||
-          !(await driver.framesDiffer(disputed.second, first)));
-      changes.push(earlier && disputed ? disputed.time : time);
-      reference = first;
-    }
-    disputed = undefined;
+function sameCuts(a: number[], b: number[]) {
+  return a.length === b.length && a.every((time, index) => time === b[index]);
+}
+
+async function craftFrameChanges(driver: CheckAuditDriver, times: number[]) {
+  const majority = frameTracker(driver);
+  const unanimous = frameTracker(driver);
+  const opening = replayTracker(driver, times[0]!);
+  const closing = replayTracker(driver, times[times.length - 1]!);
+  let disputed = 0;
+  for await (const { time, frame, mismatch } of holdCaptures(
+    driver,
+    times,
+    opening.replay,
+    closing.replay,
+  )) {
+    disputed += Number(mismatch);
+    if (frame !== undefined) await majority.observe(time, frame);
+    if (!mismatch) await unanimous.observe(time, frame!);
   }
-  return changes;
+  // Both endpoints can repaint independently while the interior reproduces on every pass.
+  if (disputed > 2 && Math.max(opening.misses(), closing.misses()) > 1)
+    return { times, changes: [] };
+  if (
+    disputed + opening.misses() + closing.misses() <= 1 ||
+    sameCuts(majority.result.changes, unanimous.result.changes)
+  )
+    return majority.result;
+  return unanimous.result;
 }
 
 async function withFrameMotion(
@@ -1878,7 +1944,6 @@ export async function runAuditGrid(
         stageProbe(analysing),
       )
     : disabledCraft();
-  // A pixel verdict may suppress a duplicate warning, never change the page's seek schedule.
   if (sweepFindings.length)
     craft.findings = craft.findings.filter((f) => f.code !== "dead_stretch");
   if (options.components?.length) {

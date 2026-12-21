@@ -3927,7 +3927,7 @@ describe("check pipeline", () => {
       ).toMatchObject(holds.map(([time, until]) => ({ time, until })));
     });
 
-    it.each([2, Infinity])(
+    it.each([2, 3, 5, 7, Infinity])(
       "keeps the hold for a wall-clock repaint with period %s",
       async (period) => {
         let tick = 0;
@@ -3936,6 +3936,233 @@ describe("check pipeline", () => {
         );
         expect(report.craft.findings).toContainEqual(
           expect.objectContaining({ code: "dead_stretch" }),
+        );
+      },
+    );
+
+    it.each([3, 6, 8, 12])(
+      "keeps a hold under a clock ticking every %i captures",
+      async (interval) => {
+        let tick = 0;
+        const { report } = await runScenario(
+          craftDriver({ captureFrame: async () => String(Math.floor(tick++ / interval)) }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch", time: 7.5, until: 12.5 }),
+        );
+      },
+    );
+
+    it("keeps the hold when a loop repeats every thirteen captures", async () => {
+      let tick = 0;
+      const { report } = await runScenario(
+        craftDriver({ captureFrame: async () => (tick++ % 13 < 7 ? "A" : "B") }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch", time: 7.5, until: 12.5 }),
+      );
+    });
+
+    it.each(["AAABA", "AABBA", "ABBBAAA"])(
+      "rejects repeated disagreements under %s",
+      async (loop) => {
+        let tick = 0;
+        const { report } = await runScenario(
+          craftDriver({
+            getDuration: async () => 9,
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+            captureFrame: async () => loop[tick++ % loop.length]!,
+          }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch", time: 0, until: 6 }),
+        );
+      },
+    );
+
+    it.each([26, 30])(
+      "preserves repeatable motion between unstable endpoints ending at %i",
+      async (until) => {
+        let at = 0;
+        let tick = 0;
+        const { report } = await runScenario(
+          craftDriver({
+            getDuration: async () => 30,
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+            seek: async (time) => {
+              at = time;
+            },
+            captureFrame: async () => (at < 1 || at >= until ? "tick" + tick++ : String(at)),
+          }),
+        );
+        expect(report.craft.findings.some((f) => f.code === "dead_stretch")).toBe(false);
+      },
+    );
+
+    it.each([2.75, 3.125])("excludes discarded probes from the cut bounds at %s", async (cut) => {
+      let at = 0;
+      const flashed = new Set<number>();
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => {
+            if ((at === cut || at === cut + 0.125) && !flashed.has(at)) {
+              flashed.add(at);
+              return "flash";
+            }
+            return at < cut ? "before" : "after";
+          },
+        }),
+      );
+      expect(report.craft.findings.find((f) => f.code === "dead_stretch")?.message).toContain(
+        "may hold",
+      );
+    });
+
+    it.each(["cuts", "still", "moving"])("isolates transient redraws from %s", async (scene) => {
+      let at = 0;
+      let tick = 0;
+      let flash = -1;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => {
+            const index = tick++;
+            if (scene === "moving") return index >= 66 ? "flash" : String(at);
+            if (scene === "cuts")
+              return [1, 2].includes(index) ? "flash" : String(Math.floor(at / 2));
+            if (at === 3 && flash < 0) flash = index + 3;
+            return index < flash ? "flash" : "still";
+          },
+        }),
+      );
+      expect(report.craft.findings.some((f) => f.code === "dead_stretch")).toBe(scene === "still");
+    });
+
+    it("keeps independently confirmed motion through a two-capture flash", async () => {
+      let tick = 0;
+      let at = 0;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => ([1, 2].includes(tick++) ? "flash" : String(at)),
+        }),
+      );
+      expect(report.craft.findings.some((f) => f.code === "dead_stretch")).toBe(false);
+    });
+
+    it.each([0, 5])(
+      "tolerates one anchor flash on capture %i during continuous motion",
+      async (flash) => {
+        let tick = 0;
+        let at = 0;
+        const { report } = await runScenario(
+          craftDriver({
+            seek: async (time) => {
+              at = time;
+            },
+            captureFrame: async () => (tick++ === flash ? "flash" : String(at)),
+          }),
+        );
+        expect(report.craft.findings.some((f) => f.code === "dead_stretch")).toBe(false);
+      },
+    );
+
+    it("qualifies an apparent hold if the last matching probe is below the threshold", async () => {
+      let at = 0;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 30,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => (at >= 3.25 && at < 6.125 ? "still" : String(at)),
+        }),
+      );
+      expect(report.craft.findings.find((f) => f.code === "dead_stretch")?.message).toContain(
+        "may hold",
+      );
+    });
+
+    it("keeps the hold under an asymmetric seven-frame repaint loop", async () => {
+      let tick = 0;
+      const { report } = await runScenario(
+        craftDriver({ captureFrame: async () => "ABBBAAA"[tick++ % 7]! }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch", time: 7.5, until: 12.5 }),
+      );
+    });
+
+    it("does not split a static sweep on a single flash", async () => {
+      let at = 0;
+      let flashed = false;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectLayoutGeometry: async () => "still",
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => {
+            if (at !== 2.7 || flashed) return "still";
+            flashed = true;
+            return "flash";
+          },
+        }),
+        { samples: 5 },
+      );
+      expect(
+        [...report.layout.findings, ...report.craft.findings].some(
+          (f) => f.code === "sweep_static" || f.code === "dead_stretch",
+        ),
+      ).toBe(true);
+    });
+
+    it("keeps a possible long hold when two cuts fall between probes", async () => {
+      let at = 0;
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => (at < 1.625 ? "a" : at < 5 ? "b" : "c"),
+        }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch" }),
+      );
+    });
+
+    it.each(
+      [3, 4, 5, 6, 7, 8, 10, 12].flatMap((interval) =>
+        Array.from({ length: interval }, (_, phase) => [interval, phase]),
+      ),
+    )(
+      "keeps a hold under a loop toggling every %i captures at phase %i",
+      async (interval, phase) => {
+        let tick = phase;
+        const { report } = await runScenario(
+          craftDriver({ captureFrame: async () => String(Math.floor(tick++ / interval) % 2) }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch", time: 7.5, until: 12.5 }),
         );
       },
     );
@@ -3962,6 +4189,78 @@ describe("check pipeline", () => {
         expect(report.craft.findings).toContainEqual(
           expect.objectContaining({ code: "dead_stretch", time: start, until: 6 }),
         );
+      },
+    );
+
+    it("ignores a flash lasting two consecutive captures", async () => {
+      let at = 0;
+      let tick = 0;
+      let flashUntil = -1;
+      const { report } = await runScenario(
+        craftDriver({
+          seek: async (time) => {
+            at = time;
+          },
+          captureFrame: async () => {
+            if (at === 10 && flashUntil < 0) flashUntil = tick + 2;
+            return tick++ < flashUntil ? "flash" : "still";
+          },
+        }),
+      );
+      expect(report.craft.findings).toContainEqual(
+        expect.objectContaining({ code: "dead_stretch", time: 7.5, until: 12.5 }),
+      );
+    });
+
+    it.each([1, 2, 3])(
+      "does not backdate a cut to a premature frame on visit %i",
+      async (premature) => {
+        let at = 0;
+        let visits = 0;
+        const { report } = await runScenario(
+          craftDriver({
+            getDuration: async () => 9,
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+            seek: async (time) => {
+              at = time;
+            },
+            captureFrame: async () => {
+              if (at === 3 && ++visits === premature) return "after";
+              return at < 3.125 ? "before" : "after";
+            },
+          }),
+        );
+        expect(report.craft.findings).toContainEqual(
+          expect.objectContaining({ code: "dead_stretch", time: 0, until: 3.125 }),
+        );
+      },
+    );
+
+    it("checks the opening gap before the first sweep sample on a moving 30 second canvas", async () => {
+      const { report } = await runScenario(
+        craftDriver({
+          getDuration: async () => 30,
+          collectLayoutGeometry: async () => "still",
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+          ...framesOfSeekedTime(),
+        }),
+      );
+      expect(report.craft.findings.some((f) => f.code === "dead_stretch")).toBe(false);
+    });
+
+    it.each([true, false])(
+      "bounds captures for a 30 second run (static sweep %s)",
+      async (staticSweep) => {
+        const captureFrame = vi.fn(async () => "still");
+        await runScenario(
+          craftDriver({
+            getDuration: async () => 30,
+            ...(staticSweep ? { collectLayoutGeometry: async () => "still" } : {}),
+            collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "still" }),
+            captureFrame,
+          }),
+        );
+        expect(captureFrame.mock.calls.length).toBeLessThanOrEqual(staticSweep ? 125 : 110);
       },
     );
 

@@ -71,7 +71,7 @@ export interface CraftAuditInput {
   blankAllowed: boolean;
   /** A whole-composition keepsMoving owns stillness, or the root says data-no-timeline. */
   stillnessJudgedElsewhere: boolean;
-  frameChanges?: (times: number[]) => Promise<number[]>;
+  frameChanges?: (times: number[]) => Promise<{ times: number[]; changes: number[] }>;
 }
 
 /** Seeks to `time` and samples it again, for re-measuring a line's edges between grid samples. */
@@ -164,6 +164,22 @@ function signatureRunEnd(frames: CraftFrame[], first: CraftFrame, index: number)
   return index;
 }
 
+function holdTimes(frames: CraftFrame[], start: number, end: number) {
+  const stride = Math.max(0.5, Math.min(T.deadStretchSec / 2, (end - start) / 18));
+  const times: number[] = [];
+  let next = start;
+  for (const { time } of frames) {
+    if (time > end) break;
+    const margin = Math.min(
+      Math.abs(time - start - T.deadStretchSec),
+      Math.abs(end - time - T.deadStretchSec),
+    );
+    if (time >= next || margin <= 0.25 || time === end) times.push(time);
+    if (time >= next) next = time + stride;
+  }
+  return times;
+}
+
 /** Split fixed layouts at pixel changes so a canvas cut preserves the holds on either side. */
 export async function detectDeadStretches(
   frames: CraftFrame[],
@@ -181,26 +197,46 @@ export async function detectDeadStretches(
     const end = Math.min(frames[index - 1]!.time, endCardStart);
     if (end - first.time <= T.deadStretchSec) continue;
 
-    const times = frames
-      .slice(from, index)
-      .filter((frame) => frame.time <= end)
-      .map((frame) => frame.time);
-    const changes = await frameChanges?.(times);
-    let start = first.time;
-    for (const time of [...(changes ?? []), end]) {
-      if (time - start > T.deadStretchSec) findings.push(deadStretch(start, time));
-      start = time;
-    }
+    const times = holdTimes(frames.slice(from, index), first.time, end);
+    const accepted = await frameChanges?.(times);
+    findings.push(
+      ...pixelHolds(
+        accepted?.times.length ? accepted.times : times,
+        accepted?.changes ?? [],
+        end,
+        frames.slice(from, index),
+      ),
+    );
   }
   return findings;
 }
 
-function deadStretch(start: number, end: number): CraftFinding {
+function pixelHolds(times: number[], changes: number[], end: number, frames: CraftFrame[]) {
+  const findings: CraftFinding[] = [];
+  let start = times[0]!;
+  let earliest = frames[0]!.time;
+  for (const time of [...changes, end]) {
+    const previous = times[times.indexOf(time) - 1] ?? time;
+    const lastMatch = time === end && !changes.includes(end) ? times[times.length - 1]! : previous;
+    if (time - start > T.deadStretchSec) {
+      findings.push(deadStretch(start, time, lastMatch - start <= T.deadStretchSec));
+    } else if (time - earliest > T.deadStretchSec) {
+      findings.push(deadStretch(earliest, time, true));
+    }
+    earliest = frames.find((frame) => frame.time > previous)?.time ?? time;
+    start = time;
+  }
+  return findings;
+}
+
+function deadStretch(start: number, end: number, uncertain = false): CraftFinding {
   const length = end - start;
   return filmFinding(
     "dead_stretch",
     start,
-    `Nothing on screen changes for ${seconds(length)} (${start.toFixed(2)}–${end.toFixed(2)} s): start the next move within ${T.deadStretchSec} s, or put data-hold on the element whose stillness is deliberate; see references/motion.md.`,
+    uncertain
+      ? `The picture may hold for more than ${T.deadStretchSec} s between ${start.toFixed(2)} and ${end.toFixed(2)} s. Check the cut between sampled frames or mark an intentional hold with data-hold.`
+      : `Nothing on screen changes for ${seconds(length)} (${start.toFixed(2)}–${end.toFixed(2)} s): start the next move within ${T.deadStretchSec} s, or put data-hold on the element whose stillness is deliberate; see references/motion.md.`,
     { seconds: round(length), floorSeconds: T.deadStretchSec, until: round(end) },
   );
 }
