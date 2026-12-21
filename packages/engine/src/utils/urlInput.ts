@@ -144,7 +144,6 @@ async function startProxyFor(args: readonly string[], proxied: readonly number[]
 export const ffmpegInputIndexes = (args: readonly string[]): number[] =>
   args.flatMap((arg, at) => (arg === "-i" && at + 1 < args.length ? [at + 1] : []));
 
-/** Every string inside `value`, at any depth, with its URL queries and signing parameters stripped: for log lines. */
 export function redactUrlQueriesDeep(value: unknown): unknown {
   if (typeof value === "string") return redactUrlQueryStrings(value);
   if (Array.isArray(value)) return value.map(redactUrlQueriesDeep);
