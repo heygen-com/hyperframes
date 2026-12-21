@@ -1,6 +1,6 @@
 // A file's identity is compared through core's fileId/compareFiles, which read the exact 64-bit id: Windows ids pass
 // 2^53, so a number `ino` rounds and two files read as one. Files listed below predate it and may not add more.
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,29 +8,20 @@ const ROOT = join(import.meta.dirname, "..");
 const OWNER = "packages/core/src/fileId.ts";
 const LISTED = join(import.meta.dirname, "raw-file-ids.json");
 const RAW = /\.ino\b|[{,]\s*ino\s*[,}:=]/g;
-const COMMENT = /^\s*(\/\/|\*|\/\*)/;
+// A comment starts a line or follows a space, unlike the "/*" of a glob or the "//" of a url.
+const COMMENTS = /(^|\s)(?:\/\*[\s\S]*?\*\/|\/\/.*$)/gm;
 
 export const isShippedSource = (path) =>
-  /\.(m?[jt]sx?)$/.test(path) && !/\.test[.-]|__tests__/.test(path) && !path.endsWith(".d.ts");
+  /\.([cm]?[jt]sx?)$/.test(path) && !/\.test[.-]|__tests__/.test(path) && !path.endsWith(".d.ts");
 
-export const rawFileIdUses = (source) =>
-  source
-    .split("\n")
-    .filter((line) => !COMMENT.test(line))
-    .join("\n")
-    .match(RAW)?.length ?? 0;
+export const rawFileIdUses = (source) => source.replace(COMMENTS, "$1").match(RAW)?.length ?? 0;
 
 function packageSources(root, name) {
-  try {
-    return readdirSync(join(root, "packages", name, "src"), {
-      recursive: true,
-      withFileTypes: true,
-    })
-      .filter((file) => file.isFile())
-      .map((file) => relative(root, join(file.parentPath, file.name)).split(sep).join("/"));
-  } catch {
-    return []; // a package without src
-  }
+  const src = join(root, "packages", name, "src");
+  if (!existsSync(src)) return [];
+  return readdirSync(src, { recursive: true, withFileTypes: true })
+    .filter((file) => file.isFile())
+    .map((file) => relative(root, join(file.parentPath, file.name)).split(sep).join("/"));
 }
 
 export function countRawFileIds(root = ROOT) {

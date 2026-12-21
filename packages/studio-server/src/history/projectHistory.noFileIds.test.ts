@@ -6,15 +6,18 @@ import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openProjectHistory } from "./projectHistory";
 
-const disk = vi.hoisted(() => ({ withoutIds: "" }));
-const zeroId = <T>(path: unknown, stats: T): T => {
-  const at = String(path);
-  if (disk.withoutIds && at.startsWith(disk.withoutIds) && stats && typeof stats === "object") {
-    const ino = (stats as { ino: number | bigint }).ino;
-    (stats as { ino: number | bigint }).ino = typeof ino === "bigint" ? 0n : 0;
-  }
-  return stats;
-};
+const { disk, zeroId } = vi.hoisted(() => {
+  const disk = { withoutIds: "" };
+  const zeroId = <T>(path: unknown, stats: T): T => {
+    const at = String(path);
+    if (disk.withoutIds && at.startsWith(disk.withoutIds) && stats && typeof stats === "object") {
+      const ino = (stats as { ino: number | bigint }).ino;
+      (stats as { ino: number | bigint }).ino = typeof ino === "bigint" ? 0n : 0;
+    }
+    return stats;
+  };
+  return { disk, zeroId };
+});
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const lstatSync = ((path: never, options?: never) =>
