@@ -1076,3 +1076,16 @@ it("enforces the script rule in inserted template content", async () => {
   expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
   expect(comp.addElement("hf-stage", 0, html)).toBe("");
 });
+
+it("leaves runtime clone sources unstamped even as the inserted root", async () => {
+  const comp = await openComposition(BASE_HTML);
+  comp.addElement("hf-stage", 0, '<template><span class="dot">dot</span></template>');
+  expect(comp.serialize()).toContain('<span class="dot">dot</span>');
+});
+
+it("applies the same insertion rule to plain template content", async () => {
+  const comp = await openComposition(BASE_HTML);
+  const html = "<div><template><script></script></template></div>";
+  expect(comp.can({ type: "addElement", parent: "hf-stage", index: 0, html }).ok).toBe(false);
+  expect(comp.addElement("hf-stage", 0, html)).toBe("");
+});

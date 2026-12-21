@@ -21,6 +21,7 @@ import type { ParsedDocument } from "./model.js";
 import { MEDIA_LINK_ATTR, linkScopeOf } from "@hyperframes/core/media-link";
 import {
   holdsCompositionRoot,
+  queryIncludingTemplates,
   type HoldsCompositionRootOptions,
 } from "@hyperframes/parsers/sub-composition-validity";
 import { HtmlReadUnlikeBrowserError, parseHTML } from "@hyperframes/parsers/linkedom";
@@ -867,7 +868,7 @@ function parseInsertableFragment(document: Document, html: string): Element | nu
   // Same temp-div approach as apply-patches.ts to avoid cross-document issues.
   const tmp = document.createElement("div");
   tmp.innerHTML = html;
-  if (querySelectorAllDeep(tmp, "script").length > 0) return null;
+  if (queryIncludingTemplates(tmp, "script").length > 0) return null;
   const node = tmp.firstElementChild;
   if (!node || node.nextElementSibling) return null;
   return node;
@@ -1908,7 +1909,7 @@ export function validateOp(
       tmp.innerHTML = op.html;
       if (tmp.firstElementChild === null)
         return canErr("E_INVALID_HTML", "html parses to zero element nodes.");
-      if (querySelectorAllDeep(tmp, "script").length > 0)
+      if (queryIncludingTemplates(tmp, "script").length > 0)
         return canErr(
           "E_INVALID_HTML",
           "<script> elements are not permitted in addElement html.",
