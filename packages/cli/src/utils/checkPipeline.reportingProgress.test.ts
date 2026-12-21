@@ -57,3 +57,10 @@ describe("reportingProgress", () => {
     expect(enter).toHaveBeenCalledWith("analysis", "add");
   });
 });
+
+it("identifies the frame being sought during analysis", () => {
+  const enter = vi.fn();
+  const driver = reportingProgress({ seekGeometry: (time: number) => time }, enter);
+  expect(driver.seekGeometry(4.25)).toBe(4.25);
+  expect(enter).toHaveBeenCalledWith("analysis", "seekGeometry at 4.25s");
+});

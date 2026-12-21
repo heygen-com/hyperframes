@@ -1659,7 +1659,9 @@ export function reportingProgress<T extends object>(
       const member = Reflect.get(target, name);
       if (typeof member !== "function") return member;
       return (...args: unknown[]) => {
-        enter("analysis", String(name));
+        const timed = name === "seek" || name === "seekGeometry" || name === "collectCraftFrame";
+        const at = timed && typeof args[0] === "number" ? ` at ${args[0]}s` : "";
+        enter("analysis", String(name) + at);
         return member.apply(target, args);
       };
     },
