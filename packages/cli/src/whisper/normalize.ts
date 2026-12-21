@@ -268,8 +268,28 @@ function decodeVttText(text: string): string {
 
 function parseVtt(content: string): Word[] {
   const body = content.replace(/\r\n?/g, "\n").replace(/^WEBVTT[^\n]*\n/, "");
-  // VTT is structurally similar to SRT (without numeric indices)
-  const blocks = body.trim().split(/\n\n+/);
+  function isTimingLine(line: string): boolean {
+    const match =
+      /^[ \t]*((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})[ \t]+-->[ \t]+((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})(?:[ \t].*)?$/.exec(
+        line,
+      );
+    if (!match || line.indexOf("-->") !== line.lastIndexOf("-->")) return false;
+    return parseVttTimestamp(match[2]!) > parseVttTimestamp(match[1]!);
+  }
+  // Treat padded lines as separators only before a cue, optionally with an identifier.
+  const blocks = body
+    .trim()
+    .split("\n")
+    .map((line, index, lines) => {
+      if (!/^[ \t]+$/.test(line)) return line;
+      const next = lines[index + 1] ?? "";
+      const isIdentifier = next.trim() !== "" && !next.includes("-->");
+      return isTimingLine(next) || (isIdentifier && isTimingLine(lines[index + 2] ?? ""))
+        ? ""
+        : line;
+    })
+    .join("\n")
+    .split(/\n\n+/);
   const words: Word[] = [];
 
   for (const block of blocks) {

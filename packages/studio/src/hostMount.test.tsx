@@ -147,6 +147,7 @@ function mountHost(
       readProjectFile: writer.readProjectFile,
       writeProjectFile: writer.writeProjectFile,
       showToast: () => {},
+      replaceToast: () => {},
       syncHistoryPreviewAfterApply: async () => {},
       // The pattern a host's own dom-edit queue would also drain through —
       // this is the one gate that closes the undo/delete race (#4194).

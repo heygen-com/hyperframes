@@ -595,6 +595,7 @@ Word-level transcripts get grouped into readable cues at sentence boundaries.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
 characters such as 𠮷. Caption export joins adjacent tokens at these characters
 without adding spaces.
+VTT import recognizes spaces or tabs on the separator line before the next cue.
 Exporting straight from an `.srt` or `.vtt` keeps that file's cue boundaries.
 Add `--preserve-cues` when the source `transcript.json` already holds finished
 cues with no internal spaces — single-word or CJK captions.
@@ -694,6 +695,7 @@ npx hyperframes remove-background portrait.jpg -o cutout.png
 
 # Cutout and inverse-alpha background plate in one pass
 npx hyperframes remove-background avatar.mp4 -o subject.webm --background-output plate.webm
+npx hyperframes remove-background portrait.jpg -o cutout.png --background-output plate.png
 
 # What providers does this machine have?
 npx hyperframes remove-background --info
@@ -702,7 +704,7 @@ npx hyperframes remove-background --info
 | Flag                      | Description                                                                                                                                                                                                                            |
 | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--output, -o`            | Output path. The format follows the extension: `.webm` (default), `.mov`, `.png`.                                                                                                                                                       |
-| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Must be `.webm` or `.mov`. It is a hole cut, not inpainted — composite something underneath.                                    |
+| `--background-output, -b` | Second output: the inverse-alpha plate, with the subject region transparent and its surroundings opaque. Use PNG for images and WebM or MOV for video. Add a layer underneath to fill the hole.                                    |
 | `--device`                | Execution provider: `auto` (default), `cpu`, `coreml`, `cuda`                                                                                                                                                                            |
 | `--quality`               | WebM preset: `fast` (crf 30), `balanced` (crf 18, default), `best` (crf 12). Higher keeps the cutout's RGB closer to the source, which matters when you overlay it on its own footage. `.webm` only. |
 | `--info`                  | Print the detected execution providers and exit                                                                                                                                                                                         |
@@ -1261,6 +1263,28 @@ sub-compositions refresh live. Preview and render share the same runtime.
 A preview address or project file opened by itself in a browser tab, outside
 Studio, plays in a sandboxed page: it cannot call the Studio API and is not
 editable from that tab. Open the Studio project URL to edit.
+
+The Studio link `preview` prints and opens carries a code, `?hf_key=…`, and the
+preview answers only requests that carry a key. Opening the link trades the
+code for a key the preview makes when it starts. The browser keeps that key in
+a cookie for that port until it closes, and the code leaves the address bar.
+The cookie counts only on requests from the Studio page itself or on an
+address you open yourself. Studio sends its key with its own requests, and the
+CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints
+`render`, `check` and `snapshot` take) send your user's key, which comes from
+the private preview token in `~/.local/state/hyperframes/auth/preview-token`
+(`%LOCALAPPDATA%\hyperframes` on Windows). Any other request gets a 401, and a
+page opened without a key says to open the printed link. This holds on every
+address the preview answers, a LAN address or an allowed tunnel host included.
+A browser sends no fetch metadata over plain HTTP to a LAN address, and Safari
+before 16.4 sends none anywhere. Without it the cookie counts only when the
+request's `Origin` or `Referer` names the preview, port included. An address
+typed into a new tab then needs the printed link again.
+
+A link's code expires after an hour, and a preview that restarts makes a new
+key, so an open Studio tab asks for a new link. Run `preview` or
+`preview --status --json` to print one. Through a tunnel or Codespaces, open
+the tunnel address once with the `?hf_key=…` part of a fresh link.
 
 The server picks one of three modes by itself: **embedded** (the default for
 `npx` — Studio bundled in the CLI, no extra dependencies), **local studio**
@@ -2405,8 +2429,11 @@ Your own projects are the ones on a list in the CLI's config folder
 project folder cannot change. `hyperframes init` and the desktop app add each
 project they make. The first time this version runs, it adds the folders you
 opened in Studio or approved outside files for before December 17, 2026, when
-the list came in. A folder you open in Studio or approve outside files for later
-is not added that way. A project that is not on the list, such as a cloned or
+the list came in, if it is still the folder you opened then. A folder you open in
+Studio or approve outside files for later is not added that way. The list holds
+the folder itself, not only its path: if you delete or move a listed project, a
+different folder put at its old path is not your own project, even under the
+same name. A project that is not on the list, such as a cloned or
 unzipped folder, renders without its outside files, and a warning names the ones
 its HTML and CSS point at. If you trust it, render it once with
 `--include-outside-files`: that brings them in and adds the project to the list,

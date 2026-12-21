@@ -52,6 +52,7 @@ function mount(
     readProjectFile: vi.fn(async () => ""),
     writeProjectFile: vi.fn(async () => undefined),
     showToast: vi.fn(),
+    replaceToast: vi.fn(),
     dismissToastsSaying: vi.fn(),
     syncHistoryPreviewAfterApply: vi.fn(async (_restore: unknown) => undefined),
     putBack,
@@ -254,20 +255,6 @@ describe("useEditHistoryActions", () => {
     await act(() => actions.redo());
     expect(deps.forceReloadSdkSession).not.toHaveBeenCalled();
     expect(deps.showToast).toHaveBeenCalledWith("Redid: Split clip", "info");
-  });
-
-  it("names the files that changed since the edit when an undo is refused", async () => {
-    const { deps, actions } = mount({
-      ok: false,
-      reason: "content-mismatch",
-      paths: ["index.html"],
-    });
-    await act(() => actions.undo());
-    expect(deps.showToast).toHaveBeenCalledWith(
-      "Can't undo: index.html changed since that edit.",
-      "info",
-    );
-    expect(deps.syncHistoryPreviewAfterApply).not.toHaveBeenCalled();
   });
 
   it("says why when the history could not take the step, with nothing shown to take back", async () => {

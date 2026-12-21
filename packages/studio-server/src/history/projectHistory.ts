@@ -130,7 +130,7 @@ export interface HistoryListItem extends HistoryEntry {
 
 export type HistoryResult =
   | { ok: true; entry: HistoryEntry | null }
-  | { ok: false; conflict: { files: string[]; newer: string[] } };
+  | { ok: false; conflict: { files: string[]; newer: string[]; writers: HistoryWho[] } };
 
 export type ReleaseBlocker = "turn_open" | "first_copy";
 
@@ -2120,11 +2120,14 @@ class Engine {
   conflict(
     entry: HistoryEntry,
     changed: readonly { path: string }[],
-  ): { files: string[]; newer: string[] } {
+  ): { files: string[]; newer: string[]; writers: HistoryWho[] } {
     const paths = new Set(changed.map((file) => file.path));
     const after = this.log.entries.slice(this.log.entries.indexOf(entry) + 1);
     const newer = after.filter((later) => later.files.some((file) => paths.has(file.path)));
-    return { files: [...paths], newer: newer.map((later) => later.id) };
+    const writers = newer
+      .map((later) => later.who)
+      .filter((who, at, all) => all.findIndex((seen) => sameWho(seen, who)) === at);
+    return { files: [...paths], newer: newer.map((later) => later.id), writers };
   }
 
   async restoreNow(point: string, who: HistoryWho, label: string): Promise<HistoryEntry | null> {

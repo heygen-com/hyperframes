@@ -11,10 +11,15 @@ afterEach(() => {
   document.body.innerHTML = "";
 });
 
-function mount(tone: "error" | "info") {
+function mount(tone: "error" | "info", persists = tone === "error") {
   const dismissed: string[] = [];
   mountReactHarness(
-    <StudioToast message="Saved" tone={tone} onDismiss={() => dismissed.push(tone)} />,
+    <StudioToast
+      message="Saved"
+      tone={tone}
+      persists={persists}
+      onDismiss={() => dismissed.push(tone)}
+    />,
   );
   return dismissed;
 }
@@ -37,5 +42,16 @@ describe("StudioToast", () => {
     const dismissed = mount("error");
     act(() => document.querySelector<HTMLElement>("[aria-label=Dismiss]")?.click());
     expect(dismissed).toEqual(["error"]);
+  });
+
+  it("closes a persisting info toast only from its Dismiss button, which has no tooltip", () => {
+    const dismissed = mount("info", true);
+    act(() => document.querySelector<HTMLElement>("[role=status]")?.click());
+    expect(dismissed).toEqual([]);
+    const close = document.querySelector<HTMLElement>("[aria-label=Dismiss]")!;
+    expect(close.title).toBe("");
+    expect(document.querySelectorAll("button")).toHaveLength(1);
+    act(() => close.click());
+    expect(dismissed).toEqual(["info"]);
   });
 });
