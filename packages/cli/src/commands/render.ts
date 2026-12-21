@@ -399,6 +399,12 @@ export default defineCommand({
         "Fail render if any --variables key is undeclared or has a wrong type vs the composition's data-composition-variables. Without this flag, mismatches are warnings.",
       default: false,
     },
+    "strict-media": {
+      type: "boolean",
+      description:
+        "Fail render if it leaves out media, fonts or images referenced from outside the project folder. Without this flag, left-out files are only warned about.",
+      default: false,
+    },
     batch: {
       type: "string",
       description:
@@ -623,6 +629,7 @@ export interface RenderOptions {
   browserPath?: string;
   variables?: Record<string, unknown>;
   strictVariables?: boolean;
+  strictMedia?: boolean;
   entryFile?: string;
   exitAfterComplete?: boolean;
   embedded?: boolean;
@@ -1214,10 +1221,24 @@ async function executeLocalRender(
     process.env.HYPERFRAMES_GSAP_VENDOR_DIR = gsapVendorDir;
   }
   const producer = await loadProducer();
+  const leftOutMedia: string[] = [];
   const allowOutsideProjectAssets =
     options.refuseOutsideFiles === undefined
-      ? outsideAssetsAllowedOrWarn(projectDir, options.entryFile, options.includeOutsideScripts)
+      ? outsideAssetsAllowedOrWarn(
+          projectDir,
+          options.entryFile,
+          options.includeOutsideScripts,
+          (line) => leftOutMedia.push(line),
+        )
       : !options.refuseOutsideFiles;
+  if (options.strictMedia === true && leftOutMedia.length > 0) {
+    errorBox(
+      "Render left out referenced media",
+      leftOutMedia.join("\n"),
+      "Run with --include-outside-files to bring those files into the render, or move them into the project.",
+    );
+    failCommand(1, undefined, "left_out_media");
+  }
   const includeOutsideScripts = options.includeOutsideScripts === true;
   const deParallelRouterActive =
     options.manageDeParallelRouterBreaker === true

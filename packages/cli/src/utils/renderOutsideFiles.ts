@@ -8,6 +8,7 @@ export function outsideAssetsAllowedOrWarn(
   projectDir: string,
   entryFile: string | undefined,
   includeOutsideFiles = false,
+  collectLeftOut?: (line: string) => void,
 ): boolean {
   if (includeOutsideFiles && !isOwnProject(projectDir)) {
     const notAdded = !addOwnProject(projectDir)
@@ -23,7 +24,11 @@ export function outsideAssetsAllowedOrWarn(
   return outsideAssetsAllowed(
     projectDir,
     entryFile,
-    (line) => console.warn(c.warn(`  ${terminalText(line)}`)),
+    (line) => {
+      const text = terminalText(line);
+      collectLeftOut?.(text);
+      console.warn(c.warn(`  ${text}`));
+    },
     {
       ownProjectsOnly: !includeOutsideFiles,
     },

@@ -54,6 +54,14 @@ describe("outsideAssetsAllowedOrWarn", () => {
     expect(isOwnProject(projectDir)).toBe(false);
   });
 
+  it("collects left-out media lines for a strict render", () => {
+    const leftOut: string[] = [];
+    expect(
+      outsideAssetsAllowedOrWarn(projectDir, undefined, false, (line) => leftOut.push(line)),
+    ).toBe(false);
+    expect(leftOut.some((line) => line.includes("../outside/photo.png"))).toBe(true);
+  });
+
   it("leaves them out of a folder this version opened in Studio before the list was ever read", () => {
     recordStudioOpened(projectDir);
     expect(outsideAssetsAllowedOrWarn(projectDir, undefined)).toBe(false);
