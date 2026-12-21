@@ -217,6 +217,21 @@ describe("a page written back", () => {
 });
 
 describe("SVG titles with empty comment markers", () => {
+  it.each(["foreignObject", "desc"])("keeps the HTML title inside %s as text", (parent) => {
+    const html = page(`<svg><${parent}><title><!---->x<!----></title></${parent}></svg>`);
+    const title = parseHTML(html).document.querySelector("title")!;
+    expect(title.textContent).toBe("<!---->x<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
+  it.each(["&lt;!----&gt;", "<![CDATA[<!---->]]>"])("keeps %s as literal text", (source) => {
+    const title = parseHTML(page(`<svg><title>${source}</title></svg>`)).document.querySelector(
+      "title",
+    )!;
+    expect(title.textContent).toBe("<!---->");
+    expect(Array.from(title.childNodes).every((node) => node.nodeType === 3)).toBe(true);
+  });
+
   it.each(["Close banner", ""])("keeps the label %j and both comment nodes", (label) => {
     const html = page(`<svg><title><!---->${label}<!----></title><path /></svg>`);
     for (const doc of [

@@ -247,14 +247,19 @@ function readForeignText(root: Document | Element, html: string): void {
   for (; element; element = nextInDocumentOrder(element, root)) holdAsRead(element);
 }
 
-// A banner can wrap its SVG label in empty comments. Linkedom reads them as
-// title text. Split literal markers within a single text node only: an escaped
-// angle bracket is a separate node, and CDATA can contain literal markers.
-function restoreTitleComments(title: Element): void {
-  // Check the original text first. Joining fragments around a comment can
-  // manufacture a CDATA section and hide markup from the check below.
+function readSimpleSvgTitle(title: Element): boolean {
+  // Check before splitting so a comment cannot join fragments into a CDATA section.
   const text = title.textContent ?? "";
-  if (text.replaceAll("<!---->", " ").includes("<")) return;
+  if (!text.includes("<!---->") || text.replaceAll("<!---->", " ").includes("<")) return false;
+  for (const node of Array.from(title.childNodes)) {
+    const value = node.nodeValue ?? "";
+    if (value !== "<" && value.replaceAll("<!---->", " ").includes("<")) return false;
+  }
+  restoreTitleComments(title);
+  return true;
+}
+
+function restoreTitleComments(title: Element): void {
   for (const node of Array.from(title.childNodes)) {
     if (node.nodeType !== 3 || !node.nodeValue?.includes("<!---->")) continue;
     const parts = node.nodeValue.split("<!---->");
@@ -269,7 +274,13 @@ function restoreTitleComments(title: Element): void {
 
 function readAsTextUnlikeBrowser(element: Element): boolean {
   const name = element.localName.toLowerCase();
-  if (name === "title" && element instanceof SVGElement) restoreTitleComments(element);
+  if (
+    name === "title" &&
+    element instanceof SVGElement &&
+    insideForeign(element) &&
+    readSimpleSvgTitle(element)
+  )
+    return false;
   if (TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER.has(name))
     return new RegExp(`</${name}[\\t\\n\\f\\r />]`, "i").test(element.innerHTML);
   return (
