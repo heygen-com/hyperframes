@@ -20,6 +20,7 @@ const hooks = vi.hoisted(() => ({
   beforeRename: null as null | (() => void),
   afterWrite: null as null | ((path: string) => void),
   failListing: false,
+  skipAsideHash: false,
 }));
 vi.mock("../helpers/projectSignature", async (importOriginal) => {
   const original = await importOriginal<typeof import("../helpers/projectSignature")>();
@@ -40,6 +41,10 @@ vi.mock("./blobStore", async (importOriginal) => {
       const store = await original.openBlobStore(dir);
       return {
         ...store,
+        put: (...args: Parameters<typeof store.put>) =>
+          hooks.skipAsideHash && args[0].endsWith(".tmp")
+            ? Promise.resolve(null)
+            : store.put(...args),
         writeTo: async (hash: string, root: string, path: string, beforeReplace?: () => void) => {
           const placed = await store.writeTo(hash, root, path, beforeReplace);
           hooks.afterWrite?.(path);
@@ -85,6 +90,7 @@ vi.mock("./containedPath", async (importOriginal) => {
 const { project, reset } = createHistoryHarness();
 afterEach(async () => {
   hooks.atFile = null;
+  hooks.skipAsideHash = false;
   hooks.setAside = null;
   hooks.beforeRename = null;
   hooks.afterWrite = null;
@@ -258,32 +264,45 @@ describe("another program at work on the very file an undo is writing", () => {
     expect(readdirSync(projectDir)).toEqual(names);
   });
 
-  it("keeps both saves when the file being deleted was edited, then saved again once set aside", async () => {
-    const { projectDir, history, read, write, run } = await ready("undo");
-    const names = readdirSync(projectDir);
-    const before = history.list().length;
-    hooks.atFile = (path) => {
-      if (path !== "made.html") return;
-      hooks.atFile = null;
-      write("made.html", "their first save");
-    };
-    hooks.setAside = () => {
-      hooks.setAside = null;
-      write("made.html", THEIRS);
-    };
+  it.each(["stored", "no hash"])(
+    "keeps both saves when a displaced file is saved again (%s)",
+    async (storage) => {
+      hooks.skipAsideHash = storage === "no hash";
+      const { projectDir, history, read, write, run } = await ready("undo");
+      const names = readdirSync(projectDir);
+      const before = history.list().length;
+      hooks.atFile = (path) => {
+        if (path !== "made.html") return;
+        hooks.atFile = null;
+        write("made.html", "their first save");
+      };
+      hooks.setAside = () => {
+        hooks.setAside = null;
+        write("made.html", THEIRS);
+      };
 
-    expect(await run()).toMatchObject({ ok: false, conflict: { files: ["made.html"] } });
+      expect(await run()).toMatchObject({ ok: false, conflict: { files: ["made.html"] } });
 
-    const added = history.list().slice(before);
-    const madeAfter = (entry: (typeof added)[number]) => [entry.who.kind, entry.files[0]?.after];
-    expect(added.map(madeAfter)).toEqual([
-      ["outside", hashes({ made: "their first save" }).made],
-      ["outside", hashes({ made: THEIRS }).made],
-    ]);
-    expect([read("made.html"), readdirSync(projectDir)]).toEqual([THEIRS, names]);
-    await history.restore(added[0]!.id, you);
-    expect(read("made.html")).toBe("their first save");
-  });
+      if (storage === "no hash") {
+        expect(read("made.html")).toBe(THEIRS);
+        const retained = readdirSync(projectDir).filter((name) => !names.includes(name));
+        expect(retained.map((name) => readFileSync(join(projectDir, name), "utf8"))).toEqual([
+          "their first save",
+        ]);
+        return;
+      }
+
+      const added = history.list().slice(before);
+      const madeAfter = (entry: (typeof added)[number]) => [entry.who.kind, entry.files[0]?.after];
+      expect(added.map(madeAfter)).toEqual([
+        ["outside", hashes({ made: "their first save" }).made],
+        ["outside", hashes({ made: THEIRS }).made],
+      ]);
+      expect([read("made.html"), readdirSync(projectDir)]).toEqual([THEIRS, names]);
+      await history.restore(added[0]!.id, you);
+      expect(read("made.html")).toBe("their first save");
+    },
+  );
 
   it("refuses, and puts nothing back, when the folder of a file it deletes moves away", async () => {
     const { projectDir, history, read, write } = await project({ "a.html": "1" });
