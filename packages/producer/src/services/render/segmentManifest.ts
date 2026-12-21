@@ -17,7 +17,6 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
-  rmSync,
 } from "node:fs";
 import { join } from "node:path";
 import {
@@ -31,7 +30,7 @@ import { previewToken } from "@hyperframes/core/preview-proof";
 import { planSegments, segmentOutputPath, type SegmentSlice } from "./segmentPlan.js";
 import { canonicalJsonStringify } from "./stages/planHash.js";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { createOwnedRenderDir, listAbandonedRenderDirs } from "./renderDirOwner.js";
+import { createOwnedRenderDir, reclaimAbandonedRenderDirs } from "./renderDirOwner.js";
 import { isKeyedSetting, type CaptureMode, type EngineConfig } from "@hyperframes/engine";
 
 export interface SegmentManifestEntry {
@@ -187,13 +186,7 @@ export function openSegmentRun(cacheDir: string): string {
 }
 
 export function reclaimEndedSegmentRuns(cacheDir: string): void {
-  for (const dir of listAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN })) {
-    try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
-    } catch {
-      // Reclaiming an ended render's folder is best-effort; it must never fail the render that found it.
-    }
-  }
+  reclaimAbandonedRenderDirs(cacheDir, { names: SEGMENT_RUN });
 }
 
 function isAdoptable(entry: SegmentManifestEntry, cacheDir: string): boolean {

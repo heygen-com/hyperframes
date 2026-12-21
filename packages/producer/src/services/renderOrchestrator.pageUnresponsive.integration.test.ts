@@ -1,12 +1,18 @@
-// A page whose timeline callback never returns fails once, as the composition's script, on every capture path.
+// A page whose timeline callback never returns fails as the composition's script on every capture path.
+// With several browsers it gets one more try, with a single browser.
 // Needs Chrome + ffmpeg: integration lane.
 
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { classifyCaptureFailure, resolveConfig } from "@hyperframes/engine";
-import { createRenderJob, executeRenderJob, isPageScriptBusyError } from "./renderOrchestrator.js";
+import { classifyCaptureFailure, isPageBusyOnly, resolveConfig } from "@hyperframes/engine";
+import {
+  createRenderJob,
+  executeRenderJob,
+  isPageScriptBusyError,
+  RenderQualityError,
+} from "./renderOrchestrator.js";
 import { resolveCaptureStallTimeoutMs } from "./render/stages/captureStreamingStage.js";
 import { NO_FFMPEG } from "../__test_utils__/ffmpeg.js";
 
@@ -80,6 +86,7 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
   async function renderWith(
     workers: number | undefined,
     limits = { stall: STALL_MS, watchdog: WATCHDOG_MS },
+    entryFile?: string,
   ): Promise<{ error: unknown; failedAfterPageClosedMs?: number }> {
     warnings.length = 0;
     // The watchdog warns as it closes the page: time the failure from there, not from browser start-up.
@@ -97,10 +104,12 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
         fps: 30,
         quality: "draft",
         workers,
+        entryFile,
         producerConfig: resolveConfig({ browserGpuMode: "software" }),
         logger: {
           info() {},
-          warn: (message: string) => void warnings.push(message),
+          warn: (message: string, data?: object) =>
+            void warnings.push(`${message} ${JSON.stringify(data)}`),
           error() {},
           debug() {},
         },
@@ -127,30 +136,53 @@ describe.skipIf(NO_FFMPEG)("a render whose timeline callback never returns", () 
     }
   }
 
+  const retries = () =>
+    warnings.filter((message) =>
+      /re-rendering|; retrying|resuming|calibration failed|trying once more/.test(message),
+    );
+  const oneBrowserRetry = (setting: string) => [
+    expect.stringMatching(
+      new RegExp(`page busy beside other browsers; retrying .*${setting} sets how long`),
+    ),
+  ];
+
   for (const workers of [1, 2, undefined] as const) {
-    it(`fails once as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
+    it(`fails as the page's script with ${workers ?? "auto"} capture worker(s)`, async () => {
       const { error, failedAfterPageClosedMs } = await renderWith(workers);
       expect(isPageScriptBusyError(error)).toBe(true);
+      expect(isPageBusyOnly(error)).toBe(true);
       expect(classifyCaptureFailure(error).kind).toBe("authoring");
       expect(decidingSetting(error)).toBe("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS");
       expect(failedAfterPageClosedMs, "the watchdog never closed the page").toBeDefined();
       expect(failedAfterPageClosedMs).toBeLessThan(AFTER_CLOSE_MS);
-      expect(
-        warnings.filter((message) =>
-          /re-rendering|retrying|resuming|calibration failed|trying once more/.test(message),
-        ),
-      ).toEqual([]);
+      if (workers !== undefined)
+        expect(retries()).toEqual(
+          workers > 1 ? oneBrowserRetry("PRODUCER_PAGE_UNRESPONSIVE_TIMEOUT_MS") : [],
+        );
+      else expect(retries().length).toBeLessThanOrEqual(1);
     }, 120_000);
   }
 
+  // fails without the fix: calibration met the busy page first, and the render never said its audio had failed too.
+  it("fails on its audio when that could not be read either", async () => {
+    writeFileSync(join(root, "assets", "bad.mp3"), "not an mp3");
+    writeFileSync(
+      join(root, "bad-audio.html"),
+      INDEX.replace(
+        '<div id="box"></div>',
+        '<div id="box"></div><audio id="a" src="assets/bad.mp3" data-start="0" data-duration="4" data-track-index="1"></audio>',
+      ),
+    );
+    const { error } = await renderWith(undefined, undefined, "bad-audio.html");
+    expect(error).toBeInstanceOf(RenderQualityError);
+    expect(isPageBusyOnly(error)).toBe(false);
+  }, 120_000);
+
   // A stall window under the watchdog, as BeginFrame's first-frame deadline sets: the stall check names the page.
-  it("fails once as the page's script when the stall check trips before the watchdog", async () => {
+  it("fails as the page's script when the stall check trips before the watchdog", async () => {
     const { error } = await renderWith(2, { stall: "5000", watchdog: "30000" });
-    expect(isPageScriptBusyError(error)).toBe(true);
+    expect(isPageScriptBusyError(error), String(error)).toBe(true);
     expect(classifyCaptureFailure(error).kind).toBe("authoring");
-    expect(
-      warnings.filter((message) => /re-rendering|retrying|resuming|timed out/.test(message)),
-    ).toEqual([]);
-    expect(decidingSetting(error)).toBe("HF_DE_STALL_MS");
+    expect(retries()).toEqual(oneBrowserRetry("HF_DE_STALL_MS"));
   }, 120_000);
 });

@@ -272,6 +272,81 @@ How are you
     ]);
   });
 
+  it.each(["   ", "\t", " \t "])("separates VTT cues across %j without dropping text", (pad) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "첫 번째 줄",
+      pad,
+      "continued",
+      pad,
+      "00:04.000 --> 00:06.000 align:start",
+      "두 번째 줄",
+      pad,
+      "third",
+      "00:07.000 --> 00:08.000",
+      "끝",
+    ].join("\r\n");
+    const { words } = loadTranscript(tmpFile("padded.vtt", source));
+    expect(
+      words.map(({ text, start, end }) => [text.trim().replace(/\s+/g, " "), start, end]),
+    ).toEqual([
+      ["첫 번째 줄 continued", 1, 3],
+      ["두 번째 줄", 4, 6],
+      ["끝", 7, 8],
+    ]);
+  });
+
+  it.each(["", "next"])("keeps incomplete VTT timing lines ending in %j as text", (end) => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 --> " + end,
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("incomplete.vtt", source));
+    expect(words).toHaveLength(1);
+    expect(words[0]?.text).toContain("00:04.000 -->");
+    expect(words[0]?.text).toMatch(/B$/);
+  });
+
+  it("does not mistake an incomplete timing line for a VTT cue identifier", () => {
+    const source = [
+      "WEBVTT",
+      "",
+      "00:01.000 --> 00:03.000",
+      "A",
+      "  ",
+      "00:04.000 -->",
+      "00:07.000 --> 00:08.000",
+      "B",
+    ].join("\n");
+    const { words } = loadTranscript(tmpFile("invalid-id.vtt", source));
+    expect(words.map(({ text }) => text).join(" ")).toMatch(/B$/);
+  });
+
+  it.each(["00:05.000 --> 00:06.000", "00:60.000", "61:00.000", "00:01.000"])(
+    "keeps continuation text before invalid VTT end %j",
+    (end) => {
+      const source = [
+        "WEBVTT",
+        "",
+        "00:01.000 --> 00:03.000",
+        "A",
+        "  ",
+        "continued",
+        "00:04.000 --> " + end,
+        "B",
+      ].join("\n");
+      const { words } = loadTranscript(tmpFile("invalid-end.vtt", source));
+      expect(words[0]?.text).toContain("continued");
+    },
+  );
+
   it("parses VTT files", () => {
     const vtt = `WEBVTT
 
@@ -328,6 +403,25 @@ Short format
     const path = tmpFile("tags.srt", srt);
     const { words } = loadTranscript(path);
     expect(words[0]?.text).toBe("Bold and italic");
+  });
+
+  it.each([
+    ["Score: 2 < 3 and 5 > 4.", "Score: 2 < 3 and 5 > 4."],
+    ["2<3 and <i>5</i>>4", "2<3 and 5>4"],
+    ['<b title="n > 2">index</b><length', "index<length"],
+    ['<font color="red">x</font> <= 2 &amp; y >= 1', "x <= 2 &amp; y >= 1"],
+  ])("keeps comparisons in SRT cue text: %s", (payload, text) => {
+    const { words } = loadTranscript(
+      tmpFile("math.srt", `1\n00:00:01,000 --> 00:00:02,100\n${payload}\n`),
+    );
+    expect(words).toEqual([{ id: "w0", start: 1, end: 2.1, text }]);
+  });
+
+  it("keeps SRT comment text out of exported cues, including a comment at end of input", () => {
+    const srt = "1\n00:00:01,000 --> 00:00:02,000\n<i>2 < 3</i><!-- note --> &amp; 4<!-- draft";
+    const { words } = loadTranscript(tmpFile("comments.srt", srt));
+    expect(words[0]?.text).toBe("2 < 3 &amp; 4");
+    expect(formatVtt(words)).toContain("2 &lt; 3 &amp;amp; 4");
   });
 
   it("assigns w{index} ids to normalized word arrays", () => {
@@ -508,6 +602,16 @@ Render video. Built for agents.
       { text: "世界", start: 0.6, end: 1.0 },
     ]);
     expect(cues).toEqual([{ text: "你好世界", start: 0, end: 1 }]);
+  });
+
+  it("joins short supplementary Han tokens without spaces and keeps longer cues separate", () => {
+    const tokens = [
+      { text: "𠮷𠮷", start: 0, end: 0.4 },
+      { text: "丽𠮷", start: 0.4, end: 1 },
+    ];
+    expect(wordsToCues(tokens)).toEqual([{ text: "𠮷𠮷丽𠮷", start: 0, end: 1 }]);
+    const phrases = tokens.map((word) => ({ ...word, text: "𠮷𠮷𠮷𠮷" }));
+    expect(wordsToCues(phrases)).toEqual(phrases);
   });
 
   it("keeps phrase-level CJK entries as separate cues", () => {
@@ -735,6 +839,18 @@ describe("whisper-cpp CJK tokens", () => {
       ["觀", 4.5, 4.9],
       ["看。", 4.9, 5.6],
     ]);
+  });
+
+  it("preserves token timing on both sides of supplementary Han characters", () => {
+    const tokens = [token("AI", 0, 400), token("𠮷", 400, 700), token("2", 700, 900)];
+    const path = tmpFile("transcript.json", JSON.stringify({ transcription: [{ tokens }] }));
+    const { words } = loadTranscript(path);
+    expect(words.map((w) => [w.text, w.start, w.end])).toEqual([
+      ["AI", 0, 0.4],
+      ["𠮷", 0.4, 0.7],
+      ["2", 0.7, 0.9],
+    ]);
+    expect(wordsToCues(words)).toEqual([{ text: "AI𠮷2", start: 0, end: 0.9 }]);
   });
 
   it("splits Japanese kana tokens and merges full-width punctuation", () => {

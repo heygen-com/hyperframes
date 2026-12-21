@@ -31,7 +31,7 @@ import {
 } from "@hyperframes/parsers/asset-resolution";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { probeAudio } from "../audio/analysis/decode.js";
-import { formatBytes } from "../ui/format.js";
+import { formatSizeOverLimit } from "../ui/format.js";
 import { bytesMatchExtension } from "./offloadSniff.js";
 import {
   AUDIO_EXTS,
@@ -664,8 +664,9 @@ function scriptCode(fileMap: Map<string, StagedFile>): string {
 function assertFitsAsset(path: string, filename: string, size: number): void {
   const maxBytes = ACCEPTED[extname(filename).toLowerCase()]?.maxBytes ?? 0;
   if (size > maxBytes) {
+    const shown = formatSizeOverLimit(size, maxBytes);
     throw new Error(
-      `${path} is ${formatBytes(size)} after re-encoding at visually lossless quality, over the ${formatBytes(maxBytes)} a HeyGen asset can hold.`,
+      `${path} is ${shown.size} after re-encoding at visually lossless quality, over the ${shown.limit} a HeyGen asset can hold.`,
     );
   }
 }

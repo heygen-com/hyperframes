@@ -38,6 +38,7 @@ import {
   RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
   terminalText,
+  terminalTextDeep,
 } from "@hyperframes/core";
 
 import { readReferenceBackground } from "./referenceBackground.js";
@@ -1951,7 +1952,7 @@ async function constructCaptureSession(
       );
       void busyStack.then((stack) => {
         session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
-        console.warn(`[FrameCapture] page unresponsive, ${stack}`);
+        console.warn(`[FrameCapture] page unresponsive, ${terminalText(boundedPageText(stack))}`);
         void page.close().catch(() => {});
       });
     },
@@ -2890,7 +2891,7 @@ function recordCaptureWarnings(session: CaptureSession, warnings: readonly Captu
     session.warnings.push(warning);
     console.warn(
       `[FrameCapture:${warning.code}] ${terminalText(warning.message)}`,
-      warning.details ?? {},
+      terminalTextDeep(warning.details ?? {}),
     );
   }
 }
@@ -2990,10 +2991,13 @@ export async function waitForShownLateImages(
     for (const source of arrived) {
       if (!lateImages.delete(source)) continue;
       const timing = reading.timings?.[source] as RawResourceTiming | undefined;
-      console.warn("[FrameCapture:late_image_arrived]", {
-        frameIndex,
-        ...describeLateImage(source, reading.origin ?? "", timing),
-      });
+      console.warn(
+        "[FrameCapture:late_image_arrived]",
+        terminalTextDeep({
+          frameIndex,
+          ...describeLateImage(source, reading.origin ?? "", timing),
+        }),
+      );
     }
     const missing = Date.now() >= deadline ? [...waiting, ...broken] : broken;
     if (missing.length > 0) {

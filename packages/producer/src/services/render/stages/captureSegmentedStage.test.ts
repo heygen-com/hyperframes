@@ -6,6 +6,7 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "hf-segmented-test-"));
 const framesDir = join(fixtureRoot, "frames");
 afterAll(() => rmSync(fixtureRoot, { recursive: true, force: true }));
+import { PageScriptBusyError, isPageBusyOnly } from "@hyperframes/engine";
 import { createCapturePlan } from "../capturePlan.js";
 import { segmentOutputPath } from "../segmentPlan.js";
 import { runCaptureSegmentedStage } from "./captureSegmentedStage.js";
@@ -708,6 +709,30 @@ describe("runCaptureSegmentedStage", () => {
     expect(closeCaptureSession.mock.calls.map((c) => c[0])).toContain(input.probeSession);
   });
 
+  it("keeps a segment encoder failure when the page goes busy during close", async () => {
+    const input = fakeStageInput({ totalFrames: 2 });
+    await expect(
+      runCaptureSegmentedStage({
+        ...input,
+        segmentFrames: 2,
+        deps: {
+          captureFrame: async () => ({ buffer: Buffer.alloc(4) }),
+          spawnEncoder: async () => ({
+            writeFrame: async () => true,
+            close: async () => {
+              Object.assign(input.probeSession, {
+                pageUnresponsive: new PageScriptBusyError(5_000),
+              });
+              return { success: false, durationMs: 1, fileSize: 0, error: "disk full" };
+            },
+            getExitStatus: () => "error" as const,
+            getExitError: () => "disk full",
+          }),
+        },
+      }),
+    ).rejects.toThrow(/disk full/);
+  });
+
   it("throws when a later encoder fails to close cleanly", async () => {
     // A later segment cannot fall back: earlier segments are already encoded,
     // so the failure has to surface rather than silently drop frames.
@@ -1120,6 +1145,40 @@ describe("runCaptureSegmentedStage", () => {
       Array.from({ length: 7 }, (_, i) => segmentOutputPath(stableDir, i, ".mp4")),
     );
   });
+
+  for (const phase of ["open", "capture"]) {
+    for (const other of [0, 1, null]) {
+      it(`reports a busy page only when every segment worker was busy at ${phase} (other: ${other})`, async () => {
+        const failure = (id: number) =>
+          id === other ? new Error("disk is full") : new PageScriptBusyError(5_000);
+        const caught = await runCaptureSegmentedStage({
+          ...fakeStageInput({ totalFrames: 6 }),
+          probeSession: null,
+          segmentFrames: 3,
+          segmentDir: join(fixtureRoot, `busy-${phase}-${other}`),
+          workerCount: 2,
+          sessionFactoryForWorker: (id: number) => ({
+            create: async () => {
+              if (phase === "open") throw failure(id);
+              return fakeSession(id);
+            },
+          }),
+          deps: {
+            spawnEncoder: async () => okEncoder(),
+            captureFrame: async (session: unknown) => {
+              throw failure((session as { id: number }).id);
+            },
+            closeSession: async () => {},
+          },
+        }).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(isPageBusyOnly(caught)).toBe(other === null);
+        if (other !== null) expect(String(caught)).toContain("disk is full");
+      });
+    }
+  }
 
   // fails without the fix: the session that opened was closed before its mode was recorded.
   it("names the mode of a session that opened when another worker's failed to", async () => {
