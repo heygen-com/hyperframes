@@ -416,7 +416,6 @@ function lineCandidates(frames: CraftFrame[], duration: number, canvas: Canvas):
   return candidates;
 }
 
-// Lines on one card often share both edges. Keep only the visible block IDs for each exact seek.
 function lineProbe(probe: CraftProbe | undefined, canvas: Canvas) {
   if (!probe) return undefined;
   const readHeight = T.readHeightAt1080 * (Math.min(canvas.width, canvas.height) / 1080);
