@@ -172,3 +172,56 @@ it.skipIf(!hasBrowser)(
   },
   30000,
 );
+
+it.skipIf(!hasBrowser)(
+  "keeps the report budget for missing reveals after intentional hides",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      const records: string[] = [];
+      page.on("console", (message) => {
+        if (message.text().includes("capture_visibility")) records.push(message.text());
+      });
+      await page.setContent(`<style>span {visibility:hidden}</style>
+        <div data-composition-file="scene.html" data-composition-id="title" data-start="0" data-duration="4">
+          ${"<span class='removed'></span>".repeat(16)}
+          <span id="fade"></span><span id="clear"></span><span id="all"></span>
+          <span id="list"></span><span id="everything"></span><span id="badge"></span>
+        </div>`);
+      await page.addScriptTag({ path: gsap });
+      await page.addScriptTag({
+        content: `
+        const scene = gsap.timeline({paused:true})
+          .set("span", {visibility:"visible"}, 0)
+          .set(".removed", {autoAlpha:0}, 0.5)
+          .to("#fade", {autoAlpha:0, duration:0.5}, 0.5)
+          .to("#clear", {clearProps:"visibility", duration:0.5}, 0.5)
+          .set("#list", {clearProps:"opacity,visibility"}, 0.5)
+          .set("#all", {clearProps:"all"}, 0.5)
+          .set("#everything", {clearProps:true}, 0.5)
+          .set("#badge", {clearProps:"opacity"}, 0.5)
+          .set("#clear", {visibility:"visible"}, 0.75)
+          .set("#fade", {visibility:"visible"}, 2)
+          .set({}, {}, 4).seek(1.5);
+        window.__timelines = {title:scene};
+        window.__player = {getTime:()=>scene.time()};
+      `,
+      });
+      await page.evaluate(installCaptureVisibility, 1, 30);
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toEqual([]);
+      await page.evaluate(() => {
+        Reflect.get(window, "__timelines").title.seek(2.5);
+        document.getElementById("fade")!.style.visibility = "hidden";
+        document.getElementById("badge")!.style.visibility = "hidden";
+      });
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toHaveLength(2);
+      for (const record of records) expect(record).toContain('"frame":75,"reason":"hidden_target"');
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);

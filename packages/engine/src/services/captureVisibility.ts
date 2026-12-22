@@ -1,7 +1,8 @@
 type VisibilityStep = {
   startTime(): number;
+  endTime(): number;
   duration(): number;
-  vars: { visibility?: unknown };
+  vars: { visibility?: unknown; autoAlpha?: unknown; clearProps?: unknown };
   targets(): unknown[];
 };
 
@@ -46,25 +47,41 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     );
   };
 
+  const visibilityChanges = (step: VisibilityStep): Change[] => {
+    const { visibility, autoAlpha, clearProps } = step.vars;
+    const changes: Change[] = [];
+    // Only an explicit reveal is a promise. A fade takes ownership of visibility.
+    if (visibility !== undefined || autoAlpha !== undefined) {
+      changes.push({
+        at: step.startTime(),
+        visible: autoAlpha === undefined && step.duration() === 0 && visibility === "visible",
+      });
+    }
+    if (
+      clearProps === true ||
+      clearProps === "all" ||
+      (typeof clearProps === "string" && clearProps.split(",").includes("visibility"))
+    ) {
+      changes.push({ at: step.endTime(), visible: false });
+    }
+    return changes;
+  };
   const scheduleFor = (timeline: NonNullable<CapturePage["__timelines"]>[string]) => {
     const cached = schedules.get(timeline);
     if (cached) return cached;
     const schedule = new Map<Element, Change[]>();
     for (const step of timeline.getChildren(false, true, false)) {
-      const visibility = step.vars.visibility;
-      if (visibility === undefined) continue;
-      const change = {
-        at: step.startTime(),
-        visible: step.duration() === 0 && visibility === "visible",
-      };
+      const events = visibilityChanges(step);
+      if (!events.length) continue;
       for (const target of step.targets()) {
         if (!(target instanceof Element)) continue;
         const changes = schedule.get(target) ?? [];
-        changes.push(change);
+        changes.push(...events);
         schedule.set(target, changes);
       }
     }
-    for (const changes of schedule.values()) changes.reverse();
+    // A clear can finish after a later set. At equal times the last step wins.
+    for (const changes of schedule.values()) changes.sort((a, b) => a.at - b.at).reverse();
     schedules.set(timeline, schedule);
     return schedule;
   };
