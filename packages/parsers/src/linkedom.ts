@@ -11,6 +11,7 @@ import {
   HTMLTextAreaElement,
   HTMLTitleElement,
   parseHTML as linkedomParseHTML,
+  SVGElement,
   Text,
 } from "linkedom";
 
@@ -90,6 +91,31 @@ function readMarkupSetOnElements(): void {
   });
 }
 
+// linkedom writes any empty element of a drawing as "<x />", which its reader handles right only for a shape.
+function closedBySlash(element: Element): boolean {
+  const name = element.localName.toLowerCase();
+  if (VOID.has(name)) return true;
+  return (
+    !FOREIGN.has(name) &&
+    !HTML_TO_HTMLPARSER2.has(name) &&
+    insideForeign(element, HTML_TO_HTMLPARSER2)
+  );
+}
+
+function closeEmptyOnWrite(): void {
+  const toString = SVGElement.prototype.toString;
+  function withEndTag(this: Element): string {
+    return toString.call(this).replace(/ \/>$/, `></${this.localName}>`);
+  }
+  Object.defineProperty(SVGElement.prototype, "toString", {
+    configurable: true,
+    get(this: Element) {
+      const open = this.localName && !this.firstChild && !closedBySlash(this);
+      return open ? withEndTag : toString;
+    },
+  });
+}
+
 function writeBackAsRead<T extends { prototype: object }>(
   Node: T,
   write: (node: T["prototype"], written: string) => string,
@@ -127,6 +153,7 @@ function escapeTextOnWrite(): void {
     });
   }
   readMarkupSetOnElements();
+  closeEmptyOnWrite();
   writeBackAsRead(Text, writeText);
   writeBackAsRead(Comment, writeComment);
   writeBackAsRead(Attr, writeAttribute);
@@ -136,6 +163,13 @@ function escapeTextOnWrite(): void {
 const READ_AS_TEXT = new Set(["title", "style", "script", "textarea", "xmp"]);
 const FOREIGN = new Set(["svg", "math"]);
 const BACK_TO_HTML = new Set(["foreignobject", "desc"]);
+const HTML_TO_HTMLPARSER2 = new Set([
+  ...BACK_TO_HTML,
+  ...["title", "mi", "mo", "mn", "ms", "mtext", "annotation-xml"],
+]);
+const VOID = new Set(
+  "area base br col embed hr img input link meta param source track wbr".split(" "),
+);
 const TAG_OR_COMMENT = /<[A-Za-z!/?]/;
 const TEXT_UNTIL_ANY_END_TAG_IN_SCRIPTING_BROWSER = new Set([
   "noscript",
@@ -157,10 +191,10 @@ export class HtmlReadUnlikeBrowserError extends Error {
   }
 }
 
-function insideForeign(node: Node): boolean {
+function insideForeign(node: Node, backToHtml = BACK_TO_HTML): boolean {
   for (let up = node.parentElement; up; up = up.parentElement) {
     const name = up.localName.toLowerCase();
-    if (BACK_TO_HTML.has(name)) return false;
+    if (backToHtml.has(name)) return false;
     if (FOREIGN.has(name)) return true;
   }
   return false;

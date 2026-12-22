@@ -83,6 +83,18 @@ describe("RenderRequest", () => {
       parseRenderRequest({ ...value, options: { ...value.options, strictVariables: "yes" } }),
     ).toThrow(/strictVariables must be a boolean/);
   });
+  it("takes a range with only a start, its end left undefined as an optional field allows", () => {
+    const { engineConfig, ...options } = request().options;
+    const made = createRenderRequest({
+      projectDir: "/project",
+      outputPath: "/output/video.mp4",
+      engineConfig,
+      options: { ...options, range: { startSeconds: 1, endSeconds: undefined } },
+    });
+    expect(made.options.range).toEqual({ startSeconds: 1 });
+    expect(renderConfigFromRequest(made).range).toEqual({ startSeconds: 1 });
+  });
+
   it("carries a range into the local render config, and refuses a malformed one", () => {
     const value = request();
     value.options.range = { startSeconds: 2.5, endSeconds: 4 };

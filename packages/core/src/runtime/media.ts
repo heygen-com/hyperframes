@@ -5,6 +5,7 @@ import { runtimeLoad } from "./runtimeLoad";
 import { swallow } from "./diagnostics";
 import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
 import {
+  playInPage,
   hasKeptSeek,
   isWebKit,
   mediaElementTime,
@@ -24,7 +25,7 @@ import {
 import { rateAt, sourceTimeAt, timeAtSourceTime } from "../speedRamp.js";
 import type { RuntimeMediaClip } from "./types.js";
 import { clampAudioGain, clipGain, gainTimesLane } from "../audioGain.js";
-import { isMemberGroupHidden } from "../audioGroups.js";
+import { isSilencedByHidden } from "../audioGroups.js";
 import { findInjectedRenderFrame } from "./renderFrameSibling.js";
 import { ownsPausedVideoTime } from "./pausedVideoFrames";
 import { isRenderFrameVideo } from "./preloadMedia.js";
@@ -249,7 +250,7 @@ export function primeMediaForLaterStarts(els: Iterable<HTMLMediaElement>): void 
   if (!startsSoundOnlyInsideATap()) return;
   for (const el of els) {
     if (el.defaultMuted || !el.paused || playRequested.has(el) || isUnplayable(el)) continue;
-    el.play().catch(() => {});
+    playInPage(el).catch(() => {});
     el.pause();
   }
 }
@@ -760,16 +761,16 @@ export function syncRuntimeMedia(params: {
       // A data-hidden ancestor is silent in the export (audioMixer.ts drops
       // it), so preview matches. Folded into the per-tick volume, not
       // el.muted (RULES trap: el.muted is the transport's ownership flag).
-      // Two independent ways to be silent, and the second is not an ancestor
-      // question: membership lives on the MEMBER's `data-audio-group`, so a
-      // muted BUS is invisible to `closest()`. The render drops such members
-      // (`memberGroupHidden`), so without this the export was silent where the
-      // fallback played at full level.
-      const silencedByHidden =
-        el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
-      const effectiveVolume = silencedByHidden ? 0 : clampVolume(authorVolume * userVol);
-      if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
-      lastRuntimeAppliedVolume.set(el, effectiveVolume);
+      const effectiveVolume = isSilencedByHidden(el) ? 0 : clampVolume(authorVolume * userVol);
+      const preserveProbeVolume =
+        unfadedVolume !== authorVolume &&
+        typeof window !== "undefined" &&
+        (window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG !=
+          null;
+      if (!preserveProbeVolume) {
+        if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
+        lastRuntimeAppliedVolume.set(el, effectiveVolume);
+      }
       if (unfadedVolume === authorVolume)
         params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain);
       else params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain, unfadedVolume);
@@ -998,7 +999,7 @@ export function syncRuntimeMedia(params: {
             lead: Math.max(0, clip.start - params.timeSeconds) / params.playbackRate,
             at: Math.max(params.timeSeconds, clip.start) + 0.25 * params.playbackRate,
           });
-        void el.play().catch((err: unknown) => {
+        void playInPage(el).catch((err: unknown) => {
           // If play() rejects — e.g. autoplay blocked, element removed
           // mid-flight — drop the in-flight flag so a future sync tick can
           // retry rather than getting stuck waiting for `playing`/`pause`.

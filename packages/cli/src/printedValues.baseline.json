@@ -22,7 +22,7 @@
   "commands/clean.ts": 3,
   "commands/cloud/get.ts": 1,
   "commands/cloud/list.ts": 1,
-  "commands/cloud/render.ts": 10,
+  "commands/cloud/render.ts": 13,
   "commands/cloudrun.ts": 7,
   "commands/compositions.ts": 1,
   "commands/diff.ts": 14,

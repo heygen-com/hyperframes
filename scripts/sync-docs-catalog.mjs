@@ -148,6 +148,15 @@ fs.writeFileSync(
   path.join(docs, "snippets/catalog-gallery-data.mdx"),
   `export const catalogGalleryData = ${JSON.stringify(result)};\n`,
 );
+// The same items as plain MDX content, which Mintlify renders on the server (the gallery above renders in the browser).
+const mdxText = (text) => String(text ?? "").replace(/[\\`*_[\]{}<>|]/g, (c) => `\\${c}`);
+const list = groups.map((g) => {
+  const lines = items
+    .filter((i) => i.group === g.id)
+    .map((i) => `- [${mdxText(i.title)}](${i.href})${i.tagline ? `: ${mdxText(i.tagline)}` : ""}`);
+  return `### ${mdxText(g.label)}\n\n${lines.join("\n")}\n`;
+});
+fs.writeFileSync(path.join(docs, "snippets/catalog-list.mdx"), `${list.join("\n")}`);
 console.log(`Synced ${items.length} catalog items in ${groups.length} groups.`);
 
 buildNav(docs);

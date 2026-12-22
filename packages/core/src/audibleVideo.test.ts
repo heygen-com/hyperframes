@@ -80,6 +80,22 @@ describe("parentCopyOf", () => {
     return document.body.firstElementChild as HTMLMediaElement;
   };
 
+  it("copies only sound outside hidden clips, containers and audio groups", () => {
+    document.body.innerHTML = `
+      <hf-audio-group id="vo" data-hidden></hf-audio-group>
+      <audio src="trim.m4a" data-start="0" data-hidden="true" preload="auto"></audio>
+      <div data-hidden><video src="cut.mp4" data-start="0" preload="auto"></video></div>
+      <audio src="voice.m4a" data-start="0" data-audio-group="vo" preload="auto"></audio>
+      <audio src="music.m4a" data-start="0" preload="auto"></audio>`;
+    const clips = document.querySelectorAll<HTMLMediaElement>("audio, video");
+    expect(Array.from(clips, (clip) => parentCopyOf(clip)?.src)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      new URL("music.m4a", document.baseURI).href,
+    ]);
+  });
+
   it("names a timed clip's file at the document's address, its window and where in the file it begins", () => {
     expect(
       parentCopyOf(

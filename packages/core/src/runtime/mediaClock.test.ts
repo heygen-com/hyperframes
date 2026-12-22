@@ -126,6 +126,24 @@ describe("media currentTime writers", () => {
     expect(direct).toEqual([]);
   });
 
+  it("play the film's videos through playInPage", () => {
+    const playsOnlyAudioOrVideosItMadeInline = [
+      "mediaClock.ts",
+      "scrubAudio.ts",
+      "parent-media.ts",
+      "video-source.ts",
+    ];
+    const direct = [join(packages, "core/src/runtime"), join(packages, "player/src")]
+      .flatMap(sources)
+      .filter(
+        (file) =>
+          /(?<!`)\b(el|element|media|mediaEl|video)\s*\??\.\s*play(\?\.)?\(/.test(
+            readFileSync(file, "utf8"),
+          ) && !playsOnlyAudioOrVideosItMadeInline.includes(basename(file)),
+      );
+    expect(direct.map((file) => relative(packages, file))).toEqual([]);
+  });
+
   it("seek media elements through mediaElementTime", () => {
     const raw = [
       join(packages, "core/src/runtime"),
