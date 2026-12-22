@@ -103,7 +103,7 @@ describe("video state", () => {
   it("captures a revision without reading unchanged footage, and still sees it replaced", async () => {
     const f = await fixture();
     const footage = join(f.projectDir, "footage.mp4");
-    const old = new Date(Date.now() - 60_000);
+    const old = new Date(Math.floor(Date.now() / 1000 - 60) * 1000);
     const putFootage = (fill: string) => {
       writeFileSync(footage, Buffer.alloc(3 * 1024 ** 2, fill));
       utimesSync(footage, old, old);

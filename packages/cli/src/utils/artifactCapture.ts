@@ -11,7 +11,10 @@ const SAY_SO_AFTER_MS = 3_000;
 
 export async function captureArtifactRevision(projectDir: string) {
   const notice = setTimeout(
-    () => console.error("[hyperframes] reading the project's new and changed files first"),
+    () =>
+      console.error(
+        "[hyperframes] still looking at the project's files, large new ones take a while",
+      ),
     SAY_SO_AFTER_MS,
   );
   try {
