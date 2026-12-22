@@ -50,7 +50,7 @@ function main(root = process.argv[2] ?? ROOT) {
   const over = overListed(countRawFileIds(root), listed);
   if (over.length > 0) {
     console.error(
-      "File ids read as numbers (compare them with fileId/compareFiles from @hyperframes/core/file-id):",
+      "File ids read outside the shared helper (compare them with fileId/compareFiles from @hyperframes/core/file-id):",
     );
     over.forEach((line) => console.error(`- ${line}`));
     process.exitCode = 1;
