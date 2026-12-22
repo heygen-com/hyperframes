@@ -1871,7 +1871,9 @@ export async function inlineExternalScripts(
             const standIn = pinned.has(src) || fetchSignal.aborted ? null : bundledGsapStandIn(src);
             if (!standIn) throw error;
             defaultLogger.warn(
-              `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              redactUrlQueryStrings(
+                `[Compiler] Could not download ${src} (${error}); using the host's own GSAP instead.`,
+              ),
             );
             return standIn;
           },
@@ -1918,15 +1920,17 @@ export async function inlineExternalScripts(
       }
       inlineScript.textContent = `/* inlined: ${src} */\n${safeText}\n//# sourceURL=${new URL(src).href}\n`;
       el.replaceWith(inlineScript);
-      defaultLogger.debug(`[Compiler] Inlined CDN script: ${src}`);
+      defaultLogger.debug(`[Compiler] Inlined CDN script: ${redactUrlQueryStrings(src)}`);
     } else {
       // A verified mismatch must never fall back to an executable external tag:
       // browser support for integrity metadata (including casing) can differ.
       if (download.reason instanceof ScriptIntegrityError) throw download.reason;
       defaultLogger.warn(
-        `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
-          `The render may fail if this script is required (e.g. GSAP). ` +
-          `Consider bundling it locally in your project.`,
+        redactUrlQueryStrings(
+          `[Compiler] WARNING: Failed to download CDN script: ${src} (${download.reason}). ` +
+            `The render may fail if this script is required (e.g. GSAP). ` +
+            `Consider bundling it locally in your project.`,
+        ),
       );
     }
   }

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { FlatStyleSection } from "./propertyPanelFlatStyleSections";
 import type { DomEditSelection } from "./domEditing";
 import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
+import { currentStudioEditIds, trackedStudioEdit } from "../../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -200,6 +201,26 @@ describe("FlatStyleSection — Stroke and Radius", () => {
     });
     await commitFlatRowInput(host, "Stroke width", "3px");
     expect(onSetStyle).toHaveBeenCalledWith("border-style", "solid");
+    act(() => root.unmount());
+  });
+
+  it("writes a from-zero width and its default style as one edit, so both claim under one id", async () => {
+    const { host, root, onSetStyle } = renderSection({
+      "border-width": "0px",
+      "border-style": "none",
+      "border-color": "rgba(255,255,255,.12)",
+    });
+    const claims: Array<string[] | null> = [];
+    onSetStyle.mockImplementation(
+      trackedStudioEdit(async () => {
+        claims.push(currentStudioEditIds());
+        await Promise.resolve();
+      }),
+    );
+    await commitFlatRowInput(host, "Stroke width", "3px");
+    expect(onSetStyle).toHaveBeenCalledWith("border-style", "solid");
+    expect(claims).toHaveLength(2);
+    expect(claims[1]).toEqual(claims[0]);
     act(() => root.unmount());
   });
 

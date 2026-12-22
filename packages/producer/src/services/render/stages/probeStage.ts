@@ -77,6 +77,7 @@ import {
 import {
   closeFileServerSafely,
   createFileServer,
+  type FileServerOptions,
   type FileServerHandle,
   VIRTUAL_TIME_SHIM,
 } from "../../fileServer.js";
@@ -107,6 +108,7 @@ export interface ProbeStageInput {
   measuresShownBoxes?: boolean;
   recordReferenceBackground?: CaptureOptions["recordReferenceBackground"];
   onSetupPassed?: CaptureOptions["onSetupPassed"];
+  onMissingFile?: FileServerOptions["onMissingFile"];
   job: RenderJob;
   cfg: EngineConfig;
   /**
@@ -630,6 +632,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
         captureOverrides: cfg.captureOverrides,
         allowOutsideProjectAssets: job.config.allowOutsideProjectAssets,
         includeOutsideScripts: job.config.includeOutsideScripts,
+        onMissingFile: input.onMissingFile,
       });
       assertNotAborted();
 
