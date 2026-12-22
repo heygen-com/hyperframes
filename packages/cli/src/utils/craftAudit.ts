@@ -183,7 +183,7 @@ export function detectDeadStretches(frames: CraftFrame[], duration: number): Cra
   return findings;
 }
 
-function deadStretch(start: number, end: number): CraftFinding {
+export function deadStretch(start: number, end: number): CraftFinding {
   const length = end - start;
   return filmFinding(
     "dead_stretch",

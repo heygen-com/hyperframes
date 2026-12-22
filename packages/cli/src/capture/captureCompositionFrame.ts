@@ -361,6 +361,26 @@ export function reportPlayerThatNeverRan(playerScriptAttribute: string): void {
   });
 }
 
+export async function prepareCompositionPage(
+  page: Page,
+  url: string,
+  viewport: NonNullable<ReturnType<Page["viewport"]>>,
+  answer: Parameters<typeof answerPageInProcess>[2] | undefined,
+  options: Pick<OpenSettledCompositionPageOptions, "requestAllowed" | "beforeNavigate"> = {},
+) {
+  await installPageFunctionGuard(page);
+  await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
+  const { installMediaRenderIdBridge, forcePreservedDrawingBuffer } =
+    await import("@hyperframes/engine");
+  await installMediaRenderIdBridge(page);
+  await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
+  await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
+  await page.setViewport(viewport);
+  if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
+  if (answer) await answerPageInProcess(page, url, answer);
+  await options.beforeNavigate?.(page);
+}
+
 export async function openSettledCompositionPage(
   html: string,
   url: string,
@@ -381,17 +401,7 @@ export async function openSettledCompositionPage(
     options.onBrowser?.(chromeBrowser);
     options.onBrowserReady?.();
     const page = await chromeBrowser.newPage();
-    await installPageFunctionGuard(page);
-    await page.evaluateOnNewDocument(reportPlayerThatNeverRan, RUNTIME_BOOTSTRAP_ATTR);
-    const { installMediaRenderIdBridge, forcePreservedDrawingBuffer } =
-      await import("@hyperframes/engine");
-    await installMediaRenderIdBridge(page);
-    await page.evaluateOnNewDocument(forcePreservedDrawingBuffer);
-    await page.evaluateOnNewDocument("window.__HF_REPLAY_SKIPPED_FRAMES = true");
-    await page.setViewport(viewport);
-    if (options.requestAllowed) await guardRequests(page, options.requestAllowed, !answer);
-    if (answer) await answerPageInProcess(page, url, answer);
-    await options.beforeNavigate?.(page);
+    await prepareCompositionPage(page, url, viewport, answer, options);
     await gotoWhenSent(page, url, pageNavigationTimeoutMs(options.navigationTimeoutMs));
     await assertWebGpuAdapterAvailable(page, requiresWebGpu, softwareWebGpu);
     await options.onLoaded?.(page);
