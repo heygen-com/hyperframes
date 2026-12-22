@@ -1,18 +1,25 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { isClipOnScreenAt } from "../runtime/clipWindow";
 import { bundleToSingleHtml } from "./htmlBundler";
-import { compileTimingAttrs } from "./timingCompiler";
+import { parseHTMLContent } from "./htmlDocument";
+import { closeRoundedCuts } from "./roundedCuts";
 
-const clip = (id: string, start: number, duration: number, track = 0) =>
-  `<video id="${id}" src="${id}.mp4" muted data-start="${start}" data-duration="${duration}" data-track-index="${track}"></video>`;
+const timed = (tag: string, id: string, start: number, duration: number, track = 0, body = "") =>
+  `<${tag} class="${id}" data-start="${start}" data-duration="${duration}" data-track-index="${track}">${body}</${tag}>`;
+const video = (id: string, start: number, duration: number, track = 0) =>
+  timed("video", id, start, duration, track);
+const scene = (id: string, duration: number, body: string) =>
+  `<div class="${id}" data-composition-id="${id}" data-width="320" data-height="180" data-start="0" data-duration="${duration}">${body}</div>`;
 
 const windowOf = (html: string, id: string) => {
-  const tag = new RegExp(`<video[^>]*src="[^"]*${id}\\.mp4"[^>]*>`).exec(html)![0];
-  const read = (name: string) => Number(new RegExp(`${name}="([^"]*)"`).exec(tag)![1]);
-  return { start: read("data-start"), end: read("data-start") + read("data-duration") };
+  const element = parseHTMLContent(html).querySelector(`.${id}`)!;
+  const [start, duration] = ["data-start", "data-duration"].map((name) =>
+    Number(element.getAttribute(name)),
+  );
+  return { start: start!, end: start! + duration! };
 };
 const upAt = (html: string, frame: number, fps = 30) =>
   ["a", "b"].filter((id) => {
@@ -20,37 +27,62 @@ const upAt = (html: string, frame: number, fps = 30) =>
     return isClipOnScreenAt(frame / fps, start, end, fps, 60);
   });
 
-const rounded = clip("a", 1.433, 1.433) + clip("b", 2.867, 2.8);
+// 1.433 + 1.433 ends at 2.866, the next clip starts at 2.867, and frame 86 is at 2.86667.
+const cut = (tracks: [number, number]) =>
+  video("a", 1.433, 1.433, tracks[0]) + video("b", 2.867, 2.8, tracks[1]);
 
-it("holds the earlier clip on a frame that falls between two rounded times", () => {
-  const { html } = compileTimingAttrs(rounded);
-  expect([85, 86, 87].map((frame) => upAt(html, frame))).toEqual([["a"], ["a"], ["b"]]);
+describe("a cut saved a millisecond apart", () => {
+  it.each([
+    ["one track", [0, 0]],
+    ["alternating tracks", [1, 0]],
+  ] as const)("shows the earlier clip on the frame between: %s", (_, tracks) => {
+    const html = scene("main", 6, cut([...tracks]));
+    expect(upAt(html, 86)).toEqual([]);
+    const held = closeRoundedCuts(html);
+    expect([85, 86, 87].map((frame) => upAt(held, frame))).toEqual([["a"], ["a"], ["b"]]);
+  });
+
+  it("does the same for a nested scene in the preview", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
+    try {
+      mkdirSync(join(dir, "scenes"));
+      const host =
+        '<div data-composition-id="nested" data-composition-src="scenes/nested.html" data-start="0" data-duration="6"></div>';
+      writeFileSync(join(dir, "index.html"), `<html><body>${scene("main", 6, host)}</body></html>`);
+      const nested = `<template>${scene("nested", 6, cut([1, 0]))}</template>`;
+      writeFileSync(join(dir, "scenes/nested.html"), nested);
+      expect(upAt(await bundleToSingleHtml(dir, { staticGuard: false }), 86)).toEqual(["a"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("holds the last clip until its scene ends", () => {
+    const html = closeRoundedCuts(
+      scene("main", 7, video("a", 0, 5.667) + video("b", 5.667, 1.332)),
+    );
+    expect(windowOf(html, "b").end).toBeCloseTo(7, 9);
+  });
+
+  it("moves a written end along with the length", () => {
+    const first = video("a", 1, 1.866).replace(" data-track", ' data-end="2.866" data-track');
+    expect(closeRoundedCuts(scene("main", 6, first + video("b", 2.867, 1)))).toContain(
+      'data-duration="1.867" data-end="2.867"',
+    );
+  });
 });
 
-it("does the same for a nested scene in the preview", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
-  try {
-    mkdirSync(join(dir, "scenes"));
-    const root = (id: string, body: string) =>
-      `<div data-composition-id="${id}" data-width="320" data-height="180" data-start="0" data-duration="6">${body}</div>`;
-    const host =
-      '<div id="host" data-composition-id="scene" data-composition-src="scenes/scene.html" data-start="0" data-duration="6" data-track-index="0"></div>';
-    writeFileSync(join(dir, "index.html"), `<html><body>${root("main", host)}</body></html>`);
-    writeFileSync(join(dir, "scenes/scene.html"), `<template>${root("scene", rounded)}</template>`);
-    const html = await bundleToSingleHtml(dir, { staticGuard: false });
-    expect(upAt(html, 86)).toEqual(["a"]);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-it.each([
-  ["a pause of one frame at 60 fps", clip("a", 0, 1) + clip("b", 1.0167, 1)],
-  ["an exact cut", clip("a", 0, 1.5) + clip("b", 1.5, 1)],
-  ["an overlap", clip("a", 0, 1.501) + clip("b", 1.5, 1)],
-  ["clips on two tracks", clip("a", 1.433, 1.433) + clip("b", 2.867, 1, 1)],
-])("leaves %s as it is", (_, html) => {
-  expect(["a", "b"].map((id) => windowOf(compileTimingAttrs(html).html, id))).toEqual(
-    ["a", "b"].map((id) => windowOf(html, id)),
-  );
+describe("a page that keeps its times, byte for byte", () => {
+  it.each([
+    ["a pause of one frame at 60 fps", video("a", 0, 1) + video("b", 1.0167, 1)],
+    ["an exact cut", video("a", 0, 1.5) + video("b", 1.5, 1)],
+    ["an overlap", video("a", 0, 1.501) + video("b", 1.5, 1)],
+    ["a clip already up in the gap", cut([0, 0]) + video("c", 2, 3)],
+    ["a title before the next one", timed("h1", "a", 0, 0.999) + timed("h1", "b", 1, 1)],
+    ["a sound that ends before a picture", timed("audio", "a", 0, 0.999) + video("b", 1, 1)],
+    ["a clip in another scene", scene("x", 0.999, video("a", 0, 0.5)) + video("b", 0.501, 0.4)],
+  ])("%s", (_, body) => {
+    const html = scene("main", 6, body);
+    expect(closeRoundedCuts(html)).toBe(html);
+  });
 });

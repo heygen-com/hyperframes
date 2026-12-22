@@ -53,7 +53,7 @@ import {
 import { isNonRelativeUrl } from "./assetPaths.js";
 import { rewriteSrcsetUrls } from "./srcset.js";
 import { compileHtml, type MediaDurationProber } from "./htmlCompiler";
-import { closeRoundedCuts } from "./timingCompiler";
+import { closeRoundedCuts } from "./roundedCuts";
 import {
   addMissingDocumentTags,
   RUNTIME_BOOTSTRAP_ATTR,

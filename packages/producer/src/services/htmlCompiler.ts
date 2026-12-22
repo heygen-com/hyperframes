@@ -40,6 +40,7 @@ import {
 } from "./htmlTagScans.js";
 import {
   COMPOSITION_SOURCE_URL,
+  closeRoundedCuts,
   compileTimingAttrs,
   injectDurations,
   extractResolvedMedia,
@@ -975,7 +976,7 @@ async function compileHtmlFile(
   run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ html: string; unresolvedCompositions: UnresolvedElement[] }> {
-  const { html: staticCompiled, unresolved } = compileTimingAttrs(html);
+  const { html: staticCompiled, unresolved } = compileTimingAttrs(closeRoundedCuts(html));
 
   const mediaUnresolved = unresolved.filter(
     (el) => (el.tagName === "video" || el.tagName === "audio") && el.src,

@@ -232,41 +232,6 @@ function compileTag(
   return { tag: result, unresolved };
 }
 
-// Wider than any sum of times rounded to milliseconds, shorter than a frame at every rate up to 200 fps.
-const ROUNDED_CUT_GAP_SECONDS = 0.005;
-
-/**
- * Two clips cut back to back can be saved a millisecond apart (1.433 + 1.433, then 2.867), and a frame that
- * falls between them shows neither. The earlier clip then lasts until the next one on its track starts.
- */
-export function closeRoundedCuts(html: string): string {
-  const clips = scanHtmlOpeningTags(html).flatMap((span) => {
-    if (!span.closed) return [];
-    const tag = html.slice(span.start, span.end);
-    const track = getAttr(tag, "data-track-index");
-    const start = parseStrictFiniteTimingNumber(getAttr(tag, "data-start"));
-    const duration = parseStrictFiniteTimingNumber(getAttr(tag, "data-duration"));
-    if (track === null || start === null || duration === null || duration <= 0) return [];
-    return [{ span, tag, track, start, end: start + duration }];
-  });
-  const startsByTrack = new Map<string, number[]>();
-  for (const { track, start } of clips) {
-    const starts = startsByTrack.get(track);
-    if (starts) starts.push(start);
-    else startsByTrack.set(track, [start]);
-  }
-  for (const starts of startsByTrack.values()) starts.sort((a, b) => a - b);
-  let result = html;
-  for (const { span, tag, track, start, end } of clips.reverse()) {
-    const next = startsByTrack.get(track)?.find((at) => at > start && at >= end - 1e-9);
-    if (next === undefined || next - end < 1e-9 || next - end >= ROUNDED_CUT_GAP_SECONDS) continue;
-    let held = setAttr(tag, "data-duration", String(next - start));
-    if (hasAttr(held, "data-end")) held = setAttr(held, "data-end", String(next));
-    result = result.slice(0, span.start) + held + result.slice(span.end);
-  }
-  return result;
-}
-
 /**
  * Compile timing attributes in HTML.
  *
@@ -278,7 +243,6 @@ export function closeRoundedCuts(html: string): string {
  * these via ffprobe / el.duration and call injectDurations().
  */
 export function compileTimingAttrs(html: string): CompilationResult {
-  html = closeRoundedCuts(html);
   const unresolved: UnresolvedElement[] = [];
   let nextVideoId = 0;
   let nextAudioId = 0;
