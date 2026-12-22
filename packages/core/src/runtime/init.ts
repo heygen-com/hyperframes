@@ -3482,7 +3482,11 @@ export function initSandboxRuntimeModular(): void {
   // In a playing film the next clip is due by the clock: one that has its data and is only slow to draw gains
   // nothing from the line, and the next would come on screen before its seek landed.
   const needsNoLine = (el: HTMLVideoElement) =>
-    playingOrHeldForData() && !hasKeptSeek(el) && canResumeFrom(el);
+    playingOrHeldForData() &&
+    !hasKeptSeek(el) &&
+    canResumeFrom(el) &&
+    // Right after a jump the element can still tell the readiness of the place it left.
+    (!el.seeking || buffersAhead(el));
   const awaitsPicture = (): boolean => {
     if (!picturesGoFirst()) return false;
     let awaited = previewSeek?.time !== undefined;
