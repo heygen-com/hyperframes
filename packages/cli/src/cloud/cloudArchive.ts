@@ -15,7 +15,9 @@ import {
 import { loadProducer } from "../utils/producer.js";
 
 const STORE_AS_IS = /\.(mp4|m4v|mov|webm|mp3|png|jpe?g|webp|zip)$/i;
-export const DIRECT_UPLOAD_LIMIT_BYTES = 2 ** 31;
+export const DIRECT_UPLOAD_LIMIT_BYTES = 3 * 2 ** 30;
+export const RENDER_POD_UNZIPPED_LIMIT_BYTES = 3_200_739_328;
+export const RENDER_POD_FILE_COUNT_LIMIT = 9_998;
 export const ZIP_BUDGET_BYTES = 190 * 1024 * 1024;
 export const CLOUD_ZIP_DIR = /^hf-cloud-[A-Za-z0-9]{6}$/;
 export type CloudArchive = { bytes: Buffer } | { path: string; size: number; cleanup: () => void };

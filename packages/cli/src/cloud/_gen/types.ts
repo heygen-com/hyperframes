@@ -753,6 +753,8 @@ export interface StandardAPIErrorDetail {
   node_id?: string;
   port?: string;
   path?: string;
+  required_credits?: number;
+  available_credits?: number;
 }
 
 export interface StarfishEngineSettings {

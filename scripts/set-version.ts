@@ -19,7 +19,7 @@ import { join, posix } from "path";
 import { execFileSync } from "child_process";
 import { pathToFileURL } from "url";
 import { CLI_SEMVER_PATTERN } from "./cli-options.ts";
-import { RELEASE_NOTES } from "./ci/release-only-diff.mjs";
+import { classify, RELEASE_NOTES } from "./ci/release-only-diff.mjs";
 
 const PACKAGES = [
   "packages/share",
@@ -373,6 +373,26 @@ function assertNoUnexpectedChanges(changedPaths: string[], allowedPaths: string[
   }
 }
 
+export function stablePrCommand(version: string, cwd = ROOT) {
+  const command = `gh pr create --base main --head release/v${version}`;
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    // Include changes already on the branch before the version bump.
+    const base = git("merge-base", "refs/remotes/origin/main", "HEAD").trim();
+    const paths = splitNulList(git("diff", "--name-only", "-z", "--no-renames", base, "HEAD"));
+    const read = (ref: string) => (path: string) => git("show", `${ref}:${path}`);
+    if (classify(paths, read(base), read("HEAD")).releaseOnly) {
+      return `${command} --title 'chore: release v${version}' --body '## No visible change
+
+Only manifest versions and release notes change.'`;
+    }
+  } catch {
+    // Without the base or complete history, leave the declaration to the maintainer.
+  }
+  return `${command} --fill`;
+}
+
 function printReleaseNextSteps(version: string) {
   if (isPrerelease(version)) {
     const distTag = version.replace(/^.*-([a-zA-Z]+).*$/, "$1");
@@ -388,15 +408,13 @@ function printReleaseNextSteps(version: string) {
     console.log(`\nStable releases publish from a reviewed release PR, NOT a tag push.`);
     console.log(`\nDo NOT push the local tag. Run:`);
     console.log(`  git push origin HEAD:refs/heads/release/v${version}`);
-    console.log(`  gh pr create --base main --head release/v${version} --fill`);
-    // Every release bumps packages/studio and packages/player, which the
-    // captures gate watches, so it asks a version bump for before/after media.
-    // Its own hatch covers this: the watched diff is 4 lines of package.json.
-    console.log(
-      `\nThe PR body needs a '## No visible change' section — a release bumps` +
-        `\npackages/studio and packages/player, so scripts/check-pr-captures.mjs` +
-        `\notherwise demands before/after captures for a version bump.`,
-    );
+    const command = stablePrCommand(version);
+    console.log(`  ${command}`);
+    if (command.endsWith("--fill")) {
+      console.log(
+        "Review the PR body and add captures or a '## No visible change' section as appropriate.",
+      );
+    }
     console.log(
       `\nMerging that PR publishes: the workflow checks out the merge SHA, creates` +
         `\nthe v${version} tag there, publishes npm, and cuts the GitHub release.` +

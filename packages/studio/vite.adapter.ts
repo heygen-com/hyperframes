@@ -1,4 +1,4 @@
-import { terminalFailure, terminalText } from "../core/src/terminalText";
+import { terminalFailure } from "../core/src/terminalText";
 import { isValidProjectId } from "./src/utils/projectRouting";
 // Vite adapter that wires the shared Studio API to the local filesystem and build tools.
 
@@ -117,10 +117,12 @@ export function createViteAdapter(
     historyRoot = DEFAULT_HISTORY_ROOT,
     openHistory = openProjectHistory,
     onResolveProject,
+    followChanges,
   }: {
     historyRoot?: string;
     openHistory?: typeof openProjectHistory;
     onResolveProject?: (project: ResolvedProject) => void;
+    followChanges?: (onChange: (changedPath: string) => void) => void;
   } = {},
 ) {
   const histories = new Map<string, HeldHistory>();
@@ -133,6 +135,10 @@ export function createViteAdapter(
       );
     return held;
   };
+  followChanges?.((changedPath) => {
+    for (const [projectDir, held] of histories)
+      if (isPathWithin(projectDir, changedPath)) void held.noteChange(changedPath);
+  });
   // Commits any open edit when the dev server stops, so it keeps its label.
   server.httpServer?.on(
     "close",
@@ -157,19 +163,15 @@ export function createViteAdapter(
     return _bundler;
   };
 
-  // The CLI's received-project rule, loaded from source: this adapter only runs in a source checkout.
+  // The CLI's render rule, loaded from source: this adapter only runs in a source checkout.
   const outsideAssetsAllowed = async (projectDir: string, entryFile: string | undefined) => {
     const mod = await server.ssrLoadModule(
-      resolve(__dirname, "../cli/src/utils/receivedRender.ts"),
+      resolve(__dirname, "../cli/src/utils/renderOutsideFiles.ts"),
     );
-    const decide: unknown = mod.outsideAssetsAllowed;
+    const decide: unknown = mod.outsideAssetsAllowedOrWarn;
     if (typeof decide !== "function")
-      throw new Error("receivedRender.ts has no outsideAssetsAllowed");
-    return (
-      decide(projectDir, entryFile, (line: string) =>
-        console.warn(terminalText(`[studio] ${line}`)),
-      ) === true
-    );
+      throw new Error("renderOutsideFiles.ts has no outsideAssetsAllowedOrWarn");
+    return decide(projectDir, entryFile) === true;
   };
 
   const getProducerModule = async () => {

@@ -59,6 +59,21 @@ function pixelsDiffer(first: FramePixels, second: FramePixels): boolean {
   return differsFrom(first, (offset) => second.data[offset] ?? 0);
 }
 
+// ponytail: an edge is a step past render noise to the next pixel right or below; a smooth gradient has none.
+export function hasEdges({ width, height, data }: FramePixels): boolean {
+  let edges = 0;
+  for (let at = 0; at < data.length; at += 4) {
+    const x = (at / 4) % width;
+    const right = x + 1 < width ? at + 4 : -1;
+    const below = at / 4 + width < width * height ? at + width * 4 : -1;
+    const edge = [right, below].some(
+      (next) => next >= 0 && pixelChanged(data, (i) => data[i - at + next] ?? 0, at),
+    );
+    if (edge && ++edges >= FRAME_MIN_CHANGED_PIXELS) return true;
+  }
+  return false;
+}
+
 export function isOneColor(frame: FramePixels, color: Rgba): boolean {
   return !differsFrom(frame, (offset) => color[offset % 4] ?? 0);
 }

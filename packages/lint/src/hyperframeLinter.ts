@@ -23,6 +23,7 @@ import { slideshowRules } from "./rules/slideshow";
 import { structureRules } from "./rules/structure";
 import { shaderRules } from "./rules/shaders";
 import { rootPathRules } from "./rules/rootPaths";
+import { sandboxedReadRules } from "./rules/sandboxedReads";
 import { layerRules } from "./rules/layers";
 import { joinedScriptRules } from "./rules/joinedScripts";
 
@@ -55,6 +56,7 @@ const RULE_GROUPS: ReadonlyArray<{
   { group: "structure", rules: structureRules },
   { group: "shaders", rules: shaderRules },
   { group: "rootPaths", rules: rootPathRules },
+  { group: "sandboxedReads", rules: sandboxedReadRules },
   { group: "layers", rules: layerRules },
   { group: "joinedScripts", rules: joinedScriptRules },
 ];

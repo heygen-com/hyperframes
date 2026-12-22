@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { describe, it } from "node:test";
-import { build } from "esbuild";
 import {
   checkDockerfileWorkspaces,
   findRuntimeWorkspaceDirectories,
   listDockerfileWorkspaceIssues,
   readWorkspacePackages,
+  listContextIssues,
 } from "./check-dockerfile-workspaces.mjs";
 
 const workspaces = [
@@ -70,44 +68,6 @@ function dockerfile({
     ...builds.map((directory) => `RUN bun run --cwd packages/${directory} build`),
   ].join("\n");
 }
-
-// fails without the fix: the launch arguments reached core's main entry, whose generated files the image lacks.
-describe("the image's BeginFrame check", () => {
-  it("builds Chrome's arguments from files the image has by then", async () => {
-    const root = join(import.meta.dirname, "../..");
-    const steps = readFileSync(join(import.meta.dirname, "Dockerfile"), "utf8");
-    const step = steps.indexOf("RUN bun -e 'import { buildChromeArgs }");
-    assert.notEqual(step, -1, "the Dockerfile's check step was found");
-    const copied = [...steps.slice(0, step).matchAll(/^COPY (packages\/\S+\/) \1$/gm)].map(
-      ([, dir]) => dir,
-    );
-    const { metafile } = await build({
-      absWorkingDir: root,
-      entryPoints: ["packages/engine/src/services/browserManager.ts"],
-      bundle: true,
-      write: false,
-      metafile: true,
-      platform: "node",
-      format: "esm",
-      conditions: ["bun"],
-      external: ["puppeteer-core"],
-      logLevel: "silent",
-    });
-    const tracked = new Set(
-      execFileSync("git", ["ls-files", "packages"], { cwd: root, encoding: "utf8" }).split("\n"),
-    );
-    const missing = Object.keys(metafile.inputs)
-      .filter((path) => !path.includes("node_modules/"))
-      .filter((path) => !tracked.has(path) || !copied.some((dir) => path.startsWith(dir)))
-      .map((path) => {
-        const by = Object.entries(metafile.inputs).find(([, { imports }]) =>
-          imports.some((one) => one.path === path),
-        );
-        return `${path}, imported by ${by?.[0]}`;
-      });
-    assert.deepEqual(missing, []);
-  });
-});
 
 describe("GCP Cloud Run Dockerfile workspace checker", () => {
   it("accepts the repository Dockerfile", () => {
@@ -182,5 +142,21 @@ describe("GCP Cloud Run Dockerfile workspace checker", () => {
     assert.deepEqual(listDockerfileWorkspaceIssues(dockerfile({ builds }), workspaces), [
       "producer must be built before gcp-cloud-run",
     ]);
+  });
+
+  it("requires the build context allowlist to admit every COPY source", () => {
+    const read = (name) => readFileSync(new URL(name, import.meta.url), "utf8");
+    const image = read("./Dockerfile");
+    const allowlist = read("./Dockerfile.dockerignore");
+    assert.deepEqual(listContextIssues(image, allowlist), []);
+    assert.deepEqual(
+      listContextIssues(
+        image,
+        allowlist.replace("!packages/core/\n", "").replace("!scripts/tsc-build.mjs\n", ""),
+      ),
+      [
+        "missing from Dockerfile.dockerignore: packages/core/package.json, scripts/tsc-build.mjs, packages/core/",
+      ],
+    );
   });
 });

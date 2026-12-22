@@ -7,7 +7,9 @@ import {
   CaptureFailure,
   audioFailureDiagnostics,
   isCompositionScriptStartupError,
+  isPageBusyOnly,
 } from "@hyperframes/engine";
+import { DockerRenderExitError } from "../utils/dockerStderrTail.js";
 
 const FILE_ERRORS = [
   "ENOENT",
@@ -83,12 +85,17 @@ const encoderMessageOf = (error: unknown) =>
     .map((seen) => ENCODER_MESSAGES.find(([words]) => words.test(seen.message))?.[1])
     .find(Boolean);
 
+function verdictCodeOf(error: unknown): string | undefined {
+  if (error instanceof RenderQualityError && error.warnings[0])
+    return error.warnings[0].code.toUpperCase();
+  return isPageBusyOnly(error) ? "CAPTURE_PAGE_BUSY" : undefined;
+}
+
 /** A failed render's code: never its words, which can name the person's files and folders. */
 function renderFailureCode(error: unknown, fallback = "RENDER_FAILED"): string {
   const message = error instanceof Error ? error.message : String(error);
-  if (error instanceof RenderQualityError && error.warnings[0])
-    return error.warnings[0].code.toUpperCase();
   return (
+    verdictCodeOf(error) ??
     producerCodeOf(error) ??
     encoderClassOf(error) ??
     fileErrorOf(error, message) ??
@@ -115,6 +122,8 @@ export function renderMachineDiagnostic(values: readonly unknown[], code?: strin
   if (code) codeWritten = true;
 }
 
+export const isDiagnosticCodeLine = (line: string) => /^@hf-diagnostic \{.*"code":"/.test(line);
+
 export function renderExitDiagnostic(error: unknown, fallback: string): void {
   if (!codeWritten) renderMachineDiagnostic([], renderFailureCode(error, fallback));
 }
@@ -125,6 +134,10 @@ export function renderFailureDiagnostic(
   quiet: boolean,
 ): void {
   if (quiet) return;
+  if (error instanceof DockerRenderExitError && error.containerDiagnosed) {
+    codeWritten = true;
+    return;
+  }
   const interruptedFailures =
     error !== null &&
     typeof error === "object" &&

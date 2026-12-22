@@ -2,6 +2,7 @@
 
 import React, { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { currentStudioEditIds, trackedStudioEdit } from "../utils/studioPendingEdits";
 import { useElementLifecycleOps } from "./useElementLifecycleOps";
 import { makeLifecycleOpsParams } from "./elementLifecycleOpsTestUtils";
 import { mountReactHarness, makeSelection } from "./domSelectionTestHarness";
@@ -105,6 +106,23 @@ describe("useElementLifecycleOps — deleting a canvas multi-selection", () => {
 
     expect(outcome).toEqual({ ok: true });
     expect(requests.some((url) => url.includes("remove-elements"))).toBe(false);
+  });
+
+  it("hands the SDK delete the ids of the edit the delete started in, though it reads the file first", async () => {
+    const onTrySdkDelete = vi.fn(
+      async () => ({ status: "committed", version: "v1", before: "", after: "" }) as const,
+    );
+    const ops = mountDeleteOps({ projectIdRef: { current: "p1" }, onTrySdkDelete });
+    const target = { ...selectionFor("a"), hfId: "hf-a" };
+    let opened: string[] | null = null;
+    await act(async () => {
+      await trackedStudioEdit(() => {
+        opened = currentStudioEditIds();
+        return ops.handleDomEditElementsDelete([target]);
+      })();
+    });
+    expect(opened).toHaveLength(1);
+    expect(onTrySdkDelete).toHaveBeenCalledWith("hf-a", expect.any(String), "index.html", opened);
   });
 
   it("reports missing project and selection without starting a request", async () => {

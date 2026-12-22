@@ -92,6 +92,18 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./file-id": {
+      "source": "./src/fileId.ts",
+      "runtime": "./dist/fileId.js",
+      "types": "./dist/fileId.d.ts",
+      "environments": ["bun", "node"]
+    },
+    "./page-progress": {
+      "source": "./src/pageProgress.ts",
+      "runtime": "./dist/pageProgress.js",
+      "types": "./dist/pageProgress.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./bounded-text": {
       "source": "./src/boundedText.ts",
       "runtime": "./dist/boundedText.js",
@@ -138,12 +150,6 @@
       "source": "./src/failedResponse.ts",
       "runtime": "./dist/failedResponse.js",
       "types": "./dist/failedResponse.d.ts",
-      "environments": ["bun", "node"]
-    },
-    "./page-progress": {
-      "source": "./src/pageProgress.ts",
-      "runtime": "./dist/pageProgress.js",
-      "types": "./dist/pageProgress.d.ts",
       "environments": ["bun", "node"]
     },
     "./terminal-text": {
@@ -258,6 +264,12 @@
       "source": "./src/gsapCdn.ts",
       "runtime": "./dist/gsapCdn.js",
       "types": "./dist/gsapCdn.d.ts",
+      "environments": ["browser", "bun", "node"]
+    },
+    "./parse-url": {
+      "source": "./src/utils/parseUrl.ts",
+      "runtime": "./dist/utils/parseUrl.js",
+      "types": "./dist/utils/parseUrl.d.ts",
       "environments": ["browser", "bun", "node"]
     },
     "./media-timing": {

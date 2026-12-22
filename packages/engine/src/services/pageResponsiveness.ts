@@ -7,7 +7,7 @@ function isPingTimeout(error: unknown): boolean {
   return /\btimed out\b/i.test(message);
 }
 
-/** A page whose own script never returns stalls every session the same way, so it is not retried. */
+/** A page whose own script never returns stalls every session the same way, so one busy alone is not retried. */
 export class PageScriptBusyError extends Error {
   constructor(
     forMs: number,
