@@ -1109,9 +1109,7 @@ jobs:
           restore-keys: |
             bun-v2-${{ runner.os }}-
             bun-${{ runner.os }}-
-      - env:
-          PUPPETEER_SKIP_DOWNLOAD: "true"
-        run: bash scripts/ci/install-workspace-dependencies.sh
+      - run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
       - name: Verify suggested commands in skill scripts hold no raw file name
         run: node scripts/check-printed-commands.mjs
 

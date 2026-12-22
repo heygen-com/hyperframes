@@ -55,7 +55,7 @@ it
   const dir = emptyProject(name);
   for (const command of commandsIn(hintFor(dir))) {
     const line = `npx() { printf '%s\\n' "$@"; }; ${command.replace("<its id>", "id1")}`;
-    const words = execFileSync("/bin/sh", ["-c", line], { cwd: root, encoding: "utf8" });
+    const words = execFileSync("/bin/sh", [], { cwd: root, encoding: "utf8", input: line });
     expect(words).toContain(`\n--dir\n${dir}\n`);
   }
 });

@@ -11,7 +11,7 @@ import ts from "typescript";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCES = /^(?:packages\/[^/]+\/(?:src|scripts)|skills)\/.*\.(?:ts|tsx|mjs|js)$/;
-const NOT_SOURCES = /\.test\.|\.generated\.|\/(?:dist|vendor|templates)\/|\.d\.ts$/;
+const NOT_SOURCES = /\.(?:test|generated|d)\.|\/(?:dist|vendor|templates)\//;
 
 const HELPERS = new Set(["shellArg", "pathArg", "wordArg"]);
 const HOLE = "\uFFFC";
