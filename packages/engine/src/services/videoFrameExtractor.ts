@@ -1498,12 +1498,17 @@ async function slotsHoldingTheLastPicture(input: {
   const { videoPath, metadata, startTime, fps, delivered, expected, signal } = input;
   const none = { slots: 0, pictureAt: 0 };
   if (delivered >= expected) return none;
-  if (!(await hasEveryIndexedFrame(videoPath, signal))) return none;
-  const pictureAt =
-    videoStartOnMediaTimeline(metadata) +
-    (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal));
-  const slotOfThePicture = Math.floor((pictureAt - startTime) * fps);
-  return delivered >= slotOfThePicture ? { slots: expected - delivered, pictureAt } : none;
+  try {
+    if (!(await hasEveryIndexedFrame(videoPath, signal))) return none;
+    const pictureAt =
+      videoStartOnMediaTimeline(metadata) +
+      (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal));
+    const slotOfThePicture = Math.floor((pictureAt - startTime) * fps);
+    return delivered >= slotOfThePicture ? { slots: expected - delivered, pictureAt } : none;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return none; // The clip stays as short as FFmpeg made it, for the coverage check to judge.
+  }
 }
 
 async function extractVideoFramesRangeUnredacted(
@@ -1828,27 +1833,20 @@ async function extractVideoFramesRangeUnredacted(
     });
     if (slots > 0) {
       const pictureDir = `${videoOutputDir}.last-picture`;
+      const lastPicture = { ...options, format, finalFrameOnly: true };
       try {
-        const last = await extractVideoFramesRangeUnredacted(
-          videoPath,
-          videoId,
-          pictureAt,
-          duration,
-          { ...options, format, finalFrameOnly: true },
-          signal,
-          config,
-          pictureDir,
-          seekIndexRebuilt,
+        const { framePaths: found } = await extractVideoFramesRangeUnredacted(
+          ...([videoPath, videoId, pictureAt, duration, lastPicture] as const),
+          ...([signal, config, pictureDir, seekIndexRebuilt] as const),
         );
-        const picture = last.framePaths.get(0)!;
+        const picture = found.get(0)!;
         for (let i = framePaths.size, end = i + slots; i < end; i += 1) {
-          const held = join(
-            videoOutputDir,
-            `${FRAME_FILENAME_PREFIX}${String(i + 1).padStart(5, "0")}.${format}`,
-          );
+          const held = join(videoOutputDir, frameFileName(i + 1, format));
           linkOrCopyFrame(picture, held);
           framePaths.set(i, held);
         }
+      } catch (error) {
+        if (signal?.aborted) throw error;
       } finally {
         rmSync(pictureDir, { recursive: true, force: true });
       }
