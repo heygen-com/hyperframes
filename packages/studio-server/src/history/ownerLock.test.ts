@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   chmodSync,
   existsSync,
@@ -15,7 +16,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
-import { link, open, rename, rm, writeFile } from "node:fs/promises";
+import { link, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -53,6 +54,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     ...actual,
     open: vi.fn(defaultOpen),
     link: vi.fn(actual.link),
+    readFile: vi.fn(actual.readFile),
     rename: vi.fn(actual.rename),
     rm: vi.fn(actual.rm),
     writeFile: vi.fn(actual.writeFile),
@@ -1154,6 +1156,42 @@ it("removes a dead draft interrupted before its token marker was written", async
   expect(readFileSync(join(unknown.path, "keep.txt"), "utf8")).toBe("keep");
 });
 
+describe("waiting for a claim", () => {
+  it.runIf(process.platform === "linux")(
+    "reads this process's own start once, however long it waits",
+    async () => {
+      const home = newHome();
+      writeFileSync(join(home, "owner.pid"), String(process.ppid));
+      vi.mocked(readFile).mockClear();
+      await expect(takeHistoryOwnership(home, 300)).rejects.toThrow(HistoryBusyError);
+      const read = vi.mocked(readFile).mock.calls.map(([path]) => String(path));
+      expect(read.filter((path) => path === `/proc/${process.ppid}/stat`)).not.toHaveLength(1);
+      expect(read.filter((path) => path === `/proc/${process.pid}/stat`)).toHaveLength(1);
+    },
+  );
+
+  it("names the winner when Windows refuses to move a claim onto one taken meanwhile", async () => {
+    const home = newHome();
+    const { rename: realRename } =
+      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    onTestFinished(() => {
+      vi.mocked(rename).mockImplementation(realRename);
+      Object.defineProperty(process, "platform", { value: platform });
+    });
+    const claim = join(home, "owner.claim");
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (to !== claim) return realRename(from, to);
+      mkdirSync(join(claim, `${process.ppid}-${randomUUID()}`), { recursive: true });
+      throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    });
+    Object.defineProperty(process, "platform", { value: "win32" });
+    await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({
+      name: "HistoryBusyError",
+      pid: process.ppid,
+    });
+  });
+});
+
 describe("taking back this process's own lock", () => {
   it("is refused unless asked, and when asked keeps the claim and serves the new url", async () => {
     const home = newHome();
@@ -1168,6 +1206,35 @@ describe("taking back this process's own lock", () => {
     await back();
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
     const next = await takeHistoryOwnership(home, 0);
+    await next();
+  });
+
+  it("is refused while a release of it is under way, which then lets the next open in", async () => {
+    const home = newHome();
+    const lock = join(home, "owner.pid");
+    const kept = await takeHistoryOwnership(home, 0);
+    const { rename: realRename } =
+      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    onTestFinished(() => void vi.mocked(rename).mockImplementation(realRename));
+    let resume = () => {};
+    const paused = new Promise<void>((reached) => {
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (from === lock) {
+          reached();
+          await new Promise<void>((go) => (resume = go));
+        }
+        await realRename(from, to);
+      });
+    });
+    const releasing = kept();
+    await paused;
+    const back = takeHistoryOwnership(home, 0, undefined, true);
+    await expect(back).rejects.toThrow(HistoryBusyError);
+    resume();
+    await releasing;
+    vi.mocked(rename).mockImplementation(realRename);
+    const next = await takeHistoryOwnership(home, 0, undefined, true);
+    expect(readFileSync(lock, "utf-8")).toBe(String(process.pid));
     await next();
   });
 

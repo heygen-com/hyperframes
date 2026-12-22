@@ -13,6 +13,8 @@ type Published = {
   start?: boolean;
   url?: boolean;
   taken?: number;
+  /** A release is under way, so this claim can no longer be taken back. */
+  releasing?: boolean;
 };
 const retired = new Map<string, Published>();
 const held = new Map<string, Published>();
@@ -66,7 +68,7 @@ async function withdraw(path: string, file: string) {
   }
 }
 
-type Owner = {
+export type Owner = {
   read: (file: string) => Promise<string | null>;
   start: string | null;
   live: (file: string, pid: number) => Promise<boolean>;
@@ -144,6 +146,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
     },
     async close(dead = false) {
       if (published.taken !== taken) return;
+      published.releasing = true;
       retired.delete(token);
       let finished = false;
       try {
@@ -156,6 +159,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       } catch (error) {
         if (!missing(error)) throw error;
       } finally {
+        published.releasing = false;
         if (!finished && !dead) retired.set(token, published);
       }
     },
@@ -238,9 +242,11 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
     try {
       await fs.rename(draft, dir);
     } catch (error) {
-      if (code(error) === "ENOTEMPTY" || code(error) === "EEXIST")
-        return Number((await readClaim(dir))?.split("-")[0]);
-      throw error;
+      // Windows says EPERM where others say the folder is taken, so there the claim in it decides.
+      const lost = ["ENOTEMPTY", "EEXIST"].includes(code(error) ?? "");
+      const winner = lost || process.platform === "win32" ? await readClaim(dir) : undefined;
+      if (!lost && winner === undefined) throw error;
+      return Number(winner?.split("-")[0]);
     }
     published = true;
     const records: Published = {};
@@ -262,6 +268,7 @@ export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | 
   if (!(await matches(join(dir, name), name, owner))) return undefined;
   if (pid === null && !retired.has(name)) return undefined;
   if (pid === null && !(await holder(dir, name, owner, records).publish())) return undefined;
+  if (records.releasing) return undefined;
   retired.delete(name);
   records.taken = (records.taken ?? 0) + 1;
   return holder(dir, name, owner, records);
