@@ -8,7 +8,7 @@ const HELD_FOR_REVIEW =
 
 /** @type {Record<string, string | ((error: ReviewFailed) => string)>} */
 const SAID = {
-  export_too_large: "This video is over 2 GB, the most a review page takes. Export a smaller one.",
+  export_too_large: "This video is over 3 GB, the most a review page takes. Export a smaller one.",
   export_too_long:
     "This video is over 30 minutes, the most a review page takes. Export a shorter one.",
   export_hourly_limit: (error) =>

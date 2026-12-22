@@ -1,4 +1,4 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import type { TimelineElement } from "../player";
 import { toAuthoredStart, toCompositionTime } from "../player/store/timelineElement";
 import {
@@ -22,6 +22,7 @@ import {
   timingGestureStep,
 } from "./timelineTimingSync";
 import { cutoverCommittedOrThrow, sdkTimingPersist, type CutoverResult } from "../utils/sdkCutover";
+import { openingStudioEdit } from "../utils/studioPendingEdits";
 
 type SdkCommit = Extract<CutoverResult, { status: "committed" }>;
 import type { TimelineMoveUpdates, UseTimelineEditingOptions } from "./useTimelineEditingTypes";
@@ -39,6 +40,7 @@ import {
   whileShown,
   type TimelineEditQueue,
 } from "./timelineEditQueue";
+import type { StudioEditIds } from "../utils/studioPendingEdits";
 
 type UseTimelineClipTimingEditingOptions = Pick<
   UseTimelineEditingOptions,
@@ -79,7 +81,7 @@ export function useTimelineClipTimingEditing({
       element: TimelineElement,
       label: string,
       buildPatches: PersistTimelineEditInput["buildPatches"],
-      step: ReturnType<typeof timingGestureStep>,
+      step: ReturnType<typeof timingGestureStep> & { editIds: StudioEditIds },
       {
         ifEarlierRefused,
         trySdk,
@@ -128,9 +130,9 @@ export function useTimelineClipTimingEditing({
       editQueueRef,
     ],
   );
-  const handleTimelineElementMove = useCallback(
+  const handleTimelineElementMoveInEdit = useCallback(
     // fallow-ignore-next-line complexity
-    (element: TimelineElement, updates: TimelineMoveUpdates) => {
+    (editIds: StudioEditIds, element: TimelineElement, updates: TimelineMoveUpdates) => {
       // fallow-ignore-next-line complexity
       const commitMove = () => {
         const targetPath = element.sourceFile || activeCompPath || "index.html";
@@ -170,7 +172,7 @@ export function useTimelineClipTimingEditing({
             track,
           );
         };
-        const step = timingGestureStep("timeline-move");
+        const step = { ...timingGestureStep("timeline-move"), editIds };
         const shown = shownPreview(editQueueRef, {
           iframeRef: previewIframeRef,
           reloadPreview,
@@ -190,6 +192,7 @@ export function useTimelineClipTimingEditing({
             writeProjectFile,
             edit: { kind: "shift", delta: updates.start - element.start },
             sdkGsap,
+            editIds: step.editIds,
           }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
         const hfId = element.hfId;
         // SDK setTiming writes start only; a lane change needs the fallback's track patch.
@@ -249,10 +252,15 @@ export function useTimelineClipTimingEditing({
       editQueueRef,
     ],
   );
+  const handleTimelineElementMove = useMemo(
+    () => openingStudioEdit(handleTimelineElementMoveInEdit),
+    [handleTimelineElementMoveInEdit],
+  );
 
-  const handleTimelineElementResize = useCallback(
+  const handleTimelineElementResizeInEdit = useCallback(
     // fallow-ignore-next-line complexity
     (
+      editIds: StudioEditIds,
       element: TimelineElement,
       updates: Pick<TimelineElement, "start" | "duration" | "playbackStart">,
     ) => {
@@ -282,7 +290,7 @@ export function useTimelineClipTimingEditing({
       // positions/durations on the server, then soft-reload with the rewritten
       // script (timing-only resize) — same no-flash path as move; full reload is
       // the fallback.
-      const step = timingGestureStep("timeline-resize");
+      const step = { ...timingGestureStep("timeline-resize"), editIds };
       const shown = shownPreview(editQueueRef, {
         iframeRef: previewIframeRef,
         reloadPreview,
@@ -305,6 +313,7 @@ export function useTimelineClipTimingEditing({
             to: { start: toCompositionTime(element, updates.start), duration: updates.duration },
           },
           sdkGsap,
+          editIds: step.editIds,
         }).finally(() => whileShown(editQueueRef, () => invalidateGsapCache?.()));
       const hfId = element.hfId;
       const sdkResize =
@@ -357,6 +366,10 @@ export function useTimelineClipTimingEditing({
       invalidateGsapCache,
       editQueueRef,
     ],
+  );
+  const handleTimelineElementResize = useMemo(
+    () => openingStudioEdit(handleTimelineElementResizeInEdit),
+    [handleTimelineElementResizeInEdit],
   );
 
   return { handleTimelineElementMove, handleTimelineElementResize };

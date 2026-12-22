@@ -1,4 +1,5 @@
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
 import { normalizeDomEditStyleValue } from "../utils/studioHelpers";
 import { injectPreviewGoogleFont, injectPreviewImportedFont } from "../utils/studioFontHelpers";
@@ -183,6 +184,7 @@ export function useDomEditTextCommits({
       value: string,
       fieldKey?: string,
     ): Promise<DomEditCommitOutcome> => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       if (!isTextEditableSelection(selection)) {
         return domEditCommitDeclined("not-text-editable");
       }
@@ -225,7 +227,7 @@ export function useDomEditTextCommits({
           claim.write(async () => {
             const save = fieldSave(writesRef.current.newestFieldSave, field, number);
             const result = await afterSealedDraw(write.sealedEdit(), (drawn) =>
-              persistDomEditOperations(landed, textCommit.operations, {
+              persist(landed, textCommit.operations, {
                 label: "Edit text",
                 skipRefresh: drawn,
                 shouldSave: save.shouldSave,
@@ -281,6 +283,7 @@ export function useDomEditTextCommits({
       number: number,
       openedOn?: DomEditSelection,
     ) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       const sealed = previewStandIn(element);
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
@@ -327,7 +330,7 @@ export function useDomEditTextCommits({
         },
         persist: async () => {
           const result = await claim.write(async () => {
-            const saved = await persistDomEditOperations(selection, operations, {
+            const saved = await persist(selection, operations, {
               label: "Edit text",
               skipRefresh: true,
               shouldSave: claim.shouldSave,
@@ -385,6 +388,7 @@ export function useDomEditTextCommits({
       change: (fields: DomEditTextField[]) => DomEditTextField[],
       options?: { importedFont?: ImportedFontAsset | null; fontFamily?: boolean },
     ) => {
+      const persist = inCapturedStudioEdit(persistDomEditOperations);
       const ending = endInlineEditOn(snapshot.element);
       const number = nextTextSaveOrder();
       await ending;
@@ -427,7 +431,7 @@ export function useDomEditTextCommits({
           const sealedFontNeedsReload = Boolean(write.sealedEdit() && options?.fontFamily);
           await claim.write(async () => {
             await afterSealedDraw(write.sealedEdit(), (drawn) =>
-              persistDomEditOperations(selection, textCommit.operations, {
+              persist(selection, textCommit.operations, {
                 label: "Edit text",
                 skipRefresh: drawn && !sealedFontNeedsReload,
                 importedFont: importedFont ?? undefined,

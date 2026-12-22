@@ -22,7 +22,7 @@ import { runLaneZGesture } from "../../components/nle/zLaneGesture";
 import { refreshAfterDurableLaneMove } from "./timelineLaneMoveRefresh";
 import { authoredTrackForLane } from "./timelineAuthoredTrack";
 import { resolveGroupMovers } from "./timelineMultiDragPreview";
-import { beginStudioPendingEdit } from "../../utils/studioPendingEdits";
+import { beginStudioPendingEdit, inCapturedStudioEdit } from "../../utils/studioPendingEdits";
 import { batchElementUpdates } from "../store/batchElementUpdates";
 import { resolveMainTrackInsertEdits } from "./timelineMainTrackInsert";
 
@@ -478,15 +478,7 @@ export function commitZMirrorLaneMove(
   );
 }
 
-/**
- * Compute + apply z-index patches for the edited clip(s) after a DELIBERATE
- * vertical lane change. Projects the drop-intent element set (`candidate`: the
- * dragged clip at its new / fractional-insert lane, others at their current tracks)
- * onto StackingElement using the caller-supplied live z-index reader, then
- * delegates to computeStackingPatches; all its patches go in one commit, one undo step. No-op unless both z-sync
- * deps are present, and never when the gesture aimed at the clip's OWN current
- * lane (`aimedLane === currentLane` — not a relocation).
- */
+// One z-index commit (one undo step) after a deliberate lane change; never when the drop aimed at its own lane.
 function syncStackingForEdit(
   candidate: TimelineElement[],
   dragKey: string,
@@ -503,7 +495,7 @@ function syncStackingForEdit(
   // slips through). Every real lane-realization drop aims at a DIFFERENT lane.
   if (aimedLane === currentLane) return Promise.resolve();
 
-  return Promise.all(candidate.map((el) => readZIndex(el))).then((zIndexes) => {
+  const stack = inCapturedStudioEdit((zIndexes: number[]): Promise<void> | undefined => {
     // Discovery order is DOM order, which breaks equal-z ties.
     const stackingEls = candidate.map((el, domIndex) => ({
       key: keyOf(el),
@@ -524,4 +516,5 @@ function syncStackingForEdit(
     if (patches.length === 0) return;
     return Promise.resolve(onStackingPatches(patches, coalesceKey)).then(() => undefined);
   });
+  return Promise.all(candidate.map((el) => readZIndex(el))).then(stack);
 }

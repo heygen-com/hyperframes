@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream, type Stats } from "node:fs";
+import {
+  constants,
+  createReadStream,
+  createWriteStream,
+  type BigIntStats,
+  type Stats,
+} from "node:fs";
 import {
   chmod,
   copyFile,
@@ -36,7 +42,7 @@ export interface BlobStore {
     root: string,
     path: string,
     beforeReplace?: () => void,
-  ): Promise<Stats | null>;
+  ): Promise<BigIntStats | null>;
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
@@ -147,7 +153,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<Stats | null> {
+): Promise<BigIntStats | null> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -155,16 +161,16 @@ async function cloneOrCopy(
   const temp = atomicTempPath(to);
   try {
     await copyFile(from, temp, constants.COPYFILE_FICLONE | constants.COPYFILE_EXCL);
-    assertLandedIn(folder, temp);
+    assertLandedIn(folder, temp, path);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
-    let placed: Stats | null = null;
+    let placed: BigIntStats | null = null;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
-          placed = await lstat(from);
+          placed = await lstat(from, { bigint: true });
           beforeReplace?.();
-          assertStillWithin(folder);
+          assertStillWithin(folder, path);
           await rename(from, to);
         },
       });
@@ -172,7 +178,7 @@ async function cloneOrCopy(
       if (!isWindowsHold(error)) throw error;
       beforeReplace?.();
       placed = null;
-      await writeInPlace(temp, folder, to, servedAs, hash);
+      await writeInPlace(temp, folder, path, servedAs, hash);
     }
     return placed;
   } finally {
@@ -184,13 +190,14 @@ async function cloneOrCopy(
 async function writeInPlace(
   temp: string,
   folder: string,
-  to: string,
+  path: string,
   servedAs: string,
   hash: string,
 ): Promise<void> {
+  const to = join(folder, basename(path));
   let outcome: InPlaceOutcome = "failed";
   try {
-    assertLandedIn(folder, to);
+    assertLandedIn(folder, to, path);
     await copyFile(temp, to);
     const handle = await open(to, "r+");
     try {

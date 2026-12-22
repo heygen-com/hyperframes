@@ -17,7 +17,11 @@ import AdmZip from "adm-zip";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { waitForTestCondition } from "../utils/processTestUtils.js";
 import { stagePublishFiles, type StagedFile } from "../utils/publishProject.js";
-import { ZIP_BUDGET_BYTES, zipWithinUploadLimit } from "./cloudArchive.js";
+import {
+  DIRECT_UPLOAD_LIMIT_BYTES,
+  ZIP_BUDGET_BYTES,
+  zipWithinUploadLimit,
+} from "./cloudArchive.js";
 
 const LOADS_THE_PRODUCER_MS = 90_000;
 vi.setConfig({ testTimeout: LOADS_THE_PRODUCER_MS });
@@ -47,7 +51,7 @@ it("writes a readable zip to disk when the staged files together exceed the targ
   expect(existsSync(archive.path)).toBe(false);
 });
 
-it.each([ZIP_BUDGET_BYTES, 2 ** 31 + 1])(
+it.each([ZIP_BUDGET_BYTES, DIRECT_UPLOAD_LIMIT_BYTES + 1])(
   "checks compressible input of %i bytes even if its raw size exceeds the zip limit",
   async (size) => {
     const { files, path } = project(size);

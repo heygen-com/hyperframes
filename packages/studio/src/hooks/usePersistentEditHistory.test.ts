@@ -97,8 +97,12 @@ async function idleStudio() {
   const options = { projectDir: dir, historyRoot };
   const kept = createHeldHistory(options);
   cleanup.push(() => kept.close());
-  const startHost = () =>
-    render(dir, { history: () => kept.get(), historyState: () => kept.state() });
+  const startHost = async () => {
+    const host = await render(dir, { history: () => kept.get(), historyState: () => kept.state() });
+    // The initial canUndo is false even before the first read starts the polling interval.
+    await vi.waitFor(() => expect(host.hook().loaded).toBe(true));
+    return host;
+  };
   return { options, kept, startHost };
 }
 
@@ -859,23 +863,38 @@ it("a step the server could not take says why, instead of reading as nothing to 
   });
 });
 
-it("a refused step names the files that changed since its edit", async () => {
-  const { hook, save, readFile } = await studio();
-  save("B");
-  await act(() =>
-    hook().recordEdit({
-      label: "Moved Title",
-      files: { "index.html": { before: "A", after: "B" } },
-    }),
-  );
-  await vi.waitFor(() => expect(hook().undoLabel).toBe("Moved Title"));
-  answer("/history/step", 200, { ok: false, conflict: { files: ["index.html"], newer: [] } });
-  expect(await act(() => hook().undo({ readFile }))).toEqual({
-    ok: false,
-    reason: "content-mismatch",
-    paths: ["index.html"],
-  });
-});
+const codex = { kind: "agent", name: "Codex" };
+const outside = { kind: "outside", name: "Outside" };
+it.each([
+  ["no newer change", [], null],
+  ["one named writer", [codex], "Codex"],
+  ["a writer it cannot name", [outside], null],
+  ["two writers", [codex, { kind: "agent", name: "Claude" }], null],
+  ["a named writer and one it cannot name", [codex, outside], null],
+])(
+  "a refused step names the files that changed since its edit, and %s",
+  async (_, writers, writer) => {
+    const { hook, save, readFile } = await studio();
+    save("B");
+    await act(() =>
+      hook().recordEdit({
+        label: "Moved Title",
+        files: { "index.html": { before: "A", after: "B" } },
+      }),
+    );
+    await vi.waitFor(() => expect(hook().undoLabel).toBe("Moved Title"));
+    answer("/history/step", 200, {
+      ok: false,
+      conflict: { files: ["index.html"], newer: [], writers },
+    });
+    expect(await act(() => hook().undo({ readFile }))).toEqual({
+      ok: false,
+      reason: "content-mismatch",
+      paths: ["index.html"],
+      writer,
+    });
+  },
+);
 
 it("a claim the server refused is logged, and the write stays undoable as a change made outside", async () => {
   const { hook, file, save, readFile } = await studio();

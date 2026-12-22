@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { parseAutomation } from "./audioAutomation";
 import { applySplit, planSplit } from "./clipSplit";
+import { parseRateLane, sourceTimeAt, speedPresetLane } from "./speedRamp";
 
 const stage = (body: string) =>
   `<div id="stage" data-hf-root data-width="540" data-height="960" data-duration="8">${body}</div>`;
@@ -161,5 +163,45 @@ window.__timelines = { stage: tl };</script>`),
     expect(copy.querySelector("label")!.getAttribute("for")).toBe("f-split");
     expect(copy.querySelector("input")!.getAttribute("aria-describedby")).toBe("f-split hint");
     expect(doc.querySelector("#a rect")!.getAttribute("fill")).toBe("url(#g)");
+  });
+});
+
+describe("splitting a clip with automation", () => {
+  const ramp = speedPresetLane("bullet", 10);
+  const volume = {
+    target: "volume",
+    points: [
+      { t: 0, v: 0 },
+      { t: 4, v: 1 },
+    ],
+  };
+  const automation = JSON.stringify({ version: 1, lanes: [ramp, volume] });
+  const halves = (tag: string, attrs: string) => {
+    split(
+      stage(
+        `<${tag} id="v" data-hf-id="hf-v" data-start="2" data-duration="10" ${attrs} data-automation='${automation}'></${tag}>`,
+      ),
+      "hf-v",
+      5,
+    );
+    return [doc.getElementById("v")!, doc.getElementById("v-split")!] as const;
+  };
+
+  it("plays the right half on from where the ramp had taken the media", () => {
+    const [left, right] = halves("video", 'data-media-start="1"');
+    const inPoint = Number(right.getAttribute("data-media-start"));
+    const lane = parseRateLane(right.getAttribute("data-automation"))!;
+    for (const t of [0, 1, 3, 7])
+      expect(inPoint + sourceTimeAt(lane, t)).toBeCloseTo(1 + sourceTimeAt(ramp, t + 3), 2);
+    expect(left.getAttribute("data-media-start")).toBe("1");
+    expect(left.getAttribute("data-automation")).toBe(automation);
+  });
+
+  it.each(["audio", "div"])("keeps the volume of a split %s at its place in the film", (tag) => {
+    const [, right] = halves(tag, "");
+    expect(parseAutomation(right.getAttribute("data-automation")!).lanes[1]!.points).toEqual([
+      { t: 0, v: 0.75 },
+      { t: 1, v: 1 },
+    ]);
   });
 });

@@ -1,5 +1,5 @@
 {
-  "policy_version": "portable-source-v13",
+  "policy_version": "portable-source-v14",
   "manifest": {
     "format_version": 1,
     "entrypoint": "index.html",
@@ -364,6 +364,13 @@
       "basis": "Authored input to the caption build; rebuilding captions needs it"
     },
     {
+      "id": "portable-render-receipt",
+      "regex": "\\.hyperframes/render-receipt\\.json",
+      "client_action": "include",
+      "server_action": "allow",
+      "basis": "The record of which sources a render was made from; the version a render becomes must keep it with those sources"
+    },
+    {
       "id": "portable-podcast-media",
       "regex": "\\.hyperframes/prepared-assets/podcast/(?:[^./][^/]*/)*[^./][^/]*",
       "client_action": "include",
@@ -452,6 +459,7 @@
     "project_json": "Root project.json is portable project content and is included. It is not sync identity: the owner workspace, composition, base snapshot, revision and receipts live outside the inventory, never in project.json.",
     "capture_preconditions": "Do not capture while .hyperframes/history-turn.json exists (an agent turn is open) or while .hyperframes/project.lock is held.",
     "render_outputs": "Leave out every path listed in .hyperframes/render-outputs.json: render outputs written outside renders/ are recorded there, and the server cannot know them.",
+    "render_receipt": "A render receipt's source digest covers every file a manifest lists except assets/renders/**, the paths listed in .hyperframes/render-outputs.json (and everything under them) and .hyperframes/render-receipt.json: sha256 over the lines UTF8(path) 0x00 hex(sha256 of the file bytes) 0x0A, sorted ascending by the UTF-8 bytes of path.",
     "complete_capture": "A file the client cannot read fails the capture; it never becomes a deletion. The exclusions above, and the symlinks and special files client_symlinks leaves out while the base snapshot lists nothing at or below them, are the only files left out.",
     "symlinks": "Symlinks and special files are read as client_symlinks says: the way the HyperFrames CLI's cloud render packs a project.",
     "empty_directories": "Empty directories are not represented. Pull never deletes a local empty directory."

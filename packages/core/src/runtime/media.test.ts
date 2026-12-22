@@ -614,6 +614,27 @@ describe("syncRuntimeMedia", () => {
       expect(at(11.9)).toBeCloseTo(0.08, 5); // almost at the clip's end
     });
 
+    it.each([1, 0.4, 0])(
+      "leaves gain %s intact for the export timeline probe during a fade",
+      (volume) => {
+        vi.stubGlobal("window", { __HF_EXPORT_RENDER_SEEK_CONFIG: { fps: 30 } });
+        onTestFinished(() => vi.unstubAllGlobals());
+        const clip = createMockClip({ start: 0, end: 4, duration: 4 });
+        clip.el.volume = volume;
+        clip.fades = { fadeIn: 0.03, fadeOut: 0.03 };
+        const onElementVolume = vi.fn();
+        syncRuntimeMedia({
+          clips: [clip],
+          timeSeconds: 0,
+          playing: false,
+          playbackRate: 1,
+          onElementVolume,
+        });
+        expect(onElementVolume.mock.lastCall?.[1]).toBe(0);
+        expect(clip.el.volume).toBe(volume);
+      },
+    );
+
     it("also hands a transport the level without the fade, so one that books fades on its own clock does not fade twice", () => {
       const clip = createMockClip({ start: 2, end: 12, duration: 10, volume: 0.8 });
       Object.defineProperty(clip.el, "readyState", { value: 4, writable: true });

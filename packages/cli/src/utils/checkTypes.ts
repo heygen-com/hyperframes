@@ -317,6 +317,7 @@ export interface CheckAuditDriver {
    * motion-signature.browser.js (shared with motion-sample's liveness). Legacy name kept. */
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
+  restoredFrame?(time: number): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
   readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
