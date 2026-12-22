@@ -1704,49 +1704,54 @@ async function textOverFace(
 const OVERLAY_PROBES_MAX = 120;
 const OVERLAY_SAMPLES_MAX = 20;
 
-/** The middle of each stretch between clip edges with no layout sample clear of its ends, where a card may fade. */
-function overlaySampleTimes(edges: number[], samples: number[], end: number): number[] {
+interface Stretch {
+  from: number;
+  to: number;
+}
+
+function stretchesBetween(edges: number[], end: number): Stretch[] {
   const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
-  const middles = cuts.slice(1).flatMap((to, index) => {
-    const from = cuts[index] ?? 0;
-    const fade = (to - from) / 5;
-    return samples.some((time) => time >= from + fade && time < to - fade) ? [] : [(from + to) / 2];
-  });
-  return evenlyPicked(middles, OVERLAY_PROBES_MAX);
+  return cuts.slice(1).map((to, index) => ({ from: cuts[index] ?? 0, to }));
+}
+
+/** Away from the ends of the stretch, where a card may still fade or slide. */
+function isClearIn({ from, to }: Stretch, time: number): boolean {
+  const fade = (to - from) / 5;
+  return time >= from + fade && time < to - fade;
 }
 
 /**
- * Where a graphic is in front of a video for the first time, so a logo on screen throughout costs no look.
- * Nor do a caption track's many graphics: more at one height than there are looks, and some already sampled.
+ * The times worth a full look: where a graphic is in front of a video for the first time, so a logo on screen
+ * throughout costs none. Heights with more graphics than there are looks, as captions have, get what is left.
  */
-async function coveredTimes(
+async function firstCoveredTimes(
   driver: CheckAuditDriver,
   overlays: OverlayReader,
   times: number[],
-  sampled: TextOverVideoCandidate[],
+  seen: Set<string>,
 ): Promise<number[]> {
   const { height } = await driver.getCanvas();
-  const band = (middle: number) => Math.round((10 * middle) / height);
-  const graphics = sampled.filter(({ kind }) => kind === "graphic");
-  const seen = new Set(graphics.map(({ selector }) => selector));
-  const sampledBands = new Set(graphics.map(({ rect }) => band(rect.top + rect.height / 2)));
   const perBand = new Map<number, number>();
   const probes: Array<{ time: number; bands: number[] }> = [];
   for (const time of times) {
     await driver.seekGeometry(time);
-    const fresh = (await overlays.graphicsInFront()).filter(({ selector }) => !seen.has(selector));
-    for (const { selector } of fresh) seen.add(selector);
-    const bands = fresh.map(({ middle }) => band(middle));
-    for (const each of bands) perBand.set(each, (perBand.get(each) ?? 0) + 1);
-    probes.push({ time, bands });
+    const bands: number[] = [];
+    for (const { selector, middle } of await overlays.graphicsInFront()) {
+      if (seen.has(selector)) continue;
+      seen.add(selector);
+      const band = Math.round((10 * middle) / height);
+      bands.push(band);
+      perBand.set(band, (perBand.get(band) ?? 0) + 1);
+    }
+    if (bands.length > 0) probes.push({ time, bands });
   }
-  const isTrack = (each: number) =>
-    sampledBands.has(each) && (perBand.get(each) ?? 0) > OVERLAY_SAMPLES_MAX;
-  const worth = probes.filter(({ bands }) => bands.some((each) => !isTrack(each)));
-  return evenlyPicked(
-    worth.map(({ time }) => time),
-    OVERLAY_SAMPLES_MAX,
-  );
+  const isRare = ({ bands }: { bands: number[] }) =>
+    bands.some((band) => (perBand.get(band) ?? 0) <= OVERLAY_SAMPLES_MAX);
+  const timesOf = (wanted: boolean) =>
+    probes.filter((probe) => isRare(probe) === wanted).map(({ time }) => time);
+  const rare = evenlyPicked(timesOf(true), OVERLAY_SAMPLES_MAX);
+  const left = OVERLAY_SAMPLES_MAX - rare.length;
+  return left > 0 ? mergeSampleTimes([...rare, ...evenlyPicked(timesOf(false), left)]) : rare;
 }
 
 async function collectOverlaysBetweenSamples(
@@ -1757,13 +1762,21 @@ async function collectOverlaysBetweenSamples(
 ): Promise<TextOverVideoCandidate[]> {
   const { overlays } = driver;
   if (!overlays || options.faces === false || options.at?.length || options.range) return [];
-  const between = overlaySampleTimes(
-    await overlays.clipEdgesIfVideo(),
-    grid.layoutSamples,
-    grid.duration,
+  const stretches = stretchesBetween(await overlays.clipEdgesIfVideo(), grid.duration);
+  const middles = stretches
+    .filter((stretch) => !grid.layoutSamples.some((time) => isClearIn(stretch, time)))
+    .map(({ from, to }) => (from + to) / 2);
+  const seen = sampled.filter(
+    ({ kind, time }) => kind === "graphic" && stretches.some((stretch) => isClearIn(stretch, time)),
+  );
+  const times = await firstCoveredTimes(
+    driver,
+    overlays,
+    evenlyPicked(middles, OVERLAY_PROBES_MAX),
+    new Set(seen.map(({ selector }) => selector)),
   );
   const found: TextOverVideoCandidate[] = [];
-  for (const time of await coveredTimes(driver, overlays, between, sampled)) {
+  for (const time of times) {
     await driver.seek(time, false);
     found.push(...(await overlays.candidates(time)));
   }

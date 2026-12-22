@@ -121,6 +121,7 @@ describe("text_over_face in the check grid", () => {
       clips: number[],
       inFront = (time: number) => (time < 5 ? [`#card-${time}`] : []),
       sampled: string[] = [],
+      sampledAt?: number,
     ) => {
       const seen: number[] = [];
       const probed: number[] = [];
@@ -136,7 +137,7 @@ describe("text_over_face in the check grid", () => {
       const result = runAuditGrid(
         driver({
           collectTextOverVideo: async (time) =>
-            sampled.map((selector) => ({
+            (sampledAt === undefined || time === sampledAt ? sampled : []).map((selector) => ({
               ...card(time),
               selector,
               rect: selector.startsWith("#pill")
@@ -186,13 +187,29 @@ describe("text_over_face in the check grid", () => {
       expect(seen[0]).toBeCloseTo(2.05);
     });
 
-    it("is looked at among more caption pills than there are looks", async () => {
-      const edges = Array.from({ length: 91 }, (_, index) => index / 10);
+    const tenths = Array.from({ length: 91 }, (_, index) => index / 10);
+
+    it("is looked at first, before more caption pills than there are looks", async () => {
       const pills = (time: number) =>
         time > 2 && time < 2.1 ? [`#pill-${time}`, "#card"] : [`#pill-${time}`];
-      const { seen } = await run({}, edges, pills, ["#pill-sampled"]);
-      expect(seen).toHaveLength(1);
-      expect(seen[0]).toBeCloseTo(2.05);
+      const { seen } = await run({}, tenths, pills);
+      expect(seen).toHaveLength(20);
+      expect(seen.some((time) => time > 2 && time < 2.1)).toBe(true);
+    });
+
+    it("gets a look for each of 20 when more cards than that share a place, or cover two videos", async () => {
+      const { seen } = await run({}, tenths, (time) => [`#card-${time}`]);
+      expect(seen).toHaveLength(20);
+      const twice = (time: number) =>
+        time < 1.5 ? [`#card-${time}`, `#card-${time}`] : [`#pill-${time}`];
+      const early = (await run({}, tenths, twice)).seen.filter((time) => time < 1.5);
+      expect(early).toHaveLength(15);
+    });
+
+    it("is looked at again when its only sample falls in its entrance", async () => {
+      const inFront = (time: number) => (time > 4.4 && time < 5.4 ? ["#card"] : []);
+      expect((await run({}, [0, 4.4, 5.4, 9], inFront, ["#card"], 4.5)).seen).toEqual([4.9]);
+      expect((await run({}, [0, 4, 5, 9], inFront, ["#card"], 4.5)).seen).toEqual([]);
     });
 
     it("is left alone with --no-faces, and the report says so", async () => {
