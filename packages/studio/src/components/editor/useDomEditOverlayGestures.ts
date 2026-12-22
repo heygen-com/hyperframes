@@ -278,13 +278,13 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       void groupEdit.save(() => opts.onGroupPathOffsetCommitRef.current(updates), {
         onSaved: (result) => trackPreviewEditResult("move", "drag", result),
         onRefused: () => {
-          for (const member of groupG.members) {
-            if (
-              member.gestureToken &&
-              isStudioManualEditGestureCurrent(member.element, member.gestureToken)
-            )
-              restoreStudioPathOffset(member.element, member.initialPathOffset);
-          }
+          const owned = groupG.members.filter(
+            ({ element, gestureToken }) =>
+              gestureToken && isStudioManualEditGestureCurrent(element, gestureToken),
+          );
+          for (const member of owned)
+            restoreStudioPathOffset(member.element, member.initialPathOffset);
+          return owned.length === groupG.members.length;
         },
         onEnd: () => {
           logDrag("committed", { at: readDragPositions(groupG.members) });
@@ -324,6 +324,10 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       return;
     }
 
+    const ownsElement = () =>
+      Boolean(g.manualEditDragToken) &&
+      isStudioManualEditGestureCurrent(sel.element, g.manualEditDragToken!);
+
     if (g.kind === "rotate") {
       const finalAngle = rotationAt(g, e);
       const restoreRotation = () =>
@@ -345,11 +349,9 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
         onSaved: (result) => trackPreviewEditResult("rotate", "drag", result),
         onRefused: (error) => {
           logGestureCommitFailure("rotate commit failed", error);
-          if (
-            g.manualEditDragToken &&
-            isStudioManualEditGestureCurrent(sel.element, g.manualEditDragToken)
-          )
-            restoreRotation();
+          const owned = ownsElement();
+          if (owned) restoreRotation();
+          return owned;
         },
         onEnd: () => endRotationGestureIfCurrent(sel.element, g.manualEditDragToken),
       });
@@ -386,11 +388,10 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       void edit.save(commitMove, {
         onSaved: (result) => trackPreviewEditResult("move", "drag", result),
         onRefused: () => {
-          if (
-            g.pathOffsetMember?.gestureToken &&
-            isStudioManualEditGestureCurrent(sel.element, g.pathOffsetMember.gestureToken)
-          )
-            restoreStudioPathOffset(sel.element, g.initialPathOffset);
+          const token = member.gestureToken;
+          const owned = Boolean(token) && isStudioManualEditGestureCurrent(sel.element, token!);
+          if (owned) restoreStudioPathOffset(sel.element, g.initialPathOffset);
+          return owned;
         },
         onEnd: () => {
           if (g.pathOffsetMember) endManualOffsetDragMembers([g.pathOffsetMember]);
@@ -415,11 +416,7 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
         inlineStyle: sel.element.getAttribute("style"),
       });
       const restore = () => {
-        if (
-          !g.manualEditDragToken ||
-          !isStudioManualEditGestureCurrent(sel.element, g.manualEditDragToken)
-        )
-          return;
+        if (!ownsElement()) return;
         restoreStudioBoxSize(sel.element, g.initialBoxSize);
         if (finalOffset) restoreStudioPathOffset(sel.element, g.initialPathOffset);
       };
@@ -428,7 +425,10 @@ export function createDomEditOverlayGestureHandlers(opts: UseDomEditOverlayGestu
       const edit = beginStudioPendingEdit(elementLookRevert(sel.element, g.initialLook));
       void edit.save(commitSize, {
         onSaved: (result) => trackPreviewEditResult("resize", "drag", result),
-        onRefused: (error) => logGestureCommitFailure("resize commit failed", error),
+        onRefused: (error) => {
+          logGestureCommitFailure("resize commit failed", error);
+          return ownsElement();
+        },
         onEnd: () => {
           if (member) endManualOffsetDragMembers([member]);
           else endResizeWithoutMember(sel.element, g.manualEditDragToken);

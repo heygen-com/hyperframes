@@ -291,7 +291,8 @@ export function holdStudioPendingEdit() {
 
 interface GestureOutcome {
   onSaved?: (result: unknown) => void;
-  onRefused: (error: unknown) => void;
+  /** Whether the screen shows the state before the edit again. */
+  onRefused: (error: unknown) => boolean;
   onEnd?: () => void;
 }
 
@@ -351,8 +352,8 @@ function openPendingEdit(revert: StudioEditRevert | null) {
         const result = await committed;
         onSaved?.(result);
       } catch (error) {
-        onRefused(error);
-        if (revert && typeof error === "object" && error !== null) putBack.add(error);
+        const restored = onRefused(error);
+        if (restored && typeof error === "object" && error !== null) putBack.add(error);
         throw error;
       } finally {
         onEnd?.();

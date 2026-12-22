@@ -25,6 +25,7 @@ import { whileScriptWrites } from "../../player/previewReloading";
 import {
   cancelNewestStudioWaitingPress,
   flushStudioPendingEdits,
+  studioEditPutBack,
 } from "../../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -317,6 +318,27 @@ describe("a reload during a drag", () => {
       await act(async () => refuse());
       await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
       await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
+    },
+  );
+
+  it.each(["move", "resize", "rotate"] as const)(
+    "a refused %s counts as put back, unless a newer gesture holds the element",
+    async (kind) => {
+      for (const newer of [false, true]) {
+        const refusal = new Error("disk full");
+        let refuse: () => void = () => {};
+        const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+        const { live, overlay } = mountEditor(false, { landed });
+        const edit = edits[kind](overlay);
+        drag(edit);
+        pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
+        const drained = flushStudioPendingEdits();
+        const [held] = marked(live.contentDocument!);
+        if (newer) held!.setAttribute(STUDIO_MANUAL_EDIT_GESTURE_ATTR, "newer");
+        await act(async () => refuse());
+        await drained;
+        expect(studioEditPutBack(refusal)).toBe(!newer);
+      }
     },
   );
 

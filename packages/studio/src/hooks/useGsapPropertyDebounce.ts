@@ -121,7 +121,10 @@ export function useGsapPropertyDebounce(
         });
       };
       return pending.edit.save(save, {
-        onRefused: (error) => sdkRef.current?.onFlushError?.(error, selection, mutation, label),
+        onRefused: (error) => {
+          sdkRef.current?.onFlushError?.(error, selection, mutation, label);
+          return false;
+        },
       });
     },
     [commitMutationSafely],

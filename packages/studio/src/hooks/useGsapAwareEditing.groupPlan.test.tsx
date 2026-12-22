@@ -97,7 +97,17 @@ function mountGroup(animations: GsapAnimation[]) {
       calls.map((c: { mutation: unknown }) => c.mutation),
     ),
   ];
-  return { elements, iframe, updates, groupCommit, commitMutation, written, showToast, root };
+  return {
+    elements,
+    iframe,
+    updates,
+    groupCommit,
+    commitMutation,
+    stageElementPositionOffset,
+    written,
+    showToast,
+    root,
+  };
 }
 
 describe("a group drag plans every member before its first write", () => {
@@ -209,5 +219,18 @@ it("keeps a member it moves on its own CSS undone when undo painted the group ba
   expect(plain.getAttribute("style")).toBe("");
   shown!.showAgain();
   expect(plain.getAttribute("style")).toContain("translate: 30px 0px");
+  act(() => h.root.unmount());
+});
+
+// fails without the fix: the queue took the refusal as put back, and an export rendered the first member's move.
+it("a member refused after another was saved does not pass as the whole group put back", async () => {
+  const h = mountGroup([]);
+  const refusal = new Error("disk full");
+  const save = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);
+  h.stageElementPositionOffset.mockImplementation(() => ({ save, rollback: vi.fn() }));
+  const plain = h.updates.map((update) => ({ ...update, plainTranslate: true }));
+
+  await expect(h.groupCommit(plain)).rejects.toMatchObject({ cause: refusal });
+  expect(save).toHaveBeenCalledTimes(2);
   act(() => h.root.unmount());
 });

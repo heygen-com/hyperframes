@@ -290,10 +290,12 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
       {
         onSaved: (result) => trackPreviewEditResult("nudge", "keyboard", result),
         onRefused: () => {
-          for (const member of session.members) {
-            if (isStudioManualEditGestureCurrent(member.element, member.gestureToken))
-              restoreStudioPathOffset(member.element, member.initialPathOffset);
-          }
+          const owned = session.members.filter(({ element, gestureToken }) =>
+            isStudioManualEditGestureCurrent(element, gestureToken),
+          );
+          for (const member of owned)
+            restoreStudioPathOffset(member.element, member.initialPathOffset);
+          return owned.length === session.members.length;
         },
         onEnd: () => {
           endManualOffsetDragMembers(session.members);

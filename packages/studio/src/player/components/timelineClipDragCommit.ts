@@ -232,8 +232,12 @@ export function persistMoveEdits(
     if (!saving?.reverted()) applyEdits(true);
   };
   const onRefused = (error: unknown) => {
+    const owned = prev.every(({ key }) =>
+      isLatestTimelineOptimisticGesture(updateElement, revision, key),
+    );
     if (!saving?.reverted()) restorePrev();
     console.error("[Timeline] Failed to persist clip edits", error);
+    return owned;
   };
   if (saving)
     return saving.save(start, { onSaved, onRefused }).then(

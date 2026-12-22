@@ -588,9 +588,9 @@ it("waits for an edit still starting even after a gesture that was put back fail
   const refusal = new Error("disk full");
   let land!: () => void;
   let refuse!: () => void;
-  void beginStudioPendingEdit(() => () => {}).save(
+  void beginStudioPendingEdit(null).save(
     () => new Promise<void>((_, reject) => (refuse = () => reject(refusal))),
-    { onRefused: () => {} },
+    { onRefused: () => true },
   );
   let answered = false;
   const drained = flushStudioPendingEdits().finally(() => (answered = true));
@@ -599,7 +599,7 @@ it("waits for an edit still starting even after a gesture that was put back fail
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(answered).toBe(false);
   void beginStudioPendingEdit(null).save(() => new Promise<void>((resolve) => (land = resolve)), {
-    onRefused: () => {},
+    onRefused: () => true,
   });
   started();
   await new Promise((resolve) => setTimeout(resolve, 0));

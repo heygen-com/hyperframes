@@ -29,8 +29,8 @@ describe("drainStudioSaveQueues", () => {
     const typed = new Error("typed text lost");
     const refusedGesture = () => {
       const drained = flushStudioPendingEdits();
-      void beginStudioPendingEdit(() => () => {}).save(() => Promise.reject(refusal), {
-        onRefused: () => {},
+      void beginStudioPendingEdit(null).save(() => Promise.reject(refusal), {
+        onRefused: () => true,
       });
       return drained;
     };
@@ -49,7 +49,7 @@ describe("drainStudioSaveQueues", () => {
     const queue = createDomEditSaveQueue();
     const save = (error: Error) => queue.enqueue(() => Promise.reject(error));
     const move = (error: Error) =>
-      beginStudioPendingEdit(() => () => {}).save(() => save(error), { onRefused: () => {} });
+      beginStudioPendingEdit(null).save(() => save(error), { onRefused: () => true });
     return {
       save,
       move,
