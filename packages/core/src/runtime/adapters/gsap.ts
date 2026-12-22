@@ -83,7 +83,10 @@ function renderOntoInAuthoredOrder(
   if (!below) {
     reapplyStepsInAuthoredOrder(timeline, own, t);
   } else if (own) {
-    settleOverlapsEndedBetween(own.owner as RuntimeTimelineLike, t - REDRAW_STEP, t, own.version);
+    const owner = own.owner as RuntimeTimelineLike;
+    settleOverlapsEndedBetween(owner, t - REDRAW_STEP, t, own.version);
+    if (startsNestedFromTo(seekTweens(owner), owner, t))
+      reapplyStepsInAuthoredOrder(timeline, own, t, true);
   }
 }
 
@@ -330,7 +333,7 @@ function replayRewoundStarts(
   t: number,
   suppressEvents: boolean,
 ): SeekTween[] {
-  const tweens = (timeline.getChildren?.(true, true, false) ?? []) as SeekTween[];
+  const tweens = seekTweens(timeline);
   for (const start of rewoundStartsCrossed(timeline, t, tweens)) {
     seekStep(timeline, start, suppressEvents);
     primeTweensStartingAt(timeline.getChildren?.(false, true, true) ?? [], start, REDRAW_STEP);
@@ -338,8 +341,10 @@ function replayRewoundStarts(
   return tweens;
 }
 
-// GSAP can skip a nested timeline at local zero. A simultaneous set then wins
-// for one frame even if the author placed the nested fromTo last.
+function seekTweens(timeline: RuntimeTimelineLike): SeekTween[] {
+  return (timeline.getChildren?.(true, true, false) ?? []) as SeekTween[];
+}
+
 function startsNestedFromTo(
   tweens: SeekTween[],
   timeline: RuntimeTimelineLike,
@@ -443,6 +448,7 @@ function childrenStartingAfter(
 type GsapLandingMarks = { ratio: number; _zTime?: number; _act?: number };
 
 type GsapStep = GsapLandingMarks & {
+  vars?: { onUpdate?: () => void };
   render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown;
 };
 
@@ -548,20 +554,27 @@ function placedLandingMarks(
 }
 
 function deferredStart(tween: GsapAnimation): GsapStep | undefined {
-  // GSAP creates a separate set that calls onUpdate even on a suppressed render.
-  // Let the real first tick initialize that callback at its original time.
   const vars = tween.vars;
   const update = vars?.onUpdate;
   if (vars && update) vars.onUpdate = noOpInPlaceOfCallback;
   try {
     renderStep(tween, 0, true);
-    return tween._startAt || undefined;
   } finally {
-    if (vars && update) {
-      vars.onUpdate = update;
-      tween.invalidate?.();
-    }
+    if (vars && update) vars.onUpdate = update;
   }
+  const step = tween._startAt || undefined;
+  const notify = step?.vars?.onUpdate;
+  if (notify) {
+    const render = tween.render;
+    tween.render = function (time, suppressed, force) {
+      if (time > 0) {
+        tween.render = render;
+        if (!suppressed && tween._startAt === step) notify();
+      }
+      return render.call(this, time, suppressed, force);
+    };
+  }
+  return step;
 }
 
 function stepsAt(
@@ -583,7 +596,6 @@ function stepsAt(
       if ("mark" in point) return point.mark;
       const { tween } = point;
       if (!playsForward(tween)) return [];
-      // A deferred fromTo creates its start step only on the first render.
       if (forward && !tween._startAt && tween.startTime() === 0) return deferredStart(tween) ?? [];
       return tween._startAt || [];
     });
@@ -695,9 +707,8 @@ type GsapAnimation = {
   timeScale: () => number;
   totalDuration: () => number;
   paused: () => boolean;
-  render: (totalTime: number, suppressEvents: boolean) => unknown;
+  render: (totalTime: number, suppressEvents: boolean, force?: boolean) => unknown;
   vars?: { keyframes?: unknown; immediateRender?: unknown; startAt?: unknown; onUpdate?: unknown };
-  invalidate?: () => unknown;
   _startAt?: 0 | GsapStep;
   getChildren?: (nested: boolean, tweens: boolean, timelines: boolean) => unknown[];
   timeline?: Pick<GsapAnimation, "getChildren">;
