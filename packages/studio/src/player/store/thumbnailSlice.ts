@@ -5,8 +5,7 @@ import { defaultThumbnailMode, type ThumbnailMode } from "../lib/thumbnailPolicy
 /** Revision that moves every composition's thumbnails at once. */
 const EVERY_COMPOSITION = "*";
 
-/** The project folder as a changed path: any file in it may have changed. */
-const WHOLE_PROJECT = ".";
+const EVERY_MEDIA_FILE = ".";
 
 /** Mounts may be written `./scene.html`; the server reports `scene.html`. */
 function revisionKey(path: string): string {
@@ -32,12 +31,11 @@ export function thumbnailRevisionOf(
   return (revisions[EVERY_COMPOSITION] ?? 0) + (revisions[revisionKey(compositionPath)] ?? 0);
 }
 
-/** Unlike a composition's, a media file's revision stays put when a page changes. */
 export function mediaRevisionOf(
   revisions: Readonly<Record<string, number>>,
   mediaPath: string,
 ): number {
-  return (revisions[WHOLE_PROJECT] ?? 0) + (revisions[revisionKey(mediaPath)] ?? 0);
+  return (revisions[EVERY_MEDIA_FILE] ?? 0) + (revisions[revisionKey(mediaPath)] ?? 0);
 }
 
 export function createThumbnailSlice(set: StoreApi<ThumbnailSlice>["setState"]): ThumbnailSlice {

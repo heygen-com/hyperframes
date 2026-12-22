@@ -65,7 +65,6 @@ export function useStudioExternalFileChanges({
   );
   useEffect(
     () =>
-      // Each event as it comes: the coordinator below folds two changed files into one reload.
       onExternalFileChange((payload) => {
         const path = readStudioFileChangePath(payload);
         const from = readFileChangeField(payload, "projectId");
