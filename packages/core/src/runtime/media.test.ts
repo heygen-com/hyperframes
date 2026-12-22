@@ -1843,6 +1843,94 @@ describe("syncRuntimeMedia", () => {
     expect(onElementVolume).toHaveBeenLastCalledWith(clip.el, 0.5, 1, 0.8);
   });
 
+  describe("where the browser locks the volume, as on an iPhone", () => {
+    // Its volume stays 1 whatever is set. Only muting makes it silent.
+    const lockedClip = (more: Partial<RuntimeMediaClip> = {}) => {
+      const clip = createMockClip({ start: 0, end: 10, ...more });
+      Object.defineProperty(clip.el, "volume", { get: () => 1, set: () => {}, configurable: true });
+      clip.el.matches = (selector: string) => selector === ":volume-locked";
+      return clip;
+    };
+    const tick = (
+      clip: RuntimeMediaClip,
+      more: Partial<Parameters<typeof syncRuntimeMedia>[0]> = {},
+    ) =>
+      syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1, ...more });
+
+    it("mutes a clip at volume 0, and sounds it again once the volume is raised", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+      clip.volume = 0.6;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+    });
+
+    it("mutes for the viewer's volume 0 and for a hidden clip", () => {
+      const clip = lockedClip();
+      tick(clip, { userVolume: 0 });
+      expect(clip.el.muted).toBe(true);
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+      clip.el.setAttribute("data-hidden", "");
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+    });
+
+    it("mutes again after something else unmuted the element", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip);
+      clip.el.muted = false;
+      tick(clip);
+      expect(clip.el.muted).toBe(true);
+    });
+
+    it("keeps a mute that is not its own when the volume rises", () => {
+      const byViewer = lockedClip({ volume: 0 });
+      tick(byViewer);
+      byViewer.volume = 1;
+      tick(byViewer, { userMuted: true });
+      expect(byViewer.el.muted).toBe(true);
+
+      const byScript = lockedClip({ volume: 0 });
+      byScript.el.muted = true;
+      tick(byScript);
+      byScript.volume = 1;
+      tick(byScript);
+      expect(byScript.el.muted).toBe(true);
+    });
+
+    it("does not mute for a fade or an envelope that starts at 0", () => {
+      const fading = lockedClip({ fades: { fadeIn: 2, fadeOut: 0 } });
+      tick(fading, { timeSeconds: 0 });
+      expect(fading.el.muted).toBe(false);
+      const enveloped = lockedClip({
+        volume: 0,
+        volumeKeyframes: [
+          { time: 0, volume: 0 },
+          { time: 5, volume: 1 },
+        ],
+      });
+      tick(enveloped, { timeSeconds: 0 });
+      expect(enveloped.el.muted).toBe(false);
+    });
+
+    it("reports the authored level, not the 1 the element reads", () => {
+      const clip = lockedClip({ volume: 0.4 });
+      const onElementVolume = vi.fn();
+      tick(clip, { onElementVolume });
+      tick(clip, { onElementVolume });
+      expect(onElementVolume.mock.calls.map(([, level]) => level)).toEqual([0.4, 0.4]);
+    });
+  });
+
+  it("leaves a silent clip unmuted where its volume can be set", () => {
+    const clip = createMockClip({ start: 0, end: 10, volume: 0 });
+    clip.el.volume = 0;
+    syncRuntimeMedia({ clips: [clip], timeSeconds: 1, playing: true, playbackRate: 1 });
+    expect([clip.el.muted, clip.el.volume]).toEqual([false, 0]);
+  });
+
   describe("a muted video's own audio track", () => {
     // A muted video still takes its clock from its audio track; a late track start stalls the picture after a cut.
     const withTracks = (el: HTMLMediaElement, tracks: Array<{ enabled: boolean }>) =>

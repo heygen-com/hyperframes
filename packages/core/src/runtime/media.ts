@@ -1,4 +1,4 @@
-import { setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
+import { isVolumeLocked, setRuntimeVolume, volumeChangedOutsideRuntime } from "./runtimeVolume";
 import { sourceLengthOf } from "./sourceLength";
 import { wallClearTimeout, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
@@ -336,6 +336,9 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 }
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
+
+/** Muted here because its volume is 0 and the browser ignores that. */
+const mutedForVolume = new WeakSet<HTMLMediaElement>();
 
 const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
 function warnScriptVolume(el: HTMLMediaElement): void {
@@ -704,6 +707,7 @@ export function syncRuntimeMedia(params: {
       const laneGain = elementVolumeLaneGain(el, params.timeSeconds - origin);
       const routed = params.isWebAudioRouted?.(el) === true;
       const tweened = laneGain === null && (clip.volumeKeyframes?.length ?? 0) > 0;
+      const volumeLocked = !routed && isVolumeLocked(el);
       const preFxGain = routed ? clipGain(fallbackAuthorVolume, tweened) : 1;
       if (laneGain !== null) {
         authorVolume = routed ? 1 : gainTimesLane(fallbackAuthorVolume, laneGain);
@@ -720,6 +724,9 @@ export function syncRuntimeMedia(params: {
       } else if (routed) {
         if (volumeChangedOutsideRuntime(el)) warnScriptVolume(el);
         authorVolume = 1;
+      } else if (volumeLocked) {
+        // The element always reads 1, which says nothing about what the author or a script wants.
+        authorVolume = fallbackAuthorVolume;
       } else if (previousRuntimeVolume === undefined) {
         // First tick this clip is active. The transport has already seeked GSAP
         // to the current time (seekTimelineAndAdapters runs before syncRuntimeMedia),
@@ -761,14 +768,16 @@ export function syncRuntimeMedia(params: {
       // A data-hidden ancestor is silent in the export (audioMixer.ts drops
       // it), so preview matches. Folded into the per-tick volume, not
       // el.muted (RULES trap: el.muted is the transport's ownership flag).
-      const effectiveVolume = isSilencedByHidden(el) ? 0 : clampVolume(authorVolume * userVol);
+      const hidden = isSilencedByHidden(el);
+      const effectiveVolume = hidden ? 0 : clampVolume(authorVolume * userVol);
       const preserveProbeVolume =
         unfadedVolume !== authorVolume &&
         typeof window !== "undefined" &&
         (window as { __HF_EXPORT_RENDER_SEEK_CONFIG?: unknown }).__HF_EXPORT_RENDER_SEEK_CONFIG !=
           null;
       if (!preserveProbeVolume) {
-        if (Math.abs(el.volume - effectiveVolume) > 1e-6) setRuntimeVolume(el, effectiveVolume);
+        if (!volumeLocked && Math.abs(el.volume - effectiveVolume) > 1e-6)
+          setRuntimeVolume(el, effectiveVolume);
         lastRuntimeAppliedVolume.set(el, effectiveVolume);
       }
       if (unfadedVolume === authorVolume)
@@ -776,7 +785,18 @@ export function syncRuntimeMedia(params: {
       else params.onElementVolume?.(el, effectiveVolume, authorVolume, preFxGain, unfadedVolume);
       // Mute only when force-muted or the transport owns this element; an unclaimed
       // track stays audible via the HTMLMedia fallback.
-      if ((forceMuteAll || params.isWebAudioOwned?.(el)) && !el.muted) el.muted = true;
+      const mutedElsewhere = forceMuteAll || params.isWebAudioOwned?.(el) === true;
+      if (mutedElsewhere && !el.muted) el.muted = true;
+      // Only a level that stays 0. Unmuting outside a tap can pause the element, so a fade or an envelope that
+      // passes through 0 keeps playing.
+      const staysSilent =
+        volumeLocked && (hidden || userVol === 0 || (fallbackAuthorVolume === 0 && !tweened));
+      if (staysSilent) {
+        if (!el.muted) {
+          el.muted = true;
+          mutedForVolume.add(el);
+        }
+      } else if (mutedForVolume.delete(el) && !mutedElsewhere) el.muted = el.defaultMuted;
       // Ensure full preload for every active media element. Streaming
       // formats (MP3) may arrive with preload="metadata", which only
       // buffers the first few seconds and causes seeks to silently fail
