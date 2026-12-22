@@ -382,6 +382,24 @@ describe("takeHistoryOwnership publishing its url on Windows", () => {
     expect(existsSync(join(home, "owner.pid"))).toBe(false);
   });
 
+  it.each(["owner.pid", "owner.pid.start"])(
+    "releases the lock after a reader holds %s for a moment",
+    async (record) => {
+      const home = newHome();
+      const release = await takeHistoryOwnership(home, 0);
+      let refused = 0;
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (from === join(home, record) && refused++ === 0)
+          throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+        await realRename(from, to);
+      });
+      Object.defineProperty(process, "platform", { value: "win32" });
+      await release();
+      expect(refused).toBe(2);
+      expect(readdirSync(home)).toEqual([]);
+    },
+  );
+
   it("releases owner.pid when the url can never be published", async () => {
     Object.defineProperty(process, "platform", { value: "win32" });
     const home = newHome();
@@ -1163,21 +1181,19 @@ describe("waiting for a claim", () => {
       const home = newHome();
       writeFileSync(join(home, "owner.pid"), String(process.ppid));
       vi.mocked(readFile).mockClear();
+      vi.mocked(rename).mockClear();
       await expect(takeHistoryOwnership(home, 300)).rejects.toThrow(HistoryBusyError);
       const read = vi.mocked(readFile).mock.calls.map(([path]) => String(path));
-      expect(read.filter((path) => path === `/proc/${process.ppid}/stat`)).not.toHaveLength(1);
+      const claimed = vi
+        .mocked(rename)
+        .mock.calls.filter(([, to]) => to === join(home, "owner.claim"));
+      expect(claimed.length).toBeGreaterThan(1);
       expect(read.filter((path) => path === `/proc/${process.pid}/stat`)).toHaveLength(1);
     },
   );
 
   it("names the winner when Windows refuses to move a claim onto one taken meanwhile", async () => {
     const home = newHome();
-    const { rename: realRename } =
-      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    onTestFinished(() => {
-      vi.mocked(rename).mockImplementation(realRename);
-      Object.defineProperty(process, "platform", { value: platform });
-    });
     const claim = join(home, "owner.claim");
     vi.mocked(rename).mockImplementation(async (from, to) => {
       if (to !== claim) return realRename(from, to);
@@ -1209,33 +1225,33 @@ describe("taking back this process's own lock", () => {
     await next();
   });
 
-  it("is refused while a release of it is under way, which then lets the next open in", async () => {
+  it("waits for a release of it that is under way, then holds a lock of its own", async () => {
     const home = newHome();
     const lock = join(home, "owner.pid");
     const kept = await takeHistoryOwnership(home, 0);
-    const { rename: realRename } =
-      await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
-    onTestFinished(() => void vi.mocked(rename).mockImplementation(realRename));
     let resume = () => {};
+    const held = new Promise<void>((go) => (resume = go));
     const paused = new Promise<void>((reached) => {
       vi.mocked(rename).mockImplementation(async (from, to) => {
         if (from === lock) {
           reached();
-          await new Promise<void>((go) => (resume = go));
+          await held;
         }
         await realRename(from, to);
       });
     });
     const releasing = kept();
     await paused;
-    const back = takeHistoryOwnership(home, 0, undefined, true);
-    await expect(back).rejects.toThrow(HistoryBusyError);
+    const taking = takeHistoryOwnership(home, 0, undefined, true);
+    await new Promise((settle) => setTimeout(settle, 50));
+    vi.mocked(rename).mockImplementation(realRename);
     resume();
     await releasing;
-    vi.mocked(rename).mockImplementation(realRename);
-    const next = await takeHistoryOwnership(home, 0, undefined, true);
+    const back = await taking;
     expect(readFileSync(lock, "utf-8")).toBe(String(process.pid));
-    await next();
+    await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(HistoryBusyError);
+    await back();
+    expect(existsSync(lock)).toBe(false);
   });
 
   it.skipIf(!canRefuseRead)(

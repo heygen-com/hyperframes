@@ -7,17 +7,27 @@ import {
   createStagingDirAsync,
   replaceFileAtomicallyAsync,
 } from "@hyperframes/core/atomic-file";
+import { renameWithRetryAsync } from "@hyperframes/core/rename-retry";
 
 type Published = {
   pid?: "owner" | "evictor";
   start?: boolean;
   url?: boolean;
   taken?: number;
-  /** A release is under way, so this claim can no longer be taken back. */
-  releasing?: boolean;
+  /** The last step on this claim: releases and take-backs run one after another. */
+  turn?: Promise<unknown>;
 };
 const retired = new Map<string, Published>();
 const held = new Map<string, Published>();
+function inTurn<T>(records: Published, step: () => Promise<T>): Promise<T> {
+  const result = (records.turn ?? Promise.resolve()).then(step);
+  records.turn = result.catch(() => undefined);
+  return result;
+}
+
+/** Windows refuses a rename while another opener reads the file, so this waits that out. */
+const move = (from: string, to: string) => renameWithRetryAsync(from, to, { rename: fs.rename });
+
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const missing = (error: unknown) => code(error) === "ENOENT" || code(error) === "ENOTDIR";
 
@@ -60,7 +70,7 @@ async function withdraw(path: string, file: string) {
       throw Object.assign(new Error("EISDIR: " + file), { code: "EISDIR" });
     // A rename onto another link of the same file does nothing, so drop an earlier withdrawn copy first.
     await fs.rm(join(path, basename(file)), { force: true });
-    await fs.rename(file, join(path, basename(file)));
+    await move(file, join(path, basename(file)));
     return true;
   } catch (error) {
     if (!missing(error)) throw error;
@@ -79,8 +89,9 @@ export type Owner = {
 
 async function discard(released: string, token: string, owner: Owner) {
   if (!(await matches(released, token, owner))) return removeEmpty(released);
-  for (const entry of await fs.readdir(released))
-    await fs.rm(join(released, entry), { force: true });
+  // The token goes last: without it a sweep after a crash cannot tell whose leftovers these are.
+  const entries = (await fs.readdir(released)).filter((entry) => entry !== "token");
+  for (const entry of [...entries, "token"]) await fs.rm(join(released, entry), { force: true });
   await fs.rmdir(released);
 }
 
@@ -119,7 +130,7 @@ async function detach(
   if (!dead && !(await matches(path, token, owner))) return null;
   if (!(await releaseRecords(path, owner, published))) return null;
   const released = dir + "-" + (dead ? randomUUID() : token) + ".released";
-  await fs.rename(path, released);
+  await move(path, released);
   return released;
 }
 
@@ -134,7 +145,7 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       if (value === undefined) return withdraw(path, file);
       const draft = join(path, basename(file));
       await replaceFileAtomicallyAsync(draft, value, undefined, undefined, { durable: false });
-      await fs.rename(draft, file);
+      await move(draft, file);
       if (file === owner.urlFile) published.url = true;
       else published.start = true;
     },
@@ -144,26 +155,26 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
       published.pid = evicting ? "evictor" : "owner";
       return true;
     },
-    async close(dead = false) {
-      if (published.taken !== taken) return;
-      published.releasing = true;
-      retired.delete(token);
-      let finished = false;
-      try {
-        const released = await detach(dir, token, owner, published, dead);
-        if (released === null) return;
-        finished = true;
-        held.delete(token);
-        await discard(released, token, owner);
-        await removeEmpty(dir);
-      } catch (error) {
-        if (!missing(error)) throw error;
-      } finally {
-        published.releasing = false;
-        if (!finished && !dead) retired.set(token, published);
-      }
-    },
+    close: (dead = false) => inTurn(published, () => release(dead)),
   };
+
+  async function release(dead: boolean) {
+    if (published.taken !== taken) return;
+    retired.delete(token);
+    let finished = false;
+    try {
+      const released = await detach(dir, token, owner, published, dead);
+      if (released === null) return;
+      finished = true;
+      held.delete(token);
+      await discard(released, token, owner);
+      await removeEmpty(dir);
+    } catch (error) {
+      if (!missing(error)) throw error;
+    } finally {
+      if (!finished && !dead) retired.set(token, published);
+    }
+  }
 }
 
 export type OwnerClaim = ReturnType<typeof holder>;
@@ -218,6 +229,25 @@ async function sweep(home: string, owner: Owner) {
   }
 }
 
+/** The pid of the claim that `error` says came first, NaN once it is gone; rethrows an error that says otherwise. */
+async function winnerOver(dir: string, error: unknown): Promise<number> {
+  const lost = ["ENOTEMPTY", "EEXIST"].includes(code(error) ?? "");
+  // Windows refuses like this for a taken folder too, so there the claim in it decides.
+  const refused =
+    process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "");
+  const winner = lost || refused ? await readClaim(dir) : undefined;
+  if (!lost && winner === undefined) throw error;
+  return Number(winner?.split("-")[0]);
+}
+
+async function shareWithGroup(home: string, draft: string, path: string) {
+  if (process.platform === "win32") return;
+  const parent = await fs.stat(home);
+  if ((parent.mode & 0o070) !== 0o070 || parent.gid !== (await fs.stat(draft)).gid) return;
+  await fs.chmod(draft, 0o770);
+  await fs.chmod(path, 0o770);
+}
+
 export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | number> {
   const dir = join(home, "owner.claim");
   const draft = await createStagingDirAsync(home, `owner.pid-${process.pid}-`);
@@ -226,13 +256,7 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
   let published = false;
   try {
     await fs.mkdir(path);
-    if (process.platform !== "win32") {
-      const parent = await fs.stat(home);
-      if ((parent.mode & 0o070) === 0o070 && parent.gid === (await fs.stat(draft)).gid) {
-        await fs.chmod(draft, 0o770);
-        await fs.chmod(path, 0o770);
-      }
-    }
+    await shareWithGroup(home, draft, path);
     await fs.writeFile(join(path, "token"), token, { flag: "wx" });
     await fs.writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
     if (owner.start) await fs.writeFile(join(path, "token.start"), owner.start, { flag: "wx" });
@@ -242,11 +266,7 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
     try {
       await fs.rename(draft, dir);
     } catch (error) {
-      // Windows says EPERM where others say the folder is taken, so there the claim in it decides.
-      const lost = ["ENOTEMPTY", "EEXIST"].includes(code(error) ?? "");
-      const winner = lost || process.platform === "win32" ? await readClaim(dir) : undefined;
-      if (!lost && winner === undefined) throw error;
-      return Number(winner?.split("-")[0]);
+      return await winnerOver(dir, error);
     }
     published = true;
     const records: Published = {};
@@ -263,12 +283,18 @@ export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | 
   const name = await readClaim(dir);
   const records = name === undefined ? undefined : (held.get(name) ?? retired.get(name));
   if (name === undefined || !records) return undefined;
+  return inTurn(records, async () => {
+    const stillKept = held.has(name) || retired.has(name);
+    return stillKept ? takeBack(dir, name, records, owner) : undefined;
+  });
+}
+
+async function takeBack(dir: string, name: string, records: Published, owner: Owner) {
+  const failedRelease = retired.has(name);
   const pid = await owner.pid(owner.file);
-  if (pid !== process.pid && pid !== null) return undefined;
-  if (!(await matches(join(dir, name), name, owner))) return undefined;
-  if (pid === null && !retired.has(name)) return undefined;
+  const ours = pid === process.pid || (pid === null && failedRelease);
+  if (!ours || !(await matches(join(dir, name), name, owner))) return undefined;
   if (pid === null && !(await holder(dir, name, owner, records).publish())) return undefined;
-  if (records.releasing) return undefined;
   retired.delete(name);
   records.taken = (records.taken ?? 0) + 1;
   return holder(dir, name, owner, records);
