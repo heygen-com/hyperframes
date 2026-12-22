@@ -13,6 +13,8 @@ on:
 jobs:
   deprecate:
     if: github.ref == 'refs/heads/main'
+    # Admits main only and asks for a reviewer before the job can mint an OIDC token. Its key is not read here.
+    environment: mcp-registry
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
