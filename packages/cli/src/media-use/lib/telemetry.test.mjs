@@ -90,6 +90,13 @@ test("optedOut honors telemetryEnabled: false from the shared config", () => {
     assert.equal(optedOut(), true, "telemetryEnabled: false opts out");
     writeFileSync(configPath, JSON.stringify({ telemetryEnabled: true }));
     assert.equal(optedOut(), false, "telemetryEnabled: true allows tracking");
+    process.env.HYPERFRAMES_TELEMETRY_REGION = "consent";
+    assert.equal(optedOut(), true, "a consent region without a yes opts out");
+    writeFileSync(configPath, JSON.stringify({ telemetryConsent: "yes" }));
+    assert.equal(optedOut(), false, "a yes allows tracking there");
+    process.env.HYPERFRAMES_TELEMETRY_REGION = "other";
+    writeFileSync(configPath, JSON.stringify({ telemetryEnabled: true, telemetryConsent: "no" }));
+    assert.equal(optedOut(), true, "a recorded no holds everywhere");
     writeFileSync(configPath, "{not json");
     assert.equal(optedOut(), false, "unreadable config: tracking allowed");
   } finally {

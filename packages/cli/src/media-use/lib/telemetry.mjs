@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { withFileLock } from "./config-lock.mjs";
 import { globalMediaDir } from "./media-home.mjs";
 import { telemetryOptOutVariable } from "./telemetry-opt-out.mjs";
+import { isConsentRegion } from "./consent-region.mjs";
 
 const POSTHOG_API_KEY = "phc_zjjbX0PnWxERXrMHhkEJWj9A9BhGVLRReICgsfTMmpx";
 const POSTHOG_HOST = "https://us.i.posthog.com";
@@ -36,12 +37,15 @@ function posthogHost() {
   return override || POSTHOG_HOST;
 }
 
-/** True when telemetry must NOT be sent (opt-out envs, CI, dev, shared config). */
+/** True when telemetry must NOT be sent (opt-out envs, CI, dev, shared config, no yes where one is needed). */
 export function optedOut() {
+  const config = readSharedConfig();
   return (
     // `hyperframes telemetry disable` writes telemetryEnabled: false to the
     // shared config; one opt-out must cover the CLI and the media-use scripts.
-    readSharedConfig().telemetryEnabled === false ||
+    config.telemetryEnabled === false ||
+    config.telemetryConsent === "no" ||
+    (config.telemetryConsent !== "yes" && isConsentRegion(process.env)) ||
     telemetryOptOutVariable(process.env) !== null ||
     process.env.CI === "true" ||
     process.env.CI === "1" ||
@@ -189,6 +193,7 @@ function showTelemetryNotice() {
         "  Nothing is sent on this first run. To keep it that way:",
         "  hyperframes telemetry disable",
         "  or set HYPERFRAMES_NO_TELEMETRY=1",
+        "  Details: https://hyperframes.heygen.com/privacy",
         "",
       ].join("\n"),
     );

@@ -174,4 +174,15 @@ describe("config writes across processes", () => {
     expect(onDisk.harnessUsageAllowed).toBe(false);
     expect(onDisk.commandCount).toBe(early.commandCount + 1);
   });
+
+  it("never lets a copy read before `telemetry enable` take the yes back", async () => {
+    const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
+    const early = readConfig();
+    expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(readConfig().telemetryNoticeShown).toBe(true);
+
+    writeConfig({ ...early, commandCount: early.commandCount + 1 });
+    const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));
+    expect(onDisk.telemetryConsent).toBe("yes");
+  });
 });

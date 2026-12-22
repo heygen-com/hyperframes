@@ -449,6 +449,8 @@ function parseDeRouterBreaker(value: unknown): DeRouterBreaker | undefined {
   return parsed.strike || parsed.trip ? parsed : undefined;
 }
 
+type TelemetryConsent = "yes" | "no";
+
 export interface HyperframesConfig {
   /** Has the user agreed to download the on-device search model? Undefined means never asked. */
   localEmbeddingEnabled?: boolean;
@@ -456,6 +458,10 @@ export interface HyperframesConfig {
   harnessUsageAllowed?: boolean;
   /** Whether anonymous telemetry is enabled (default: true in production) */
   telemetryEnabled: boolean;
+  /** The explicit answer `telemetry enable`/`disable` records; where consent is required, only "yes" sends. */
+  telemetryConsent?: TelemetryConsent;
+  /** Whether the notice that usage data is off until a yes has been shown */
+  telemetryConsentNoticeShown?: boolean;
   /** Stable anonymous identifier — no PII, just a random UUID */
   anonymousId: string;
   /** Whether the first-run telemetry notice has been shown */
@@ -752,6 +758,8 @@ function passthroughFields(parsed: Partial<HyperframesConfig>): Partial<Hyperfra
     skillsOutdated: stringList(parsed.skillsOutdated),
     localEmbeddingEnabled: consentFrom(parsed.localEmbeddingEnabled),
     harnessUsageAllowed: consentFrom(parsed.harnessUsageAllowed),
+    telemetryConsent: telemetryConsentFrom(parsed.telemetryConsent),
+    telemetryConsentNoticeShown: parsed.telemetryConsentNoticeShown === true ? true : undefined,
   };
 }
 
@@ -918,6 +926,7 @@ export function writeConfigWithResult(config: HyperframesConfig): ConfigWriteRes
         ...config,
         localEmbeddingEnabled: localModelConsentOnDisk(),
         harnessUsageAllowed: consentOnDisk("harnessUsageAllowed", undefined),
+        telemetryConsent: telemetryConsentOnDisk(),
       }),
     );
   } catch (error) {
@@ -984,6 +993,35 @@ export function setHarnessUsageAllowed(next: boolean): boolean {
   } catch (error) {
     warnSettingsLockedOnce(error);
     return false;
+  }
+}
+
+/** Record `telemetry enable`/`disable`: the preference and the explicit answer, written together. */
+export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
+  try {
+    return withConfigLock(() =>
+      persistConfig({
+        ...readConfigFresh(),
+        telemetryEnabled: enabled,
+        telemetryConsent: enabled ? "yes" : "no",
+        ...(enabled ? { telemetryNoticeShown: true } : {}),
+      }),
+    );
+  } catch (error) {
+    warnSettingsLockedOnce(error);
+    return { ok: false, error: normalizeErrorMessage(error) };
+  }
+}
+
+function telemetryConsentFrom(value: unknown): TelemetryConsent | undefined {
+  return value === "yes" || value === "no" ? value : undefined;
+}
+
+function telemetryConsentOnDisk(): TelemetryConsent | undefined {
+  try {
+    return telemetryConsentFrom(JSON.parse(readFileSync(configFile(), "utf-8")).telemetryConsent);
+  } catch {
+    return undefined;
   }
 }
 

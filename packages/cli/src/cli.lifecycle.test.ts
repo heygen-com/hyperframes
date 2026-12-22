@@ -728,7 +728,7 @@ describe("CLI lifecycle", () => {
             "./telemetry/config.js",
           )),
           readConfigFresh: () => ({}),
-          writeConfigWithResult: () => ({ ok: false, error: "EACCES /ho\u0007me" }),
+          setTelemetryChoice: () => ({ ok: false, error: "EACCES /ho\u0007me" }),
         })),
     ],
     [
