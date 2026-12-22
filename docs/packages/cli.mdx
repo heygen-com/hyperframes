@@ -272,7 +272,16 @@ npx hyperframes init my-video --tailwind
 | `--skip-skills`     | Leave AI coding skills alone: `init` does not install the core set. `HYPERFRAMES_SKIP_SKILLS=1` does the same.
 
 Pass `--video` or `--audio` and the CLI transcribes the audio with Whisper and
-patches the captions into the composition for you. `--skip-transcribe` turns
+fills the words into the project's captions: the captions composition of the
+play-mode, swiss-grid, vignelli and warm-grain examples, and the `caption-*`
+components already in the project (`hyperframes add caption-<style>`) except
+four whose words you write by hand: `caption-camera-follow`,
+`caption-editorial-emphasis`, `caption-parallax-layers` and
+`caption-blend-difference`. It prints the files it filled (words already there are
+replaced) and the caption components it skipped, with why. A project with no
+caption composition at all (the blank template) gets `transcript.json` and one line,
+`transcribed N words; no captions composition to fill: add one with hyperframes add caption-<style>`;
+run `hyperframes transcribe` again after adding one. `--skip-transcribe` turns
 that off. Each must be a single self-contained media file; HLS playlists and
 concat lists are refused.
 
@@ -588,8 +597,11 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
 in `transcript.json`. SRT import strips formatting such as `<i>` and keeps
-comparisons such as `2 < 3` in the caption text. If the project has caption HTML, it is patched
-automatically.
+comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
+example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
+automatically and the command lists the files; a component whose words are written by hand is
+listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
+`hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for

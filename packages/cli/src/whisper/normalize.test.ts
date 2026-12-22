@@ -1,5 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseExpressionAt } from "acorn";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
@@ -8,6 +10,7 @@ import {
   loadTranscript,
   detectFormat,
   patchCaptionHtml,
+  captionPatchLines,
   formatSrt,
   formatVtt,
   wordsToCues,
@@ -994,6 +997,213 @@ describe("patchCaptionHtml", () => {
     const result = readFileSync(join(dir, "index.html"), "utf-8");
     expect(result).toContain("const TRANSCRIPT = ");
     expect(result).toContain('"Hi"');
+  });
+
+  describe("caption-* components", () => {
+    const words = [
+      { id: "w0", text: "Hello", start: 0.25, end: 0.5 },
+      { id: "w1", text: "there", start: 0.5, end: 0.9 },
+    ];
+    const write = (name: string, html: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-patch-test-"));
+      dirs.push(dir);
+      writeFileSync(join(dir, name), html);
+      return dir;
+    };
+
+    it("fills a timed `var WORDS` with { text, start, end } only, and names the file", () => {
+      const html = `<script>var WORDS = [{ text: "Every", start: 0.0, end: 0.3 }, { text: "great", start: 0.3, end: 0.6 }];\nvar after = 1;</script>`;
+      const dir = write("caption-x.html", html);
+
+      expect(patchCaptionHtml(dir, words)).toEqual({ filled: ["caption-x.html"], skipped: [] });
+
+      const source = readFileSync(join(dir, "caption-x.html"), "utf8").slice(
+        "<script>".length,
+        -"</script>".length,
+      );
+      expect(() => new Script(source)).not.toThrow();
+      expect(source).toContain("var after = 1;");
+      const json = source.slice("var WORDS = ".length, source.indexOf(";\nvar after"));
+      expect(JSON.parse(json)).toEqual([
+        { text: "Hello", start: 0.25, end: 0.5 },
+        { text: "there", start: 0.5, end: 0.9 },
+      ]);
+    });
+
+    it("fills a timed `var TRANSCRIPT`, keeping the declaration as the component wrote it", () => {
+      const dir = write(
+        "caption-y.html",
+        `<script>var TRANSCRIPT = [{ text: "a", start: 0, end: 1, emoji: "x" }];</script>`,
+      );
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["caption-y.html"]);
+      const html = readFileSync(join(dir, "caption-y.html"), "utf8");
+      expect(html).toContain("var TRANSCRIPT = [");
+      expect(html).toContain('"Hello"');
+      expect(html).not.toContain("emoji");
+    });
+
+    it("still writes full words (with ids) into the examples' `const script`", () => {
+      const dir = write("captions.html", `<script>const script = [];</script>`);
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+      expect(readFileSync(join(dir, "captions.html"), "utf8")).toContain('"id": "w0"');
+    });
+
+    it.each([
+      ["upper-case tags", `<SCRIPT>var WORDS = [{ text: "a", start: 0, end: 1 }];</SCRIPT>`],
+      [
+        "attributes",
+        `<script type="text/javascript">var WORDS = [{ text: "a", start: 0, end: 1 }];</script>`,
+      ],
+      ["a spaced closing tag", `<script>var WORDS = [{ text: "a", start: 0, end: 1 }];</script >`],
+    ])("finds the words array behind %s", (_label, html) => {
+      const dir = write("caption-z.html", html);
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["caption-z.html"]);
+      expect(readFileSync(join(dir, "caption-z.html"), "utf8")).toContain('"Hello"');
+    });
+
+    const COMPONENT = (name: string) =>
+      readFileSync(
+        new URL(`../../../../registry/components/${name}/${name}.html`, import.meta.url),
+        "utf8",
+      );
+
+    it.each([
+      ["caption-camera-follow", "its words are untimed lines"],
+      ["caption-editorial-emphasis", "its line layout is written for the demo words"],
+      ["caption-parallax-layers", "its line layout is written for the demo words"],
+    ])("skips %s, says why, and never counts it as filled", (name, reason) => {
+      const html = COMPONENT(name);
+      const dir = write(`${name}.html`, html);
+      expect(patchCaptionHtml(dir, words)).toEqual({
+        filled: [],
+        skipped: [{ file: `${name}.html`, reason }],
+      });
+      expect(readFileSync(join(dir, `${name}.html`), "utf8")).toBe(html);
+    });
+
+    it("fills the real components that group their own words, but not an untouched non-caption page", () => {
+      const dir = write("caption-gradient-fill.html", COMPONENT("caption-gradient-fill"));
+      writeFileSync(join(dir, "caption-neon-glow.html"), COMPONENT("caption-neon-glow"));
+      writeFileSync(join(dir, "page.html"), `<script>console.log(1);</script>`);
+      const patch = patchCaptionHtml(dir, words);
+      expect([...patch.filled].sort()).toEqual([
+        "caption-gradient-fill.html",
+        "caption-neon-glow.html",
+      ]);
+      expect(patch.skipped).toEqual([]);
+    });
+
+    it("raises a component's `var DURATION` to a longer transcript, and never lowers it", () => {
+      const html = `<script>var DURATION = 8;\nvar WORDS = [{ text: "a", start: 0, end: 1 }];</script>`;
+      const long = [
+        { text: "a", start: 0, end: 1 },
+        { text: "b", start: 13, end: 13.97 },
+      ];
+      const dir = write("caption-d.html", html);
+      patchCaptionHtml(dir, long);
+      expect(readFileSync(join(dir, "caption-d.html"), "utf8")).toContain("var DURATION = 14;");
+      const again = write("caption-e.html", html);
+      patchCaptionHtml(again, words);
+      expect(readFileSync(join(again, "caption-e.html"), "utf8")).toContain("var DURATION = 8;");
+    });
+
+    it("finds scripts inside <template>, nested ones included, and fills a timed component wrapped in one", () => {
+      const nested = write(
+        "captions.html",
+        `<template id="a"><div><template><script>const script = [];</script></template></div></template>`,
+      );
+      expect(patchCaptionHtml(nested, words).filled).toEqual(["captions.html"]);
+      expect(readFileSync(join(nested, "captions.html"), "utf8")).toContain('"Hello"');
+
+      const wrapped = write(
+        "caption-w.html",
+        `<template><script>var WORDS = [{ text: "a", start: 0, end: 1 }];</script></template>`,
+      );
+      expect(patchCaptionHtml(wrapped, words).filled).toEqual(["caption-w.html"]);
+
+      const untimed = write(
+        "caption-camera-follow.html",
+        `<template><script>var WORDS = [{ text: "a" }];</script></template>`,
+      );
+      expect(patchCaptionHtml(untimed, words).skipped).toEqual([
+        { file: "caption-camera-follow.html", reason: "its words are untimed lines" },
+      ]);
+    });
+
+    it("tolerates <meta content>, comments and text next to scripts", () => {
+      const html = `<!doctype html><html><head><meta name="viewport" content="width=1920"><!-- <script>const script = [1];</script> --></head><body>text<script>const script = [];</script></body></html>`;
+      const dir = write("captions.html", html);
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+    });
+
+    // fails without it: a parser that skips <template> content stopped filling every shipped example with captions
+    it("fills every shipped example file that has a const script or TRANSCRIPT array, replacing only that array", () => {
+      const root = fileURLToPath(new URL("../../../../registry/examples", import.meta.url));
+      const shipped = readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.endsWith(".html"))
+        .map((e) => join(e.parentPath, e.name))
+        .filter((file) => /const (script|TRANSCRIPT) = \[/.test(readFileSync(file, "utf8")));
+      expect(shipped.length).toBeGreaterThanOrEqual(6);
+
+      const json = JSON.stringify(words, null, 2)
+        .replace(/</g, "\\u003c")
+        .replace(/\n/g, "\n          ");
+      for (const file of shipped) {
+        const original = readFileSync(file, "utf8");
+        const name = original.includes("const script = [") ? "script" : "TRANSCRIPT";
+        const start = original.indexOf(`const ${name} = [`);
+        const array = parseExpressionAt(original, start + `const ${name} = `.length, {
+          ecmaVersion: "latest",
+        });
+        const end = original.indexOf(";", array.end) + 1;
+        const expected = `${original.slice(0, start)}const ${name} = ${json};${original.slice(end)}`;
+
+        const dir = mkdtempSync(join(tmpdir(), "hf-patch-test-"));
+        dirs.push(dir);
+        writeFileSync(join(dir, "page.html"), original);
+        expect(patchCaptionHtml(dir, words), file).toEqual({ filled: ["page.html"], skipped: [] });
+        expect(readFileSync(join(dir, "page.html"), "utf8"), file).toBe(expected);
+      }
+    });
+
+    it("reports a project with no captions at all as an empty result", () => {
+      const dir = write("none.html", "<p>no script</p>");
+      expect(patchCaptionHtml(dir, words)).toEqual({ filled: [], skipped: [] });
+      expect(patchCaptionHtml(dir, [])).toEqual({ filled: [], skipped: [] });
+    });
+
+    it("reports the path inside the project, with forward slashes", () => {
+      const dir = write("index.html", "<p>x</p>");
+      mkdirSync(join(dir, "compositions", "components"), { recursive: true });
+      writeFileSync(
+        join(dir, "compositions", "components", "caption-q.html"),
+        `<script>var WORDS = [{ text: "a", start: 0, end: 1 }];</script>`,
+      );
+      expect(patchCaptionHtml(dir, words).filled).toEqual([
+        "compositions/components/caption-q.html",
+      ]);
+    });
+
+    it("says what happened: files filled, files skipped, or nothing to fill", () => {
+      expect(captionPatchLines(20, { filled: [], skipped: [] })).toEqual([
+        "transcribed 20 words; no captions composition to fill: add one with hyperframes add caption-<style>",
+      ]);
+      expect(captionPatchLines(3, { filled: [], skipped: [] }, "imported")[0]).toMatch(
+        /^imported 3 words; no captions composition/,
+      );
+      expect(captionPatchLines(5, { filled: ["a.html", "b.html"], skipped: [] })).toEqual([
+        "filled the words in a.html, b.html (words already there are replaced)",
+      ]);
+      const onlySkipped = captionPatchLines(5, {
+        filled: [],
+        skipped: [{ file: "caption-camera-follow.html", reason: "its words are untimed lines" }],
+      });
+      expect(onlySkipped[0]).toMatch(/no caption component here can be filled automatically/);
+      expect(onlySkipped[0]).not.toMatch(/no captions composition to fill/);
+      expect(onlySkipped[1]).toBe(
+        "not filled: caption-camera-follow.html, its words are untimed lines; write its words by hand",
+      );
+    });
   });
 
   it("does not modify HTML files without matching script patterns", () => {
