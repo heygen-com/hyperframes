@@ -271,6 +271,12 @@ stylesheet links in `<head>`, so those styles never apply in preview, snapshot o
 
 **Fix:** Size the element to what the camera can see, or use a repeating background on a stage-sized element.
 
+### `tilted_element_cut_by_flat_sibling`
+
+**Warning.** An element turned with `rotateX` or `rotateY`, in CSS or by a GSAP tween, sits next to a flat, solid, full-size element in the same `transform-style: preserve-3d` group. The two share one 3D space, so the part of the tilted element that turns away lies behind the flat one and is not drawn: a label ends in the middle of a word.
+
+**Fix:** Move the flat element out of the group, or give the tilted one a `translateZ` (GSAP: `z`) large enough to keep it in front.
+
 ### `timed_element_missing_clip_class`
 
 **Warning.** An element has timing attributes but no `class="clip"`. The runtime still times it, but the browser editor and the clip-ownership rules use `.clip` to recognise it, so it is harder to edit and to lint.

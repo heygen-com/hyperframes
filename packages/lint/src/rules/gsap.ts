@@ -194,7 +194,7 @@ async function cachedParseGsapScript(scriptContent: string): Promise<LintParsedG
   return setBoundedCache(parsedGsapScriptCache, scriptContent, parseGsapScript(scriptContent));
 }
 
-async function cachedExtractGsapWindows(scriptContent: string): Promise<GsapWindow[]> {
+export async function cachedExtractGsapWindows(scriptContent: string): Promise<GsapWindow[]> {
   const cached = gsapWindowsCache.get(scriptContent);
   if (cached) return cached;
   const windows = await extractGsapWindows(scriptContent);

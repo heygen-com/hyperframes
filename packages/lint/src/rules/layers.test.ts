@@ -52,3 +52,74 @@ describe("three_d_layer_far_larger_than_stage", () => {
     expect(await hits(html('<div id="floor" style="animation:grow 2s"></div>', css))).toEqual([]);
   });
 });
+
+describe("tilted_element_cut_by_flat_sibling", () => {
+  const cuts = async (source: string) =>
+    (await lintHyperframeHtml(source)).findings.filter(
+      (f) => f.code === "tilted_element_cut_by_flat_sibling",
+    );
+  const css = (changes: Record<string, string> = {}) =>
+    Object.entries({
+      ".group": "position:absolute;inset:0;transform-style:preserve-3d",
+      ".wall": "position:absolute;inset:0;background:#0a0a0a",
+      ".label": "position:absolute;left:100px;width:400px;transform:rotateY(12deg)",
+      ...changes,
+    })
+      .map(([selector, body]) => `${selector}{${body}}`)
+      .join("");
+  const group =
+    '<div class="group"><div class="wall"></div><div class="label" id="label">Sale</div></div>';
+
+  it("names both elements when the label turns through the wall", async () => {
+    const found = await cuts(html(group, css()));
+    expect(found).toHaveLength(1);
+    expect(found[0]).toMatchObject({ severity: "warning", elementId: "label" });
+    expect(found[0]!.message).toContain(".wall");
+  });
+
+  it("sees a tilt that a tween makes", async () => {
+    const page = html(group, css({ ".label": "position:absolute;left:100px" })).replace(
+      "</script>",
+      ' window.__timelines["main"].to("#label", { rotationX: 20, duration: 1 }, 0);</script>',
+    );
+    expect(await cuts(page)).toHaveLength(1);
+    expect(await cuts(page.replace("rotationX: 20", "rotationX: 20, z: 200"))).toEqual([]);
+  });
+
+  it.each([
+    [
+      "the wall outside the group",
+      '<div class="wall"></div><div class="group"><div class="label">Sale</div></div>',
+      {},
+    ],
+    [
+      "a label moved in front of the wall",
+      group,
+      { ".label": "transform:translateZ(200px) rotateY(12deg)" },
+    ],
+    [
+      "a wall moved behind the label",
+      group,
+      { ".wall": "position:absolute;inset:0;background:#0a0a0a;transform:translateZ(-200px)" },
+    ],
+    ["the back of a flip card", group, { ".label": "transform:rotateY(180deg)" }],
+    [
+      "a see-through wall",
+      group,
+      { ".wall": "position:absolute;inset:0;background:rgba(0,0,0,.4)" },
+    ],
+    [
+      "a wall that covers only a part",
+      group,
+      { ".wall": "position:absolute;width:40px;height:40px;background:#0a0a0a" },
+    ],
+    [
+      "a group that clips, which makes it flat",
+      group,
+      { ".group": "transform-style:preserve-3d;overflow:hidden" },
+    ],
+    ["a group without shared depth", group, { ".group": "position:absolute;inset:0" }],
+  ])("is quiet for %s", async (_, body, changes) => {
+    expect(await cuts(html(body, css(changes)))).toEqual([]);
+  });
+});
