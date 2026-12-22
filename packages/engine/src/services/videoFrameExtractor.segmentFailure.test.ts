@@ -58,8 +58,14 @@ describe.skipIf(process.platform === "win32")("a failed segment of a split range
         timeout: 10_000,
       });
       const range = extractVideoFramesRange(failing, "failing", 0, 250, { fps: 1, outputDir: run });
-      await expect(range).rejects.toThrow(/could not be decoded/);
+      const failed = expect(range).rejects.toThrow(/could not be decoded/);
+      // Its second try waits until it is alone.
+      await vi.waitFor(
+        () => expect(readFileSync(join(run, "alive"), "utf8").trim().split("\n")).toHaveLength(2),
+        { timeout: 10_000 },
+      );
       writeFileSync(join(run, "release"), "");
+      await failed;
       await holder;
     } finally {
       writeFileSync(join(run, "release"), "");

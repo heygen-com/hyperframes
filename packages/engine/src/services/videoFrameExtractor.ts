@@ -1131,10 +1131,32 @@ async function whileExtractionRunsArePlanned<T>(runs: number, task: () => Promis
     extractionRunsPlanned -= runs;
   }
 }
-function withThreadShareOfPlannedRuns(args: string[]): string[] {
+/** Runs `task` once no other extraction run is left, and holds new ones back until it ends. */
+const oneAloneAtATime = createConcurrencyLimit(1);
+function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  return oneAloneAtATime(async () => {
+    let giveBack = () => {};
+    const ended = new Promise<void>((resolve) => (giveBack = resolve));
+    await new Promise<void>((allHeld) => {
+      let held = 0;
+      const hold = () => {
+        if (++held === EXTRACTION_SLOTS) allHeld();
+        return ended;
+      };
+      for (let slot = 0; slot < EXTRACTION_SLOTS; slot++) void inExtractionSlot(hold, signal);
+    });
+    try {
+      return await task();
+    } finally {
+      giveBack();
+    }
+  }, signal);
+}
+function withThreadShareOfPlannedRuns(args: string[], alone = false): string[] {
   const runsSharingTheCpus = Math.min(EXTRACTION_SLOTS, Math.max(1, extractionRunsPlanned));
-  if (runsSharingTheCpus === 1) return args;
-  const threads = String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
+  if (runsSharingTheCpus === 1 && !alone) return args;
+  // Each decoder thread holds frames of its own: 4K HEVC takes 1,002 MB on eight threads, 360 MB on one.
+  const threads = alone ? "1" : String(Math.floor(cpuBudget() / runsSharingTheCpus) + 1);
   return [
     ...["-filter_threads", threads, "-threads", threads],
     ...args.slice(0, -1),
@@ -1154,6 +1176,7 @@ interface SegmentedExtraction {
   sourceFps: number;
   segments: readonly FrameRange[];
   gate: typeof inExtractionSlot;
+  alone: boolean;
   runOptions: { signal?: AbortSignal; timeout: number };
   onProgress?: ExtractionOptions["onProgress"];
 }
@@ -1207,22 +1230,25 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       const result = await gate(async () => {
         const start = await decodableStartUnlessAborted(videoPath, seek, signal);
         return runFfmpeg(
-          withThreadShareOfPlannedRuns([
-            ...decodeArgs,
-            "-noaccurate_seek",
-            "-ss",
-            formatFfmpegSeconds(job.ffmpegSeek(start.from)),
-            "-i",
-            videoPath,
-            // Read one frame past the segment and keep exactly its own frames.
-            "-t",
-            formatFfmpegSeconds(seek - start.from + (frames + 1) / fps),
-            "-frames:v",
-            String(frames),
-            "-start_number",
-            String(firstFrame + 1),
-            ...filterAndEncodeArgs(seek, start.from),
-          ]),
+          withThreadShareOfPlannedRuns(
+            [
+              ...decodeArgs,
+              "-noaccurate_seek",
+              "-ss",
+              formatFfmpegSeconds(job.ffmpegSeek(start.from)),
+              "-i",
+              videoPath,
+              // Read one frame past the segment and keep exactly its own frames.
+              "-t",
+              formatFfmpegSeconds(seek - start.from + (frames + 1) / fps),
+              "-frames:v",
+              String(frames),
+              "-start_number",
+              String(firstFrame + 1),
+              ...filterAndEncodeArgs(seek, start.from),
+            ],
+            job.alone,
+          ),
           {
             ...job.runOptions,
             signal,
@@ -1235,7 +1261,7 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       if (!result.success) failed.abort();
     }
   };
-  const workers = Math.min(segmentCount, EXTRACTION_SLOTS);
+  const workers = job.alone ? 1 : Math.min(segmentCount, EXTRACTION_SLOTS);
   await whileExtractionRunsArePlanned(Math.max(0, workers - 1), () =>
     Promise.all(Array.from({ length: workers }, worker)),
   ).catch((error) => {
@@ -1655,7 +1681,8 @@ async function extractVideoFramesRangeUnredacted(
   const totalFrames = metadata.isVFR ? windowFrames : Math.min(windowFrames, framesBeforeSourceEnd);
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
-  const extract = (hwaccel: string[]) =>
+  const noGate: typeof inExtractionSlot = (task) => task();
+  const extract = (hwaccel: string[], alone = false) =>
     sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
           decodeArgs: [...hwaccel, ...decodeArgs],
@@ -1668,7 +1695,8 @@ async function extractVideoFramesRangeUnredacted(
           startTime,
           fps,
           sourceFps: metadata.fps,
-          gate: options.tailProbe ? inTailProbeSlot : inExtractionSlot,
+          gate: alone ? noGate : options.tailProbe ? inTailProbeSlot : inExtractionSlot,
+          alone,
           segments: splitFrameRanges(
             options.frameRanges ?? [{ firstFrame: 0, frames: totalFrames }],
             segmentFrames,
@@ -1677,18 +1705,21 @@ async function extractVideoFramesRangeUnredacted(
           runOptions,
           onProgress: options.onProgress,
         })
-      : inExtractionSlot(async () => {
+      : (alone ? noGate : inExtractionSlot)(async () => {
           const start = options.finalFrameOnly
             ? { from: startTime, leadInSeconds: startTime }
             : await decodableStartUnlessAborted(videoPath, startTime, signal);
           return runFfmpeg(
-            withThreadShareOfPlannedRuns([
-              ...hwaccel,
-              ...args,
-              ...inputFrom(start.from),
-              ...filterArgsFor(startTime, start.from),
-              ...encodeArgs,
-            ]),
+            withThreadShareOfPlannedRuns(
+              [
+                ...hwaccel,
+                ...args,
+                ...inputFrom(start.from),
+                ...filterArgsFor(startTime, start.from),
+                ...encodeArgs,
+              ],
+              alone,
+            ),
             {
               ...runOptions,
               onStderr: framesWrittenReader(options.onProgress),
@@ -1702,13 +1733,20 @@ async function extractVideoFramesRangeUnredacted(
       : totalFrames,
   });
   let processResult = await extract(optionalHwaccel ? ["-hwaccel", optionalHwaccel] : []);
-  const ffmpegExitedFailing =
+  const ffmpegExitedFailing = () =>
     processResult.terminationReason === "exit" &&
     !processResult.success &&
-    !processResult.failureReason;
+    !processResult.failureReason &&
+    !DISK_FULL.test(processResult.stderr);
   const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
-  if (ffmpegExitedFailing && hwaccelWasOptional && !DISK_FULL.test(processResult.stderr))
-    processResult = await extract([]);
+  if (ffmpegExitedFailing() && hwaccelWasOptional) processResult = await extract([]);
+  // Short of memory, ffmpeg fails on a sound file in many ways, so any failure gets one try with the least of it.
+  if (ffmpegExitedFailing() && !SEEK_INDEX_MISSING.test(processResult.stderr))
+    processResult = await aloneInExtraction(
+      () =>
+        extract(keepsHdrForChrome && optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [], true),
+      signal,
+    );
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
