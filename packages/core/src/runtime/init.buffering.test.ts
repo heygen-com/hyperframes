@@ -263,6 +263,53 @@ it("a clip still downloading keeps holding the film past 8 s", () => {
   expect(states.at(-1)).toEqual({ isPlaying: true, buffering: true });
 });
 
+function dripInto(film: ReturnType<typeof playPodcast>, seconds: number) {
+  for (let s = 0; s < seconds; s++) {
+    film.voiceReady.bufferedTo = (film.voiceReady.bufferedTo ?? 0) + 0.01;
+    film.playFor(1);
+  }
+  return film.states.at(-1)!.buffering;
+}
+
+it("a clip whose data only drips in holds the film for 20 s at most, once", () => {
+  const film = playPodcast(0, "video", "", 10);
+  expect(dripInto(film, 19)).toBe(true);
+  expect(window.__player!.getTime()).toBeLessThan(0.1);
+
+  expect(dripInto(film, 2)).toBe(false);
+  const resumedStates = film.states.length;
+  expect(dripInto(film, 7)).toBe(false);
+  expect(film.states.slice(resumedStates).some((s) => s.buffering)).toBe(false);
+  expect(film.music.paused).toBe(false);
+  expect(window.__player!.getTime()).toBeGreaterThan(7);
+});
+
+it("a clip the film played on without is waited for again once it had played", () => {
+  const film = playPodcast(0, "video", "", 30);
+  dripInto(film, 21);
+  film.voiceReady.value = 4;
+  film.playFor(1);
+  film.voiceReady.value = 1;
+  expect(dripInto(film, 1)).toBe(true);
+});
+
+it("a jump during the wait starts the 20 s again, and they still end", () => {
+  const film = playPodcast(0, "video", "", 30);
+  expect(dripInto(film, 15)).toBe(true);
+  window.__player!.seek(3);
+  window.__player!.play();
+  expect(dripInto(film, 15)).toBe(true);
+  expect(dripInto(film, 7)).toBe(false);
+});
+
+it("a clip the film played on without is waited for again after a jump", () => {
+  const film = playPodcast(0, "video", "", 30);
+  expect(dripInto(film, 21)).toBe(false);
+  window.__player!.seek(3);
+  window.__player!.play();
+  expect(dripInto(film, 1)).toBe(true);
+});
+
 it("the music plays on while a video shows a still across a copy swap", () => {
   const { music, voice, states, playFor } = playPodcast(0, "video");
   heldPosters.set(voice, { poster: null, since: performance.now() });

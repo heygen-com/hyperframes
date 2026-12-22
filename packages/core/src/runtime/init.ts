@@ -5689,6 +5689,8 @@ export function initSandboxRuntimeModular(): void {
       if (destination !== undefined) applySeek(destination);
       pausedPictures.clear();
       const resumingStarved = bufferingFor.length > 0;
+      if (resumingStarved) waitingSinceMs = null;
+      else waitForEveryClipAgain();
       bufferingFor = [];
       const tl = state.capturedTimeline;
       if (clock.isPlaying()) return;
@@ -5748,6 +5750,7 @@ export function initSandboxRuntimeModular(): void {
     },
     seek: (timeSeconds, options) => {
       deferredGpuSeekTime = null;
+      waitForEveryClipAgain();
       const quantized = quantizeTimeToFrame(
         Math.max(0, Number(timeSeconds) || 0),
         state.canonicalFps,
@@ -6761,6 +6764,27 @@ export function initSandboxRuntimeModular(): void {
     seekMediaElement(el, el.currentTime);
   };
 
+  const LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS = 20_000;
+  let waitingSinceMs: number | null = null;
+  const playedOnWithout = new Map<HTMLMediaElement, string>();
+  const waitForEveryClipAgain = () => {
+    waitingSinceMs = null;
+    playedOnWithout.clear();
+  };
+  const waitAgainForClipsThatCanPlay = () => {
+    for (const el of playedOnWithout.keys()) if (canResumeFrom(el)) playedOnWithout.delete(el);
+  };
+  const waitIsOver = (): boolean => {
+    const late = mediaNotReadyAt(state.currentTime, canResumeFrom).filter((el) =>
+      bufferingFor.includes(el),
+    );
+    if (late.length === 0) return true;
+    waitingSinceMs ??= performance.now();
+    if (performance.now() - waitingSinceMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
+    for (const el of late) playedOnWithout.set(el, el.currentSrc);
+    return true;
+  };
+
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
     state.nativeMediaSyncDisabled
       ? []
@@ -6771,6 +6795,7 @@ export function initSandboxRuntimeModular(): void {
               !ready(el) &&
               !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
+              playedOnWithout.get(el) !== el.currentSrc &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&
@@ -6978,16 +7003,15 @@ export function initSandboxRuntimeModular(): void {
         syncMediaForCurrentState(timingRevision);
       }
       // After media sync, so a clip that just fell due was asked to play, and fetch, before it holds.
+      waitAgainForClipsThatCanPlay();
       const notReady = mediaNotReadyAt(state.currentTime);
       for (const el of notReady) wakeIfSuspended(el);
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);
+        waitingSinceMs = performance.now();
         bufferingFor = [...notReady, ...reloadPlayedClipsForHold(state.currentTime, notReady)];
-      } else if (
-        bufferingFor.length > 0 &&
-        !mediaNotReadyAt(state.currentTime, canResumeFrom).some((el) => bufferingFor.includes(el))
-      ) {
+      } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();
       }
       postState(false);
