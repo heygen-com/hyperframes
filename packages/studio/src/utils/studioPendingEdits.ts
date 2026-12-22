@@ -352,7 +352,7 @@ function openPendingEdit(revert: StudioEditRevert | null) {
         const result = await committed;
         onSaved?.(result);
       } catch (error) {
-        const restored = onRefused(error);
+        const restored = onRefused(error) && !saved;
         if (restored && typeof error === "object" && error !== null) putBack.add(error);
         throw error;
       } finally {
