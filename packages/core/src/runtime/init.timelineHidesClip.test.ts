@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import gsap from "gsap";
 import { initSandboxRuntimeModular } from "./init";
 import type { RuntimeTimelineLike } from "./types";
@@ -13,6 +13,7 @@ const styleProto = Object.getPrototypeOf(
 const visibilityAccessor = Object.getOwnPropertyDescriptor(styleProto, "visibility")!;
 const setProperty = styleProto.setProperty;
 beforeAll(() => {
+  vi.stubGlobal("CSS", { escape: (value: string) => value });
   Object.defineProperty(styleProto, "visibility", {
     ...visibilityAccessor,
     set(this: CSSStyleDeclaration, value: string) {
@@ -26,6 +27,7 @@ beforeAll(() => {
   };
 });
 afterAll(() => {
+  vi.unstubAllGlobals();
   Object.defineProperty(styleProto, "visibility", visibilityAccessor);
   styleProto.setProperty = setProperty;
 });
@@ -149,4 +151,34 @@ describe("a timeline set that hides a timed clip", () => {
       expect(seen).toEqual(["vvv", "hhh", "hhh", "vvv"]);
     });
   }
+
+  for (const [name, seek] of Object.entries(paths))
+    for (const [cut, placed] of [
+      ["starts inside it", 'data-start="5" data-playback-start="4"'],
+      ["runs at double speed", 'data-start="5" data-playback-start="3" data-playback-rate="2"'],
+    ])
+      it(`shows a scene's text again before the point that hides it when the scene ${cut}, on the ${name} path`, () => {
+        document.body.innerHTML =
+          `<div data-composition-id="main" data-root="true" data-start="0" data-duration="9" data-width="640" data-height="360">` +
+          `<div data-composition-id="scene" ${placed} data-duration="3"><p id="word">Hello</p></div></div>`;
+        const scene = gsap.timeline({ paused: true });
+        scene.set("#word", { visibility: "hidden" }, 5);
+        scene.set("#word", { x: 1 }, 20);
+        const main = gsap.timeline({ paused: true });
+        window.__timelines = { main, scene } as unknown as Record<string, RuntimeTimelineLike>;
+        const parent = window.parent;
+        Object.defineProperty(window, "parent", { configurable: true, value: {} });
+        try {
+          initSandboxRuntimeModular();
+        } finally {
+          Object.defineProperty(window, "parent", { configurable: true, value: parent });
+        }
+        const word = document.getElementById("word")!;
+        // Out of the scene and straight back in past the point, so the set first runs in a hidden scene.
+        const seen = [5.5, 2, 7, 5.5].map((t) => {
+          seek(t);
+          return getComputedStyle(word).visibility;
+        });
+        expect(seen).toEqual(["visible", "hidden", "hidden", "visible"]);
+      });
 });

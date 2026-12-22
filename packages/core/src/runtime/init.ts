@@ -6248,6 +6248,31 @@ export function initSandboxRuntimeModular(): void {
         !!entry[1] && typeof entry[1] === "object" && entry[0] !== rootCompositionId,
     );
   };
+  const sceneTimeAt = (scene: SceneClock, timeSeconds: number): number => {
+    const sourceTime =
+      scene.playbackStart +
+      sourceTimeAt(scene.rate, Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start));
+    const { timelineDuration } = scene;
+    const ends = timelineDuration != null && timelineDuration > 0 ? timelineDuration : Infinity;
+    return Math.max(0, Math.min(ends, sourceTime));
+  };
+  const clipsFirstRenderedBy = (root: RuntimeTimelineLike, from: number, to: number) => {
+    const scenes = new Map<object, SceneClock>();
+    for (const [compositionId, timeline] of sceneTimelines()) {
+      const scene = sceneClockOf(compositionId, timeline);
+      if (scene) scenes.set(timeline, scene);
+    }
+    const clips = clipsFirstRenderedIn(root, from, to, (nested) => scenes.has(nested));
+    for (const [timeline, scene] of scenes) {
+      const sceneFrom = from === Number.NEGATIVE_INFINITY ? from : sceneTimeAt(scene, from);
+      const sceneTo = sceneTimeAt(scene, to);
+      if (!clips || sceneFrom === sceneTo) continue;
+      const own = clipsFirstRenderedIn(timeline as RuntimeTimelineLike, sceneFrom, sceneTo);
+      if (!own) return null;
+      for (const clip of own) clips.add(clip);
+    }
+    return clips;
+  };
   const seekStandaloneRegisteredTimelines = (
     timeSeconds: number,
     revision: number,
@@ -6260,18 +6285,7 @@ export function initSandboxRuntimeModular(): void {
     for (const [compositionId, timeline] of sceneTimelines()) {
       const scene = sceneClockOf(compositionId, timeline);
       if (!scene) continue;
-      const sourceTime =
-        scene.playbackStart +
-        sourceTimeAt(
-          scene.rate,
-          Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start),
-        );
-      const localTime = Math.max(
-        0,
-        scene.timelineDuration != null && scene.timelineDuration > 0
-          ? Math.min(scene.timelineDuration, sourceTime)
-          : sourceTime,
-      );
+      const localTime = sceneTimeAt(scene, timeSeconds);
       // A scene before or after its clip rests where the last frame left it: no redraw.
       const redrawDue = takeSceneRedrawDue(timeline);
       if (!redrawDue && !renderCaptureSeekStarted && restsAt(timeline, localTime)) continue;
@@ -6377,7 +6391,7 @@ export function initSandboxRuntimeModular(): void {
     const firstRenders = t > tweensRenderedThrough.time;
     // Only clips holding a tween that renders for the first time on this seek need their authored style read.
     const firstRendered =
-      firstRenders && tl ? clipsFirstRenderedIn(tl, tweensRenderedThrough.time, t) : null;
+      firstRenders && tl ? clipsFirstRenderedBy(tl, tweensRenderedThrough.time, t) : null;
     // An empty set, or a page with no timeline, means no tween draws for the first time: no page-wide query.
     const hideClipsAgain =
       firstRenders && firstRendered?.size !== 0 && (tl || sceneTimelines().length > 0)
