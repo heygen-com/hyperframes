@@ -417,7 +417,8 @@ function readSelected(
 ): Frames {
   const clip = videoClip(info.path, 0, undefined, info);
   // Passed through as they are: at a constant rate ffmpeg fills the gaps between picked frames with repeats.
-  const input = [...seek, ...clip.input, "-fps_mode", "passthrough"];
+  // `-vsync`, not `-fps_mode`: the newer name needs FFmpeg 5.1, and Ubuntu 22.04 has 4.4.
+  const input = [...seek, ...clip.input, "-vsync", "passthrough"];
   return readClip({ ...clip, input, filters: [`select=${expr}`] }, { ...opts, limit });
 }
 

@@ -51,11 +51,9 @@ describe.skipIf(!ffmpeg)("a select of many frames", () => {
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
   const decoded = (select: string) => {
     const info = probeVideo(path);
-    const clip = {
-      ...videoClip(path, 0, undefined, info),
-      filters: [select, `setpts=N/(${info.fpsText})/TB`],
-    };
-    return readClip(clip).frames.length;
+    const clip = videoClip(path, 0, undefined, info);
+    const input = [...clip.input, "-vsync", "passthrough"];
+    return readClip({ ...clip, input, filters: [select] }).frames.length;
   };
 
   it.each([199, 200, 237, 401])("decodes all %i picked frames", (n) => {
