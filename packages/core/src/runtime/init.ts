@@ -3523,8 +3523,8 @@ export function initSandboxRuntimeModular(): void {
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
     prepareInWindow(el);
-    // The next clip on a playing track never waits for a place, so it takes none either.
-    if (prefetching.has(el) || isPrefetched(el) || isArmed(el)) return;
+    // On Safari a place is held until the download ends: too long for a track's next clip, which may be far off.
+    if (prefetching.has(el) || isPrefetched(el) || (isWebKit() && isArmed(el))) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
