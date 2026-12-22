@@ -3481,10 +3481,10 @@ export function initSandboxRuntimeModular(): void {
       Object.assign(picture, { visible: false, missingSinceMs: null });
   };
   let pictureTimer: ReturnType<typeof wallSetTimeout> | undefined;
-  // In a playing film the next clip is due by the clock: one that is loaded and only slow to draw gains nothing
-  // from the line, and the next would come on screen before its seek landed.
+  // In a playing film the next clip is due by the clock: one that has its data and is only slow to draw gains
+  // nothing from the line, and the next would come on screen before its seek landed.
   const needsNoLine = (el: HTMLVideoElement) =>
-    playingOrHeldForData() && el.networkState !== 2 && el.readyState >= 2;
+    playingOrHeldForData() && !hasKeptSeek(el) && canResumeFrom(el);
   const awaitsPicture = (): boolean => {
     if (!picturesGoFirst()) return false;
     let awaited = previewSeek?.time !== undefined;
