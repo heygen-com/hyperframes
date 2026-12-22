@@ -3385,6 +3385,7 @@ export function initSandboxRuntimeModular(): void {
   // Safari loads a later clip in full, so beside a visible one it takes the line its picture needs. Only a
   // painted frame counts: Safari reports data, time and no seek while the old frame is still on screen.
   const LONGEST_HEAD_START_FOR_A_PICTURE_MS = 8000;
+  const PICTURE_OF_ITS_TIME_SECONDS = 0.25;
   const pictureTurns = new Map<HTMLVideoElement, { over: boolean; end: () => void }>();
   const endPictureTurn = (el: HTMLVideoElement) => {
     pictureTurns.get(el)?.end();
@@ -3399,7 +3400,12 @@ export function initSandboxRuntimeModular(): void {
       turn.over = true;
       if (!state.tornDown) fillPrefetchSlots();
     };
-    const frame = el.requestVideoFrameCallback(finish);
+    // iOS can paint the file's first picture before the one a jump asked for.
+    const onPainted: VideoFrameRequestCallback = (_now, { mediaTime }) => {
+      if (Math.abs(mediaTime - el.currentTime) <= PICTURE_OF_ITS_TIME_SECONDS) finish();
+      else frame = el.requestVideoFrameCallback(onPainted);
+    };
+    let frame = el.requestVideoFrameCallback(onPainted);
     const timer = wallSetTimeout(finish, LONGEST_HEAD_START_FOR_A_PICTURE_MS);
     el.addEventListener("error", finish);
     turn.end = () => {
@@ -3420,9 +3426,10 @@ export function initSandboxRuntimeModular(): void {
     }
     return false;
   };
-  runtimeCleanupCallbacks.push(() => {
+  const endPictureTurns = () => {
     for (const el of pictureTurns.keys()) endPictureTurn(el);
-  });
+  };
+  runtimeCleanupCallbacks.push(endPictureTurns);
   const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
@@ -3438,7 +3445,9 @@ export function initSandboxRuntimeModular(): void {
   const fillPrefetchSlots = () => {
     if (
       waitingForSlot.size > 0 &&
-      withTimingResolver(() => visibleClipAwaitsPicture(state.currentTime))
+      withTimingResolver(() =>
+        visibleClipAwaitsPicture(previewSeek?.targetTime ?? state.currentTime),
+      )
     )
       return;
     withTimingResolver(() => refreshWaitingForSlotOrder(readCompositionTimingRevision()));
@@ -3477,7 +3486,8 @@ export function initSandboxRuntimeModular(): void {
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
     if (mediaNearPlayhead.get(next.el) !== true) {
-      if (visibleClipAwaitsPicture(state.currentTime)) return addWaitingForSlot(next.el);
+      if (visibleClipAwaitsPicture(previewSeek?.targetTime ?? state.currentTime))
+        return addWaitingForSlot(next.el);
       mediaNearPlayhead.set(next.el, true);
       removeWaitingForSlot(next.el);
       startPrefetch(next.el);
@@ -5694,6 +5704,7 @@ export function initSandboxRuntimeModular(): void {
     clock.pause();
     state.isPlaying = false;
     bufferingFor = [];
+    if (time !== state.currentTime) endPictureTurns();
     pauseTimelineIfPossible(state.capturedTimeline);
     runAdapters("pause");
     const clips = withTimingResolver(() => buildRuntimeMediaCache().mediaClips);

@@ -334,13 +334,13 @@ it("keeps WebKit on its existing load path because it cannot release buffered vi
 });
 
 function safariFilm(starts: number[]) {
-  const agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15";
+  const agent =
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15";
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
-  const waiting = new Map<HTMLVideoElement, Array<() => void>>();
+  const waiting = new Map<HTMLVideoElement, VideoFrameRequestCallback[]>();
   const proto = HTMLVideoElement.prototype;
   proto.requestVideoFrameCallback = function (callback) {
-    const drawn = () => callback(0, {} as VideoFrameCallbackMetadata);
-    waiting.set(this, [...(waiting.get(this) ?? []), drawn]);
+    waiting.set(this, [...(waiting.get(this) ?? []), callback]);
     return 1;
   };
   proto.cancelVideoFrameCallback = () => {};
@@ -351,11 +351,12 @@ function safariFilm(starts: number[]) {
   const { at } = film(starts);
   return {
     loading: (start: number) => at(start).map(({ video }) => video.networkState === 2),
-    paint: (start: number) => {
+    paint: (start: number, mediaTime?: number) => {
       for (const { video } of at(start)) {
         const drawn = waiting.get(video) ?? [];
         waiting.delete(video);
-        for (const tell of drawn) tell();
+        const frame = { mediaTime: mediaTime ?? video.currentTime } as VideoFrameCallbackMetadata;
+        for (const tell of drawn) tell(0, frame);
       }
     },
     at,
@@ -376,15 +377,28 @@ it("on Safari loads the next clips only once every visible one has painted its p
 it("on Safari a jump loads the clip it lands on first, then the next one", async () => {
   const { at, loading, paint } = safariFilm([0, 57, 60]);
   paint(0);
-  const landed = window.__player!.seek(58.5);
+  void window.__player!.seek(58.5);
   expect(loading(57)).toEqual([true, true]);
   for (const clip of at(57)) clip.finishLoad();
   for (const clip of at(57)) clip.land();
+  paint(57, 0);
   await Promise.resolve();
   expect(loading(60)).toEqual([false, false]);
-  paint(57);
-  await landed;
-  expect(loading(60)).toEqual([true, true]);
+  await vi.waitFor(() => {
+    paint(57);
+    expect(loading(60)).toEqual([true, true]);
+  });
+});
+
+it("on Safari a second jump inside a clip lets its picture go first again", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  expect(loading(4)).toEqual([false, false]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
 });
 
 it("on Safari a picture that never comes holds the next clips back for 8 s at most", async () => {
