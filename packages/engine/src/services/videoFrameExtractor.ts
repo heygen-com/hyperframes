@@ -2996,7 +2996,8 @@ export async function extractAllVideoFrames(
     const windowEnd = work.extractionMediaStart + work.videoDuration;
     const secondsLeft = resolvePlayableVideoDuration(work.metadata) - windowEnd;
     if (secondsLeft >= 1) {
-      const canHoldThatLong = secondsLeft < LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS;
+      const canHoldThatLong =
+        !isHttpUrl(work.videoPath) && secondsLeft < LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS;
       return canHoldThatLong && (await lastPictureStartsBefore(work, windowEnd))
         ? null
         : deferred(expectedFrames);
