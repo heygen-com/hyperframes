@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { selectFirstFrameAfterEach } from "../commands/snapshot.js";
 import {
   Fix,
+  ffmpegBin,
   ffprobeReason,
   meanAbsDiff,
   missingFileFix,
+  passThrough,
   probeVideo,
   readClip,
   readFrames,
@@ -52,7 +54,7 @@ describe.skipIf(!ffmpeg)("a select of many frames", () => {
   const decoded = (select: string) => {
     const info = probeVideo(path);
     const clip = videoClip(path, 0, undefined, info);
-    const input = [...clip.input, "-vsync", "passthrough"];
+    const input = [...clip.input, ...passThrough(ffmpegBin())];
     return readClip({ ...clip, input, filters: [select] }).frames.length;
   };
 
@@ -123,12 +125,49 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     sameFrames(sought?.frames ?? [], whole, ks);
   });
 
+  it.skipIf(process.platform === "win32")("lists only the packets up to an early pick", () => {
+    const even = probeVideo(join(dir, "even.mp4"));
+    const [spy, said] = [join(dir, "ffprobe-spy"), join(dir, "said.json")];
+    const real = process.env.HYPERFRAMES_FFPROBE_PATH;
+    writeFileSync(spy, `#!/bin/sh\n"${real ?? "ffprobe"}" "$@" | tee "${said}"\n`, { mode: 0o755 });
+    process.env.HYPERFRAMES_FFPROBE_PATH = spy;
+    try {
+      sameFrames(readBySeeking(even, runsOf([90]))?.frames ?? [], wholeFile(even.path), [90]);
+    } finally {
+      if (real === undefined) delete process.env.HYPERFRAMES_FFPROBE_PATH;
+      else process.env.HYPERFRAMES_FFPROBE_PATH = real;
+    }
+    expect(even.frames).toBe(360);
+    expect(JSON.parse(readFileSync(said, "utf8")).packets.length).toBeLessThan(200);
+  });
+
   it("is not read by seeking when a seek lands late, the picks are close or the index is short", () => {
     const even = probeVideo(join(dir, "even.mp4"));
     expect(readBySeeking(probeVideo(join(dir, "noindex.ts")), runsOf(picks))).toBeUndefined();
     expect(readBySeeking(even, runsOf([0, 10, 20]))).toBeUndefined();
     expect(readBySeeking({ ...even, frames: even.frames + 1 }, runsOf([300]))).toBeUndefined();
     expect(readBySeeking({ ...even, path: join(dir, "gone.mp4") }, runsOf([300]))).toBeUndefined();
+  });
+});
+
+describe.skipIf(process.platform === "win32")("the flag that passes frames through", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-flag-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each([
+    ["4.4.2-0ubuntu0.22.04.1", "-vsync"],
+    ["6.1.1-3ubuntu5", "-vsync"],
+    ["n8.0.1-66-g27b8d1a017", "-vsync"],
+    ["n9.1-55-g7b14643730", "-fps_mode"],
+    ["N-121000-g7b14643730", "-fps_mode"],
+  ])("FFmpeg %s gets %s", (version, flag) => {
+    const bin = join(dir, version);
+    writeFileSync(
+      bin,
+      `#!/bin/sh\necho "ffmpeg version ${version} Copyright"\necho "built with gcc 8.3.0"\n`,
+      { mode: 0o755 },
+    );
+    expect(passThrough(bin)).toEqual([flag, "passthrough"]);
   });
 });
 

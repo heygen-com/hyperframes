@@ -9,6 +9,7 @@ import { renameWithRetry } from "@hyperframes/core/rename-retry";
 import { ffmpegWorkingDir, mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { assertLiteralMediaOutput } from "@hyperframes/parsers/literal-media-input";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
+import { extractMajorVersion } from "../browser/preflight.js";
 import { recordFolder } from "../utils/projectRecords.js";
 
 const MAX_BUFFER = 1 << 30;
@@ -416,13 +417,30 @@ function readSelected(
   opts: PickOptions,
 ): Frames {
   const clip = videoClip(info.path, 0, undefined, info);
-  // Passed through as they are: at a constant rate ffmpeg fills the gaps between picked frames with repeats.
-  // `-vsync`, not `-fps_mode`: the newer name needs FFmpeg 5.1, and Ubuntu 22.04 has 4.4.
-  const input = [...seek, ...clip.input, "-vsync", "passthrough"];
+  const input = [...seek, ...clip.input, ...passThrough(ffmpegBin())];
   return readClip({ ...clip, input, filters: [`select=${expr}`] }, { ...opts, limit });
 }
 
+const syncFlags = new Map<string, string>();
+
+/**
+ * Picked frames as they are: at a constant rate ffmpeg fills the gaps between them with repeats. FFmpeg 5.1 added
+ * `-fps_mode` and 9.0 removed `-vsync`, so no one name works on every version.
+ */
+export function passThrough(bin: string): string[] {
+  let flag = syncFlags.get(bin);
+  if (!flag) {
+    const said = execFileSync(bin, ["-version"], { windowsHide: true, stdio: "pipe" }).toString();
+    // The first line only: a nightly names no version there, and the next lines name the compiler's.
+    flag = (extractMajorVersion(said.split("\n", 1)[0]!) ?? 9) < 9 ? "-vsync" : "-fps_mode";
+    syncFlags.set(bin, flag);
+  }
+  return [flag, "passthrough"];
+}
+
 const WORTH_A_SEEK_S = 2;
+/** Packets come in decode order: this many more hold every frame shown before the last pick. */
+const REORDER = 64;
 
 /**
  * The runs read by one seek each, or undefined where reading through is as fast or a seek missed: a file without an
@@ -436,8 +454,9 @@ export function readBySeeking(
   const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
   try {
-    const { times, start } = frameTimes(info.path);
-    if (times.length !== info.frames || times.some(Number.isNaN)) return undefined;
+    const { times, start, whole } = frameTimes(info.path, runs.at(-1)![1] + 1 + REORDER);
+    if (times.some(Number.isNaN)) return undefined;
+    if (whole ? times.length !== info.frames : !onePacketPerFrame(times, info)) return undefined;
     const before = (k: number) => {
       if (k === 0) return times[0]! - 1;
       return k < times.length ? (times[k - 1]! + times[k]!) / 2 : times[k - 1]! + 1;
@@ -456,12 +475,20 @@ export function readBySeeking(
   }
 }
 
-function frameTimes(path: string): { times: number[]; start: number } {
+/** Whether packets come at the clip's frame rate: a stream may carry each frame as two fields. */
+function onePacketPerFrame(times: number[], info: VideoInfo): boolean {
+  const rate = (times.length - 1) / (times.at(-1)! - times[0]!);
+  return Math.abs(rate - info.avgFps) / info.avgFps < 0.25;
+}
+
+/** When each of the first `most` packets' frames is shown, in order; `whole` when that is every one. */
+function frameTimes(path: string, most: number) {
   const out = execFileSync(
     ffprobeBin(),
     [
       ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
       ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,flags:format=start_time"],
+      ...["-read_intervals", `%+#${most}`],
       ...["-of", "json", "--", path],
     ],
     { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
@@ -470,11 +497,13 @@ function frameTimes(path: string): { times: number[]; start: number } {
     packets?: { pts_time?: string; flags?: string }[];
     format?: { start_time?: string };
   } = JSON.parse(out.toString());
-  const times = (read.packets ?? [])
+  const packets = read.packets ?? [];
+  const times = packets
     .filter(({ flags }) => !flags?.includes("D"))
     .map(({ pts_time }) => Number(pts_time))
     .sort((a, b) => a - b);
-  return { times, start: Number(read.format?.start_time ?? 0) || 0 };
+  const start = Number(read.format?.start_time ?? 0) || 0;
+  return { times, start, whole: packets.length < most };
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */
