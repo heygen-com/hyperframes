@@ -1022,7 +1022,17 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(JSON.parse(listed.out).entries).toContainEqual(
         expect.objectContaining({ id: entry.id }),
       );
-      expect((await hf("show", entry.id, "--diff")).out).toContain("+A2");
+      const shown = await hf("show", entry.id, "--diff");
+      expect(shown).toMatchObject({ code: 0, err: "" });
+      expect(shown.out).toContain("+A2");
+      const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        const peeked = await hf("peek", entry.id, "index.html");
+        expect(peeked).toMatchObject({ code: 0, err: "" });
+        expect(String(stdout.mock.calls[0]?.[0])).toBe("A2");
+      } finally {
+        stdout.mockRestore();
+      }
       expect(readFileSync(record, "utf8")).toBe(saved);
     });
 
