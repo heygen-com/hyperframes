@@ -105,3 +105,9 @@ describe("classifyIcon", () => {
     expect((await classifyIcon(await solidPng(1), ".png")).shape).toBe("badge");
   });
 });
+
+it("judges a drawing by its paint when its title or style holds tags or comments", () => {
+  const source =
+    '<svg viewBox="0 0 10 10"><title/><title><!-- tool --><b>Logo</b></title><style><!-- .a{} --></style><rect width="10" height="10"/><path d="M1 1"/></svg>';
+  expect(classifySvgIcon(source).shape).toBe("badge");
+});
