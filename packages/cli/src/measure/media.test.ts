@@ -93,7 +93,7 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     make("cut.mp4", "-ss", "2.07", "-i", join(dir, "long-gop.mp4"), "-c", "copy");
     writeFileSync(join(dir, "takes.txt"), "file 'cut.mp4'\nfile 'cut.mp4'\n");
     const midway = ["-ss", "1.3", "-i", join(dir, "noindex.ts")];
-    make("midway.mp4", ...midway, "-c", "copy", "-copyinkf");
+    make("midway.mp4", ...midway, "-c", "copy", "-copyinkf", "-avoid_negative_ts", "make_zero");
     make("hevc.ts", ...source, "-c:v", "libx265", "-x265-params", "log-level=error");
     make("joined.mp4", "-f", "concat", "-i", join(dir, "takes.txt"), "-c", "copy");
   });
