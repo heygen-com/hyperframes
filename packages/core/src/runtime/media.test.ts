@@ -1985,6 +1985,30 @@ describe("syncRuntimeMedia", () => {
         expect([el.paused, el.muted, stops.mock.calls.length]).toEqual([false, true, 3]);
       });
 
+      it("asks at a tap that comes while the viewer's mute ends, after one that did not help", () => {
+        const { clip, el, tap } = playingClip();
+        tap.isActive = true;
+        tick(clip);
+        tap.isActive = false;
+        tick(clip, { userMuted: true });
+        Object.assign(tap, { isActive: true, inHandler: true });
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("needs no new tap to be hidden and shown once a tap made it sound", () => {
+        const { clip, el, tap } = playingClip();
+        tick(clip);
+        Object.assign(tap, { isActive: true, inHandler: true });
+        tick(clip);
+        tap.isActive = false;
+        el.setAttribute("data-hidden", "");
+        tick(clip);
+        el.removeAttribute("data-hidden");
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
       it("plays on after a pause without a tap, still without its sound", () => {
         const { clip, el } = playingClip();
         tick(clip);

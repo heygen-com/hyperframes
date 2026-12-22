@@ -339,21 +339,24 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
-const inTap = (): boolean => navigator.userActivation?.isActive === true;
+let tapIsActive = false;
+let taps = 0;
+function countTaps(): void {
+  const active = navigator.userActivation?.isActive === true;
+  if (active && !tapIsActive) taps++;
+  tapIsActive = active;
+}
 
-/** Clips the browser stopped for sounding without a tap, and whether the tap that is still active was tried. */
-const stoppedForSounding = new WeakMap<HTMLMediaElement, boolean>();
+/** Clips the browser stopped for sounding without a tap, with the last tap that did not help. */
+const stoppedForSounding = new WeakMap<HTMLMediaElement, number>();
 const unmutedHere = new WeakSet<HTMLMediaElement>();
 
 /** Once for each tap: asking on every tick would stop the clip on every tick. */
-function maySoundAgain(el: HTMLMediaElement): boolean {
-  if (!stoppedForSounding.has(el)) return true;
-  if (!inTap()) stoppedForSounding.set(el, false);
-  return inTap() && !stoppedForSounding.get(el);
-}
+const maySoundAgain = (el: HTMLMediaElement): boolean =>
+  !stoppedForSounding.has(el) || (tapIsActive && stoppedForSounding.get(el) !== taps);
 
 function silenceUntilTap(el: HTMLMediaElement): void {
-  stoppedForSounding.set(el, inTap());
+  stoppedForSounding.set(el, tapIsActive ? taps : 0);
   markMutedForVolume(el, true);
   el.muted = true;
 }
@@ -368,6 +371,7 @@ function soundsAgain(el: HTMLMediaElement): boolean {
     playInPage(el).catch(() => {});
     return false;
   }
+  stoppedForSounding.delete(el);
   unmutedHere.add(el);
   return true;
 }
@@ -659,6 +663,7 @@ export function syncRuntimeMedia(params: {
   getCompositionDuration: () => number;
 }): void {
   const forceMuteAll = !!(params.outputMuted || params.userMuted);
+  countTaps();
   lastPlayheadSeconds = params.timeSeconds;
   const startWeight = playheadWasRunning ? 1 : 0.5;
   playheadWasRunning = params.playing && params.clockAdvancing !== false;
