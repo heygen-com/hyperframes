@@ -47,6 +47,47 @@ const range = (from: number, to: number, step = 1) =>
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
 
+  it.each([
+    { last: "fromTo", x: 40, immediateRender: true },
+    { last: "set", x: 140, immediateRender: true },
+    { last: "fromTo", x: 40, immediateRender: false },
+    { last: "set", x: 140, immediateRender: false },
+  ])(
+    "keeps the $last on the first forward frame of a nested scene (immediateRender=$immediateRender)",
+    ({ last, x, immediateRender }) => {
+      const tile = { x: 0 };
+      const calls: string[] = [];
+      const root = gsap.timeline({ paused: true });
+      const set = () => root.set(tile, { x: 140, onComplete: () => void calls.push("set") }, 1);
+      if (last === "fromTo") set();
+      const scene = gsap.timeline().fromTo(
+        tile,
+        { x: 40 },
+        {
+          x: 100,
+          duration: 1,
+          immediateRender,
+          onUpdate: () => void calls.push("update"),
+          ease: "none",
+          onStart: () => void calls.push("start"),
+        },
+        0,
+      );
+      root.add(scene, 1);
+      if (last === "set") set();
+      const film = producerStandIn(root);
+      const seek = (time: number) => seekGsapTimeline(film, time, false, undefined, FPS);
+      seek(1 - 1 / FPS);
+      calls.length = 0;
+      seek(1);
+      expect(tile.x).toBe(x);
+      expect(calls).toEqual(["set"]);
+      seek(1 + 1 / FPS);
+      expect(tile.x).toBeCloseTo(41, 5);
+      expect(calls).toEqual(["set", "update", "start", "update"]);
+    },
+  );
+
   it("uses the cached cut even when the fromTo initializes after indexing", () => {
     const tile = { x: 0 };
     const real = gsap.timeline({ paused: true });
