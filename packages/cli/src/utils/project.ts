@@ -1,5 +1,5 @@
 import { failCommand } from "./commandResult.js";
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { errorBox } from "../ui/format.js";
@@ -13,6 +13,8 @@ export interface ProjectDir {
 
 export interface ResolveProjectOptions {
   requireIndex?: boolean;
+  /** For commands that recover or watch a project: an emptied page must not lock them out. */
+  allowEmptyIndex?: boolean;
   searchParents?: boolean;
 }
 
@@ -68,8 +70,19 @@ export function resolveProjectOrThrow(
       "Run npx hyperframes init to create a new composition.",
     );
   }
+  if (options.requireIndex !== false && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
+    throw new InvalidProjectError(
+      "index.html is empty: " + indexPath,
+      "There is no composition in it to read.",
+      "Write the composition into it, or bring an earlier version back with npx hyperframes history undo.",
+    );
+  }
 
   return { dir, name, indexPath };
+}
+
+function isEmptyFile(file: string): boolean {
+  return statSync(file).isFile() && readFileSync(file, "utf8").trim() === "";
 }
 
 export function resolveProject(
@@ -118,7 +131,7 @@ export function resolveLintTarget(arg: string | undefined): LintTarget {
     return { project: resolveProject(arg) };
   }
   const dir = projectRootForFile(file);
-  const project = resolveProject(dir, { requireIndex: false });
+  const project = resolveProject(dir, { requireIndex: file === join(dir, "index.html") });
   return file === project.indexPath ? { project } : { project, entryFile: file };
 }
 
