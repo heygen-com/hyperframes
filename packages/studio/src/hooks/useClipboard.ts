@@ -32,8 +32,13 @@ import {
   flushStudioPendingEdits,
   inCapturedStudioEdit,
   inStudioEdit,
+  openStudioEdit,
   openTrackedStudioEdit,
 } from "../utils/studioPendingEdits";
+
+function copySnapshot() {
+  return { earlierSaves: flushStudioPendingEdits({ onlyCurrent: true }) };
+}
 
 type InPlace = { inPlace?: boolean };
 
@@ -299,7 +304,7 @@ export function useClipboard({
   const copyTimelineSelection = useCallback((): Promise<ClipboardPayload> | null => {
     const selected = getSelectedElements();
     const pid = projectIdRef.current;
-    const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
+    const { earlierSaves } = openStudioEdit(copySnapshot);
     const read = inCapturedStudioEdit(readClips);
     const found = inPreviewDocument(previewIframeRef.current, (doc) =>
       findSelectedClips(selected, doc),
@@ -322,7 +327,7 @@ export function useClipboard({
   const copyDomSelection = useCallback(
     (domSelection: DomEditSelection): Promise<ClipboardPayload> | null => {
       const pid = projectIdRef.current;
-      const earlierSaves = flushStudioPendingEdits({ onlyCurrent: true });
+      const { earlierSaves } = openStudioEdit(copySnapshot);
       const read = inCapturedStudioEdit(readSaved);
       const found = inPreviewDocument(previewIframeRef.current, (doc) => {
         const live = doc && findElementForSelection(doc, domSelection, activeCompPath);

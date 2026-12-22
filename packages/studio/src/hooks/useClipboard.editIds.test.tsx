@@ -3,7 +3,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { usePlayerStore } from "../player/store/playerStore";
-import { openStudioEdit, trackedStudioEdit } from "../utils/studioPendingEdits";
+import {
+  flushStudioPendingEdits,
+  beginStudioPendingEdit,
+  paintBackNewestStudioPendingEdit,
+  hasStudioPendingEdits,
+  openStudioEdit,
+  trackedStudioEdit,
+} from "../utils/studioPendingEdits";
 import type { RecordEditInput } from "../utils/studioFileHistory";
 import { claimIdsSeenByFlush, claimSeenByFlushAtStart } from "../utils/trackedClaim.testUtils";
 import { makeSelection } from "./domSelectionTestHarness";
@@ -163,3 +170,47 @@ it("pastes when pressed while the copy is still waiting on an older save", async
   await mounted.unmount();
   expect(recordEdit).toHaveBeenCalledTimes(1);
 });
+
+it.each(["element", "timeline"])(
+  "pastes a same-tick %s copy across a focused field's blur",
+  async (kind) => {
+    if (kind === "timeline") selectCardClip();
+    const record = vi.fn(async () => {});
+    const mounted = await mountClipboard(record);
+    vi.useFakeTimers();
+    try {
+      const field = document.body.appendChild(document.createElement("input"));
+      field.focus();
+      expect(mounted.clipboard().handleCopy()).toBe(true);
+      void mounted.clipboard().handlePaste();
+      const drained = vi.fn();
+      void flushStudioPendingEdits().then(drained);
+      await vi.runAllTimersAsync();
+      expect(record).toHaveBeenCalledOnce();
+      expect(drained).toHaveBeenCalledOnce();
+      expect(hasStudioPendingEdits()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      await mounted.unmount();
+    }
+  },
+);
+
+it.each(["element", "timeline"])(
+  "Undo paints back a slow save while copying a selection (%s)",
+  async (kind) => {
+    if (kind === "timeline") selectCardClip();
+    const mounted = await mountClipboard(async () => {});
+    const revert = vi.fn(() => () => {});
+    const saving = beginStudioPendingEdit(revert);
+    try {
+      expect(mounted.clipboard().handleCopy()).toBe(true);
+      expect(paintBackNewestStudioPendingEdit()).not.toBeNull();
+      expect(revert).toHaveBeenCalledOnce();
+    } finally {
+      saving.settle();
+      await flushStudioPendingEdits();
+      await mounted.unmount();
+    }
+  },
+);

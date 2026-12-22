@@ -214,14 +214,30 @@ function startEdit(start: () => unknown): Promise<unknown> | undefined {
   return register(asEdit(editId, start), editId);
 }
 
+let committingHeldEdits = false;
+
+export function committingStudioPendingEdits(): boolean {
+  return committingHeldEdits;
+}
+
+function dispatchFlush(detail: StudioFlushPendingEditsDetail): void {
+  const previous = committingHeldEdits;
+  committingHeldEdits = true;
+  try {
+    window.dispatchEvent(
+      new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
+    );
+  } finally {
+    committingHeldEdits = previous;
+  }
+}
+
 let flushedSavesStillWriting: Promise<unknown> | null = null;
 
 function commitOlderDebouncedEdits(): void {
   if (typeof window === "undefined" || adopting) return;
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
-  window.dispatchEvent(
-    new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
-  );
+  dispatchFlush(detail);
   if (!detail.promises.length) return;
   const saves = Promise.allSettled([flushedSavesStillWriting, ...detail.promises]);
   flushedSavesStillWriting = saves;
@@ -258,6 +274,14 @@ export function openTrackedStudioEdit<T>(run: (editIds: StudioEditIds) => T): T 
 
 export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
   commitOlderDebouncedEdits();
+  return openPendingEdit(revert);
+}
+
+export function holdStudioPendingEdit() {
+  return openPendingEdit(null);
+}
+
+function openPendingEdit(revert: StudioEditRevert | null) {
   let settle!: (saved?: Promise<unknown>) => void;
   const promise = trackStudioPendingEdit(new Promise<unknown>((resolve) => (settle = resolve)))!;
   const entry = pendingEdits.get(promise)!;
@@ -292,6 +316,7 @@ export function beginStudioPendingEdit(revert: StudioEditRevert | null) {
     markSaved: () => void (saved = true),
   };
   return {
+    editIds: [entry.editId] as StudioEditIds,
     settle,
     reverted: inFlight.reverted,
     // Only what `start` registers synchronously is adopted; a later write joins only through `within`.
@@ -364,20 +389,20 @@ export async function flushStudioPendingEdits({
   }
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
-  window.dispatchEvent(
-    new CustomEvent<StudioFlushPendingEditsDetail>(STUDIO_FLUSH_PENDING_EDITS_EVENT, { detail }),
-  );
+  dispatchFlush(detail);
   for (const edit of [...started, ...detail.promises]) {
     const editId = edit && pendingEdits.get(edit)?.editId;
     if (edit && editId) counted.set(edit, editId);
+  }
+  const named = new Set(counted.values());
+  for (const [promise, edit] of othersPending()) {
+    if (named.has(edit.editId)) counted.set(promise, edit.editId);
   }
   const waiting = () =>
     othersPending()
       .map(([promise]) => promise)
       .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
-  return drainEdits([...detail.promises, ...counted.keys()], waiting, [
-    ...new Set(counted.values()),
-  ]);
+  return drainEdits([...detail.promises, ...counted.keys()], waiting, [...named]);
 }
 
 async function drainEdits(
