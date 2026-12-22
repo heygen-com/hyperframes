@@ -90,6 +90,15 @@ describe("a cut saved a millisecond apart", () => {
     expect(windowOf(html, "b").end).toBeCloseTo(7, 9);
   });
 
+  it("holds it with its scene when the scene is held for the next clip", () => {
+    const deep = (end: number, body: string) => scene("deep", end, body);
+    const inner = scene("inner", 2.866, deep(2.866, video("a", 0, 2.866)));
+    const held = closeRoundedCuts(scene("main", 6, inner + video("b", 2.867, 2.8)));
+    const ends = ["inner", "deep", "a"].map((id) => windowOf(held, id).end);
+    expect(ends).toEqual([2.867, 2.867, 2.867]);
+    expect(upAt(held, 86)).toEqual(["a"]);
+  });
+
   it("holds it in a scene that writes no start of its own", () => {
     const html = scene("main", 2.867, video("a", 0, 2.866)).replace(' data-start="0"', "");
     expect(windowOf(closeRoundedCuts(html), "a").end).toBeCloseTo(2.867, 9);

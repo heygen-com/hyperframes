@@ -37,12 +37,18 @@ export function closeRoundedCuts(html: string): string {
   if (gapsAfter(timed, edges, SAME_TIME_SECONDS).size === 0) return html;
 
   const followed = referredNames(spans);
-  const edits = picturesByScene(html, timed).flatMap(({ clips, end: sceneEnd }) => {
+  // Outer scenes come first, so a clip that ends with its scene follows the scene's new end.
+  const heldUntil = new Map<Timed, number>();
+  const edits = picturesByScene(html, timed).flatMap(({ root, clips, end }) => {
+    const until = root && heldUntil.get(root);
+    const sceneEnd = root && until ? until - root.start : end;
     const gaps = gapsAfter(clips, [...clips.map(({ start }) => start), sceneEnd]);
     // A clip that starts relative to this one would move along with its end.
-    return [...gaps].flatMap(([clip, next]) =>
-      namesOf(clip.span).some((name) => followed.has(name)) ? [] : lastingUntil(clip, next),
-    );
+    return [...gaps].flatMap(([clip, next]) => {
+      if (namesOf(clip.span).some((name) => followed.has(name))) return [];
+      heldUntil.set(clip, next);
+      return lastingUntil(clip, next);
+    });
   });
   return spliced(html, edits);
 }
@@ -127,15 +133,21 @@ function pictureClips(html: string, timed: readonly Timed[]): Map<Element, Timed
   );
 }
 
+interface Scene {
+  root?: Timed | null;
+  clips: Timed[];
+  end: number;
+}
+
 /** Those clips by composition: every start in one counts from the same moment. */
-function picturesByScene(html: string, timed: readonly Timed[]): { clips: Timed[]; end: number }[] {
+function picturesByScene(html: string, timed: readonly Timed[]): Scene[] {
   const pictures = pictureClips(html, timed);
-  const scenes = new Map<Element | null, { clips: Timed[]; end: number }>();
+  const scenes = new Map<Element | null, Scene>();
   for (const [element, clip] of pictures) {
     const root = element.parentElement?.closest("[data-composition-id]") ?? null;
     const length = parseStrictFiniteTimingNumber(root?.getAttribute("data-duration"));
     const end = length ?? Number.POSITIVE_INFINITY;
-    const scene = scenes.get(root) ?? { clips: [], end };
+    const scene = scenes.get(root) ?? { root: root && pictures.get(root), clips: [], end };
     scene.clips.push(clip);
     scenes.set(root, scene);
   }
