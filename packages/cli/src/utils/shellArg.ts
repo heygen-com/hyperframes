@@ -21,12 +21,18 @@ export function shellArg(
 
 function windowsShellArg(text: string): string | null {
   if (PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT.test(text)) return text;
+  const readAsOneInGitBash = text.replace(TRAILING_BACKSLASHES, "").includes("\\\\");
   if (SPECIAL_IN_POWERSHELL_OR_BASH_DOUBLE_QUOTES.test(text) || CMD_VARIABLE.test(text))
     return null;
+  if (readAsOneInGitBash) return null;
   return `"${text.replace(TRAILING_BACKSLASHES, "$&$&")}"`;
 }
 
-export function pathArg(path: string, platform?: NodeJS.Platform): string | null {
+const NETWORK_FOLDER = /^\\\\(?![?.]\\)/;
+
+export function pathArg(path: string, platform: NodeJS.Platform = process.platform): string | null {
+  if (platform === "win32" && NETWORK_FOLDER.test(path))
+    return shellArg(path.replaceAll("\\", "/"), platform);
   const neverAnOption = path.startsWith("-") ? `./${path}` : path;
   return shellArg(neverAnOption, platform);
 }

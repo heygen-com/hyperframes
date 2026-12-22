@@ -262,17 +262,13 @@ function leaveIntent(dir: string, cta?: string, doc?: "storyboard"): () => void 
   };
 }
 
-function shownDir(dir: string, cwd: string, platform: NodeJS.Platform): string | null {
-  return pathArg(relative(cwd, dir) || ".", platform);
-}
-
 /** The `hyperframes open` line for a project, relative to where the person is. */
 export function openCommandFor(
   dir: string,
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? "hyperframes open from the project folder" : `hyperframes open ${shown}`;
 }
 
@@ -282,7 +278,7 @@ export function previewStopCommandFor(
   cwd = process.cwd(),
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const shown = shownDir(dir, cwd, platform);
+  const shown = pathArg(relative(cwd, dir) || ".", platform);
   return shown === null ? null : `hyperframes preview ${shown} --stop --port ${port}`;
 }
 

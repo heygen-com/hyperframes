@@ -32,7 +32,7 @@ import {
 import { AmbiguousPreviewServerError } from "../utils/studioSelectionClient.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { jsonFailure } from "../utils/jsonError.js";
-import { wordArg } from "../utils/shellArg.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -221,13 +221,16 @@ function conflictText(
   newer: HistoryListItem[],
   files: string[],
   again: string,
+  dir: string | undefined,
 ): string {
+  const shown = dir ? pathArg(dir) : "";
+  const at = shown ? ` --dir ${shown}` : "";
   return [
     `${files.join(", ")} changed since "${entry.label}". Newer entries:`,
     ...newer.map((later) => `  ${line(later)}`),
-    `Choose one:`,
-    `  hyperframes history ${again} --just-this       put back only its files, over the newer edits to them`,
-    `  hyperframes history ${again} --back-to-before  go back to before it, undoing the newer entries too`,
+    shown === null ? "Choose one, from the project folder:" : "Choose one:",
+    `  hyperframes history ${again}${at} --just-this       put back only its files, over the newer edits to them`,
+    `  hyperframes history ${again}${at} --back-to-before  go back to before it, undoing the newer entries too`,
   ].join("\n");
 }
 
@@ -326,7 +329,7 @@ async function runUndo(args: {
       return print(
         args.json,
         { ...result, ...(undid.length && { stillUndone: undid.map((d) => publicEntry(d.undo)) }) },
-        [conflictText(target, newer, result.conflict.files, again), ...stuck].join("\n"),
+        [conflictText(target, newer, result.conflict.files, again, args.dir), ...stuck].join("\n"),
       );
     }
     print(

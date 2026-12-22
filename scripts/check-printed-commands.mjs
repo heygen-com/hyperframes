@@ -16,7 +16,7 @@ const NOT_SOURCES = /\.(?:test|generated|d)\.|\/(?:dist|vendor|templates)\//;
 const HELPERS = new Set(["shellArg", "pathArg", "wordArg"]);
 const HOLE = "\uFFFC";
 const PROGRAM = [
-  String.raw`hyperframes (?:[a-z][a-z-]*|${HOLE})(?=[\s${HOLE}])`,
+  String.raw`hyperframes (?:[a-z][a-z-]*|${HOLE})(?=[\s${HOLE}]|$)`,
   "npx ",
   "npm (?:install|i|run) ",
   "(?:pnpm|yarn|bun|brew) (?:add|install|run) ",
@@ -36,6 +36,8 @@ const END = /[`\n#]|&&|(?<!\s)[.;:,!?)](?:\s|$)/;
 // reads like a command. A folder, file, name or id from a project or a service belongs here only when a strict pattern
 // in the same function already refused everything else.
 export const SAFE = {
+  "packages/cli/src/help.ts": ["VERSION"],
+  "packages/core/src/previewProof.ts": ["purpose"],
   "packages/cli/scripts/gen-skills-manifest.ts": ["MANIFEST_FILE"],
   "packages/producer/src/services/render/captureCost.ts": ["sizing.heapBasedWorkers"],
   "packages/producer/scripts/validate-fast-video.ts": ["a", "b"],
@@ -60,12 +62,11 @@ export const SAFE = {
   "packages/cli/src/heygen/v3.ts": ["MEDIA_USE_SKILL", "needed"],
   "packages/cli/src/media-use/lib/credit-limit.mjs": ["generateType"],
   "packages/cli/src/utils/autoUpdate.ts": ["terminalText(String(done.version))"],
-  "packages/cli/src/utils/desktopApp.ts": ["shown", "port"],
+  "packages/cli/src/utils/desktopApp.ts": ["port"],
   "packages/cli/src/utils/homeCliCommand.ts": ["args"],
   "packages/cli/src/utils/installerDetection.ts": ["version", "spec"],
   "packages/cli/src/utils/missingPackage.ts": ["pkg", "command"],
   "packages/cli/src/utils/optionalPackages.ts": ["name", "version"],
-  "packages/cli/src/utils/project.ts": ["at"],
   "packages/cli/src/utils/projectLock.ts": ["breakPath", "breaker.pid"],
   "packages/cli/src/utils/updateCheck.ts": ["pin"],
   "packages/producer/src/regression-harness.ts": ["mode"],
@@ -161,11 +162,18 @@ function declarationOf(name, from) {
   }
 }
 
-function holdsHelperResult(value) {
+const endsInQuote = (one) => typeof one === "string" && /["']$/.test(one);
+
+function holdsHelperResult(value, seen = new Set()) {
   const made = ts.isIdentifier(value) && declarationOf(value.text, value);
-  if (!made || !ts.isIdentifier(made.name) || !made.initializer) return false;
+  if (!made || !ts.isIdentifier(made.name) || !made.initializer || seen.has(made)) return false;
   if (!(made.parent.flags & ts.NodeFlags.Const)) return false;
-  return pieces(made.initializer).every((one) => typeof one === "string" || isHelperCall(one));
+  seen.add(made);
+  return pieces(made.initializer).every(
+    (one, i, all) =>
+      typeof one === "string" ||
+      (!endsInQuote(all[i - 1]) && (isHelperCall(one) || holdsHelperResult(one, seen))),
+  );
 }
 
 export function printedCommandValues(path, code) {
