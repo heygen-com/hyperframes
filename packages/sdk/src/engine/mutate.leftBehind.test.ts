@@ -44,6 +44,10 @@ describe("can(setTiming) names the animations a move leaves behind", () => {
     ],
     ["a tween chained on a moved one", "tl.to('#t',{x:1,duration:1},4).to('#t',{y:1,duration:1});"],
     ["another clip's loop", "['#u'].forEach((s,i)=>tl.to(s,{x:1,duration:1},6+i));"],
+    [
+      "one line that hides every title at 0",
+      "tl.set('.c',{opacity:0},0);tl.to('#t',{opacity:1,duration:1},4);",
+    ],
     ["no animation", ""],
   ])("says nothing for %s", async (_name, js) => {
     expect((await ask(js, { start: 1 })).answer).toEqual({ ok: true });
@@ -54,6 +58,20 @@ describe("can(setTiming) names the animations a move leaves behind", () => {
     const { answer, moved } = await ask(js, { start: 1 }, 'data-link="a"');
     expect(answer.ok && answer.animationsLeftBehind).toHaveLength(2);
     expect(moved).toContain(js);
+  });
+
+  it.each([
+    [
+      "the second chained on the first",
+      "tl.to('#t',{x:1,duration:1},4).to('#u',{x:1,duration:1});",
+    ],
+    [
+      "the first chained on the second",
+      "tl.to('#u',{x:1,duration:1},4).to('#t',{x:1,duration:1});",
+    ],
+    ["both at one start", "tl.to('#t',{x:1,duration:1},4).to('#u',{x:1,duration:1},'<');"],
+  ])("says nothing for two linked titles, %s", async (_name, js) => {
+    expect((await ask(js, { start: 1 }, 'data-link="a"')).answer).toEqual({ ok: true });
   });
 
   const chain = (n: number, duration: number) =>
@@ -72,6 +90,11 @@ describe("can(setTiming) names the animations a move leaves behind", () => {
     ],
   ])("says nothing for %s, which moves but not to the exact time", async (_name, js, timing) => {
     expect((await ask(js, timing)).answer).toEqual({ ok: true });
+  });
+
+  it("says nothing for a shared opening state when the clip moves later", async () => {
+    const js = "tl.set('.c',{opacity:0},0);tl.to('#t',{opacity:1,duration:1},4);";
+    expect((await ask(js, { start: 7 })).answer).toEqual({ ok: true });
   });
 
   it("says nothing when no time changes", async () => {

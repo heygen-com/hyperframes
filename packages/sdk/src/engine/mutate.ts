@@ -97,7 +97,7 @@ import {
   unrollTarget,
   clipQueryRoot,
   retimeClipTweensInScript,
-  retimeNamingTheLeftBehind,
+  tweensLeftBehind,
   type ClipTweenRetime,
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
@@ -642,10 +642,10 @@ function clipRetime(
 const tweenRoot = (parsed: ParsedDocument, { slot }: ScriptEdit) =>
   slot.element ? clipQueryRoot(slot.element) : parsed.document;
 
-/** The animations a move would leave at their old time, in the steps `applySetTiming` moves its clips. */
+/** The animations a move would leave at their old time, moved in the steps `applySetTiming` takes. */
 function leftBehindBy(parsed: ParsedDocument, steps: PartnerEdit[][]): string[] {
   const scripts = scriptEdits(parsed);
-  const left = new Set<string>();
+  const all = new Map<ScriptEdit, ClipTweenRetime[]>();
   for (const step of steps) {
     const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
     for (const { id, timing } of step) {
@@ -655,12 +655,13 @@ function leftBehindBy(parsed: ParsedDocument, steps: PartnerEdit[][]): string[] 
       if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
     }
     for (const [edit, list] of retimes) {
-      const moved = retimeNamingTheLeftBehind(edit.after, list, tweenRoot(parsed, edit));
-      edit.after = moved.script;
-      for (const id of moved.leftBehind) left.add(id);
+      edit.after = retimeClipTweensInScript(edit.after, list, tweenRoot(parsed, edit)).script;
+      all.set(edit, [...(all.get(edit) ?? []), ...list]);
     }
   }
-  return [...left];
+  return [...all].flatMap(([edit, list]) =>
+    tweensLeftBehind(edit.before, edit.after, list, tweenRoot(parsed, edit)),
+  );
 }
 
 function validateTiming(
