@@ -495,7 +495,7 @@ function splitFades(timed: Element, copyTimed: Element, duration: number, left: 
     writeFades(copyTimed, { fadeIn: 0, fadeOut: fadedSoFar ? 0 : fadeOut });
     return;
   }
-  // Without a lane the level at the cut is 0 or 1: the nearer one.
+  // Without a lane only one side of the cut can stay near its level: the longer part of the fade.
   const silentAtCut = fadeGain(left, duration, fades) < 0.5;
   writeFades(timed, { fadeIn, fadeOut: silentAtCut ? fadedSoFar : 0 });
   writeFades(copyTimed, { fadeIn: silentAtCut ? stillToFade : 0, fadeOut });

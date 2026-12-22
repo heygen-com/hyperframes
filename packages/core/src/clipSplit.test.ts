@@ -255,7 +255,7 @@ describe("splitting a clip with automation", () => {
     ["out", 9, [3, 5, 7, 8.9]],
     ["in", 1, [1.1, 2, 4, 7]],
   ])(
-    "keeps a long fade-%s that is cut near its silent end, where no lane can be added",
+    "keeps the longer part of a fade-%s cut near its silent end, where no lane can be added",
     (edge, cut, times) => {
       split(
         stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-${edge}="8"></audio>
