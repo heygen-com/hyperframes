@@ -63,6 +63,8 @@ import {
   capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
+  type SourceEtag,
+  withSourceEtags,
   renameWithRetry,
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
@@ -372,6 +374,8 @@ export interface BuildLocalExecutionPlanOptions {
 
 export interface RemoteProjectFile {
   readonly url: string;
+  /** The strong ETag `url` must still have: every read of it sends If-Match, and a mismatch fails the plan. */
+  readonly etag?: string;
   /** A file of only this video's audio, when one was stored: the audio mix reads it, not the video. */
   readonly audioSidecarUrl?: string;
   /** The file's stored ffprobe JSON: the plan reads it instead of probing the file over the network. */
@@ -1590,6 +1594,25 @@ export async function buildLocalExecutionPlan(
   executionPlanDir: string,
   options: Readonly<BuildLocalExecutionPlanOptions> = {},
 ): Promise<LocalExecutionPlan> {
+  return withSourceEtags(remoteFileEtags(options), () =>
+    buildExecutionPlan(projectDir, config, executionPlanDir, options),
+  );
+}
+
+function remoteFileEtags({
+  remoteFiles = {},
+}: Pick<BuildLocalExecutionPlanOptions, "remoteFiles">): SourceEtag[] {
+  return Object.entries(remoteFiles).flatMap(([path, { url, etag }]) =>
+    etag === undefined ? [] : [{ url, etag, path }],
+  );
+}
+
+async function buildExecutionPlan(
+  projectDir: string,
+  config: DistributedRenderConfig,
+  executionPlanDir: string,
+  options: Readonly<BuildLocalExecutionPlanOptions>,
+): Promise<LocalExecutionPlan> {
   const planDir = executionPlanDir;
   const c = await compilePlanComposition(projectDir, config, planDir, options);
   const {
@@ -1951,6 +1974,18 @@ export async function buildPlanAudio(
   workRoot: string,
   outputPath: string,
   options: Pick<BuildLocalExecutionPlanOptions, "remoteFiles"> = {},
+): Promise<{ hasAudio: boolean }> {
+  return withSourceEtags(remoteFileEtags(options), () =>
+    mixDeferredPlanAudio(projectDir, config, workRoot, outputPath, options),
+  );
+}
+
+async function mixDeferredPlanAudio(
+  projectDir: string,
+  config: DistributedRenderConfig,
+  workRoot: string,
+  outputPath: string,
+  options: Pick<BuildLocalExecutionPlanOptions, "remoteFiles">,
 ): Promise<{ hasAudio: boolean }> {
   const c = await compilePlanComposition(projectDir, config, workRoot, {
     ...options,

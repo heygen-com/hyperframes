@@ -29,6 +29,7 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
+import { ifMatchArgs, sourceEtagOf, sourceRefusalWatcher } from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
@@ -137,9 +138,12 @@ async function runFfprobeOnce(
   signal.throwIfAborted();
 
   const command = getFfprobeBinary();
+  const ifMatch = ifMatchArgs(filePath);
   const args = [
     "-v",
-    "error",
+
+    ifMatch.length > 0 ? "warning" : "error",
+    ...ifMatch,
     ...urlInputArgs(filePath, { tool: "ffprobe" }),
     ...argsWithoutInput,
     "--",
@@ -218,6 +222,7 @@ async function spawnFfprobe(
     signal,
     deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
+    onStderr: sourceRefusalWatcher([filePath]),
   });
   const outcome = await managed.wait();
   stdout += decoder.end();
@@ -486,6 +491,8 @@ export function declareProbeFactsUrl(url: string, factsUrl: string): void {
 export function mediaFileIdentity(filePath: string): string | null {
   if (/^https?:\/\//i.test(filePath)) {
     const sha256 = contentAddressedSha256(filePath);
+    const etag = sourceEtagOf(filePath);
+    if (etag) return `sha256:${sha256 ?? ""}:${etag}`;
     return sha256 ? `sha256:${sha256}` : null;
   }
   try {
