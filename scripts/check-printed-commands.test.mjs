@@ -48,6 +48,10 @@ it("does not take a helper's result in double quotes, in one branch, or under a 
   assert.deepEqual(values("const s = shellArg(d); const f = ({ s }) => `hyperframes lint ${s}`"), [
     "s",
   ]);
+  assert.deepEqual(
+    values("const s = shellArg(d); try {} catch (s) { say(`hyperframes lint ${s}`) }"),
+    ["s"],
+  );
   const twoFunctions =
     "function a(dir) { const shown = shellArg(dir); return `hyperframes lint ${shown}`; }" +
     "function b(shown) { return `hyperframes lint ${shown}`; }";

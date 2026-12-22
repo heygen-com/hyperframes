@@ -146,7 +146,12 @@ function declaredIn(scope) {
     .map((s) => s.declarationList);
   const loop = scope.initializer && ts.isVariableDeclarationList(scope.initializer);
   if (loop) lists.push(scope.initializer);
-  return [...lists.flatMap((list) => [...list.declarations]), ...(scope.parameters ?? [])];
+  const caught = scope.variableDeclaration ? [scope.variableDeclaration] : [];
+  return [
+    ...lists.flatMap((list) => [...list.declarations]),
+    ...(scope.parameters ?? []),
+    ...caught,
+  ];
 }
 
 function declarationOf(name, from) {
@@ -203,7 +208,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const { path, line, value } of bad) console.error(`${path}:${line}  ${value}`);
   if (bad.length) {
     console.error(
-      `\n${bad.length} value(s) go into a printed command as they are. Write it with pathArg or wordArg from packages/cli/src/utils/shellArg.ts, or add it to SAFE in this script when it is a constant, a number or prose.`,
+      `\n${bad.length} value(s) go into a printed command as they are. Write it with pathArg or wordArg from packages/cli/src/utils/shellArg.ts (a skill script names it outside the command instead), or add it to SAFE in this script when it is a constant, a number or prose.`,
     );
     process.exit(1);
   }
