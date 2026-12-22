@@ -3481,6 +3481,10 @@ export function initSandboxRuntimeModular(): void {
       Object.assign(picture, { visible: false, missingSinceMs: null });
   };
   let pictureTimer: ReturnType<typeof wallSetTimeout> | undefined;
+  // In a playing film the next clip is due by the clock: one that is loaded and only slow to draw gains nothing
+  // from the line, and the next would come on screen before its seek landed.
+  const needsNoLine = (el: HTMLVideoElement) =>
+    playingOrHeldForData() && el.networkState !== 2 && el.readyState >= 2;
   const awaitsPicture = (): boolean => {
     if (!picturesGoFirst()) return false;
     let awaited = previewSeek?.time !== undefined;
@@ -3490,7 +3494,7 @@ export function initSandboxRuntimeModular(): void {
       else {
         picture.missingSinceMs ??= performance.now();
         const waited = performance.now() - picture.missingSinceMs;
-        awaited ||= waited < LONGEST_HEAD_START_FOR_A_PICTURE_MS;
+        awaited ||= waited < LONGEST_HEAD_START_FOR_A_PICTURE_MS && !needsNoLine(el);
       }
     }
     if (awaited)

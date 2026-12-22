@@ -415,6 +415,30 @@ it("on Safari a second jump inside a clip lets its picture go first again", asyn
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
 });
 
+it("on Safari a playing clip that is loaded but slow to draw holds no clip back", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  expect(loading(4)).toEqual([false, false]);
+  window.__player!.play();
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
+});
+
+it("on Safari a playing clip that still loads its picture holds the next ones back", async () => {
+  const { at, loading, paint } = safariFilm([0, 20, 23]);
+  paint(0);
+  void window.__player!.seek(22);
+  for (const clip of at(20)) clip.finishLoad();
+  for (const clip of at(20)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(22));
+  window.__player!.play();
+  await new Promise((done) => queueMicrotask(() => done(undefined)));
+  expect(at(20).map(({ video }) => video.networkState)).toEqual([2, 2]);
+  expect(loading(23)).toEqual([false, false]);
+});
+
 it("on Safari a jump that may show the same picture again holds no clip back", async () => {
   const { at, loading, paint } = safariFilm([0, 2.1]);
   paint(0);
