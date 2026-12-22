@@ -1,22 +1,24 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { registerSeekCompletion, waitForSeekCompletion } from "./adapters/seek-dispatch";
-import { initSandboxRuntimeModular } from "./init";
-import { setProxyDisplayScale, swapToProxy } from "./mediaProxy";
-import * as proxyWait from "./proxyWait";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
   vi.useRealTimers();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   resetRuntimeFixtureDom();
 });
 
 async function preview(served = true) {
   resetRuntimeFixtureDom();
+  vi.resetModules();
+  const seek = await import("./adapters/seek-dispatch");
+  const { initSandboxRuntimeModular } = await import("./init");
+  const { setProxyDisplayScale, swapToProxy } = await import("./mediaProxy");
   vi.useFakeTimers();
-  vi.spyOn(proxyWait, "waitForServedProxy").mockImplementation(() =>
-    served ? Promise.resolve(true) : new Promise<boolean>(() => {}),
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("copy", { status: served ? 206 : 202 })),
   );
   document.body.innerHTML =
     '<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10"><video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video></div>';
@@ -40,13 +42,13 @@ async function preview(served = true) {
   window.__player!.seek(0);
   const timeline = () =>
     send.mock.calls.map(([message]) => message).filter((message) => message.type === "timeline");
-  return { video, timeline };
+  return { video, timeline, seek };
 }
 
 it("reports restored timing before an off-screen copy loads while capture still waits", async () => {
-  const { video, timeline } = await preview();
+  const { video, timeline, seek } = await preview();
   const capture = vi.fn();
-  void waitForSeekCompletion().then(capture);
+  void seek.waitForSeekCompletion().then(capture);
   await vi.advanceTimersByTimeAsync(180);
   expect(video.preload).toBe("none");
   expect(timeline()).toContainEqual(
@@ -73,9 +75,9 @@ it("releases the timeline when a later seek leaves the waiting clip", async () =
 });
 
 it("rechecks the picture at the terminal frame after another hold settles", async () => {
-  const { video, timeline } = await preview(false);
+  const { video, timeline, seek } = await preview(false);
   let finish = () => {};
-  registerSeekCompletion(
+  seek.registerSeekCompletion(
     new Promise<void>((resolve) => {
       finish = resolve;
     }),
@@ -105,14 +107,14 @@ it("releases a waiting post when the clip moves away without a seek", async () =
 });
 
 it("drops a removed copy from a waiting timeline without dropping the capture barrier", async () => {
-  const { video, timeline } = await preview(false);
+  const { video, timeline, seek } = await preview(false);
   window.__player!.seek(4);
   await vi.advanceTimersByTimeAsync(100);
   expect(timeline()).toHaveLength(0);
   video.remove();
   await vi.advanceTimersByTimeAsync(80);
   expect(timeline()).toHaveLength(1);
-  await expect(waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
+  await expect(seek.waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
 });
 
 it("waits at the first snapped frame and leaves the clip at its snapped end", async () => {
