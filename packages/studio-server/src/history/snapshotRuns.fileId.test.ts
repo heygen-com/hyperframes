@@ -1,9 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { ownSnapshotRun, releaseSnapshotRun } from "./snapshotRuns.js";
+import { finishSnapshotCleanup, ownSnapshotRun, releaseSnapshotRun } from "./snapshotRuns.js";
 
 const disk = vi.hoisted(() => ({ id: 0n }));
 vi.mock("node:fs", async (importOriginal) => {
@@ -35,4 +43,19 @@ it.each([
   releaseSnapshotRun(project, run);
   const owner = JSON.parse(readFileSync(join(run, ".capture-owner.json"), "utf8"));
   expect(owner.released === true).toBe(released);
+});
+
+it.each([
+  ["keeps a folder that took an old run's place", 2n ** 60n + 1n, true],
+  ["removes the old run it chose", 2n ** 60n, false],
+])("%s", (_name, idAtRemoval, kept) => {
+  const project = realpathSync.native(mkdtempSync(join(tmpdir(), "hf-snapshot-ids-")));
+  onTestFinished(() => rmSync(project, { recursive: true, force: true }));
+  const path = join(project, ".hyperframes", "artifacts", "snapshots", randomUUID());
+  mkdirSync(path, { recursive: true });
+  disk.id = 2n ** 60n;
+  const stat = lstatSync(path, { bigint: true });
+  disk.id = idAtRemoval;
+  finishSnapshotCleanup(project, [{ path, stat }]);
+  expect(existsSync(path)).toBe(kept);
 });
