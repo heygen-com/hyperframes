@@ -22,7 +22,11 @@ import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
 import { readDragStamp } from "../../hooks/draggedGsapPosition";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { whileScriptWrites } from "../../player/previewReloading";
-import { cancelNewestStudioWaitingPress } from "../../utils/studioPendingEdits";
+import {
+  cancelNewestStudioWaitingPress,
+  flushStudioPendingEdits,
+  studioEditPutBack,
+} from "../../utils/studioPendingEdits";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -286,6 +290,55 @@ describe("a reload during a drag", () => {
       const fresh = served("?_t=2");
       expect(await paintShadow(api, fresh)).toBeGreaterThan(requested);
       expect(byId(fresh, "title").getAttribute("style")).toBe(file.title);
+    },
+  );
+
+  // fails without the fix: the refused edit settled as saved, so an export went on without it.
+  it.each([
+    ["move", false],
+    ["move", true],
+    ["resize", false],
+    ["rotate", false],
+  ] as const)(
+    "a refused %s (group: %s) is a failure to whoever waits for it",
+    async (kind, group) => {
+      const refusal = new Error("disk full");
+      let refuse: () => void = () => {};
+      const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+      const { overlay } = mountEditor(group, { landed });
+      const edit = group
+        ? {
+            ...edits.move(overlay),
+            press: handle(overlay, '[data-dom-edit-group-box="true"]'),
+          }
+        : edits[kind](overlay);
+      drag(edit);
+      pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
+      const drained = flushStudioPendingEdits();
+      await act(async () => refuse());
+      await expect(drained).resolves.toMatchObject({ status: "failed", error: refusal });
+      await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
+    },
+  );
+
+  it.each(["move", "resize", "rotate"] as const)(
+    "a refused %s counts as put back, unless a newer gesture holds the element",
+    async (kind) => {
+      for (const newer of [false, true]) {
+        const refusal = new Error("disk full");
+        let refuse: () => void = () => {};
+        const landed = new Promise<void>((_, reject) => (refuse = () => reject(refusal)));
+        const { live, overlay } = mountEditor(false, { landed });
+        const edit = edits[kind](overlay);
+        drag(edit);
+        pointer(edit.on, "pointerup", edit.to[0]!, edit.to[1]!);
+        const drained = flushStudioPendingEdits();
+        const [held] = marked(live.contentDocument!);
+        if (newer) held!.setAttribute(STUDIO_MANUAL_EDIT_GESTURE_ATTR, "newer");
+        await act(async () => refuse());
+        await drained;
+        expect(studioEditPutBack(refusal)).toBe(!newer);
+      }
     },
   );
 

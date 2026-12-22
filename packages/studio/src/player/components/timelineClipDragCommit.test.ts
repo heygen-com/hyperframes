@@ -1207,7 +1207,7 @@ describe("commitDraggedClipMove", () => {
     it("distinct gestures get distinct keys (independent moves never cross-merge)", async () => {
       const { onMoveElements: first } = commitLaneChange(overlapping());
       const { onMoveElements: second } = commitLaneChange(overlapping());
-      await flushMicrotasks();
+      await vi.waitFor(() => expect(second).toHaveBeenCalled());
       expect(first.mock.calls[0][1]).not.toBe(second.mock.calls[0][1]);
     });
 

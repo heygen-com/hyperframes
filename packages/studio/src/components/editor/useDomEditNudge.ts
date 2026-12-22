@@ -256,6 +256,19 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
+  const nudgedPlaces = (session: NudgeSession): DomEditGroupPathOffsetCommit[] => {
+    try {
+      return session.members.map((member) => ({
+        selection: member.selection,
+        next: applyManualOffsetNudgeCommit(member, session.accum),
+        plainTranslate: member.plainTranslate,
+      }));
+    } catch (error) {
+      session.edit.settle();
+      throw error;
+    }
+  };
+
   // Commit the pending burst: one source write per burst = one undo entry.
   // Mirrors the drag's onPointerUp — same commit callbacks, same failure
   // restore, same member teardown.
@@ -266,41 +279,35 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     sessionRef.current = null;
     if (session.timer) clearTimeout(session.timer);
     const p = paramsRef.current;
-    let saved: Promise<unknown> | undefined;
-    try {
-      const updates: DomEditGroupPathOffsetCommit[] = session.members.map((member) => ({
-        selection: member.selection,
-        next: applyManualOffsetNudgeCommit(member, session.accum),
-        plainTranslate: member.plainTranslate,
-      }));
-      const commit = session.edit.adopt(() =>
+    const updates = nudgedPlaces(session);
+    const saved = session.edit.save(
+      () =>
         session.isGroup
           ? p.onGroupPathOffsetCommitRef.current(updates)
           : p.onPathOffsetCommitRef.current(updates[0].selection, updates[0].next, {
               plainTranslate: updates[0].plainTranslate,
             }),
-      );
-      if (session.edit.reverted())
-        for (const member of session.members)
-          restoreStudioPathOffset(member.element, member.initialPathOffset);
-      p.onNudgeSavingChangeRef?.current?.(true);
-      saved = Promise.resolve(commit)
-        .then((result) => trackPreviewEditResult("nudge", "keyboard", result))
-        .catch(() => {
-          for (const member of session.members) {
-            if (isStudioManualEditGestureCurrent(member.element, member.gestureToken)) {
-              restoreStudioPathOffset(member.element, member.initialPathOffset);
-            }
-          }
-        })
-        .finally(() => {
+      {
+        onSaved: (result) => trackPreviewEditResult("nudge", "keyboard", result),
+        onRefused: () => {
+          const owned = session.members.filter(({ element, gestureToken }) =>
+            isStudioManualEditGestureCurrent(element, gestureToken),
+          );
+          for (const member of owned)
+            restoreStudioPathOffset(member.element, member.initialPathOffset);
+          return owned.length === session.members.length;
+        },
+        onEnd: () => {
           endManualOffsetDragMembers(session.members);
           paramsRef.current.onNudgeSavingChangeRef?.current?.(false);
-        });
-      return saved;
-    } finally {
-      session.edit.settle(saved);
-    }
+        },
+      },
+    );
+    if (session.edit.reverted())
+      for (const member of session.members)
+        restoreStudioPathOffset(member.element, member.initialPathOffset);
+    p.onNudgeSavingChangeRef?.current?.(true);
+    return saved;
   };
   // Whatever flushes a burst still waiting on its frame (a drag, a selection change, another edit) owns the element
   // now: the keys are dropped, nothing was drawn yet, and the next arrow starts a fresh read on the current target.

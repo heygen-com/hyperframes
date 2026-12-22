@@ -369,3 +369,19 @@ it("says the preview didn't answer when a sealed nudge's read never does", async
     "The preview didn't answer, so Studio can't move this layer. Try again.",
   );
 });
+
+// fails without the fix: the refused nudge settled as saved, so an export went on without it.
+it("a flush says a refused nudge failed, and a later one is clean again", async () => {
+  const answer = heldReads();
+  const refusal = new Error("disk full");
+  const commit = vi.fn(async () => {});
+  commit.mockRejectedValueOnce(refusal);
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  await answer(0);
+  let drained: unknown;
+  await act(async () => void (drained = await flushStudioPendingEdits()));
+  expect(drained).toMatchObject({ status: "failed", error: refusal });
+  await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
+});

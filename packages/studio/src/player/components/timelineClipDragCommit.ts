@@ -224,24 +224,35 @@ export function persistMoveEdits(
       : Promise.all(
           persistEdits.map((e) => Promise.resolve(onMoveElement?.(e.element, e.updates))),
         );
-  const persisted = saving ? saving.adopt(start) : start();
-  const done = Promise.resolve(persisted).then(
-    () => {
-      // Runtime timeline messages can arrive while the save is in flight and
-      // restore the preview manifest's pre-gesture lane. Reassert the durable
-      // result after persistence, but only while this remains the latest
-      // optimistic gesture so an older save can never clobber a newer drag.
-      if (!saving?.reverted()) applyEdits(true);
-      return true;
-    },
-    (error) => {
-      if (!saving?.reverted()) restorePrev();
-      console.error("[Timeline] Failed to persist clip edits", error);
-      return false;
-    },
-  );
-  saving?.settle(done);
-  return done;
+  const onSaved = () => {
+    // Runtime timeline messages can arrive while the save is in flight and
+    // restore the preview manifest's pre-gesture lane. Reassert the durable
+    // result after persistence, but only while this remains the latest
+    // optimistic gesture so an older save can never clobber a newer drag.
+    if (!saving?.reverted()) applyEdits(true);
+  };
+  const onRefused = (error: unknown) => {
+    const owned = prev.every(({ key }) =>
+      isLatestTimelineOptimisticGesture(updateElement, revision, key),
+    );
+    if (!saving?.reverted()) restorePrev();
+    console.error("[Timeline] Failed to persist clip edits", error);
+    return owned;
+  };
+  if (saving)
+    return saving.save(start, { onSaved, onRefused }).then(
+      () => true,
+      () => false,
+    );
+  return Promise.resolve(start())
+    .then(onSaved)
+    .then(
+      () => true,
+      (error: unknown) => {
+        onRefused(error);
+        return false;
+      },
+    );
 }
 
 /**
