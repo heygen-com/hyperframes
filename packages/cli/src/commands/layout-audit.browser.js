@@ -965,12 +965,17 @@
     return position === "absolute" || position === "fixed";
   }
 
-  // A photo or video past every edge of a frame that clips it is a zoom or cover crop: no part of the frame is empty.
-  function isCoverCrop(child, childRect, containerStyle, containerRect, tolerance) {
+  // A zoom or cover crop hangs over both sides of a frame that hides the rest and leaves no part of it empty.
+  // Media that starts at one edge and runs past the other was more likely never sized.
+  function isCoverCrop(child, childRect, containerStyle, containerRect, overflow, tolerance) {
+    if (!["IMG", "VIDEO"].includes(authoredElement(child).tagName)) return false;
+    if (overflowFor(containerRect, childRect, tolerance)) return false;
+    const cropped = (before, after, axis) =>
+      (before == null && after == null) ||
+      (before != null && after != null && ["hidden", "clip"].includes(containerStyle[axis]));
     return (
-      ["IMG", "VIDEO"].includes(authoredElement(child).tagName) &&
-      clipsOverflow(containerStyle) &&
-      !overflowFor(containerRect, childRect, tolerance)
+      cropped(overflow.left, overflow.right, "overflowX") &&
+      cropped(overflow.top, overflow.bottom, "overflowY")
     );
   }
 
@@ -999,7 +1004,8 @@
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
           : horizontalOverflow(childRect, containerRect, tolerance);
-        if (!overflow || isCoverCrop(child, childRect, style, containerRect, tolerance)) continue;
+        if (!overflow || isCoverCrop(child, childRect, style, containerRect, overflow, tolerance))
+          continue;
         issues.push({
           code: "container_overflow",
           severity: "warning",

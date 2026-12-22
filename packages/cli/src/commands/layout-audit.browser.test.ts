@@ -198,32 +198,38 @@ describe("layout-audit.browser", () => {
   });
 
   const ZOOMED = { left: -29, top: -16, width: 1018, height: 572 };
+  const TALL = { ...ZOOMED, left: 0, width: 960 };
+  const VIDEO = '<video id="art"></video>';
   const GRADED = '<video></video><canvas id="art" data-hf-color-grading-canvas></canvas>';
+  const HIDDEN = { overflowX: "hidden", overflowY: "hidden" };
   it.each([
-    ["a zoomed video", '<video id="art"></video>', ZOOMED, "clips", false],
-    ["a zoomed photo", '<img id="art">', ZOOMED, "clips", false],
+    ["a zoomed video", VIDEO, ZOOMED, HIDDEN, false],
+    ["a zoomed photo", '<img id="art">', ZOOMED, HIDDEN, false],
+    ["a photo as wide as its frame", '<img id="art">', TALL, HIDDEN, false],
+    ["a zoomed graded video", GRADED, ZOOMED, HIDDEN, false],
+    ["a video that leaves its frame part empty", VIDEO, { ...ZOOMED, left: 40 }, HIDDEN, true],
     [
-      "a photo as wide as its frame",
+      "a photo nobody sized",
       '<img id="art">',
-      { ...ZOOMED, left: 0, width: 960 },
-      "clips",
-      false,
-    ],
-    ["a zoomed graded video", GRADED, ZOOMED, "clips", false],
-    [
-      "a video that leaves its frame part empty",
-      '<video id="art"></video>',
-      { ...ZOOMED, left: 40 },
-      "clips",
+      { left: 0, top: 0, width: 1920, height: 1080 },
+      HIDDEN,
       true,
     ],
-    ["a drawing cut on every side", '<canvas id="art"></canvas>', ZOOMED, "clips", true],
-    ["a box cut on every side", '<div id="art">Words</div>', ZOOMED, "clips", true],
+    ["a drawing cut on every side", '<canvas id="art"></canvas>', ZOOMED, HIDDEN, true],
+    ["a box cut on every side", '<div id="art">Words</div>', ZOOMED, HIDDEN, true],
+    ["a zoomed video in a boundary that does not clip", VIDEO, ZOOMED, {}, true],
     [
-      "a zoomed video in a boundary that does not clip",
-      '<video id="art"></video>',
+      "a zoomed video in a frame that scrolls",
+      VIDEO,
       ZOOMED,
-      "boundary",
+      { overflowX: "auto", overflowY: "auto" },
+      true,
+    ],
+    [
+      "a video spilling over the axis its frame leaves open",
+      VIDEO,
+      TALL,
+      { overflowX: "clip", overflowY: "visible" },
       true,
     ],
   ])(
@@ -231,7 +237,7 @@ describe("layout-audit.browser", () => {
     (_, art, box, frame, flagged) => {
       document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
-        <div id="frame" ${frame === "boundary" ? "data-layout-boundary" : ""}>${art}</div>
+        <div id="frame" data-layout-boundary>${art}</div>
       </div>
     `;
       installGeometry(
@@ -240,7 +246,7 @@ describe("layout-audit.browser", () => {
           frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
           art: rect(box),
         },
-        frame === "clips" ? { frame: { overflow: "hidden" } } : {},
+        { frame },
       );
       installAuditScript();
 
