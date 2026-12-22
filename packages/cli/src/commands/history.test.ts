@@ -24,11 +24,19 @@ import {
   openProjectHistory,
   type StudioApiAdapter,
 } from "@hyperframes/studio-server";
+import * as historyEngine from "@hyperframes/studio-server/history";
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { consumeCommandResult } from "../utils/commandResult.js";
-import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
+import {
+  historyDeps,
+  withOwner,
+  withReader,
+  writeTurn,
+  type Reader,
+  type Turn,
+} from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
 
 /** History's clock, a day ahead of the file system's, so each write is dated by the mtime it is stamped with. */
@@ -365,6 +373,28 @@ describe.each(["direct", "preview"])("hyperframes history (%s)", (mode) => {
 });
 
 describe("hyperframes history, one owner", () => {
+  it.each(["EDQUOT", "ENOSPC"])(
+    "warns and reads saved history once when owner open fails with %s",
+    async (code) => {
+      const { dir, turn } = project();
+      const entry = await turn("claude", "Retitle", "index.html", "A2");
+      const open = vi
+        .spyOn(historyEngine, "openProjectHistory")
+        .mockRejectedValueOnce(Object.assign(new Error(code), { code, syscall: "write" }));
+      const warning = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        const read = vi.fn(async (reader: Reader) => reader.list());
+        const entries = await withReader(dir, read);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(entries).toContainEqual(expect.objectContaining({ id: entry.id }));
+        expect(warning).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/could not write/i));
+      } finally {
+        warning.mockRestore();
+        open.mockRestore();
+      }
+    },
+  );
+
   it("lets go of the history when a new project takes the folder's path mid-command", async () => {
     const { dir, hf } = project();
     await hf("begin", "--who", "claude", "--label", "Retitle");
