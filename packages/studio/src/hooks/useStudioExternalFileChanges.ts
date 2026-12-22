@@ -1,5 +1,6 @@
 import { useCallback, useEffect, type MutableRefObject } from "react";
 import { usePlayerStore } from "../player/store/playerStore";
+import { revisionKey } from "../player/store/thumbnailSlice";
 import {
   deleteExternalConflictSnapshot,
   loadExternalConflictSnapshot,
@@ -77,7 +78,7 @@ export function useStudioExternalFileChanges({
       if (version && versions.get(path) === version) return;
       if (path === ".") versions.clear();
       else versions.set(path, version);
-      settled.add(path);
+      settled.add(revisionKey(path));
     });
     return () => {
       stop();

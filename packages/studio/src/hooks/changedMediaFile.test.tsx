@@ -285,16 +285,17 @@ it("ends the loudness read of an older version, whose reader gets the newest ans
 
 it("reads every file of a folder that was swapped as one change, and no file beside it", () => {
   const { bumpThumbnailRevisions } = usePlayerStore.getState();
-  bumpThumbnailRevisions(["assets/Takes"]);
+  bumpThumbnailRevisions(["assets/Takes", "constructor"]);
   const { thumbnailRevisions } = usePlayerStore.getState();
   const at = (file: string) => atMediaRevision(`${api}/preview/${file}`, thumbnailRevisions);
   expect(at("assets/takes/day1/a.mp4")).toBe(`${api}/preview/assets/takes/day1/a.mp4?revision=1`);
   expect(at("assets/takes2/a.mp4")).not.toContain("revision");
   expect(at("assets/a.mp4")).not.toContain("revision");
-  expect(at("constructor/a.mp4")).not.toContain("revision");
+  expect(at("constructor/a.mp4")).toBe(`${api}/preview/constructor/a.mp4?revision=1`);
+  expect(atMediaRevision(`${api}/preview/constructor/a.mp4`, {})).not.toContain("revision");
 });
 
-it.each(["assets", "."])(
+it.each(["Assets", "."])(
   "waits with a change of %s for a file still being written in it",
   async (path) => {
     await mount();

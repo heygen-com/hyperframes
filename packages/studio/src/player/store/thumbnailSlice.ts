@@ -8,13 +8,16 @@ const EVERY_COMPOSITION = "*";
 const EVERY_MEDIA_FILE = ".";
 
 /** Mounts may be written `./scene.html`; the server reports `scene.html`. */
-function revisionKey(path: string): string {
+export function revisionKey(path: string): string {
   return (path.split(/[?#]/)[0] ?? "")
     .replace(/\\/g, "/")
     .replace(/^\.?\//, "")
     .normalize("NFC")
     .toLowerCase();
 }
+
+const countOf = (revisions: Readonly<Record<string, number>>, key: string) =>
+  Object.hasOwn(revisions, key) ? (revisions[key] ?? 0) : 0;
 
 export interface ThumbnailSlice {
   thumbnailMode: ThumbnailMode;
@@ -37,12 +40,11 @@ export function mediaRevisionOf(
   mediaPath: string,
 ): number {
   let path = revisionKey(mediaPath);
-  const at = (key: string) => (Object.hasOwn(revisions, key) ? (revisions[key] ?? 0) : 0);
-  let revision = at(EVERY_MEDIA_FILE) + at(path);
+  let revision = countOf(revisions, EVERY_MEDIA_FILE) + countOf(revisions, path);
   // macOS and Windows report a folder moved into the project once, by the folder's own path.
   while (path.includes("/")) {
     path = path.slice(0, path.lastIndexOf("/"));
-    revision += at(path);
+    revision += countOf(revisions, path);
   }
   return revision;
 }
@@ -59,7 +61,7 @@ export function createThumbnailSlice(set: StoreApi<ThumbnailSlice>["setState"]):
       set(({ thumbnailRevisions }) => {
         const next = { ...thumbnailRevisions };
         for (const path of paths?.map(revisionKey) ?? [EVERY_COMPOSITION]) {
-          next[path] = (next[path] ?? 0) + 1;
+          next[path] = countOf(next, path) + 1;
         }
         return { thumbnailRevisions: next };
       }),
