@@ -1004,6 +1004,7 @@ export function setTelemetryChoice(enabled: boolean): ConfigWriteResult {
         ...readConfigFresh(),
         telemetryEnabled: enabled,
         telemetryConsent: enabled ? "yes" : "no",
+        ...(enabled ? { telemetryNoticeShown: true } : {}),
       }),
     );
   } catch (error) {

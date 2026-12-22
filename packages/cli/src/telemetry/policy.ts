@@ -53,10 +53,14 @@ export function effectiveTelemetryStatus(choice: TelemetryChoice): TelemetryStat
   return configuredTelemetryStatus(choice);
 }
 
+export const CONSENT_REQUIRED_HINT =
+  "Usage data is off in your region. Run `hyperframes telemetry enable` to share it.";
+
 type TelemetryChoice = Pick<HyperframesConfig, "telemetryEnabled" | "telemetryConsent">;
 
 /** The persisted choice alone, read where no runtime override applies; it asks for a yes where one is needed. */
 export function configuredTelemetryStatus(choice: TelemetryChoice): TelemetryStatus {
+  if (choice.telemetryConsent === "no") return { enabled: false, source: "config" };
   if (choice.telemetryEnabled && choice.telemetryConsent !== "yes" && isConsentRegion(process.env))
     return { enabled: false, source: "consent_required" };
   return { enabled: choice.telemetryEnabled, source: "config" };

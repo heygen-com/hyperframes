@@ -51,6 +51,19 @@ export const CONSENT_TIME_ZONES = [
   "Europe/Isle_of_Man",
   "Europe/Jersey",
   "Europe/Guernsey",
+  "Europe/Belfast",
+  "GB",
+  "GB-Eire",
+  "Eire",
+  "Europe/Nicosia",
+  "CET",
+  "MET",
+  "EET",
+  "WET",
+  "Poland",
+  "Portugal",
+  "Iceland",
+  "Atlantic/Jan_Mayen",
 ];
 
 function systemTimeZone() {

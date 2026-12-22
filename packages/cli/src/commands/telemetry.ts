@@ -6,7 +6,11 @@ import {
   CONFIG_PATH,
   STATE_PATH,
 } from "../telemetry/config.js";
-import { effectiveTelemetryStatus, type TelemetryStatusSource } from "../telemetry/policy.js";
+import {
+  CONSENT_REQUIRED_HINT,
+  effectiveTelemetryStatus,
+  type TelemetryStatusSource,
+} from "../telemetry/policy.js";
 import { c } from "../ui/colors.js";
 import { CliUsageError, failCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
@@ -17,9 +21,6 @@ export const examples: Example[] = [
   ["Disable telemetry", "hyperframes telemetry disable"],
   ["Enable telemetry", "hyperframes telemetry enable"],
 ];
-
-const CONSENT_HINT =
-  "Usage data is off in your region. Run `hyperframes telemetry enable` to share it.";
 
 function describeOverride(
   source: Exclude<TelemetryStatusSource, "config" | "consent_required">,
@@ -64,7 +65,7 @@ function setTelemetryEnabled(enabled: boolean): void {
 function runStatus(json: boolean): void {
   const config = readConfigFresh();
   const effective = effectiveTelemetryStatus(config);
-  const consentHint = effective.source === "consent_required" ? CONSENT_HINT : undefined;
+  const consentHint = effective.source === "consent_required" ? CONSENT_REQUIRED_HINT : undefined;
   if (json) {
     console.log(
       JSON.stringify(

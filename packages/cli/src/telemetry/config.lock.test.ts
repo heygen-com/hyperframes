@@ -179,6 +179,7 @@ describe("config writes across processes", () => {
     const { readConfig, setTelemetryChoice, writeConfig } = await import("./config.js");
     const early = readConfig();
     expect(setTelemetryChoice(true).ok).toBe(true);
+    expect(readConfig().telemetryNoticeShown).toBe(true);
 
     writeConfig({ ...early, commandCount: early.commandCount + 1 });
     const onDisk = JSON.parse(readFileSync(join(configDir, "config.json"), "utf-8"));

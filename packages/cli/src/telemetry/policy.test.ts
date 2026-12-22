@@ -101,7 +101,8 @@ describe("telemetry policy", () => {
 
   it.each([
     ["consent", undefined, { enabled: false, source: "consent_required" }],
-    ["consent", "no", { enabled: false, source: "consent_required" }],
+    ["consent", "no", { enabled: false, source: "config" }],
+    ["other", "no", { enabled: false, source: "config" }],
     ["consent", "yes", { enabled: true, source: "config" }],
     ["other", undefined, { enabled: true, source: "config" }],
   ] as const)("in region %s with consent %s reports %j", async (region, consent, expected) => {

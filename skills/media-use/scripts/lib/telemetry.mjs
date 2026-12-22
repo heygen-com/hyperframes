@@ -44,6 +44,7 @@ export function optedOut() {
     // `hyperframes telemetry disable` writes telemetryEnabled: false to the
     // shared config; one opt-out must cover the CLI and the media-use scripts.
     config.telemetryEnabled === false ||
+    config.telemetryConsent === "no" ||
     (config.telemetryConsent !== "yes" && isConsentRegion(process.env)) ||
     telemetryOptOutVariable(process.env) !== null ||
     process.env.CI === "true" ||
