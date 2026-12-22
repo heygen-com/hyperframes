@@ -227,6 +227,34 @@ describe("splitting a clip with automation", () => {
       expect(levelAt(right, t - 3)).toBeCloseTo(fadeGain(t, 10, fades), 3);
   });
 
+  it("adds no volume lane where a script changes the volume, which the lane would replace", () => {
+    split(
+      stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="3"></audio>
+<script>const tl = gsap.timeline(); tl.to("#v", { volume: 0.2, duration: 1 }, 6);</script>`),
+      "hf-v",
+      1,
+    );
+    expect(doc.getElementById("v-split")!.hasAttribute("data-automation")).toBe(false);
+    expect(levelAt(doc.getElementById("v-split")!, 0)).toBe(1);
+  });
+
+  it("keeps a fade as written when the cut is exactly at its end", () => {
+    split(
+      stage(
+        `<audio id="v" data-hf-id="hf-v" data-start="0.2" data-duration="3" data-fade-in="0.5"></audio>`,
+      ),
+      "hf-v",
+      0.7,
+    );
+    expect(doc.getElementById("v")!.getAttribute("data-fade-in")).toBe("0.5");
+    expect(doc.getElementById("v")!.hasAttribute("data-automation")).toBe(false);
+  });
+
+  it("leaves an element without sound as it is", () => {
+    const [left, right] = halves("div", 'data-fade-in="6"');
+    for (const half of [left, right]) expect(half.getAttribute("data-fade-in")).toBe("6");
+  });
+
   it("ends a fade at the cut when the clip already has a volume lane", () => {
     const [left, right] = halves("audio", 'data-fade-in="6"');
     expect(levelAt(left, 3)).toBeCloseTo(0.75, 3);
