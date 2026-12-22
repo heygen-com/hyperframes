@@ -9,11 +9,13 @@ import {
   writeFileSync,
   symlinkSync,
   readdirSync,
+  utimesSync,
 } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
+import * as blobStore from "./blobStore.js";
 import { openProjectHistory, type ProjectHistory } from "./projectHistory.js";
 import {
   recordRenderSuccess,
@@ -96,6 +98,29 @@ describe("video state", () => {
     await f.history.flush();
     expect(Object.keys(read(f.projectDir).revisions)).toHaveLength(count);
   });
+
+  it("captures a revision without reading files history knows are unchanged", async () => {
+    const f = await fixture();
+    const revision = await f.edit("first");
+    const footage = join(f.projectDir, "footage.mp4");
+    writeFileSync(footage, "raw footage");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(footage, old, old);
+    await vi.waitFor(
+      async () => {
+        await f.history.checkpoint();
+        const hash = vi.spyOn(blobStore, "hashFile").mockClear();
+        await beginArtifactCapture(f.projectDir);
+        expect(hash.mock.calls.map(([path]) => path)).not.toContain(footage);
+      },
+      { timeout: 10_000, interval: 500 },
+    );
+    const before = await beginArtifactCapture(f.projectDir);
+    writeFileSync(footage, "new footage");
+    const after = await beginArtifactCapture(f.projectDir);
+    expect(after.fingerprint).not.toBe(before.fingerprint);
+    expect(revision).toBeTruthy();
+  }, 20_000);
 
   it("merges concurrent artifacts and history updates and retains records on restart", async () => {
     const f = await fixture();
