@@ -289,10 +289,55 @@ describe("splitting a clip with automation", () => {
     for (const half of [left, right]) expect(half.getAttribute("data-fade-in")).toBe("6");
   });
 
-  it("ends a fade at the cut when the clip already has a volume lane", () => {
-    const [left, right] = halves("audio", 'data-fade-in="6"');
-    expect(levelAt(left, 3)).toBeCloseTo(0.75, 3);
-    expect(levelAt(right, 0)).toBeCloseTo(0.75, 3);
+  const curve = (points: object[]) =>
+    `data-automation='${JSON.stringify({ version: 1, lanes: [{ target: "volume", points }] })}'`;
+  const RISE = curve([
+    { t: 1, v: 0.2 },
+    { t: 4, v: 1 },
+    { t: 9, v: 0.5 },
+  ]);
+  const BENT = curve([
+    { t: 0, v: 0.1, curve: 0.8 },
+    { t: 7, v: 1 },
+  ]);
+
+  const PULLED = curve([
+    { t: 0, v: 0.1, viaX: 0.3, viaY: 0.8 },
+    { t: 7, v: 1 },
+  ]);
+
+  // fails without the fix: the short piece got the whole fade again, up to 0.8 of full volume off.
+  it.each([
+    ["both fades", 'data-fade-in="3" data-fade-out="3"'],
+    ["fades that meet", 'data-fade-in="7" data-fade-out="3"'],
+    ["a volume curve and a fade-out", `data-fade-out="3" ${RISE}`],
+    ["a volume curve and a fade-in", `data-fade-in="6" ${RISE}`],
+    ["a bent volume curve and both fades", `data-fade-in="4" data-fade-out="5" ${BENT}`],
+    ["a pulled volume curve a fade-out starts in", `data-fade-out="6" ${PULLED}`],
+  ])("sounds the same after any number of cuts through %s", (_what, attrs) => {
+    const clip = `<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" ${attrs}></audio>`;
+    const page = document.implementation.createHTMLDocument("");
+    page.body.innerHTML = clip;
+    const uncut = page.querySelector("audio")!;
+    for (const cuts of [[8.5], [1, 2.5, 8.5], [8.5, 1, 2.5], [6, 1, 7.5, 4.5, 2]]) {
+      page.body.innerHTML = clip;
+      const pieces = () =>
+        [...page.querySelectorAll("audio")].map((el) => {
+          const start = Number(el.getAttribute("data-start"));
+          return { el, start, end: start + Number(el.getAttribute("data-duration")) };
+        });
+      const at = (t: number) => pieces().find(({ start, end }) => t >= start && t < end)!;
+      for (const cut of cuts) {
+        const plan = planSplit(at(cut).el, cut);
+        if ("refusal" in plan) throw new Error(plan.refusal);
+        applySplit(page, plan);
+      }
+      for (let t = 0.05; t < 10; t += 0.1) {
+        const { el, start } = at(t);
+        const off = Math.abs(levelAt(el, t - start) - levelAt(uncut, t));
+        expect(off, `${cuts} at ${t.toFixed(2)} s`).toBeLessThan(0.005);
+      }
+    }
   });
 
   it.each(["audio", "div"])("keeps the volume of a split %s at its place in the film", (tag) => {
