@@ -46,6 +46,7 @@ import {
   writeClipTiming,
   type ReferenceExpression,
 } from "./compositionContract";
+import { isGsapCoreUrl } from "./gsapCdn";
 import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
 
 /** Why a split changed nothing. */
@@ -438,7 +439,8 @@ function aScriptMaySetVolume(document: Document): boolean {
   walkCompositionDescendants(document, (node) => {
     if (node.tagName.toLowerCase() !== "script") return;
     const src = node.getAttribute("src");
-    may ||= /volume/i.test(node.textContent ?? "") || (!!src && !/^(https?:)?\/\//i.test(src));
+    const ownFile = !!src && !/^(https?:)?\/\//i.test(src) && !isGsapCoreUrl(src);
+    may ||= ownFile || /volume|\bimport\b[^;"'`]*["'`][./]/i.test(node.textContent ?? "");
   });
   return may;
 }
