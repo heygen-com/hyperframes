@@ -559,6 +559,5 @@ export function useEnableKeyframes(
       }
     }
   }, [sessionRef]);
-  // From the click, not the write: a drag pressed while the animations are read would start on the element as it was.
   return useCallback(() => whileScriptWrites(addAtPlayhead), [addAtPlayhead]);
 }
