@@ -23,9 +23,30 @@ it("finds one that reaches the command in pieces", () => {
   assert.deepEqual(values("say(`Pass --review ${id} to share`)"), ["id"]);
 });
 
+it("finds one in a joined list, beside a coloured text, or after a command from a variable", () => {
+  assert.deepEqual(values('say(["npx hyperframes lint", dir].join(" "))'), ["dir"]);
+  assert.deepEqual(values('say(c.accent("hyperframes lint ") + dir)'), ["dir"]);
+  assert.deepEqual(values("say(`hyperframes ${wordArg(command, x)} ${dir}`)"), ["dir"]);
+  assert.deepEqual(values("say(`Use --work ${dir}.`)"), ["dir"]);
+  assert.deepEqual(values("say(`run --review --composition ${id} to review`)"), ["id"]);
+});
+
+it("does not take a helper's result in double quotes, in one branch, or under a name used elsewhere", () => {
+  assert.deepEqual(values('say(`hyperframes lint "${pathArg(dir)}"`)'), ["pathArg(dir)"]);
+  assert.deepEqual(values("const x = ok ? shellArg(a) : a; say(`hyperframes lint ${x}`)"), ["x"]);
+  const twoFunctions =
+    "function a(dir) { const shown = shellArg(dir); return `hyperframes lint ${shown}`; }" +
+    "function b(shown) { return `hyperframes lint ${shown}`; }";
+  assert.equal(values(twoFunctions).length, 1);
+});
+
 it("accepts a value written by the shared helpers, here or in a variable", () => {
   assert.deepEqual(values('say(`hyperframes lint ${pathArg(dir) ?? "<folder>"}`)'), []);
   assert.deepEqual(values('say(`hyperframes cloud get ${wordArg(id, "<id>")}`)'), []);
+  assert.deepEqual(
+    values('const at = pathArg(`./${dir}`) ?? "<it>"; say(`hyperframes lint ${at}`)'),
+    [],
+  );
   assert.deepEqual(values("const shown = shellArg(dir); say(`hyperframes lint ${shown}`)"), []);
 });
 

@@ -1336,7 +1336,7 @@ function fontCacheDir(slug: string): string {
         STDERR_LOGGER.warn(
           `Font cache directory is unwritable (${dir}). ` +
             `Using temporary fallback, so fonts will re-download each run. ` +
-            `Fix with: chmod 755 ${resolveFontCacheRoot()}`,
+            `To fix it, make ${resolveFontCacheRoot()} writable for your account.`,
         );
       }
       return fallback;

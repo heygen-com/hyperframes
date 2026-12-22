@@ -145,7 +145,7 @@ describe("compileForRender media-type ownership", () => {
       expect(sparseWarning).not.toMatch(/causes seek failures|frame freezing/);
       expect(sparseWarning).toContain("If preview seeking is slow");
       expect(sparseWarning).toContain("rendering is unaffected");
-      expect(sparseWarning).toContain('ffmpeg -i "single-gop.mp4"');
+      expect(sparseWarning).toContain("ffmpeg -i <this video>");
     } finally {
       warnings.mockRestore();
     }

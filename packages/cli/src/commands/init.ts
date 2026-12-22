@@ -981,7 +981,7 @@ export default defineCommand({
       const template = args.template;
       printFailureLine(() =>
         c.error(
-          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
+          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
         ),
       );
       failUsage();
@@ -990,7 +990,7 @@ export default defineCommand({
       const legacy = args["video-legacy"];
       printFailureLine(() =>
         c.error(
-          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${shellArg(args.name ?? "my-video") ?? "<name>"} --video ${shellArg(legacy) ?? "<file>"}`,
+          `The -V short flag no longer maps to --video. Use --video (or -v). Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --video ${pathArg(legacy) ?? "<file>"}`,
         ),
       );
       failUsage();

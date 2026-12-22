@@ -3107,7 +3107,7 @@ async function compileWithAssets(
       continue;
     advised.add(videoPath);
     if (options.abortSignal?.aborted) continue;
-    const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    const reencode = `ffmpeg -i <this video> -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
     const advisorySignal = options.abortSignal
       ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(30_000)])
       : AbortSignal.timeout(30_000);

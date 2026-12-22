@@ -12,18 +12,35 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SOURCES = /^packages\/[^/]+\/(?:src|scripts)\/.*\.(?:ts|tsx|mjs|js)$/;
 const NOT_SOURCES = /\.test\.|\.generated\.|\/(?:dist|vendor|templates)\/|\.d\.ts$/;
 
-const QUOTED = /\b(?:shellArg|pathArg|wordArg)\(/;
-const QUOTED_CALL = /^(?:shellArg|pathArg|wordArg)\(/;
+const HELPERS = new Set(["shellArg", "pathArg", "wordArg"]);
 const HOLE = "\uFFFC";
-const START =
-  /(?:^|[\s`"'(:;&|\uFFFC])(?:hyperframes [a-z][a-z-]*(?=[\s\uFFFC])|(?:npx|npm (?:install|i|run)|(?:pnpm|yarn|bun|brew) (?:add|install|run)) |cd )/g;
+const PROGRAM = [
+  String.raw`hyperframes (?:[a-z][a-z-]*|${HOLE})(?=[\s${HOLE}])`,
+  "npx ",
+  "npm (?:install|i|run) ",
+  "(?:pnpm|yarn|bun|brew) (?:add|install|run) ",
+  "aws [a-z]+ ",
+  "ffmpeg -",
+  "chmod [0-7u+]",
+  "cd ",
+].join("|");
+const START = new RegExp(String.raw`(?:^|[\s\`"'(:;&|${HOLE}])(?:${PROGRAM})`, "g");
 // A piece of a command built on its own (` --dir ${x}`), or a sentence that says which option to pass.
-const FLAG = /(?:^ |\b(?:pass|add|with) )--[a-z][a-z-]*[ =]["']?$/i;
+const FLAG = /(?:^ |\b(?:pass|add|with|use) |--[a-z-]+ )--[a-z][a-z-]*[ =]["']?$/i;
 const END = /[`\n#]|&&|[.;:,!?)](?:\s|$)/;
 
 // Our own constants, numbers, versions and fixed choices, text built from shellArg on another line, and prose that only
 // reads like a command. A folder, file, name or id from a project or a service never belongs here.
 export const SAFE = {
+  "packages/cli/scripts/gen-skills-manifest.ts": ["MANIFEST_FILE"],
+  "packages/producer/src/services/render/captureCost.ts": ["sizing.heapBasedWorkers"],
+  "packages/producer/scripts/validate-fast-video.ts": ["a", "b"],
+  "packages/parsers/src/outputResolutionCompatibility.ts": ["suggestedResolution"],
+  "packages/cli/src/utils/workspaceBuildCheck.ts": ["pkg"],
+  "packages/cli/src/utils/studioSelectionClient.ts": ["ports[0]"],
+  "packages/cli/src/commands/lambda/warm.ts": ["result.status"],
+  "packages/cli/src/commands/lambda/sam.ts": ["opts.repositoryName", "result.status"],
+  "packages/cli/src/commands/history.ts": ["again"],
   "packages/aws-lambda/scripts/_chromeHeadlessShell.ts": ["version", "cache"],
   "packages/cli/src/browser/manager.ts": ["Math.round(waitedMs / 1000)", "managedChromeVersion()"],
   "packages/cli/src/commands/catalog.ts": ["tier"],
@@ -52,23 +69,44 @@ export const SAFE = {
   "packages/studio/src/components/panels/renderHandoff.ts": ["compPath", "RENDER_VARIABLES_FILE"],
 };
 
-// The texts and values an expression prints, in order; a choice counts with every branch.
+const isJoinedList = (node) =>
+  ts.isCallExpression(node) &&
+  ts.isPropertyAccessExpression(node.expression) &&
+  node.expression.name.text === "join" &&
+  ts.isArrayLiteralExpression(node.expression.expression);
+
+const isHelperCall = (node) => ts.isCallExpression(node) && HELPERS.has(node.expression.getText());
+
+const isColouredText = (node) =>
+  ts.isCallExpression(node) &&
+  !isHelperCall(node) &&
+  node.arguments.length === 1 &&
+  typeof pieces(node.arguments[0])[0] === "string";
+
+const printedSides = {
+  [ts.SyntaxKind.PlusToken]: (node) => [node.left, node.right],
+  [ts.SyntaxKind.QuestionQuestionToken]: (node) => [node.left, node.right],
+  [ts.SyntaxKind.AmpersandAmpersandToken]: (node) => [node.right],
+};
+
+// What a compound expression prints, in order; a choice counts with every branch. Undefined for a plain value.
+function partsOf(node) {
+  if (ts.isParenthesizedExpression(node)) return [node.expression];
+  if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse];
+  if (ts.isBinaryExpression(node)) return printedSides[node.operatorToken.kind]?.(node);
+  if (isColouredText(node)) return [node.arguments[0]];
+}
+
 function pieces(node) {
-  if (ts.isParenthesizedExpression(node)) return pieces(node.expression);
   if (ts.isStringLiteralLike(node)) return [node.text];
   if (ts.isTemplateExpression(node))
     return [
       node.head.text,
       ...node.templateSpans.flatMap((s) => [...pieces(s.expression), s.literal.text]),
     ];
-  if (ts.isConditionalExpression(node)) return [node.whenTrue, node.whenFalse].flatMap(pieces);
-  if (ts.isBinaryExpression(node)) {
-    const kind = node.operatorToken.kind;
-    if (kind === ts.SyntaxKind.AmpersandAmpersandToken) return pieces(node.right);
-    if ([ts.SyntaxKind.PlusToken, ts.SyntaxKind.QuestionQuestionToken].includes(kind))
-      return [node.left, node.right].flatMap(pieces);
-  }
-  return [node];
+  if (isJoinedList(node))
+    return node.expression.expression.elements.flatMap((one) => [...pieces(one), " "]);
+  return partsOf(node)?.flatMap(pieces) ?? [node];
 }
 
 function valuesInCommands(parts) {
@@ -80,32 +118,48 @@ function valuesInCommands(parts) {
       continue;
     }
     const last = [...text.matchAll(START)].at(-1);
-    if ((last && !END.test(text.slice(last.index + 1))) || FLAG.test(text)) found.push(part);
+    const inCommand = (last && !END.test(text.slice(last.index + 1))) || FLAG.test(text);
+    if (inCommand) found.push({ node: part, quotedAgain: text.endsWith('"') });
     text += HOLE;
   }
   return found;
 }
 
+function declarationOf(name, from) {
+  for (let scope = from.parent; scope; scope = scope.parent) {
+    const variables = (scope.statements ?? [])
+      .filter(ts.isVariableStatement)
+      .flatMap((one) => [...one.declarationList.declarations]);
+    const found = [...variables, ...(scope.parameters ?? [])].find(
+      (one) => one.name.getText() === name,
+    );
+    if (found) return found;
+  }
+}
+
+function holdsHelperResult(value) {
+  const made = ts.isIdentifier(value) && declarationOf(value.text, value);
+  if (!made || ts.isParameter(made) || !made.initializer) return false;
+  return pieces(made.initializer).every((one) => typeof one === "string" || isHelperCall(one));
+}
+
 export function printedCommandValues(path, code) {
   const source = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true);
-  const quoted = new Set();
   const found = new Map();
   const visit = (node) => {
-    if (
-      ts.isVariableDeclaration(node) &&
-      node.initializer &&
-      QUOTED.test(node.initializer.getText())
-    )
-      quoted.add(node.name.getText());
-    if (ts.isTemplateExpression(node) || ts.isBinaryExpression(node))
-      for (const value of valuesInCommands(pieces(node)))
-        found.set(value.getStart(), value.getText().replace(/\s+/g, " "));
+    if (ts.isTemplateExpression(node) || ts.isBinaryExpression(node) || isJoinedList(node))
+      for (const { node: value, quotedAgain } of valuesInCommands(pieces(node))) {
+        const text = value.getText().replace(/\s+/g, " ");
+        if (quotedAgain || !(isHelperCall(value) || holdsHelperResult(value)))
+          found.set(value.getStart(), text);
+      }
     ts.forEachChild(node, visit);
   };
   visit(source);
-  return [...found]
-    .filter(([, value]) => !QUOTED_CALL.test(value) && !quoted.has(value))
-    .map(([at, value]) => ({ line: source.getLineAndCharacterOfPosition(at).line + 1, value }));
+  return [...found].map(([at, value]) => ({
+    line: source.getLineAndCharacterOfPosition(at).line + 1,
+    value,
+  }));
 }
 
 export function check(files) {
@@ -124,13 +178,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   })
     .split("\n")
     .filter((path) => SOURCES.test(path) && !NOT_SOURCES.test(path))
-    .map((path) => ({ path, code: readFileSync(resolve(ROOT, path), "utf8") }))
-    .filter(({ code }) => /hyperframes |npx |\bcd /.test(code));
+    .map((path) => ({ path, code: readFileSync(resolve(ROOT, path), "utf8") }));
   const bad = check(files);
   for (const { path, line, value } of bad) console.error(`${path}:${line}  ${value}`);
   if (bad.length) {
     console.error(
-      `\n${bad.length} value(s) go into a printed command as they are. Use shellArg, and leave the value out when it returns null.`,
+      `\n${bad.length} value(s) go into a printed command as they are. Write it with pathArg or wordArg from packages/cli/src/utils/shellArg.ts, or add it to SAFE in this script when it is a constant, a number or prose.`,
     );
     process.exit(1);
   }

@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createStagingDir } from "@hyperframes/core/atomic-file";
 import { renameRidingWindowsHolds, replaceFile } from "../media-use/lib/link-safe-write.mjs";
 import { Refused } from "./refused.js";
+import { pathArg } from "../utils/shellArg.js";
 
 /** The one rule for every folder Auto reads or writes: a link is allowed only at or above `base` (the project root),
  * never between `base` and `dir`. */
@@ -179,5 +180,5 @@ function outsideRefusal(
     return `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`;
   if (byCurrentFolder)
     return `${dir} is outside the project, which is the current folder when no --project is given. Pass --project with the project folder that holds it.`;
-  return `${dir} is outside the project ${project}; Auto keeps its work folder in the project. Use --work ${inProject}.`;
+  return `${dir} is outside the project ${project}; Auto keeps its work folder in the project. Use --work ${pathArg(inProject) ?? "<that folder>"}.`;
 }

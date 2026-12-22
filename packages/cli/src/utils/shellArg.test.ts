@@ -181,6 +181,8 @@ describe("pathArg and wordArg", () => {
     expect(pathArg("-rf", "darwin")).toBe("./-rf");
     expect(pathArg("-my film", "win32")).toBe('"./-my film"');
     expect(pathArg("films/-a", "darwin")).toBe("films/-a");
+    expect(pathArg("=ls", "darwin")).toBe('"=ls"');
+    expect(pathArg("=ls", "win32")).toBe('"=ls"');
     expect(wordArg("--yes", "<name>", "darwin")).toBe("<name>");
     expect(wordArg("Ann $x", "<name>", "darwin")).toBe("'Ann $x'");
     expect(wordArg("Ann $x", "<name>", "win32")).toBe("<name>");

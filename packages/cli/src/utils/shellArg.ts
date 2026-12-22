@@ -1,7 +1,7 @@
 import { terminalText } from "@hyperframes/core/terminal-text";
 
-const PLAIN = /^[\p{L}\p{M}\p{N}_./@:+,=-]+$/u;
-const PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT = /^(?!@)[\p{L}\p{M}\p{N}_./@:+=-]+$/u;
+const PLAIN = /^(?!=)[\p{L}\p{M}\p{N}_./@:+,=-]+$/u;
+const PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT = /^(?![@=])[\p{L}\p{M}\p{N}_./@:+=-]+$/u;
 const SPECIAL_IN_DOUBLE_QUOTES = /["$`\\!]/;
 const SPECIAL_IN_POWERSHELL_OR_BASH_DOUBLE_QUOTES = /["$`!\u201C-\u201E\p{Cc}]/u;
 const CMD_VARIABLE = /%[^%]+%/;
