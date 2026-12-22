@@ -280,6 +280,36 @@ describe("bundleToSingleHtml", () => {
     }
   });
 
+  // The page can tell a rebased URL from an authored one, so the sibling probe must not say whether a hidden file
+  // exists. Before the fix, compositions/.env and compositions/.git/HEAD bundled as "compositions/.env" and
+  // "compositions/.git/HEAD" once they existed, and as written while they did not.
+  it("never rebases a sub-composition ref to a file Studio hides, so the preview cannot tell it exists", async () => {
+    const dir = makeTempProject({
+      "index.html": `<!doctype html><html><body>
+        <div data-composition-id="root" data-width="320" data-height="180" data-duration="1">
+          <div data-composition-id="scene" data-composition-src="compositions/scene.html" data-start="0" data-duration="1"></div>
+        </div>
+      </body></html>`,
+      "compositions/scene.html": `<template><div data-composition-id="scene" data-duration="1">
+        <img src=".env"><img src=".git/HEAD"><img src="logo.png"></div></template>`,
+      "compositions/.env": "TOKEN=x",
+      "compositions/.git/HEAD": "ref: refs/heads/main",
+      "compositions/logo.png": "png",
+    });
+    try {
+      const studio = await bundleToSingleHtml(dir, { privateFiles: "studio" });
+      expect(studio).toContain('src=".env"');
+      expect(studio).toContain('src=".git/HEAD"');
+      expect(studio).not.toContain("compositions/.env");
+      expect(studio).not.toContain("compositions/.git/HEAD");
+      expect(studio).toContain(inlinedAs("image/png", "png"));
+      const render = await bundleToSingleHtml(dir, { privateFiles: "vcs-and-secrets" });
+      expect(render).toContain(inlinedAs("image/png", "png"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [
       "UTF-16LE",

@@ -160,6 +160,13 @@ function readAllowed(filePath: string): boolean {
   return !isPrivateFileUnder(scope.projectDir, filePath, isPrivate);
 }
 
+// Studio serves the bundle to the page, which can tell a rebased URL from an authored one: a sibling probe of a
+// file Studio hides would tell a composition whether it exists. Render reads under its own rule and keeps probing.
+function probeAllowed(filePath: string): boolean {
+  const scope = bundleReads.getStore();
+  return scope?.privateFiles !== "studio" || readAllowed(filePath);
+}
+
 function safeReadFile(filePath: string): string | null {
   noteRead(filePath);
   if (!readAllowed(filePath) || !existsSync(filePath)) return null;
@@ -1322,8 +1329,9 @@ async function bundleProject(projectDir: string, options?: BundleOptions): Promi
       const resolved = resolveEntryPath(path);
       if (!resolved) return false;
       noteRead(resolved);
+      if (!probeAllowed(resolved)) return false;
       const found = existingInAnyUnicodeForm(projectDir, resolved);
-      return found !== null && isSafeProjectPath(found);
+      return found !== null && isSafeProjectPath(found) && probeAllowed(found);
     },
     flattenInnerRoot: prepareFlattenedInnerRoot,
     tagScenes: options?.sceneParts === true,
