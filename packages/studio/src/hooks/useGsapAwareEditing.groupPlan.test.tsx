@@ -9,6 +9,7 @@ import { usePlayerStore } from "../player/store/playerStore";
 import {
   beginStudioPendingEdit,
   paintBackNewestStudioPendingEdit,
+  studioEditPutBack,
 } from "../utils/studioPendingEdits";
 import { trackStudioEditBlocked } from "../utils/studioSaveDiagnostics";
 import { GSAP_EDIT_BLOCK_COPY } from "./gsapEditOutcome";
@@ -223,14 +224,21 @@ it("keeps a member it moves on its own CSS undone when undo painted the group ba
 });
 
 // fails without the fix: the queue took the refusal as put back, and an export rendered the first member's move.
-it("a member refused after another was saved does not pass as the whole group put back", async () => {
-  const h = mountGroup([]);
-  const refusal = new Error("disk full");
-  const save = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal);
-  h.stageElementPositionOffset.mockImplementation(() => ({ save, rollback: vi.fn() }));
-  const plain = h.updates.map((update) => ({ ...update, plainTranslate: true }));
+it.each([true, false])(
+  "a group move refused after its first member was saved (%s) counts as put back only if nothing was",
+  async (firstSaved) => {
+    const h = mountGroup([]);
+    const refusal = new Error("disk full");
+    const save = vi.fn().mockRejectedValue(refusal);
+    if (firstSaved) save.mockResolvedValueOnce({ ok: true, changed: true });
+    h.stageElementPositionOffset.mockImplementation(() => ({ save, rollback: vi.fn() }));
+    const plain = h.updates.map((update) => ({ ...update, plainTranslate: true }));
 
-  await expect(h.groupCommit(plain)).rejects.toMatchObject({ cause: refusal });
-  expect(save).toHaveBeenCalledTimes(2);
-  act(() => h.root.unmount());
-});
+    const move = beginStudioPendingEdit(null);
+    const saved = move.save(() => h.groupCommit(plain), { onRefused: () => true });
+    await expect(saved).rejects.toBe(refusal);
+    expect(save).toHaveBeenCalledTimes(firstSaved ? 2 : 1);
+    expect(studioEditPutBack(refusal)).toBe(!firstSaved);
+    act(() => h.root.unmount());
+  },
+);

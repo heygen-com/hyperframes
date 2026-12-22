@@ -137,11 +137,7 @@ export function useGsapAwareGroupMove({
             const staged = writes.drawKeepingUndone(() =>
               stageElementPositionOffset(selection, next, plain, coalesceKey),
             );
-            const result = await staged.save().catch((error: unknown) => {
-              throw index
-                ? new Error("Part of the group move was saved.", { cause: error })
-                : error;
-            });
+            const result = await staged.save();
             writes.recordDomResult(result);
             continue;
           }
