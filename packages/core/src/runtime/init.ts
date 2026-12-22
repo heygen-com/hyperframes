@@ -3543,6 +3543,14 @@ export function initSandboxRuntimeModular(): void {
       else startPrefetch(el);
     }
   };
+  const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
+    isVideoElement(el) &&
+    visibilityDecided.get(el) === true &&
+    el.videoWidth > 0 &&
+    (el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+      (el.readyState >= HTMLMediaElement.HAVE_METADATA && el.seeking)) &&
+    !el.hasAttribute(HELD_VIDEO_ATTR) &&
+    !getPausedVideoFrame(el);
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>
     withTimingResolver(() => {
       const visibleAt = timedVisibilityAt();
@@ -3552,11 +3560,7 @@ export function initSandboxRuntimeModular(): void {
         if (
           visibleForLoad(el, time, visibleAt) ||
           (loadsAhead &&
-            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) ||
-              (isVideoElement(el) &&
-                visibilityDecided.get(el) === true &&
-                !el.hasAttribute(HELD_VIDEO_ATTR) &&
-                !getPausedVideoFrame(el))))
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) || hasVisibleVideoPicture(el)))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
