@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseAutomation } from "./audioAutomation";
+import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
+import { fadeGain, readElementFades } from "./audioFade";
 import { applySplit, planSplit } from "./clipSplit";
 import { parseRateLane, sourceTimeAt, speedPresetLane } from "./speedRamp";
 
@@ -195,6 +196,41 @@ describe("splitting a clip with automation", () => {
       expect(inPoint + sourceTimeAt(lane, t)).toBeCloseTo(1 + sourceTimeAt(ramp, t + 3), 2);
     expect(left.getAttribute("data-media-start")).toBe("1");
     expect(left.getAttribute("data-automation")).toBe(automation);
+  });
+
+  const levelAt = (clip: Element, t: number) => {
+    const written = clip.getAttribute("data-automation");
+    const lane = written && parseAutomation(written).lanes.find((l) => l.target === "volume");
+    const length = Number(clip.getAttribute("data-duration"));
+    return (lane ? sampleAutomationLane(lane, t) : 1) * fadeGain(t, length, readElementFades(clip));
+  };
+
+  it.each([
+    ["between the fades", 'data-fade-in="1" data-fade-out="1"', { fadeIn: 1, fadeOut: 1 }],
+    ["inside the fade-in", 'data-fade-in="6" data-fade-out="1"', { fadeIn: 6, fadeOut: 1 }],
+    ["inside the fade-out", 'data-fade-in="1" data-fade-out="8"', { fadeIn: 1, fadeOut: 8 }],
+    [
+      "with fades longer than the clip",
+      'data-fade-in="8" data-fade-out="24"',
+      { fadeIn: 8, fadeOut: 24 },
+    ],
+  ])("sounds the same after a cut %s", (_where, attrs, fades) => {
+    split(
+      stage(`<audio id="v" data-hf-id="hf-v" data-start="2" data-duration="10" ${attrs}></audio>`),
+      "hf-v",
+      5,
+    );
+    const [left, right] = [doc.getElementById("v")!, doc.getElementById("v-split")!];
+    for (const t of [0, 0.5, 1, 2, 2.9, 3])
+      expect(levelAt(left, t)).toBeCloseTo(fadeGain(t, 10, fades), 3);
+    for (const t of [3, 3.1, 4, 6, 9, 9.5, 10])
+      expect(levelAt(right, t - 3)).toBeCloseTo(fadeGain(t, 10, fades), 3);
+  });
+
+  it("ends a fade at the cut when the clip already has a volume lane", () => {
+    const [left, right] = halves("audio", 'data-fade-in="6"');
+    expect(levelAt(left, 3)).toBeCloseTo(0.75, 3);
+    expect(levelAt(right, 0)).toBeCloseTo(0.75, 3);
   });
 
   it.each(["audio", "div"])("keeps the volume of a split %s at its place in the film", (tag) => {
