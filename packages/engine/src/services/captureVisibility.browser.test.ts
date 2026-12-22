@@ -186,6 +186,7 @@ it.skipIf(!hasBrowser)(
       await page.setContent(`<style>span {visibility:hidden}</style>
         <div data-composition-file="scene.html" data-composition-id="title" data-start="0" data-duration="4">
           ${"<span class='removed'></span>".repeat(16)}
+          <span class="decimal"></span><span class="decimal" id="renewed"></span>
           <span id="fade"></span><span id="clear"></span><span id="all"></span>
           <span id="list"></span><span id="everything"></span><span id="badge"></span>
         </div>`);
@@ -195,7 +196,10 @@ it.skipIf(!hasBrowser)(
         const scene = gsap.timeline({paused:true})
           .set("span", {visibility:"visible"}, 0)
           .set(".removed", {autoAlpha:0}, 0.5)
-          .to("#fade", {autoAlpha:0, duration:0.5}, 0.5)
+          .to(".decimal", {clearProps:"visibility", duration:0.2}, 0.1)
+          .set("#renewed", {visibility:"visible"}, 0.3)
+          .to("#fade", {autoAlpha:0, duration:1}, 0.5)
+          .set("#fade", {visibility:"visible"}, 1)
           .to("#clear", {clearProps:"visibility", duration:0.5}, 0.5)
           .set("#list", {clearProps:"opacity,visibility"}, 0.5)
           .set("#all", {clearProps:"all"}, 0.5)
@@ -203,7 +207,7 @@ it.skipIf(!hasBrowser)(
           .set("#badge", {clearProps:"opacity"}, 0.5)
           .set("#clear", {visibility:"visible"}, 0.75)
           .set("#fade", {visibility:"visible"}, 2)
-          .set({}, {}, 4).seek(1.5);
+          .set({}, {}, 4).seek(0.3);
         window.__timelines = {title:scene};
         window.__player = {getTime:()=>scene.time()};
       `,
@@ -212,12 +216,18 @@ it.skipIf(!hasBrowser)(
       await syncVideoFrameVisibility(page, []);
       expect(records).toEqual([]);
       await page.evaluate(() => {
+        Reflect.get(window, "__timelines").title.seek(0.8).seek(1.25).seek(1.5);
+      });
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toEqual([]);
+      await page.evaluate(() => {
         Reflect.get(window, "__timelines").title.seek(2.5);
+        document.getElementById("renewed")!.style.visibility = "hidden";
         document.getElementById("fade")!.style.visibility = "hidden";
         document.getElementById("badge")!.style.visibility = "hidden";
       });
       await syncVideoFrameVisibility(page, []);
-      expect(records).toHaveLength(2);
+      expect(records).toHaveLength(3);
       for (const record of records) expect(record).toContain('"frame":75,"reason":"hidden_target"');
     } finally {
       await closeTestChrome(browser);

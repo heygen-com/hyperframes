@@ -47,22 +47,22 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     );
   };
 
+  const clearsVisibility = (props: unknown) =>
+    props === true ||
+    props === "all" ||
+    (typeof props === "string" && props.split(",").includes("visibility"));
+
   const visibilityChanges = (step: VisibilityStep): Change[] => {
     const { visibility, autoAlpha, clearProps } = step.vars;
     const changes: Change[] = [];
-    // Only an explicit reveal is a promise. A fade takes ownership of visibility.
     if (visibility !== undefined || autoAlpha !== undefined) {
       changes.push({
         at: step.startTime(),
         visible: autoAlpha === undefined && step.duration() === 0 && visibility === "visible",
       });
     }
-    if (
-      clearProps === true ||
-      clearProps === "all" ||
-      (typeof clearProps === "string" && clearProps.split(",").includes("visibility"))
-    ) {
-      changes.push({ at: step.endTime(), visible: false });
+    if ((autoAlpha === 0 && step.duration() > 0) || clearsVisibility(clearProps)) {
+      changes.push({ at: Math.round(step.endTime() * 1e7) / 1e7, visible: false });
     }
     return changes;
   };
@@ -80,7 +80,6 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
         schedule.set(target, changes);
       }
     }
-    // A clear can finish after a later set. At equal times the last step wins.
     for (const changes of schedule.values()) changes.sort((a, b) => a.at - b.at).reverse();
     schedules.set(timeline, schedule);
     return schedule;
