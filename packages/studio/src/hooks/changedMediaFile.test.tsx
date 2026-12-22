@@ -308,6 +308,18 @@ it("waits with a change of a folder for a file still being written in it", async
   expect(asked().sound).toHaveLength(2);
 });
 
+it("shows a finished file while another is still being written", async () => {
+  await mount();
+  vi.clearAllMocks();
+  await act(async () => announceExternalFileChange({ path: "assets/photo.png" }));
+  for (let write = 0; write < 5; write++) {
+    await act(async () => announceExternalFileChange({ path: `assets/${song}` }));
+    await pass(300);
+  }
+  expect(asked().image).toHaveLength(1);
+  expect(asked().sound).toEqual([]);
+});
+
 it("reads everything at once after a reconnect, also while a file is still being written", async () => {
   await mount();
   vi.clearAllMocks();

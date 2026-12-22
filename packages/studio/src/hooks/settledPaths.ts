@@ -20,17 +20,18 @@ export function createSettledPaths(quietMs: number, report: (paths: string[]) =>
     if (quiet.length > 0) report(quiet);
   };
 
-  const touch = (path: string) => {
+  const touch = (path: string, now: number) => {
     lastChange.delete(path);
-    lastChange.set(path, performance.now());
+    lastChange.set(path, now);
   };
 
   return {
     add(path: string) {
-      touch(path);
+      const now = performance.now();
+      touch(path, now);
       for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
         const folder = path.slice(0, end);
-        if (lastChange.has(folder)) touch(folder);
+        if (lastChange.has(folder)) touch(folder, now);
       }
       timer ??= setTimeout(reportQuiet, quietMs);
     },
