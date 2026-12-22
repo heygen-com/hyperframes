@@ -4,7 +4,7 @@ import { expect, it } from "vitest";
 import { closeTestChrome, launchTestChrome } from "./__fixtures__/loopback.js";
 import { chromePath, hasBrowser } from "./__fixtures__/motionBlur/blurPage.js";
 import { installCaptureVisibility } from "./captureVisibility.js";
-import { syncVideoFrameVisibility } from "./screenshotService.js";
+import { injectVideoFramesBatch, syncVideoFrameVisibility } from "./screenshotService.js";
 
 const gsap = createRequire(resolve(import.meta.dirname, "../../../core/package.json")).resolve(
   "gsap/dist/gsap.min.js",
@@ -47,7 +47,7 @@ it.skipIf(!hasBrowser)(
       await page.evaluate(() => {
         document.getElementById("badge")!.style.visibility = "hidden";
       });
-      await page.evaluate(installCaptureVisibility, 3, 30);
+
       await syncVideoFrameVisibility(page, ["footage"]);
       await syncVideoFrameVisibility(page, ["footage"]);
       expect(records).toHaveLength(1);
@@ -64,8 +64,12 @@ it.skipIf(!hasBrowser)(
       await page.evaluate(() => {
         document.querySelector("div")!.setAttribute("data-hidden", "");
       });
-      await syncVideoFrameVisibility(page, ["footage", "another", "third"]);
+      await syncVideoFrameVisibility(page, ["footage", "another"]);
       expect(records[4]).toContain("missing_video");
+      await syncVideoFrameVisibility(page, ["first"]);
+      await syncVideoFrameVisibility(page, ["second"]);
+      await syncVideoFrameVisibility(page, ["second", "first"]);
+      expect(records).toHaveLength(7);
       await page.evaluate(() =>
         Object.defineProperty(window, "__player", {
           get() {
@@ -74,7 +78,94 @@ it.skipIf(!hasBrowser)(
         }),
       );
       await syncVideoFrameVisibility(page, ["missing"]);
-      expect(records[5]).toContain("observation_failed");
+      expect(records[7]).toContain("observation_failed");
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);
+
+it.skipIf(!hasBrowser)(
+  "checks later reveals and rewinds without active video",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      const records: string[] = [];
+      page.on("console", (message) => {
+        if (message.text().includes("capture_visibility")) records.push(message.text());
+      });
+      await page.setContent(`<div data-composition-file="scene.html" data-composition-id="title" data-start="2" data-duration="3">
+      <span id="early"></span><span id="late"></span></div>`);
+      await page.addScriptTag({ path: gsap });
+      await page.addScriptTag({
+        content: `
+      const scene = gsap.timeline({paused:true}).set("#early",{visibility:"visible"},0)
+        .set("#early",{visibility:"hidden"},1).set("#late",{visibility:"visible"},1)
+        .set({}, {}, 3);
+      window.__timelines = {title:scene};
+      window.__player = {getTime:()=>2+scene.time()};
+    `,
+      });
+      await page.evaluate(installCaptureVisibility, 3, 30);
+      const capture = async (time: number) => {
+        await page.evaluate((t) => {
+          Reflect.get(window, "__timelines").title.seek(t);
+          for (const target of document.querySelectorAll("span"))
+            target.style.visibility = "hidden";
+        }, time);
+        await syncVideoFrameVisibility(page, []);
+      };
+      await capture(3);
+      expect(records).toEqual([]);
+      await capture(1.5);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toContain('"frame":105,"reason":"hidden_target"');
+      await capture(3);
+      await capture(0.5);
+      expect(records).toHaveLength(2);
+      expect(records[1]).toContain('"frame":75,"reason":"hidden_target"');
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);
+
+it.skipIf(!hasBrowser)(
+  "returns painted IDs even when observer lookup, execution or logging throws",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      await page.setContent('<video id="v" data-start="0"></video>');
+      const dataUri = await page.evaluate(() => document.createElement("canvas").toDataURL());
+      const paint = () =>
+        injectVideoFramesBatch(page, [{ videoId: "v", dataUri }], [], {
+          activeVideoIds: ["v", "absent"],
+        });
+      await page.evaluate(installCaptureVisibility, 3, 30);
+      await page.evaluate(() => {
+        console.info = () => {
+          throw Error();
+        };
+      });
+      expect(await paint()).toEqual(["v"]);
+      await page.evaluate(() => {
+        window.__hfObserveCapture = () => {
+          throw Error();
+        };
+      });
+      expect(await paint()).toEqual(["v"]);
+      await page.evaluate(() => {
+        Object.defineProperty(window, "__hfObserveCapture", {
+          get() {
+            throw Error();
+          },
+        });
+      });
+      expect(await paint()).toEqual(["v"]);
     } finally {
       await closeTestChrome(browser);
     }

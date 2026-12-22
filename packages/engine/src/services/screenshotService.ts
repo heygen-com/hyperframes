@@ -1106,7 +1106,11 @@ async function injectResolvedVideoFramesBatch(
           reseekGpuTime,
         );
       }
-      if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds);
+      try {
+        if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds);
+      } catch {
+        return injectedIds;
+      }
       return injectedIds;
     },
     items,
