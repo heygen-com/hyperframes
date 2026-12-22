@@ -3636,9 +3636,8 @@ export class FrameLookupTable {
 
   cleanup(): void {
     for (const video of this.videos.values()) {
-      // Cache-hit / cache-write entries are owned by the extraction cache —
-      // a single render must not delete them, or the next render's lookup
-      // would miss and re-extract unnecessarily.
+      // Cache-hit / cache-write entries are owned by the extraction cache:
+      // deleting them would make the next render's lookup miss and re-extract.
       if (video.extracted.ownedByLookup) continue;
       try {
         const options = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };

@@ -230,11 +230,12 @@ describe("createParallelSegmentEncoderPool", () => {
     await pool.writeFrame(makeSession(0), 0, Buffer.from("A"));
     await pool.writeFrame(makeSession(1), 1, Buffer.from("B"));
 
-    const result = await pool.finalize(videoOnlyPath, 2);
-    const left = existsSync(segmentDir);
-    chmodSync(segmentDir, 0o755);
-    expect(result.success).toBe(true);
-    expect(left).toBe(true);
+    try {
+      expect((await pool.finalize(videoOnlyPath, 2)).success).toBe(true);
+      expect(existsSync(segmentDir)).toBe(true);
+    } finally {
+      chmodSync(segmentDir, 0o755);
+    }
   });
 
   it("renames directly without concat when worker shrinkage leaves a single active segment", async () => {

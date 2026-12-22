@@ -5743,10 +5743,10 @@ async function executeRenderPipeline(input: {
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
         };
-        /** Segments that can't be removed still leave the manifest, so no later resume adopts them. */
+        /** The manifest first: a segment that then can't be removed is in no list a later resume reads. */
         const dropSegments = (): void => {
-          if (removeIntermediate(segmentDir, log)) return;
           writeSegmentManifest(segmentCacheDir, emptySegmentManifest(), manifestKey);
+          removeIntermediate(segmentDir, log);
         };
         /** Keeps the candidates captured in `modes`; the others leave the manifest and the disk. */
         const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {

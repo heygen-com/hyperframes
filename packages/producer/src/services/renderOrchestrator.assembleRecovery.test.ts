@@ -27,6 +27,7 @@ const harness = vi.hoisted(() => ({
   encodedBytes: "encoded-video-only-bytes",
   held: undefined as ((path: string) => boolean) | undefined,
   warnings: [] as string[],
+  removalOptions: undefined as object | undefined,
   captureFailures: [] as unknown[],
   captureDirs: [] as Array<{ dir: string; before: string[] }>,
   encodedFrom: "",
@@ -74,6 +75,7 @@ vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const rmSync: typeof real.rmSync = (path, options) => {
     if (harness.held?.(String(path))) {
+      harness.removalOptions = options;
       throw Object.assign(new Error(`ENOTEMPTY, Directory not empty: '${String(path)}'`), {
         code: "ENOTEMPTY",
       });
@@ -297,6 +299,7 @@ beforeEach(() => {
   harness.encodedBytes = "encoded-video-only-bytes";
   harness.held = undefined;
   harness.warnings = [];
+  harness.removalOptions = undefined;
   harness.captureFailures = [];
   harness.captureDirs = [];
   harness.encodedFrom = "";
@@ -376,6 +379,7 @@ describe("executeRenderJob assemble recovery", () => {
     await run();
 
     expect(readFileSync(outputPath, "utf8")).toBe(harness.encodedBytes);
+    expect(harness.removalOptions).toMatchObject({ maxRetries: 3 });
     expect(job.status).toBe("complete");
     expect(harness.warnings).toContain(
       "[Render] could not remove an intermediate path; continuing",
