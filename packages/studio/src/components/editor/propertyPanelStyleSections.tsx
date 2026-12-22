@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Eye, Layers, Palette, Settings, Square, Zap } from "../../icons/SystemIcons";
 import { buildDefaultGradientModel, serializeGradient } from "./gradientValue";
 import { isTextEditableSelection, type DomEditSelection } from "./domEditing";
+import { commitStyleUpdates } from "./propertyPanelStyleCommit";
 import {
   buildBoxShadowPresetValue,
   buildClipPathValue,
@@ -258,12 +259,10 @@ export function StyleSections({
                   fallback: borderWidthValue,
                 });
                 if (!normalized) return;
-                for (const [property, value] of buildStrokeWidthStyleUpdates(
-                  normalized,
-                  borderStyleValue,
-                )) {
-                  await onSetStyle(property, value);
-                }
+                await commitStyleUpdates(
+                  onSetStyle,
+                  buildStrokeWidthStyleUpdates(normalized, borderStyleValue),
+                );
               }}
             />
             <SelectField
@@ -271,12 +270,10 @@ export function StyleSections({
               value={borderStyleValue}
               disabled={styleEditingDisabled}
               onChange={async (next) => {
-                for (const [property, value] of buildStrokeStyleUpdates(
-                  next,
-                  formatPxMetricValue(borderWidthValue),
-                )) {
-                  await onSetStyle(property, value);
-                }
+                await commitStyleUpdates(
+                  onSetStyle,
+                  buildStrokeStyleUpdates(next, formatPxMetricValue(borderWidthValue)),
+                );
               }}
               options={[
                 "none",

@@ -1447,6 +1447,7 @@ export async function renderChunk(
     }
 
     assertNoLinkedFileNeeded();
+    v2Materialization?.linkedMedia.assertUnchanged();
 
     // ── Hash the output + write the perf sidecar ──
     if (!captureMode) {
@@ -1516,7 +1517,10 @@ export async function renderChunk(
     };
   } catch (error) {
     assertNoLinkedFileNeeded();
-    throw settleSetupRejectedCode(error, setupPassedEarlier);
+    throw (
+      v2Materialization?.linkedMedia.changeError() ??
+      settleSetupRejectedCode(error, setupPassedEarlier)
+    );
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.
