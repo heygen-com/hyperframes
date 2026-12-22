@@ -341,10 +341,11 @@ const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
 let tapIsActive = false;
 let taps = 0;
-function countTaps(): void {
+function countTaps(playing: boolean): void {
   const active = navigator.userActivation?.isActive === true;
   if (active && !tapIsActive) taps++;
-  tapIsActive = active;
+  // Nothing looks while the film is paused, so the next tap must count without this one seen to end.
+  tapIsActive = active && playing;
 }
 
 /** Clips the browser stopped for sounding without a tap, with the last tap that did not help. */
@@ -663,7 +664,7 @@ export function syncRuntimeMedia(params: {
   getCompositionDuration: () => number;
 }): void {
   const forceMuteAll = !!(params.outputMuted || params.userMuted);
-  countTaps();
+  countTaps(params.playing);
   lastPlayheadSeconds = params.timeSeconds;
   const startWeight = playheadWasRunning ? 1 : 0.5;
   playheadWasRunning = params.playing && params.clockAdvancing !== false;

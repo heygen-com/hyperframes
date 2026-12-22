@@ -1996,6 +1996,16 @@ describe("syncRuntimeMedia", () => {
         expect([el.paused, el.muted]).toEqual([false, false]);
       });
 
+      it("asks at the tap that plays on after a pause during one that did not help", () => {
+        const { clip, el, tap } = playingClip();
+        tap.isActive = true;
+        tick(clip);
+        tick(clip, { playing: false });
+        tap.inHandler = true;
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
       it("needs no new tap to be hidden and shown once a tap made it sound", () => {
         const { clip, el, tap } = playingClip();
         tick(clip);
