@@ -1,6 +1,8 @@
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";
 import { resolvePreviewRelative } from "../../utils/previewRelativePath";
+import { atMediaRevision } from "../lib/mediaRevision";
+import { usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/timelineElement";
 import { clipSourcePeak, isPeakMap, type ClipSourceWindow, type PeakMap } from "./clipPeakRuns";
 import { authoredSrcPath, encodePreviewPath, resolveMediaPreviewUrl } from "./thumbnailUtils";
@@ -42,6 +44,7 @@ export async function measureClipSourcePeak(
   projectId: string,
 ): Promise<number | null> {
   const url = clipPeaksUrl(el.src, projectId);
-  const map = url ? await loadPeakMap(url) : null;
+  const { thumbnailRevisions } = usePlayerStore.getState();
+  const map = url ? await loadPeakMap(atMediaRevision(url, thumbnailRevisions)) : null;
   return map ? clipSourcePeak(map, clipSourceWindow(el)) : null;
 }

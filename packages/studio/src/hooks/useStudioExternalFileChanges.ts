@@ -1,4 +1,4 @@
-import { useCallback, type MutableRefObject } from "react";
+import { useCallback, useEffect, type MutableRefObject } from "react";
 import { usePlayerStore } from "../player/store/playerStore";
 import {
   deleteExternalConflictSnapshot,
@@ -7,6 +7,8 @@ import {
   persistExternalFailureSnapshot,
 } from "../utils/externalConflictStorage";
 import { studioEditPutBack } from "../utils/studioPendingEdits";
+import { readFileChangeField, readStudioFileChangePath } from "../components/editor/manualEdits";
+import { onExternalFileChange } from "./fileChangeFanout";
 import { notifyExternalFileReload } from "./externalFileReloadBus";
 import { useExternalFileChangeCoordinator } from "./useExternalFileChangeCoordinator";
 import type { useFileManager } from "./useFileManager";
@@ -60,6 +62,17 @@ export function useStudioExternalFileChanges({
       bumpThumbnailRevisions(affectedCompositions);
     },
     [bumpThumbnailRevisions, onOutsideChange],
+  );
+  useEffect(
+    () =>
+      // Each event as it comes: the coordinator below folds two changed files into one reload.
+      onExternalFileChange((payload) => {
+        const path = readStudioFileChangePath(payload);
+        const from = readFileChangeField(payload, "projectId");
+        if (!path || /\.html?$/i.test(path) || (from && from !== projectId)) return;
+        bumpThumbnailRevisions([path]);
+      }),
+    [bumpThumbnailRevisions, projectId],
   );
   const drainPendingChanges = useCallback(async () => {
     const source = await flushPendingSourceSave();

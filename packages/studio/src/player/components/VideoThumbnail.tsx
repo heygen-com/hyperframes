@@ -8,6 +8,7 @@ import {
   type ThumbnailSnapshot,
 } from "../lib/thumbnailScheduler";
 import { bindThumbnailPlaybackHold } from "../lib/thumbnailPlaybackHold";
+import { useMediaRevision } from "../lib/mediaRevision";
 import { decodeVideoThumbnail } from "../lib/thumbnailVideoDecoder";
 import { usePlayerStore } from "../store/playerStore";
 import { ThumbnailTiles } from "./ThumbnailTiles";
@@ -110,15 +111,8 @@ function useRangeHeldDuringTrim(
   > &
     Pick<VideoThumbnailProps, "sourceStart" | "sourceRangeDuration">,
 ) {
-  const {
-    videoSrc,
-    sourceStart,
-    sourceRangeDuration,
-    duration,
-    projectId,
-    sessionEpoch,
-    priority,
-  } = props;
+  const { sourceStart, sourceRangeDuration, duration, projectId, sessionEpoch, priority } = props;
+  const videoSrc = useMediaRevision(props.videoSrc);
   const range = useValueAtRest(
     useMemo(
       () => ({ sourceStart, sourceRangeDuration, duration }),
