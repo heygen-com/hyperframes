@@ -232,8 +232,8 @@ export { useElementPicker } from "./hooks/useElementPicker";
 export type { PickedElement } from "./hooks/useElementPicker";
 
 // Utilities
-export { resolveSourceFile, applyPatch } from "./utils/sourcePatcher";
-export type { PatchOperation } from "./utils/sourcePatcher";
+export { resolveSourceFile, applyPatch, applyPatchByTarget } from "./utils/sourcePatcher";
+export type { PatchOperation, PatchTarget } from "./utils/sourcePatcher";
 export { parseStyleString, mergeStyleIntoTag, findElementBlock } from "./utils/htmlEditor";
 
 // Timeline editing: Studio's own hand-edit path, undo/redo, the
