@@ -1,4 +1,5 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
+import { soleTimelineId } from "@hyperframes/parsers/gsap-parser-acorn";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
@@ -21,27 +22,11 @@ const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
 
-const REGISTERS =
-  /__timelines(?:\.(\w+)|\[\s*(?:["'`]([^"'`$]+)["'`]|([\w$]+))\s*\])\s*(?:\?\?|\|\|)?=(?!=)/g;
-const REGISTERS_OBJECT = /__timelines\s*(?:=|,)\s*\{([^{}]*)\}/g;
-const OBJECT_KEY = /(?:^|,)\s*["']?([\w-]+)["']?\s*:/g;
-
-function textSetOnce(name: string, code: string): string | undefined {
-  const sets = `(?<![\\w$.])${name.replaceAll("$", "\\$")}\\s*[+?|&]*=(?![=>])`;
-  const [, first, ...more] = code.split(new RegExp(sets));
-  return more.length > 0 ? undefined : /^\s*["'`]([^"'`$]+)["'`]/.exec(first ?? "")?.[1];
-}
-
+const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*=(?!=)/g;
 function registeredIds(script: Element): Set<string> {
   const code = script.textContent ?? "";
-  const single = Array.from(
-    code.matchAll(REGISTERS),
-    ([, dot, key, name]) => dot ?? key ?? textSetOnce(name!, code),
-  );
-  const listed = Array.from(code.matchAll(REGISTERS_OBJECT), ([, keys]) =>
-    Array.from(keys!.matchAll(OBJECT_KEY), ([, key]) => key),
-  );
-  return new Set([...single, ...listed.flat()].filter((id) => id !== undefined));
+  const written = Array.from(code.matchAll(REGISTERS), ([, dot, key]) => dot ?? key!);
+  return new Set(written.length > 0 ? written : [soleTimelineId(code)].filter((id) => id !== null));
 }
 
 /** The scene a script's timeline is registered for, wherever its tag sits, else the one around the tag. */

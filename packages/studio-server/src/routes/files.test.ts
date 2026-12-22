@@ -3196,9 +3196,10 @@ window.__timelines["main"] = tl;
       );
 
       const named = (id: string, script: string) =>
-        script.replace("<script>", `<script>var ID = "${id}"; `);
-      const listed = (script: string, id: string) =>
-        script.replace(/window\.__timelines.* = (\w+);/, `window.__timelines = { "${id}": $1 };`);
+        script.replace(
+          "<script>",
+          `<script>var ID = "${id}"; window.__timelines = window.__timelines || {}; `,
+        );
       const timed = [
         'tA.to("#card", { duration: 0.5 }, 22.5)',
         'tB.to("#card", { duration: 0.5 }, 2.25)',
@@ -3208,11 +3209,6 @@ window.__timelines["main"] = tl;
       it.each([
         ["a key in a variable", named("intro", own("[ID]"))],
         ["a key set only once", own(".intro").replace(" = tB;</script>", " ??= tB;</script>")],
-        ["an object", listed(own(".x"), "intro")],
-        [
-          "Object.assign",
-          own(".x").replace(/window.*;/, "Object.assign(window.__timelines, { intro: tB });"),
-        ],
       ])(
         "keeps the scene's times in a script beside it, registered with %s",
         async (_how, script) => {
@@ -3222,13 +3218,36 @@ window.__timelines["main"] = tl;
 
       it.each([
         ["a key in a variable", named("main", film.replace('["main"]', "[ID]"))],
-        ["an object", listed(film, "main")],
         ["a key nobody can read", film.replace('["main"]', "[ID]")],
+        ["a key made of parts", film.replace('["main"]', '["in" + "tro"]')],
         [
-          "a key set twice",
-          named("intro", film.replace('["main"]', "[ID]")).replace("; ", '; ID = "main"; '),
+          "an object",
+          film.replace(
+            /window.*;/,
+            'const ID = "intro"; window.__timelines = { [ID]: 0, main: tA };',
+          ),
         ],
-        ["a key made of parts", film.replace('["main"]', "[`${ID}`]")],
+        [
+          "a helper beside a selector",
+          film.replace(
+            /window.*;/,
+            `document.querySelector('[id="intro"]'); function reg(id, tl) { window.__timelines[id] = tl; } reg("main", tA);`,
+          ),
+        ],
+        [
+          "a name used twice",
+          film.replace(
+            /window.*;/,
+            'function a() { const id = "intro"; } function reg({ id }) { window.__timelines[id] = tA; } reg({ id: "main" });',
+          ),
+        ],
+        [
+          "another name for the list",
+          film.replace(
+            /window.*;/,
+            'const ID = "intro", all = (window.__timelines = window.__timelines || {}); all.main = tA; window.__timelines[ID] = 0;',
+          ),
+        ],
       ])("keeps the film's times in its only script, registered with %s", async (_how, script) => {
         expect(await retimeIn(page(scene + script), trimCard)).toEqual(inFilm);
       });

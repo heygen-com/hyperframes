@@ -2111,6 +2111,55 @@ export function findTimelineScript<T extends { textContent: string | null }>(
   );
 }
 
+const isTimelineRegistry = (node: any): boolean =>
+  node?.type === "MemberExpression"
+    ? !node.computed && node.property.name === "__timelines"
+    : node?.type === "Identifier" && node.name === "__timelines";
+
+/** `registry = registry || {}`, `registry ??= {}` or `!registry`: uses that name no timeline. */
+function isRegistrySetup(parent: any, outer: any): boolean {
+  const isEmpty = (node: any) => node.type === "ObjectExpression" && node.properties.length === 0;
+  if (parent.type === "UnaryExpression") return true;
+  if (parent.type === "LogicalExpression")
+    return isEmpty(parent.right) && isTimelineRegistry(outer.left);
+  if (parent.type !== "AssignmentExpression" || outer.type !== "ExpressionStatement") return false;
+  const { right } = parent;
+  return isEmpty(right) || (right.type === "LogicalExpression" && isTimelineRegistry(right.left));
+}
+
+/** The one id a script registers its timeline for, or null when any use of the registry leaves that in doubt. */
+export function soleTimelineId(script: string): string | null {
+  if (!script.includes("__timelines")) return null;
+  let ast: any;
+  try {
+    ast = parseProgram(script);
+  } catch {
+    return null;
+  }
+  const bound = new Map<string, number>();
+  const texts = new Map<string, string>();
+  const keys: any[] = [];
+  let inDoubt = false;
+  acornWalk.fullAncestor(ast, (node: any, _: unknown, path: any[], type: string) => {
+    if (type === "VariablePattern") bound.set(node.name, (bound.get(node.name) ?? 0) + 1);
+    if (node.type === "VariableDeclarator" && typeof node.init?.value === "string")
+      texts.set(node.id.name, node.init.value);
+    if (!isTimelineRegistry(node)) return;
+    const [outer, parent] = path.filter((entry, i) => entry !== path[i + 1]).slice(-3, -1);
+    if (parent.type !== "MemberExpression") inDoubt ||= !isRegistrySetup(parent, outer);
+    else if (outer.type === "AssignmentExpression" && outer.left === parent) keys.push(parent);
+  });
+  const ids = new Set(
+    keys.map(({ computed, property }) => {
+      if (!computed) return property.name;
+      if (property.type !== "Identifier") return property.value;
+      return bound.get(property.name) === 1 ? texts.get(property.name) : undefined;
+    }),
+  );
+  const [id] = ids;
+  return !inDoubt && ids.size === 1 && typeof id === "string" ? id : null;
+}
+
 export function parseGsapScriptAcorn(script: string): ParsedGsap {
   const parsed = parseMemo.get(script) ?? parseGsapScriptAcornUncached(script);
   parseMemo.delete(script);
