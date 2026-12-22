@@ -40,8 +40,13 @@ function project(files: Record<string, string | Buffer>): { root: string; projec
 const inode = (path: string) => statSync(path, { bigint: true }).ino;
 /** Same size and inode, other bytes. The time is set because a clock tick may be longer than the test. */
 function editInPlace(path: string): void {
-  writeFileSync(path, Buffer.alloc(statSync(path).size, 1));
-  fs.utimesSync(path, new Date(), new Date(Date.now() + 5000));
+  const fd = fs.openSync(path, "r+");
+  try {
+    fs.writeSync(fd, Buffer.alloc(fs.fstatSync(fd).size, 1), 0, undefined, 0);
+    fs.futimesSync(fd, new Date(), new Date(Date.now() + 5000));
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
