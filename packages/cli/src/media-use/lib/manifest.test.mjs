@@ -9,7 +9,7 @@ import {
   readdirSync,
   symlinkSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   readManifest,
@@ -354,6 +354,21 @@ function runTests() {
     assert.ok(cached);
     assert.equal(cached.sha, sha);
     cleanup();
+  });
+
+  test("promote copies only a file of the project", () => {
+    setup();
+    const outside = join(tmp, "..", `${basename(tmp)}-outside.wav`);
+    writeFileSync(outside, "someone's own file");
+    try {
+      const provenance = { prompt: "kept outside" };
+      appendRecord(tmp, makeRecord({ path: `../${basename(outside)}`, provenance }));
+      assert.throws(() => promote(tmp, "bgm_001"), /not found in the project/);
+      assert.equal(cacheGet("kept outside", "bgm"), null);
+    } finally {
+      rmSync(outside, { force: true });
+      cleanup();
+    }
   });
 
   test("importFromCache copies cached file into project", () => {

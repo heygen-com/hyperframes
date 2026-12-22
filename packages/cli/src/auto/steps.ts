@@ -16,7 +16,7 @@ import {
 } from "./editFit.js";
 import { answerWrong, filledRow, playedOut, rowMerged } from "./fitApply.js";
 import { loopAsk } from "./loopAsk.js";
-import { fitBookOf } from "./fitBook.js";
+import { fitBookOf, fitPicturesOf, lookOf } from "./fitBook.js";
 import { withLogo } from "./brand.js";
 import { isObject, type Json, type JsonObject, jsonIn, listOf, objectOf } from "./json.js";
 import type { Effect } from "./library.js";
@@ -187,7 +187,7 @@ export async function bookOf(
   const book = objectOf(await work.json(bookFile(p.id)).catch(() => ({})));
   return {
     text: typeof book.text === "string" ? book.text : "",
-    image: typeof book.image === "string" ? book.image : null,
+    image: [...fitPicturesOf(work, p), lookOf(p.effect)].find((own) => own === book.image) ?? null,
   };
 }
 
