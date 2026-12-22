@@ -963,7 +963,8 @@ describe("extractVideoFrameToBuffer", () => {
   ])("reads the first seconds of a clip $name in one pass as it would alone", async (clipOf) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-from-start-"));
     try {
-      const run = (args: string[]) => execFileSync(ffmpeg!, ["-v", "error", ...args]);
+      const run = (args: string[]) =>
+        execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...args]);
       const made = join(dir, clipOf.file);
       run(["-f", "lavfi", "-i", "testsrc2=d=5:r=25:s=320x180", ...clipOf.args, made]);
       const clip = clipOf.trimmed ? join(dir, "trimmed.mp4") : made;
@@ -996,7 +997,7 @@ describe("extractVideoFrameToBuffer", () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-growing-"));
     try {
       const made = ["-f", "lavfi", "-i", "testsrc2=d=4:r=25:s=320x180", ...encode];
-      execFileSync(ffmpeg!, ["-v", "error", ...made, join(dir, "clip.mp4")]);
+      execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, join(dir, "clip.mp4")]);
       let displayedSize = 400;
       const page = {
         ...{ url: () => "http://localhost/", once: () => {} },

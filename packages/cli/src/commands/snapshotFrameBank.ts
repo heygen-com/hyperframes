@@ -11,8 +11,7 @@ export interface SeekPlan {
   decodesFrom?: number;
 }
 
-/** A frame with its decode known: runs from `decodesFrom`, `-ss seek` drops the rest, `seek + select` is the cut.
- * Without a `seek` the source is read from its start, and `select` alone is the cut. */
+/** A frame with its decode known: runs from `decodesFrom`, `-ss seek` drops the rest, `seek + select` is the cut. */
 export interface PlannedFrame extends FrameWant {
   seek?: number;
   select: number;
@@ -33,14 +32,13 @@ interface FrameBankDeps {
 const slotKey = (path: string, want: FrameWant) =>
   `${path}\0${want.time.toFixed(6)}\0${want.displayedPixels}\0${want.holdLastFrame}`;
 
-/** Frames whose decode runs overlap share one pass: a one-keyframe source decodes once, not once per frame.
- * Frames read from the start share a pass of their own: a seek would move the zero their cuts count from. */
+/** Frames whose decode runs overlap share one pass; those without a seek have their own, counted from another zero. */
 export function groupOverlappingDecodes(frames: PlannedFrame[]): PlannedFrame[][] {
-  const fromStart = frames.filter((frame) => frame.seek === undefined);
+  const withoutSeek = frames.filter((frame) => frame.seek === undefined);
   const sorted = frames
     .filter((frame) => frame.seek !== undefined)
     .sort((a, b) => a.decodesFrom - b.decodesFrom);
-  const groups: PlannedFrame[][] = fromStart.length > 0 ? [fromStart] : [];
+  const groups: PlannedFrame[][] = withoutSeek.length > 0 ? [withoutSeek] : [];
   let end = Number.NEGATIVE_INFINITY;
   for (const frame of sorted) {
     if (frame.decodesFrom > end) groups.push([]);
@@ -50,7 +48,6 @@ export function groupOverlappingDecodes(frames: PlannedFrame[]): PlannedFrame[][
   return groups;
 }
 
-/** Where the frame's cut falls, counted from the source's start. */
 const cutTime = (frame: PlannedFrame): number => (frame.seek ?? 0) + frame.select;
 
 type Probe = FrameBankDeps["probe"];

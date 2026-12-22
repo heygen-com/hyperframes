@@ -825,7 +825,6 @@ export async function decodeFramesInOnePass(
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
     const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
-    // The frames of one pass all have a seek or all read from the source's start.
     const seeks = frames.flatMap((frame) => frame.seek ?? []);
     const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
@@ -993,8 +992,7 @@ export async function createVideoFrameSource(opts: {
     return pending;
   };
 
-  // From this displayed size up a frame is not shrunk, so a slow zoom asks for one and the same frame.
-  const shortSide = async (filePath: string): Promise<number> => {
+  const smallestUnshrunkSize = async (filePath: string): Promise<number> => {
     const known = await extractMediaMetadata?.(filePath).catch(() => null);
     return known && known.width > 0 && known.height > 0
       ? Math.min(known.width, known.height)
@@ -1108,7 +1106,7 @@ export async function createVideoFrameSource(opts: {
           : false;
         const displayedPixels = Math.min(
           Math.ceil(v.displayedSize * (opts.devicePixelsPerCssPixel ?? v.devicePixelRatio)),
-          await shortSide(ffmpegInput),
+          await smallestUnshrunkSize(ffmpegInput),
         );
         const wantAt = (t: number): FrameWant | null => {
           const shown = activeVideoAt(v, t, duration, fps);
