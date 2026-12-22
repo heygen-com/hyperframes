@@ -301,6 +301,18 @@ describe("layout-audit.browser", () => {
       { transform: zoom(1.2, -96, -40) },
       false,
     ],
+    [
+      "a zoom moved by the translate property",
+      { left: -136, top: -54, width: 1152, height: 648 },
+      { transform: zoom(1.2), transformOrigin: "480px 270px", translate: "-40px 0px" },
+      false,
+    ],
+    [
+      "a zoom moved by its left edge",
+      { left: -40, top: 0, width: 1152, height: 648 },
+      { transform: zoom(1.2) },
+      false,
+    ],
     ["the same box without a zoom", FROM_CORNER, { transform: "none", scale: "none" }, true],
     [
       "a photo nobody sized under a slow zoom from its corner",

@@ -985,10 +985,11 @@
     };
   }
 
-  // Whether media without its own zoom fits the frame on one axis or hangs over both sides, before or after its shift.
+  // Whether media without its own zoom is no larger than the frame on one axis, or hangs over both sides of it.
   // Unzoomed media that starts at one edge and runs past the other was more likely never sized.
   function sizedForFrame([start, end], [frameStart, frameEnd], local, origin, scale, shift, slack) {
     const size = (end - start) / Math.abs(scale);
+    if (size <= frameEnd - frameStart + slack) return true;
     const layout = local || size;
     const share = scale < 0 ? 1 - origin / layout : origin / layout;
     const shifted = start + share * (end - start - size);
