@@ -92,6 +92,8 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     make("long-gop.mp4", ...film, "-bf", "3", "-g", "250");
     make("cut.mp4", "-ss", "2.07", "-i", join(dir, "long-gop.mp4"), "-c", "copy");
     writeFileSync(join(dir, "takes.txt"), "file 'cut.mp4'\nfile 'cut.mp4'\n");
+    const refresh = ["-g", "60", "-x264-params", "intra-refresh=1"];
+    make("refresh.mp4", ...film, ...refresh);
     const midway = ["-ss", "1.3", "-i", join(dir, "noindex.ts")];
     make("midway.mp4", ...midway, "-c", "copy", "-copyinkf", "-avoid_negative_ts", "make_zero");
     make("hevc.ts", ...source, "-c:v", "libx265", "-x265-params", "log-level=error");
@@ -143,6 +145,7 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     ["joined.mp4", "two takes that overlap in time"],
     ["midway.mp4", "a start between two keyframes"],
     ["hevc.ts", "an HEVC stream without an index"],
+    ["refresh.mp4", "keyframes that are not whole pictures"],
   ])("%s: %s never shift a single pick", (name) => {
     const path = join(dir, name);
     const whole = wholeFile(path);
@@ -154,7 +157,9 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     const even = probeVideo(join(dir, "even.mp4"));
     const [spy, said] = [join(dir, "ffprobe-spy"), join(dir, "said.json")];
     const real = process.env.HYPERFRAMES_FFPROBE_PATH;
-    writeFileSync(spy, `#!/bin/sh\n"${real ?? "ffprobe"}" "$@" | tee "${said}"\n`, { mode: 0o755 });
+    const probe = `"${real ?? "ffprobe"}" "$@"`;
+    const listing = `case "$*" in *packet=*) ${probe} | tee "${said}" ;; *) ${probe} ;; esac`;
+    writeFileSync(spy, `#!/bin/sh\n${listing}\n`, { mode: 0o755 });
     process.env.HYPERFRAMES_FFPROBE_PATH = spy;
     try {
       sameFrames(readBySeeking(even, runsOf([90]))?.frames ?? [], wholeFile(even.path), [90]);

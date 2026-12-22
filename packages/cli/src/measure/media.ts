@@ -451,17 +451,16 @@ export function readBySeeking(
   const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
   try {
-    const near = frameTimes(info.path, runs.at(-1)![1] + 1 + REORDER);
-    if (!near.seekable) return undefined;
-    const trusted = !near.whole && !near.dropped && apart(near.times, 0.6 / info.avgFps);
-    const { times, start } = trusted || near.whole ? near : frameTimes(info.path);
-    if (!trusted && (times.length !== info.frames || !apart(times, 0.1 / info.avgFps))) return;
+    const listed = trustedTimes(info, runs.at(-1)![1]);
+    if (!listed) return undefined;
+    const { times, start } = listed;
     const before = (k: number) => {
       if (k === 0) return times[0]! - 1;
       return k < times.length ? (times[k - 1]! + times[k]!) / 2 : times[k - 1]! + 1;
     };
     const parts: Frames[] = [];
     for (const [a, b] of runs) {
+      if (info.codec === "h264" && !landsOnWholePicture(info.path, before(a))) return undefined;
       const seek = ["-copyts", "-ss", String(Math.max(0, before(a) - start))];
       const inside = `between(t\\,${before(a)}\\,${before(b + 1)})`;
       const part = readSelected(info, seek, inside, b - a + 1, opts);
@@ -472,6 +471,29 @@ export function readBySeeking(
   } catch {
     return undefined; // Reading through answers instead, or fails with the reason.
   }
+}
+
+/** The clip's frame times up to frame `last` at least, or undefined where an index in them may name another frame. */
+function trustedTimes(info: VideoInfo, last: number) {
+  const near = frameTimes(info.path, last + 1 + REORDER);
+  if (!near.seekable) return undefined;
+  if (!near.whole && !near.dropped && apart(near.times, 0.6 / info.avgFps)) return near;
+  const all = near.whole ? near : frameTimes(info.path);
+  return all.times.length === info.frames && apart(all.times, 0.1 / info.avgFps) ? all : undefined;
+}
+
+/** H.264 with intra-refresh marks places to start that are P frames, built up over the frames after them. */
+function landsOnWholePicture(path: string, at: number): boolean {
+  const out = execFileSync(
+    ffprobeBin(),
+    [
+      ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
+      ...["-select_streams", "v:0", "-show_entries", "frame=pict_type", "-of", "csv=p=0"],
+      ...["-read_intervals", `${Math.max(0, at)}%+#1`, "--", path],
+    ],
+    { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  return out.toString().startsWith("I");
 }
 
 /** Hidden frames, fields and overlapping cuts put two packets at about one time, which shifts every later index. */
