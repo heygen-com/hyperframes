@@ -402,6 +402,8 @@ export async function flushStudioPendingEdits({
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const insideEdit = callersEdit !== null;
+  const all = !onlyCurrent && !insideEdit;
+  if (all && startingEdits.size) await heldEditsStarted();
   const counted = new Map(othersPending().map(([promise, edit]) => [promise, edit.editId]));
   const active = focusedField();
   if (active) {
@@ -413,8 +415,6 @@ export async function flushStudioPendingEdits({
       for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
     }
   }
-  const all = !onlyCurrent && !insideEdit;
-  if (all && startingEdits.size) await heldEditsStarted();
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   dispatchFlush(detail);
@@ -434,7 +434,8 @@ export async function flushStudioPendingEdits({
 async function flushedWithLaterStarts(
   drained: StudioPendingEditsDrainResult,
 ): Promise<StudioPendingEditsDrainResult> {
-  if (drained.status !== "clean" || !startingEdits.size) return drained;
+  const begun = startingEdits.size + pendingEdits.size;
+  if (drained.status !== "clean" || !begun) return drained;
   const later = await flushStudioPendingEdits();
   return { ...later, editIds: [...drained.editIds, ...later.editIds] };
 }

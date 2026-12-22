@@ -242,6 +242,28 @@ it("a flush also saves a sealed nudge begun while it was saving another", async 
   expect(drained).toBe("clean");
 });
 
+// fails without the fix: the flush blurred the field first, and saving what was typed dropped the nudge.
+it("a flush saves a sealed nudge still starting and the field typed in after it", async () => {
+  const answer = heldReads();
+  const commit = vi.fn(async () => {});
+  const typed = vi.fn(async () => {});
+  mount({ commit, selection: dot });
+  const field = document.body.appendChild(document.createElement("input"));
+  field.addEventListener("blur", () => void trackedStudioEdit(typed)());
+
+  act(() => arrowRight());
+  field.focus();
+  let drained: string | null = null;
+  void flushStudioPendingEdits().then(({ status }) => (drained = status));
+  await answer(0);
+  await act(async () => void vi.advanceTimersByTime(1));
+  await settle();
+  expect(commit).toHaveBeenCalledOnce();
+  expect(typed).toHaveBeenCalledOnce();
+  expect(drained).toBe("clean");
+  field.remove();
+});
+
 it("undo's flush doesn't wait for a sealed nudge still starting", async () => {
   heldReads();
   const commit = vi.fn(async () => {});
