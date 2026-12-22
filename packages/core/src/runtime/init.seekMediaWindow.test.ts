@@ -77,7 +77,7 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
   };
 }
 
-function film(starts: number[]) {
+function film(starts: number[], extraHtml = "") {
   resetRuntimeFixtureDom();
   const meta = document.createElement("meta");
   meta.name = STUDIO_PREVIEW_MARK_META;
@@ -97,6 +97,7 @@ function film(starts: number[]) {
         ),
       )
       .join("") +
+    extraHtml +
     "</div>";
   const clips = [...document.querySelectorAll("video")].map((video) =>
     media(video, video.dataset.start === "0"),
@@ -333,7 +334,7 @@ it("keeps WebKit on its existing load path because it cannot release buffered vi
   expect(at(60).video.networkState).toBe(2);
 });
 
-function safariFilm(starts: number[]) {
+function safariFilm(starts: number[], extraHtml = "") {
   const agent =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Safari/605.1.15";
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
@@ -348,7 +349,7 @@ function safariFilm(starts: number[]) {
     Reflect.deleteProperty(proto, "requestVideoFrameCallback");
     Reflect.deleteProperty(proto, "cancelVideoFrameCallback");
   });
-  const { at } = film(starts);
+  const { at } = film(starts, extraHtml);
   return {
     loading: (start: number) => at(start).map(({ video }) => video.networkState === 2),
     paint: (start: number, mediaTime?: number) => {
@@ -417,4 +418,42 @@ it("on Safari a picture that never comes holds the next clips back for 8 s at mo
   expect(loading(1)).toEqual([false, false]);
   await vi.advanceTimersByTimeAsync(200);
   expect(loading(1)).toEqual([true, true]);
+});
+
+it("on Safari a video whose parent is not on screen holds no clip back", async () => {
+  const { loading, paint } = safariFilm(
+    [0, 23],
+    '<div data-start="20" data-duration="1" style="width:64px;height:36px">' +
+      '<video id="inner" data-start="20" data-duration="10" src="/inner.mp4" muted></video></div>',
+  );
+  paint(0);
+  void window.__player!.seek(22);
+  await vi.waitFor(() => expect(loading(23)).toEqual([true, true]));
+});
+
+it("on Safari a clip left before it painted holds no clip back", async () => {
+  const { loading } = safariFilm([0, 8]);
+  void window.__player!.seek(6.5);
+  await vi.waitFor(() => expect(loading(8)).toEqual([true, true]));
+});
+
+it("on Safari a clip shown again where it stood needs no new picture", async () => {
+  const { at, loading, paint } = safariFilm([0, 2.1]);
+  paint(0);
+  void window.__player!.seek(7.5);
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(7.5));
+  void window.__player!.seek(0.2);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(2.1)).toEqual([true, true]));
+});
+
+it("on Safari a frame that lasts longer than the wait for its second counts as the picture", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  paint(0, 3);
+  expect(loading(4)).toEqual([false, false]);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
 });
