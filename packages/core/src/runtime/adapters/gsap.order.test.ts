@@ -1,6 +1,6 @@
 import gsap from "gsap";
-import { beforeAll, describe, expect, it } from "vitest";
-import { rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { holdLandingMarks, rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
 import { stampAuthoredOrder } from "./gsapAuthoredOrder";
 import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
@@ -46,6 +46,27 @@ const range = (from: number, to: number, step = 1) =>
 
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
+
+  it("uses the cached cut even when the fromTo initializes after indexing", () => {
+    const tile = { x: 0 };
+    const real = gsap.timeline({ paused: true });
+    real.set(tile, { x: 10 }, 1);
+    real.fromTo(tile, { x: 20 }, { x: 40, duration: 1, immediateRender: false }, 1);
+    const film = producerStandIn(real);
+    const structure = { owner: film, version: "1" };
+    holdLandingMarks(film, structure)();
+    const children = vi.fn(film.getChildren!);
+    film.getChildren = children;
+    const seek = (time: number) => seekGsapTimeline(film, time, true, structure);
+    seek(1.5);
+    children.mockClear();
+    seek(1.25);
+    const scans = children.mock.calls.length;
+    children.mockClear();
+    seek(1);
+    expect(tile.x).toBe(20);
+    expect(children).toHaveBeenCalledTimes(scans);
+  });
 
   it.each([
     { last: "fromTo", x: 20 },
