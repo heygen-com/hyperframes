@@ -228,6 +228,9 @@ describe("findTextOverFace", () => {
       (await findTextOverFace([words, graphic], finder([7]))).issues.map(({ code }) => code);
     expect(await codes(card([box(400, 700, 400, 400)]))).toEqual(["graphic_over_face"]);
     expect(await codes(card([box(400, 900, 400, 20)]))).toEqual(["text_over_face"]);
+    const onSecondTake = { ...card([box(400, 700, 400, 400)]) };
+    onSecondTake.video = { ...onSecondTake.video, selector: "#second" };
+    expect(await codes(onSecondTake)).toEqual(["graphic_over_face", "text_over_face"]);
   });
 
   const finder = (faceTimes: number[]) =>

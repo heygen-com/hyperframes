@@ -232,9 +232,16 @@ export async function findTextOverFace(
       faces.get(candidate.video.file)?.get(candidate.video.mediaTime)?.boxes ?? [],
     );
   const graphics = candidates.filter(({ kind }) => kind === "graphic").flatMap(issuesOf);
-  const cards = new Set(graphics.map(({ selector, time }) => `${selector}\0${time}`));
+  const cards = new Set(
+    graphics.map(({ selector, containerSelector, time }) =>
+      [selector, containerSelector, time].join("\0"),
+    ),
+  );
   const texts = candidates
-    .filter(({ kind, card, time }) => kind === "text" && !cards.has(`${card}\0${time}`))
+    .filter(
+      ({ kind, card, video, time }) =>
+        kind === "text" && !cards.has([card, video.selector, time].join("\0")),
+    )
     .flatMap(issuesOf);
   const issues = [...graphics, ...texts];
   return {

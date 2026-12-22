@@ -414,6 +414,37 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
       expect(await graphics(panel(`background:${ring} #123`))).toHaveLength(1);
     });
 
+    const full = (id: string, style: string) =>
+      `<div id="${id}" style="position:absolute;left:0;top:0;width:640px;height:360px;z-index:1;${style}"></div>`;
+
+    it("leaves out a scene that slides or wipes in", async () => {
+      expect(await graphics(full("next", "left:320px;background:#345"))).toEqual([]);
+      const wipe = "clip-path:inset(0 0 0 50%);background:#345";
+      expect(await graphics(full("next", wipe))).toEqual([]);
+    });
+
+    it("looks through a scrim and a vignette, to a card behind or in front", async () => {
+      const scrim = "linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,0))";
+      const vignette = "radial-gradient(circle,rgba(0,0,0,0) 40%,rgba(0,0,0,.8))";
+      expect(await graphics(panel(`background:${scrim}`))).toEqual([]);
+      expect(await graphics(full("vignette", `background:${vignette}`) + panel(""))).toHaveLength(
+        1,
+      );
+      expect(await graphics(panel("background:linear-gradient(#123,#456)"))).toHaveLength(1);
+    });
+
+    it("raises no unread-video issue on a page with no text", async () => {
+      const turned = `<video id="turned" src="/opaque.webm" muted playsinline style="position:absolute;left:433px;top:200px;width:160px;height:90px;z-index:2;transform:rotate(4deg)"></video>`;
+      const issues = await audit(stage(take() + turned), 0.25);
+      expect(issues.filter(({ code }) => code === "video_alpha_unread")).toEqual([]);
+    });
+
+    it("sees a card on a take painted behind its plain wrapper", async () => {
+      const behind = `<div style="isolation:isolate"><div style="position:absolute;inset:0">${take("z-index:-1")}</div></div>`;
+      const found = await textOverVideo(stage(behind + panel("")));
+      expect(found.map(({ selector }) => selector)).toEqual(["#card"]);
+    });
+
     it("skips a blurred take, which shows no face", async () => {
       expect(await textOverVideo(stage(take("filter:blur(20px)") + panel("")))).toEqual([]);
     });
