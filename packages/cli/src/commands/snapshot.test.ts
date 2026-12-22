@@ -1042,8 +1042,16 @@ describe("extractVideoFrameToBuffer", () => {
     }
   });
 
-  it.skipIf(noProbe)("says why a frame could not be drawn, and counts it as missing", async () => {
+  it.skipIf(noProbe).each([
+    {
+      name: "says why a frame could not be drawn, and counts it as missing",
+      failsAt: 1,
+      missing: 1,
+    },
+    { name: "counts no frame as missing when only a later step fails", failsAt: 2, missing: 0 },
+  ])("$name", async ({ failsAt, missing }) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-not-drawn-"));
+    let calls = 0;
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     try {
       const made = ["-f", "lavfi", "-i", "testsrc2=d=2:r=25:s=160x90", ...encode];
@@ -1052,7 +1060,9 @@ describe("extractVideoFrameToBuffer", () => {
         ...{ url: () => "http://localhost/", once: () => {} },
         createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
         evaluate: async (_script: unknown, ...args: unknown[]) => {
-          if (args.length > 0) throw new Error("The source image cannot be decoded.");
+          if (args.length > 0 && ++calls === failsAt)
+            throw new Error("The source image cannot be decoded.");
+          if (args.length > 0) return [];
           return [
             {
               ...{ id: "v", src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
@@ -1070,7 +1080,7 @@ describe("extractVideoFrameToBuffer", () => {
       await source.paint(page, 1, [1]);
       expect(warnings.join()).toContain("The source image cannot be decoded.");
       expect(warn.mock.calls.join()).toContain("The source image cannot be decoded.");
-      expect(source.unread()).toBe(1);
+      expect(source.unread()).toBe(missing);
     } finally {
       warn.mockRestore();
       rmSync(dir, { recursive: true, force: true });
@@ -1483,6 +1493,9 @@ describe("extractVideoFrameToBuffer", () => {
   it.skipIf(noProbe)("selects frames in a TS whose timestamps start below zero", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-negative-"));
+    // The colour warning is said once per process, so another test may already have used it up.
+    vi.resetModules();
+    const { extractVideoFrameToBuffer } = await import("./snapshot.js");
     try {
       const clip = join(dir, "clip.ts");
       const quiet = ["-hide_banner", "-loglevel", "error"];

@@ -1162,9 +1162,11 @@ export async function createVideoFrameSource(opts: {
     }
 
     // Sync visibility even when empty — clears stale overlays from prior seeks
+    let undrawn = updates.length;
     try {
       if (updates.length > 0) {
         await injectVideoFramesBatch(page, updates, [], onlyIds && { reseekGpuTime: time });
+        undrawn = 0;
       }
       if (!onlyIds)
         await syncVideoFrameVisibility(
@@ -1173,7 +1175,7 @@ export async function createVideoFrameSource(opts: {
         );
     } catch (error) {
       const why = normalizeErrorMessage(error);
-      unreadVideoFrames += updates.length;
+      unreadVideoFrames += undrawn;
       warnings.push(`Video injection failed at ${time}s: ${why}`);
       for (const { src } of active)
         opts.onUnread?.(
@@ -2262,7 +2264,7 @@ export default defineCommand({
         }
         if (captured.unreadVideoFrames > 0) {
           fail(
-            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
+            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read or drawn, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
           );
         }
         if (against) {
