@@ -86,7 +86,9 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
 
   it("reports a rejected debounced flush instead of leaking an unhandled rejection", async () => {
     const error = new Error("save failed");
-    const commitMutationSafely = vi.fn().mockRejectedValue(error);
+    // As in Studio: the safe commit reports the failure and resolves, the plain one rejects.
+    const commitMutation = vi.fn().mockRejectedValue(error);
+    const commitMutationSafely = () => commitMutation().catch(() => {});
     const onFlushError = vi.fn();
     let queueEdit: (() => void) | null = null;
 
@@ -95,6 +97,7 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
         sdkSession: null,
         sdkDeps: null,
         activeCompPath: "index.html",
+        commitMutation,
         onFlushError,
       });
       queueEdit = () => ops.updateGsapProperty(selection, "tw-1", "x", 42);

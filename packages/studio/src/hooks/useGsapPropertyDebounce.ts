@@ -51,6 +51,7 @@ interface SdkPropertyDeps {
   sdkSession?: Composition | null;
   sdkDeps?: CutoverDeps | null;
   activeCompPath?: string | null;
+  commitMutation?: SafeGsapCommitMutation;
   onFlushError?: (
     error: unknown,
     selection: DomEditSelection,
@@ -101,7 +102,7 @@ export function useGsapPropertyDebounce(
       const mutation = { type: "update-property", animationId, property, value };
       const label = `Edit GSAP ${property}`;
       const save = async () => {
-        const commit = inCapturedStudioEdit(commitMutationSafely);
+        const commit = inCapturedStudioEdit(sdkRef.current?.commitMutation ?? commitMutationSafely);
         const sdkOptions = { label, coalesceKey: `gsap:${animationId}:${property}` };
         const edited = { [property]: value };
         const sdkWrite = sdkSetTween(

@@ -453,8 +453,10 @@ async function flushedWithLaterStarts(
   drained: StudioPendingEditsDrainResult,
 ): Promise<StudioPendingEditsDrainResult> {
   const begun = startingEdits.size + pendingEdits.size;
-  if (drained.status !== "clean" || !begun) return drained;
+  const unsaved = drained.status !== "clean" && !studioEditPutBack(drained.error);
+  if (unsaved || !begun) return drained;
   const later = await flushStudioPendingEdits();
+  if (later.status === "clean" && drained.status !== "clean") return drained;
   return { ...later, editIds: [...drained.editIds, ...later.editIds] };
 }
 
