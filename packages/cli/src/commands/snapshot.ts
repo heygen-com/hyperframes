@@ -152,6 +152,7 @@ import {
 } from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { pathArg } from "../utils/shellArg.js";
 
 const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
@@ -1162,21 +1163,29 @@ export async function createVideoFrameSource(opts: {
     }
 
     // Sync visibility even when empty — clears stale overlays from prior seeks
+    let undrawn = updates.length;
     try {
       if (updates.length > 0) {
         await injectVideoFramesBatch(page, updates, [], onlyIds && { reseekGpuTime: time });
+        undrawn = 0;
       }
       if (!onlyIds)
         await syncVideoFrameVisibility(
           page,
           active.map((a) => a.id),
         );
-    } catch {
-      warnings.push(`Video injection failed at ${time}s`);
+    } catch (error) {
+      const why = normalizeErrorMessage(error);
+      unreadVideoFrames += undrawn;
+      warnings.push(`Video injection failed at ${time}s: ${why}`);
       for (const { src } of active)
-        opts.onUnread?.(projectLocalFile(serveDir, src) ?? src, time, "it could not be drawn");
+        opts.onUnread?.(
+          projectLocalFile(serveDir, src) ?? src,
+          time,
+          `it could not be drawn: ${why}`,
+        );
       console.warn(
-        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot`,
+        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot: ${terminalText(why)}`,
       );
     }
   };
@@ -2161,15 +2170,19 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = terminalText(`<project>/${candidateDir}`);
+        const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
         log(
           c.dim(
-            `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+            `  Move or mount the authored file, or snapshot its directory directly, from the project folder: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
           ),
         );
       } else if (candidate) {
-        const target = terminalText(`<project>/${candidate}`);
-        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
+        const target = pathArg(`./${candidate}`) ?? "<the file>";
+        log(
+          c.dim(
+            `  Snapshot the authored file directly, from the project folder: hyperframes snapshot ${target}`,
+          ),
+        );
       }
       log("");
       if (asJson) {
@@ -2256,7 +2269,7 @@ export default defineCommand({
         }
         if (captured.unreadVideoFrames > 0) {
           fail(
-            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
+            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read or drawn, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
           );
         }
         if (against) {

@@ -27,6 +27,7 @@ import {
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
@@ -70,8 +71,9 @@ function stampTurnMarker(dir: string) {
 }
 
 /** A project of index.html "A" and notes.html "N", its history kept in a temp root, no preview running. */
-function project() {
-  const dir = tempDir("hf-history-cli-");
+function project(name = "film") {
+  const dir = join(tempDir("hf-history-cli-"), name);
+  mkdirSync(dir);
   writeFileSync(join(dir, "index.html"), "A");
   writeFileSync(join(dir, "notes.html"), "N");
   historyDeps.historyRoot = tempDir("hf-history-cli-root-");
@@ -497,8 +499,26 @@ describe("hyperframes history, one owner", () => {
     expect(files()).toEqual(["A", "N"]);
   });
 
+  // Windows refuses a line break in a folder name.
+  it.skipIf(process.platform === "win32")(
+    "undo with a conflict in a folder no command can name says where to run the choices",
+    async () => {
+      const { write, hf } = project("a\nb");
+      await hf();
+      await hf("begin", "--who", "claude", "--label", "Retitle");
+      write("index.html", "A2");
+      await hf("end");
+      write("index.html", "A3");
+
+      const refused = await hf("undo", "--who", "claude");
+      expect(refused.code).toBe(2);
+      expect(refused.out).toContain("Choose one, from the project folder:");
+      expect(refused.out).toContain("hyperframes history undo --who claude --just-this");
+    },
+  );
+
   it("undo --who of a split turn with a conflict changes nothing and offers the choices for the whole turn", async () => {
-    const { write, hf, files } = project();
+    const { dir, write, hf, files } = project();
     await hf();
     await hf("begin", "--who", "claude", "--label", "Retitle");
     write("index.html", "A2");
@@ -509,7 +529,12 @@ describe("hyperframes history, one owner", () => {
 
     const refused = await hf("undo", "--who", "claude");
     expect(refused.code).toBe(2);
-    expect(refused.out).toContain("hyperframes history undo --who claude --just-this");
+    expect(refused.out).toContain(
+      `hyperframes history undo --who claude --dir ${pathArg(dir)} --just-this`,
+    );
+    expect(refused.out).toContain(
+      `hyperframes history undo --who claude --dir ${pathArg(dir)} --back-to-before`,
+    );
     expect(files(), "no part stays undone").toEqual(["A3", "N2"]);
 
     expect((await hf("undo", "--who", "claude", "--just-this")).code).toBe(0);

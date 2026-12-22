@@ -20,6 +20,7 @@ import {
   removeRecord,
   writeRecord,
 } from "../../utils/projectRecords.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 export interface StackOutputs {
   /** Project-name prefix passed to `deploy`. Used as CloudFormation stack-name suffix. */
@@ -153,7 +154,7 @@ const sameFileOnCaseInsensitiveDisk = (a: string, b: string): boolean =>
 export function requireStack(stackName: string, cwd: string = process.cwd()): StackOutputs {
   const stack = loadStackOutputs(stackName, cwd);
   const path = stateFilePath(stackName, cwd);
-  const deploy = `Run \`hyperframes lambda deploy${stackName === DEFAULT_STACK_NAME ? "" : ` --stack-name=${stackName}`}\``;
+  const deploy = `Run \`hyperframes lambda deploy${stackName === DEFAULT_STACK_NAME ? "" : ` --stack-name=${wordArg(stackName, "<stack name>")}`}\``;
   if (typeof stack === "string") {
     printFailureLine((show) =>
       show(`[hyperframes lambda] ${path} ${stack}. ${deploy} to rewrite it.`),

@@ -12,10 +12,13 @@ import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
   HF_AUDIO_AUTOMATION_VERSION,
+  MAX_AUTOMATION_POINTS,
   parseAutomation,
+  sampleAutomationLane,
   serializeAutomation,
   shiftAutomationAttr,
   VOLUME_TARGET,
+  type HfAutomationLane,
   type HfAutomationPoint,
 } from "./audioAutomation";
 import {
@@ -28,6 +31,7 @@ import {
   type AudioFades,
 } from "./audioFade";
 import { HF_AUDIO_FX_ATTR } from "./audioFx";
+import { clampAudioGain, MAX_AUDIO_GAIN } from "./audioGain";
 import {
   escapeCssAttributeValue,
   escapeCssIdentifier,
@@ -42,6 +46,7 @@ import {
   writeClipTiming,
   type ReferenceExpression,
 } from "./compositionContract";
+import { isGsapCoreUrl } from "./gsapCdn";
 import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
 
 /** Why a split changed nothing. */
@@ -434,19 +439,59 @@ function aScriptMaySetVolume(document: Document): boolean {
   walkCompositionDescendants(document, (node) => {
     if (node.tagName.toLowerCase() !== "script") return;
     const src = node.getAttribute("src");
-    may ||= /volume/i.test(node.textContent ?? "") || (!!src && !/^(https?:)?\/\//i.test(src));
+    const ownFile = !!src && !/^(https?:)?\/\//i.test(src) && !isGsapCoreUrl(src);
+    may ||= ownFile || /volume|\bimport\b[^;"'`]*["'`][./]/i.test(node.textContent ?? "");
   });
   return may;
 }
 
-/** False where a lane would replace another: the clip's own, unreadable text, or a volume a script sets. */
+const LEVEL_STEP = 0.001;
+const MOST_HALVINGS = 12;
+
+/** `lane` capped at `loudest`, times `fade`: a stretch that bends anew is halved until straight lines fit it. */
+function fadedPoints(
+  lane: HfAutomationLane,
+  fade: HfAutomationPoint[],
+  loudest: number,
+): HfAutomationPoint[] {
+  const faded = (t: number) => sampleAutomationLane({ target: lane.target, points: fade }, t);
+  const level = (t: number) => Math.min(loudest, sampleAutomationLane(lane, t)) * faded(t);
+  const follow = (from: number, to: number, halvings: number): HfAutomationPoint[] => {
+    const line = (at: number) => level(from) + (level(to) - level(from)) * at;
+    const straight = [0.1, 0.25, 0.5, 0.75, 0.9].every(
+      (at) => Math.abs(level(from + (to - from) * at) - line(at)) <= LEVEL_STEP,
+    );
+    if (straight || halvings === 0) return [{ t: from, v: level(from) }];
+    const middle = (from + to) / 2;
+    return [...follow(from, middle, halvings - 1), ...follow(middle, to, halvings - 1)];
+  };
+  const stretch = (from: number, to: number) => {
+    const [own, next] = [from, to].map((at) => lane.points.find(({ t }) => t === at));
+    const capped = Math.max(own?.v ?? 0, next?.v ?? 0) > loudest;
+    const whole = own && next && !capped && faded(from) === faded(to);
+    return whole ? [{ ...own, v: own.v * faded(from) }] : follow(from, to, MOST_HALVINGS);
+  };
+  const times = [...new Set([...lane.points, ...fade].map(({ t }) => t))].sort((a, b) => a - b);
+  const end = times.at(-1)!;
+  return [...times.slice(1).flatMap((to, i) => stretch(times[i]!, to)), { t: end, v: level(end) }];
+}
+
+/** False where the lane would replace a volume a script sets, or can't be read or written whole. */
 function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
   if (aScriptMaySetVolume(el.ownerDocument)) return false;
   const written = el.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
   try {
     const { lanes } = written ? parseAutomation(written) : { lanes: [] };
-    if (lanes.some((lane) => lane.target === VOLUME_TARGET)) return false;
-    const next = [...lanes, { target: VOLUME_TARGET, points }];
+    // Playback caps the clip's gain times its lane before it fades.
+    const gain = clampAudioGain(Number(el.getAttribute("data-volume") ?? 1));
+    const loudest = gain > 0 ? MAX_AUDIO_GAIN / gain : Infinity;
+    const own = lanes.find((lane) => lane.target === VOLUME_TARGET && lane.points.length > 0);
+    const volume = {
+      target: VOLUME_TARGET,
+      points: own ? fadedPoints(own, points, loudest) : points,
+    };
+    if (volume.points.length > MAX_AUTOMATION_POINTS) return false;
+    const next = [...lanes.filter((lane) => lane.target !== VOLUME_TARGET), volume];
     const automation = { version: HF_AUDIO_AUTOMATION_VERSION, lanes: next };
     el.setAttribute(HF_AUDIO_AUTOMATION_ATTR, serializeAutomation(automation));
     return true;

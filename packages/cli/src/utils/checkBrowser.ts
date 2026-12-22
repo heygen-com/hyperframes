@@ -131,6 +131,7 @@ import type {
   RotationSample,
   RunAuditGrid,
   SeekClock,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 import type { ProjectDir } from "./project.js";
@@ -1383,7 +1384,7 @@ async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
   };
 }
 
-function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
+function failWhenPageDies<T extends object>(page: Page, driver: T): T {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
       reject(new Error(`The page crashed: ${normalizeErrorMessage(error)}`)),
@@ -1401,7 +1402,7 @@ function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDrive
           }
         : member,
     ]),
-  ) as unknown as CheckAuditDriver;
+  ) as T;
 }
 
 export function createPageDriver(
@@ -1475,7 +1476,11 @@ export function createPageDriver(
     collectOffPivotRotationSample: (time) => collectOffPivotRotationSample(page, time),
     ...(projectDir === undefined
       ? {}
-      : { collectTextOverVideo: (time) => collectTextOverVideo(page, time, projectDir) }),
+      : {
+          collectTextOverVideo: (time) =>
+            collectTextOverVideo(page, time, projectDir, "__hyperframesTextOverVideo"),
+          overlays: failWhenPageDies(page, overlayReader(page, projectDir)),
+        }),
     collectGeometryCandidates: (time, request) => collectGeometryCandidates(page, time, request),
     collectMotionFrame: (time, selectors, scopes) =>
       collectMotionFrame(page, time, selectors, scopes),
@@ -1677,7 +1682,7 @@ async function collectLayout(
   layout?: LayoutOptions,
 ): Promise<AnchoredLayoutIssue[]> {
   const raw = await page.evaluate(
-    (options: { time: number; tolerance: number; proseCoverageFloor?: number }) => {
+    (options: { time: number; tolerance: number } & LayoutOptions) => {
       const audit = Reflect.get(window, "__hyperframesLayoutAudit");
       if (typeof audit !== "function") return [];
       const result = Reflect.apply(audit, window, [options]);
@@ -1686,6 +1691,7 @@ async function collectLayout(
     {
       time,
       tolerance,
+      ...(layout?.faces === false ? { faces: false } : {}),
       ...(typeof layout?.proseCoverageFloor === "number"
         ? { proseCoverageFloor: layout.proseCoverageFloor }
         : {}),
@@ -1927,19 +1933,35 @@ function parseRotationSample(value: unknown, time: number): RotationSample[] {
   return [{ time, selector, cx, cy, w, h, angle }];
 }
 
+function overlayReader(page: Page, projectDir: string): OverlayReader {
+  return {
+    clipEdgesIfVideo: async () =>
+      (await page.evaluate(() => document.querySelector("video") !== null))
+        ? collectClipEdges(page)
+        : [],
+    graphicsInFront: () =>
+      page.evaluate(() => {
+        const inFront = Reflect.get(window, "__hyperframesGraphicsInFront");
+        return typeof inFront === "function" ? Reflect.apply(inFront, window, []) : [];
+      }),
+    candidates: (time) => collectTextOverVideo(page, time, projectDir, "__hyperframesOverVideoNow"),
+  };
+}
+
 async function collectTextOverVideo(
   page: Page,
   time: number,
   projectDir: string,
+  collector: "__hyperframesTextOverVideo" | "__hyperframesOverVideoNow",
 ): Promise<TextOverVideoCandidate[]> {
   const raw = await page.evaluate(
-    (options: { time: number }) => {
-      const collect = Reflect.get(window, "__hyperframesTextOverVideo");
+    (options: { time: number; collector: string }) => {
+      const collect = Reflect.get(window, options.collector);
       if (typeof collect !== "function") return [];
       const result = Reflect.apply(collect, window, [options]);
       return Array.isArray(result) ? result : [];
     },
-    { time },
+    { time, collector },
   );
   return raw.flatMap((value) => parseTextOverVideo(value, time, page.url(), projectDir));
 }
@@ -1983,6 +2005,14 @@ function parsePlacedVideo(
   };
 }
 
+function parseInFront(
+  value: Record<string, unknown>,
+): Pick<TextOverVideoCandidate, "kind" | "card"> {
+  if (stringValue(value, "kind") === "graphic") return { kind: "graphic" };
+  const card = stringValue(value, "card");
+  return card ? { kind: "text", card } : { kind: "text" };
+}
+
 function parseTextOverVideo(
   value: unknown,
   time: number,
@@ -1998,7 +2028,16 @@ function parseTextOverVideo(
     ? rawWords.flatMap((word) => parseBbox(word) ?? [])
     : [];
   if (!rect || !anchor || !video || wordRects.length === 0) return [];
-  return [{ ...anchor, text: stringValue(value, "text") ?? "", rect, wordRects, video }];
+  return [
+    {
+      ...anchor,
+      ...parseInFront(value),
+      text: stringValue(value, "text") ?? "",
+      rect,
+      wordRects,
+      video,
+    },
+  ];
 }
 
 async function collectOffPivotRotationSample(page: Page, time: number): Promise<OffPivotFrame> {

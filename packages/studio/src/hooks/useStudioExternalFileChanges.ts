@@ -6,6 +6,7 @@ import {
   persistExternalConflictSnapshot,
   persistExternalFailureSnapshot,
 } from "../utils/externalConflictStorage";
+import { studioEditPutBack } from "../utils/studioPendingEdits";
 import { notifyExternalFileReload } from "./externalFileReloadBus";
 import { useExternalFileChangeCoordinator } from "./useExternalFileChangeCoordinator";
 import type { useFileManager } from "./useFileManager";
@@ -63,7 +64,10 @@ export function useStudioExternalFileChanges({
   const drainPendingChanges = useCallback(async () => {
     const source = await flushPendingSourceSave();
     if (source.status !== "clean") return source;
-    return drainPendingDomEditSaves();
+    const drained = await drainPendingDomEditSaves();
+    return drained.status === "failed" && studioEditPutBack(drained.error)
+      ? { status: "clean" as const }
+      : drained;
   }, [drainPendingDomEditSaves, flushPendingSourceSave]);
 
   const discardPendingChanges = useCallback(() => {
