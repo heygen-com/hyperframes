@@ -698,10 +698,11 @@ function fileDeclaringSelector(projectDir: string, selector: string): string {
 }
 
 function resolveMutationFile(args: MediaTreatmentCommandArgs, selector: string | undefined) {
-  const project = resolveProject(readOptionalString(args.project));
-  const fileArg =
-    readOptionalString(args.file) ??
-    (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
+  const file = readOptionalString(args.file);
+  const project = resolveProject(readOptionalString(args.project), {
+    entry: file,
+  });
+  const fileArg = file ?? (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
   const filePath = resolve(project.dir, fileArg);
   if (!isPathInside(filePath, project.dir) || !filePath.toLowerCase().endsWith(".html")) {
     throw new CliUsageError("--file must be an HTML file inside the project");
