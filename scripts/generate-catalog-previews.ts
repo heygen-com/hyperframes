@@ -408,9 +408,12 @@ function authoredEntryDuration(html: string): number | null {
   );
 }
 
+// A style rule has cssRules of its own for nested rules, so only grouping rules are opened.
 function flatRules(rules: CSSRuleList | undefined): CSSRule[] {
   return [...(rules ?? [])].flatMap((rule) =>
-    "cssRules" in rule ? flatRules((rule as CSSGroupingRule).cssRules) : [rule],
+    "cssRules" in rule && !("selectorText" in rule)
+      ? flatRules((rule as CSSGroupingRule).cssRules)
+      : [rule],
   );
 }
 
