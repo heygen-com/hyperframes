@@ -540,6 +540,17 @@ it("on Safari a video file without a picture holds no clip back", async () => {
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
 });
 
+it("on Safari a visible video whose size is not known yet still goes first", async () => {
+  const { at, loading, paint } = safariFilm([0, 4]);
+  paint(0);
+  for (const { video } of at(0))
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  void window.__player!.seek(3.5);
+  expect(at(0).map(({ video }) => video.readyState)).toEqual([1, 1]);
+  await Promise.resolve();
+  expect(loading(4)).toEqual([false, false]);
+});
+
 it("on Safari the next clip on a playing track loads once the one on screen has painted", async () => {
   const onTrack = (start: number) =>
     `<video data-start="${start}" data-duration="2" data-playback-start="1" data-track-index="7" ` +
