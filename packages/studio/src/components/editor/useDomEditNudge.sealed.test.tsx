@@ -7,7 +7,11 @@ import { installReactActEnvironment, makeSelection } from "../../hooks/domSelect
 import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
 import { whileScriptWrites } from "../../player/previewReloading";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
-import { flushStudioPendingEdits, trackedStudioEdit } from "../../utils/studioPendingEdits";
+import {
+  cancelNewestStudioWaitingPress,
+  flushStudioPendingEdits,
+  trackedStudioEdit,
+} from "../../utils/studioPendingEdits";
 import { CANVAS_NUDGE_COMMIT_DEBOUNCE_MS } from "./domEditNudge";
 import type { WaitingPressState } from "./domEditOverlayGestures";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
@@ -453,6 +457,7 @@ it("starts keys the frame took during a running save on the page it leaves", asy
   const step = (totalDx: number) =>
     act(() =>
       frameNudge.current({
+        revision: 1,
         handles: ["e1"],
         totalDx,
         totalDy: 0,
@@ -492,4 +497,87 @@ it("asks the frame again when a save began while it answered", async () => {
   await answer(1);
   await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
   expect(commit).toHaveBeenCalledOnce();
+});
+
+// fails without the fix: the refused nudge settled as saved, so an export went on without it.
+it("a flush says a refused nudge failed, and a later one is clean again", async () => {
+  const answer = heldReads();
+  const refusal = new Error("disk full");
+  const commit = vi.fn(async () => {});
+  commit.mockRejectedValueOnce(refusal);
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  await answer(0);
+  let drained: unknown;
+  await act(async () => void (drained = await flushStudioPendingEdits()));
+  expect(drained).toMatchObject({ status: "failed", error: refusal });
+  await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "clean" });
+});
+
+describe("arrow keys that wait for a running save", () => {
+  const waiting = async (props: Partial<React.ComponentProps<typeof Harness>> = {}) => {
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    mount({ commit, selection: dot, ...props });
+    act(() => arrowRight());
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    const finish = async () => {
+      await land();
+      await frames();
+      if (askShownGestureStarts.mock.calls.length) await answer(0);
+      await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    };
+    return { commit, finish };
+  };
+  const movedBy = (x: number) =>
+    [expect.objectContaining({ handle: "e1" }), { x, y: 0 }, { plainTranslate: false }] as const;
+
+  // fails without the fix: any edit that saved meanwhile dropped the keys.
+  it("still move the element when another edit saves meanwhile", async () => {
+    const { commit, finish } = await waiting();
+    await act(async () => void trackedStudioEdit(async () => {})());
+    await finish();
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+  });
+
+  // fails without the fix: selecting something else dropped the keys.
+  it("move the element they were pressed for when another one is selected meanwhile", async () => {
+    const { commit, finish } = await waiting();
+    mount({ commit, selection: sealed("Square", "e2") });
+    await finish();
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+  });
+
+  // fails without the fix: Undo took back the edit before them, and the keys still landed.
+  it("are what Undo takes back while they wait", async () => {
+    const { commit, finish } = await waiting();
+    expect(cancelNewestStudioWaitingPress()).toBe(true);
+    expect(cancelNewestStudioWaitingPress()).toBe(false);
+    await finish();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the frame's count starts again when its keys are armed anew, and replaced the first keys.
+  it("add up when the frame starts counting again", async () => {
+    const frameNudge = { current: (_: RuntimeNudgeStep) => {} };
+    const { commit, finish } = await waiting({ frameNudge });
+    const step = (revision: number, totalDx: number) =>
+      act(() =>
+        frameNudge.current({
+          revision,
+          handles: ["e1"],
+          totalDx,
+          totalDy: 0,
+          drafts: {},
+          baseGsap: { e1: { x: 5, y: 0 } },
+        }),
+      );
+    step(1, 1);
+    step(1, 2);
+    step(2, 1);
+    await finish();
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(4));
+  });
 });
