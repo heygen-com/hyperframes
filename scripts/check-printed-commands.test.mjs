@@ -55,6 +55,11 @@ it("does not take a helper's result in double quotes, in one branch, or under a 
   assert.deepEqual(values("const p = d; const at = ` in ${p}`; say(`hyperframes history${at}`)"), [
     "at",
   ]);
+  assert.deepEqual(values("const a = b; const b = a; say(`hyperframes lint ${a}`)"), ["a"]);
+  assert.deepEqual(
+    values('const p = pathArg(d); const at = `"${p}"`; say(`hyperframes lint ${at}`)'),
+    ["at"],
+  );
   const twoFunctions =
     "function a(dir) { const shown = shellArg(dir); return `hyperframes lint ${shown}`; }" +
     "function b(shown) { return `hyperframes lint ${shown}`; }";

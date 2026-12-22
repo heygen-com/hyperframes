@@ -162,12 +162,17 @@ function declarationOf(name, from) {
   }
 }
 
-function holdsHelperResult(value) {
+const endsInQuote = (one) => typeof one === "string" && /["']$/.test(one);
+
+function holdsHelperResult(value, seen = new Set()) {
   const made = ts.isIdentifier(value) && declarationOf(value.text, value);
-  if (!made || !ts.isIdentifier(made.name) || !made.initializer) return false;
+  if (!made || !ts.isIdentifier(made.name) || !made.initializer || seen.has(made)) return false;
   if (!(made.parent.flags & ts.NodeFlags.Const)) return false;
+  seen.add(made);
   return pieces(made.initializer).every(
-    (one) => typeof one === "string" || isHelperCall(one) || holdsHelperResult(one),
+    (one, i, all) =>
+      typeof one === "string" ||
+      (!endsInQuote(all[i - 1]) && (isHelperCall(one) || holdsHelperResult(one, seen))),
   );
 }
 

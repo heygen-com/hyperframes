@@ -223,7 +223,7 @@ function conflictText(
   again: string,
   dir: string | undefined,
 ): string {
-  const shown = dir === undefined ? "" : pathArg(dir);
+  const shown = dir ? pathArg(dir) : "";
   const at = shown ? ` --dir ${shown}` : "";
   return [
     `${files.join(", ")} changed since "${entry.label}". Newer entries:`,
