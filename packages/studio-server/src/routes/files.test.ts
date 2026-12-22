@@ -3195,35 +3195,43 @@ window.__timelines["main"] = tl;
         },
       );
 
+      const named = (id: string, script: string) =>
+        script.replace("<script>", `<script>var ID = "${id}"; `);
+      const listed = (script: string, id: string) =>
+        script.replace(/window\.__timelines.* = (\w+);/, `window.__timelines = { "${id}": $1 };`);
+      const timed = [
+        'tA.to("#card", { duration: 0.5 }, 22.5)',
+        'tB.to("#card", { duration: 0.5 }, 2.25)',
+      ];
+      const inFilm = ['tA.to("#card", { duration: 0.5 }, 22.5)'];
+
       it.each([
-        ["a key in a variable", own("[ID]")],
+        ["a key in a variable", named("intro", own("[ID]"))],
         ["a key set only once", own(".intro").replace(" = tB;</script>", " ??= tB;</script>")],
-        ["an object", own("").replace("= tB;</script>", "= { intro: tB };</script>")],
+        ["an object", listed(own(".x"), "intro")],
+        [
+          "Object.assign",
+          own(".x").replace(/window.*;/, "Object.assign(window.__timelines, { intro: tB });"),
+        ],
       ])(
         "keeps the scene's times in a script beside it, registered with %s",
         async (_how, script) => {
-          expect((await retimeIn(page(scene + script + film), trimCard))?.sort()).toEqual([
-            'tA.to("#card", { duration: 0.5 }, 22.5)',
-            'tB.to("#card", { duration: 0.5 }, 2.25)',
-          ]);
+          expect((await retimeIn(page(scene + script + film), trimCard))?.sort()).toEqual(timed);
         },
       );
 
       it.each([
-        ["after", after],
-        ["before", before],
-      ])(
-        "reads the film's script as the film's with an unread key, %s a scene's own",
-        async (_at, join) => {
-          const unread = film.replace('["main"]', "[ID]");
-          expect(
-            (await retimeIn(page(scene + join(own('["intro"]'), unread)), trimCard))?.sort(),
-          ).toEqual([
-            'tA.to("#card", { duration: 0.5 }, 22.5)',
-            'tB.to("#card", { duration: 0.5 }, 2.25)',
-          ]);
-        },
-      );
+        ["a key in a variable", named("main", film.replace('["main"]', "[ID]"))],
+        ["an object", listed(film, "main")],
+        ["a key nobody can read", film.replace('["main"]', "[ID]")],
+        [
+          "a key set twice",
+          named("intro", film.replace('["main"]', "[ID]")).replace("; ", '; ID = "main"; '),
+        ],
+        ["a key made of parts", film.replace('["main"]', "[`${ID}`]")],
+      ])("keeps the film's times in its only script, registered with %s", async (_how, script) => {
+        expect(await retimeIn(page(scene + script), trimCard)).toEqual(inFilm);
+      });
 
       it("keeps a trim's own times in a script that registers the film and the scene", async () => {
         const both = own('["intro"]').replace(

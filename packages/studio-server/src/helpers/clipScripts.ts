@@ -1,6 +1,5 @@
 import { createRuntimeStartTimeResolver } from "@hyperframes/core/runtime/start-resolver";
 import { clipQueryRoot } from "@hyperframes/parsers/gsap-writer-acorn";
-import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
 import { findPageCompositionRoot } from "@hyperframes/parsers/sub-composition-validity";
 import { escapeCssAttrValue } from "./sourceMutation.js";
 
@@ -22,9 +21,28 @@ const byHfId = (hfId: string) => `[data-hf-id="${escapeCssAttrValue(hfId)}"]`;
 
 const rootsOf = (document: Document) => [document, ...document.querySelectorAll("template")];
 
-const REGISTERS = /__timelines(?:\.(\w+)|\[\s*["'`]([^"'`]+)["'`]\s*\])\s*(?:\?\?|\|\|)?=(?!=)/g;
-const registeredIds = (script: Element) =>
-  new Set(Array.from((script.textContent ?? "").matchAll(REGISTERS), ([, dot, key]) => dot ?? key));
+const REGISTERS =
+  /__timelines(?:\.(\w+)|\[\s*(?:["'`]([^"'`$]+)["'`]|([\w$]+))\s*\])\s*(?:\?\?|\|\|)?=(?!=)/g;
+const REGISTERS_OBJECT = /__timelines\s*(?:=|,)\s*\{([^{}]*)\}/g;
+const OBJECT_KEY = /(?:^|,)\s*["']?([\w-]+)["']?\s*:/g;
+
+function textSetOnce(name: string, code: string): string | undefined {
+  const sets = `(?<![\\w$.])${name.replaceAll("$", "\\$")}\\s*[+?|&]*=(?![=>])`;
+  const [, first, ...more] = code.split(new RegExp(sets));
+  return more.length > 0 ? undefined : /^\s*["'`]([^"'`$]+)["'`]/.exec(first ?? "")?.[1];
+}
+
+function registeredIds(script: Element): Set<string> {
+  const code = script.textContent ?? "";
+  const single = Array.from(
+    code.matchAll(REGISTERS),
+    ([, dot, key, name]) => dot ?? key ?? textSetOnce(name!, code),
+  );
+  const listed = Array.from(code.matchAll(REGISTERS_OBJECT), ([, keys]) =>
+    Array.from(keys!.matchAll(OBJECT_KEY), ([, key]) => key),
+  );
+  return new Set([...single, ...listed.flat()].filter((id) => id !== undefined));
+}
 
 /** The scene a script's timeline is registered for, wherever its tag sits, else the one around the tag. */
 function scriptScene(script: Element): Element | null {
@@ -92,24 +110,10 @@ export function clipRetimesByScript(document: Document) {
 
   const factsOf = cached((script: Element) => {
     const scene = scriptScene(script) ?? film;
-    const ids = registeredIds(script).size;
-    const keyIsUnread = ids === 0 && scene === film && script.textContent?.includes("__timelines");
     // With several timelines registered, which one an animation is on is not known here.
-    const countsFrom = ids > 1 ? null : scene;
-    return { scene, keyIsUnread, countsFrom, root: [scriptQueryRoot(script)] };
+    const countsFrom = registeredIds(script).size > 1 ? null : scene;
+    return { scene, countsFrom, root: [scriptQueryRoot(script)] };
   });
-
-  const hasOwnScript = cached((scene: Element | null) =>
-    matchesIn(roots, "script:not([src])").some(
-      (script) => scriptScene(script) === scene && findTimelineScript([script]),
-    ),
-  );
-
-  /** An unread key can be the clip's scene's, unless that scene has a script of its own. */
-  const countsFromFor = (script: Element, clip: Element): Element | null => {
-    const { keyIsUnread, countsFrom } = factsOf(script);
-    return keyIsUnread && !hasOwnScript(sceneOf(clip)) ? null : countsFrom;
-  };
 
   const clipOf = cached(
     ({ targetSelector, hfId }: ClipRetime): Element | undefined =>
@@ -129,14 +133,12 @@ export function clipRetimesByScript(document: Document) {
   return <T extends ClipRetime>(retime: T, script: Element): T | null => {
     const { targetSelector: name } = retime;
     if (!name) return retime;
-    const { scene } = factsOf(script);
+    const { scene, countsFrom } = factsOf(script);
     if (scenes.length < 2) return ifValidSelector(() => scene?.closest(name)) ? null : retime;
     const clip = clipOf(retime);
     if (!clip) return retime;
     if (scene && clip.contains(scene)) return null;
     const targetSelector = nameFor(script, name, clip);
-    return targetSelector
-      ? inTimeOf(countsFromFor(script, clip), { ...retime, targetSelector }, clip)
-      : null;
+    return targetSelector ? inTimeOf(countsFrom, { ...retime, targetSelector }, clip) : null;
   };
 }
