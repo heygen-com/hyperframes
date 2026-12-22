@@ -571,6 +571,28 @@ describe("__hfSwapScenes", () => {
     expect(p.textContent).toBe("Hel");
   });
 
+  it("loads a swapped-in scene's clips though the old ones were still loading", async () => {
+    quietMedia();
+    const { root } = trackingRoot();
+    const clips = (take: string) =>
+      [1, 2, 3].map(
+        (n) => `<video title="${take}" src="${n}.mp4" data-start="0" data-duration="2"></video>`,
+      );
+    const preloads = () =>
+      Array.from(sceneHost("a").querySelectorAll("video"), (v) => v.getAttribute("preload"));
+    boot(
+      [{ ...A1, body: clips("one").join("") }, B],
+      root,
+      (head) => `<meta name="${STUDIO_PREVIEW_MARK_META}">${head}`,
+    );
+    await tick();
+    expect(preloads()).toEqual(["metadata", "metadata", "metadata"]);
+    await window.__hfSwapScenes!(preview([{ ...A2, body: clips("two").join("") }, B]).html);
+    await tick();
+    expect(sceneHost("a").querySelector("video")!.title).toBe("two");
+    expect(preloads()).toEqual(["metadata", "metadata", "metadata"]);
+  });
+
   it("keeps the same video element through an edit beside it", async () => {
     const { root } = trackingRoot();
     quietMedia();

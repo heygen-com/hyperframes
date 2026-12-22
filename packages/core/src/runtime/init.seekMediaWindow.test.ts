@@ -68,6 +68,10 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
       ready = 1;
       video.dispatchEvent(new Event("loadedmetadata"));
     },
+    endDownload: () => {
+      network = 1;
+      video.dispatchEvent(new Event("suspend"));
+    },
     land: () => {
       if (ready === 0) return;
       ready = 4;
@@ -556,6 +560,23 @@ it("on Safari a scene's video left before it painted holds no clip back", async 
   await vi.waitFor(() => expect(loading(6)).toContain(true));
 });
 
+it("on Safari a later clip keeps its place in the line until its download ends", async () => {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  expect(loading(1.5)).toEqual([true, false]);
+  for (const clip of at(1)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+  at(1)[0]!.endDownload();
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, true]);
+});
+
 it("on Safari a video file without a picture holds no clip back", async () => {
   const { at, loading } = safariFilm([0, 4]);
   for (const { video } of at(0))
@@ -592,4 +613,126 @@ it("on Safari the next clip on a playing track loads once the one on screen has 
   paint(0);
   paint(2);
   await vi.waitFor(() => expect(loading(4)).toEqual([true]));
+});
+
+it("on Safari a far clip that a playing track asked for takes no place from a clip due sooner", async () => {
+  const onTracks = (start: number, tracks: number[]) =>
+    tracks
+      .map(
+        (track) =>
+          `<video data-start="${start}" data-duration="1" data-track-index="${track}" ` +
+          `src="/t${track}-${start}.mp4" muted></video>`,
+      )
+      .join("");
+  const { at, loading, paint } = safariFilm(
+    [0, 2.2],
+    onTracks(2, [7, 8, 9]) + onTracks(50, [7, 8, 9]),
+  );
+  paint(0);
+  window.__player!.play();
+  void window.__player!.seek(2.1, { keepPlaying: true });
+  for (const clip of at(2)) clip.finishLoad();
+  for (const clip of at(2)) clip.land();
+  paint(0);
+  paint(2);
+  await vi.waitFor(() => expect(loading(50)).toEqual([true, true, true]));
+  for (const clip of at(50)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await vi.waitFor(() => expect(loading(2.2)).toEqual([true, true]));
+});
+
+/** Two clips at 1 s and one at 1.5 s hold the three places; they can play, and Safari goes on downloading. */
+async function placesTakenBySafari() {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  for (const clip of at(1)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+  return { video: at(1)[0]!.video, loading };
+}
+
+it("on Safari a clip cut from a long take gives its place back once its own seconds are there", async () => {
+  const { video, loading } = await placesTakenBySafari();
+  let end = 3;
+  Object.defineProperty(video, "buffered", {
+    get: () => ({ length: 1, start: () => 0, end: () => end }),
+    configurable: true,
+  });
+  video.dispatchEvent(new Event("progress"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+  end = 5;
+  video.dispatchEvent(new Event("progress"));
+  await Promise.resolve();
+  expect(video.networkState).toBe(2);
+  expect(loading(1.5)).toEqual([true, true]);
+});
+
+it("on Safari a clip whose download has stalled gives its place back", async () => {
+  const { video, loading } = await placesTakenBySafari();
+  video.dispatchEvent(new Event("stalled"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, true]);
+});
+
+it("on Safari a clip that cannot play yet keeps its place though its download has stalled", async () => {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  for (const { video } of at(1)) video.dispatchEvent(new Event("stalled"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+});
+
+it("on Safari a looping clip keeps its place until its whole file is there", async () => {
+  const { video, loading } = await placesTakenBySafari();
+  video.loop = true;
+  video.dataset.duration = "5.2";
+  Object.defineProperty(video, "buffered", {
+    value: { length: 1, start: () => 0, end: () => 0.4 },
+    configurable: true,
+  });
+  video.dispatchEvent(new Event("progress"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+});
+
+it("on Safari a track's next clip takes a place once the film no longer plays towards it", async () => {
+  const onTracks = (start: number) =>
+    [7, 8, 9]
+      .map(
+        (track) =>
+          `<video data-start="${start}" data-duration="2" data-track-index="${track}" ` +
+          `src="/t${track}-${start}.mp4" muted></video>`,
+      )
+      .join("");
+  const { at, loading, paint } = safariFilm([0, 4.3], onTracks(2) + onTracks(4));
+  paint(0);
+  window.__player!.play();
+  void window.__player!.seek(2.1, { keepPlaying: true });
+  for (const clip of at(2)) clip.finishLoad();
+  for (const clip of at(2)) clip.land();
+  paint(0);
+  paint(2);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true, true]));
+  window.__player!.pause();
+  void window.__player!.seek(2.5);
+  for (const start of [0, 2]) for (const clip of at(start)) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(2.5));
+  paint(0);
+  paint(2);
+  await Promise.resolve();
+  expect(loading(4.3)).toEqual([false, false]);
+  at(4)[0]!.finishLoad();
+  at(4)[0]!.land();
+  at(4)[0]!.endDownload();
+  await vi.waitFor(() => expect(loading(4.3)).toEqual([true, false]));
 });
