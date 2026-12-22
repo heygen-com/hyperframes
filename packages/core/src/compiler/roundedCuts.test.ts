@@ -53,6 +53,16 @@ describe("a cut saved a millisecond apart", () => {
     expect(held).not.toContain('data-duration="1.433"');
   });
 
+  it("does the same when the first clip starts with the film", () => {
+    const html = scene("main", 6, video("a", 0, 2.866) + video("b", 2.867, 2.8));
+    expect(upAt(closeRoundedCuts(html), 86)).toEqual(["a"]);
+  });
+
+  it("does the same beside a title that starts exactly at the first clip's end", () => {
+    const html = scene("main", 6, cut([0, 0]) + timed("h1", "title", 2.866, 1));
+    expect(upAt(closeRoundedCuts(html), 86)).toEqual(["a"]);
+  });
+
   it("does the same over a background that stays up", () => {
     const html = scene("main", 6, video("c", 0, 6) + cut([1, 2]));
     expect(upAt(closeRoundedCuts(html), 86)).toEqual(["a"]);
@@ -80,6 +90,11 @@ describe("a cut saved a millisecond apart", () => {
     expect(windowOf(html, "b").end).toBeCloseTo(7, 9);
   });
 
+  it("holds it in a scene that writes no start of its own", () => {
+    const html = scene("main", 2.867, video("a", 0, 2.866)).replace(' data-start="0"', "");
+    expect(windowOf(closeRoundedCuts(html), "a").end).toBeCloseTo(2.867, 9);
+  });
+
   it("moves a written end along with the length", () => {
     const first = video("a", 1, 1.866).replace(" data-track", ' data-end="2.866" data-track');
     expect(closeRoundedCuts(scene("main", 6, first + video("b", 2.867, 1)))).toContain(
@@ -93,6 +108,15 @@ describe("a page that keeps its times, byte for byte", () => {
     ["a pause of one frame at 60 fps", video("a", 0, 1.017) + video("b", 1.033, 1)],
     ["an exact cut", video("a", 0, 1.5) + video("b", 1.5, 1)],
     ["an overlap", video("a", 0, 1.501) + video("b", 1.5, 1)],
+    [
+      "a clip whose next one is already up",
+      video("a", 1.4, 1.461) + video("b", 2.86, 1) + video("c", 2.868, 1),
+    ],
+    [
+      "a clip timed from the film's start",
+      video("a", 1.433, 1.433) +
+        video("b", 2.867, 1).replace("<video", '<video data-hf-media-start-basis="global"'),
+    ],
     [
       "a clip another one starts after",
       cut([0, 0]).replace("<video", '<video id="first"') +

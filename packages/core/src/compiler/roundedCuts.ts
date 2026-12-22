@@ -2,6 +2,7 @@ import { decodeAuthoredAttribute, scanHtmlOpeningTags } from "@hyperframes/parse
 import { parseStartExpression } from "@hyperframes/parsers/composition-contract";
 import { templateContent } from "@hyperframes/parsers/sub-composition-validity";
 import { parseStrictFiniteTimingNumber } from "../runtime/playbackRate";
+import { MEDIA_START_BASIS_ATTR } from "../mediaTiming";
 import { parseHTMLContent } from "./htmlDocument";
 
 // Times rounded to hundredths end up to 0.01 s apart. A pause of one frame at 60 fps, 0.0167 s, stays.
@@ -26,10 +27,14 @@ export function closeRoundedCuts(html: string): string {
   const timed = spans.flatMap((span): Timed[] => {
     const start = parseStrictFiniteTimingNumber(read(span, "data-start"));
     const duration = parseStrictFiniteTimingNumber(read(span, "data-duration"));
+    // Counted from the film's start, not its scene's, so it can't be compared with the others.
+    if (read(span, MEDIA_START_BASIS_ATTR) === "global") return [];
     return start === null || duration === null || duration <= 0 ? [] : [{ span, start, duration }];
   });
-  const anyEdge = timed.flatMap(({ start, duration }) => [start, duration]);
-  if (gapsAfter(timed, anyEdge).size === 0) return html;
+  // Any time on the page a rounding past a clip's end; most pages have none and are never parsed.
+  const times = spans.flatMap((span) => [read(span, "data-start"), read(span, "data-duration")]);
+  const edges = times.map(parseStrictFiniteTimingNumber).filter((time) => time !== null);
+  if (gapsAfter(timed, edges, SAME_TIME_SECONDS).size === 0) return html;
 
   const followed = referredNames(spans);
   const edits = picturesByScene(html, timed).flatMap(({ clips, end: sceneEnd }) => {
@@ -79,15 +84,22 @@ function spliced(html: string, edits: Edit[]): string {
   return parts.join("") + html.slice(from);
 }
 
-/** The clips that end a rounding short of the next edge, each with that edge. */
-function gapsAfter(clips: readonly Timed[], edges: readonly number[]): Map<Timed, number> {
+/**
+ * The clips that end a rounding short of the next edge, each with that edge. Edges count from `from` past the end: by
+ * default one just before it does too, as the next clip is up by then and holding this one could cover it.
+ */
+function gapsAfter(
+  clips: readonly Timed[],
+  edges: readonly number[],
+  from = -LONGEST_ROUNDING_SECONDS,
+): Map<Timed, number> {
   const gaps = new Map<Timed, number>();
   const sorted = [...edges].sort((a, b) => a - b);
   const endOf = ({ start, duration }: Timed) => start + duration;
   let i = 0;
   for (const clip of [...clips].sort((a, b) => endOf(a) - endOf(b))) {
     const end = endOf(clip);
-    while (i < sorted.length && sorted[i]! < end - SAME_TIME_SECONDS) i++;
+    while (i < sorted.length && sorted[i]! <= end + from) i++;
     const gap = (sorted[i] ?? Number.POSITIVE_INFINITY) - end;
     if (gap > SAME_TIME_SECONDS && gap < LONGEST_ROUNDING_SECONDS) gaps.set(clip, sorted[i]!);
   }
@@ -121,7 +133,8 @@ function picturesByScene(html: string, timed: readonly Timed[]): { clips: Timed[
   const scenes = new Map<Element | null, { clips: Timed[]; end: number }>();
   for (const [element, clip] of pictures) {
     const root = element.parentElement?.closest("[data-composition-id]") ?? null;
-    const end = (root && pictures.get(root)?.duration) ?? Number.POSITIVE_INFINITY;
+    const length = parseStrictFiniteTimingNumber(root?.getAttribute("data-duration"));
+    const end = length ?? Number.POSITIVE_INFINITY;
     const scene = scenes.get(root) ?? { clips: [], end };
     scene.clips.push(clip);
     scenes.set(root, scene);
