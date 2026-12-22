@@ -65,6 +65,7 @@ export interface FrameCheckOptions {
 export interface LayoutOptions {
   /** Prose `text_occluded` coveredFraction floor (0–1; default 0.15); atomic labels still flag at any hit. */
   proseCoverageFloor?: number;
+  faces?: boolean;
 }
 
 export type CheckSeverity = "error" | "warning" | "info";
@@ -213,7 +214,7 @@ export interface TextOverVideoCandidate extends CheckAnchor {
 
 export interface OverlayReader {
   clipEdgesIfVideo(): Promise<number[]>;
-  graphicInFront(): Promise<boolean>;
+  graphicsInFront(): Promise<Array<{ selector: string; middle: number }>>;
   candidates(time: number): Promise<TextOverVideoCandidate[]>;
 }
 

@@ -1682,7 +1682,7 @@ async function collectLayout(
   layout?: LayoutOptions,
 ): Promise<AnchoredLayoutIssue[]> {
   const raw = await page.evaluate(
-    (options: { time: number; tolerance: number; proseCoverageFloor?: number }) => {
+    (options: { time: number; tolerance: number } & LayoutOptions) => {
       const audit = Reflect.get(window, "__hyperframesLayoutAudit");
       if (typeof audit !== "function") return [];
       const result = Reflect.apply(audit, window, [options]);
@@ -1691,6 +1691,7 @@ async function collectLayout(
     {
       time,
       tolerance,
+      ...(layout?.faces === false ? { faces: false } : {}),
       ...(typeof layout?.proseCoverageFloor === "number"
         ? { proseCoverageFloor: layout.proseCoverageFloor }
         : {}),
@@ -1938,10 +1939,10 @@ function overlayReader(page: Page, projectDir: string): OverlayReader {
       (await page.evaluate(() => document.querySelector("video") !== null))
         ? collectClipEdges(page)
         : [],
-    graphicInFront: () =>
+    graphicsInFront: () =>
       page.evaluate(() => {
-        const inFront = Reflect.get(window, "__hyperframesGraphicOverVideo");
-        return typeof inFront === "function" && Reflect.apply(inFront, window, []) === true;
+        const inFront = Reflect.get(window, "__hyperframesGraphicsInFront");
+        return typeof inFront === "function" ? Reflect.apply(inFront, window, []) : [];
       }),
     candidates: (time) => collectTextOverVideo(page, time, projectDir, "__hyperframesOverVideoNow"),
   };

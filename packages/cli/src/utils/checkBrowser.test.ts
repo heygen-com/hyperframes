@@ -572,7 +572,7 @@ it("fails the looks between samples at once too when the page crashes", async ()
   });
   page.evaluate = vi.fn(() => new Promise<never>(() => undefined));
   const { overlays } = createPageDriver(page as never, undefined, undefined, "/project");
-  const look = overlays!.graphicInFront();
+  const look = overlays!.graphicsInFront();
   for (const handler of onError) handler(new Error("Page crashed!"));
   await expect(look).rejects.toThrow("The page crashed: Page crashed!");
 });

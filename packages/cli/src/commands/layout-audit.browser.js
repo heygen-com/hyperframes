@@ -2566,16 +2566,19 @@
     }));
   }
 
-  // Whether anything but another video is in front of part of a video, read without a decoded frame.
-  function hasGraphicOverVideo(root, rootRect) {
+  // What but another video is in front of part of a video, read without a decoded frame.
+  function graphicsInFront(root, rootRect) {
     const inFront = (video, x, y) =>
       graphicsOverVideoAt(video, x, y, ({ tagName }) => tagName !== "VIDEO");
-    return Array.from(root.querySelectorAll("video")).some((video) => {
-      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return false;
+    return Array.from(root.querySelectorAll("video")).flatMap((video) => {
+      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return [];
       const rect = onCanvasRect(video, rootRect);
-      if (!rect) return false;
+      if (!rect) return [];
       const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-      return graphicCellsOver(video, box, rootRect, 16, inFront).size > 0;
+      return [...graphicCellsOver(video, box, rootRect, 16, inFront).keys()].map((graphic) => {
+        const { top, height } = graphic.getBoundingClientRect();
+        return { selector: uniqueSelectorFor(graphic), middle: top + height / 2 };
+      });
     });
   }
 
@@ -3971,7 +3974,8 @@
       // Its own copy: what this pass cannot read is no issue of the text audit.
       const alphaFrames = videoAlphaFrames;
       videoAlphaFrames = new Map(alphaFrames);
-      overVideo = overVideoCandidates(elements, root, rootRect);
+      if (!options || options.faces !== false)
+        overVideo = overVideoCandidates(elements, root, rootRect);
       videoAlphaFrames = alphaFrames;
       issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
@@ -4025,8 +4029,8 @@
     );
   };
 
-  window.__hyperframesGraphicOverVideo = function graphicOverVideo() {
-    return typeof document.elementsFromPoint === "function" && withHitIndex(hasGraphicOverVideo);
+  window.__hyperframesGraphicsInFront = function graphicsInFrontNow() {
+    return typeof document.elementsFromPoint === "function" ? withHitIndex(graphicsInFront) : [];
   };
 
   // Reruns only the overlap detector (same threshold, no new surface) on a fine grid for the dense motion re-sampling pass.

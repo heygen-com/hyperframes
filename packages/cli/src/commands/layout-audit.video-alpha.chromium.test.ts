@@ -35,7 +35,7 @@ declare global {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): AuditIssue[];
     __hyperframesTextOverVideo(options: { time: number }): TextOverVideo[];
     __hyperframesOverVideoNow(): TextOverVideo[];
-    __hyperframesGraphicOverVideo(): boolean;
+    __hyperframesGraphicsInFront(): Array<{ selector: string; middle: number }>;
   }
 }
 
@@ -496,10 +496,10 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
 
     it("says whether a time is worth a full look", async () => {
       const worth = (body: string) =>
-        audited(stage(take() + body), 0.25, () => window.__hyperframesGraphicOverVideo());
-      expect(await worth(panel(""))).toBe(true);
-      expect(await worth("")).toBe(false);
-      expect(await worth(cutaway + panel(""))).toBe(false);
+        audited(stage(take() + body), 0.25, () => window.__hyperframesGraphicsInFront());
+      expect(await worth(panel(""))).toEqual([{ selector: "#card", middle: 180 }]);
+      expect(await worth("")).toEqual([]);
+      expect(await worth(cutaway + panel(""))).toEqual([]);
     });
 
     it("answers the same at a time the audit did not visit", async () => {

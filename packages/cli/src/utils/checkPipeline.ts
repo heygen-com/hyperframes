@@ -110,6 +110,7 @@ import type {
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  LayoutOptions,
   OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
@@ -585,7 +586,11 @@ async function collectSampleAt(
   // that render time — never a stale bbox from an earlier/later sample.
   const issuesAtTime: AnchoredLayoutIssue[] = [];
   if (sets.layout.has(time)) {
-    const layoutIssues = await driver.collectLayout(time, options.tolerance, options.layout);
+    const layoutIssues = await driver.collectLayout(
+      time,
+      options.tolerance,
+      layoutOptions(options),
+    );
     collected.layoutIssues.push(...layoutIssues);
     issuesAtTime.push(...layoutIssues);
     collected.layoutStateSignatures.push({
@@ -612,6 +617,10 @@ async function collectSampleAt(
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
   return collected;
+}
+
+function layoutOptions({ layout, faces }: CheckOptions): LayoutOptions | undefined {
+  return faces === false ? { ...layout, faces } : layout;
 }
 
 async function buildSampleSets(
@@ -1706,23 +1715,45 @@ function overlaySampleTimes(edges: number[], samples: number[], end: number): nu
   return evenlyPicked(middles, OVERLAY_PROBES_MAX);
 }
 
+/**
+ * Where a graphic is in front of a video for the first time, so a logo on screen throughout costs no look.
+ * Nor do a caption track's many graphics: more at one height than there are looks, and some already sampled.
+ */
 async function coveredTimes(
   driver: CheckAuditDriver,
   overlays: OverlayReader,
   times: number[],
+  sampled: TextOverVideoCandidate[],
 ): Promise<number[]> {
-  const covered: number[] = [];
+  const { height } = await driver.getCanvas();
+  const band = (middle: number) => Math.round((10 * middle) / height);
+  const graphics = sampled.filter(({ kind }) => kind === "graphic");
+  const seen = new Set(graphics.map(({ selector }) => selector));
+  const sampledBands = new Set(graphics.map(({ rect }) => band(rect.top + rect.height / 2)));
+  const perBand = new Map<number, number>();
+  const probes: Array<{ time: number; bands: number[] }> = [];
   for (const time of times) {
     await driver.seekGeometry(time);
-    if (await overlays.graphicInFront()) covered.push(time);
+    const fresh = (await overlays.graphicsInFront()).filter(({ selector }) => !seen.has(selector));
+    for (const { selector } of fresh) seen.add(selector);
+    const bands = fresh.map(({ middle }) => band(middle));
+    for (const each of bands) perBand.set(each, (perBand.get(each) ?? 0) + 1);
+    probes.push({ time, bands });
   }
-  return evenlyPicked(covered, OVERLAY_SAMPLES_MAX);
+  const isTrack = (each: number) =>
+    sampledBands.has(each) && (perBand.get(each) ?? 0) > OVERLAY_SAMPLES_MAX;
+  const worth = probes.filter(({ bands }) => bands.some((each) => !isTrack(each)));
+  return evenlyPicked(
+    worth.map(({ time }) => time),
+    OVERLAY_SAMPLES_MAX,
+  );
 }
 
 async function collectOverlaysBetweenSamples(
   driver: CheckAuditDriver,
   options: CheckOptions,
   grid: SampleGrid,
+  sampled: TextOverVideoCandidate[],
 ): Promise<TextOverVideoCandidate[]> {
   const { overlays } = driver;
   if (!overlays || options.faces === false || options.at?.length || options.range) return [];
@@ -1732,7 +1763,7 @@ async function collectOverlaysBetweenSamples(
     grid.duration,
   );
   const found: TextOverVideoCandidate[] = [];
-  for (const time of await coveredTimes(driver, overlays, between)) {
+  for (const time of await coveredTimes(driver, overlays, between, sampled)) {
     await driver.seek(time, false);
     found.push(...(await overlays.candidates(time)));
   }
@@ -1796,7 +1827,7 @@ async function probeSettledFinalFrameIssues(
   const settleTime = finalFrameSettleTime(grid.duration, finalTime);
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
-  const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
+  const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
   return [
     ...new Set(
       candidates
@@ -1878,7 +1909,9 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
-  collected.textOverVideo.push(...(await collectOverlaysBetweenSamples(analysing, options, grid)));
+  collected.textOverVideo.push(
+    ...(await collectOverlaysBetweenSamples(analysing, options, grid, collected.textOverVideo)),
+  );
   const overFace = await textOverFace(
     collected,
     options.faces !== false,

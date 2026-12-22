@@ -116,7 +116,12 @@ describe("text_over_face in the check grid", () => {
   });
 
   describe("a card on screen between two samples", () => {
-    const run = (options: Partial<typeof OPTIONS>, clips: number[]) => {
+    const run = (
+      options: Partial<typeof OPTIONS>,
+      clips: number[],
+      inFront = (time: number) => (time < 5 ? [`#card-${time}`] : []),
+      sampled: string[] = [],
+    ) => {
       const seen: number[] = [];
       const probed: number[] = [];
       const card = (time: number): TextOverVideoCandidate => ({
@@ -130,11 +135,22 @@ describe("text_over_face in the check grid", () => {
       );
       const result = runAuditGrid(
         driver({
-          collectTextOverVideo: async () => [],
+          collectTextOverVideo: async (time) =>
+            sampled.map((selector) => ({
+              ...card(time),
+              selector,
+              rect: selector.startsWith("#pill")
+                ? { ...card(0).rect, top: 1800, height: 0 }
+                : card(0).rect,
+            })),
           seekGeometry: async (time) => void probed.push(time),
           overlays: {
             clipEdgesIfVideo: async () => clips,
-            graphicInFront: async () => (probed.at(-1) ?? 0) < 5,
+            graphicsInFront: async () =>
+              inFront(probed.at(-1) ?? 0).map((selector) => ({
+                selector,
+                middle: selector.startsWith("#pill") ? 1800 : card(0).rect.top,
+              })),
             candidates: async (time) => {
               seen.push(time);
               return time > 2 && time < 3 ? [card(time)] : [];
@@ -160,6 +176,23 @@ describe("text_over_face in the check grid", () => {
 
     it("is looked at again when its only sample falls in its fade", async () => {
       expect((await run({}, [0, 2, 4.4, 5.4, 9])).seen).toEqual([3.2, 4.9]);
+    });
+
+    it("is looked at once, and a logo that stays on screen never takes its look", async () => {
+      const edges = Array.from({ length: 91 }, (_, index) => index / 10);
+      const cards = (time: number) => (time > 2 && time < 2.5 ? ["#logo", "#card"] : ["#logo"]);
+      const { seen } = await run({}, edges, cards, ["#logo"]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toBeCloseTo(2.05);
+    });
+
+    it("is looked at among more caption pills than there are looks", async () => {
+      const edges = Array.from({ length: 91 }, (_, index) => index / 10);
+      const pills = (time: number) =>
+        time > 2 && time < 2.1 ? [`#pill-${time}`, "#card"] : [`#pill-${time}`];
+      const { seen } = await run({}, edges, pills, ["#pill-sampled"]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toBeCloseTo(2.05);
     });
 
     it("is left alone with --no-faces, and the report says so", async () => {
