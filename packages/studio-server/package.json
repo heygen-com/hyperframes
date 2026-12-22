@@ -258,8 +258,8 @@
     "@hyperframes/parsers": "workspace:*",
     "@hyperframes/share": "workspace:*",
     "hono": "^4.13.16",
-    "linkedom": "^0.18.12",
-    "parse5": "8.0.1",
+    "linkedom": "^0.18.15",
+    "parse5": "8.1.1",
     "postcss": "^8.5.8",
     "postcss-selector-parser": "^7.1.7"
   },
