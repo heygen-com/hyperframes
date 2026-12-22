@@ -707,6 +707,11 @@ describe("extractHdrVideoFrames", () => {
       frames: [0, 2, 0, 2],
     },
     {
+      label: "a loop cut short, held past its end",
+      overrides: { end: 1, loop: true },
+      frames: [0, 1, 2, 2],
+    },
+    {
       label: "a 2x held tail",
       overrides: { end: 2, playbackRate: 2 },
       source: 2,
