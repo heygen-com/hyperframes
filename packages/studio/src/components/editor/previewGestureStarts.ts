@@ -7,6 +7,7 @@ import { findElementForSelection, type DomEditSelection } from "./domEditing";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { resolveCenterResizeScale } from "./domEditResizeLocal";
 import {
+  resolveDomEditRotationGesture,
   type WaitingPressState,
   type GestureKind,
   type ResizeHandle,
@@ -159,6 +160,27 @@ export function createPreviewGestureStarts(
         width,
         height,
       });
+    };
+  };
+
+  const drawTurnedBox = (
+    origin: OverlayRect | null,
+    grabbed: { x: number; y: number },
+  ): WaitingPressState["draw"] => {
+    if (!origin) return null;
+    const bounds = opts.overlayRef.current?.getBoundingClientRect();
+    const turn = {
+      centerX: (bounds?.left ?? 0) + origin.left + origin.width / 2,
+      centerY: (bounds?.top ?? 0) + origin.top + origin.height / 2,
+      startX: grabbed.x,
+      startY: grabbed.y,
+      actualAngle: origin.angle ?? 0,
+      snap: false,
+    };
+    return (dx, dy) => {
+      const pointer = { currentX: grabbed.x + dx, currentY: grabbed.y + dy };
+      const { angle } = resolveDomEditRotationGesture({ ...turn, ...pointer });
+      opts.setOverlayRect({ ...origin, angle });
     };
   };
 
@@ -392,6 +414,7 @@ export function createPreviewGestureStarts(
     const pressedRect = opts.overlayRectRef.current;
     let draw: WaitingPressState["draw"] = null;
     if (kind === "drag") draw = drawPressedBox(pressedRect);
+    if (kind === "rotate") draw = drawTurnedBox(pressedRect, { x: e.clientX, y: e.clientY });
     if (kind === "resize")
       draw = drawResizedBox(pressedRect, options?.resizeCorner ?? { x: e.clientX, y: e.clientY });
     return startOnShownPreview(

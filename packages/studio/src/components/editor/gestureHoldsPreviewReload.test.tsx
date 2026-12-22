@@ -508,6 +508,26 @@ describe("a press while a script write is out", () => {
     expect(drawn[1]).toBeCloseTo((saved * RECT.height) / RECT.width, 0);
   });
 
+  // fails without the fix: the outline stood still until the save had landed.
+  it("turns a waiting rotate's outline with the pointer", async () => {
+    const editor = mountEditor(false);
+    let land: () => void = () => {};
+    const write = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+    const turn = editor.overlay.querySelector('[aria-label="Rotate selection"]')!;
+    // The box's centre is (200, 150): a quarter turn goes from above it to its right.
+    pointer(turn, "pointerdown", 200, 50);
+    pointer(editor.overlay, "pointermove", 300, 150);
+    const turned = editor.box.closest<HTMLElement>('[style*="rotate("]')?.style.transform;
+    pointer(editor.overlay, "pointerup", 300, 150);
+
+    await act(async () => {
+      land();
+      await write;
+    });
+    await settle();
+    expect(turned).toBe("rotate(90deg)");
+  });
+
   it("stops waiting on a write that never lands, and runs on the page shown", async () => {
     vi.useFakeTimers({ toFake: ["requestAnimationFrame", "cancelAnimationFrame", "performance"] });
     let land: () => void = () => {};

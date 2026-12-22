@@ -4,10 +4,13 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import { installReactActEnvironment, makeSelection } from "../../hooks/domSelectionTestHarness";
+import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
+import { whileScriptWrites } from "../../player/previewReloading";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import { flushStudioPendingEdits, trackedStudioEdit } from "../../utils/studioPendingEdits";
 import { CANVAS_NUDGE_COMMIT_DEBOUNCE_MS } from "./domEditNudge";
 import type { WaitingPressState } from "./domEditOverlayGestures";
+import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
 import type { OverChannel, Shown } from "./previewGestureStartRead";
 import { useDomEditNudge } from "./useDomEditNudge";
 
@@ -38,16 +41,18 @@ function Harness({
   commit,
   selection,
   flush,
+  frameNudge,
   pressing = ref(null),
   onBlocked = () => {},
 }: {
   commit: () => Promise<unknown>;
   selection: ReturnType<typeof sealed>;
   flush?: { current: () => void };
+  frameNudge?: { current: (step: RuntimeNudgeStep) => void };
   pressing?: { current: WaitingPressState | null };
   onBlocked?: (selection: unknown, reason?: string) => void;
 }) {
-  const { flushNudge } = useDomEditNudge({
+  const { flushNudge, applyRuntimeNudge } = useDomEditNudge({
     selection,
     groupSelections: NONE,
     allowCanvasMovement: true,
@@ -67,6 +72,7 @@ function Harness({
     onGroupPathOffsetCommitRef: ref(async () => {}),
   });
   if (flush) flush.current = flushNudge;
+  if (frameNudge) frameNudge.current = applyRuntimeNudge;
   return null;
 }
 
@@ -139,9 +145,76 @@ it("moves a sealed element GSAP animates by its tween, counting the keys pressed
   );
 });
 
+/** A script save that runs until the test lands it. */
+function runningSave() {
+  let land = () => {};
+  const saved = whileScriptWrites(() => new Promise<void>((resolve) => (land = resolve)));
+  return () =>
+    act(async () => {
+      land();
+      await saved;
+    });
+}
+const frames = (ms = 100) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+
 describe.each(MODES)("%s preview", (mode) => {
   beforeEach(() => void (preview.sealed = mode === "sealed"));
   afterEach(() => void (preview.sealed = true));
+
+  const mountDot = (commit: () => Promise<unknown>) => {
+    const open = document.body.appendChild(document.createElement("div"));
+    mount({
+      commit,
+      selection: mode === "sealed" ? dot : { ...makeSelection("Dot", open), handle: "" },
+    });
+    return open;
+  };
+
+  // fails without the fix: the keys started on the page before the save, so its first keyframe was lost.
+  it("starts keys pressed during a running save on the page it leaves, in one save", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    const open = mountDot(commit);
+
+    act(() => {
+      arrowRight();
+      arrowRight();
+    });
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+    expect(askShownGestureStarts, "nothing is read of the old page").not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+
+    await land();
+    act(() => arrowRight());
+    await frames();
+    if (mode === "sealed") await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      { x: 3, y: 0 },
+      expect.anything(),
+    );
+    open.remove();
+  });
+
+  it("stops waiting on a save that never lands, and moves the layer on the page shown", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    const open = mountDot(commit);
+
+    act(() => arrowRight());
+    await frames(PRESS_WAIT_MAX_MS - 100);
+    expect(commit).not.toHaveBeenCalled();
+    expect(askShownGestureStarts).not.toHaveBeenCalled();
+    await frames(200);
+    if (mode === "sealed") await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledOnce();
+    await land();
+    open.remove();
+  });
 
   it("moves a layer by one step per arrow pressed, in one save", async () => {
     const answer = heldReads();
@@ -368,4 +441,55 @@ it("says the preview didn't answer when a sealed nudge's read never does", async
     expect.objectContaining({ handle: "e1" }),
     "The preview didn't answer, so Studio can't move this layer. Try again.",
   );
+});
+
+// fails without the fix: the frame's own arrow keys come by this second way in, which did not wait.
+it("starts keys the frame took during a running save on the page it leaves", async () => {
+  const answer = heldReads();
+  const commit = vi.fn(async () => {});
+  const frameNudge = { current: (_: RuntimeNudgeStep) => {} };
+  const land = runningSave();
+  mount({ commit, selection: dot, frameNudge });
+  const step = (totalDx: number) =>
+    act(() =>
+      frameNudge.current({
+        handles: ["e1"],
+        totalDx,
+        totalDy: 0,
+        drafts: { e1: totalDx },
+        baseGsap: { e1: { x: 5, y: 0 } },
+      }),
+    );
+
+  step(1);
+  step(2);
+  await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+  expect(askShownGestureStarts).not.toHaveBeenCalled();
+  await land();
+  await frames();
+  await answer(0);
+  await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+  expect(commit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ handle: "e1" }),
+    { x: 2, y: 0 },
+    { plainTranslate: false },
+  );
+});
+
+// fails without the fix: the answer was of the page the save's reload was replacing.
+it("asks the frame again when a save began while it answered", async () => {
+  const answer = heldReads();
+  const commit = vi.fn(async () => {});
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  const land = runningSave();
+  await answer(0);
+  await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+  expect(commit).not.toHaveBeenCalled();
+  await land();
+  await frames();
+  await answer(1);
+  await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+  expect(commit).toHaveBeenCalledOnce();
 });

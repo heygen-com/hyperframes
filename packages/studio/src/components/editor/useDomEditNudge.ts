@@ -50,6 +50,7 @@ import { selectionElementLive } from "./previewSelection";
 import { previewFrameOpaque } from "../../player/lib/previewChannel";
 import {
   askShownGestureStarts,
+  PRESS_WAIT_MAX_MS,
   shownFromRead,
   UNANSWERED,
   unansweredMoveReason,
@@ -58,6 +59,7 @@ import {
 import { checkReadAheadWithFrame, gestureStartReadAhead } from "./gestureStartReadAhead";
 import { frameDraftTranslate, noteFrameDrawnDraft, previewStandInHandle } from "./previewDrafts";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
+import { giveUpOnPreviewChange, isPreviewChanging } from "../../player/previewReloading";
 
 interface NudgeSession {
   members: ManualOffsetDragMember[];
@@ -68,8 +70,8 @@ interface NudgeSession {
   edit: ReturnType<typeof beginStudioPendingEdit>;
 }
 
-/** A burst on a sealed frame waits for the frame's gesture-start read; keys meanwhile add to `accum`. */
-interface SealedStartRead {
+/** Keys pressed before the burst can start: a sealed frame is read, a changing preview waited for. */
+interface HeldStart {
   accum: { x: number; y: number };
   dropped: boolean;
   releaseDrains: () => void;
@@ -208,6 +210,22 @@ function shouldIgnoreNudgeKey(p: UseDomEditNudgeParams, event: KeyboardEvent): b
 const handleOf = (element: HTMLElement, selection: DomEditSelection) =>
   previewStandInHandle(element) ?? selection.handle;
 
+/** Resolves once the preview has shown two frames with no save running, as a press waits, or a press would give up. */
+async function previewSettled(): Promise<void> {
+  const since = performance.now();
+  for (let shown = 0; shown < 2; shown = isPreviewChanging() ? 0 : shown + 1) {
+    if (performance.now() - since > PRESS_WAIT_MAX_MS) giveUpOnPreviewChange();
+    await new Promise(requestAnimationFrame);
+  }
+}
+
+/** What the frame drew for these keys goes with the page before the save. */
+async function leaveChangingPage(held: HeldStart): Promise<void> {
+  await previewSettled();
+  delete held.baseGsap;
+  delete held.runtimeDrafts;
+}
+
 /** The frame drew this burst before Studio read its start: GSAP members start from the pre-draw x/y. */
 function withPreDrawGsap(
   targets: NudgeTarget[],
@@ -223,7 +241,7 @@ function withPreDrawGsap(
   });
 }
 
-function joinRuntimeStep(read: SealedStartRead, step: RuntimeNudgeStep): void {
+function joinRuntimeStep(read: HeldStart, step: RuntimeNudgeStep): void {
   read.accum = { x: step.totalDx, y: step.totalDy };
   read.runtimeDrafts = step.drafts;
   read.baseGsap ??= step.baseGsap;
@@ -252,7 +270,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   applyRuntimeNudge: (step: RuntimeNudgeStep) => void;
 } {
   const sessionRef = useRef<NudgeSession | null>(null);
-  const readingRef = useRef<SealedStartRead | null>(null);
+  const readingRef = useRef<HeldStart | null>(null);
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
@@ -378,6 +396,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     repeat: boolean,
     baseGsap?: RuntimeNudgeStep["baseGsap"],
   ): NudgeSession | "refused" | null => {
+    if (isPreviewChanging()) return null;
     const p = paramsRef.current;
     const overlay = p.overlayRef.current;
     if (!overlay) return null;
@@ -390,42 +409,62 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     return beginSession({ targets, isGroup: found.isGroup }, repeat, baseGsap);
   };
 
-  // A sealed frame's stand-in has no GSAP or translate: its members start from the frame's read, as a press does.
-  const readSealedStart = (
+  const startFromFrame = (
     iframe: HTMLIFrameElement,
     found: { targets: NudgeTarget[]; isGroup: boolean },
-  ): SealedStartRead => {
+    answer: Awaited<ReturnType<typeof askShownGestureStarts>> | null,
+    held: HeldStart,
+  ) => {
+    const first = found.targets[0]?.selection;
+    if (answer === UNANSWERED && first)
+      paramsRef.current.onBlockedMoveRef.current(first, unansweredMoveReason(iframe));
+    if (!answer || answer === UNANSWERED) return;
+    const targets = found.targets.map((target, i) => ({ ...target, ...answer.shown[i] }));
+    startHeldBurst(beginSession({ targets, isGroup: found.isGroup }, false, held.baseGsap), held);
+  };
+
+  const startHeldBurst = (session: ReturnType<typeof beginSession>, held: HeldStart) => {
+    if (!session || session === "refused") return;
+    session.accum = held.accum;
+    recordRuntimeDrafts(session.members, session.accum, held.runtimeDrafts);
+    startBurst(session);
+  };
+
+  const askStarts = (iframe: HTMLIFrameElement, targets: NudgeTarget[]) => {
     const p = paramsRef.current;
-    const selections = found.targets.map((target) => target.selection);
-    const read: SealedStartRead = {
-      accum: { x: 0, y: 0 },
-      dropped: false,
-      releaseDrains: holdDrainsUntilEditStarts(),
-    };
-    void askShownGestureStarts(
+    return askShownGestureStarts(
       iframe,
       p.overlayRef.current,
       p.activeCompositionPathRef.current,
-      selections,
-    )
-      .catch(() => null)
-      .then((answer) => {
-        if (readingRef.current === read) readingRef.current = null;
-        if (!read.dropped) startFrom(answer);
-      })
-      .finally(read.releaseDrains);
-    const startFrom = (answer: Awaited<ReturnType<typeof askShownGestureStarts>> | null) => {
-      if (answer === UNANSWERED && selections[0])
-        p.onBlockedMoveRef.current(selections[0], unansweredMoveReason(iframe));
-      if (!answer || answer === UNANSWERED) return;
-      const targets = found.targets.map((target, i) => ({ ...target, ...answer.shown[i] }));
-      const session = beginSession({ targets, isGroup: found.isGroup }, false, read.baseGsap);
-      if (!session || session === "refused") return;
-      session.accum = read.accum;
-      recordRuntimeDrafts(session.members, session.accum, read.runtimeDrafts);
-      startBurst(session);
-    };
-    return read;
+      targets.map((target) => target.selection),
+    ).catch(() => null);
+  };
+
+  // A running save may be giving the element its first keyframes: the burst starts on the page it leaves. A sealed
+  // frame's stand-in has no GSAP or translate: its members start from the frame's read, as a press does.
+  const startWhenRead = async (held: HeldStart): Promise<void> => {
+    for (;;) {
+      if (isPreviewChanging()) await leaveChangingPage(held);
+      const found = held.dropped ? null : nudgeTargets();
+      if (!found) return;
+      const iframe = paramsRef.current.iframeRef.current;
+      if (!iframe || !previewFrameOpaque(iframe))
+        return startHeldBurst(beginSession(found, false), held);
+      const answer = await askStarts(iframe, found.targets);
+      if (held.dropped) return;
+      // The save's reload can begin while the frame answers: its answer is of the page being replaced.
+      if (!isPreviewChanging()) return startFromFrame(iframe, found, answer, held);
+    }
+  };
+
+  const holdStart = (accum: { x: number; y: number }): HeldStart => {
+    const held: HeldStart = { accum, dropped: false, releaseDrains: holdDrainsUntilEditStarts() };
+    readingRef.current = held;
+    void startWhenRead(held).finally(() => {
+      if (readingRef.current === held) readingRef.current = null;
+      held.releaseDrains();
+    });
+    return held;
   };
 
   const applyRuntimeNudge = useCallback((step: RuntimeNudgeStep) => {
@@ -445,21 +484,21 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const session = startFromReadAhead(iframe, found, false, step.baseGsap);
     if (session === "refused") return;
     if (session) return burst(session);
-    const read = readSealedStart(iframe, found);
-    joinRuntimeStep(read, step);
-    readingRef.current = read;
+    joinRuntimeStep(holdStart(accum), step);
   }, []);
 
   const openSession = (repeat: boolean, delta: { dx: number; dy: number }) => {
     const found = nudgeTargets();
     if (!found) return null;
+    if (isPreviewChanging()) {
+      holdStart({ x: delta.dx, y: delta.dy });
+      return "reading" as const;
+    }
     const iframe = paramsRef.current.iframeRef.current;
     if (iframe && previewFrameOpaque(iframe)) {
       const fromRead = startFromReadAhead(iframe, found, repeat);
       if (fromRead) return fromRead;
-      const read = readSealedStart(iframe, found);
-      read.accum = { x: delta.dx, y: delta.dy };
-      readingRef.current = read;
+      holdStart({ x: delta.dx, y: delta.dy });
       return "reading" as const;
     }
     return beginSession(found, repeat);
