@@ -9,6 +9,7 @@ import { resolve as resolvePath } from "node:path";
 import { c } from "../../ui/colors.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { DEFAULT_STACK_NAME, requireStack } from "./state.js";
+import { pathArg, wordArg } from "../../utils/shellArg.js";
 
 // `@hyperframes/aws-lambda` is a workspace devDependency in `packages/cli`
 // so the published CLI install stays small for users who don't deploy to
@@ -60,8 +61,10 @@ export async function runSitesCreate(args: SitesCreateArgs): Promise<void> {
   console.log(
     c.dim(
       terminalText(
-        `Render with: hyperframes lambda render ${args.projectDir} --site-id=${handle.siteId}` +
-          (args.stackName === DEFAULT_STACK_NAME ? "" : ` --stack-name=${args.stackName}`),
+        `Render with: hyperframes lambda render ${pathArg(args.projectDir) ?? "<project folder>"} --site-id=${wordArg(handle.siteId, "<site id>")}` +
+          (args.stackName === DEFAULT_STACK_NAME
+            ? ""
+            : ` --stack-name=${wordArg(args.stackName, "<stack name>")}`),
       ),
     ),
   );

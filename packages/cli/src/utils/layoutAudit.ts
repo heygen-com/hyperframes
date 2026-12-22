@@ -21,6 +21,7 @@ export type LayoutIssueCode =
   | "text_occluded"
   | "text_over_line"
   | "text_over_face"
+  | "graphic_over_face"
   | "canvas_covered"
   | "video_alpha_unread"
   | "text_not_painted"
@@ -69,7 +70,7 @@ export interface LayoutIssue {
   containerRect?: LayoutRect;
   overflow?: LayoutOverflow;
   /** 0-1. `text_occluded`: probe-grid share hit by an opaque occluder, or behind a transparent video
-   * the most covered word's share under its alpha. `text_over_face`: the share of `faceRect` covered. */
+   * the most covered word's share under its alpha. `text_over_face`, `graphic_over_face`: of `faceRect`. */
   coveredFraction?: number;
   faceRect?: { x: number; y: number; width: number; height: number };
   /** `text_occluded` only: the global window the element's own clip is on screen. */

@@ -192,3 +192,53 @@ it("a seek lets go of the parent's clock, so the picture lands where it was sent
 
   expect(window.__player!.getTime()).toBeLessThan(2);
 });
+
+// As on an iPhone: the volume stays 1 whatever is set.
+function lockedFilm() {
+  const { matches } = Element.prototype;
+  vi.spyOn(Element.prototype, "matches").mockImplementation(function (this: Element, selector) {
+    return selector === ":volume-locked" ? true : matches.call(this, selector);
+  });
+  const film = sealedFilm();
+  Object.defineProperty(film.voice, "volume", { get: () => 1, set: () => {}, configurable: true });
+  return film;
+}
+
+// fails without the fix: lifting a mute sounded a volume-0 clip at full volume until the next sync.
+it.each([
+  ["set-muted", { muted: true }, { muted: false }],
+  ["set-media-output-muted", { muted: true }, { muted: false }],
+])(
+  "a clip at volume 0 stays silent where the volume is locked when %s is lifted",
+  (action, on, off) => {
+    const { voice, playFor, control } = lockedFilm();
+    Object.defineProperty(voice, "volume", { get: () => 1, set: () => {}, configurable: true });
+    voice.matches = (selector: string) => selector === ":volume-locked";
+    voice.dataset.volume = "0";
+    control(action, on);
+    window.__player!.play();
+    playFor(0.2);
+
+    control(action, off);
+
+    expect(voice.muted).toBe(true);
+  },
+);
+
+// fails without the fix: the clip was heard at full volume from the hand-back until the next sync.
+it("a clip at volume 0 stays silent where the volume is locked when the parent lets it go", () => {
+  const { voice, playFor, control, posted } = lockedFilm();
+  window.__player!.play();
+  playFor(0.2);
+  control("set-parent-audio", { clips: [] });
+  const lists = posted.mock.calls.filter(([message]) => message?.type === "parent-copies");
+  const copy = lists.at(-1)?.[0].media[0];
+  control("set-volume", { volume: 0 });
+  playFor(0.2);
+  control("set-parent-audio", { clips: [parentCopyKey(copy)] });
+  playFor(0.2);
+
+  control("set-parent-audio", { clips: [] });
+
+  expect(voice.muted).toBe(true);
+});

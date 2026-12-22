@@ -19,6 +19,7 @@ import {
 import {
   flushStudioPendingEdits,
   hasStudioPendingEdits,
+  studioEditPutBack,
   type StudioPendingEditsDrainResult,
 } from "../utils/studioPendingEdits";
 import { trackStudioEvent } from "../utils/studioTelemetry";
@@ -99,8 +100,10 @@ export async function drainStudioSaveQueues(
   waitForDomQueue: () => Promise<DomEditSaveDrainResult>,
 ): Promise<StudioPendingEditsDrainResult | DomEditSaveDrainResult> {
   const pending = await flushPendingFields();
-  if (pending.status !== "clean") return pending;
-  return waitForDomQueue();
+  if (pending.status === "clean") return waitForDomQueue();
+  if (pending.status !== "failed" || !studioEditPutBack(pending.error)) return pending;
+  const queue = await waitForDomQueue();
+  return queue.status === "clean" ? pending : queue;
 }
 
 // fallow-ignore-next-line complexity

@@ -564,6 +564,19 @@ it("uses check --timeout for both navigation and render-ready settling, and load
   );
 });
 
+it("fails the looks between samples at once too when the page crashes", async () => {
+  const page = fakePage();
+  const onError: Array<(error: Error) => void> = [];
+  page.on = vi.fn((event: string, handler: (error: Error) => void) => {
+    if (event === "error") onError.push(handler);
+  });
+  page.evaluate = vi.fn(() => new Promise<never>(() => undefined));
+  const { overlays } = createPageDriver(page as never, undefined, undefined, "/project");
+  const look = overlays!.graphicsInFront();
+  for (const handler of onError) handler(new Error("Page crashed!"));
+  await expect(look).rejects.toThrow("The page crashed: Page crashed!");
+});
+
 it("fails at once when the page crashes, instead of waiting out the deadline", async () => {
   mountCanvasFixture(`<p id="copy" data-layout-name="copy">Hi</p>`);
   const page = fakePage();

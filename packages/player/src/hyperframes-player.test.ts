@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from "vitest";
-import { mediaElementTime } from "@hyperframes/core/runtime/media-clock";
+import { markMutedForVolume, mediaElementTime } from "@hyperframes/core/runtime/media-clock";
 import { PLAYER_FRAME_NAME } from "@hyperframes/core/studio-preview-mark";
 import { createControls, formatTime, formatSpeed } from "./controls.js";
 import { ParentAudio, type ParentAudioHost } from "./parent-audio.js";
@@ -2407,6 +2407,19 @@ describe("HyperframesPlayer volume and mute", () => {
     player.muted = false;
     expect(video.muted).toBe(false);
     expect(authoredMuted.muted).toBe(true);
+  });
+
+  // fails without the fix: unmuting the player sounded the clip at full volume until the film's next sync.
+  it("leaves a clip silent that the film muted for its volume", () => {
+    document.body.appendChild(player);
+    const { doc, video, audio } = createForeignFrameMediaDocument();
+    markMutedForVolume(video, true);
+    stubIframeContentDocument(player.iframeElement, doc);
+
+    player.muted = true;
+    player.muted = false;
+
+    expect([video.muted, audio.muted]).toEqual([true, false]);
   });
 
   it("muted property mutes iframe-realm media elements", () => {

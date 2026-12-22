@@ -2268,10 +2268,11 @@
   // frame cannot be read or mapped. A transparent cutout beneath the text is looked through to the
   // video under it; text inside the box of one above it is text_occluded's to judge, because the
   // cutout repaints its subject, face included, over the text.
-  function videoBeneathTextAt(element, x, y) {
+  function videoBeneathTextAt(element, x, y, rootRect) {
     let beneath = false;
     for (const hit of document.elementsFromPoint(x, y)) {
       if (!isForeignElement(element, hit)) {
+        if (fillsCanvas(hit, rootRect) && hidesWholly(hit)) return null;
         beneath = true;
         continue;
       }
@@ -2290,7 +2291,7 @@
 
   // The stretches of one word box in front of a video, probed in columns half a line high, so a
   // word that runs off the video or under an opaque element counts only for the part in front.
-  function wordPiecesOverVideo(element, rect, add) {
+  function wordPiecesOverVideo(element, rect, rootRect, add) {
     const columns = Math.max(
       1,
       Math.min(FACE_PROBE_MAX_COLUMNS, Math.round((2 * rect.width) / rect.height)),
@@ -2300,7 +2301,9 @@
     let run = null;
     for (let column = 0; column <= columns; column++) {
       const video =
-        column < columns ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y) : null;
+        column < columns
+          ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y, rootRect)
+          : null;
       if (run && run.video !== video) {
         add(run.video, {
           x: round(rect.left + run.from * step),
@@ -2360,7 +2363,7 @@
       else piecesByVideo.set(video, [piece]);
     };
     for (const { rects } of wordClientRects(element)) {
-      for (const rect of rects) wordPiecesOverVideo(element, rect, add);
+      for (const rect of rects) wordPiecesOverVideo(element, rect, rootRect, add);
     }
     const candidates = [];
     for (const [video, wordRects] of piecesByVideo) {
@@ -2375,6 +2378,228 @@
       });
     }
     return candidates;
+  }
+
+  // graphic_over_face: the cards and pictures painted in front of an opaque video, as the cells of a
+  // grid over what the video shows. Node measures them against the faces, as it does the words.
+  const FACE_GRID_CELLS = 48;
+  // One graphic over this much of the video is a cutaway, and hides the speaker on purpose.
+  const CUTAWAY_SHARE = 0.75;
+
+  function anyLayer(element, isEnd, test) {
+    for (let current = element; current && !isEnd(current); current = current.parentElement) {
+      if (test(getComputedStyle(current))) return true;
+    }
+    return false;
+  }
+
+  function isBlurred(video, root) {
+    return anyLayer(
+      video,
+      (layer) => layer === root,
+      ({ filter }) => (filter || "").includes("blur("),
+    );
+  }
+
+  // A blended graphic lets the video through, however solid its own colour is.
+  function isBlended(element, video) {
+    return anyLayer(
+      element,
+      (layer) => layer.contains(video),
+      ({ mixBlendMode }) => !!mixBlendMode && mixBlendMode !== "normal",
+    );
+  }
+
+  // Unlike an <img>, a CSS picture's clear parts cannot be read. Only a JPEG is known to have none.
+  function mayHaveClearParts(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (element.tagName === "IMG" || !(backgroundImage || "").includes("url(")) return false;
+    return (
+      !/\.jpe?g\b|data:image\/jpeg/i.test(backgroundImage) && colorAlpha(backgroundColor) <= 0.6
+    );
+  }
+
+  function mayCoverVideo(hit, video) {
+    const media = authoredElement(hit);
+    if (hasIgnoreFlag(hit) || media.closest("[data-layout-allow-on-face]")) return false;
+    if (media.tagName !== "VIDEO") return !mayHaveClearParts(hit);
+    // A cutout repaints the speaker, and a copy of the take over its own backdrop shows the face again.
+    return faceVideoKind(media) === "opaque" && media.currentSrc !== video.currentSrc;
+  }
+
+  function stopAlphas(layer) {
+    return (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).map(stopAlpha);
+  }
+
+  // A scrim or a vignette: every layer of its background is a gradient that fades out.
+  function isScrim(element) {
+    const { backgroundImage, backgroundColor } = getComputedStyle(element);
+    if (RASTER_TAGS.has(element.tagName) || !(backgroundImage || "").includes("gradient("))
+      return false;
+    const fades = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).some((stop) => stop <= 0.2);
+    return colorAlpha(backgroundColor) <= 0.6 && splitTopLevelCommas(backgroundImage).every(fades);
+  }
+
+  // Every graphic that hides this point of the video, the front one first.
+  function graphicsOverVideoAt(video, x, y, counts = () => true) {
+    const graphics = [];
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (authoredElement(hit) === video) return graphics;
+      if (!counts(hit) || !isOpaqueOccluder(hit, x, y, video)) continue;
+      if (hit.contains(video)) return [];
+      // A cutout repaints the speaker over whatever is beneath it.
+      const media = authoredElement(hit);
+      if (media.tagName === "VIDEO" && faceVideoKind(media) === "cutout") return graphics;
+      if (!isScrim(hit) && !isBlended(hit, video)) graphics.push(hit);
+    }
+    return [];
+  }
+
+  // The panel a chip, an icon or a photo sits on, so one card is one graphic.
+  function wholeGraphic(element, video, rootRect) {
+    let whole = element;
+    for (
+      let current = element.parentElement;
+      current && !current.contains(video);
+      current = current.parentElement
+    ) {
+      if (!hasOpaqueBackground(getComputedStyle(current)) || isScrim(current)) continue;
+      if (!fillsCanvas(current, rootRect) || hidesWholly(current)) whole = current;
+    }
+    return whole;
+  }
+
+  // A scene, also while it slides or wipes in, or a shade over the whole picture. Never a card.
+  function fillsCanvas(element, rootRect) {
+    const { width, height } = element.getBoundingClientRect();
+    const share = (width * height) / (rootRect.width * rootRect.height);
+    return element.tagName !== "CANVAS" && share >= COVER_CANVAS_SHARE;
+  }
+
+  // Whether nothing shows through anywhere, where hasOpaqueBackground asks for the strongest part.
+  function hidesWholly(element) {
+    if (element.tagName === "VIDEO") return faceVideoKind(element) !== "cutout";
+    if (RASTER_TAGS.has(element.tagName)) return true;
+    const style = getComputedStyle(element);
+    if (style.backgroundClip === "text" || hasMaskValue(style.maskImage)) return false;
+    if (style.mixBlendMode && style.mixBlendMode !== "normal") return false;
+    if (opacityChain(element) < OCCLUDING_ALPHA) return false;
+    const image = style.backgroundImage || "";
+    const solid = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).every((stop) => stop > 0.6);
+    return (
+      colorAlpha(style.backgroundColor) > 0.6 ||
+      image.includes("url(") ||
+      splitTopLevelCommas(image).some(solid)
+    );
+  }
+
+  // Each graphic in front, with the runs of cells it covers. None once a graphic at any depth is a cutaway.
+  function graphicCellsOver(
+    video,
+    box,
+    rootRect,
+    gridCells = FACE_GRID_CELLS,
+    hitsAt = graphicsOverVideoAt,
+  ) {
+    const size = Math.max(box.width, box.height) / gridCells;
+    const columns = Math.max(1, Math.round(box.width / size));
+    const rows = Math.max(1, Math.round(box.height / size));
+    const width = box.width / columns;
+    const height = box.height / rows;
+    const layers = new Map();
+    const inFront = new Map();
+    const layerOf = (hit) => {
+      const element = wholeGraphic(authoredElement(hit), video, rootRect);
+      const known = layers.get(element);
+      if (known) return known;
+      const full = fillsCanvas(element, rootRect);
+      const layer = { element, full, solid: hidesWholly(element), cells: 0 };
+      layers.set(element, layer);
+      return layer;
+    };
+    for (let row = 0; row < rows; row++) {
+      let last = null;
+      for (let column = 0; column < columns; column++) {
+        const x = box.x + (column + 0.5) * width;
+        const y = box.y + (row + 0.5) * height;
+        const hits = mayHitForeign(video, x, y) ? hitsAt(video, x, y) : [];
+        const stack = hits.map(layerOf);
+        for (const layer of new Set(stack)) layer.cells += 1;
+        const onScene = stack.some(({ full, solid }) => full && solid);
+        const front = hits.findIndex((hit, at) => !stack[at].full && mayCoverVideo(hit, video));
+        const graphic = !onScene && stack[front]?.element;
+        if (graphic && last?.graphic === graphic) last.run.width += width;
+        else if (graphic) {
+          const run = { x: box.x + column * width, y: box.y + row * height, width, height };
+          inFront.set(graphic, [...(inFront.get(graphic) ?? []), run]);
+          last = { graphic, run };
+        } else last = null;
+      }
+    }
+    const isCutaway = [...layers.values()].some(
+      ({ solid, cells }) => solid && cells >= CUTAWAY_SHARE * rows * columns,
+    );
+    return isCutaway ? new Map() : inFront;
+  }
+
+  function graphicsOverVideoCandidates(video, root, rootRect) {
+    if (!isVisibleElement(video, OCCLUDING_ALPHA) || isBlurred(video, root)) return [];
+    const placement = videoPlacement(video, rootRect);
+    if (!placement || !placement.src) return [];
+    const graphics = graphicCellsOver(video, placement.box, rootRect);
+    if (graphics.size === 0 || faceVideoKind(video) !== "opaque") return [];
+    return [...graphics].map(([element, runs]) => ({
+      ...candidateAnchor(element),
+      kind: "graphic",
+      element,
+      text: textContentFor(element, true),
+      rect: toRect(element.getBoundingClientRect()),
+      wordRects: runs.map((run) => ({
+        x: round(run.x),
+        y: round(run.y),
+        width: round(run.width),
+        height: round(run.height),
+      })),
+      video: placement,
+    }));
+  }
+
+  // What but another video is in front of part of a video, read without a decoded frame.
+  function graphicsInFront(root, rootRect) {
+    const inFront = (video, x, y) =>
+      graphicsOverVideoAt(video, x, y, ({ tagName }) => tagName !== "VIDEO");
+    return Array.from(root.querySelectorAll("video")).flatMap((video) => {
+      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return [];
+      const rect = onCanvasRect(video, rootRect);
+      if (!rect) return [];
+      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      return [...graphicCellsOver(video, box, rootRect, 16, inFront).keys()].map((graphic) => {
+        const { top, height } = graphic.getBoundingClientRect();
+        return { selector: uniqueSelectorFor(graphic), middle: top + height / 2 };
+      });
+    });
+  }
+
+  function overVideoCandidates(elements, root, rootRect) {
+    if (typeof document.elementsFromPoint !== "function") return [];
+    const videos = Array.from(root.querySelectorAll("video"));
+    const videoRects = videos.map((video) => video.getBoundingClientRect());
+    const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
+    const texts = elements
+      .filter((element) => hasOwnTextCandidate(element))
+      .flatMap((element) =>
+        textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
+          const card = graphics.find(
+            (graphic) =>
+              graphic.element.contains(element) &&
+              graphic.video.selector === candidate.video.selector,
+          );
+          return card ? { ...candidate, card: card.selector } : candidate;
+        }),
+      );
+    return [...texts, ...graphics.map(({ element: _element, ...candidate }) => candidate)];
   }
 
   // canvas_covered: an opaque element over most of the canvas with every other painted clip beneath it.
@@ -3725,10 +3950,7 @@
     const matteResults = new Map();
     videoAlphaFrames = new Map();
     faceVideoKinds = new Map();
-    const overVideo = [];
-    const videoRects = Array.from(root.querySelectorAll("video"), (video) =>
-      video.getBoundingClientRect(),
-    );
+    let overVideo = [];
 
     const restoreHits = restoreHitTesting(root);
     try {
@@ -3748,8 +3970,13 @@
         }
         const invisible = invisibleTextIssue(element, time);
         if (invisible) issues.push(invisible);
-        overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
+      // Its own copy: what this pass cannot read is no issue of the text audit.
+      const alphaFrames = videoAlphaFrames;
+      videoAlphaFrames = new Map(alphaFrames);
+      if (!options || options.faces !== false)
+        overVideo = overVideoCandidates(elements, root, rootRect);
+      videoAlphaFrames = alphaFrames;
       issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
@@ -3776,6 +4003,34 @@
   // and each video's frame is read once.
   window.__hyperframesTextOverVideo = function collectTextOverVideo(options) {
     return options && options.time === textOverVideo.time ? textOverVideo.candidates : [];
+  };
+
+  function withHitIndex(read) {
+    const root =
+      document.querySelector("[data-composition-id][data-width][data-height]") ||
+      document.querySelector("[data-composition-id]") ||
+      document.body;
+    const restoreHits = restoreHitTesting(root);
+    try {
+      hitIndex = buildHitIndex();
+      return read(root, rootRectFor(root));
+    } finally {
+      hitIndex = null;
+      restoreHits();
+    }
+  }
+
+  // The same candidates at a time the full audit does not visit.
+  window.__hyperframesOverVideoNow = function collectOverVideoNow() {
+    videoAlphaFrames = new Map();
+    faceVideoKinds = new Map();
+    return withHitIndex((root, rootRect) =>
+      overVideoCandidates(visibleElementsIn(root), root, rootRect),
+    );
+  };
+
+  window.__hyperframesGraphicsInFront = function graphicsInFrontNow() {
+    return typeof document.elementsFromPoint === "function" ? withHitIndex(graphicsInFront) : [];
   };
 
   // Reruns only the overlap detector (same threshold, no new surface) on a fine grid for the dense motion re-sampling pass.
