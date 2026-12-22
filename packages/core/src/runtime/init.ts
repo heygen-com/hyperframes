@@ -3400,10 +3400,10 @@ export function initSandboxRuntimeModular(): void {
       if (!state.tornDown) fillPrefetchSlots();
     };
     const frame = el.requestVideoFrameCallback(finish);
-    const timer = window.setTimeout(finish, LONGEST_HEAD_START_FOR_A_PICTURE_MS);
+    const timer = wallSetTimeout(finish, LONGEST_HEAD_START_FOR_A_PICTURE_MS);
     el.addEventListener("error", finish);
     turn.end = () => {
-      window.clearTimeout(timer);
+      wallClearTimeout(timer);
       el.removeEventListener("error", finish);
       el.cancelVideoFrameCallback(frame);
     };

@@ -336,15 +336,14 @@ it("keeps WebKit on its existing load path because it cannot release buffered vi
 function safariFilm(starts: number[]) {
   const agent = "Mozilla/5.0 (iPhone; CPU iPhone OS 26_5 like Mac OS X) AppleWebKit/605.1.15";
   vi.spyOn(navigator, "userAgent", "get").mockReturnValue(agent);
-  const painted = new Map<HTMLVideoElement, () => void>();
+  const waiting = new Map<HTMLVideoElement, Array<() => void>>();
   const proto = HTMLVideoElement.prototype;
   proto.requestVideoFrameCallback = function (callback) {
-    painted.set(this, () => callback(0, {} as VideoFrameCallbackMetadata));
+    const drawn = () => callback(0, {} as VideoFrameCallbackMetadata);
+    waiting.set(this, [...(waiting.get(this) ?? []), drawn]);
     return 1;
   };
-  proto.cancelVideoFrameCallback = function () {
-    painted.delete(this);
-  };
+  proto.cancelVideoFrameCallback = () => {};
   onTestFinished(() => {
     Reflect.deleteProperty(proto, "requestVideoFrameCallback");
     Reflect.deleteProperty(proto, "cancelVideoFrameCallback");
@@ -352,7 +351,13 @@ function safariFilm(starts: number[]) {
   const { at } = film(starts);
   return {
     loading: (start: number) => at(start).map(({ video }) => video.networkState === 2),
-    paint: (start: number) => at(start).forEach(({ video }) => painted.get(video)?.()),
+    paint: (start: number) => {
+      for (const { video } of at(start)) {
+        const drawn = waiting.get(video) ?? [];
+        waiting.delete(video);
+        for (const tell of drawn) tell();
+      }
+    },
     at,
   };
 }
@@ -375,10 +380,10 @@ it("on Safari a jump loads the clip it lands on first, then the next one", async
   expect(loading(57)).toEqual([true, true]);
   for (const clip of at(57)) clip.finishLoad();
   for (const clip of at(57)) clip.land();
-  await landed;
+  await Promise.resolve();
   expect(loading(60)).toEqual([false, false]);
   paint(57);
-  await Promise.resolve();
+  await landed;
   expect(loading(60)).toEqual([true, true]);
 });
 
