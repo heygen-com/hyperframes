@@ -10,7 +10,7 @@ const MAX_CLI_VERSION = 100;
 const MAX_ENV = 500;
 const MAX_EMAIL = 254;
 
-// Typed text loses paths and secrets before it leaves the machine.
+// Typed text loses local paths and web-address query strings before it leaves the machine.
 function redactTyped(value: string | undefined): string | undefined {
   return value === undefined ? undefined : redactTelemetryString(value, MAX_COMMENT);
 }

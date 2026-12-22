@@ -417,6 +417,7 @@ test("first run prints the CLI notice to stderr once and sends nothing", async (
     assert.equal(stderr.length, 1);
     assert.match(stderr[0], /Hyperframes collects usage data/);
     assert.match(stderr[0], /Nothing is sent on this first run/);
+    assert.match(stderr[0], /HYPERFRAMES_NO_TELEMETRY=1/);
     assert.equal(stdout.length, 0);
     assert.equal(parseFetchBodies(calls).length, 1);
     // notice-shown lives in the shared config (config.telemetryNoticeShown), so

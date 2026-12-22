@@ -190,6 +190,7 @@ function showTelemetryNotice() {
         "",
         "  Nothing is sent on this first run. To keep it that way:",
         "  hyperframes telemetry disable",
+        "  or set HYPERFRAMES_NO_TELEMETRY=1",
         "",
       ].join("\n"),
     );

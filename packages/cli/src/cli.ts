@@ -309,11 +309,9 @@ if (
   });
 }
 
-// The run that prints the telemetry notice reaches no network: its background checks wait to learn it is that run.
-const afterNoticeRun = async <T>(start: () => Promise<T>): Promise<T | undefined> => {
-  await telemetryReady.catch(() => {});
-  return telemetryNoticeRun ? undefined : start();
-};
+// The run that prints the telemetry notice reaches no network: imports start at once, only the calls wait.
+const mayUseNetwork = (): Promise<boolean> =>
+  telemetryReady.catch(() => {}).then(() => !telemetryNoticeRun);
 
 // `events` skips the update check too — a skill-usage beacon must not add
 // network latency or trigger a background self-upgrade on the calling skill.
@@ -346,10 +344,11 @@ if (
         _printStalePinNotice = mod.printStalePinNotice;
         const result = mod.cachedUpdateCheck();
         if (result.updateAvailable) {
-          const auto = await afterNoticeRun(() => import("./utils/autoUpdate.js")).catch(
-            () => null,
-          );
-          auto?.scheduleBackgroundInstall(result.latest, result.current);
+          const [auto, networkOk] = await Promise.all([
+            import("./utils/autoUpdate.js").catch(() => null),
+            mayUseNetwork(),
+          ]);
+          if (networkOk) auto?.scheduleBackgroundInstall(result.latest, result.current);
         }
       })
       .catch(() => {});
@@ -364,8 +363,10 @@ if (
       .catch(() => {});
 
   // The notices read the caches; a detached child refreshes them for the next run.
-  afterNoticeRun(() => import("./utils/backgroundChecks.js"))
-    .then((mod) => mod?.launchBackgroundChecks())
+  Promise.all([import("./utils/backgroundChecks.js"), mayUseNetwork()])
+    .then(([mod, networkOk]) => {
+      if (networkOk) mod.launchBackgroundChecks();
+    })
     .catch(() => {});
 }
 

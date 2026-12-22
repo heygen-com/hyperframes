@@ -3089,10 +3089,9 @@ is never a flag and never read from a project `.env`, and it goes only into
 the feedback report, not telemetry. It is not verified: treat it as a way to
 reply, not as proof of who sent the report. Text you type
 (`--comment`, `--wanted`, and the "Any details?" prompt after a render) has local
-paths and URL query strings removed, and very long unbroken strings (a pasted key,
-for example) shortened, before it is sent. The
-comment still goes to the same places as before: the usage telemetry and, for
-`--comment`, the HeyGen feedback report. In a terminal the CLI tells you it is
+paths and web-address query strings removed before it is sent. It still goes to the
+same places as before: the usage telemetry and, for `--comment` and `--wanted` (a
+catalog search miss), HeyGen's feedback endpoints. In a terminal the CLI tells you it is
 sent to HeyGen before it sends. With
 telemetry disabled it prints
 `Telemetry is disabled. Feedback not sent.` and exits cleanly.
@@ -3157,9 +3156,9 @@ still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
 Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
-reports the source `managed_sandbox` there. It is also always off in CI
+reports the source `managed_sandbox` there. The CLI is also always off in CI
 (`CI=true`, GitHub Actions and the other common CI services), reported as the
-source `ci`.
+source `ci`; `media-use` checks only `CI=true` or `CI=1`.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
