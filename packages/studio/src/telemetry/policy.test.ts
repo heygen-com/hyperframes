@@ -10,6 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const DOCUMENTED_OPT_OUT = "hyperframes-studio:telemetryDisabled";
 const LEGACY_OPT_OUT = "hf-studio-telemetry-opt-out";
 
+const inTimeZone = (timeZone: string) =>
+  vi
+    .spyOn(Intl.DateTimeFormat.prototype, "resolvedOptions")
+    .mockReturnValue({ timeZone } as Intl.ResolvedDateTimeFormatOptions);
+
 describe("browserTelemetryAllowed", () => {
   let browserTelemetryAllowed: typeof import("./policy").browserTelemetryAllowed;
 
@@ -22,11 +27,20 @@ describe("browserTelemetryAllowed", () => {
     vi.stubEnv("DEV", false);
     vi.stubEnv("VITE_HYPERFRAMES_NO_TELEMETRY", "");
     Object.defineProperty(navigator, "doNotTrack", { value: null, configurable: true });
+    inTimeZone("America/New_York");
     ({ browserTelemetryAllowed } = await import("./policy"));
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it("in a consent-region time zone sends only when a CLI with a yes launched it", () => {
+    inTimeZone("Europe/Berlin");
+    expect(browserTelemetryAllowed()).toBe(false);
+    window.__HF_CLI_TELEMETRY_DISABLED = false;
+    expect(browserTelemetryAllowed()).toBe(true);
   });
 
   it("refuses a CLI opt-out even when browser storage permits telemetry", () => {

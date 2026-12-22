@@ -211,6 +211,7 @@ function runAdd(name, { optOut = "", doNotTrack = "" } = {}) {
           HYPERFRAMES_NO_TELEMETRY: optOut,
           DO_NOT_TRACK: doNotTrack,
           TELEMETRY_CAPTURE_FILE: capture,
+          HYPERFRAMES_TELEMETRY_REGION: "other",
         },
         stdio: ["ignore", "ignore", "pipe"],
       },
@@ -407,6 +408,7 @@ function runRender(fixtureDir, { extraEnv = {}, skill } = {}) {
       env: {
         ...withoutHfEnv(withoutCiEnv(process.env)),
         TELEMETRY_CAPTURE_FILE: capture,
+        HYPERFRAMES_TELEMETRY_REGION: "other",
         ...extraEnv,
       },
       stdio: "ignore",

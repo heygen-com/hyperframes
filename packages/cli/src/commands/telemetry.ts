@@ -1,7 +1,7 @@
 import { terminalText } from "@hyperframes/core";
 import { defineCommand } from "../utils/defineCommand.js";
 import {
-  writeConfigWithResult,
+  setTelemetryChoice,
   readConfigFresh,
   CONFIG_PATH,
   STATE_PATH,
@@ -18,7 +18,12 @@ export const examples: Example[] = [
   ["Enable telemetry", "hyperframes telemetry enable"],
 ];
 
-function describeOverride(source: Exclude<TelemetryStatusSource, "config">): string {
+const CONSENT_HINT =
+  "Usage data is off in your region. Run `hyperframes telemetry enable` to share it.";
+
+function describeOverride(
+  source: Exclude<TelemetryStatusSource, "config" | "consent_required">,
+): string {
   switch (source) {
     case "HYPERFRAMES_NO_TELEMETRY":
     case "DO_NOT_TRACK":
@@ -35,11 +40,7 @@ function describeOverride(source: Exclude<TelemetryStatusSource, "config">): str
 }
 
 function setTelemetryEnabled(enabled: boolean): void {
-  // Bypass the module cache so this privacy preference starts from the latest
-  // on-disk state rather than a snapshot held by another config consumer.
-  const config = readConfigFresh();
-  config.telemetryEnabled = enabled;
-  const result = writeConfigWithResult(config);
+  const result = setTelemetryChoice(enabled);
   if (!result.ok) {
     printFailureLine(
       (show) =>
@@ -48,11 +49,11 @@ function setTelemetryEnabled(enabled: boolean): void {
     );
     failCommand();
   }
-  const effective = effectiveTelemetryStatus(enabled);
+  const effective = effectiveTelemetryStatus(readConfigFresh());
   const preference = enabled ? c.success("enabled") : c.bold("disabled");
   const noun = enabled && !effective.enabled ? "Telemetry preference" : "Telemetry";
   console.log(`\n  ${c.success("\u2713")}  ${noun} ${preference}`);
-  if (effective.source !== "config") {
+  if (effective.source !== "config" && effective.source !== "consent_required") {
     console.log(
       `  ${c.dim("Note:")} Telemetry remains disabled because ${describeOverride(effective.source)}.`,
     );
@@ -62,12 +63,14 @@ function setTelemetryEnabled(enabled: boolean): void {
 
 function runStatus(json: boolean): void {
   const config = readConfigFresh();
-  const effective = effectiveTelemetryStatus(config.telemetryEnabled);
+  const effective = effectiveTelemetryStatus(config);
+  const consentHint = effective.source === "consent_required" ? CONSENT_HINT : undefined;
   if (json) {
     console.log(
       JSON.stringify(
         {
           ...effective,
+          hint: consentHint,
           configPath: CONFIG_PATH,
           statePath: STATE_PATH,
           commandCount: config.commandCount,
@@ -82,6 +85,7 @@ function runStatus(json: boolean): void {
   console.log();
   console.log(`  ${c.dim("Status:")}     ${status}`);
   console.log(`  ${c.dim("Source:")}     ${effective.source}`);
+  if (consentHint) console.log(`  ${c.dim(consentHint)}`);
   console.log(`  ${c.dim("Config:")}     ${c.accent(terminalText(CONFIG_PATH))}`);
   // Machine-local safety state (no identity): survives a config wipe so a
   // tripped experiment circuit breaker stays tripped. Listed for transparency.

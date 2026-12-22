@@ -3113,11 +3113,15 @@ Use `telemetry status --json` to check telemetry from an agent or script. It
 returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 `enabled` reflects the effective state after environment
 and build overrides, and `source` names the setting or override that determines it.
-`--json` is supported only by `status`.
+In the EU, EEA, UK and Switzerland the source is `consent_required` until you run
+`telemetry enable`, and `hint` says so. `--json` is supported only by `status`.
 
 The first run only shows the telemetry notice and sends nothing, and it makes
 no update or skills checks either. `media-use` follows the same rule. Events start
-on the next run, unless you turned telemetry off in between. A machine that
+on the next run, unless you turned telemetry off in between. In the EU, EEA, UK and
+Switzerland, told apart by the system time zone, nothing is sent until you run
+`telemetry enable`, and the notice says so once; `HYPERFRAMES_TELEMETRY_REGION=consent`
+or `=other` sets the region yourself. [Privacy and telemetry](/privacy) has the summary. A machine that
 does not keep its settings folder between runs (a fresh container per job, for
 example) shows the notice every time and so never sends.
 
