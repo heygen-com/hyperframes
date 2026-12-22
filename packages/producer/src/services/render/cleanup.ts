@@ -1,5 +1,3 @@
-/** Error-detail construction shared by render failure paths. */
-
 import { lstatSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { freemem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
