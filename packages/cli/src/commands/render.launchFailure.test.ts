@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chromeLaunchFailure, renderFailureText } from "./render.js";
+import { chromeLaunchFailure, outOfMemoryAdvice } from "./render.js";
 
 describe("chromeLaunchFailure", () => {
   it("names a sandbox that refused Chrome, with its remediation", () => {
@@ -15,14 +15,23 @@ describe("chromeLaunchFailure", () => {
   });
 });
 
-describe("renderFailureText", () => {
-  it("shows the render's own explanation, which names the setting that helps", () => {
-    const error = "Render ran out of memory: exit 1\nUse `--low-memory-mode`";
-    expect(renderFailureText("exit 1", { error })).toBe(error);
+describe("outOfMemoryAdvice", () => {
+  const job = (error: string, memoryExhaustionDetected?: boolean) =>
+    ({
+      error,
+      errorDetails: { observability: { capture: { memoryExhaustionDetected } } },
+    }) as unknown as Parameters<typeof outOfMemoryAdvice>[0];
+
+  it("is the render's explanation when it ran out of memory", () => {
+    const advice = "Render ran out of memory: exit 1\nUse `--low-memory-mode`";
+    expect(outOfMemoryAdvice(job(advice, true))).toBe(advice);
   });
 
-  it("shows the error when the render stopped without an explanation", () => {
-    expect(renderFailureText("exit 1", undefined)).toBe("exit 1");
-    expect(renderFailureText("exit 1", {})).toBe("exit 1");
+  it("is nothing for any other failure, a cancelled render or none at all", () => {
+    expect(outOfMemoryAdvice(job("Protocol error: timed out"))).toBeUndefined();
+    expect(
+      outOfMemoryAdvice({ error: "Target closed" } as Parameters<typeof outOfMemoryAdvice>[0]),
+    ).toBeUndefined();
+    expect(outOfMemoryAdvice(undefined)).toBeUndefined();
   });
 });
