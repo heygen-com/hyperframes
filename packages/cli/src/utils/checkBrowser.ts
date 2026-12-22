@@ -1934,7 +1934,10 @@ function parseRotationSample(value: unknown, time: number): RotationSample[] {
 
 function overlayReader(page: Page, projectDir: string): OverlayReader {
   return {
-    clipEdgesIfVideo: async () => ((await page.$("video")) ? collectClipEdges(page) : []),
+    clipEdgesIfVideo: async () =>
+      (await page.evaluate(() => document.querySelector("video") !== null))
+        ? collectClipEdges(page)
+        : [],
     graphicInFront: () =>
       page.evaluate(() => {
         const inFront = Reflect.get(window, "__hyperframesGraphicOverVideo");
