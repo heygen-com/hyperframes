@@ -65,6 +65,7 @@ import {
   declareContentAddressedUrl,
   type SourceEtag,
   withSourceEtags,
+  resolveProjectRelativeSrc,
   renameWithRetry,
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
@@ -103,6 +104,7 @@ import {
   type PlanFileDigests,
   prehashPlanFiles,
 } from "../render/stages/freezePlan.js";
+import { type LinkedFileUse, linkedFileUses, MissingFileRequests } from "./linkedFiles.js";
 import {
   canonicalJsonStringify,
   type PlanDimensions,
@@ -380,6 +382,8 @@ export interface BuildLocalExecutionPlanOptions {
 
 export interface RemoteProjectFile {
   readonly url: string;
+  /** No copy of the file is stored: chunks read the parts they show from a URL, and the plan lists no whole file. */
+  readonly linked?: boolean;
   /** The strong ETag `url` must still have: every read of it sends If-Match, and a mismatch fails the plan. */
   readonly etag?: string;
   /** A file of only this video's audio, when one was stored: the audio mix reads it, not the video. */
@@ -1389,6 +1393,7 @@ async function compilePlanComposition(
     ),
   );
 
+  const missingFiles = new MissingFileRequests();
   stageStarted = Date.now();
   const compileResult = await runCompileStage({
     urlByAbsentLocalPath,
@@ -1413,6 +1418,8 @@ async function compilePlanComposition(
   logPlanStage(log, "compile", stageStarted);
   let compiled = compileResult.compiled;
   const composition = compileResult.composition;
+  // Copied here: the probe drops muted sounds from this list, and extraction drops clips past the end.
+  const declaredMedia = [...compiled.videos, ...compiled.audios].map(({ src }) => src);
   const { deviceScaleFactor } = compileResult;
   // Apply the same low-memory mode bump that renderOrchestrator does at
   // renderOrchestrator.ts:1598-1606 — compileStage does not consult
@@ -1440,6 +1447,7 @@ async function compilePlanComposition(
   // ── Probe ──
   stageStarted = Date.now();
   const probeResult = await runProbeStage({
+    onMissingFile: missingFiles.note,
     recordReferenceBackground: createReferenceBackgroundRecorder((result) =>
       Object.assign(job, result),
     ),
@@ -1483,6 +1491,7 @@ async function compilePlanComposition(
     Object.assign(
       job,
       await readPlanReferenceBackground({
+        onMissingFile: missingFiles.note,
         projectDir,
         workDir,
         cfg,
@@ -1523,6 +1532,7 @@ async function compilePlanComposition(
       });
     }
   }
+  declaredMedia.push(...composition.videos.map(({ src }) => src));
   return {
     projectDir,
     log,
@@ -1535,6 +1545,8 @@ async function compilePlanComposition(
     compiledDir,
     finalCompiledDir,
     remoteFiles,
+    missingFiles,
+    declaredMedia,
     urlByAbsentLocalPath,
     audioSidecarUrlByLocalPath,
     localPathByUrl,
@@ -1572,6 +1584,34 @@ function mixPlanAudio(c: PlanComposition, compiledDir: string) {
     abortSignal: c.abortSignal,
     assertNotAborted: c.assertNotAborted,
     log: c.log,
+  });
+}
+
+function planLinkedFileUses(
+  {
+    composition,
+    projectDir,
+    compiledDir,
+    remoteFiles,
+    missingFiles,
+    declaredMedia,
+  }: PlanComposition,
+  extracted: readonly { videoId: string }[],
+): Map<string, LinkedFileUse> {
+  const linkedPaths = remoteFiles.flatMap(([path, { linked }]) => (linked ? [path] : []));
+  if (linkedPaths.length === 0) return new Map();
+  const pathOf = (src: string) => {
+    if (/^https?:\/\//i.test(src)) return src;
+    const rel = pathInside(projectDir, resolveProjectRelativeSrc(src, projectDir, compiledDir));
+    return rel?.split(sep).join("/") ?? src;
+  };
+  return linkedFileUses({
+    linkedPaths,
+    videos: composition.videos.map(({ id, src }) => ({ id, path: pathOf(src) })),
+    extractedVideoIds: new Set(extracted.map(({ videoId }) => videoId)),
+    audioPaths: new Set(composition.audios.map(({ src }) => pathOf(src))),
+    declaredPaths: new Set(declaredMedia.map(pathOf)),
+    requested: missingFiles,
   });
 }
 
@@ -1675,6 +1715,7 @@ async function buildExecutionPlan(
   let stageStarted = Date.now();
   const extractResult = await extractPlanVideos(c, options.deferVideoExtraction);
   logPlanStage(log, "extract", stageStarted);
+  const linkedUses = planLinkedFileUses(c, extractResult.extractionResult?.extracted ?? []);
   // Skip `extractResult.frameLookup.cleanup()`: it would rm-rf each
   // video's outputDir, but in `plan()` those directories ARE the source
   // material the renames below move into `planDir/video-frames/`.
@@ -1739,11 +1780,10 @@ async function buildExecutionPlan(
   mkdirSync(join(planDir, "meta"), { recursive: true });
   writePlanRemoteFiles(
     planDir,
-    remoteFiles.map(([rel, { sha256, sizeBytes }]) => ({
-      path: `compiled/${rel}`,
-      sha256,
-      sizeBytes,
-    })),
+    remoteFiles.map(([rel, { sha256, sizeBytes }]) => {
+      const linkedUse = linkedUses.get(rel);
+      return { path: `compiled/${rel}`, sha256, sizeBytes, ...(linkedUse && { linkedUse }) };
+    }),
   );
   writeFileSync(
     join(planDir, PLAN_VIDEOS_META_RELATIVE_PATH),

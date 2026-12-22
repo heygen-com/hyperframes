@@ -637,13 +637,13 @@ function buildPlanV2Publication(
     });
   }
   const storedBlobs = new Map<string, Omit<PlanV2PublishBlob, "sourcePath">>();
-  for (const remote of readPlanRemoteFiles(executionPlanDir)) {
+  for (const { linkedUse, ...remote } of readPlanRemoteFiles(executionPlanDir)) {
     const { sha256, sizeBytes } = remote;
+    const targets = artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio);
+    const hasNoCopyToShip = linkedUse !== undefined;
+    if (hasNoCopyToShip && targets.chunks === "all") continue;
     if (!blobs.has(sha256)) storedBlobs.set(sha256, { sha256, sizeBytes });
-    artifacts.push({
-      ...remote,
-      ...artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio),
-    });
+    artifacts.push({ ...remote, ...targets });
   }
 
   const base: Omit<PlanV2Manifest, "planHash"> = {

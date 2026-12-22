@@ -96,8 +96,10 @@ import { createCapturePlan } from "../render/capturePlan.js";
 import {
   type ChunkSliceJson,
   type LockedRenderConfig,
+  readPlanRemoteFiles,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
+import { MissingFileRequests, plannedLinkedUses } from "./linkedFiles.js";
 import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
@@ -832,6 +834,9 @@ export async function renderChunk(
   // worker) don't leak chunk N's env into chunk N+1.
   const envRestore = applyRuntimeEnvSnapshot(encoder.runtimeEnv);
   let setupPassedEarlier = encoder.setupChecked === true;
+  const missingFiles = new MissingFileRequests();
+  const assertNoLinkedFileNeeded = () =>
+    missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
   const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
     const opened = await createVerifiedDistributedCaptureSession(...args);
     setupPassedEarlier = true;
@@ -889,6 +894,7 @@ export async function renderChunk(
       // chunk runtime seek quantization stays on the same fps grid as capture.
       fps: { num: plan.dimensions.fpsNum, den: plan.dimensions.fpsDen },
       captureOverrides: cfg.captureOverrides,
+      onMissingFile: missingFiles.note,
     });
 
     const captureOptions = buildChunkCaptureOptions({
@@ -1440,6 +1446,7 @@ export async function renderChunk(
       // success below.
     }
 
+    assertNoLinkedFileNeeded();
     v2Materialization?.linkedMedia.assertUnchanged();
 
     // ── Hash the output + write the perf sidecar ──
@@ -1509,6 +1516,7 @@ export async function renderChunk(
       perfPath,
     };
   } catch (error) {
+    assertNoLinkedFileNeeded();
     throw (
       v2Materialization?.linkedMedia.changeError() ??
       settleSetupRejectedCode(error, setupPassedEarlier)
