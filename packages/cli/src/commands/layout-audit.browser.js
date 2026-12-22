@@ -965,14 +965,29 @@
     return position === "absolute" || position === "fixed";
   }
 
-  // A zoom or cover crop hangs over both sides of a frame that hides the rest and leaves no part of it empty.
-  // Media that starts at one edge and runs past the other was more likely never sized.
+  // How far an element's own transform scales it; null once it turns or tilts it, as its box then says nothing
+  // about its corners.
+  function straightScale(element) {
+    const { transform = "none", rotate = "none", scale = "none" } = getComputedStyle(element);
+    if (!["none", ""].includes(rotate)) return null;
+    const [x, y = x] = ["none", ""].includes(scale) ? [1] : scale.split(" ").map(Number);
+    if (["none", ""].includes(transform)) return Math.min(x, y);
+    const matrix = /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(",").map(Number);
+    if (!matrix || Math.abs(matrix[1]) > 1e-4 || Math.abs(matrix[2]) > 1e-4) return null;
+    return Math.min(Math.abs(matrix[0]) * x, Math.abs(matrix[3]) * y);
+  }
+
+  // A zoom or cover crop leaves no part of a frame that hides the rest empty. Unscaled media that starts at one
+  // edge and runs past the other was more likely never sized.
   function isCoverCrop(child, childRect, containerStyle, containerRect, overflow, tolerance) {
     if (!["IMG", "VIDEO"].includes(authoredElement(child).tagName)) return false;
     if (overflowFor(containerRect, childRect, tolerance)) return false;
+    const scale = straightScale(child);
+    if (scale === null) return false;
     const cropped = (before, after, axis) =>
       (before == null && after == null) ||
-      (before != null && after != null && ["hidden", "clip"].includes(containerStyle[axis]));
+      ((scale > 1 || (before != null && after != null)) &&
+        ["hidden", "clip"].includes(containerStyle[axis]));
     return (
       cropped(overflow.left, overflow.right, "overflowX") &&
       cropped(overflow.top, overflow.bottom, "overflowY")

@@ -282,6 +282,49 @@ describe("layout-audit.browser", () => {
     },
   );
 
+  const FROM_CORNER = { left: 0, top: 0, width: 1056, height: 594 };
+  it.each([
+    [
+      "a zoom anchored to a corner",
+      FROM_CORNER,
+      { transform: "matrix(1.1, 0, 0, 1.1, 0, 0)" },
+      false,
+    ],
+    ["a zoom by the scale property", FROM_CORNER, { scale: "1.1" }, false],
+    ["the same box without a zoom", FROM_CORNER, { transform: "none", scale: "none" }, true],
+    ["a photo shrunk but still too large", FROM_CORNER, { scale: "0.5" }, true],
+    [
+      "a turned photo, whose box covers corners it leaves empty",
+      { left: -22, top: -41, width: 1004, height: 622 },
+      { transform: "matrix(0.9962, 0.0872, -0.0872, 0.9962, 0, 0)" },
+      true,
+    ],
+    [
+      "a photo turned by the rotate property",
+      { left: -22, top: -41, width: 1004, height: 622 },
+      { rotate: "5deg" },
+      true,
+    ],
+    ["a photo tilted in depth", ZOOMED, { transform: "matrix3d(1, 0, 0, 0)" }, true],
+  ])("reads a photo's own transform: %s", (_, box, art, flagged) => {
+    document.body.innerHTML = `
+      <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
+        <div id="frame" data-layout-boundary><img id="art"></div>
+      </div>
+    `;
+    installGeometry(
+      {
+        root: rect({ left: 0, top: 0, width: 1920, height: 1080 }),
+        frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
+        art: rect(box),
+      },
+      { frame: HIDDEN, art },
+    );
+    installAuditScript();
+
+    expect(runAudit().some((issue) => issue.code === "container_overflow")).toBe(flagged);
+  });
+
   it("clears nowrap container overflow when the container allows overflow", () => {
     document.body.innerHTML = `
       <div id="root" data-composition-id="main" data-width="1920" data-height="1080">
