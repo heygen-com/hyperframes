@@ -1,4 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -32,6 +40,9 @@ describe.skipIf(process.platform === "win32")("clips that ffmpeg cannot read sid
         "#!/bin/sh",
         `case " $* " in *" -i "*) ;; *) exec "${getFfmpegBinary()}" "$@" ;; esac`,
         'echo run >> "$HF_TEST_SHIM_DIR/runs"',
+        'case "$*" in *broken*) exit 1 ;; esac',
+        `case "$*" in *held*) until [ -f "$HF_TEST_SHIM_DIR/release" ] || [ ! -d "$HF_TEST_SHIM_DIR" ]; do sleep 0.02; done; exec "${getFfmpegBinary()}" "$@" ;; esac`,
+        `case " $* " in *" -threads 1 "*) ;; *late.mp4*) "${getFfmpegBinary()}" "$@"; exit 244 ;; esac`,
         'case " $* " in *" -threads 1 "*) ;; *) echo "Error while filtering: Cannot allocate memory" >&2; exit 244 ;; esac',
         'mkdir "$HF_TEST_SHIM_DIR/busy" 2>/dev/null || { echo beside >> "$HF_TEST_SHIM_DIR/runs"; exit 244; }',
         `"${getFfmpegBinary()}" "$@"; code=$?`,
@@ -67,26 +78,55 @@ describe.skipIf(process.platform === "win32")("clips that ffmpeg cannot read sid
   });
 
   it("gives up on a file that fails alone too, after that one try", async () => {
-    const run = useShim("broken");
+    const run = useShim("one-try");
     const broken = join(dir, "broken.mp4");
-    writeFileSync(broken, readFileSync(clip).subarray(0, 3000));
-    const read = extractVideoFramesRange(broken, "broken", 0, 4, { fps: 10, outputDir: run });
-    await expect(read).rejects.toThrow();
+    copyFileSync(clip, broken);
+    const read = extractVideoFramesRange(broken, "bad", 0, 4, { fps: 10, outputDir: run });
+    await expect(read).rejects.toMatchObject({ kind: "ffmpeg_failed" });
+    expect(runsOf(run)).toEqual(["run", "run"]);
   });
 
   it("stops at once when the export is cancelled while it waits to run alone", async () => {
     const run = useShim("cancelled");
+    const held = join(dir, "held.mp4");
+    copyFileSync(clip, held);
+    const holder = extractVideoFramesRange(held, "long", 0, 1, { fps: 10, outputDir: run });
+    await vi.waitFor(() => expect(runsOf(run)).toHaveLength(1));
     const cancel = new AbortController();
-    const reads = ["a", "b", "c"].map((id) =>
-      extractVideoFramesRange(clip, id, 0, 4, { fps: 10, outputDir: run }, cancel.signal),
+    const waiting = extractVideoFramesRange(
+      clip,
+      "a",
+      0,
+      4,
+      { fps: 10, outputDir: run },
+      cancel.signal,
     );
-    const ended = Promise.allSettled(reads);
-    await vi.waitFor(() => expect(runsOf(run).length).toBeGreaterThanOrEqual(3));
+    const ended = expect(waiting).rejects.toMatchObject({ kind: "cancelled" });
+    await vi.waitFor(() => expect(runsOf(run)).toHaveLength(2));
     cancel.abort();
-    const causes = (await ended).map((end) => (end.status === "rejected" ? end.reason.kind : null));
-    expect(causes.filter(Boolean)).toContain("cancelled");
+    await ended;
+    writeFileSync(join(run, "release"), "");
+    expect((await holder).totalFrames).toBe(10);
     const after = useShim("after-the-cancel");
     const next = await extractVideoFramesRange(clip, "next", 0, 1, { fps: 10, outputDir: after });
     expect(next.totalFrames).toBe(10);
+  });
+
+  it("plans the frames of a failed run again, so progress never passes the plan", async () => {
+    const run = useShim("progress");
+    const late = join(dir, "late.mp4");
+    copyFileSync(clip, late);
+    const sum = { planned: 0, done: 0 };
+    const seen: boolean[] = [];
+    await extractVideoFramesRange(late, "late", 0, 4, {
+      ...{ fps: 10, outputDir: run },
+      onProgress: ({ planned = 0, done = 0 }) => {
+        sum.planned += planned;
+        sum.done += done;
+        seen.push(sum.done <= sum.planned);
+      },
+    });
+    expect(sum).toEqual({ planned: 80, done: 80 });
+    expect(seen).not.toContain(false);
   });
 });

@@ -1131,7 +1131,7 @@ async function whileExtractionRunsArePlanned<T>(runs: number, task: () => Promis
     extractionRunsPlanned -= runs;
   }
 }
-/** Runs `task` once no other extraction run is left, and holds new ones back until it ends. */
+/** Runs `task` once every extraction slot is free, and holds them until it ends. Tail probes have their own. */
 const oneAloneAtATime = createConcurrencyLimit(1);
 function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   return oneAloneAtATime(async () => {
@@ -1679,6 +1679,18 @@ async function extractVideoFramesRangeUnredacted(
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
   const noGate: typeof inExtractionSlot = (task) => task();
+  let framesReported = 0;
+  const onProgress: ExtractionOptions["onProgress"] =
+    options.onProgress &&
+    ((progress) => {
+      framesReported += progress.done ?? 0;
+      options.onProgress?.(progress);
+    });
+  // Frames of a failed run were reported as done, and the next run writes them again.
+  const planThemAgain = () => {
+    options.onProgress?.({ planned: framesReported });
+    framesReported = 0;
+  };
   const extract = (hwaccel: string[], alone = false) =>
     sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
@@ -1700,7 +1712,7 @@ async function extractVideoFramesRangeUnredacted(
             totalFrames > 0 ? totalFrames : Number.POSITIVE_INFINITY,
           ),
           runOptions,
-          onProgress: options.onProgress,
+          onProgress,
         })
       : (alone ? noGate : inExtractionSlot)(async () => {
           const start = options.finalFrameOnly
@@ -1716,7 +1728,7 @@ async function extractVideoFramesRangeUnredacted(
             ]),
             {
               ...runOptions,
-              onStderr: framesWrittenReader(options.onProgress),
+              onStderr: framesWrittenReader(onProgress),
               timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
             },
           );
@@ -1733,14 +1745,20 @@ async function extractVideoFramesRangeUnredacted(
     !processResult.failureReason &&
     !DISK_FULL.test(processResult.stderr);
   const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
-  if (ffmpegExitedFailing() && hwaccelWasOptional) processResult = await extract([]);
+  if (ffmpegExitedFailing() && hwaccelWasOptional) {
+    planThemAgain();
+    processResult = await extract([]);
+  }
   // Short of memory, ffmpeg fails on a sound file in many ways, so any failure gets one try with the least of it.
-  if (ffmpegExitedFailing() && !SEEK_INDEX_MISSING.test(processResult.stderr))
-    processResult = await aloneInExtraction(
-      () =>
-        extract(keepsHdrForChrome && optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [], true),
-      signal,
-    );
+  // A tail probe that fails is answered by a full read already.
+  if (ffmpegExitedFailing() && !options.tailProbe && !SEEK_INDEX_MISSING.test(processResult.stderr))
+    processResult = await aloneInExtraction(() => {
+      planThemAgain();
+      return extract(
+        keepsHdrForChrome && optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
+        true,
+      );
+    }, signal);
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
