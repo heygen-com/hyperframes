@@ -901,3 +901,46 @@ afterEach(() => {
   vi.mocked(playsItsFileUntilCopy).mockReset();
   resetRuntimeFixtureDom();
 });
+
+it("a held clip whose seek hangs with its file buffered is sought once more", () => {
+  const { voice, voiceReady, states, playFor } = playPodcast(0, "video");
+  const seeks = suspendedWithItsFile(voice, voiceReady, true);
+  Object.defineProperty(voice, "seeking", { get: () => seeks.length === 0, configurable: true });
+
+  playFor(3);
+  expect(seeks).toEqual([]);
+  playFor(2);
+  expect(seeks).toHaveLength(1);
+  expect(states.at(-1)).toEqual({ isPlaying: true, buffering: false });
+});
+
+it("a given up clip whose seek hangs comes back once its data is there", () => {
+  const film = playPodcast(0, "video", "", 10);
+  dripInto(film, 22);
+  const seeks = seeksTake(film, 60_000, 10);
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = 1.2;
+  film.playFor(3);
+  expect(seeks()).toBe(1);
+  film.playFor(3);
+  expect(seeks()).toBe(2);
+});
+
+it("a given up audio keeps its download while another clip holds the film", () => {
+  const film = playPodcast(0, "audio", "", 10);
+  Object.defineProperty(film.voice, "played", { value: { length: 1 }, configurable: true });
+  dripInto(film, 22);
+  const load = vi.spyOn(film.voice, "load").mockClear();
+  film.musicReady.value = 1;
+  film.playFor(1);
+  expect(film.states.at(-1)!.buffering).toBe(true);
+  expect(load).not.toHaveBeenCalled();
+  expect(film.voice.preload).toBe("auto");
+});
+
+it("a frame asked for while a clip is given up lands that clip too", () => {
+  const film = playPodcast(0, "video", "", 10);
+  dripInto(film, 22);
+  window.__player!.renderSeek(6);
+  expect(film.voice.currentTime).toBeCloseTo(6, 2);
+});

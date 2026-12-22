@@ -3436,7 +3436,7 @@ export function initSandboxRuntimeModular(): void {
   let keepLateMedia = false;
   // Clips the film gave up waiting for. Each stays paused, out of the media sync's hands, until it can play from the
   // film's place; the film then waits for that seek as for any other.
-  const playedOnWithout = new Map<HTMLMediaElement, { src: string; sought?: boolean }>();
+  const playedOnWithout = new Map<HTMLMediaElement, { src: string; soughtAtMs?: number }>();
   const isPlayedWithout = (el: HTMLMediaElement): boolean =>
     playedOnWithout.get(el)?.src === el.currentSrc;
   // A sealed player copies only the clips this list names. ponytail: once blocked, every watched
@@ -5793,6 +5793,7 @@ export function initSandboxRuntimeModular(): void {
       return landed;
     },
     renderSeek: (timeSeconds, options) => {
+      playedOnWithout.clear();
       pausedPictures.clear();
       revealBacking.clear();
       nativePlayGeneration++;
@@ -6592,6 +6593,7 @@ export function initSandboxRuntimeModular(): void {
           isPlayableTrack(el) &&
           el.played.length > 0 &&
           !isVideoElement(el) &&
+          !isPlayedWithout(el) &&
           !webAudio.ownsElement(el),
       )
       .map((clip) => {
@@ -6720,6 +6722,7 @@ export function initSandboxRuntimeModular(): void {
 
   const STOP_HOLDING_FOR_A_CLIP_WITHOUT_NEW_DATA_MS = 8000;
   const WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS = 500;
+  const A_SEEK_HANGS_AFTER_MS = 4000;
   type HoldWithoutData = {
     src: string;
     buffered: number;
@@ -6759,9 +6762,9 @@ export function initSandboxRuntimeModular(): void {
     if (
       !hold ||
       hold.wokenBySeek ||
-      el.seeking ||
       freezesIfSoughtBeforeFirstPicture(el) ||
-      performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS ||
+      performance.now() - hold.sinceMs <=
+        (el.seeking ? A_SEEK_HANGS_AFTER_MS : WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS) ||
       !buffersAhead(el)
     )
       return;
@@ -6788,13 +6791,15 @@ export function initSandboxRuntimeModular(): void {
     for (const clip of mediaClipsInWindow) {
       const { el } = clip;
       const gaveUp = playedOnWithout.get(el);
-      if (!gaveUp || el.seeking) continue;
+      const now = performance.now();
+      const seekHangs = now - (gaveUp?.soughtAtMs ?? now) > A_SEEK_HANGS_AFTER_MS;
+      if (!gaveUp || (el.seeking && !seekHangs)) continue;
       const filmIsAt = mediaSourceTimeAt(clip, state.currentTime);
       const canPlay =
         buffersAhead(el, filmIsAt) || el.readyState >= HTMLMediaElement.HAVE_ENOUGH_DATA;
       if (canPlay) playedOnWithout.delete(el);
-      else if (gaveUp.sought || !canResumeFrom(el)) continue;
-      gaveUp.sought = true;
+      else if (gaveUp.soughtAtMs !== undefined || !canResumeFrom(el)) continue;
+      gaveUp.soughtAtMs = now;
       if (Math.abs(el.currentTime - filmIsAt) > IN_STEP_SECONDS) seekMediaElement(el, filmIsAt);
     }
   };
