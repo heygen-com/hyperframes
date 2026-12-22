@@ -29,6 +29,7 @@ import {
   type UseTimelineElementVisibilityEditingInput,
 } from "./timelineTrackVisibility";
 import { countOf } from "../utils/countOf";
+import { openingStudioEdit, type StudioEditIds } from "../utils/studioPendingEdits";
 
 interface AudioGroupCarveInput extends UseTimelineElementVisibilityEditingInput {
   checkEditable?: (elements: readonly TimelineElement[]) => boolean;
@@ -225,17 +226,20 @@ interface CreateAudioGroupAndAssignMembersInput {
  * dialog: the id is the default name, the way `resolveAudioGroups` reads it.
  */
 // fallow-ignore-next-line complexity
-export async function createAudioGroupAndAssignMembers({
-  projectId,
-  activeCompPath,
-  elements,
-  groupId,
-  groupLabel,
-  previewIframe,
-  writeProjectFile,
-  recordEdit,
-  pendingTimelineEditPathRef,
-}: CreateAudioGroupAndAssignMembersInput): Promise<string[]> {
+async function createAudioGroupAndAssignMembersInEdit(
+  editIds: StudioEditIds,
+  {
+    projectId,
+    activeCompPath,
+    elements,
+    groupId,
+    groupLabel,
+    previewIframe,
+    writeProjectFile,
+    recordEdit,
+    pendingTimelineEditPathRef,
+  }: CreateAudioGroupAndAssignMembersInput,
+): Promise<string[]> {
   // Throws rather than returning empty: the carve's auto-group awaits this and
   // then persists `sources: [groupId]` on success, so a quiet no-op leaves the
   // carve aimed at a group that does not exist.
@@ -284,6 +288,7 @@ export async function createAudioGroupAndAssignMembers({
       readFile: (path) => readFileContent(projectId, path),
       writeFile: writeProjectFile,
       recordEdit,
+      editIds,
     });
     for (const element of elements) {
       usePlayerStore.getState().updateElement(element.key ?? element.id, { audioGroup: groupId });
@@ -298,6 +303,10 @@ export async function createAudioGroupAndAssignMembers({
     throw error;
   }
 }
+
+export const createAudioGroupAndAssignMembers = openingStudioEdit(
+  createAudioGroupAndAssignMembersInEdit,
+);
 
 /**
  * The write behind B6's auto-group: pick two or more voice clips in the carve

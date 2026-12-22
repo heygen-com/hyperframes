@@ -59,6 +59,8 @@ The docs changelog lives in `docs/changelog.mdx` and uses Mintlify `<Update>` en
     The release commit can include the version bump, `releases/v0.6.53.md`, and the docs changelog update.
   </Step>
   <Step title="Publish">
+    The printed `gh pr create` command includes a `## No visible change` section when the diff against `origin/main` contains only manifest version bumps and release notes. If the diff includes other changes or the base is unavailable, review the PR body and add captures as needed.
+
     Push the `release/v0.6.53` branch without its local tag, open a PR to `main`, and merge it after approval and CI. The publish workflow pins its checkout to the exact merge SHA, verifies that SHA, creates `v0.6.53`, and uses `releases/v0.6.53.md` as the GitHub Release body. If no reviewed release file is present, it falls back to GitHub-generated notes.
 
     To recover a failed publish, rerun the failed jobs of the publish run on the release PR's merge into `main`. Do not push the stable tag or use a manual dispatch; those paths are intentionally disabled so recovery cannot publish a different commit.

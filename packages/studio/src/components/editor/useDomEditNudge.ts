@@ -14,6 +14,7 @@ import { acquireCanvasNudgeKeys } from "../../utils/canvasNudgeGate";
 import {
   addStudioPendingEditFlushListener,
   beginStudioPendingEdit,
+  holdDrainsUntilEditStarts,
 } from "../../utils/studioPendingEdits";
 import type { DomEditSelection } from "./domEditing";
 import {
@@ -71,6 +72,7 @@ interface NudgeSession {
 interface SealedStartRead {
   accum: { x: number; y: number };
   dropped: boolean;
+  releaseDrains: () => void;
   runtimeDrafts?: Record<string, number>;
   baseGsap?: RuntimeNudgeStep["baseGsap"];
 }
@@ -306,6 +308,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const reading = readingRef.current;
     if (!reading) return false;
     reading.dropped = true;
+    reading.releaseDrains();
     readingRef.current = null;
     return true;
   };
@@ -394,7 +397,11 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   ): SealedStartRead => {
     const p = paramsRef.current;
     const selections = found.targets.map((target) => target.selection);
-    const read: SealedStartRead = { accum: { x: 0, y: 0 }, dropped: false };
+    const read: SealedStartRead = {
+      accum: { x: 0, y: 0 },
+      dropped: false,
+      releaseDrains: holdDrainsUntilEditStarts(),
+    };
     void askShownGestureStarts(
       iframe,
       p.overlayRef.current,
@@ -405,7 +412,8 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
       .then((answer) => {
         if (readingRef.current === read) readingRef.current = null;
         if (!read.dropped) startFrom(answer);
-      });
+      })
+      .finally(read.releaseDrains);
     const startFrom = (answer: Awaited<ReturnType<typeof askShownGestureStarts>> | null) => {
       if (answer === UNANSWERED && selections[0])
         p.onBlockedMoveRef.current(selections[0], unansweredMoveReason(iframe));

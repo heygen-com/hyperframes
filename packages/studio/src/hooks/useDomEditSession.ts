@@ -244,8 +244,7 @@ export function useDomEditSession({
     readOnlyPreview,
     onTrySdkPersist: sdkSession
       ? (selection, operations, originalContent, targetPath, options) => {
-          // Decoupled tripwire, regardless of the cutover flag. originalContent lets the runtime-node
-          // filter drop hf-ids absent from source; the paths skip a cross-file edit, not a not-found.
+          // Decoupled tripwire, regardless of the cutover flag.
           runResolverShadow(sdkSession, selection.hfId, operations, originalContent, {
             targetPath,
             compositionPath: activeCompPath,
@@ -269,23 +268,28 @@ export function useDomEditSession({
         }
       : undefined,
     onTrySdkDelete: sdkSession
-      ? (hfId, originalContent, targetPath) =>
-          sdkDeletePersist(hfId, originalContent, targetPath, sdkSession, {
-            editHistory,
-            writeProjectFile,
-            reloadPreview,
-            compositionPath: activeCompPath,
-            readProjectFile,
-            ...(projectId ? { listProjectFiles: () => listStudioProjectFiles(projectId) } : {}),
-            publishSession: publishSdkSession,
-          })
+      ? (hfId, originalContent, targetPath, editIds) =>
+          sdkDeletePersist(
+            hfId,
+            originalContent,
+            targetPath,
+            sdkSession,
+            {
+              editHistory,
+              writeProjectFile,
+              reloadPreview,
+              compositionPath: activeCompPath,
+              readProjectFile,
+              ...(projectId ? { listProjectFiles: () => listStudioProjectFiles(projectId) } : {}),
+              publishSession: publishSdkSession,
+            },
+            editIds,
+          )
       : undefined,
-    // Z-index reorder takes the server path (no SDK persist); this decoupled
-    // tripwire still records whether the SDK resolves each reordered target.
+    // Z-index reorder takes the server path; this tripwire only records SDK resolution.
     onReorderShadow: sdkSession
       ? (targets: string[]) => {
-          // Single-flight: every target in one reorder batch shares the same file, so
-          // memoize the read instead of firing one fetch per unresolved target.
+          // Single-flight: the batch shares one file, so memoize the read.
           let reorderSrcPromise: Promise<string> | undefined;
           const reorderSrc = activeCompPath
             ? () => (reorderSrcPromise ??= readProjectFile(activeCompPath))

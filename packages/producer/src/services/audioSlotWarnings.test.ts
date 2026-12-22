@@ -41,4 +41,12 @@ describe("shortenedAudioSlotWarnings", () => {
       '[compile] Audio "fx1" (assets/audio/pop_',
     ]);
   });
+
+  it("leaves the query string of a signed source URL out of the warning", () => {
+    const [warning] = shortenedAudioSlotWarnings([
+      { ...pop("fx0"), src: "https://cdn.example.com/pop.wav?token=secret" },
+    ]);
+    expect(warning).toContain("https://cdn.example.com/pop.wav");
+    expect(warning).not.toContain("secret");
+  });
 });

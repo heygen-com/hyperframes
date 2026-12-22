@@ -1927,6 +1927,25 @@ function localRenderFailureHint(cancelled: boolean): string {
   return "Try --docker for containerized rendering";
 }
 
+/** The render's own advice, set only when it ran out of memory. */
+export function outOfMemoryAdvice(
+  job: Pick<RenderJob, "error" | "errorDetails"> | undefined,
+): string | undefined {
+  return job?.errorDetails?.observability?.capture.memoryExhaustionDetected ? job.error : undefined;
+}
+
+function showRenderFailure(error: unknown, message: string, hint: string, job?: RenderJob): never {
+  const advice = outOfMemoryAdvice(job);
+  const shown = (advice ?? message).split(/\r?\n/).map(terminalText).join("\n");
+  const launch = chromeLaunchFailure(message);
+  if (launch) {
+    errorBox(launch.title, shown, launch.remediation);
+    failCommand();
+  }
+  errorBox("Render failed", shown, sourceFailureHint(error) ?? (advice ? undefined : hint));
+  failCommand();
+}
+
 function handleRenderError(
   error: unknown,
   options: RenderOptions,
@@ -1974,14 +1993,7 @@ function handleRenderError(
   if (options.throwOnError) {
     throw new Error(message);
   }
-  const shown = message.split(/\r?\n/).map(terminalText).join("\n");
-  const launch = chromeLaunchFailure(message);
-  if (launch) {
-    errorBox(launch.title, shown, launch.remediation);
-    failCommand();
-  }
-  errorBox("Render failed", shown, sourceFailureHint(error) ?? hint);
-  failCommand();
+  showRenderFailure(error, message, hint, job);
 }
 
 /**

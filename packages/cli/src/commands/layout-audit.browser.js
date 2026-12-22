@@ -965,6 +965,71 @@
     return position === "absolute" || position === "fixed";
   }
 
+  const isUnset = (value) => !value || value === "none";
+
+  // An element's own scale and shift, [x, y] each; null once it is turned or tilted, as its box then says nothing
+  // about its corners.
+  function straightTransform(element) {
+    const { transform, rotate, scale } = getComputedStyle(element);
+    const turn = isUnset(rotate) ? 0 : Number.parseFloat(rotate);
+    if (turn % 180 !== 0) return null;
+    const half = turn % 360 === 0 ? 1 : -1;
+    const [x, y = x] = isUnset(scale) ? [1] : scale.split(" ").map(Number);
+    const matrix = isUnset(transform)
+      ? [1, 0, 0, 1, 0, 0]
+      : /^matrix\(([^)]+)\)$/.exec(transform)?.[1].split(",").map(Number);
+    if (!matrix || Math.abs(matrix[1]) > 1e-4 || Math.abs(matrix[2]) > 1e-4) return null;
+    return {
+      scale: [matrix[0] * x * half, matrix[3] * y * half],
+      shift: [matrix[4] * x * half, matrix[5] * y * half],
+    };
+  }
+
+  // Whether media without its own zoom is no larger than the frame on one axis, or hangs over both sides of it.
+  // Unzoomed media that starts at one edge and runs past the other was more likely never sized.
+  function sizedForFrame([start, end], [frameStart, frameEnd], local, origin, scale, shift, slack) {
+    const size = (end - start) / Math.abs(scale);
+    if (size <= frameEnd - frameStart + slack) return true;
+    const layout = local || size;
+    const share = scale < 0 ? 1 - origin / layout : origin / layout;
+    const shifted = start + share * (end - start - size);
+    return [shifted, shifted - (shift * size) / layout].some(
+      (from) => from < frameStart - slack === from + size > frameEnd + slack,
+    );
+  }
+
+  // A zoom or cover crop leaves no part of a frame that hides the rest empty.
+  function isCoverCrop(child, childRect, containerStyle, containerRect, overflow, tolerance) {
+    if (!["IMG", "VIDEO"].includes(authoredElement(child).tagName)) return false;
+    if (overflowFor(containerRect, childRect, tolerance)) return false;
+    const own = straightTransform(child);
+    if (!own) return false;
+    const origin = (getComputedStyle(child).transformOrigin || "")
+      .split(" ")
+      .map(Number.parseFloat);
+    const cropped = (axis, [before, after], style, local) => {
+      if (overflow[before] == null && overflow[after] == null) return true;
+      const span = (box) => [box[before], box[after]];
+      const [scale, shift] = [own.scale[axis], own.shift[axis]];
+      return (
+        ["hidden", "clip"].includes(style) &&
+        sizedForFrame(
+          span(childRect),
+          span(containerRect),
+          local,
+          origin[axis] || 0,
+          scale,
+          shift,
+          tolerance,
+        )
+      );
+    };
+    return (
+      cropped(0, ["left", "right"], containerStyle.overflowX, child.offsetWidth) &&
+      cropped(1, ["top", "bottom"], containerStyle.overflowY, child.offsetHeight)
+    );
+  }
+
   function containerOverflowIssues(root, time, tolerance) {
     const issues = [];
     const containers = Array.from(root.querySelectorAll("*")).filter((element) => {
@@ -990,7 +1055,8 @@
         const overflow = checksEveryChild
           ? overflowFor(childRect, containerRect, tolerance)
           : horizontalOverflow(childRect, containerRect, tolerance);
-        if (!overflow) continue;
+        if (!overflow || isCoverCrop(child, childRect, style, containerRect, overflow, tolerance))
+          continue;
         issues.push({
           code: "container_overflow",
           severity: "warning",

@@ -33,6 +33,7 @@ import {
 } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import { isMissingFolder, planStep, standingAt, writeStep } from "./stepWriter.js";
+import { namedUndoRefusal, namedUndoRefusalOf, type NamedUndoResult } from "./namedUndo.js";
 import { DriveTimes } from "./driveTimes.js";
 import { RACY_MS, TrackedFiles, fileTimeOf, statOf, type Tracked } from "./trackedFiles.js";
 import { writeHistoryState } from "./videoState.js";
@@ -130,7 +131,7 @@ export interface HistoryListItem extends HistoryEntry {
 
 export type HistoryResult =
   | { ok: true; entry: HistoryEntry | null }
-  | { ok: false; conflict: { files: string[]; newer: string[] } };
+  | { ok: false; conflict: { files: string[]; newer: string[]; writers: HistoryWho[] } };
 
 export type ReleaseBlocker = "turn_open" | "first_copy";
 
@@ -174,6 +175,7 @@ export interface ProjectHistory {
   next(direction: "back" | "forward", who: HistoryWho): HistoryEntry | undefined;
   /** A file changed since returns a conflict; `mode` takes a choice (keep-later-edits: null when none is left). */
   undo(id: string, options: { who: HistoryWho; mode?: UndoMode } & Writing): Promise<HistoryResult>;
+  undoNamed(id: string, who: HistoryWho): Promise<NamedUndoResult>;
   /** Makes the files equal what they were right after `point` (an entry id, or START). */
   restore(point: string, who: HistoryWho, options?: Writing): Promise<HistoryEntry | null>;
   /** The files at `point` without writing anything: path to hash, read through readBlob. */
@@ -1945,7 +1947,9 @@ class Engine {
     try {
       await writeStep(this, changes);
     } catch (error) {
-      if (error instanceof ChangedMeanwhileError) await this.settle("leave");
+      if (!(error instanceof ChangedMeanwhileError)) throw error;
+      await this.sweep("every", Infinity, "all", "leave");
+      await this.commitOutside();
       throw error;
     }
     const spelled = await this.asSpelledOnDisk(changes);
@@ -1973,8 +1977,19 @@ class Engine {
       }
       throw error;
     }
-    await this.sweep(new Set(), Infinity, "all", "leave");
+    await this.sweep(new Set(), Infinity, "all", "leave").catch((error) => {
+      this.nextSweepReadsAll = true;
+      this.options.onError?.(error);
+    });
     return entry;
+  }
+
+  async recordOutside(path: string, hash: string): Promise<void> {
+    const known = this.tracked.get(path)?.hash ?? null;
+    if (hash === known) return;
+    this.tracked.set(path, { hash, stat: "" });
+    await this.record(path, known, hash, { at: this.now() });
+    await this.commitOutside();
   }
 
   async asSpelledOnDisk(
@@ -2018,6 +2033,24 @@ class Engine {
     } catch (error) {
       if (!(error instanceof ChangedMeanwhileError)) throw error;
       return { ok: false, conflict: this.conflict(entry, [error]) };
+    }
+  }
+
+  async undoNamedNow(id: string, who: HistoryWho): Promise<NamedUndoResult> {
+    const at = this.now();
+    const openTurns = this.windows
+      .filter((open) => open.idleMs !== undefined && takesWrite(open, { at }))
+      .map((open) => ({ filedEntryIds: open.parts ?? new Set<string>() }));
+    const refusal = namedUndoRefusal(this.log.entries, id, openTurns);
+    if (refusal) return { ok: false, reason: refusal };
+    try {
+      const result = await this.undoNow(id, who);
+      if (!result.ok) return { ok: false, reason: "conflict" };
+      if (!result.entry) throw new Error(`Undoing ${id} wrote nothing`);
+      return { ok: true, entry: result.entry };
+    } catch (error) {
+      if (!(error instanceof HistoryRefusedError)) throw error;
+      return { ok: false, reason: namedUndoRefusalOf(error.reason) };
     }
   }
 
@@ -2120,11 +2153,14 @@ class Engine {
   conflict(
     entry: HistoryEntry,
     changed: readonly { path: string }[],
-  ): { files: string[]; newer: string[] } {
+  ): { files: string[]; newer: string[]; writers: HistoryWho[] } {
     const paths = new Set(changed.map((file) => file.path));
     const after = this.log.entries.slice(this.log.entries.indexOf(entry) + 1);
     const newer = after.filter((later) => later.files.some((file) => paths.has(file.path)));
-    return { files: [...paths], newer: newer.map((later) => later.id) };
+    const writers = newer
+      .map((later) => later.who)
+      .filter((who, at, all) => all.findIndex((seen) => sameWho(seen, who)) === at);
+    return { files: [...paths], newer: newer.map((later) => later.id), writers };
   }
 
   async restoreNow(point: string, who: HistoryWho, label: string): Promise<HistoryEntry | null> {
@@ -2223,6 +2259,7 @@ class Engine {
         }),
       undo: (id, { who, mode, writeToken }) =>
         this.operation(writeToken, () => this.undoNow(id, who, mode)),
+      undoNamed: (id, who) => this.operation(undefined, () => this.undoNamedNow(id, who)),
       restore: (point, who, { writeToken } = {}) =>
         this.operation(writeToken, () =>
           this.restoreNow(point, who, `Restored: ${this.pointLabel(point)}`),

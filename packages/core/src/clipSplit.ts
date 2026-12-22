@@ -10,6 +10,25 @@ import {
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
 import {
+  HF_AUDIO_AUTOMATION_ATTR,
+  HF_AUDIO_AUTOMATION_VERSION,
+  parseAutomation,
+  serializeAutomation,
+  shiftAutomationAttr,
+  VOLUME_TARGET,
+  type HfAutomationPoint,
+} from "./audioAutomation";
+import {
+  clampFadesToDuration,
+  fadeGain,
+  HF_AUDIO_FADE_IN_ATTR,
+  HF_AUDIO_FADE_OUT_ATTR,
+  readElementFades,
+  readFadeSeconds,
+  type AudioFades,
+} from "./audioFade";
+import { HF_AUDIO_FX_ATTR } from "./audioFx";
+import {
   escapeCssAttributeValue,
   escapeCssIdentifier,
   parseAttributeSelector,
@@ -23,6 +42,7 @@ import {
   writeClipTiming,
   type ReferenceExpression,
 } from "./compositionContract";
+import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
 
 /** Why a split changed nothing. */
 export type SplitRefusal = "reference-without-range" | "no-duration" | "outside-clip";
@@ -400,10 +420,85 @@ function continuePlayback(
   const read = (name: string) => timed.getAttribute(name);
   const authored = timed.getAttribute(attr);
   const inPoint = authored !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
-  const rate = readPlaybackRate(read, range?.playbackRate);
+  const rate = resolveRateSpec(
+    read(HF_AUDIO_AUTOMATION_ATTR),
+    readPlaybackRate(read, range?.playbackRate),
+  );
   if (authored === null || Number(authored) !== inPoint)
     timed.setAttribute(attr, String(roundMs(inPoint)));
-  copyTimed.setAttribute(attr, String(roundMs(inPoint + left * rate)));
+  copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
+}
+
+function aScriptMaySetVolume(document: Document): boolean {
+  let may = false;
+  walkCompositionDescendants(document, (node) => {
+    if (node.tagName.toLowerCase() !== "script") return;
+    const src = node.getAttribute("src");
+    may ||= /volume/i.test(node.textContent ?? "") || (!!src && !/^(https?:)?\/\//i.test(src));
+  });
+  return may;
+}
+
+/** False where a lane would replace another: the clip's own, unreadable text, or a volume a script sets. */
+function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
+  if (aScriptMaySetVolume(el.ownerDocument)) return false;
+  const written = el.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  try {
+    const { lanes } = written ? parseAutomation(written) : { lanes: [] };
+    if (lanes.some((lane) => lane.target === VOLUME_TARGET)) return false;
+    const next = [...lanes, { target: VOLUME_TARGET, points }];
+    const automation = { version: HF_AUDIO_AUTOMATION_VERSION, lanes: next };
+    el.setAttribute(HF_AUDIO_AUTOMATION_ATTR, serializeAutomation(automation));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The fade a cut at `left` runs through, as a lane of the uncut clip. */
+function fadeCutAt(left: number, duration: number, fades: AudioFades): HfAutomationPoint[] | null {
+  const fadeOutAt = roundMs(duration - fades.fadeOut);
+  if (left < fades.fadeIn)
+    return [
+      { t: 0, v: 0 },
+      { t: fades.fadeIn, v: 1 },
+    ];
+  if (left > fadeOutAt)
+    return [
+      { t: fadeOutAt, v: 1 },
+      { t: duration, v: 0 },
+    ];
+  return null;
+}
+
+function writeFades(el: Element, { fadeIn, fadeOut }: AudioFades): void {
+  for (const [attr, seconds] of [
+    [HF_AUDIO_FADE_IN_ATTR, fadeIn],
+    [HF_AUDIO_FADE_OUT_ATTR, fadeOut],
+  ] as const) {
+    if (seconds === 0) el.removeAttribute(attr);
+    else if (readFadeSeconds(el.getAttribute(attr)) !== seconds)
+      el.setAttribute(attr, String(roundMs(seconds)));
+  }
+}
+
+/** Each half keeps the fade at its outer edge. One the cut runs through becomes a lane, which spans both. */
+function splitFades(timed: Element, copyTimed: Element, duration: number, left: number): void {
+  if (!timed.matches("audio, video")) return;
+  const fades = clampFadesToDuration(readElementFades(timed), duration);
+  const { fadeIn, fadeOut } = fades;
+  const stillToFade = Math.max(0, fadeIn - left);
+  const fadedSoFar = Math.max(0, left - roundMs(duration - fadeOut));
+  const cutFade = fadeCutAt(left, duration, fades);
+  if (cutFade && addVolumeLane(timed, cutFade)) {
+    writeFades(timed, { fadeIn: stillToFade ? 0 : fadeIn, fadeOut: 0 });
+    writeFades(copyTimed, { fadeIn: 0, fadeOut: fadedSoFar ? 0 : fadeOut });
+    return;
+  }
+  // Without a lane only one side of the cut can stay near its level: the longer part of the fade.
+  const silentAtCut = fadeGain(left, duration, fades) < 0.5;
+  writeFades(timed, { fadeIn, fadeOut: silentAtCut ? fadedSoFar : 0 });
+  writeFades(copyTimed, { fadeIn: silentAtCut ? stillToFade : 0, fadeOut });
 }
 
 function retime(plan: SplitPlan, copyTimed: Element): void {
@@ -415,6 +510,12 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
     : roundMs(splitTime);
   writeClipTiming(copyTimed, { start: rightStart, duration: roundMs(duration - left), ...track });
   continuePlayback(timed, copyTimed, left, range);
+  splitFades(timed, copyTimed, duration, roundMs(left));
+  const automation = timed.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  if (automation) {
+    const shifted = shiftAutomationAttr(automation, timed.getAttribute(HF_AUDIO_FX_ATTR), left);
+    copyTimed.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
+  }
   writeClipTiming(timed, {
     start: startsAfter ?? roundMs(start),
     duration: roundMs(left),

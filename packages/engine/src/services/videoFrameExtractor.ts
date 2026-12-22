@@ -59,6 +59,7 @@ import {
   decodableStart,
   mediaFileIdentity,
   readMetadataCache,
+  lastStoredPicture,
   readStoredFinalFrame,
   resolvePlayableVideoDuration,
   runFfprobe,
@@ -300,6 +301,8 @@ export interface ExtractionOptions {
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
+  /** With `finalFrameOnly`: the file has a frame index, so FFmpeg can seek there instead of decoding up to it. */
+  seekByIndex?: boolean;
   /**
    * Absolute composition/timeline end in seconds. Applied only after source
    * metadata resolves open-ended/natural-duration media. Invisible negative
@@ -1479,6 +1482,38 @@ async function streamCopyWithRebuiltSeekIndex(
   }
 }
 
+const SAME_PICTURE_SECONDS = 0.001;
+const LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS = 10;
+
+/**
+ * Slots before the source's end that its last picture stays on screen for: FFmpeg can lose how long that is. 0 unless
+ * the file is whole and the delivered frames reach that picture, so a damaged file stays short.
+ */
+async function slotsHoldingTheLastPicture(input: {
+  videoPath: string;
+  metadata: VideoMetadata;
+  startTime: number;
+  fps: number;
+  delivered: number;
+  expected: number;
+  signal?: AbortSignal;
+}): Promise<{ slots: number; pictureAt: number }> {
+  const { videoPath, metadata, startTime, fps, delivered, expected, signal } = input;
+  const none = { slots: 0, pictureAt: 0 };
+  if (delivered >= expected) return none;
+  try {
+    const stored = await lastStoredPicture(videoPath, metadata, { signal });
+    const decoded = await extractFinalVideoFrameTimestamp(videoPath, metadata, signal);
+    if (!stored.isWhole || Math.abs(stored.seconds - decoded) > SAME_PICTURE_SECONDS) return none;
+    const pictureAt = videoStartOnMediaTimeline(metadata) + decoded;
+    const slotOfThePicture = Math.floor((pictureAt - startTime) * fps);
+    return delivered >= slotOfThePicture ? { slots: expected - delivered, pictureAt } : none;
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    return none; // The clip stays as short as FFmpeg made it, for the coverage check to judge.
+  }
+}
+
 async function extractVideoFramesRangeUnredacted(
   videoPath: string,
   videoId: string,
@@ -1566,14 +1601,10 @@ async function extractVideoFramesRangeUnredacted(
     // sample. This is intentionally reserved for the one-frame path: input
     // seeking is faster, but valid unindexed transports (notably MPEG-TS with
     // a negative timestamp base) can seek to EOF and emit zero frames.
-    args.push(
-      "-i",
-      videoPath,
-      "-ss",
-      formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime))),
-      "-frames:v",
-      "1",
-    );
+    const input = ["-i", videoPath];
+    const seek = ["-ss", formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime)))];
+    args.push(...(options.seekByIndex ? [...seek, ...input] : [...input, ...seek]));
+    args.push("-frames:v", "1");
   } else {
     // An accurate seek drops the frame on screen at startTime; the fps sampling below needs it.
     if (sampleAtOutputFps) args.push("-noaccurate_seek");
@@ -1782,6 +1813,44 @@ async function extractVideoFramesRangeUnredacted(
       "Video source produced no decodable frames",
       `FFmpeg exited successfully but produced no frames (start=${startTime}, duration=${duration})`,
     );
+  }
+
+  if (!options.finalFrameOnly && !options.frameRanges) {
+    const slotsToSourceEnd = extractionFrameCountForDuration(
+      playableDuration - startTime,
+      normalizedFps,
+      metadata.isVFR,
+    );
+    const { slots, pictureAt } = await slotsHoldingTheLastPicture({
+      videoPath,
+      metadata,
+      startTime,
+      fps,
+      delivered: framePaths.size,
+      expected: Math.min(windowFrames, slotsToSourceEnd),
+      signal,
+    });
+    if (slots > 0) {
+      const pictureDir = `${videoOutputDir}.last-picture`;
+      const only = { finalFrameOnly: true, seekByIndex: true, onProgress: undefined };
+      const lastPicture = { ...options, format, ...only };
+      try {
+        const { framePaths: found } = await extractVideoFramesRangeUnredacted(
+          ...([videoPath, videoId, pictureAt, duration, lastPicture] as const),
+          ...([signal, config, pictureDir, seekIndexRebuilt] as const),
+        );
+        const picture = found.get(0)!;
+        for (let i = framePaths.size, end = i + slots; i < end; i += 1) {
+          const held = join(videoOutputDir, frameFileName(i + 1, format));
+          linkOrCopyFrame(picture, held);
+          framePaths.set(i, held);
+        }
+      } catch (error) {
+        if (signal?.aborted) throw error;
+      } finally {
+        rmSync(pictureDir, { recursive: true, force: true });
+      }
+    }
   }
 
   // Post-extraction reconciliation: when FFmpeg delivers <=60% of the
@@ -2861,6 +2930,20 @@ export async function extractAllVideoFrames(
     };
   }
 
+  async function lastPictureStartsBefore(work: PreparedExtraction, mediaTime: number) {
+    const { videoPath, metadata } = work;
+    const start = videoStartOnMediaTimeline(metadata);
+    try {
+      const last = await lastStoredPicture(videoPath, metadata, {
+        from: mediaTime - start,
+        signal,
+      });
+      return start + last.seconds < mediaTime;
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Every output slot before the source's end holds a frame, so decoding the last second gives
    * the exact count. Anything unusual returns null and takes the normal path.
@@ -2880,6 +2963,15 @@ export async function extractAllVideoFrames(
     );
     const tailFrames = Math.min(expectedFrames, Math.ceil(fps));
     if (expectedFrames <= tailFrames) return null;
+    const framesToSourceEnd = extractionFrameCountForDuration(
+      resolvePlayableVideoDuration(work.metadata) - work.extractionMediaStart,
+      configuredFps,
+      false,
+    );
+    // Short of the source's end, only a full extraction can tell a held last picture from a damaged file.
+    const isTooShort = (totalFrames: number) =>
+      totalFrames < Math.min(expectedFrames, framesToSourceEnd) - 1 ||
+      totalFrames <= expectedFrames * 0.6;
     const deferred = (totalFrames: number): ExtractedFrames => {
       const outputDir = join(options.outputDir, mediaIdPathSegment(work.video.id));
       mkdirSync(outputDir, { recursive: true });
@@ -2899,12 +2991,15 @@ export async function extractAllVideoFrames(
         },
       };
     };
-    // A window that ends a second or more inside the source cannot run out of frames: its count is the expected one.
-    if (
-      work.extractionMediaStart + work.videoDuration + 1 <=
-      resolvePlayableVideoDuration(work.metadata)
-    ) {
-      return deferred(expectedFrames);
+    // A window that ends a second or more inside the source has every frame, unless the last picture holds that long.
+    const windowEnd = work.extractionMediaStart + work.videoDuration;
+    const secondsLeft = resolvePlayableVideoDuration(work.metadata) - windowEnd;
+    if (secondsLeft >= 1) {
+      const canHoldThatLong =
+        !isHttpUrl(work.videoPath) && secondsLeft < LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS;
+      return canHoldThatLong && (await lastPictureStartsBefore(work, windowEnd))
+        ? null
+        : deferred(expectedFrames);
     }
     const firstTailFrame = expectedFrames - tailFrames;
     const storedFinalFrame = work.metadata.isVFR
@@ -2925,7 +3020,7 @@ export async function extractAllVideoFrames(
           });
     if (storedTailFrames !== null) {
       const totalFrames = firstTailFrame + storedTailFrames;
-      return totalFrames <= expectedFrames * 0.6 ? null : deferred(totalFrames);
+      return isTooShort(totalFrames) ? null : deferred(totalFrames);
     }
     const probeDir = join(options.outputDir, `${mediaIdPathSegment(work.video.id)}.tail-probe`);
     try {
@@ -2944,8 +3039,7 @@ export async function extractAllVideoFrames(
         probeDir,
       );
       const totalFrames = firstTailFrame + tail.totalFrames;
-      // A full extraction this short rewrites the probed duration; let it.
-      if (totalFrames <= expectedFrames * 0.6) return null;
+      if (isTooShort(totalFrames)) return null;
       return deferred(totalFrames);
     } catch {
       return null;

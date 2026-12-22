@@ -24,6 +24,7 @@ import {
 } from "../utils/publishProject.js";
 import { bakeMediaProxies } from "../utils/publishProxyBake.js";
 import type { ResolvedCredential } from "../auth/resolver.js";
+import { resolveProject } from "../utils/project.js";
 import { resolveAutoProxy } from "../utils/projectConfig.js";
 import {
   ensureProjectId,
@@ -135,6 +136,7 @@ export default defineCommand({
     const dir = resolve(rawArg ?? ".");
     const indexPath = join(dir, "index.html");
     if (existsSync(indexPath)) {
+      resolveProject(dir);
       const lintResult = await lintProject(dir);
       const definitiveEntryMismatch = hasDefinitiveEntryMismatch(lintResult);
       if (lintResult.totalErrors > 0 || lintResult.totalWarnings > 0) {

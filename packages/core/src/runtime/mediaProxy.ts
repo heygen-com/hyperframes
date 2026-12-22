@@ -770,6 +770,7 @@ function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
       el.addEventListener("loadeddata", landed, { once: true });
       el.addEventListener("error", landed, { once: true });
     }),
+    isVideoElement(el) ? el : undefined,
   );
   return true;
 }
@@ -842,10 +843,11 @@ function endCopyHold(el: HTMLMediaElement, giveBack: string | null): void {
   if (src !== null) el.setAttribute("src", src);
 }
 
-function holdFrameCaptures(until: Promise<unknown>): void {
+function holdFrameCaptures(until: Promise<unknown>, copy?: HTMLVideoElement): void {
   registerSeekCompletion(
     Promise.race([until, new Promise((cap) => wallSetTimeout(cap, HOLD_CAP_MS))]),
     "video-frame",
+    copy,
   );
 }
 

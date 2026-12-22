@@ -114,6 +114,8 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
 const BUN_MEMORY_EXHAUSTION_EXACT_MESSAGE = /^out of memory\.?$/i;
 const BUN_MEMORY_EXHAUSTION_WRAPPED_WORKER_MESSAGE = /\bworker \d+: out of memory\.?(?:;|$)/i;
 
+const WINDOWS_MEMORY_EXHAUSTION = /paging file is too small/i;
+
 const VERIFICATION_ERROR_PATTERNS = [
   /DrawElementVerificationError/i,
   /drawElement self-verify/i,
@@ -217,6 +219,7 @@ const ORDERED_KIND_RULES: readonly (readonly [CaptureFailureKind, (message: stri
       (message) =>
         matchesAny(message, AUTHORING_ERROR_PATTERNS) || isCompositionScriptStartupError(message),
     ],
+    ["memory_exhaustion", (message) => WINDOWS_MEMORY_EXHAUSTION.test(message)],
   ];
 
 export function causedByStop(error: unknown, signal: AbortSignal | undefined): boolean {
