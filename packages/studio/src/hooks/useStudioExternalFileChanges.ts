@@ -31,8 +31,7 @@ type PreviewPersistence = Pick<
   "drainPendingDomEditSaves" | "resetDomEditSaveQueueBreaker"
 >;
 
-/** A file being exported changes several times a second; its clips read it again once it has been quiet this long. */
-const MEDIA_SETTLE_MS = 1000;
+const QUIET_AFTER_LAST_WRITE_MS = 1000;
 
 interface UseStudioExternalFileChangesOptions {
   projectId: string | null;
@@ -83,7 +82,7 @@ export function useStudioExternalFileChanges({
         setTimeout(() => {
           settling.delete(path);
           bumpThumbnailRevisions([path]);
-        }, MEDIA_SETTLE_MS),
+        }, QUIET_AFTER_LAST_WRITE_MS),
       );
     });
     return () => {

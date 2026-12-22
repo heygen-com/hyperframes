@@ -10,10 +10,7 @@ import { authoredSrcPath, encodePreviewPath, resolveMediaPreviewUrl } from "./th
 type PeakMapRequest = { url: string; stop: AbortController; answer: Promise<PeakMap | null> };
 const peakMapRequests = new Map<string, PeakMapRequest>();
 
-/**
- * One fetch per file, of its newest version; a failed or malformed answer reads as null. A newer
- * version ends the older one's fetch, whose callers then get the newer answer.
- */
+/** One fetch per file: a newer version ends the older's, whose callers get its answer. A bad answer is null. */
 export function loadPeakMap(url: string): Promise<PeakMap | null> {
   const file = withoutRevision(url);
   const latest = peakMapRequests.get(file);
