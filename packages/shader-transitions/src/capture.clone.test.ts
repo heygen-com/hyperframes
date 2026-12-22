@@ -29,6 +29,28 @@ describe("forceSceneVisibleInClone", () => {
 
     expect(getComputedStyle(scene.querySelector("p") as HTMLElement).visibility).toBe("visible");
   });
+
+  it.each([
+    ["display:", "block"],
+    ["display:flex", "flex"],
+  ])("lays out a scene the runtime hid with display:none (mark %s)", (mark, display) => {
+    document.body.innerHTML = `<div id="scene" data-start="5" data-hf-clip-hidden="${mark}" style="visibility: hidden; display: none"><p>Title</p></div>`;
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene).display).toBe(display);
+  });
+
+  it("keeps a scene the author hid out of the picture", () => {
+    document.body.innerHTML =
+      '<div id="scene" data-start="5" data-hidden data-hf-clip-hidden="display:" style="display: none"></div>';
+    const scene = document.getElementById("scene") as HTMLElement;
+
+    forceSceneVisibleInClone(scene, document);
+
+    expect(getComputedStyle(scene).display).toBe("none");
+  });
 });
 
 describe("captureScene with html-in-canvas", () => {

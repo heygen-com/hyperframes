@@ -6362,6 +6362,7 @@ describe("initSandboxRuntimeModular", () => {
       initSandboxRuntimeModular();
 
       expect(title.style.display).toBe("none");
+      expect(title.getAttribute("data-hf-clip-hidden")).toBe("display:");
       expect(title.style.position).toBe("absolute");
       expect(title.style.top).toBe("");
       expect(title.style.left).toBe("");

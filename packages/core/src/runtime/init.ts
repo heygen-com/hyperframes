@@ -81,6 +81,7 @@ import {
   defersMedia,
   skipsHiddenImages,
 } from "./timedClipHide";
+import { markHiddenByDisplay } from "./clipReveal";
 import {
   capturePageIn,
   inPlayerFrame,
@@ -3838,6 +3839,8 @@ export function initSandboxRuntimeModular(): void {
         restoreDisplay(rawNode);
       } else if (isTimedClipInFlow(rawNode) && isTimedClipLeaf(rawNode)) {
         hideByDisplay(rawNode, true);
+        const { value, priority } = displayBeforeHide.get(rawNode)!;
+        if (!isRuntimeStamped) markHiddenByDisplay(rawNode, value, priority);
       }
     }
     if (decidedTimedClip && revealTimedClipsAfterFirstPass()) colorGradingRuntime?.refresh();
