@@ -140,6 +140,19 @@ describe("createFrameBank", () => {
     expect(decode).toHaveBeenCalledTimes(2);
   });
 
+  it("serves two elements that show the same clip at once from one pass", async () => {
+    const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
+    const bank = createFrameBank({ probe: singleKeyframe, decode });
+    const times = [30, 40, 50];
+    await Promise.all([1, 2].map(() => bank.plan("rec.mp4", times.map(want))));
+    await bank.plan("rec.mp4", times.map(want));
+    for (const time of times)
+      for (const element of [1, 2, 3])
+        expect(await bank.take("rec.mp4", want(time)), `${element} at ${time}s`).toBeDefined();
+    expect(bank.take("rec.mp4", want(30)), "nothing is kept once all took it").toBeUndefined();
+    expect(decode).toHaveBeenCalledTimes(1);
+  });
+
   it("serves a time asked for twice from one decoded frame", async () => {
     const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
     const bank = createFrameBank({ probe: singleKeyframe, decode });

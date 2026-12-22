@@ -993,7 +993,10 @@ describe("extractVideoFrameToBuffer", () => {
     }
   });
 
-  it.skipIf(noProbe)("decodes a clip once while it slowly grows on screen", async () => {
+  it.skipIf(noProbe).each([
+    { name: "while it slowly grows on screen", shown: ["v"], decodes: 1 },
+    { name: "for a full picture over its own backdrop", shown: ["front", "back"], decodes: 2 },
+  ])("shares a clip's decodes $name", async ({ shown, decodes }) => {
     const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-growing-"));
     try {
       const made = ["-f", "lavfi", "-i", "testsrc2=d=4:r=25:s=320x180", ...encode];
@@ -1004,13 +1007,12 @@ describe("extractVideoFrameToBuffer", () => {
         createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
         evaluate: async (_script: unknown, ...args: unknown[]) => {
           if (args.length > 0) return [];
-          return [
-            {
-              ...{ id: "v", src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
-              ...{ authoredStart: 0, authoredDuration: 4, runtimeResolvedStart: 0, srcDuration: 4 },
-              ...{ defaultRate: 1, displayedSize: (displayedSize += 7), devicePixelRatio: 1 },
-            },
-          ];
+          displayedSize += 7;
+          return shown.map((id, i) => ({
+            ...{ id, src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
+            ...{ authoredStart: 0, authoredDuration: 4, runtimeResolvedStart: 0, srcDuration: 4 },
+            ...{ defaultRate: 1, displayedSize: displayedSize * (i + 1), devicePixelRatio: 1 },
+          }));
         },
       } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
       const warnings: string[] = [];
@@ -1024,8 +1026,8 @@ describe("extractVideoFrameToBuffer", () => {
       spawned.decodes = 0;
       for (const [i, time] of times.entries()) await source.paint(page, time, times.slice(i));
       expect(warnings).toEqual([]);
-      expect(frames).toBe(times.length);
-      expect(spawned.decodes).toBe(1);
+      expect(frames).toBe(times.length * shown.length);
+      expect(spawned.decodes).toBeLessThanOrEqual(decodes);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

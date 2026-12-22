@@ -128,8 +128,15 @@ export function createFrameBank(deps: FrameBankDeps) {
     stats,
     async plan(path: string, wants: FrameWant[]): Promise<void> {
       const asked = countAsked(path, wants);
-      const fresh = [...asked].filter(([key]) => !slots.has(key)).map(([, { want }]) => want);
-      for (const group of passGroups(await probeFrames(deps.probe, path, fresh))) {
+      const joinsPlanned = (key: string): boolean => {
+        const slot = slots.get(key);
+        if (slot) slot.uses += asked.get(key)?.uses ?? 1;
+        return slot !== undefined;
+      };
+      const fresh = [...asked].filter(([key]) => !joinsPlanned(key)).map(([, { want }]) => want);
+      const probed = await probeFrames(deps.probe, path, fresh);
+      const notPlannedMeanwhile = probed.filter((frame) => !joinsPlanned(slotKey(path, frame)));
+      for (const group of passGroups(notPlannedMeanwhile)) {
         countPass(stats, group);
         // A pass starts when its first frame is asked for, so the caller's own limit on concurrent work holds.
         let run: Promise<Buffer[] | undefined> | undefined;

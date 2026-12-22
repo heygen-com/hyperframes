@@ -194,6 +194,7 @@ function orbitStageSource(): string {
  * `hyperframes snapshot` indefinitely. */
 const FFMPEG_EXTRACT_TIMEOUT_MS = 30_000;
 const FALLBACK_SEEK_LEAD_SECONDS = 5;
+const NEVER_SHRUNK_SIZE = 100_000;
 const RENDER_READY_TIMEOUT_MS = DEFAULT_CONFIG.playerReadyTimeout;
 
 export function timeoutUnitHint(timeoutMs: number): string {
@@ -1104,10 +1105,11 @@ export async function createVideoFrameSource(opts: {
         const useVp9AlphaDecoder = inputIsLocal
           ? await shouldUseVp9AlphaDecoder(ffmpegInput)
           : false;
-        const displayedPixels = Math.min(
-          Math.ceil(v.displayedSize * (opts.devicePixelsPerCssPixel ?? v.devicePixelRatio)),
-          await smallestUnshrunkSize(ffmpegInput),
+        const shownPixels = Math.ceil(
+          v.displayedSize * (opts.devicePixelsPerCssPixel ?? v.devicePixelRatio),
         );
+        const displayedPixels =
+          shownPixels < (await smallestUnshrunkSize(ffmpegInput)) ? shownPixels : NEVER_SHRUNK_SIZE;
         const wantAt = (t: number): FrameWant | null => {
           const shown = activeVideoAt(v, t, duration, fps);
           if (!shown) return null;
