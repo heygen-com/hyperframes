@@ -48,7 +48,7 @@ beforeAll(async () => {
   const path = join(root, "clip.mp4");
   const lavfi = (graph: string) => ["-f", "lavfi", "-i", graph];
   const made = spawnSync(FFMPEG, [
-    ...["-nostdin", "-v", "error"],
+    "-nostdin",
     ...lavfi("testsrc2=size=160x90:rate=30:duration=2"),
     ...lavfi("sine=duration=2"),
     ...["-c:v", "libx264", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", path],
