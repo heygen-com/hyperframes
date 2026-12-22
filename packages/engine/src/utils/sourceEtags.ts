@@ -55,6 +55,7 @@ export function assertSourceEtag({ url, etag, path }: SourceEtag): void {
 }
 
 interface EtagScope {
+  readonly id: number;
   readonly sources: ReadonlyMap<string, SourceEtag>;
   /** Project paths by the HTTP status their reads were refused with. */
   readonly refused: Map<string, Set<string>>;
@@ -68,6 +69,7 @@ const REFUSALS = new Map<string, new (paths: readonly string[]) => Error>([
 
 // Scoped to one plan or chunk: two renders in a process may expect different versions of one URL.
 const scope = new AsyncLocalStorage<EtagScope>();
+let scopes = 0;
 
 /** Reads of `sources` inside `work` send If-Match; a refused one (412, 404, 403) fails it, even if `work` recovered. */
 export async function withSourceEtags<T>(
@@ -86,7 +88,7 @@ export async function withSourceEtags<T>(
   const entries = new Map(sources.map((source) => [source.url, source]));
   let result: T;
   try {
-    result = await scope.run({ sources: entries, refused }, work);
+    result = await scope.run({ id: ++scopes, sources: entries, refused }, work);
   } catch (error) {
     failIfRefused();
     throw error;
@@ -106,8 +108,14 @@ export function ifMatchArgs(input: string): string[] {
   return etag === undefined ? [] : ["-headers", `If-Match: ${etag}\r\n`];
 }
 
-export function sourceEtagOf(input: string): string | undefined {
+function sourceEtagOf(input: string): string | undefined {
   return scope.getStore()?.sources.get(input)?.etag;
+}
+
+/** Tells apart reads that must not share a result: a shared read reports its refusal to one scope only. */
+export function sourceVersionOf(input: string): string | undefined {
+  const etag = sourceEtagOf(input);
+  return etag && `${etag}:${scope.getStore()?.id}`;
 }
 
 /** Reads a process's stderr for a refused read of one of `inputs`; undefined when none of them has an ETag. */

@@ -29,7 +29,7 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
-import { ifMatchArgs, sourceEtagOf, sourceRefusalWatcher } from "./sourceEtags.js";
+import { ifMatchArgs, sourceRefusalWatcher, sourceVersionOf } from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
@@ -38,7 +38,7 @@ import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
 const FFPROBE_DEADLINE_MS = 30_000;
-const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
+export const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
 const shareProbe = createSharedProbes();
 
@@ -490,8 +490,8 @@ export function declareProbeFactsUrl(url: string, factsUrl: string): void {
 export function mediaFileIdentity(filePath: string): string | null {
   if (/^https?:\/\//i.test(filePath)) {
     const sha256 = contentAddressedSha256(filePath);
-    const etag = sourceEtagOf(filePath);
-    if (etag) return `sha256:${sha256 ?? ""}:${etag}`;
+    const version = sourceVersionOf(filePath);
+    if (version) return `sha256:${sha256 ?? ""}:${version}`;
     return sha256 ? `sha256:${sha256}` : null;
   }
   try {
