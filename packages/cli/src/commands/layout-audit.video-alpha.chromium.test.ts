@@ -432,6 +432,30 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
       expect(await textOverVideo(stage(take() + scene(0)))).toEqual([]);
     });
 
+    it("keeps words and cards on a take that still shows", async () => {
+      const words = `<p id="words" style="position:absolute;left:200px;top:100px;margin:0;font:700 40px/1 Arial;color:#fff;z-index:5">SHIP IT</p>`;
+      const shade = "background:linear-gradient(to top,rgba(0,0,0,.85),rgba(0,0,0,.25))";
+      const under = (style: string) =>
+        `<div style="position:absolute;inset:0;${style}">${words}</div>`;
+      const selectors = async (body: string) =>
+        (await textOverVideo(stage(take() + body))).map(({ selector }) => selector);
+      expect(await selectors(under(`z-index:2;${shade}`))).toEqual(["#words"]);
+      expect(await selectors(under("background:#345"))).toEqual(["#words"]);
+      expect(await selectors(full("shade", shade) + panel(""))).toEqual(["#card"]);
+      expect(await selectors(cutoutAt(2) + panel("z-index:3"))).toEqual(["#card"]);
+    });
+
+    it("counts only the part of a card that a cutout above it leaves in view", async () => {
+      const [card] = await graphics(panel("") + cutoutAt(3));
+      expect(covered(card!)).toBeCloseTo(0.125, 2);
+    });
+
+    it("says nothing of words on a scene with a video of its own beside them", async () => {
+      const own = `<video src="/opaque.webm" muted playsinline style="position:absolute;left:400px;top:90px;width:200px;height:112px"></video>`;
+      const scene = `<div style="position:absolute;inset:0;z-index:2;background:#345">${own}<p style="margin:40px;font:700 24px/1 Arial">SHIP IT</p></div>`;
+      expect(await textOverVideo(stage(take() + scene))).toEqual([]);
+    });
+
     it("keeps a large panel and a glass card", async () => {
       const large = panel("left:360px;top:15px;width:560px;height:330px");
       expect(await graphics(large)).toHaveLength(1);

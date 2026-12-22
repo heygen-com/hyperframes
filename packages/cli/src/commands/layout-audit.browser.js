@@ -2268,10 +2268,11 @@
   // frame cannot be read or mapped. A transparent cutout beneath the text is looked through to the
   // video under it; text inside the box of one above it is text_occluded's to judge, because the
   // cutout repaints its subject, face included, over the text.
-  function videoBeneathTextAt(element, x, y) {
+  function videoBeneathTextAt(element, x, y, rootRect) {
     let beneath = false;
     for (const hit of document.elementsFromPoint(x, y)) {
       if (!isForeignElement(element, hit)) {
+        if (fillsCanvas(hit, rootRect) && hidesWholly(hit)) return null;
         beneath = true;
         continue;
       }
@@ -2290,7 +2291,7 @@
 
   // The stretches of one word box in front of a video, probed in columns half a line high, so a
   // word that runs off the video or under an opaque element counts only for the part in front.
-  function wordPiecesOverVideo(element, rect, add) {
+  function wordPiecesOverVideo(element, rect, rootRect, add) {
     const columns = Math.max(
       1,
       Math.min(FACE_PROBE_MAX_COLUMNS, Math.round((2 * rect.width) / rect.height)),
@@ -2300,7 +2301,9 @@
     let run = null;
     for (let column = 0; column <= columns; column++) {
       const video =
-        column < columns ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y) : null;
+        column < columns
+          ? videoBeneathTextAt(element, rect.left + (column + 0.5) * step, y, rootRect)
+          : null;
       if (run && run.video !== video) {
         add(run.video, {
           x: round(rect.left + run.from * step),
@@ -2360,7 +2363,7 @@
       else piecesByVideo.set(video, [piece]);
     };
     for (const { rects } of wordClientRects(element)) {
-      for (const rect of rects) wordPiecesOverVideo(element, rect, add);
+      for (const rect of rects) wordPiecesOverVideo(element, rect, rootRect, add);
     }
     const candidates = [];
     for (const [video, wordRects] of piecesByVideo) {
@@ -2424,16 +2427,17 @@
     return faceVideoKind(media) === "opaque" && media.currentSrc !== video.currentSrc;
   }
 
+  function stopAlphas(layer) {
+    return (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).map(stopAlpha);
+  }
+
   // A scrim or a vignette: every layer of its background is a gradient that fades out.
   function isScrim(element) {
     const { backgroundImage, backgroundColor } = getComputedStyle(element);
     if (RASTER_TAGS.has(element.tagName) || !(backgroundImage || "").includes("gradient("))
       return false;
     const fades = (layer) =>
-      layer.includes("gradient(") &&
-      (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).some(
-        (color) => stopAlpha(color) <= 0.2,
-      );
+      layer.includes("gradient(") && stopAlphas(layer).some((stop) => stop <= 0.2);
     return colorAlpha(backgroundColor) <= 0.6 && splitTopLevelCommas(backgroundImage).every(fades);
   }
 
@@ -2444,6 +2448,9 @@
       if (authoredElement(hit) === video) return graphics;
       if (!counts(hit) || !isOpaqueOccluder(hit, x, y, video)) continue;
       if (hit.contains(video)) return [];
+      // A cutout repaints the speaker over whatever is beneath it.
+      const media = authoredElement(hit);
+      if (media.tagName === "VIDEO" && faceVideoKind(media) !== "opaque") return graphics;
       if (!isScrim(hit) && !isBlended(hit, video)) graphics.push(hit);
     }
     return [];
@@ -2462,24 +2469,29 @@
     return whole;
   }
 
-  // As large as the canvas but in front of part of the video: a scene sliding or wiping in.
-  function isPassingScene(element, rootRect) {
+  // A scene, also while it slides or wipes in, or a shade over the whole picture. Never a card.
+  function fillsCanvas(element, rootRect) {
     const { width, height } = element.getBoundingClientRect();
     const share = (width * height) / (rootRect.width * rootRect.height);
     return element.tagName !== "CANVAS" && share >= COVER_CANVAS_SHARE;
   }
 
-  // Words on a scene of their own: its background hides every video outside it.
-  function isOnOwnScene(element, videos, rootRect) {
-    for (
-      let current = element;
-      current && !videos.some((video) => current.contains(video));
-      current = current.parentElement
-    ) {
-      const solid = hasOpaqueBackground(getComputedStyle(current)) && !isScrim(current);
-      if (solid && isPassingScene(current, rootRect)) return true;
-    }
-    return false;
+  // Whether nothing shows through anywhere, where hasOpaqueBackground asks for the strongest part.
+  function hidesWholly(element) {
+    if (element.tagName === "VIDEO") return faceVideoKind(element) === "opaque";
+    if (RASTER_TAGS.has(element.tagName)) return true;
+    const style = getComputedStyle(element);
+    if (style.backgroundClip === "text" || hasMaskValue(style.maskImage)) return false;
+    if (style.mixBlendMode && style.mixBlendMode !== "normal") return false;
+    if (opacityChain(element) < OCCLUDING_ALPHA) return false;
+    const image = style.backgroundImage || "";
+    const solid = (layer) =>
+      layer.includes("gradient(") && stopAlphas(layer).every((stop) => stop > 0.6);
+    return (
+      colorAlpha(style.backgroundColor) > 0.6 ||
+      image.includes("url(") ||
+      splitTopLevelCommas(image).some(solid)
+    );
   }
 
   // Each graphic in front, with the runs of cells it covers. None once a graphic at any depth is a cutaway.
@@ -2495,18 +2507,28 @@
     const rows = Math.max(1, Math.round(box.height / size));
     const width = box.width / columns;
     const height = box.height / rows;
-    const hidden = new Map();
+    const layers = new Map();
     const inFront = new Map();
+    const layerOf = (hit) => {
+      const element = wholeGraphic(authoredElement(hit), video);
+      const known = layers.get(element);
+      if (known) return known;
+      const full = fillsCanvas(element, rootRect);
+      const layer = { element, full, solid: hidesWholly(element), cells: 0 };
+      layers.set(element, layer);
+      return layer;
+    };
     for (let row = 0; row < rows; row++) {
       let last = null;
       for (let column = 0; column < columns; column++) {
         const x = box.x + (column + 0.5) * width;
         const y = box.y + (row + 0.5) * height;
         const hits = mayHitForeign(video, x, y) ? hitsAt(video, x, y) : [];
-        const wholes = hits.map((hit) => wholeGraphic(authoredElement(hit), video));
-        for (const whole of new Set(wholes)) hidden.set(whole, (hidden.get(whole) ?? 0) + 1);
-        const onScene = wholes.some((whole) => isPassingScene(whole, rootRect));
-        const graphic = !onScene && wholes[hits.findIndex((hit) => mayCoverVideo(hit, video))];
+        const stack = hits.map(layerOf);
+        for (const layer of new Set(stack)) layer.cells += 1;
+        const onScene = stack.some(({ full, solid }) => full && solid);
+        const front = hits.findIndex((hit, at) => !stack[at].full && mayCoverVideo(hit, video));
+        const graphic = !onScene && stack[front]?.element;
         if (graphic && last?.graphic === graphic) last.run.width += width;
         else if (graphic) {
           const run = { x: box.x + column * width, y: box.y + row * height, width, height };
@@ -2515,7 +2537,9 @@
         } else last = null;
       }
     }
-    const isCutaway = [...hidden.values()].some((cells) => cells >= CUTAWAY_SHARE * rows * columns);
+    const isCutaway = [...layers.values()].some(
+      ({ solid, cells }) => solid && cells >= CUTAWAY_SHARE * rows * columns,
+    );
     return isCutaway ? new Map() : inFront;
   }
 
@@ -2560,7 +2584,7 @@
     const videoRects = videos.map((video) => video.getBoundingClientRect());
     const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
     const texts = elements
-      .filter((element) => hasOwnTextCandidate(element) && !isOnOwnScene(element, videos, rootRect))
+      .filter((element) => hasOwnTextCandidate(element))
       .flatMap((element) =>
         textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
           const card = graphics.find(
