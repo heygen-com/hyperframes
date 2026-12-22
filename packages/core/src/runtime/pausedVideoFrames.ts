@@ -92,26 +92,10 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
+/** Chromium reports a metadata-only video ready before it decodes a frame; its frame count tells. */
 export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
-  if (!isChromium() || sourceFactsOf(video)?.hasAlpha || !hasFrame(video)) return true;
-  const sample = document.createElement("canvas");
-  sample.width = sample.height = 8;
-  const context = sample.getContext("2d");
-  if (!context || typeof context.getImageData !== "function") return true;
-  try {
-    context.drawImage(video, 0, 0, 8, 8);
-    const { data } = context.getImageData(0, 0, 8, 8);
-    for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) return true;
-    return false;
-  } catch (error) {
-    return (
-      typeof error === "object" &&
-      error !== null &&
-      (error as { name?: unknown }).name === "SecurityError"
-    );
-  } finally {
-    sample.width = sample.height = 0;
-  }
+  if (!isChromium() || !hasFrame(video)) return true;
+  return (video as { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount !== 0;
 }
 
 function hasVisiblePixels(canvas: CanvasImageSource, partial = false) {
@@ -296,6 +280,35 @@ export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
 
+function isOpaquePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
+  const sample = document.createElement("canvas");
+  sample.width = sample.height = 8;
+  const context = sample.getContext("2d");
+  if (!context) return false;
+  context.drawImage(canvas, 0, 0, 8, 8);
+  try {
+    return context.getImageData(0, 0, 8, 8).data.every((value, i) => i % 4 !== 3 || value === 255);
+  } catch {
+    // Another site's pixels can't be read; Chromium plays no transparency from an MP4.
+    return /\.(mp4|m4v)(?:[?#]|$)/i.test(video.currentSrc || video.src);
+  }
+}
+
+function revealBackingStyle(video: HTMLVideoElement): CSSStyleDeclaration | null {
+  const css = opaqueSnapshotStyle(video);
+  if (!css || css.filter.includes("drop-shadow(")) return null;
+  return ["", "none"].includes(css.getPropertyValue("mask-image")) ? css : null;
+}
+
+function positionBacking(
+  video: HTMLVideoElement,
+  canvas: HTMLCanvasElement,
+  css: CSSStyleDeclaration,
+): void {
+  positionFrame(video, canvas, css);
+  canvas.style.boxShadow = "none";
+}
+
 const REVEAL_BACKING_FRAMES = 6;
 const REVEAL_BACKING_CAP_MS = 250;
 
@@ -309,12 +322,16 @@ export function createRevealBacking() {
     for (const entry of [...active.values()]) entry.sync();
   };
   const backVideo = (video: HTMLVideoElement) => {
-    const css = opaqueSnapshotStyle(video);
+    const css = revealBackingStyle(video);
     if (video.seeking || !css || !hasFrame(video) || !hasDecodedVideoFrame(video)) return;
     const canvas = captureNativeVideoFrame(video);
     if (!canvas) return;
+    if (!isOpaquePicture(video, canvas)) {
+      canvas.width = canvas.height = 0;
+      return;
+    }
     markFrameCanvas(canvas);
-    positionFrame(video, canvas, css);
+    positionBacking(video, canvas, css);
     const controller = new AbortController();
     let remaining = REVEAL_BACKING_FRAMES;
     let rafId: number | undefined;
@@ -335,9 +352,9 @@ export function createRevealBacking() {
     };
     const syncOne = () => {
       if (released) return;
-      const currentCss = opaqueSnapshotStyle(video);
+      const currentCss = revealBackingStyle(video);
       if (!video.isConnected || video.seeking || !currentCss) return release();
-      positionFrame(video, canvas, currentCss);
+      positionBacking(video, canvas, currentCss);
     };
     const entry = { release, sync: syncOne };
     const capTimer = wallSetTimeout(release, REVEAL_BACKING_CAP_MS);

@@ -51,7 +51,6 @@ import {
   createPausedPictures,
   createRevealBacking,
   getPausedVideoFrame,
-  isHiddenFromPaint,
   releasePausedVideoFrame,
 } from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
@@ -3731,7 +3730,11 @@ export function initSandboxRuntimeModular(): void {
         visibleAt(rawNode, currentTime) &&
         clipChainVisibleAt(rawNode.parentElement, currentTime, visibleAt, rootComp) &&
         !underScript;
-      if (isVisibleNow && isVideoElement(rawNode)) shownVideos.add(rawNode);
+      if (isVisibleNow && isVideoElement(rawNode)) {
+        if (clock.isPlaying() && visibilityDecided.get(rawNode) === false)
+          revealedByPlayback.push(rawNode);
+        shownVideos.add(rawNode);
+      }
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
@@ -3823,6 +3826,7 @@ export function initSandboxRuntimeModular(): void {
 
   const revealBacking = createRevealBacking();
   runtimeCleanupCallbacks.push(revealBacking.clear);
+  let revealedByPlayback: HTMLVideoElement[] = [];
 
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
@@ -3835,8 +3839,10 @@ export function initSandboxRuntimeModular(): void {
     playedFromSeconds?: number,
   ) =>
     withTimingResolver(() => {
+      revealedByPlayback = [];
       applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
       revealBacking.sync();
+      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback);
     });
 
   // Images a seek to `time` would reveal undecoded: skipped with their hidden clip, or still loading.
@@ -4274,7 +4280,7 @@ export function initSandboxRuntimeModular(): void {
       type: "state",
       frame,
       currentTime,
-      ended: clock.reachedEnd(),
+      ended: previewSeek?.time === undefined && clock.reachedEnd(),
       isPlaying: state.bridgeLastPostedPlaying,
       buffering: bufferingFor.length > 0,
       muted: state.bridgeMuted,
@@ -5598,9 +5604,7 @@ export function initSandboxRuntimeModular(): void {
     previewVideoClipsAt(time).some(
       ({ el }) =>
         shownVideos.has(el) &&
-        (visibilityDecided.get(el) === false ||
-          isHiddenFromPaint(el) ||
-          previewSeek?.time !== undefined),
+        (visibilityDecided.get(el) === false || previewSeek?.time !== undefined),
     );
 
   const seekWhenReady = (
