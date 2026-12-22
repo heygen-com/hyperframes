@@ -144,9 +144,8 @@ export function heygenUserId(username) {
 }
 
 // The signed-in HeyGen account, keyed like the CLI's own identify call: the
-// username's user id, else the lowercased email (lowercased so different stored
-// casing never splits one person). `heygen_username` is the cross-project join
-// column for the Snowflake event table.
+// username's user id. A missing username, or one that is an email address, means
+// no account: the email is never sent. `heygen_username` is the cross-project join.
 function heygenAccount() {
   const root = process.env.HYPERFRAMES_CONFIG_DIR || join(homedir(), ".hyperframes");
   const file = join(root, ...(process.env.HYPERFRAMES_ENV === "dev" ? ["dev"] : []), "credentials");
@@ -159,16 +158,12 @@ function heygenAccount() {
     if (!parsed.api_key && !parsed.oauth) return null;
     const user = parsed.user;
     if (!user || typeof user !== "object" || Array.isArray(user)) return null;
-    const email =
-      typeof user.email === "string" && user.email.trim() ? user.email.trim().toLowerCase() : null;
     const username =
-      typeof user.username === "string" && user.username.trim() ? user.username : null;
-    const traits = {};
-    if (email) traits.email = email;
-    if (username) traits.heygen_username = username;
-    if (username) return { distinctId: heygenUserId(username), traits };
-    if (email) return { distinctId: email, traits };
-    return null;
+      typeof user.username === "string" && user.username.trim() && !user.username.includes("@")
+        ? user.username
+        : null;
+    if (!username) return null;
+    return { distinctId: heygenUserId(username), traits: { heygen_username: username } };
   } catch {
     return null;
   }
@@ -188,7 +183,8 @@ function showTelemetryNotice() {
         "",
         "  Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.",
         "  File paths and composition content are never collected.",
-        "  If you sign in to HeyGen, your account (email and username) is linked to your usage.",
+        "  If you sign in to HeyGen, your usage is linked to your account through an id derived from your",
+        "  username, so HeyGen can see CLI, web and Desktop use together. Your email is not sent.",
         "",
         "  Nothing is sent on this first run. To keep it that way:",
         "  hyperframes telemetry disable",

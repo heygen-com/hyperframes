@@ -254,10 +254,7 @@ test("track identifies a signed-in HeyGen account once and still sends events", 
     // heygenUserId("alice"): the same id the CLI's own login identify uses.
     assert.equal(identify[0].distinct_id, "2bd806c9-7f0e-50af-9a1f-c3328fa763a9");
     assert.equal(identify[0].properties.$anon_distinct_id, "anon-1");
-    assert.deepEqual(identify[0].properties.$set, {
-      email: "alice@example.com",
-      heygen_username: "alice",
-    });
+    assert.deepEqual(identify[0].properties.$set, { heygen_username: "alice" });
     const resolves = batch.filter((item) => item.event === "media_use_resolve");
     assert.equal(resolves.length, 2);
     assert.ok(resolves.every((item) => item.properties.heygen_username === "alice"));
@@ -296,7 +293,7 @@ test("track uses the selected dev HyperFrames account instead of a HeyGen or pro
         join(dir, "credentials"),
         JSON.stringify({
           oauth: { access_token: "test-access" },
-          user: { email, username: email },
+          user: { email, username: email.split("@")[0] },
         }),
       );
     }
@@ -307,9 +304,9 @@ test("track uses the selected dev HyperFrames account instead of a HeyGen or pro
     await track("media_use_resolve", { type: "voice" });
     const identify = parseFetchBodies(calls).filter((item) => item.event === "$identify");
     assert.equal(identify.length, 1);
-    assert.equal(identify[0].properties.$set.heygen_username, "dev@example.com");
+    assert.equal(identify[0].properties.$set.heygen_username, "dev");
     const event = parseFetchBodies(calls).find((item) => item.event === "media_use_resolve");
-    assert.equal(event.properties.heygen_username, "dev@example.com");
+    assert.equal(event.properties.heygen_username, "dev");
     assert.equal(event.distinct_id, identify[0].distinct_id);
   } finally {
     globalThis.fetch = originalFetch;
@@ -319,7 +316,7 @@ test("track uses the selected dev HyperFrames account instead of a HeyGen or pro
   }
 });
 
-test("track falls back to a lowercased email when the account has no username", async () => {
+test("track does not identify an account without a usable username, and sends no email", async () => {
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const { root, home } = sandbox();
@@ -338,18 +335,21 @@ test("track falls back to a lowercased email when the account has no username", 
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/credentials"),
-      JSON.stringify({ api_key: "hg_test", user: { email: "Alice@Example.com" } }),
+      JSON.stringify({
+        api_key: "hg_test",
+        user: { email: "Alice@Example.com", username: "Alice@Example.com" },
+      }),
     );
 
     await track("media_use_resolve", { type: "bgm", source: "search" });
 
     const batch = parseFetchBodies(calls);
-    const identify = batch.filter((item) => item.event === "$identify");
-    assert.equal(identify.length, 1);
-    // Lowercased so this joins with heygen-cli's own identify call regardless
-    // of the account's stored email casing -- otherwise the same person could
-    // split into two PostHog profiles by email case alone.
-    assert.equal(identify[0].distinct_id, "alice@example.com");
+    assert.equal(
+      batch.some((item) => item.event === "$identify"),
+      false,
+    );
+    assert.equal(batch[0].distinct_id, "anon-3");
+    assert.equal(JSON.stringify(batch).toLowerCase().includes("alice@example.com"), false);
   } finally {
     globalThis.fetch = originalFetch;
     restoreEnv(savedEnv);

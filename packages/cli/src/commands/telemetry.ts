@@ -129,7 +129,7 @@ ${c.bold("WHAT WE COLLECT:")}
   ${c.dim("\u2022")} Render performance (duration, fps, quality)
   ${c.dim("\u2022")} Template choices
   ${c.dim("\u2022")} OS, architecture, Node.js version, CLI version
-  ${c.dim("\u2022")} Once you sign in to HeyGen: your account email and username
+  ${c.dim("\u2022")} Once you sign in to HeyGen: your username (your email is not sent)
 
 ${c.bold("WHAT WE DON'T COLLECT:")}
   ${c.dim("\u2022")} File paths, project names, or video content

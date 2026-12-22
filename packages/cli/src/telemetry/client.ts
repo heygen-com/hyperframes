@@ -171,7 +171,10 @@ export function showTelemetryNotice(): boolean {
   );
   diag.notice(`  ${c.dim("File paths and composition content are never collected.")}`);
   diag.notice(
-    `  ${c.dim("If you sign in to HeyGen, your account (email and username) is linked to your usage.")}`,
+    `  ${c.dim("If you sign in to HeyGen, your usage is linked to your account through an id derived from your")}`,
+  );
+  diag.notice(
+    `  ${c.dim("username, so HeyGen can see CLI, web and Desktop use together. Your email is not sent.")}`,
   );
   diag.notice();
   diag.notice(`  ${c.dim("Nothing is sent on this first run. To keep it that way:")}`);
