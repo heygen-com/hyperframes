@@ -3463,7 +3463,6 @@ export function initSandboxRuntimeModular(): void {
         awaited ||= waited < LONGEST_HEAD_START_FOR_A_PICTURE_MS;
       }
     }
-    // One already set runs on: a playing film asks on every tick.
     if (awaited)
       pictureTimer ??= wallSetTimeout(() => {
         pictureTimer = undefined;
@@ -3712,12 +3711,9 @@ export function initSandboxRuntimeModular(): void {
       if (el.buffered.start(i) <= at + 0.1 && el.buffered.end(i) > at) return false;
     return true;
   };
-  const keepsDownloading = (el: HTMLMediaElement): boolean =>
-    playingOrHeldForData()
-      ? el.readyState >= 1 // its cut may be next
-      : el.readyState >= 3 && shownVideos.has(el); // a step back shows it again
-  // A visible clip still without its data after the timer's wait gets the line to itself: the others stop and go back
-  // to the queue, which waits for its picture. The wait lets a scrub pass and Safari report what it loads.
+  const mayBeNextOrShownAgain = (el: HTMLMediaElement): boolean =>
+    playingOrHeldForData() ? el.readyState >= 1 : el.readyState >= 3 && shownVideos.has(el);
+  // The timer's wait lets a scrub pass and Safari report what it loads.
   const stopOthersForStarvedClip = () => {
     if (state.tornDown || !awaitsPicture()) return;
     const now = performance.now();
@@ -3730,7 +3726,7 @@ export function initSandboxRuntimeModular(): void {
     const visibleAt = timedVisibilityAt();
     for (const el of metadataBoundMedia) {
       const loads = el.networkState === 2 && mediaNearPlayhead.get(el) === true;
-      if (!loads || el.querySelector("source") || keepsDownloading(el)) continue;
+      if (!loads || el.querySelector("source") || mayBeNextOrShownAgain(el)) continue;
       // A jump that waits still shows the picture of the clip it leaves.
       if (visibleForLoad(el, time, visibleAt) || hasVisibleVideoPicture(el)) continue;
       preloadNearPlayhead(el, false, false, time, false);
