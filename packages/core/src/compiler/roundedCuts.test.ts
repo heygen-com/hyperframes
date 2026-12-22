@@ -42,6 +42,22 @@ describe("a cut saved a millisecond apart", () => {
     expect([85, 86, 87].map((frame) => upAt(held, frame))).toEqual([["a"], ["a"], ["b"]]);
   });
 
+  it.each([
+    ["each clip in its own wrapper", (clip: string) => `<div>${clip}</div>`],
+    ["each clip in a timed wrapper", (clip: string, at: string) => `<div ${at}>${clip}</div>`],
+  ])("does the same with %s", (_, wrap) => {
+    const first = wrap(video("a", 1.433, 1.433), 'data-start="1.433" data-duration="1.433"');
+    const second = wrap(video("b", 2.867, 2.8), 'data-start="2.867" data-duration="2.8"');
+    const held = closeRoundedCuts(scene("main", 6, first + second));
+    expect(upAt(held, 86)).toEqual(["a"]);
+    expect(held).not.toContain('data-duration="1.433"');
+  });
+
+  it("does the same over a background that stays up", () => {
+    const html = scene("main", 6, video("c", 0, 6) + cut([1, 2]));
+    expect(upAt(closeRoundedCuts(html), 86)).toEqual(["a"]);
+  });
+
   it("does the same for a nested scene in the preview", async () => {
     const dir = mkdtempSync(join(tmpdir(), "hf-rounded-cuts-"));
     try {
@@ -74,10 +90,18 @@ describe("a cut saved a millisecond apart", () => {
 
 describe("a page that keeps its times, byte for byte", () => {
   it.each([
-    ["a pause of one frame at 60 fps", video("a", 0, 1) + video("b", 1.0167, 1)],
+    ["a pause of one frame at 60 fps", video("a", 0, 1.017) + video("b", 1.033, 1)],
     ["an exact cut", video("a", 0, 1.5) + video("b", 1.5, 1)],
     ["an overlap", video("a", 0, 1.501) + video("b", 1.5, 1)],
-    ["a clip already up in the gap", cut([0, 0]) + video("c", 2, 3)],
+    [
+      "a clip another one starts after",
+      cut([0, 0]).replace("<video", '<video id="first"') +
+        '<video data-start="first" data-duration="1"></video>',
+    ],
+    [
+      "a mark of its own",
+      '<p data-hf-cut-mark="99"><img></p>' + timed("h1", "a", 0, 1.999) + timed("h1", "b", 2, 1),
+    ],
     ["a title before the next one", timed("h1", "a", 0, 0.999) + timed("h1", "b", 1, 1)],
     ["a sound that ends before a picture", timed("audio", "a", 0, 0.999) + video("b", 1, 1)],
     ["a clip in another scene", scene("x", 0.999, video("a", 0, 0.5)) + video("b", 0.501, 0.4)],
