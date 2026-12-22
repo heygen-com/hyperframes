@@ -1,28 +1,43 @@
-type Waiting = { paths: Set<string>; timer: ReturnType<typeof setTimeout> };
+const BATCH_MS = 100;
 
-const holds = (folder: string, path: string) => folder === "." || path.startsWith(`${folder}/`);
-const related = (a: string, b: string) => a === b || holds(a, b) || holds(b, a);
-
-/** Reports changed paths once they are quiet. A folder and what is in it wait together, so one change is one report. */
+/** Reports changed paths once they are quiet, all that are due in one call. A folder is quiet once all in it is. */
 export function createSettledPaths(quietMs: number, report: (paths: string[]) => void) {
-  const waiting = new Set<Waiting>();
-  const take = (group: Waiting) => {
-    clearTimeout(group.timer);
-    waiting.delete(group);
-    return group.paths;
+  const lastChange = new Map<string, number>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const reportQuiet = () => {
+    timer = undefined;
+    const now = performance.now();
+    const quiet: string[] = [];
+    for (const [path, changed] of lastChange) {
+      if (now - changed < quietMs) {
+        timer = setTimeout(reportQuiet, Math.max(BATCH_MS, changed + quietMs - now));
+        break;
+      }
+      lastChange.delete(path);
+      quiet.push(path);
+    }
+    if (quiet.length > 0) report(quiet);
   };
+
+  const touch = (path: string) => {
+    lastChange.delete(path);
+    lastChange.set(path, performance.now());
+  };
+
   return {
     add(path: string) {
-      const paths = new Set([path]);
-      for (const group of [...waiting]) {
-        if (![...group.paths].some((other) => related(path, other))) continue;
-        for (const other of take(group)) paths.add(other);
+      touch(path);
+      for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
+        const folder = path.slice(0, end);
+        if (lastChange.has(folder)) touch(folder);
       }
-      const group: Waiting = { paths, timer: setTimeout(() => report([...take(group)]), quietMs) };
-      waiting.add(group);
+      timer ??= setTimeout(reportQuiet, quietMs);
     },
     clear() {
-      waiting.forEach(take);
+      clearTimeout(timer);
+      timer = undefined;
+      lastChange.clear();
     },
   };
 }

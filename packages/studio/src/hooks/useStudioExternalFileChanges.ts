@@ -76,8 +76,12 @@ export function useStudioExternalFileChanges({
       if (!path || /\.html?$/i.test(path) || (from && from !== projectId)) return;
       const version = readFileChangeField(payload, "version");
       if (version && versions.get(path) === version) return;
-      if (path === ".") versions.clear();
-      else versions.set(path, version);
+      if (path === ".") {
+        versions.clear();
+        bumpThumbnailRevisions(["."]);
+        return;
+      }
+      versions.set(path, version);
       settled.add(revisionKey(path));
     });
     return () => {

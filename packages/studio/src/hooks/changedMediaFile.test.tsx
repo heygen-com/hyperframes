@@ -34,7 +34,7 @@ let songs = 0;
 
 beforeEach(() => {
   song = `song-${++songs}.mp3`;
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   vi.stubGlobal("ResizeObserver", MockResizeObserver);
   vi.stubGlobal("IntersectionObserver", undefined);
   vi.stubGlobal("fetch", fetched);
@@ -295,32 +295,41 @@ it("reads every file of a folder that was swapped as one change, and no file bes
   expect(atMediaRevision(`${api}/preview/constructor/a.mp4`, {})).not.toContain("revision");
 });
 
-it.each(["Assets", "."])(
-  "waits with a change of %s for a file still being written in it",
-  async (path) => {
-    await mount();
-    vi.clearAllMocks();
-    for (let write = 0; write < 10; write++) {
-      await act(async () => announceExternalFileChange({ path }));
-      await act(async () => announceExternalFileChange({ path: `assets/${song}` }));
-      await pass(300);
-    }
-    expect(asked().sound).toEqual([]);
-    await pass(700);
-    expect(asked().sound).toHaveLength(2);
-  },
-);
-
-it("shows a finished file while another is still being written", async () => {
+it("waits with a change of a folder for a file still being written in it", async () => {
   await mount();
   vi.clearAllMocks();
-  await act(async () => announceExternalFileChange({ path: "assets/photo.png" }));
-  for (let write = 0; write < 4; write++) {
+  for (let write = 0; write < 10; write++) {
+    if (write === 1) await act(async () => announceExternalFileChange({ path: "Assets" }));
     await act(async () => announceExternalFileChange({ path: `assets/${song}` }));
     await pass(300);
   }
-  expect(asked().image).toHaveLength(1);
   expect(asked().sound).toEqual([]);
+  await pass(800);
+  expect(asked().sound).toHaveLength(2);
+});
+
+it("reads everything at once after a reconnect, also while a file is still being written", async () => {
+  await mount();
+  vi.clearAllMocks();
+  await act(async () => announceExternalFileChange({ path: "assets/recording.mp4" }));
+  await act(async () => announceExternalFileChange({ path: "." }));
+  await act(async () => {});
+  expect(asked().image).toHaveLength(1);
+  expect(asked().sound).toHaveLength(2);
+});
+
+it("reports a moved-in folder and its thousands of files in one update", async () => {
+  await mount();
+  const updates = vi.fn();
+  const stop = usePlayerStore.subscribe(updates);
+  announceExternalFileChange({ path: "frames" });
+  for (let frame = 0; frame < 20_000; frame++) {
+    announceExternalFileChange({ path: `frames/${frame}.png` });
+  }
+  await pass(1000);
+  stop();
+  expect(updates).toHaveBeenCalledTimes(1);
+  expect(Object.keys(usePlayerStore.getState().thumbnailRevisions)).toHaveLength(20_001);
 });
 
 it("reads nothing for a change of a project that was left before the file was quiet", async () => {
