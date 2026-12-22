@@ -3198,7 +3198,7 @@ window.__timelines["main"] = tl;
       const named = (id: string, script: string) =>
         script.replace(
           "<script>",
-          `<script>var ID = "${id}"; window.__timelines = window.__timelines || {}; `,
+          `<script>const ID = "${id}"; window.__timelines = window.__timelines || {}; `,
         );
       const timed = [
         'tA.to("#card", { duration: 0.5 }, 22.5)',
