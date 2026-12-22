@@ -26,6 +26,10 @@ function renderStep<A extends unknown[]>(
   reportPageProgress();
 }
 
+/**
+ * Re-renders a timeline already at `t`, silently, from just below (above at 0) so same-time steps apply in authored
+ * order. That step skips a keyframed tween at its start and undoes from-values of tweens starting within it: redo both.
+ */
 export function rerenderGsapTimelineAt(
   timeline: {
     totalTime: (time: number, suppressEvents?: boolean) => unknown;
