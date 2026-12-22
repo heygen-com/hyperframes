@@ -390,7 +390,6 @@ export function readFrameAt(info: VideoInfo, t: number, opts: PickOptions = {}):
   return readPicked(info, [Math.min(info.frames - 1, frameAt(t, info.fps))], opts);
 }
 
-/** Frame numbers as runs of consecutive ones, both ends included. */
 export function runsOf(ks: number[]): [first: number, last: number][] {
   const out: [number, number][] = [];
   for (const k of ks) {
@@ -401,9 +400,8 @@ export function runsOf(ks: number[]): [first: number, last: number][] {
   return out;
 }
 
-/** The frames numbered `ks` (ascending), with those numbers counted over the whole file. */
-export function readPicked(info: VideoInfo, ks: number[], opts: PickOptions = {}): Frames {
-  const runs = runsOf(ks);
+export function readPicked(info: VideoInfo, ascending: number[], opts: PickOptions = {}): Frames {
+  const runs = runsOf(ascending);
   // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
   const renumber = `setpts=N/(${info.fpsText})/TB`;
   const read = (start: number, filters: string[], limit: number) =>
@@ -412,10 +410,10 @@ export function readPicked(info: VideoInfo, ks: number[], opts: PickOptions = {}
   if (starts) {
     const parts = runs.map(([a, b], i) => read(starts[i]!, [renumber], b - a + 1));
     const frames = parts.flatMap((part) => part.frames);
-    if (frames.length === ks.length) return { ...parts[0]!, frames };
+    if (frames.length === ascending.length) return { ...parts[0]!, frames };
   }
   const expr = sumOf(runs.map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)));
-  return read(0, [`select=${expr}`, renumber], ks.length);
+  return read(0, [`select=${expr}`, renumber], ascending.length);
 }
 
 const WORTH_A_SEEK_S = 2;
@@ -424,13 +422,12 @@ const WORTH_A_SEEK_S = 2;
 export function seekStarts(info: VideoInfo, runs: [number, number][]): number[] | undefined {
   const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
-  const times = frameTimes(info.path);
+  const times = frameTimesAfterStart(info.path);
   if (!times || times.length !== info.frames) return undefined;
   return runs.map(([k]) => (k === 0 ? 0 : (times[k - 1]! + times[k]!) / 2));
 }
 
-/** When each frame shows, in seconds after the file's start, read from its index without decoding a picture. */
-function frameTimes(path: string): number[] | undefined {
+function frameTimesAfterStart(path: string): number[] | undefined {
   const out = execFileSync(
     ffprobeBin(),
     [
