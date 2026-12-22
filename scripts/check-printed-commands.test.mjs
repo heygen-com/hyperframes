@@ -18,6 +18,10 @@ it("finds a value put into a printed command as it is", () => {
   assert.deepEqual(values('say(`npm install x --prefix "${dir}"`)'), ["dir"]);
 });
 
+it("finds one in a skill's next step", () => {
+  assert.deepEqual(values("say(`next: resolve --from ${out} --type image`)"), ["out"]);
+});
+
 it("finds one that reaches the command in pieces", () => {
   assert.deepEqual(values('const at = here ? "" : ` --dir "${dir}"`;'), ["dir"]);
   assert.deepEqual(values('say(`hyperframes catch-up${dir ? ` ${dir}` : ""}`)'), ["dir"]);

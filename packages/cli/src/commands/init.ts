@@ -79,7 +79,7 @@ import {
 } from "@hyperframes/parsers";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
-import { pathArg, shellArg } from "../utils/shellArg.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
@@ -981,7 +981,7 @@ export default defineCommand({
       const template = args.template;
       printFailureLine(() =>
         c.error(
-          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${shellArg(template) ?? "<example>"}`,
+          `The --template flag was renamed to --example. Example:\n  npx hyperframes init ${pathArg(args.name ?? "my-video") ?? "<name>"} --example ${wordArg(template, "<example>")}`,
         ),
       );
       failUsage();

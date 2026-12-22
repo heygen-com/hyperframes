@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // A command the CLI prints for someone to paste must read a folder, file or name back exactly, so each value
 // in one goes through shellArg, pathArg or wordArg (packages/cli/src/utils/shellArg.ts).
+// A skill script cannot import those: it names the file in its message and leaves it out of the command.
 // SAFE lists the values that never need it. A command put together across functions or by += is not followed.
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -9,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const SOURCES = /^packages\/[^/]+\/(?:src|scripts)\/.*\.(?:ts|tsx|mjs|js)$/;
+const SOURCES = /^(?:packages\/[^/]+\/(?:src|scripts)|skills)\/.*\.(?:ts|tsx|mjs|js)$/;
 const NOT_SOURCES = /\.test\.|\.generated\.|\/(?:dist|vendor|templates)\/|\.d\.ts$/;
 
 const HELPERS = new Set(["shellArg", "pathArg", "wordArg"]);
@@ -21,6 +22,7 @@ const PROGRAM = [
   "(?:pnpm|yarn|bun|brew) (?:add|install|run) ",
   "aws [a-z]+ ",
   "ffmpeg -",
+  "resolve --",
   "chmod [0-7u+]",
   "cd ",
   "export [A-Z_]+=",
@@ -69,6 +71,12 @@ export const SAFE = {
   "packages/producer/src/regression-harness.ts": ["mode"],
   "packages/producer/src/services/distributed/plan.ts": ["needed"],
   "packages/studio/src/components/panels/renderHandoff.ts": ["compPath", "RENDER_VARIABLES_FILE"],
+  "skills/community/agent-wrapped/scripts/cli-spec.mjs": ["spec", "cmd"],
+  "skills/hyperframes/scripts/bake-basemap.mjs": ["FPS"],
+  "skills/media-use/audio/scripts/lib/heygen.mjs": ["needed"],
+  "skills/media-use/scripts/dither.mjs": ["result.type"],
+  "skills/media-use/scripts/lib/credit-limit.mjs": ["generateType"],
+  "skills/media-use/scripts/transcribe.mjs": ["e.status", "e.code"],
 };
 
 const isJoinedList = (node) =>
@@ -183,7 +191,7 @@ export function check(files) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const files = execFileSync("git", ["ls-files", "packages"], {
+  const files = execFileSync("git", ["ls-files", "packages", "skills"], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 1 << 26,
