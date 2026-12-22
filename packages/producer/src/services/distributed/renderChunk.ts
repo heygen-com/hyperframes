@@ -908,6 +908,7 @@ export async function renderChunk(
       // Distributed renders are SDR only, so no video is kept for Chrome to paint natively.
       ...heldVideoCaptureOptions(new Set(), planVideos?.extracted ?? []),
     });
+    captureOptions.visibilityChunkIndex = chunkIndex;
     captureOptions.onStaticDedupActivity = () => noteCaptureActivity(job);
 
     // Resolve worker count up-front. Sequential capture reuses the initialized

@@ -158,6 +158,7 @@ import type {
 } from "../types.js";
 import { PROVENANCE_VERSION } from "../utils/renderProvenance.js";
 import { cloneCaptureWarnings } from "./captureWarning.js";
+import { installCaptureVisibility } from "./captureVisibility.js";
 import { installMediaRenderIdBridge } from "./mediaRenderIdBridge.js";
 import {
   createChromeMemorySampler,
@@ -1564,6 +1565,13 @@ export async function completeDeferredDrawElementInit(session: CaptureSession): 
  */
 async function installMediaPageHooks(page: Page, options: CaptureOptions): Promise<void> {
   await installMediaRenderIdBridge(page);
+  if (options.visibilityChunkIndex !== undefined) {
+    await page.evaluateOnNewDocument(
+      installCaptureVisibility,
+      options.visibilityChunkIndex,
+      fpsToNumber(options.fps),
+    );
+  }
   if (options.skipReadinessVideoIds?.length) {
     await page.evaluateOnNewDocument(
       holdRenderFrameVideos,

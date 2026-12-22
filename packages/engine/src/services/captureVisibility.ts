@@ -1,0 +1,140 @@
+type VisibilityStep = {
+  startTime(): number;
+  duration(): number;
+  vars: { visibility?: unknown };
+  targets(): unknown[];
+};
+
+type CapturePage = {
+  __player?: { getTime(): number };
+  __timelines?: Record<
+    string,
+    {
+      time(): number;
+      getChildren(nested: boolean, tweens: boolean, timelines: boolean): VisibilityStep[];
+    }
+  >;
+};
+
+declare global {
+  interface Window {
+    __hfObserveCapture?: (ids: readonly string[]) => void;
+  }
+}
+
+export function installCaptureVisibility(chunk: number, fps: number): void {
+  const page = window as Window & CapturePage;
+  type Change = { at: number; visible: boolean };
+  const schedules = new WeakMap<object, Map<Element, Change[]>>();
+  const reported = new Map<string, Set<Element | string>>();
+  let count = 0;
+  const record = (reason: string, index: number, identity: Element | string) => {
+    const seen = reported.get(reason) ?? new Set<Element | string>();
+    if (seen.has(identity) || count >= 16) return;
+    seen.add(identity);
+    reported.set(reason, seen);
+    count++;
+    const time = reason === "observation_failed" ? undefined : page.__player?.getTime?.();
+    console.info(
+      "[hyperframes] capture_visibility",
+      JSON.stringify({
+        chunk,
+        frame: time === undefined ? null : Math.round(time * fps),
+        reason,
+        index,
+      }),
+    );
+  };
+
+  const scheduleFor = (timeline: NonNullable<CapturePage["__timelines"]>[string]) => {
+    const cached = schedules.get(timeline);
+    if (cached) return cached;
+    const schedule = new Map<Element, Change[]>();
+    for (const step of timeline.getChildren(false, true, false)) {
+      const visibility = step.vars.visibility;
+      if (visibility === undefined) continue;
+      const change = {
+        at: step.startTime(),
+        visible: step.duration() === 0 && visibility === "visible",
+      };
+      for (const target of step.targets()) {
+        if (!(target instanceof Element)) continue;
+        const changes = schedule.get(target) ?? [];
+        changes.push(change);
+        schedule.set(target, changes);
+      }
+    }
+    for (const changes of schedule.values()) changes.reverse();
+    schedules.set(timeline, schedule);
+    return schedule;
+  };
+  const inspectImage = (video: Element, index: number) => {
+    const image = video.nextElementSibling;
+    if (
+      !(image instanceof HTMLImageElement) ||
+      !image.classList.contains("__render_frame__") ||
+      !image.complete ||
+      !image.naturalWidth ||
+      image.style.visibility === "hidden"
+    ) {
+      record("missing_replacement", index, video);
+    }
+  };
+  const hostSelector = "[data-composition-file],[data-composition-src]";
+  let timedHosts: { host: Element; start: number; end: number }[] | undefined;
+  let remaining = 0;
+  const expectsVisible = (changes: Change[], time: number) =>
+    changes.find((change) => change.at <= time)?.visible;
+  const timelineFor = (host: Element) =>
+    page.__timelines?.[host.getAttribute("data-composition-id") ?? ""];
+  const inspectReveal = (host: Element, index: number) => {
+    const timeline = timelineFor(host);
+    if (!timeline?.getChildren) return;
+    const time = timeline.time();
+    for (const [target, changes] of scheduleFor(timeline)) {
+      if (remaining <= 0) break;
+      if (!expectsVisible(changes, time) || !host.contains(target)) continue;
+      remaining--;
+      if (getComputedStyle(target).visibility === "hidden") {
+        record("hidden_target", index, target);
+      }
+    }
+  };
+  const addTimedHosts = (hosts: Map<Element, number>) => {
+    const time = page.__player?.getTime();
+    if (time !== undefined) {
+      timedHosts ??= Array.from(document.querySelectorAll(hostSelector), (host) => {
+        const start = Number(host.getAttribute("data-start"));
+        return { host, start, end: start + Number(host.getAttribute("data-duration")) };
+      }).filter(({ start, end }) => end > start);
+      for (const { host, start, end } of timedHosts) {
+        if (time < start || time >= end || hosts.has(host) || !host.isConnected) continue;
+        if (!host.closest("[data-hidden],[data-hf-clip-hidden]")) hosts.set(host, -1);
+      }
+    }
+  };
+  const inspect = (ids: readonly string[]) => {
+    const hosts = new Map<Element, number>();
+    ids.forEach((id, index) => {
+      const video = window.__hfMediaEl?.(id) ?? document.getElementById(id);
+      if (!video) return record("missing_video", index, id);
+      const host = video.closest(hostSelector);
+      if (!host || host.closest("[data-hidden]")) return;
+      if (host.hasAttribute("data-hf-clip-hidden")) return record("hidden_host", index, host);
+      inspectImage(video, index);
+      if (!hosts.has(host)) hosts.set(host, index);
+    });
+    addTimedHosts(hosts);
+    remaining = 64;
+    for (const [host, index] of hosts) inspectReveal(host, index);
+  };
+
+  window.__hfObserveCapture = (ids) => {
+    if (count >= 16) return;
+    try {
+      inspect(ids);
+    } catch {
+      record("observation_failed", -1, "page");
+    }
+  };
+}

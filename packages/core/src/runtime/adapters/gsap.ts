@@ -362,7 +362,10 @@ export function seekGsapTimeline(
     }
   }
   const from = landOn(timeline, t, suppressEvents, version);
-  if (t < from && structure) reapplyStepsInAuthoredOrder(timeline, structure, t);
+  if (t < from) {
+    const own = structure ?? ownStructureOf(timeline.getChildren?.(false, true, true) ?? []);
+    reapplyStepsInAuthoredOrder(timeline, own, t);
+  }
   if (from !== t || !gsapNeverRendered(timeline)) return false;
   redrawGsapTimelineAt(timeline, t, structure);
   return true;

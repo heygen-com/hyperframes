@@ -47,6 +47,22 @@ const range = (from: number, to: number, step = 1) =>
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
 
+  it.each([0, 1])("keeps the last set when a capture worker rewinds to %s s", (at) => {
+    const title = { visibility: "hidden", opacity: 0 };
+    const timeline = gsap.timeline({ paused: true });
+    timeline.set(title, { visibility: "hidden", opacity: 0 }, at);
+    timeline.set(title, { visibility: "visible", opacity: 1 }, at);
+    timeline.set({}, {}, 3);
+    const scene = producerStandIn(timeline);
+    const seek = (time: number) => seekGsapTimeline(scene, time, false, undefined, FPS);
+    seek(0);
+    seek(2);
+    seek(at);
+    expect(title).toMatchObject({ visibility: "visible", opacity: 1 });
+    seek(at + 1 / FPS);
+    expect(title).toMatchObject({ visibility: "visible", opacity: 1 });
+  });
+
   it("gives every frame the same value when 8 workers each capture every 8th frame", () => {
     for (let worker = 0; worker < 8; worker++) {
       for (const [frame, z] of capture(range(worker, FRAMES, 8))) {
