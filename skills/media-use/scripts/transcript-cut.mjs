@@ -204,7 +204,7 @@ function run() {
       )}s)`,
     ),
   );
-  console.log(terminalText(`next: resolve --from ${outPath} --type <type>`));
+  console.log("next: resolve --from <that output> --type <type>");
 }
 
 function cutSegment(inputPath, segment, outPath, copy, fade) {

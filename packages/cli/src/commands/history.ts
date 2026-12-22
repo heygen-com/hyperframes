@@ -32,6 +32,7 @@ import {
 import { AmbiguousPreviewServerError } from "../utils/studioSelectionClient.js";
 import { withMeta } from "../utils/updateCheck.js";
 import { jsonFailure } from "../utils/jsonError.js";
+import { wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   [
@@ -316,7 +317,9 @@ async function runUndo(args: {
       setCommandExitCode(2);
       const now = await owner.list();
       const newer = result.conflict.newer.map((id) => entryOf(now, id));
-      const again = args.ref ? `undo ${short(target.id)}` : `undo --who ${who.name}`;
+      const again = args.ref
+        ? `undo ${wordArg(short(target.id), "<its id>")}`
+        : `undo --who ${wordArg(who.name, "<name>")}`;
       const stuck = undid.map(
         (done) => `${short(done.target.id)} stays undone: ${line(done.undo)}`,
       );

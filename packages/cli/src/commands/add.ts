@@ -58,6 +58,7 @@ import {
 import { readJsonFlag } from "../utils/jsonFlag.js";
 import { trackRegistryItemAdded } from "../telemetry/events.js";
 import { withCliWrites } from "../utils/cliWrites.js";
+import { pathArg, wordArg } from "../utils/shellArg.js";
 
 // ── Target-path resolution ──────────────────────────────────────────────────
 // `registry-item.json` files specify `target` paths relative to the project
@@ -547,7 +548,7 @@ async function resolveInstallItems(
 function assertNotExample(item: RegistryItem, resolved: RegistryItem[]): void {
   if (item.type === "hyperframes:example") {
     throw new AddError(
-      `"${item.name}" is an example — use \`hyperframes init <dir> --example ${item.name}\` instead.`,
+      `"${item.name}" is an example — use \`hyperframes init <dir> --example ${wordArg(item.name, "<example>")}\` instead.`,
       "example-type",
     );
   }
@@ -744,7 +745,7 @@ export default defineCommand({
     if (!existsSync(projectDir)) {
       failCaught(
         new Error(
-          `Project folder not found: ${projectDir}. --dir is the project root, not where the block lands (that is its compositions/ folder), and it must already exist. Create one with \`hyperframes init ${JSON.stringify(args.dir)}\`.`,
+          `Project folder not found: ${projectDir}. --dir is the project root, not where the block lands (that is its compositions/ folder), and it must already exist. Create one with \`hyperframes init ${pathArg(String(args.dir)) ?? "<dir>"}\`.`,
         ),
         json,
         c.error,
