@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import * as fs from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, sep } from "node:path";
 import {
   cannotHardLink,
   createStagingDirAsync,
@@ -179,33 +179,54 @@ function holder(dir: string, token: string, owner: Owner, published: Published =
 
 export type OwnerClaim = ReturnType<typeof holder>;
 
-async function readClaim(dir: string) {
-  let entries;
+const TOKEN = /^\d+-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
+
+/** What the claim folder holds: claims, and anything a file browser or a sync tool left there. */
+async function readClaims(dir: string): Promise<{ claims: string[]; strays: string[] }> {
   try {
     if (!(await fs.lstat(dir)).isDirectory()) throw new Error("Expected a history claim directory");
-    entries = await fs.readdir(dir);
+    const entries = await fs.readdir(dir, { withFileTypes: true });
+    const isClaim = (entry: (typeof entries)[number]) =>
+      entry.isDirectory() && TOKEN.test(entry.name);
+    return {
+      claims: entries.filter(isClaim).map((entry) => entry.name),
+      strays: entries.filter((entry) => !isClaim(entry)).map((entry) => entry.name),
+    };
   } catch (error) {
-    if (missing(error)) return;
+    if (missing(error)) return { claims: [], strays: [] };
     throw error;
   }
-  const [name] = entries;
-  if (!name) await removeEmpty(dir);
-  else if (entries.length !== 1 || !/^[^-]*-[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(name))
-    throw new Error("Unexpected entries in " + dir);
-  return name;
 }
 
-async function existingOwner(dir: string, owner: Owner) {
-  const name = await readClaim(dir);
-  if (name === undefined) return;
-  const pid = Number(name.split("-")[0]);
-  if (retired.has(name)) {
-    await holder(dir, name, owner, retired.get(name)).close();
-    const remaining = await readClaim(dir);
-    return remaining === undefined ? undefined : Number(remaining.split("-")[0]);
+/** One by one, never the folder: another opener may put its live claim there meanwhile. */
+async function setStraysAside(home: string, dir: string, strays: string[]) {
+  if (strays.length === 0) return;
+  const aside = join(home, "owner.claim-strays");
+  await fs.mkdir(aside, { recursive: true });
+  for (const name of strays) {
+    try {
+      await move(join(dir, name), join(aside, `${randomUUID()}-${name}`));
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
   }
-  if (await owner.live(join(dir, name, "token"), pid)) return pid;
-  await holder(dir, name, owner).close(true);
+}
+
+const claimPid = (name: string) => Number(name.split("-")[0]);
+
+async function existingOwner(home: string, dir: string, owner: Owner): Promise<number | undefined> {
+  const { claims, strays } = await readClaims(dir);
+  for (const name of claims) {
+    if (retired.has(name)) {
+      await holder(dir, name, owner, retired.get(name)).close();
+      if ((await readClaims(dir)).claims.includes(name)) return claimPid(name);
+      return existingOwner(home, dir, owner); // the folder may have been swapped for another holder's
+    }
+    if (await owner.live(join(dir, name, "token"), claimPid(name))) return claimPid(name);
+    await holder(dir, name, owner).close(true);
+  }
+  await setStraysAside(home, dir, strays);
+  await removeEmpty(dir);
 }
 
 async function discardStale(dir: string, token: string, owner: Owner) {
@@ -217,16 +238,22 @@ async function sweep(home: string, owner: Owner) {
   const sibling = /^owner\.(?:pid-(\d+)-[\da-f]{24}|claim-(?:\d+-)?[\da-f-]{36}\.released)$/;
   for (const name of await fs.readdir(home)) {
     const match = sibling.exec(name);
-    if (!match) continue;
-    const dir = join(home, name);
-    if (!(await fs.lstat(dir)).isDirectory()) continue;
-    const draft = match[1];
-    if (draft && (await owner.live(dir, Number(draft)))) continue;
-    const marker = join(dir, "token");
-    const token = draft ? await readClaim(dir) : await owner.read(marker).catch(() => null);
-    if (token) await discardStale(draft ? join(dir, token) : dir, token, owner);
-    await removeEmpty(dir);
+    // One leftover that cannot be cleaned must not keep the others.
+    if (match) await sweepOne(join(home, name), match[1], owner).catch(() => undefined);
   }
+}
+
+async function sweepOne(dir: string, draft: string | undefined, owner: Owner) {
+  if (!(await fs.lstat(dir)).isDirectory()) return;
+  if (draft === undefined) {
+    const token = await owner.read(join(dir, "token")).catch(() => null);
+    if (token) await discardStale(dir, token, owner);
+  } else {
+    if (await owner.live(dir, Number(draft))) return;
+    for (const token of (await readClaims(dir)).claims)
+      await discardStale(join(dir, token), token, owner);
+  }
+  await removeEmpty(dir);
 }
 
 /** The pid of the claim that `error` says came first, NaN once it is gone; rethrows an error that says otherwise. */
@@ -235,9 +262,9 @@ async function winnerOver(dir: string, error: unknown): Promise<number> {
   // Windows refuses like this for a taken folder too, so there the claim in it decides.
   const refused =
     process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(code(error) ?? "");
-  const winner = lost || refused ? await readClaim(dir) : undefined;
+  const winner = lost || refused ? (await readClaims(dir)).claims[0] : undefined;
   if (!lost && winner === undefined) throw error;
-  return Number(winner?.split("-")[0]);
+  return winner === undefined ? Number.NaN : claimPid(winner);
 }
 
 async function shareWithGroup(home: string, draft: string, path: string) {
@@ -260,7 +287,7 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
     await fs.writeFile(join(path, "token"), token, { flag: "wx" });
     await fs.writeFile(join(path, "pid"), String(process.pid), { flag: "wx" });
     if (owner.start) await fs.writeFile(join(path, "token.start"), owner.start, { flag: "wx" });
-    const busy = await existingOwner(dir, owner);
+    const busy = await existingOwner(home, dir, owner);
     if (busy !== undefined) return busy;
     await sweep(home, owner).catch(() => undefined);
     try {
@@ -280,7 +307,7 @@ export async function reserve(home: string, owner: Owner): Promise<OwnerClaim | 
 /** The claim on `home` this process still holds, for taking it back; undefined when it holds none. */
 export async function reclaim(home: string, owner: Owner): Promise<OwnerClaim | undefined> {
   const dir = join(home, "owner.claim");
-  const name = await readClaim(dir);
+  const name = (await readClaims(dir)).claims.find((each) => held.has(each) || retired.has(each));
   const records = name === undefined ? undefined : (held.get(name) ?? retired.get(name));
   if (name === undefined || !records) return undefined;
   return inTurn(records, async () => {
@@ -302,5 +329,28 @@ async function takeBack(dir: string, name: string, records: Published, owner: Ow
 
 /** Whether `pid` has a claim on `home`, owner.pid aside. */
 export async function claimedBy(home: string, pid: number): Promise<boolean> {
-  return (await readClaim(join(home, "owner.claim")))?.startsWith(`${pid}-`) ?? false;
+  const { claims } = await readClaims(join(home, "owner.claim"));
+  return claims.some((name) => claimPid(name) === pid);
+}
+
+/** Whether `error` says another user's claim on `home` cannot be looked into. */
+export function claimUnreadable(home: string, error: unknown): boolean {
+  const { path = "" } = error as NodeJS.ErrnoException;
+  const dir = join(home, "owner.claim");
+  return (
+    ["EACCES", "EPERM"].includes(code(error) ?? "") && (path === dir || path.startsWith(dir + sep))
+  );
+}
+
+/** Moves a dead owner's unreadable claim out of the way; one made in the last `settledMs` may be a new owner's. */
+export async function setClaimAside(home: string, settledMs: number): Promise<boolean> {
+  const dir = join(home, "owner.claim");
+  try {
+    if (Date.now() - (await fs.lstat(dir)).mtimeMs < settledMs) return false;
+    await move(dir, `${dir}-${randomUUID()}.released`);
+    return true;
+  } catch (error) {
+    if (missing(error)) return true;
+    throw error;
+  }
 }

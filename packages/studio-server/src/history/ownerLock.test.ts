@@ -985,17 +985,94 @@ it.each(["missing", "truncated"])(
   },
 );
 
-it("reports unexpected claim entries without removing them", async () => {
+it.each([
+  ["before the first open", false],
+  ["while the history was held", true],
+])("opens past a file browser's own file that landed %s, and keeps it", async (_when, held) => {
   const home = newHome();
   const dir = join(home, "owner.claim");
-  mkdirSync(dir);
-  const file = join(dir, ".DS_Store");
-  writeFileSync(file, "keep");
-  await expect(takeHistoryOwnership(home, 0)).rejects.toThrow(
-    /Unexpected entries in .*owner\.claim/,
-  );
-  expect(readFileSync(file, "utf8")).toBe("keep");
+  const first = held ? await takeHistoryOwnership(home, 0) : undefined;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, ".DS_Store"), "keep");
+  await first?.();
+  const release = await takeHistoryOwnership(home, 0);
+  await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.pid });
+  await release();
+  const [aside] = readdirSync(join(home, "owner.claim-strays"));
+  expect(readFileSync(join(home, "owner.claim-strays", aside!), "utf8")).toBe("keep");
 });
+
+it("opens past the dead claims of two computers a sync tool merged", async () => {
+  const home = newHome();
+  for (const pid of [2147483646, 2147483647]) {
+    const token = `${pid}-${randomUUID()}`;
+    mkdirSync(join(home, "owner.claim", token), { recursive: true });
+    writeFileSync(join(home, "owner.claim", token, "token"), token);
+  }
+  const release = await takeHistoryOwnership(home, 0);
+  await release();
+  expect(existsSync(join(home, "owner.claim"))).toBe(false);
+});
+
+it("still refuses while one of two merged claims is live", async () => {
+  const home = newHome();
+  const release = await takeHistoryOwnership(home, 0);
+  const token = `2147483646-${randomUUID()}`;
+  mkdirSync(join(home, "owner.claim", token));
+  writeFileSync(join(home, "owner.claim", token, "token"), token);
+  await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.pid });
+  await release();
+  await (
+    await takeHistoryOwnership(home, 0)
+  )();
+});
+
+// Root reads any folder, so nothing is closed to it.
+describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a claim another user made, closed to this one",
+  () => {
+    let reopen = () => {};
+    // Before the file's own cleanup, which cannot remove a closed folder.
+    afterEach(() => reopen());
+    const closedClaim = (home: string, pid: number) => {
+      const dir = join(home, "owner.claim");
+      mkdirSync(join(dir, `${pid}-${randomUUID()}`), { recursive: true });
+      writeFileSync(join(home, "owner.pid"), String(pid));
+      chmodSync(dir, 0);
+      reopen = () => {
+        for (const name of readdirSync(home))
+          if (name.startsWith("owner.claim")) chmodSync(join(home, name), 0o700);
+      };
+      return dir;
+    };
+
+    it("waits for it while its owner lives, then says who holds it", async () => {
+      const home = newHome();
+      closedClaim(home, process.ppid);
+      const asked = Date.now();
+      await expect(takeHistoryOwnership(home, 300)).rejects.toMatchObject({
+        name: "HistoryBusyError",
+        pid: process.ppid,
+      });
+      expect(Date.now() - asked).toBeGreaterThanOrEqual(300);
+    });
+
+    it("opens once its owner is dead", async () => {
+      const home = newHome();
+      utimesSync(closedClaim(home, 2147483646), 1, 1);
+      await (
+        await takeHistoryOwnership(home, 0)
+      )();
+    });
+
+    it("leaves one made just now, which may be a new owner's", async () => {
+      const home = newHome();
+      const dir = closedClaim(home, 2147483646);
+      await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ code: "EACCES" });
+      expect(existsSync(dir)).toBe(true);
+    });
+  },
+);
 
 describe.skipIf(process.platform === "win32")("replacement during ownership", () => {
   it.each([

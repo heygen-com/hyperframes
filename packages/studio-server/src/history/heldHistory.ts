@@ -47,8 +47,8 @@ const holderPid = (error: unknown): number | null => {
   const pid = named(error, "HistoryBusyError") ? (error as { pid?: unknown }).pid : null;
   return typeof pid === "number" ? pid : null;
 };
-const namesLockFile = (error: unknown) =>
-  String((error as { path?: unknown }).path ?? "").endsWith("owner.pid");
+const namesLockOrClaim = (error: unknown) =>
+  /(?:^|[\\/])owner\.(?:pid|claim)/.test(String((error as { path?: unknown }).path ?? ""));
 
 const logStamp = async (home: string | null) => {
   const log = home ? await stat(logFileIn(home)).catch(() => null) : null;
@@ -67,7 +67,7 @@ export function createHeldHistory(options: HeldHistoryOptions): HeldHistory {
   const stillReleasing = (error: unknown) =>
     heldElsewhere &&
     lockBusyOnWindows(error) &&
-    (namesLockFile(error) || performance.now() - lastHeldAt < RELEASING_MS);
+    (namesLockOrClaim(error) || performance.now() - lastHeldAt < RELEASING_MS);
 
   const reportFailedOpen = (error: unknown, busy: boolean, releasing: boolean) => {
     if (releasing)

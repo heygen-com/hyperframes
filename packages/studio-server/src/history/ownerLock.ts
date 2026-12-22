@@ -1,4 +1,12 @@
-import { claimedBy, reclaim, reserve, type Owner, type OwnerClaim } from "./ownerClaim.js";
+import {
+  claimedBy,
+  claimUnreadable,
+  reclaim,
+  reserve,
+  setClaimAside,
+  type Owner,
+  type OwnerClaim,
+} from "./ownerClaim.js";
 import { execFile } from "node:child_process";
 import { constants } from "node:fs";
 import { lstat, mkdir, open, readFile, rm, stat } from "node:fs/promises";
@@ -267,14 +275,28 @@ async function reserveOrBusy(home: string, request: Request) {
   try {
     claim = await reserve(home, request.owner);
   } catch (error) {
-    const pid = mayOnlyRead(error) ? await ownerOf(file) : null;
-    if (pid === null || (await deadHolder(file, pid))) throw error;
-    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+    if (!mayOnlyRead(error)) throw error;
+    return refusedReserve(home, request, error);
   }
   if (typeof claim !== "number") return takeReserved(claim, request);
   if (Date.now() >= deadline)
     throw new HistoryBusyError(claim, await servedBy(file, urlFile, claim));
   return "wait" as const;
+}
+
+/** A folder this process may only read is its live holder's; another user's closed claim is waited for or set aside. */
+async function refusedReserve(home: string, request: Request, error: unknown): Promise<Attempt> {
+  const { file, urlFile, deadline } = request;
+  const closed = claimUnreadable(home, error);
+  const waits = closed && Date.now() < deadline;
+  const pid = await ownerOf(file);
+  if (pid !== null && !(await deadHolder(file, pid))) {
+    if (waits) return "wait";
+    throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
+  }
+  if (closed && (await setClaimAside(home, TAKING_MS))) return "retry";
+  if (waits) return "wait";
+  throw error;
 }
 
 async function attemptClaim(claim: OwnerClaim, request: Request): Promise<Attempt> {
