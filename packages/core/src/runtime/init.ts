@@ -6705,10 +6705,10 @@ export function initSandboxRuntimeModular(): void {
       : HTMLMediaElement.HAVE_FUTURE_DATA;
     return el.readyState >= least && buffersAhead(el);
   };
-  const buffersAhead = (el: HTMLMediaElement): boolean => {
-    const until = Math.min(el.currentTime + READY_AHEAD_SECONDS, el.duration) - 0.01;
+  const buffersAhead = (el: HTMLMediaElement, from = el.currentTime): boolean => {
+    const until = Math.min(from + READY_AHEAD_SECONDS, el.duration) - 0.01;
     for (let i = 0; i < el.buffered.length; i++) {
-      if (el.buffered.start(i) <= el.currentTime && el.buffered.end(i) >= until) return true;
+      if (el.buffered.start(i) <= from && el.buffered.end(i) >= until) return true;
     }
     return false;
   };
@@ -6771,20 +6771,28 @@ export function initSandboxRuntimeModular(): void {
     waitedMs = 0;
     waitCheckedAtMs = null;
   };
-  const playedOnWithout = new Map<HTMLMediaElement, string>();
+  const playedOnWithout = new Map<HTMLMediaElement, { src: string; moved?: boolean }>();
   const waitForEveryClipAgain = () => {
     startWaiting();
     playedOnWithout.clear();
   };
   const IN_STEP_SECONDS = 0.1;
   // Its own place can be seconds behind the film: it counts again only once it can play from where the film is.
+  // The film moves on while it is sought there, so what is left after that is for the sync to steer, not to seek.
   const waitAgainForClipsThatCanPlay = () => {
+    if (state.nativeMediaSyncDisabled) return;
     for (const clip of mediaClipsInWindow) {
       const { el } = clip;
-      if (!playedOnWithout.has(el) || el.seeking || !canResumeFrom(el)) continue;
+      const gaveUp = playedOnWithout.get(el);
+      if (!gaveUp || el.seeking || !canResumeFrom(el)) continue;
       const filmIsAt = mediaSourceTimeAt(clip, state.currentTime);
-      if (Math.abs(el.currentTime - filmIsAt) > IN_STEP_SECONDS) seekMediaElement(el, filmIsAt);
-      else playedOnWithout.delete(el);
+      const inStep = Math.abs(el.currentTime - filmIsAt) <= IN_STEP_SECONDS;
+      if (inStep || (gaveUp.moved && buffersAhead(el, filmIsAt))) {
+        playedOnWithout.delete(el);
+        continue;
+      }
+      gaveUp.moved = true;
+      seekMediaElement(el, filmIsAt);
     }
   };
   const waitIsOver = (): boolean => {
@@ -6797,7 +6805,7 @@ export function initSandboxRuntimeModular(): void {
     if (late.length > 0 && waitedMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
     const gaveUp = (el: HTMLMediaElement) =>
       late.includes(el) || (holdsWithoutData.get(el)?.gaveUp === true && !canResumeFrom(el));
-    for (const el of bufferingFor) if (gaveUp(el)) playedOnWithout.set(el, el.currentSrc);
+    for (const el of bufferingFor) if (gaveUp(el)) playedOnWithout.set(el, { src: el.currentSrc });
     return true;
   };
 
@@ -6811,7 +6819,7 @@ export function initSandboxRuntimeModular(): void {
               !ready(el) &&
               !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
-              playedOnWithout.get(el) !== el.currentSrc &&
+              playedOnWithout.get(el)?.src !== el.currentSrc &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
               !(el.defaultMuted && playsItsFileUntilCopy(el)) &&

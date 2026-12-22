@@ -339,6 +339,47 @@ for (const tag of ["audio", "video"])
     expect(Math.abs(film.voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
   });
 
+/** From now on each seek of the voice takes `ms` and it plays nothing meanwhile; returns how often it was sought. */
+function seeksTake(film: ReturnType<typeof playPodcast>, ms: number) {
+  const { voice, voiceReady } = film;
+  const place = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
+  let landsAt = 0;
+  let seeks = 0;
+  const seeking = () => {
+    if (landsAt === 0) return false;
+    if (performance.now() < landsAt) return true;
+    place.get!.call(voice);
+    landsAt = 0;
+    voiceReady.value = 4;
+    return false;
+  };
+  Object.defineProperties(voice, {
+    seeking: { get: seeking, configurable: true },
+    currentTime: {
+      get: () => (seeking(), place.get!.call(voice)),
+      set: (t: number) => {
+        place.set!.call(voice, t);
+        voiceReady.value = 1;
+        landsAt = performance.now() + ms;
+        seeks += 1;
+      },
+      configurable: true,
+    },
+  });
+  return () => seeks;
+}
+
+it("a given up clip whose seeks are slow is moved to the film once, not again and again", () => {
+  const film = playPodcast(0, "video", "", 10);
+  dripInto(film, 22);
+  const seeks = seeksTake(film, 300);
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = 10;
+  film.playFor(3);
+  expect(seeks()).toBeLessThanOrEqual(2);
+  expect(film.voice.currentTime).toBeGreaterThan(2);
+});
+
 it("a given up clip with data only behind the film does not stop the film again", () => {
   const film = playPodcast(0, "video", "", 10);
   dripInto(film, 22);
