@@ -731,7 +731,7 @@ export interface FileServerOptions {
   /** Serve project symlinks that lead outside projectDir, as local preview does. Default: false. */
   allowOutsideProjectAssets?: boolean;
   includeOutsideScripts?: boolean;
-  onMissingFile?: (projectPath: string) => void;
+  onMissingFile?: (projectPath: string, destination: string | undefined) => void;
 }
 
 export interface FileServerHandle {
@@ -883,7 +883,7 @@ export function createFileServer(options: FileServerOptions): Promise<FileServer
     if (!file) {
       const font = await referencedFontResponse(projectDir, new URL(c.req.url), c.req.raw.method);
       if (font) return font;
-      options.onMissingFile?.(relativePath.replace(/^\/+/, ""));
+      options.onMissingFile?.(relativePath.replace(/^\/+/, ""), c.req.header("sec-fetch-dest"));
       if (!/favicon\.ico$/i.test(requestPath)) {
         console.warn(`[FileServer] 404 Not Found: ${terminalText(boundedPageText(requestPath))}`);
       }

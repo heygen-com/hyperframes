@@ -99,7 +99,7 @@ import {
   readPlanRemoteFiles,
   recomputePlanHashFromPlanDir,
 } from "../render/stages/freezePlan.js";
-import { MissingFileRequests, unusedLinkedPaths } from "./linkedFiles.js";
+import { MissingFileRequests, plannedLinkedUses } from "./linkedFiles.js";
 import { sha256File, sha256Hex } from "../render/stages/planHash.js";
 import { applyRuntimeEnvSnapshot } from "../render/runtimeEnvSnapshot.js";
 import {
@@ -836,7 +836,7 @@ export async function renderChunk(
   let setupPassedEarlier = encoder.setupChecked === true;
   const missingFiles = new MissingFileRequests();
   const assertNoLinkedFileNeeded = () =>
-    missingFiles.throwIfAnyOf(unusedLinkedPaths(readPlanRemoteFiles(planDir)));
+    missingFiles.throwIfNeeded(plannedLinkedUses(readPlanRemoteFiles(planDir)));
   const openVerifiedSession: typeof createVerifiedDistributedCaptureSession = async (...args) => {
     const opened = await createVerifiedDistributedCaptureSession(...args);
     setupPassedEarlier = true;

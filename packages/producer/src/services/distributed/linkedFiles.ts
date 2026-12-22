@@ -19,14 +19,21 @@ class LinkedFileNeededWholeError extends Error {
 
 /** Collects the page's requests for files that are not there. */
 export class MissingFileRequests {
-  private readonly paths = new Set<string>();
+  private readonly byPlayer = new Set<string>();
+  private readonly byPage = new Set<string>();
 
-  readonly note = (projectPath: string): void => {
-    this.paths.add(projectPath.normalize("NFC"));
+  /** `destination` is the browser's Sec-Fetch-Dest: a player asks in every normal render, any other part of a page wants the bytes. */
+  readonly note = (projectPath: string, destination: string | undefined): void => {
+    const player = [undefined, "video", "audio"].includes(destination);
+    (player ? this.byPlayer : this.byPage).add(projectPath.normalize("NFC"));
   };
 
-  throwIfAnyOf(projectPaths: readonly string[]): void {
-    const needed = projectPaths.filter((path) => this.paths.has(path.normalize("NFC")));
+  /** Fails when a linked file was asked for by the page itself, or by a player the plan does not know. */
+  throwIfNeeded(uses: Iterable<readonly [path: string, use: LinkedFileUse]>): void {
+    const needed = [...uses].flatMap(([path, use]) => {
+      const asked = path.normalize("NFC");
+      return this.byPage.has(asked) || (use === "unused" && this.byPlayer.has(asked)) ? [path] : [];
+    });
     if (needed.length > 0) throw new LinkedFileNeededWholeError(needed);
   }
 }
@@ -49,13 +56,13 @@ export function linkedFileUses(input: {
     return input.audioPaths.has(path) ? "audio" : "unused";
   };
   const uses = new Map(input.linkedPaths.map((path) => [path, useOf(path)]));
-  input.requested.throwIfAnyOf(input.linkedPaths.filter((path) => uses.get(path) === "unused"));
+  input.requested.throwIfNeeded(uses);
   return uses;
 }
 
-/** Linked files the plan found no use for: a chunk whose page asks for one has met a name built at run time. */
-export function unusedLinkedPaths(files: readonly PlanRemoteFile[]): string[] {
-  return files
-    .filter((file) => file.linkedUse === "unused")
-    .map((file) => file.path.slice("compiled/".length));
+/** The use the plan recorded for each linked file. */
+export function plannedLinkedUses(files: readonly PlanRemoteFile[]): [string, LinkedFileUse][] {
+  return files.flatMap(({ path, linkedUse }) =>
+    linkedUse ? [[path.slice("compiled/".length), linkedUse]] : [],
+  );
 }

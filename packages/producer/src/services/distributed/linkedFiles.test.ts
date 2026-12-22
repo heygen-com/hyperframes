@@ -33,6 +33,7 @@ function encode(name: string, codec: readonly string[], more: readonly string[] 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "hf-linked-files-"));
   if (NO_FFMPEG) return;
+  for (const name of ["pic.gif", "pic.heic"]) writeFileSync(join(root, name), name);
   const h264 = ["-c:v", "libx264", "-pix_fmt", "yuv420p"];
   for (const name of ["sdr.mp4", "sound.mp4", "unused.mp4"])
     encode(name, h264, ["-metadata", `title=${name}`]);
@@ -90,6 +91,7 @@ const listed = (manifest: PlanV2Manifest) =>
   manifest.artifacts.filter((a) => a.path.endsWith(".mp4")).map((a) => a.path);
 const VIDEO = (name: string) =>
   `<video id="v" src="${name}" muted data-start="0" data-duration="3"></video>`;
+const FETCH = (name: string) => `<script>fetch("${name}").catch(() => {})</script>`;
 const AUDIO = `<audio id="a" src="sound.mp4" data-start="0" data-duration="3"></audio>`;
 // The name is built half a second in, so neither the page's text nor its first frame shows that it needs the file.
 const LATE_REQUEST = `<script>(function look() {
@@ -127,13 +129,23 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
     expect(isPlanV2DeferredSourceArtifact(artifact)).toBe(true);
   }, 60_000);
 
-  // Guards against a blank background: the page loads the file itself.
-  it("fails the plan when the page needs the whole file", async () => {
-    const css = `<style>#x{width:90px;height:90px;background:url(unused.mp4)}</style><div id="x"></div>`;
-    const error = await plan(css, ["unused.mp4"]).catch((e: unknown) => e);
-    expect(error).toMatchObject({ code: "LINKED_FILE_NEEDED_WHOLE", retryable: false });
-    expect((error as Error).message).toContain("unused.mp4");
-  }, 60_000);
+  // Guards against a blank picture: the page loads the file itself. fails without the fix, last two:
+  // the page also plays the file, so its own request for the bytes was taken for the player's.
+  it.each([
+    ["a background", `<div style="height:90px;background:url(unused.mp4)"></div>`, "unused.mp4"],
+    ["a GIF image", `<img src="pic.gif">`, "pic.gif"],
+    ["a HEIC image", `<img src="pic.heic">`, "pic.heic"],
+    ["a script that reads a sound it plays", AUDIO + FETCH("sound.mp4"), "sound.mp4"],
+    ["a script that reads a clip it shows", VIDEO("sdr.mp4") + FETCH("sdr.mp4"), "sdr.mp4"],
+  ])(
+    "fails the plan when the page needs the whole file for %s",
+    async (_what, body, name) => {
+      const error = await plan(body, [name]).catch((e: unknown) => e);
+      expect(error).toMatchObject({ code: "LINKED_FILE_NEEDED_WHOLE", retryable: false });
+      expect((error as Error).message).toContain(name);
+    },
+    60_000,
+  );
 
   // Guards an untimed audio element: the browser asks for its file in every normal render.
   it("lets an audio element ask for a file no chunk has", async () => {
