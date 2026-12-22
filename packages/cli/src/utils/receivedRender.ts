@@ -10,7 +10,7 @@ import {
 import { runSteps, runStepsOff, runStepsOffStamped, step, type Steps } from "./fsSteps.js";
 import { walkBudget } from "./walkBudget.js";
 import { isOwnProject } from "./ownProjects.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import {
   htmlReferences,
   cssReferences,
@@ -284,8 +284,8 @@ interface Refusal {
 const READS_NOTHING_OUTSIDE = "so the render reads nothing outside the project.";
 
 function renderWithOutsideFiles(projectDir: string, entryFile: string | undefined): string {
-  const folder = shellArg(projectDir);
-  const page = entryFile === undefined ? "" : shellArg(`./${entryFile}`);
+  const folder = pathArg(projectDir);
+  const page = entryFile === undefined ? "" : pathArg(`./${entryFile}`);
   if (folder === null || page === null)
     return "hyperframes render with --include-outside-files (and --composition for a page other than index.html) from the project folder";
   return `hyperframes render ${folder}${page && ` --composition ${page}`} --include-outside-files`;

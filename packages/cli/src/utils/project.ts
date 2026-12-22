@@ -5,7 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 
 export interface ProjectDir {
   dir: string;
@@ -88,7 +88,7 @@ export function resolveProjectOrThrow(
 }
 
 function emptyIndexHint(dir: string): string {
-  const shown = shellArg(dir);
+  const shown = pathArg(dir);
   const at = dir === process.cwd() || shown === null ? "" : ` --dir ${shown}`;
   const from = shown === null ? "from the project folder, " : "";
   return (

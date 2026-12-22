@@ -52,6 +52,14 @@ it("does not take a helper's result in double quotes, in one branch, or under a 
     values("const s = shellArg(d); try {} catch (s) { say(`hyperframes lint ${s}`) }"),
     ["s"],
   );
+  assert.deepEqual(values("const p = d; const at = ` in ${p}`; say(`hyperframes history${at}`)"), [
+    "at",
+  ]);
+  assert.deepEqual(values("const a = b; const b = a; say(`hyperframes lint ${a}`)"), ["a"]);
+  assert.deepEqual(
+    values('const p = pathArg(d); const at = `"${p}"`; say(`hyperframes lint ${at}`)'),
+    ["at"],
+  );
   const twoFunctions =
     "function a(dir) { const shown = shellArg(dir); return `hyperframes lint ${shown}`; }" +
     "function b(shown) { return `hyperframes lint ${shown}`; }";
@@ -63,6 +71,12 @@ it("accepts a value written by the shared helpers, here or in a variable", () =>
   assert.deepEqual(values('say(`hyperframes cloud get ${wordArg(id, "<id>")}`)'), []);
   assert.deepEqual(
     values('const at = pathArg(`./${dir}`) ?? "<it>"; say(`hyperframes lint ${at}`)'),
+    [],
+  );
+  assert.deepEqual(
+    values(
+      'const p = pathArg(d); const at = p ? ` --dir ${p}` : ""; say(`hyperframes history undo${at}`)',
+    ),
     [],
   );
   assert.deepEqual(values("const shown = shellArg(dir); say(`hyperframes lint ${shown}`)"), []);
