@@ -11,6 +11,7 @@ import {
   type VideoElement,
 } from "@hyperframes/engine";
 import { resolveRenderFpsConfig } from "../fileServer.js";
+import { removeIntermediate } from "./cleanup.js";
 import { extractDeferredFrames } from "./deferredVideoFrames.js";
 import type { SegmentSlice } from "./segmentPlan.js";
 
@@ -34,6 +35,12 @@ export interface SegmentVideoFrames {
     frames: readonly number[],
     name: string,
   ): Promise<{ injector(): BeforeCaptureHook | null; release(): void }>;
+}
+
+/** Fails when old files stay: frames of an earlier attempt must not mix with the new ones. */
+function emptyFolder(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  mkdirSync(dir, { recursive: true });
 }
 
 type FrameExtractor = typeof extractDeferredFrames;
@@ -108,7 +115,7 @@ export function createSegmentVideoFrames(input: {
           const injector = await injectorFor(frames, dir);
           await injector?.(page, time, heldVideoTime);
         } finally {
-          rmSync(dir, { recursive: true, force: true });
+          removeIntermediate(dir);
         }
       },
       { fresh: onDemandHook },
@@ -117,10 +124,9 @@ export function createSegmentVideoFrames(input: {
   return {
     async forFrames(frames, name) {
       const dir = join(input.rootDir, "segment-frames", name);
-      const release = () => rmSync(dir, { recursive: true, force: true });
+      const release = () => void removeIntermediate(dir);
       try {
-        release();
-        mkdirSync(dir, { recursive: true });
+        emptyFolder(dir);
         const table = await tableFor([...frames], dir);
         return { injector: () => createVideoFrameInjector(table, input.injectorOptions), release };
       } catch (error) {
@@ -135,7 +141,7 @@ export function createSegmentVideoFrames(input: {
 
       const release = () => {
         injector = null;
-        if (folder) rmSync(folder, { recursive: true, force: true });
+        if (folder) removeIntermediate(folder);
         folder = null;
       };
 
@@ -151,8 +157,7 @@ export function createSegmentVideoFrames(input: {
           const dir = segmentFramesDir(input.rootDir, segment.index);
           folder = dir;
           try {
-            rmSync(dir, { recursive: true, force: true });
-            mkdirSync(dir, { recursive: true });
+            emptyFolder(dir);
             injector = await injectorFor(
               Array.from(
                 { length: segment.endFrame - segment.startFrame },

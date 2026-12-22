@@ -3640,8 +3640,11 @@ export class FrameLookupTable {
       // a single render must not delete them, or the next render's lookup
       // would miss and re-extract unnecessarily.
       if (video.extracted.ownedByLookup) continue;
-      if (existsSync(video.extracted.outputDir)) {
-        rmSync(video.extracted.outputDir, { recursive: true, force: true });
+      try {
+        const options = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+        rmSync(video.extracted.outputDir, options);
+      } catch {
+        // Only saves disk: a folder something else holds goes with the caller's work dir, never fails its render.
       }
     }
     this.videos.clear();

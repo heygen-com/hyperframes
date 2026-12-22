@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { toWin32LongPath } from "@hyperframes/core/atomic-file";
 import { type SubTimelineWaitOutcome } from "@hyperframes/engine";
 import type { HdrDiagnostics, RenderJob } from "../renderOrchestrator.js";
+import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { normalizeErrorMessage } from "../../utils/errorMessage.js";
 import type { RenderObservabilitySummary } from "./observability.js";
 import type { MissingPathFacts } from "./missingPath.js";
@@ -50,6 +51,28 @@ export function hasNonEmptyFile(filePath: string): boolean {
     const stat = lstatSync(toWin32LongPath(filePath));
     return stat.isFile() && stat.size > 0;
   } catch {
+    return false;
+  }
+}
+
+/**
+ * Removes a render's own intermediate file or folder early, to save disk. Never throws: a sync client or scanner
+ * can hold it, and the work dir's removal takes what is left. Returns false when something may still be there.
+ */
+export function removeIntermediate(path: string, log: ProducerLogger = defaultLogger): boolean {
+  try {
+    rmSync(toWin32LongPath(path), {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    });
+    return true;
+  } catch (error) {
+    log.warn("[Render] could not remove an intermediate path; continuing", {
+      path,
+      error: normalizeErrorMessage(error),
+    });
     return false;
   }
 }
