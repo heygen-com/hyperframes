@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
 import { fadeGain, readElementFades } from "./audioFade";
 import { applySplit, planSplit } from "./clipSplit";
@@ -238,11 +239,15 @@ describe("splitting a clip with automation", () => {
   ])(
     "adds no volume lane where %s may change the volume, which the lane would replace",
     (_, page) => {
-      split(page, "hf-v", 1);
-      const all = [doc, ...doc.querySelectorAll("template")];
-      const right = all.map((root) => root.querySelector("#v-split")).find(Boolean)!;
-      expect(right.hasAttribute("data-automation")).toBe(false);
-      expect(levelAt(right, 0)).toBe(1);
+      // The server's own parser: a template's children are plain elements there.
+      const { document } = parseHTML(`<html><body>${page}</body></html>`);
+      const all = [document, ...document.querySelectorAll("template")];
+      const find = (id: string) => all.map((root) => root.querySelector(id)).find(Boolean)!;
+      const plan = planSplit(find("#v"), 1);
+      if ("refusal" in plan) throw new Error(plan.refusal);
+      applySplit(document, plan);
+      expect(find("#v-split").hasAttribute("data-automation")).toBe(false);
+      expect(levelAt(find("#v-split"), 0)).toBe(1);
     },
   );
 
