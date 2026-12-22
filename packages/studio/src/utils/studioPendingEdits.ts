@@ -289,10 +289,11 @@ export function holdStudioPendingEdit() {
   return openPendingEdit(null);
 }
 
+type ScreenPutBack = boolean;
+
 interface GestureOutcome {
   onSaved?: (result: unknown) => void;
-  /** Whether the screen shows the state before the edit again. */
-  onRefused: (error: unknown) => boolean;
+  onRefused: (error: unknown) => ScreenPutBack;
   onEnd?: () => void;
 }
 
