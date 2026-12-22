@@ -9,9 +9,10 @@ import {
   writeFileSync,
   symlinkSync,
   readdirSync,
+  statSync,
   utimesSync,
 } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as atomicFile from "@hyperframes/core/atomic-file";
@@ -99,28 +100,33 @@ describe("video state", () => {
     expect(Object.keys(read(f.projectDir).revisions)).toHaveLength(count);
   });
 
-  it("captures a revision without reading files history knows are unchanged", async () => {
+  it("captures a revision without reading unchanged footage, and still sees it replaced", async () => {
     const f = await fixture();
-    const revision = await f.edit("first");
     const footage = join(f.projectDir, "footage.mp4");
-    writeFileSync(footage, "raw footage");
     const old = new Date(Date.now() - 60_000);
-    utimesSync(footage, old, old);
-    await vi.waitFor(
-      async () => {
-        await f.history.checkpoint();
-        const hash = vi.spyOn(blobStore, "hashFile").mockClear();
-        await beginArtifactCapture(f.projectDir);
-        expect(hash.mock.calls.map(([path]) => path)).not.toContain(footage);
-      },
-      { timeout: 10_000, interval: 500 },
-    );
-    const before = await beginArtifactCapture(f.projectDir);
-    writeFileSync(footage, "new footage");
-    const after = await beginArtifactCapture(f.projectDir);
+    const putFootage = (fill: string) => {
+      writeFileSync(footage, Buffer.alloc(3 * 1024 ** 2, fill));
+      utimesSync(footage, old, old);
+    };
+    const hash = vi.spyOn(blobStore, "hashFile");
+    const capture = async () => {
+      hash.mockClear();
+      const { fingerprint } = await beginArtifactCapture(f.projectDir);
+      return { fingerprint, read: hash.mock.calls.map(([path]) => basename(path)) };
+    };
+    putFootage("a");
+    await f.history.checkpoint();
+    // At once, as a command does: history confirms a file it read only seconds later.
+    expect((await capture()).read).toEqual(["index.html"]);
+    const before = await capture();
+
+    putFootage("b");
+    const after = await capture();
+
+    expect(statSync(footage).mtimeMs).toBe(old.getTime());
+    expect(after.read).toContain("footage.mp4");
     expect(after.fingerprint).not.toBe(before.fingerprint);
-    expect(revision).toBeTruthy();
-  }, 20_000);
+  });
 
   it("merges concurrent artifacts and history updates and retains records on restart", async () => {
     const f = await fixture();

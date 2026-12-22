@@ -382,15 +382,18 @@ async function filesHistoryRead({ historyId, files }: VideoState): Promise<Map<s
   }
 }
 
+const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
+
 async function fileHashes(dir: string, state: VideoState): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
   const read = await filesHistoryRead(state);
   for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
-    const known = read.get(file.path);
-    files[file.path] =
-      known?.stat === statOf(file) ? known.hash : await hashFile(join(dir, file.path));
+    const known = file.size > READ_IN_FULL_UP_TO_BYTES ? read.get(file.path) : undefined;
+    const now = statOf(file);
+    const isUnchanged = known?.stat === now || known?.read === now;
+    files[file.path] = isUnchanged ? known!.hash : await hashFile(join(dir, file.path));
   }
   return files;
 }
