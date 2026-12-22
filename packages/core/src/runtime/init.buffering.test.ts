@@ -328,6 +328,27 @@ it("a jump during the wait starts the 20 s again, and they still end", () => {
   expect(dripInto(film, 7)).toBe(false);
 });
 
+for (const tag of ["audio", "video"])
+  it(`a given up ${tag} clip comes back in step with the film`, () => {
+    const film = playPodcast(0, tag, "", 10);
+    dripInto(film, 22);
+    film.voiceReady.value = 4;
+    film.voiceReady.bufferedTo = 10;
+    film.playFor(1);
+    expect(film.voice.paused).toBe(false);
+    expect(Math.abs(film.voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
+  });
+
+it("a given up clip with data only behind the film does not stop the film again", () => {
+  const film = playPodcast(0, "video", "", 10);
+  dripInto(film, 22);
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = film.voice.currentTime + 1.2;
+  const before = window.__player!.getTime();
+  film.playFor(2);
+  expect(window.__player!.getTime()).toBeCloseTo(before + 2, 0);
+});
+
 it("a clip is still waited for after a jump back out of its wait", () => {
   const film = playPodcast(5, "video", "", 20);
   film.playFor(5.5);

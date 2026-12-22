@@ -6776,8 +6776,16 @@ export function initSandboxRuntimeModular(): void {
     startWaiting();
     playedOnWithout.clear();
   };
+  const IN_STEP_SECONDS = 0.1;
+  // Its own place can be seconds behind the film: it counts again only once it can play from where the film is.
   const waitAgainForClipsThatCanPlay = () => {
-    for (const el of playedOnWithout.keys()) if (canResumeFrom(el)) playedOnWithout.delete(el);
+    for (const clip of mediaClipsInWindow) {
+      const { el } = clip;
+      if (!playedOnWithout.has(el) || el.seeking || !canResumeFrom(el)) continue;
+      const filmIsAt = mediaSourceTimeAt(clip, state.currentTime);
+      if (Math.abs(el.currentTime - filmIsAt) > IN_STEP_SECONDS) seekMediaElement(el, filmIsAt);
+      else playedOnWithout.delete(el);
+    }
   };
   const waitIsOver = (): boolean => {
     const late = mediaNotReadyAt(state.currentTime, canResumeFrom).filter((el) =>
