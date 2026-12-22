@@ -90,3 +90,16 @@ it("spends at most 30 s on replays in one check", async () => {
     vi.useRealTimers();
   }
 });
+
+it("says the replay budget ran out instead of ending the check", async () => {
+  const { verifyHolds } = await import("./verifyHolds.js");
+  const { deadStretch } = await import("./craftAudit.js");
+  const driver = {
+    restoredFrame: async () => {
+      throw new ReplayBudgetExceeded();
+    },
+  } as unknown as import("./checkTypes.js").CheckAuditDriver;
+  expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+    { code: "hold_unverified", message: expect.stringContaining("30 s replay budget") },
+  ]);
+});

@@ -1774,11 +1774,12 @@ screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
 Check replays only possible holds, loading a fresh page and seeking once per
 sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
-over 12 s), and stops at the first frame it cannot use. Each seek gets 500 ms of virtual time to settle. Register asynchronous
-paint with the seek completion hook. Changes between samples or after settling
-can be missed. Replay has a 30 s capture budget per check. If the budget runs out, a frame
-cannot be captured, or the first frame differs on replay, `hold_unverified` asks for
-a preview check at info level.
+over 12 s), stops at the first frame it cannot use, and repeats the first frame
+once more if anything changed. Each seek gets 500 ms of virtual time to settle.
+Register asynchronous paint with the seek completion hook. Changes between
+samples or after settling can be missed. Replay has a 30 s capture budget per
+check. If the budget runs out, a frame cannot be captured, or the first frame
+differs on replay, `hold_unverified` asks for a preview check at info level.
 
 `blank_span` never counts a blank that opens or ends the film, one beside a fade
 (content below full opacity an 8 fps step outside it), a full-bleed card or cover

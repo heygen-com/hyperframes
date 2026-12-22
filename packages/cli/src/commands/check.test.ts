@@ -3859,9 +3859,9 @@ describe("check pipeline", () => {
           },
         });
         const { report } = await runScenario(driver);
-        expect(visited.filter((t) => t === 0)).toHaveLength(2);
-        // It stops at the first frame that cannot be used; the others need the whole stretch.
-        expect(visited.at(-1)).toBe(scene === "drift" ? 0 : scene === "failed" ? 2 : 6);
+        // It stops at the first frame it cannot use, and repeats the first one again after a change.
+        const last = { delayed: 6, failed: 2 }[scene] ?? 0;
+        expect(visited.at(-1)).toBe(last);
         const holds = report.craft.findings.filter((f) => f.code === "dead_stretch");
         if (scene === "delayed") expect(holds).toMatchObject([{ time: 0, until: 6 }]);
         else expect(holds).toHaveLength(0);
@@ -3871,6 +3871,19 @@ describe("check pipeline", () => {
           );
       },
     );
+
+    it("does not trust a change when the first frame has changed too", async () => {
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      let shot = 0;
+      const driver = craftDriver({
+        restoredFrame: async () => (++shot > 8 ? "changed" : "first paint"),
+        framesDiffer: async (a, b) => a !== b,
+      });
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified" },
+      ]);
+    });
 
     it("--no-craft never samples the craft frames and the report says the pass was skipped", async () => {
       const driver = craftDriver();

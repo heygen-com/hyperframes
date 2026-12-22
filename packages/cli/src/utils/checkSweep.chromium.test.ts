@@ -132,7 +132,7 @@ describe.skipIf(!RUNS_CHROMIUM).concurrent("frozen-sweep guard in Chromium", () 
         const findings = await verifyHolds(driver, [deadStretch(0, 4)], false);
         expect(findings.map((f) => f.code)).toEqual(reject ? ["hold_unverified"] : []);
         expect(restore.mock.calls.map(([time]) => time)).toEqual(
-          reject ? [0] : [0, 0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4],
+          reject ? [0] : [0, 0, 0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 0],
         );
       } finally {
         await page.close();

@@ -32,16 +32,17 @@ async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
 }
 
 /** The moments the picture changed, or undefined as soon as the stretch cannot be verified. */
-// Every frame has its own browser context, so stopping early never changes what another one shows.
+// Each frame is a fresh page in its own browser context, so stopping early never changes what another one shows.
 async function sample(
   driver: CheckAuditDriver,
   restore: NonNullable<CheckAuditDriver["restoredFrame"]>,
   times: number[],
 ) {
   const cuts = new Set<number>();
-  let reference = await restore(times[0]!);
-  if (!reference) return undefined;
-  if ((await compare(driver, reference, await restore(times[0]!))) !== false) return undefined;
+  const first = await restore(times[0]!);
+  const repeats = async () => (await compare(driver, first, await restore(times[0]!))) === false;
+  if (!first || !(await repeats())) return undefined;
+  let reference: string | undefined = first;
   for (const time of times.slice(1)) {
     const frame = await restore(time);
     const changed = await compare(driver, reference, frame);
@@ -51,7 +52,8 @@ async function sample(
       reference = frame;
     }
   }
-  return cuts;
+  // A change between frames counts only while the first one still looks as it did.
+  return !cuts.size || (await repeats()) ? cuts : undefined;
 }
 
 async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<CraftFinding[]> {
