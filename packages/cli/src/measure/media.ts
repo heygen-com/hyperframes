@@ -402,32 +402,60 @@ export function runsOf(ks: number[]): [first: number, last: number][] {
 
 export function readPicked(info: VideoInfo, ascending: number[], opts: PickOptions = {}): Frames {
   const runs = runsOf(ascending);
-  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
-  const renumber = `setpts=N/(${info.fpsText})/TB`;
-  const read = (start: number, filters: string[], limit: number) =>
-    readClip({ ...videoClip(info.path, start, undefined, info), filters }, { ...opts, limit });
-  const starts = seekStarts(info, runs);
-  if (starts) {
-    const parts = runs.map(([a, b], i) => read(starts[i]!, [renumber], b - a + 1));
-    const frames = parts.flatMap((part) => part.frames);
-    if (frames.length === ascending.length) return { ...parts[0]!, frames };
-  }
+  const sought = readBySeeking(info, runs, opts);
+  if (sought) return sought;
   const expr = sumOf(runs.map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)));
-  return read(0, [`select=${expr}`, renumber], ascending.length);
+  return readSelected(info, [], expr, ascending.length, opts);
+}
+
+function readSelected(
+  info: VideoInfo,
+  seek: string[],
+  expr: string,
+  limit: number,
+  opts: PickOptions,
+): Frames {
+  const clip = videoClip(info.path, 0, undefined, info);
+  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
+  const filters = [`select=${expr}`, `setpts=N/(${info.fpsText})/TB`];
+  return readClip({ ...clip, input: [...seek, ...clip.input], filters }, { ...opts, limit });
 }
 
 const WORTH_A_SEEK_S = 2;
 
-/** Where to seek so each run's first frame is the next one read; undefined where reading through is no slower. */
-export function seekStarts(info: VideoInfo, runs: [number, number][]): number[] | undefined {
+/**
+ * The runs read by one seek each, or undefined where reading through is as fast or a seek missed: a file without an
+ * index (MPEG-TS) can land late, so each run keeps only frames inside its own times and must find them all.
+ */
+export function readBySeeking(
+  info: VideoInfo,
+  runs: [first: number, last: number][],
+  opts: PickOptions = {},
+): Frames | undefined {
   const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
-  const times = frameTimesAfterStart(info.path);
-  if (!times || times.length !== info.frames) return undefined;
-  return runs.map(([k]) => (k === 0 ? 0 : (times[k - 1]! + times[k]!) / 2));
+  try {
+    const { times, start } = frameTimes(info.path);
+    if (times.length !== info.frames || times.some(Number.isNaN)) return undefined;
+    const before = (k: number) => {
+      if (k === 0) return times[0]! - 1;
+      return k < times.length ? (times[k - 1]! + times[k]!) / 2 : times[k - 1]! + 1;
+    };
+    const parts: Frames[] = [];
+    for (const [a, b] of runs) {
+      const seek = ["-copyts", "-ss", String(Math.max(0, before(a) - start))];
+      const inside = `between(t\\,${before(a)}\\,${before(b + 1)})`;
+      const part = readSelected(info, seek, inside, b - a + 1, opts);
+      if (part.frames.length !== b - a + 1) return undefined;
+      parts.push(part);
+    }
+    return { ...parts[0]!, frames: parts.flatMap((part) => part.frames) };
+  } catch {
+    return undefined; // Reading through answers instead, or fails with the reason.
+  }
 }
 
-function frameTimesAfterStart(path: string): number[] | undefined {
+function frameTimes(path: string): { times: number[]; start: number } {
   const out = execFileSync(
     ffprobeBin(),
     [
@@ -441,11 +469,11 @@ function frameTimesAfterStart(path: string): number[] | undefined {
     packets?: { pts_time?: string; flags?: string }[];
     format?: { start_time?: string };
   } = JSON.parse(out.toString());
-  const start = Number(read.format?.start_time ?? 0) || 0;
   const times = (read.packets ?? [])
     .filter(({ flags }) => !flags?.includes("D"))
-    .map(({ pts_time }) => Number(pts_time) - start);
-  return times.some(Number.isNaN) ? undefined : times.sort((a, b) => a - b);
+    .map(({ pts_time }) => Number(pts_time))
+    .sort((a, b) => a - b);
+  return { times, start: Number(read.format?.start_time ?? 0) || 0 };
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */
