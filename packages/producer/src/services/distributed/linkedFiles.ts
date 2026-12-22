@@ -1,7 +1,7 @@
 import type { PlanRemoteFile } from "../render/stages/freezePlan.js";
 
-/** What a render reads a file with no stored copy for, as the plan records it. */
-export type LinkedFileUse = "video" | "audio" | "unused";
+/** What a render reads a file with no stored copy for, as the plan records it. A "not-shown" file belongs to a clip no frame shows and no mix plays. */
+export type LinkedFileUse = "video" | "audio" | "not-shown" | "unused";
 
 /** The page itself needs a file that exists only at its URL, so without a copy it would draw nothing there. */
 class LinkedFileNeededWholeError extends Error {
@@ -22,9 +22,9 @@ export class MissingFileRequests {
   private readonly byPlayer = new Set<string>();
   private readonly byPage = new Set<string>();
 
-  /** `destination` is the browser's Sec-Fetch-Dest: a player asks in every normal render, any other part of a page wants the bytes. */
+  /** `destination` is the browser's Sec-Fetch-Dest: a player asks in every normal render; any other part of a page, or a request that does not say, wants the bytes. */
   readonly note = (projectPath: string, destination: string | undefined): void => {
-    const player = [undefined, "video", "audio"].includes(destination);
+    const player = destination === "video" || destination === "audio";
     (player ? this.byPlayer : this.byPage).add(projectPath.normalize("NFC"));
   };
 
@@ -44,6 +44,8 @@ export function linkedFileUses(input: {
   videos: readonly { id: string; path: string }[];
   extractedVideoIds: ReadonlySet<string>;
   audioPaths: ReadonlySet<string>;
+  /** Every video and audio file the page declares, the ones the plan dropped included. */
+  declaredPaths: ReadonlySet<string>;
   requested: MissingFileRequests;
 }): Map<string, LinkedFileUse> {
   const linked = new Set(input.linkedPaths);
@@ -53,7 +55,8 @@ export function linkedFileUses(input: {
   const videoPaths = new Set(videos.map(({ path }) => path));
   const useOf = (path: string): LinkedFileUse => {
     if (videoPaths.has(path)) return "video";
-    return input.audioPaths.has(path) ? "audio" : "unused";
+    if (input.audioPaths.has(path)) return "audio";
+    return input.declaredPaths.has(path) ? "not-shown" : "unused";
   };
   const uses = new Map(input.linkedPaths.map((path) => [path, useOf(path)]));
   input.requested.throwIfNeeded(uses);

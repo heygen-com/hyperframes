@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { FFMPEG, NO_FFMPEG } from "../../__test_utils__/ffmpeg.js";
+import { MissingFileRequests } from "./linkedFiles.js";
 import {
   isPlanV2DeferredSourceArtifact,
   materializePlanV2Target,
@@ -91,6 +92,9 @@ const listed = (manifest: PlanV2Manifest) =>
   manifest.artifacts.filter((a) => a.path.endsWith(".mp4")).map((a) => a.path);
 const VIDEO = (name: string) =>
   `<video id="v" src="${name}" muted data-start="0" data-duration="3"></video>`;
+const TIMED = (tag: "video" | "audio", start: number, muted = "") =>
+  `<${tag} id="late" src="unused.mp4" preload="auto" ${muted} data-start="${start}" data-duration="2"></${tag}>`;
+const ADDS_MEDIA = `<script>document.body.append(document.createElement("video"))</script>`;
 const FETCH = (name: string) => `<script>fetch("${name}").catch(() => {})</script>`;
 const AUDIO = `<audio id="a" src="sound.mp4" data-start="0" data-duration="3"></audio>`;
 // The name is built half a second in, so neither the page's text nor its first frame shows that it needs the file.
@@ -152,6 +156,39 @@ describe.skipIf(NO_FFMPEG)("linked files in a v2 plan", () => {
     const { dir } = await plan(`<audio src="unused.mp4" preload="auto"></audio>`, ["unused.mp4"]);
     expect(await renderFirstChunk(dir)).toMatchObject({ framesEncoded: 90 });
   }, 60_000);
+
+  // Guards a clip no frame shows and no mix plays, though the page still loads it. fails without the fix: each muted clip, and the muted sound the probe drops.
+  it.each([
+    ["a muted clip that starts at the end", TIMED("video", 3, "muted")],
+    ["a muted clip that starts after the end", TIMED("video", 5, "muted")],
+    ["a muted sound the browser probe drops", TIMED("audio", 0, "muted") + ADDS_MEDIA],
+    [
+      "a muted clip past the end, read by the browser probe",
+      TIMED("video", 5, "muted") + ADDS_MEDIA,
+    ],
+    ["a muted sound that starts after the end", TIMED("audio", 5, "muted")],
+    ["a clip that starts at the end", TIMED("video", 3)],
+    ["a clip that starts after the end", TIMED("video", 5)],
+    ["a sound that starts at the end", TIMED("audio", 3)],
+    ["a sound that starts after the end", TIMED("audio", 5)],
+  ])(
+    "plans and renders with %s",
+    async (_what, body) => {
+      const { dir, manifest } = await plan(body, ["unused.mp4"]);
+      expect(listed(manifest)).toEqual([]);
+      expect(await renderFirstChunk(dir)).toMatchObject({ framesEncoded: 90 });
+    },
+    60_000,
+  );
+
+  // Guards against a silent pass: a request that does not say who asks counts as the page's own.
+  it("fails on a missing clip asked for without a destination", () => {
+    const requests = new MissingFileRequests();
+    requests.note("clip.mp4", "video");
+    expect(() => requests.throwIfNeeded([["clip.mp4", "video"]])).not.toThrow();
+    requests.note("clip.mp4", undefined);
+    expect(() => requests.throwIfNeeded([["clip.mp4", "video"]])).toThrow("clip.mp4");
+  });
 
   // Guards against blank frames when a script builds the name after the plan has read the page.
   it("fails the chunk whose page asks for a clip the plan found unused", async () => {

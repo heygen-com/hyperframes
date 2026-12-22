@@ -1418,6 +1418,8 @@ async function compilePlanComposition(
   logPlanStage(log, "compile", stageStarted);
   let compiled = compileResult.compiled;
   const composition = compileResult.composition;
+  // Copied here: the probe drops muted sounds from this list, and extraction drops clips past the end.
+  const declaredMedia = [...compiled.videos, ...compiled.audios].map(({ src }) => src);
   const { deviceScaleFactor } = compileResult;
   // Apply the same low-memory mode bump that renderOrchestrator does at
   // renderOrchestrator.ts:1598-1606 — compileStage does not consult
@@ -1530,6 +1532,7 @@ async function compilePlanComposition(
       });
     }
   }
+  declaredMedia.push(...composition.videos.map(({ src }) => src));
   return {
     projectDir,
     log,
@@ -1543,6 +1546,7 @@ async function compilePlanComposition(
     finalCompiledDir,
     remoteFiles,
     missingFiles,
+    declaredMedia,
     urlByAbsentLocalPath,
     audioSidecarUrlByLocalPath,
     localPathByUrl,
@@ -1584,7 +1588,14 @@ function mixPlanAudio(c: PlanComposition, compiledDir: string) {
 }
 
 function planLinkedFileUses(
-  { composition, projectDir, compiledDir, remoteFiles, missingFiles }: PlanComposition,
+  {
+    composition,
+    projectDir,
+    compiledDir,
+    remoteFiles,
+    missingFiles,
+    declaredMedia,
+  }: PlanComposition,
   extracted: readonly { videoId: string }[],
 ): Map<string, LinkedFileUse> {
   const linkedPaths = remoteFiles.flatMap(([path, { linked }]) => (linked ? [path] : []));
@@ -1599,6 +1610,7 @@ function planLinkedFileUses(
     videos: composition.videos.map(({ id, src }) => ({ id, path: pathOf(src) })),
     extractedVideoIds: new Set(extracted.map(({ videoId }) => videoId)),
     audioPaths: new Set(composition.audios.map(({ src }) => pathOf(src))),
+    declaredPaths: new Set(declaredMedia.map(pathOf)),
     requested: missingFiles,
   });
 }
