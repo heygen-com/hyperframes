@@ -243,11 +243,32 @@ describe("splitting a clip with automation", () => {
       const { document } = parseHTML(`<html><body>${page}</body></html>`);
       const all = [document, ...document.querySelectorAll("template")];
       const find = (id: string) => all.map((root) => root.querySelector(id)).find(Boolean)!;
-      const plan = planSplit(find("#v"), 1);
+      const plan = planSplit(find("#v"), 2);
       if ("refusal" in plan) throw new Error(plan.refusal);
       applySplit(document, plan);
       expect(find("#v-split").hasAttribute("data-automation")).toBe(false);
       expect(levelAt(find("#v-split"), 0)).toBe(1);
+    },
+  );
+
+  it.each([
+    ["out", 9, [3, 5, 7, 8.9]],
+    ["in", 1, [1.1, 2, 4, 7]],
+  ])(
+    "keeps a long fade-%s that is cut near its silent end, where no lane can be added",
+    (edge, cut, times) => {
+      split(
+        stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-${edge}="8"></audio>
+<script>const volume = 1;</script>`),
+        "hf-v",
+        cut,
+      );
+      const fades = { fadeIn: edge === "in" ? 8 : 0, fadeOut: edge === "out" ? 8 : 0 };
+      const [left, right] = [doc.getElementById("v")!, doc.getElementById("v-split")!];
+      for (const t of times) {
+        const level = t < cut ? levelAt(left, t) : levelAt(right, t - cut);
+        expect(Math.abs(level - fadeGain(t, 10, fades))).toBeLessThan(0.13);
+      }
     },
   );
 

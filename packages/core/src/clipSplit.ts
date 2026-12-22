@@ -20,6 +20,7 @@ import {
 } from "./audioAutomation";
 import {
   clampFadesToDuration,
+  fadeGain,
   HF_AUDIO_FADE_IN_ATTR,
   HF_AUDIO_FADE_OUT_ATTR,
   readElementFades,
@@ -470,23 +471,34 @@ function fadeCutAt(left: number, duration: number, fades: AudioFades): HfAutomat
   return null;
 }
 
-function writeFade(el: Element, attr: string, seconds: number): void {
-  if (seconds === 0) el.removeAttribute(attr);
-  else if (readFadeSeconds(el.getAttribute(attr)) !== seconds)
-    el.setAttribute(attr, String(roundMs(seconds)));
+function writeFades(el: Element, { fadeIn, fadeOut }: AudioFades): void {
+  for (const [attr, seconds] of [
+    [HF_AUDIO_FADE_IN_ATTR, fadeIn],
+    [HF_AUDIO_FADE_OUT_ATTR, fadeOut],
+  ] as const) {
+    if (seconds === 0) el.removeAttribute(attr);
+    else if (readFadeSeconds(el.getAttribute(attr)) !== seconds)
+      el.setAttribute(attr, String(roundMs(seconds)));
+  }
 }
 
 /** Each half keeps the fade at its outer edge. One the cut runs through becomes a lane, which spans both. */
 function splitFades(timed: Element, copyTimed: Element, duration: number, left: number): void {
   if (!timed.matches("audio, video")) return;
   const fades = clampFadesToDuration(readElementFades(timed), duration);
+  const { fadeIn, fadeOut } = fades;
+  const stillToFade = Math.max(0, fadeIn - left);
+  const fadedSoFar = Math.max(0, left - roundMs(duration - fadeOut));
   const cutFade = fadeCutAt(left, duration, fades);
-  const laned = cutFade !== null && addVolumeLane(timed, cutFade);
-  writeFade(timed, HF_AUDIO_FADE_IN_ATTR, laned && left < fades.fadeIn ? 0 : fades.fadeIn);
-  writeFade(timed, HF_AUDIO_FADE_OUT_ATTR, 0);
-  writeFade(copyTimed, HF_AUDIO_FADE_IN_ATTR, 0);
-  const outIsLane = laned && left > roundMs(duration - fades.fadeOut);
-  writeFade(copyTimed, HF_AUDIO_FADE_OUT_ATTR, outIsLane ? 0 : fades.fadeOut);
+  if (cutFade && addVolumeLane(timed, cutFade)) {
+    writeFades(timed, { fadeIn: stillToFade ? 0 : fadeIn, fadeOut: 0 });
+    writeFades(copyTimed, { fadeIn: 0, fadeOut: fadedSoFar ? 0 : fadeOut });
+    return;
+  }
+  // Without a lane the level at the cut is 0 or 1: the nearer one.
+  const silentAtCut = fadeGain(left, duration, fades) < 0.5;
+  writeFades(timed, { fadeIn, fadeOut: silentAtCut ? fadedSoFar : 0 });
+  writeFades(copyTimed, { fadeIn: silentAtCut ? stillToFade : 0, fadeOut });
 }
 
 function retime(plan: SplitPlan, copyTimed: Element): void {
