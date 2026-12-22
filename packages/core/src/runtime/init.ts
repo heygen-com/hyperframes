@@ -6254,30 +6254,48 @@ export function initSandboxRuntimeModular(): void {
         !!entry[1] && typeof entry[1] === "object" && entry[0] !== rootCompositionId,
     );
   };
+  const sceneTimeAt = (scene: SceneClock, timeSeconds: number): number => {
+    const sourceTime =
+      scene.playbackStart +
+      sourceTimeAt(scene.rate, Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start));
+    const { timelineDuration } = scene;
+    const ends = timelineDuration != null && timelineDuration > 0 ? timelineDuration : Infinity;
+    return Math.max(0, Math.min(ends, sourceTime));
+  };
+  const clipsFirstRenderedBy = (root: RuntimeTimelineLike, from: number, to: number) => {
+    const scenes = new Map<object, SceneClock>();
+    for (const [compositionId, timeline] of sceneTimelines()) {
+      const scene = sceneClockOf(compositionId, timeline);
+      if (scene) scenes.set(timeline, scene);
+    }
+    const hasOwnClock = (nested: object) => scenes.has(nested);
+    // GSAP renders at times rounded like this, so a tween due at 0.3 also runs at 0.2999999999999998.
+    const rounded = (time: number) => Math.round(time * 1e7) / 1e7;
+    const clips = clipsFirstRenderedIn(root, from, to, hasOwnClock);
+    for (const [timeline, scene] of scenes) {
+      const sceneFrom = Number.isFinite(from) ? rounded(sceneTimeAt(scene, from)) : from;
+      const sceneTo = rounded(sceneTimeAt(scene, to));
+      if (!clips || sceneFrom === sceneTo) continue;
+      const own = clipsFirstRenderedIn(
+        timeline as RuntimeTimelineLike,
+        sceneFrom,
+        sceneTo,
+        hasOwnClock,
+      );
+      if (!own) return null;
+      for (const clip of own) clips.add(clip);
+    }
+    return clips;
+  };
   const seekStandaloneRegisteredTimelines = (
     timeSeconds: number,
     revision: number,
     options?: RuntimeSeekOptions,
   ) => {
-    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
-      sceneClocks = new WeakMap();
-      sceneClocksRevision = revision;
-    }
     for (const [compositionId, timeline] of sceneTimelines()) {
       const scene = sceneClockOf(compositionId, timeline);
       if (!scene) continue;
-      const sourceTime =
-        scene.playbackStart +
-        sourceTimeAt(
-          scene.rate,
-          Math.max(0, Math.min(timeSeconds, scene.hiddenFrom) - scene.start),
-        );
-      const localTime = Math.max(
-        0,
-        scene.timelineDuration != null && scene.timelineDuration > 0
-          ? Math.min(scene.timelineDuration, sourceTime)
-          : sourceTime,
-      );
+      const localTime = sceneTimeAt(scene, timeSeconds);
       // A scene before or after its clip rests where the last frame left it: no redraw.
       const redrawDue = takeSceneRedrawDue(timeline);
       if (!redrawDue && !renderCaptureSeekStarted && restsAt(timeline, localTime)) continue;
@@ -6380,10 +6398,14 @@ export function initSandboxRuntimeModular(): void {
     if (revision !== tweensRenderedThrough.revision)
       tweensRenderedThrough = { revision, time: Number.NEGATIVE_INFINITY };
     styleClipsDueVisibleOnce(t, revision);
+    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
+      sceneClocks = new WeakMap();
+      sceneClocksRevision = revision;
+    }
     const firstRenders = t > tweensRenderedThrough.time;
     // Only clips holding a tween that renders for the first time on this seek need their authored style read.
     const firstRendered =
-      firstRenders && tl ? clipsFirstRenderedIn(tl, tweensRenderedThrough.time, t) : null;
+      firstRenders && tl ? clipsFirstRenderedBy(tl, tweensRenderedThrough.time, t) : null;
     // An empty set, or a page with no timeline, means no tween draws for the first time: no page-wide query.
     const hideClipsAgain =
       firstRenders && firstRendered?.size !== 0 && (tl || sceneTimelines().length > 0)
