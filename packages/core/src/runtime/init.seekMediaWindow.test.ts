@@ -721,14 +721,14 @@ const short = (start: number, track = "") =>
 const STOP_AFTER_MS = 700;
 
 /** Three clips around 9 s hold every place; the one at 10.2 s still waits. */
-async function placesTakenBefore(extraHtml = "") {
+async function placesTakenBefore() {
   vi.useFakeTimers();
   onTestFinished(() => {
     tellsLoadingLate = false;
     vi.useRealTimers();
   });
   const starts = [8.8, 8.9, 9];
-  const rig = safariFilm([0], starts.map((at) => short(at)).join("") + short(10.2) + extraHtml);
+  const rig = safariFilm([0], starts.map((at) => short(at)).join("") + short(10.2));
   rig.paint(0);
   void window.__player!.seek(8.7);
   await vi.advanceTimersByTimeAsync(STOP_AFTER_MS);
@@ -801,6 +801,26 @@ it("loads a waiting clip that an edit brings on screen while the film is paused"
   window.__hfForceTimelineRebind!();
   await wait(60);
   expect(loading(8.5)).toEqual([true]);
+});
+
+it("leaves the other clips alone when an edit brings one on screen in a paused film", async () => {
+  const { at } = film([0, 60]);
+  const [placed, playing] = at(0);
+  const landed = window.__player!.seek(1);
+  for (const clip of at(0)) clip.land();
+  await landed;
+  await vi.waitFor(() => expect(placed!.video.currentTime).toBeCloseTo(1));
+  placed!.video.currentTime = 4; // by the page's own script
+  placed!.land();
+  Object.defineProperty(playing!.video, "paused", { value: false, configurable: true });
+  vi.mocked(playing!.video.pause).mockClear();
+  const edited = at(60)[0]!.video;
+  edited.dataset.start = "0.5";
+  await new Promise((done) => setTimeout(done, 0));
+  window.__hfForceTimelineRebind!();
+  await vi.waitFor(() => expect(edited.networkState).toBe(2));
+  expect(placed!.video.currentTime).toBe(4);
+  expect(playing!.video.pause).not.toHaveBeenCalled();
 });
 
 it("on Safari the stopped clips load again in a paused film that nobody touches", async () => {

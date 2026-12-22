@@ -3699,19 +3699,10 @@ export function initSandboxRuntimeModular(): void {
       // Not a clip a jump lands on: the media sync arms that one, and load() would undo its seek.
       if (visible) preloadMedia(el);
       else startPrefetch(el);
-    } else if (!playingOrHeldForData()) syncMediaAfterThisPass();
-  };
-  // Paused, only a jump syncs the media: a clip that an edit brings on screen from the queue would never load.
-  let syncQueued = false;
-  const syncMediaAfterThisPass = () => {
-    if (syncQueued) return;
-    syncQueued = true;
-    queueMicrotask(() => {
-      syncQueued = false;
-      if (state.tornDown || clock.isPlaying()) return;
-      state.mediaForceSyncNextTick = true;
-      syncMediaForCurrentState();
-    });
+    } else if (!playingOrHeldForData()) {
+      // Paused, only a jump syncs the media: a clip that an edit brings on screen from the queue would never load.
+      queueMicrotask(() => placeAtPausedPlayhead(el));
+    }
   };
   const lacksItsSecond = (el: HTMLVideoElement): boolean => {
     if (el.networkState !== 2) return false;
