@@ -235,6 +235,12 @@ describe("splitting a clip with automation", () => {
   it.each([
     ["a script", stage(ducked)],
     ["a script in a template", `<template>${scene(ducked)}</template>`],
+    [
+      "a module's own file",
+      stage(
+        `${ducked.split("<script>")[0]}<script src="gsap.min.js"></script><script type="module">import { film } from "./film.js"; film();</script>`,
+      ),
+    ],
     ["a script file", stage(`${ducked.split("<script>")[0]}<script src="film.js"></script>`)],
   ])(
     "adds no volume lane where %s may change the volume, which the lane would replace",

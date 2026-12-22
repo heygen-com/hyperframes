@@ -436,7 +436,7 @@ function aScriptMaySetVolume(document: Document): boolean {
     if (node.tagName.toLowerCase() !== "script") return;
     const src = node.getAttribute("src");
     const ownFile = !!src && !/^(https?:)?\/\//i.test(src) && !isGsapCoreUrl(src);
-    may ||= ownFile || /volume/i.test(node.textContent ?? "");
+    may ||= ownFile || /volume|\bimport\b[^;"'`]*["'`][./]/i.test(node.textContent ?? "");
   });
   return may;
 }
