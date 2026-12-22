@@ -73,7 +73,7 @@ export function resolveProjectOrThrow(
     throw new InvalidProjectError(
       "index.html is empty: " + indexPath,
       "There is no composition in it to read.",
-      "Write the composition into it, or bring an earlier version back with npx hyperframes history undo.",
+      "Write the composition into it. For an earlier version, find the change that emptied it with npx hyperframes history, then run npx hyperframes history undo <its id>.",
     );
   }
 

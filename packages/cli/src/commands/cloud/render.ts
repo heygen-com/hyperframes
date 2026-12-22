@@ -687,7 +687,7 @@ function resolveVariablesAndValidateIfLocal(
   // lives on the server side, so we send the variables as-is and let
   // the API surface any mismatch via `hyperframes_project_invalid`.
   if (source.kind !== "dir") return variables;
-  const project = resolveProject(source.dir);
+  const project = resolveProject(source.dir, { allowEmptyIndex: composition !== undefined });
   const entryPath = resolvePath(project.dir, composition ?? "index.html");
   const issues = validateVariablesAgainstProject(entryPath, variables);
   reportVariableIssues(issues, { strict, quiet: asJson });
@@ -738,7 +738,7 @@ async function prepareLocalArchive(
   includeOutsideFiles: boolean,
   upload?: OffloadOptions["upload"],
 ): Promise<PreparedLocalArchive> {
-  const project = resolveProject(source.dir);
+  const project = resolveProject(source.dir, { allowEmptyIndex: composition !== undefined });
   if (!asJson) {
     console.log("");
     console.log(`${c.accent("◆")}  Zipping ${c.accent(terminalText(project.name))}`);
@@ -932,7 +932,7 @@ export function resolveCloudFpsArg(
   composition: string | undefined,
 ): string | undefined {
   if (source.kind !== "dir") return fps;
-  const { dir } = resolveProject(source.dir);
+  const { dir } = resolveProject(source.dir, { allowEmptyIndex: composition !== undefined });
   const resolved = resolveDefaultFpsArg(fps, dir, resolvePath(dir, "index.html"), composition);
   // The cloud API takes whole frame rates; a fractional data-fps (29.97) leaves it to the server.
   return resolved !== undefined && /^\d+$/.test(resolved) ? resolved : fps;
