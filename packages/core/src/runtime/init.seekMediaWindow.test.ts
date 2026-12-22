@@ -68,6 +68,10 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
       ready = 1;
       video.dispatchEvent(new Event("loadedmetadata"));
     },
+    endDownload: () => {
+      network = 1;
+      video.dispatchEvent(new Event("suspend"));
+    },
     land: () => {
       if (ready === 0) return;
       ready = 4;
@@ -508,4 +512,21 @@ it("on Safari a scene's video left before it painted holds no clip back", async 
   await vi.waitFor(() => expect(window.__player!.getTime()).toBe(22));
   void window.__player!.seek(5.2);
   await vi.waitFor(() => expect(loading(6)).toContain(true));
+});
+
+it("on Safari a later clip keeps its place in the line until its download ends", async () => {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  expect(loading(1.5)).toEqual([true, false]);
+  for (const clip of at(1)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+  at(1)[0]!.endDownload();
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, true]);
 });
