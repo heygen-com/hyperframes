@@ -371,20 +371,22 @@ function seeksTake(film: ReturnType<typeof playPodcast>, ms: number, ahead = 10)
   return () => seeks;
 }
 
-it.each([
-  { ms: 150, ahead: 1.05 },
-  { ms: 300, ahead: 1.2 },
-  { ms: 600, ahead: 1.5 },
-  { ms: 300, ahead: 1.5 },
-  { ms: 300, ahead: 10 },
-])("a given up clip is sought once, with $ms ms seeks and $ahead s of data", ({ ms, ahead }) => {
-  const film = playPodcast(0, "video", "", 10);
+it.each(
+  ["video", "audio"].flatMap((tag) =>
+    [150, 300, 600, 1000, 1500].flatMap((ms) =>
+      [ms / 1000 + 0.9, 10].map((ahead) => ({ tag, ms, ahead })),
+    ),
+  ),
+)("a given up $tag plays in step again after $ms ms seeks with $ahead s of data", (seek) => {
+  const film = playPodcast(0, seek.tag, "", 10);
   dripInto(film, 22);
-  const seeks = seeksTake(film, ms, ahead);
+  const before = window.__player!.getTime();
+  const seeks = seeksTake(film, seek.ms, seek.ahead);
   film.voiceReady.value = 4;
   film.voiceReady.bufferedTo = 2;
   film.playFor(6);
-  expect(seeks()).toBe(1);
+  expect(seeks()).toBeLessThanOrEqual(2);
+  expect(window.__player!.getTime() - before).toBeGreaterThan(6 - (2 * seek.ms) / 1000 - 0.3);
 });
 
 it("a given up clip on a slow connection is not sought again and again", () => {
