@@ -95,7 +95,7 @@ describe("transcribe", () => {
       kind: "imported",
       format: "srt",
       wordCount: 2,
-      captionFilesPatched: 0,
+      captionFiles: { filled: [], skipped: [] },
       transcriptPath,
     });
     expect(JSON.parse(readFileSync(transcriptPath, "utf8"))).toHaveLength(2);
@@ -118,7 +118,11 @@ describe("transcribe", () => {
 
     const result = await transcribe({ input });
 
-    expect(result).toMatchObject({ kind: "imported", wordCount: 2, captionFilesPatched: 1 });
+    expect(result).toMatchObject({
+      kind: "imported",
+      wordCount: 2,
+      captionFiles: { filled: ["compositions/caption-highlight.html"], skipped: [] },
+    });
     const html = readFileSync(join(dir, "compositions", "caption-highlight.html"), "utf8");
     expect(html).not.toContain('"Every"');
     expect(html).toContain("var WORDS = [");
@@ -175,7 +179,7 @@ describe("transcribe", () => {
       model: "small.en",
       detectedLanguage: "es",
       wordCount: 1,
-      captionFilesPatched: 0,
+      captionFiles: { filled: [], skipped: [] },
       durationSeconds: 2,
       speechOnsetSeconds: null,
       transcriptPath: join(dir, "transcript.json"),

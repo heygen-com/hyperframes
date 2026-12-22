@@ -6,7 +6,7 @@ import * as clack from "../ui/prompts.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
 import { DEFAULT_MODEL } from "../whisper/manager.js";
-import { noCaptionsToFill } from "../whisper/normalize.js";
+import { captionPatchLines, type CaptionPatch } from "../whisper/normalize.js";
 import { trackTranscribeUnavailable } from "../telemetry/events.js";
 import {
   MIN_TIMEOUT_MS,
@@ -299,22 +299,27 @@ function reportSidecar(to: CaptionFormat, wordCount: number, outPath: string): v
   );
 }
 
-function reportNoCaptions(filled: number, wordCount: number, verb?: "imported"): void {
-  if (filled === 0) console.log(c.dim(terminalText(noCaptionsToFill(wordCount, verb))));
+function reportCaptionFiles(
+  patch: CaptionPatch,
+  wordCount: number,
+  { verb, sidecar }: { verb?: "imported"; sidecar?: boolean } = {},
+): void {
+  const nothing = patch.filled.length === 0 && patch.skipped.length === 0;
+  if (nothing && sidecar) return;
+  for (const line of captionPatchLines(wordCount, patch, verb))
+    console.log(c.dim(terminalText(line)));
 }
 
 function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | null): void {
   if (result.kind === "imported") {
-    const { format, wordCount, transcriptPath, captionFilesPatched } = result;
+    const { format, wordCount, transcriptPath, captionFiles } = result;
     if (json) {
-      console.log(
-        JSON.stringify({ ok: true, format, wordCount, captionFilesPatched, transcriptPath }),
-      );
+      console.log(JSON.stringify({ ok: true, format, wordCount, captionFiles, transcriptPath }));
     } else {
       console.log(
         `${c.success("◇")}  Imported ${c.accent(String(wordCount))} words from ${c.accent(format)} format → ${c.accent("transcript.json")}`,
       );
-      reportNoCaptions(captionFilesPatched, wordCount, "imported");
+      reportCaptionFiles(captionFiles, wordCount, { verb: "imported" });
     }
     return;
   }
@@ -335,7 +340,7 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
         model: result.model,
         detectedLanguage: result.detectedLanguage,
         wordCount: result.wordCount,
-        captionFilesPatched: result.captionFilesPatched,
+        captionFiles: result.captionFiles,
         durationSeconds: result.durationSeconds,
         speechOnsetSeconds: result.speechOnsetSeconds,
         transcriptPath: result.transcriptPath,
@@ -354,5 +359,5 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
     ),
   );
   if (captions) reportSidecar(captions.format, result.wordCount, captions.outputPath);
-  else reportNoCaptions(result.captionFilesPatched, result.wordCount);
+  reportCaptionFiles(result.captionFiles, result.wordCount, { sidecar: Boolean(captions) });
 }

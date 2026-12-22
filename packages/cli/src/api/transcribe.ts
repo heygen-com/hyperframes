@@ -15,6 +15,7 @@ import {
   formatVtt,
   loadTranscript,
   patchCaptionHtml,
+  type CaptionPatch,
   type TranscriptFormat,
   type Word,
 } from "../whisper/normalize.js";
@@ -108,7 +109,7 @@ export type TranscribeResult =
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
-      captionFilesPatched: number;
+      captionFiles: CaptionPatch;
       durationSeconds: number;
       speechOnsetSeconds: number | null;
       transcriptPath: string;
@@ -118,7 +119,7 @@ export type TranscribeResult =
       kind: "imported";
       format: TranscriptFormat;
       wordCount: number;
-      captionFilesPatched: number;
+      captionFiles: CaptionPatch;
       transcriptPath: string;
     }
   | { kind: "exported"; format: CaptionFormat; wordCount: number; outputPath: string };
@@ -279,8 +280,8 @@ function importTranscript(inputPath: string, dir: string): TranscribeResult {
 
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
   replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  const captionFilesPatched = patchCaptionHtml(dir, words);
-  return { kind: "imported", format, wordCount: words.length, captionFilesPatched, transcriptPath };
+  const captionFiles = patchCaptionHtml(dir, words);
+  return { kind: "imported", format, wordCount: words.length, captionFiles, transcriptPath };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {
@@ -387,7 +388,7 @@ function finishTranscript(
   const { words } = loadTranscript(result.transcriptPath);
 
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
-  const captionFilesPatched = patchCaptionHtml(dir, words);
+  const captionFiles = patchCaptionHtml(dir, words);
   if (sidecar) {
     try {
       writeCaptionSidecar(words, sidecar, false);
@@ -406,7 +407,7 @@ function finishTranscript(
     model: result.model,
     detectedLanguage: result.detectedLanguage,
     wordCount: words.length,
-    captionFilesPatched,
+    captionFiles,
     durationSeconds: result.durationSeconds,
     speechOnsetSeconds: result.speechOnsetSeconds,
     transcriptPath: result.transcriptPath,

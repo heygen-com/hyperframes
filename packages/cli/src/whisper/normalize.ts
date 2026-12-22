@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { readJsonFileText } from "../utils/jsonFlag.js";
-import { extname, join } from "node:path";
+import { basename, extname, join, relative, sep } from "node:path";
 import { parseExpressionAt, tokenizer } from "acorn";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { Tokenizer, type Token } from "parse5";
@@ -645,16 +645,60 @@ function isTimedWordList(array: { elements: Array<unknown> }): boolean {
   return keys.has("start") && keys.has("end");
 }
 
-export function noCaptionsToFill(
+export type CaptionPatch = {
+  /** Files whose caption words were replaced, relative to the project folder. */
+  filled: string[];
+  /** Caption components `transcribe` cannot fill, with why. */
+  skipped: { file: string; reason: string }[];
+};
+
+/** What to print after a transcript went into a project: the files filled, those skipped, or that there was nothing. */
+export function captionPatchLines(
   wordCount: number,
+  { filled, skipped }: CaptionPatch,
   verb: "transcribed" | "imported" = "transcribed",
-): string {
-  return `${verb} ${wordCount} words; no captions composition to fill: add one with hyperframes add caption-<style>`;
+): string[] {
+  const lines: string[] = [];
+  if (filled.length === 0) {
+    lines.push(
+      skipped.length > 0
+        ? `${verb} ${wordCount} words; no caption component here can be filled automatically: add one that can with hyperframes add caption-<style>`
+        : `${verb} ${wordCount} words; no captions composition to fill: add one with hyperframes add caption-<style>`,
+    );
+  } else {
+    lines.push(`filled the words in ${filled.join(", ")} (words already there are replaced)`);
+  }
+  for (const { file, reason } of skipped)
+    lines.push(`not filled: ${file}, ${reason}; write its words by hand`);
+  return lines;
 }
 
-/** Fills every caption array under `dir` with the transcript; returns how many files it filled (0: no captions composition). */
-export function patchCaptionHtml(dir: string, words: Word[]): number {
-  if (words.length === 0) return 0;
+/** Some components clamp every word to `var DURATION = 8;`: a longer transcript raises it to the last word's end. */
+function coverTranscript(source: string, words: Word[]): string {
+  const lastEnd = Math.ceil(Math.max(...words.map((w) => w.end)));
+  return source.replace(/\bvar DURATION = (\d+(?:\.\d+)?);/, (line, seconds) =>
+    Number(seconds) < lastEnd ? `var DURATION = ${lastEnd};` : line,
+  );
+}
+
+function skipReason(source: string): string {
+  if (/\bvar W = \[/.test(source)) return "its line layout is written for the demo words";
+  if (/\bvar WORDS = \[/.test(source)) return "its words are untimed lines";
+  return "it has no word list transcribe can fill";
+}
+
+const isCaptionComponent = (file: string, source: string) =>
+  basename(file).startsWith("caption-") || source.includes('data-composition-id="caption-');
+
+function scriptBlocks(html: string): string[] {
+  const { document } = parseHTML(html);
+  return [...document.querySelectorAll("script")].map((el) => el.textContent ?? "");
+}
+
+/** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
+export function patchCaptionHtml(dir: string, words: Word[]): CaptionPatch {
+  const result: CaptionPatch = { filled: [], skipped: [] };
+  if (words.length === 0) return result;
 
   // Indent to 10 spaces to match typical composition script indentation
   const indent = (json: string) => json.replace(/</g, "\\u003c").replace(/\n/g, "\n          ");
@@ -673,23 +717,25 @@ export function patchCaptionHtml(dir: string, words: Word[]): number {
       .filter((e) => e.isFile() && e.name.endsWith(".html"))
       .map((e) => join(e.parentPath, e.name));
   } catch {
-    return 0;
+    return result;
   }
 
-  let patched = 0;
   for (const file of htmlFiles) {
     const content = readFileSync(file, "utf-8");
-    const found = firstCaptionArray(content.match(/<script>[\s\S]*?<\/script>/g) ?? []);
-    if (!found) continue;
+    const found = firstCaptionArray(scriptBlocks(content));
+    const shown = relative(dir, file).split(sep).join("/");
+    if (!found) {
+      if (isCaptionComponent(file, content))
+        result.skipped.push({ file: shown, reason: skipReason(content) });
+      continue;
+    }
     const { keyword, name } = found.target;
     const json = keyword === "const" ? wordsJson : timedJson;
-    replaceFileAtomically(
-      file,
-      content.replace(found.match, () => `${keyword} ${name} = ${json};`),
-    );
-    patched++;
+    const filled = content.replace(found.match, () => `${keyword} ${name} = ${json};`);
+    replaceFileAtomically(file, keyword === "var" ? coverTranscript(filled, words) : filled);
+    result.filled.push(shown);
   }
-  return patched;
+  return result;
 }
 
 function firstCaptionArray(blocks: string[]): { target: CaptionArray; match: string } | undefined {
