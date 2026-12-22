@@ -3089,7 +3089,7 @@ is never a flag and never read from a project `.env`, and it goes only into
 the feedback report, not telemetry. It is not verified: treat it as a way to
 reply, not as proof of who sent the report. Text you type
 (`--comment`, `--wanted`, and the "Any details?" prompt after a render) has local
-paths and web-address query strings removed before it is sent. It still goes to the
+paths, file names and web-address query strings removed before it is sent. It still goes to the
 same places as before: the usage telemetry and, for `--comment` and `--wanted` (a
 catalog search miss), HeyGen's feedback endpoints. In a terminal the CLI tells you it is
 sent to HeyGen before it sends. With

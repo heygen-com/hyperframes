@@ -174,13 +174,15 @@ function heygenAccount() {
   }
 }
 
-// Same notice as the CLI's. The call that shows it sends nothing: true means it was just shown.
+// Same notice as the CLI's. The process that shows it sends nothing: true means it was just shown.
 function showTelemetryNotice() {
   try {
     const config = readSharedConfig();
     // Shared with the CLI (config.telemetryNoticeShown): shown once per person
     // across surfaces, not once per tool.
     if (config.telemetryNoticeShown === true) return false;
+    // Silent for the rest of this process and its children, through the opt-out a person can set.
+    process.env.HYPERFRAMES_NO_TELEMETRY = "1";
     console.error(
       [
         "",

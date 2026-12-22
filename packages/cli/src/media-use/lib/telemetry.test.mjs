@@ -393,7 +393,7 @@ test("track does not identify when signed out", async () => {
   }
 });
 
-test("first run prints the CLI notice to stderr once and sends nothing", async () => {
+test("the first run prints the CLI notice once and sends nothing from any call in the process", async () => {
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
@@ -411,15 +411,14 @@ test("first run prints the CLI notice to stderr once and sends nothing", async (
   try {
     withoutTelemetryOptOut();
     await track("media_use_resolve", { type: "bgm" });
-    assert.equal(calls.length, 0);
     await track("media_use_resolve", { type: "sfx" });
 
+    assert.equal(calls.length, 0);
     assert.equal(stderr.length, 1);
     assert.match(stderr[0], /Hyperframes collects usage data/);
     assert.match(stderr[0], /Nothing is sent on this first run/);
     assert.match(stderr[0], /HYPERFRAMES_NO_TELEMETRY=1/);
     assert.equal(stdout.length, 0);
-    assert.equal(parseFetchBodies(calls).length, 1);
     // notice-shown lives in the shared config (config.telemetryNoticeShown), so
     // the CLI and media-use show it once per person — not a media-use-only marker.
     assert.equal(
@@ -440,7 +439,7 @@ test("warns once on stderr when MEDIA_USE_TELEMETRY_HOST is set outside a test/C
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
-  const { root } = sandbox();
+  const { root, home } = sandbox();
   const stderr = [];
   globalThis.fetch = async () => ({ ok: true });
   console.error = (...args) => stderr.push(args.join(" "));
@@ -448,6 +447,11 @@ test("warns once on stderr when MEDIA_USE_TELEMETRY_HOST is set outside a test/C
     // No opt-out, no CI/NODE_ENV signal — mirrors a real user's shell where
     // this test-only var leaked in by accident and tracking is not disabled.
     withoutTelemetryOptOut();
+    mkdirSync(join(home, ".hyperframes"), { recursive: true });
+    writeFileSync(
+      join(home, ".hyperframes/config.json"),
+      JSON.stringify({ telemetryNoticeShown: true }),
+    );
     process.env.MEDIA_USE_TELEMETRY_HOST = "http://127.0.0.1:1"; // nothing listens; irrelevant here
     await track("media_use_resolve", { type: "bgm" });
     await track("media_use_resolve", { type: "bgm" });
