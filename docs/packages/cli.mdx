@@ -1773,8 +1773,8 @@ last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
 Check replays only possible holds, loading a fresh page and seeking once per
-sample. It samples every 0.5 s (1.5 s for spans over 12 s) and repeats the
-first frame. Each seek gets 500 ms of virtual time to settle. Register asynchronous
+sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
+over 12 s), and stops at the first frame it cannot use. Each seek gets 500 ms of virtual time to settle. Register asynchronous
 paint with the seek completion hook. Changes between samples or after settling
 can be missed. Replay has a 30 s capture budget per check. If the budget runs out, a frame
 cannot be captured, or the first frame differs on replay, `hold_unverified` asks for

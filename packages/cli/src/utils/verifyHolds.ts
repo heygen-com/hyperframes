@@ -31,27 +31,26 @@ async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
   return driver.framesDiffer(a, b).catch(() => undefined);
 }
 
-// Independent contexts could run in parallel. Never let a pixel verdict change the seek schedule.
+/** The moments the picture changed, or undefined as soon as the stretch cannot be verified. */
+// Every frame has its own browser context, so stopping early never changes what another one shows.
 async function sample(
   driver: CheckAuditDriver,
   restore: NonNullable<CheckAuditDriver["restoredFrame"]>,
   times: number[],
 ) {
   const cuts = new Set<number>();
-  const first = await restore(times[0]!);
-  let reference = first;
-  let failed = false;
+  let reference = await restore(times[0]!);
+  if (!reference) return undefined;
+  if ((await compare(driver, reference, await restore(times[0]!))) !== false) return undefined;
   for (const time of times.slice(1)) {
     const frame = await restore(time);
     const changed = await compare(driver, reference, frame);
-    if (changed === undefined) failed = true;
+    if (changed === undefined) return undefined;
     if (changed) {
       cuts.add(time);
       reference = frame;
     }
   }
-  const repeat = await restore(times[0]!);
-  if (failed || (await compare(driver, first, repeat)) !== false) return undefined;
   return cuts;
 }
 
@@ -82,13 +81,12 @@ export async function verifyHolds(
   findings: CraftFinding[],
   sweepReported: boolean,
 ) {
+  // The sweep already said nothing moves: a hold would repeat it.
+  if (sweepReported) return findings.filter((finding) => finding.code !== "dead_stretch");
   const result: CraftFinding[] = [];
   for (const finding of findings) {
     if (finding.code !== "dead_stretch") result.push(finding);
-    else {
-      const verified = await verify(driver, finding);
-      if (!sweepReported) result.push(...verified);
-    }
+    else result.push(...(await verify(driver, finding)));
   }
   return result;
 }

@@ -3785,7 +3785,8 @@ describe("check pipeline", () => {
       };
     }
 
-    it.each([1, 13])("keeps seeking after comparison %i fails", async (failure) => {
+    // fails without the fix: all 14 frames were replayed, then the result was thrown away.
+    it.each([1, 5, 13])("stops replaying once comparison %i fails", async (failure) => {
       let count = 0;
       const restoredFrame = vi.fn(async () => "frame");
       const driver = craftDriver({
@@ -3800,7 +3801,7 @@ describe("check pipeline", () => {
       expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
         { code: "hold_unverified", severity: "info" },
       ]);
-      expect(restoredFrame).toHaveBeenCalledTimes(14);
+      expect(restoredFrame).toHaveBeenCalledTimes(failure + 1);
     });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
@@ -3859,7 +3860,8 @@ describe("check pipeline", () => {
         });
         const { report } = await runScenario(driver);
         expect(visited.filter((t) => t === 0)).toHaveLength(2);
-        expect(visited).toContain(6);
+        // It stops at the first frame that cannot be used; the others need the whole stretch.
+        expect(visited.at(-1)).toBe(scene === "drift" ? 0 : scene === "failed" ? 2 : 6);
         const holds = report.craft.findings.filter((f) => f.code === "dead_stretch");
         if (scene === "delayed") expect(holds).toMatchObject([{ time: 0, until: 6 }]);
         else expect(holds).toHaveLength(0);
