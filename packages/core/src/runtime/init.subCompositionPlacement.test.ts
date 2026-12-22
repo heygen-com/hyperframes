@@ -92,6 +92,55 @@ describe("runtime sub-composition placement", () => {
     },
   );
 
+  // The root counts only scenes that are not paused: one left paused here would stop its clock early.
+  it("keeps the film's clock running to its end after another scene moved", () => {
+    document.body.innerHTML =
+      `<div data-composition-id="main" data-root="true" data-duration="8">` +
+      `<div class="clip" data-composition-id="long" data-start="0" data-duration="8" data-playback-start="1"><div id="s"></div></div>` +
+      `<div id="short" class="clip" data-composition-id="short" data-start="1" data-duration="2"><div id="t"></div></div></div>`;
+    const long = gsap.timeline({ paused: true }).to("#s", { x: 80, duration: 8, ease: "none" }, 0);
+    const short = gsap.timeline({ paused: true }).to("#t", { x: 20, duration: 2 }, 0);
+    const root = gsap.timeline({ paused: true });
+    window.__timelines = { main: root, long, short } as unknown as Record<
+      string,
+      RuntimeTimelineLike
+    >;
+    initSandboxRuntimeModular();
+    window.__player?.seek(6);
+    document.getElementById("short")!.dataset.start = "2";
+    window.__player?.seek(6);
+    window.__hfForceTimelineRebind?.();
+
+    window.__player?.seek(7);
+
+    expect(root.time()).toBeCloseTo(7);
+    expect(shownX()).toBeCloseTo(80);
+  });
+
+  // fails without the fix: a scene that draws in its own onUpdate kept the picture of the film's second.
+  it("lets a scene that draws itself draw its own second last", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    document.body.innerHTML =
+      `<div data-composition-id="main" data-root="true" data-duration="8">` +
+      `<div class="clip" data-composition-id="scene" data-start="2" data-duration="4" data-playback-start="4">` +
+      `<div id="s"></div><video data-start="0" data-duration="4"></video></div></div>`;
+    const drawn: number[] = [];
+    const scene = gsap.timeline({ paused: true, onUpdate: () => drawn.push(scene.time()) });
+    scene.to("#s", { x: 80, duration: 8, ease: "none" }, 0);
+    window.__timelines = { main: gsap.timeline({ paused: true }), scene } as unknown as Record<
+      string,
+      RuntimeTimelineLike
+    >;
+    initSandboxRuntimeModular();
+    window.__player?.seek(3);
+    const video = document.querySelector("video")!;
+    stubDuration(video, 4);
+    video.dispatchEvent(new Event("loadedmetadata"));
+    vi.advanceTimersByTime(1000);
+    expect(drawn.at(-1)).toBeCloseTo(5);
+  });
+
   // fails without the fix: a scene's script re-run left the root at 0 after the rebind nested the new timeline.
   it("keeps the playhead when a scene's script re-runs and the rebind nests its new timeline", () => {
     document.body.innerHTML =
