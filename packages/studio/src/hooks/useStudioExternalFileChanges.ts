@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, type MutableRefObject } from "react";
+import { useCallback, useEffect, type MutableRefObject } from "react";
 import { usePlayerStore } from "../player/store/playerStore";
 import {
   deleteExternalConflictSnapshot,
@@ -63,20 +63,23 @@ export function useStudioExternalFileChanges({
     },
     [bumpThumbnailRevisions, onOutsideChange],
   );
-  const versionsRef = useRef(new Map<string, string | null>());
-  useEffect(
-    () =>
-      onExternalFileChange((payload) => {
-        const path = readStudioFileChangePath(payload);
-        const from = readFileChangeField(payload, "projectId");
-        if (!path || /\.html?$/i.test(path) || (from && from !== projectId)) return;
-        const version = readFileChangeField(payload, "version");
-        if (version && versionsRef.current.get(path) === version) return;
-        versionsRef.current.set(path, version);
-        bumpThumbnailRevisions([path]);
-      }),
-    [bumpThumbnailRevisions, projectId],
-  );
+  useEffect(() => {
+    const versions = new Map<string, string | null>();
+    const stop = onExternalFileChange((payload) => {
+      const path = readStudioFileChangePath(payload);
+      const from = readFileChangeField(payload, "projectId");
+      if (!path || /\.html?$/i.test(path) || (from && from !== projectId)) return;
+      const version = readFileChangeField(payload, "version");
+      if (version && versions.get(path) === version) return;
+      if (path === ".") versions.clear();
+      else versions.set(path, version);
+      bumpThumbnailRevisions([path]);
+    });
+    return () => {
+      stop();
+      bumpThumbnailRevisions(["."]);
+    };
+  }, [bumpThumbnailRevisions, projectId]);
   const drainPendingChanges = useCallback(async () => {
     const source = await flushPendingSourceSave();
     if (source.status !== "clean") return source;

@@ -58,6 +58,7 @@ function createVideoThumbnailRequest(
   };
   return {
     key: createThumbnailKey(asked),
+    source: videoSrc,
     media: createThumbnailKey({ ...asked, source: withoutRevision(videoSrc) }),
     projectId,
     sessionEpoch,
@@ -85,11 +86,14 @@ function selectThumbnailSnapshot(
   shown: ThumbnailSnapshot,
 ): ThumbnailSnapshot {
   if (rich.status === "ready") return rich;
-  if (shown.status === "ready" && poster.status !== "error") return shown;
+  if (shown.status === "ready") return shown;
   if (poster.status === "ready") return poster;
   if (rich.status === "loading" || poster.status === "loading") return { status: "loading" };
   return poster;
 }
+
+const anyFailed = (...snapshots: ThumbnailSnapshot[]) =>
+  snapshots.some(({ status }) => status === "error");
 
 type VideoThumbnailRequest = ReturnType<typeof createVideoThumbnailRequest>;
 
@@ -103,7 +107,10 @@ function useVideoThumbnailSnapshot(
   const [shown, setShown] = useState({ media, request: rich });
   const settled = richSnapshot.status === "ready" || rich === null;
   if (settled && shown.request !== rich) setShown({ media, request: rich });
-  const shownSnapshot = useThumbnailLease(shown.media === media ? shown.request : null);
+  const isNewVersion = shown.request?.source !== rich?.source;
+  const newVersionFailed = isNewVersion && anyFailed(posterSnapshot, richSnapshot);
+  const keeps = shown.media === media && !newVersionFailed;
+  const shownSnapshot = useThumbnailLease(keeps ? shown.request : null);
   return selectThumbnailSnapshot(posterSnapshot, richSnapshot, shownSnapshot);
 }
 

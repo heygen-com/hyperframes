@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AudioWaveform } from "../player/components/AudioWaveform";
 import { ClipPeakMarks } from "../player/components/ClipPeakMarks";
 import { ImageThumbnail } from "../player/components/ImageThumbnail";
+import { measureClipSourcePeak } from "../player/components/clipPeakMap";
 import { createHappyDomRootHarness } from "../player/components/testRootHarness";
 import { VideoThumbnail } from "../player/components/VideoThumbnail";
 import { atMediaRevision } from "../player/lib/mediaRevision";
@@ -57,9 +58,9 @@ const harness = createHappyDomRootHarness();
 const api = "/api/projects/p";
 const same = { label: "", labelColor: "#fff", projectId: "p", sessionEpoch: 0 };
 
-function Clips() {
+function Clips({ projectId = "p" }: { projectId?: string }) {
   useStudioExternalFileChanges({
-    projectId: "p",
+    projectId,
     activeCompPath: null,
     masterCompPath: null,
     fileManager: {} as never,
@@ -91,9 +92,11 @@ async function mount() {
   const host = document.body.appendChild(document.createElement("div"));
   Object.defineProperty(host, "clientWidth", { value: 320 });
   Object.defineProperty(host, "clientHeight", { value: 40 });
-  await act(async () => harness.mount(host).render(<Clips />));
+  const root = harness.mount(host);
+  await act(async () => root.render(<Clips />));
   await act(async () => {});
   expect(asked().video).toHaveLength(1);
+  return root;
 }
 
 const asked = () => ({
@@ -198,4 +201,37 @@ it("knows the file behind a sealed preview's address, a query, another letter ca
   expect(at(sealed)).toBe(`${sealed}?revision=1`);
   expect(at(`${api}/preview/${file}?x=1#t=2`)).toBe(`${api}/preview/${file}?x=1&revision=1#t=2`);
   expect(at(`https://elsewhere.test${api}/preview/${file}`)).not.toContain("revision");
+});
+
+it("asks again for a version it saw before a reconnect or before another project was open", async () => {
+  const root = await mount();
+  const photo = { path: "assets/photo.png", projectId: "p", version: "one" };
+  await change(photo);
+  await change({ path: "." });
+  await change(photo);
+  expect(asked().image).toEqual([`${api}/preview/assets/photo.png?revision=3`]);
+
+  await act(async () => root.render(<Clips projectId="other" />));
+  await act(async () => root.render(<Clips />));
+  await change(photo);
+  expect(asked().image).toEqual([`${api}/preview/assets/photo.png?revision=6`]);
+});
+
+it("drops the old pictures when only the changed film's first picture can be read", async () => {
+  vi.mocked(decodeVideoThumbnail).mockImplementation(async ({ source, frameCount }) => {
+    if (source.includes("revision") && (frameCount ?? 1) > 1) throw new Error("cut short");
+    return { value: { kind: "image", url: source, aspect: 1 }, weight: 1 };
+  });
+  await mount();
+  await change({ path: "assets/my clip.mp4", projectId: "p" });
+  expect(document.querySelector("img")?.getAttribute("src")).toBe(
+    `${api}/preview/assets/my%20clip.mp4?revision=1`,
+  );
+});
+
+it("measures the changed file's loudness for the gain dialog", async () => {
+  usePlayerStore.getState().bumpThumbnailRevisions([`assets/${song}`]);
+  const clip = { id: "a", tag: "audio", start: 0, duration: 1, track: 0, src: `assets/${song}` };
+  await measureClipSourcePeak(clip, "p");
+  expect(asked().sound).toEqual([`${api}/peaks/assets/${song}?revision=1`]);
 });
