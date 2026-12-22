@@ -557,3 +557,32 @@ it("on Safari the next clip on a playing track loads once the one on screen has 
   paint(2);
   await vi.waitFor(() => expect(loading(4)).toEqual([true]));
 });
+
+it("on Safari a far clip that a playing track asked for takes no place from a clip due sooner", async () => {
+  const onTracks = (start: number, tracks: number[]) =>
+    tracks
+      .map(
+        (track) =>
+          `<video data-start="${start}" data-duration="1" data-track-index="${track}" ` +
+          `src="/t${track}-${start}.mp4" muted></video>`,
+      )
+      .join("");
+  const { at, loading, paint } = safariFilm(
+    [0, 2.2],
+    onTracks(2, [7, 8, 9]) + onTracks(50, [7, 8, 9]),
+  );
+  paint(0);
+  window.__player!.play();
+  void window.__player!.seek(2.1, { keepPlaying: true });
+  for (const clip of at(2)) clip.finishLoad();
+  for (const clip of at(2)) clip.land();
+  paint(0);
+  paint(2);
+  await vi.waitFor(() => expect(loading(50)).toEqual([true, true, true]));
+  for (const clip of at(50)) {
+    clip.finishLoad();
+    clip.land();
+    clip.video.dispatchEvent(new Event("canplay"));
+  }
+  await vi.waitFor(() => expect(loading(2.2)).toEqual([true, true]));
+});

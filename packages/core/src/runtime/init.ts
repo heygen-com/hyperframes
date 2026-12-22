@@ -2906,6 +2906,7 @@ export function initSandboxRuntimeModular(): void {
     mediaEl.removeEventListener("error", onMediaErrorForProxy);
     metadataBoundMedia.delete(mediaEl);
     if (isVideoElement(mediaEl)) pictures.get(mediaEl)?.stop();
+    if (endPrefetch(mediaEl)) queueMicrotask(fillPrefetchSlots);
   };
   const unbindMediaMetadataListeners = () => {
     for (const mediaEl of metadataBoundMedia) unbindMedia(mediaEl);
@@ -3522,7 +3523,8 @@ export function initSandboxRuntimeModular(): void {
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
     prepareInWindow(el);
-    if (prefetching.has(el) || isPrefetched(el)) return;
+    // The next clip on a playing track never waits for a place, so it takes none either.
+    if (prefetching.has(el) || isPrefetched(el) || isArmed(el)) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
