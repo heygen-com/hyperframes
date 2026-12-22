@@ -1152,7 +1152,7 @@ function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Pro
     }
   }, signal);
 }
-function withThreadShareOfPlannedRuns(args: string[], alone = false): string[] {
+function withThreadShareOfPlannedRuns(alone: boolean, args: string[]): string[] {
   const runsSharingTheCpus = Math.min(EXTRACTION_SLOTS, Math.max(1, extractionRunsPlanned));
   if (runsSharingTheCpus === 1 && !alone) return args;
   // Each decoder thread holds frames of its own: 4K HEVC takes 1,002 MB on eight threads, 360 MB on one.
@@ -1230,25 +1230,22 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       const result = await gate(async () => {
         const start = await decodableStartUnlessAborted(videoPath, seek, signal);
         return runFfmpeg(
-          withThreadShareOfPlannedRuns(
-            [
-              ...decodeArgs,
-              "-noaccurate_seek",
-              "-ss",
-              formatFfmpegSeconds(job.ffmpegSeek(start.from)),
-              "-i",
-              videoPath,
-              // Read one frame past the segment and keep exactly its own frames.
-              "-t",
-              formatFfmpegSeconds(seek - start.from + (frames + 1) / fps),
-              "-frames:v",
-              String(frames),
-              "-start_number",
-              String(firstFrame + 1),
-              ...filterAndEncodeArgs(seek, start.from),
-            ],
-            job.alone,
-          ),
+          withThreadShareOfPlannedRuns(job.alone, [
+            ...decodeArgs,
+            "-noaccurate_seek",
+            "-ss",
+            formatFfmpegSeconds(job.ffmpegSeek(start.from)),
+            "-i",
+            videoPath,
+            // Read one frame past the segment and keep exactly its own frames.
+            "-t",
+            formatFfmpegSeconds(seek - start.from + (frames + 1) / fps),
+            "-frames:v",
+            String(frames),
+            "-start_number",
+            String(firstFrame + 1),
+            ...filterAndEncodeArgs(seek, start.from),
+          ]),
           {
             ...job.runOptions,
             signal,
@@ -1710,16 +1707,13 @@ async function extractVideoFramesRangeUnredacted(
             ? { from: startTime, leadInSeconds: startTime }
             : await decodableStartUnlessAborted(videoPath, startTime, signal);
           return runFfmpeg(
-            withThreadShareOfPlannedRuns(
-              [
-                ...hwaccel,
-                ...args,
-                ...inputFrom(start.from),
-                ...filterArgsFor(startTime, start.from),
-                ...encodeArgs,
-              ],
-              alone,
-            ),
+            withThreadShareOfPlannedRuns(alone, [
+              ...hwaccel,
+              ...args,
+              ...inputFrom(start.from),
+              ...filterArgsFor(startTime, start.from),
+              ...encodeArgs,
+            ]),
             {
               ...runOptions,
               onStderr: framesWrittenReader(options.onProgress),
