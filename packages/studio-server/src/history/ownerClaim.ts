@@ -198,14 +198,15 @@ async function readClaims(dir: string): Promise<{ claims: string[]; strays: stri
   }
 }
 
-/** One by one, never the folder: another opener may put its live claim there meanwhile. */
+/** One by one, never the folder: another opener may put its live claim there meanwhile. Straight into `home`, which
+ * every user of a shared history can write; a folder made here would be its first user's alone. */
 async function setStraysAside(home: string, dir: string, strays: string[]) {
-  if (strays.length === 0) return;
-  const aside = join(home, "owner.claim-strays");
-  await fs.mkdir(aside, { recursive: true });
   for (const name of strays) {
     try {
-      await move(join(dir, name), join(aside, `${randomUUID()}-${name.slice(-60)}`));
+      await move(
+        join(dir, name),
+        join(home, `owner.claim-stray-${randomUUID()}-${name.slice(-60)}`),
+      );
     } catch (error) {
       if (!missing(error)) throw error;
     }

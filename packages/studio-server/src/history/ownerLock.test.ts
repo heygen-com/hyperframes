@@ -998,8 +998,10 @@ it.each([
   const release = await takeHistoryOwnership(home, 0);
   await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ pid: process.pid });
   await release();
-  const [aside] = readdirSync(join(home, "owner.claim-strays"));
-  expect(readFileSync(join(home, "owner.claim-strays", aside!), "utf8")).toBe("keep");
+  const [aside, ...others] = readdirSync(home);
+  expect(others).toEqual([]);
+  // A file in the history folder itself: a folder made for it would refuse the next user of a shared history.
+  expect(readFileSync(join(home, aside!), "utf8")).toBe("keep");
 });
 
 it("opens past the dead claims of two computers a sync tool merged", async () => {
