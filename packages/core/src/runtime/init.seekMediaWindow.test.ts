@@ -412,11 +412,24 @@ const setOn = (video: HTMLVideoElement, state: Partial<HTMLVideoElement>) => {
     Object.defineProperty(video, name, { value, configurable: true });
 };
 
+const holds = (until: number): TimeRanges => ({ length: 1, start: () => 0, end: () => until });
+
 it.each([
   ["loaded in full", true, { networkState: 1, readyState: 4 }],
   ["loading its later seconds", true, { networkState: 2, readyState: 4 }],
   ["without data for its second", false, { networkState: 2, readyState: 1 }],
   ["stopped short of its second", false, { networkState: 1, readyState: 2 }],
+  ["with its next seconds", true, { networkState: 2, readyState: 2, buffered: holds(5) }],
+  [
+    "seeking in its data",
+    true,
+    { networkState: 1, readyState: 4, seeking: true, buffered: holds(5) },
+  ],
+  [
+    "seeking past its data",
+    false,
+    { networkState: 2, readyState: 4, seeking: true, buffered: holds(1) },
+  ],
 ])("on Safari in play a clip %s and not drawn yet, next ones load: %s", async (_, load, state) => {
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());
