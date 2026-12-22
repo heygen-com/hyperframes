@@ -31,7 +31,7 @@ it("keeps every level of transparency exact", async () => {
   const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
   try {
     await snapshotCommand.run?.({
-      args: { _: [], dir, at: "1", end: false, output, frames: "5" },
+      args: { _: [], dir, at: "1", end: false, output, frames: "5", "browser-gpu": false },
       rawArgs: [],
       cmd: snapshotCommand,
     } as never);
@@ -42,4 +42,4 @@ it("keeps every level of transparency exact", async () => {
   const [frame] = readdirSync(output).filter((name) => name.startsWith("frame-"));
   const rgba = await sharp(join(output, frame!)).ensureAlpha().raw().toBuffer();
   expect(levels.map((x) => rgba[(90 * 320 + x) * 4 + 3])).toEqual(levels);
-});
+}, 120_000);

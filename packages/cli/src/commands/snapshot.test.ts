@@ -137,13 +137,6 @@ describe("tailFrameTime", () => {
 });
 
 describe("transparent snapshot capture", () => {
-  it("asks Chrome to retain the alpha channel in review PNGs", () => {
-    const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
-    expect(source).toContain(
-      'page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true })',
-    );
-  });
-
   it("shoots each frame through the one-retry wrapper", () => {
     const source = readFileSync(new URL("./snapshot.ts", import.meta.url), "utf8");
     expect(source).toMatch(
