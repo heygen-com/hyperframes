@@ -194,6 +194,7 @@ function orbitStageSource(): string {
  * `hyperframes snapshot` indefinitely. */
 const FFMPEG_EXTRACT_TIMEOUT_MS = 30_000;
 const FALLBACK_SEEK_LEAD_SECONDS = 5;
+const NEVER_SHRUNK_SIZE = 100_000;
 const RENDER_READY_TIMEOUT_MS = DEFAULT_CONFIG.playerReadyTimeout;
 
 export function timeoutUnitHint(timeoutMs: number): string {
@@ -825,11 +826,12 @@ export async function decodeFramesInOnePass(
   try {
     const ffmpegPath = requireSnapshotFfmpeg(findFFmpeg());
     const { metadata, toneMap } = await videoColour(ffmpegPath, videoPath);
-    const start = Math.min(...frames.map((frame) => frame.seek));
+    const seeks = frames.flatMap((frame) => frame.seek ?? []);
+    const start = seeks.length > 0 ? Math.min(...seeks) : undefined;
     // Times inside one source frame share an offset, and so a frame.
     const byOffset = new Map<number, number[]>();
     for (const [index, frame] of frames.entries()) {
-      const offset = Number((frame.seek + frame.select - start).toFixed(6));
+      const offset = Number(((frame.seek ?? 0) + frame.select - (start ?? 0)).toFixed(6));
       byOffset.set(offset, [...(byOffset.get(offset) ?? []), index]);
     }
     const byTime = [...byOffset].sort(([a], [b]) => a - b);
@@ -840,8 +842,7 @@ export async function decodeFramesInOnePass(
       if (useVp9AlphaDecoder) args.push("-c:v", "libvpx-vp9");
       args.push(
         ...mediaInputArgs(ffmpegPath, videoPath, WALKED_BY_PROJECT_VIDEO_FILE),
-        "-ss",
-        String(start),
+        ...(start === undefined ? [] : ["-ss", String(start)]),
         "-i",
         videoPath,
       );
@@ -932,7 +933,7 @@ export async function createVideoFrameSource(opts: {
   type SyncVisibilityFn = (page: unknown, activeVideoIds: string[]) => Promise<void>;
   type ExtractMediaMetadataFn = (
     filePath: string,
-  ) => Promise<{ videoCodec: string; hasAlpha: boolean }>;
+  ) => Promise<{ videoCodec: string; hasAlpha: boolean; width: number; height: number }>;
   let injectVideoFramesBatch: InjectFn | null = null;
   let syncVideoFrameVisibility: SyncVisibilityFn | null = null;
   let extractMediaMetadata: ExtractMediaMetadataFn | null = null;
@@ -990,6 +991,13 @@ export async function createVideoFrameSource(opts: {
       .catch(() => false);
     alphaDecoderCache.set(filePath, pending);
     return pending;
+  };
+
+  const smallestUnshrunkSize = async (filePath: string): Promise<number> => {
+    const known = await extractMediaMetadata?.(filePath).catch(() => null);
+    return known && known.width > 0 && known.height > 0
+      ? Math.min(known.width, known.height)
+      : Infinity;
   };
 
   const sourceProbes = createSourceProbeCache();
@@ -1097,9 +1105,11 @@ export async function createVideoFrameSource(opts: {
         const useVp9AlphaDecoder = inputIsLocal
           ? await shouldUseVp9AlphaDecoder(ffmpegInput)
           : false;
-        const displayedPixels = Math.ceil(
+        const shownPixels = Math.ceil(
           v.displayedSize * (opts.devicePixelsPerCssPixel ?? v.devicePixelRatio),
         );
+        const displayedPixels =
+          shownPixels < (await smallestUnshrunkSize(ffmpegInput)) ? shownPixels : NEVER_SHRUNK_SIZE;
         const wantAt = (t: number): FrameWant | null => {
           const shown = activeVideoAt(v, t, duration, fps);
           if (!shown) return null;
