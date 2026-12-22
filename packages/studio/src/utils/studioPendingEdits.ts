@@ -98,7 +98,6 @@ function waitForPostBlurEffects(): Promise<void> {
 
 const putBack = new WeakSet<object>();
 
-/** Whether this failure's edit was already put back on the page: no unsaved draft is left to protect. */
 export const studioEditPutBack = (error: unknown): boolean =>
   typeof error === "object" && error !== null && putBack.has(error);
 
@@ -345,7 +344,6 @@ function openPendingEdit(revert: StudioEditRevert | null) {
       throw error;
     }
   }
-  /** Saves a gesture and settles this edit with what became of it: refused stays refused for whoever drains. */
   function save(commit: () => unknown, { onSaved, onRefused, onEnd }: GestureOutcome) {
     const committed = adopt(commit);
     const run = async () => {
