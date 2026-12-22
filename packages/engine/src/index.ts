@@ -478,6 +478,15 @@ export {
 } from "./utils/ffprobe.js";
 
 export { urlInputArgs, withPublicOnlyProxy } from "./utils/urlInput.js";
+export {
+  assertSourceEtag,
+  currentSourceEtags,
+  InvalidSourceEtagError,
+  SourceFileMissingError,
+  SourceUrlRefusedError,
+  withSourceEtags,
+  type SourceEtag,
+} from "./utils/sourceEtags.js";
 
 export { mediaIdPathSegment } from "./utils/mediaPathSegment.js";
 

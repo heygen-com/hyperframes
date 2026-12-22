@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperframes/core";
 import {
   createFrameLookupTable,
+  assertSourceEtag,
   type ExtractedFrames,
   mediaIdPathSegment,
   renameWithRetry,
@@ -183,10 +184,11 @@ export interface PlanV2MaterializationResult {
   readonly audioPath: string | null;
 }
 
-export type PlanV2RemoteSources = Readonly<Record<string, string>>;
+export type PlanV2RemoteSource = string | { readonly url: string; readonly etag?: string };
+export type PlanV2RemoteSources = Readonly<Record<string, PlanV2RemoteSource>>;
 
 export interface PlanV2MaterializeOptions {
-  /** Deferred video sources the chunk reads by URL; the caller vouches for their bytes. */
+  /** Deferred video sources the chunk reads by URL: the caller vouches for their bytes, or gives the ETag they must have. */
   readonly remoteSources?: PlanV2RemoteSources;
 }
 
@@ -1144,7 +1146,8 @@ function assertRemoteSources(
   artifacts: readonly Readonly<PlanV2Artifact>[],
 ): asserts remoteSources is PlanV2RemoteSources {
   if (!isRecord(remoteSources)) throw new PlanV2IntegrityError("remoteSources must be an object");
-  for (const [path, url] of Object.entries(remoteSources)) {
+  for (const [path, source] of Object.entries(remoteSources)) {
+    const { url, etag } = isRecord(source) ? source : { url: source };
     const artifact = artifacts.find((candidate) => candidate.path === path);
     if (!artifact || !isPlanV2DeferredSourceArtifact(artifact)) {
       throw new PlanV2IntegrityError(`remote source is not a selected deferred video: ${path}`);
@@ -1152,6 +1155,7 @@ function assertRemoteSources(
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) {
       throw new PlanV2IntegrityError(`remote source for ${path} must be an http(s) URL`);
     }
+    if (etag !== undefined) assertSourceEtag({ url, etag: etag as string, path });
   }
 }
 

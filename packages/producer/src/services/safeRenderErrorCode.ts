@@ -19,6 +19,9 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "PAGE_ASSET_NOT_READY",
   "RENDER_BLOCKED",
   "SOURCE_FILE_CHANGED",
+  "SOURCE_FILE_MISSING",
+  "SOURCE_URL_REFUSED",
+  "INVALID_SOURCE_ETAG",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
@@ -28,6 +31,8 @@ const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
   [SETUP_REJECTED, { owner: "user", retryable: false }],
   ["COMPOSITION_SCRIPT_FAILED", { trueUnderAnyWrapper: true }],
   ["SOURCE_FILE_CHANGED", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
+  ["SOURCE_FILE_MISSING", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
+  ["SOURCE_URL_REFUSED", { owner: "system", retryable: false, trueUnderAnyWrapper: true }],
   ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
 ]);
 
