@@ -753,6 +753,67 @@ describe("whisper-cpp fragment merging", () => {
   });
 });
 
+describe("whisper-cpp opening punctuation", () => {
+  const load = (tokens: string[]) => {
+    const timed = tokens.map((text, i) => ({
+      text,
+      offsets: { from: i * 100, to: (i + 1) * 100 },
+    }));
+    const json = JSON.stringify({ transcription: [{ tokens: timed }] });
+    return loadTranscript(tmpFile("opening.json", json)).words;
+  };
+
+  it.each([
+    [
+      [" said", ' "', "hello", " there", '"', " and"],
+      ["said", '"hello', 'there"', "and"],
+    ],
+    [
+      [" Rock", " '", "n", "'", " roll"],
+      ["Rock", "'n'", "roll"],
+    ],
+    [
+      [" is", " -", "5", " degrees"],
+      ["is", "-5", "degrees"],
+    ],
+    [
+      [" or", " .", "5"],
+      ["or", ".5"],
+    ],
+  ])("starts a word at punctuation attached to the next token: %j", (tokens, expected) => {
+    expect(load(tokens).map((w) => w.text)).toEqual(expected);
+  });
+
+  it.each([
+    [
+      [" well", " -", " maybe"],
+      ["well-", "maybe"],
+    ],
+    [
+      [" there", ' "', " and"],
+      ['there"', "and"],
+    ],
+    [[" there", ' "', "."], ['there".']],
+    [[" there", ' "', "[_TT_150]"], ['there"']],
+    [[" there", ' "'], ['there"']],
+    [
+      [" said", ' "', "你好"],
+      ['said"', "你好"],
+    ],
+  ])("keeps other spaced punctuation on the previous word: %j", (tokens, expected) => {
+    expect(load(tokens).map((w) => w.text)).toEqual(expected);
+  });
+
+  it("times a quoted word from its opening quote and exports the space before it", () => {
+    const words = load([" said", ' "', "hello", '"']);
+    expect(words).toEqual([
+      { text: "said", start: 0, end: 0.1, id: "w0" },
+      { text: '"hello"', start: 0.1, end: 0.4, id: "w1" },
+    ]);
+    expect(formatSrt(words)).toBe('1\n00:00:00,000 --> 00:00:00,400\nsaid "hello"\n');
+  });
+});
+
 describe("whisper-cpp CJK tokens", () => {
   const token = (text: string, from: number, to: number) => ({ text, offsets: { from, to } });
 
