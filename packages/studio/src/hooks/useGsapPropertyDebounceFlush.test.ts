@@ -3,6 +3,7 @@ import React, { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGsapPropertyDebounce } from "./useGsapPropertyDebounce";
+import { flushStudioPendingEdits } from "../utils/studioPendingEdits";
 import type { DomEditSelection } from "../components/editor/domEditingTypes";
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -115,6 +116,10 @@ describe("useGsapPropertyDebounce flush stability (finding #7)", () => {
       { type: "update-property", animationId: "tw-1", property: "x", value: 42 },
       "Edit GSAP x",
     );
+
+    // fails without the fix: the refused value settled as saved, so an export went on without it.
+    act(() => queueEdit?.());
+    await expect(flushStudioPendingEdits()).resolves.toMatchObject({ status: "failed", error });
     act(() => root.unmount());
   });
 });

@@ -53,3 +53,22 @@ it("claims a drag into the new-track zone, lane and z writes alike, only under t
   expect(claims).toHaveLength(2);
   for (const ids of claims) expect(editIds).toEqual(expect.arrayContaining(ids));
 });
+
+// fails without the fix: the refused move settled as saved, so an export went on without it.
+it("a flush says a refused clip move failed", async () => {
+  const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+  const refusal = new Error("write failed");
+  const elements = [clip("a", 1, 1), clip("b", 0, 5)];
+  commitDraggedClipMove(dragIntoNewTrack(elements[0]!), {
+    elements,
+    trackOrder: [0, 1],
+    updateElement: vi.fn(),
+    onMoveElement: vi.fn(),
+    onMoveElements: () => Promise.reject(refusal),
+  });
+  await expect(flushStudioPendingEdits()).resolves.toMatchObject({
+    status: "failed",
+    error: refusal,
+  });
+  logged.mockRestore();
+});

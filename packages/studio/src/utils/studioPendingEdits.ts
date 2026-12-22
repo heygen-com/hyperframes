@@ -96,18 +96,11 @@ function waitForPostBlurEffects(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-function inspectDrainFailures(results: PromiseSettledResult<unknown>[]): {
-  conflict?: StudioFileConflictError;
-  firstFailure?: PromiseRejectedResult;
-} {
-  let firstFailure: PromiseRejectedResult | undefined;
-  for (const result of results) {
-    if (result.status !== "rejected") continue;
-    if (result.reason instanceof StudioFileConflictError) return { conflict: result.reason };
-    firstFailure ??= result;
-  }
-  return { firstFailure };
-}
+const putBack = new WeakSet<object>();
+
+/** Whether this failure's edit was already put back on the page: no unsaved draft is left to protect. */
+export const studioEditPutBack = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && putBack.has(error);
 
 function focusedField(): HTMLElement | null {
   const active = document.activeElement;
@@ -298,9 +291,9 @@ export function holdStudioPendingEdit() {
 }
 
 interface GestureOutcome {
-  onSaved: (result: unknown) => void;
+  onSaved?: (result: unknown) => void;
   onRefused: (error: unknown) => void;
-  onEnd: () => void;
+  onEnd?: () => void;
 }
 
 function openPendingEdit(revert: StudioEditRevert | null) {
@@ -354,13 +347,20 @@ function openPendingEdit(revert: StudioEditRevert | null) {
   }
   /** Saves a gesture and settles this edit with what became of it: refused stays refused for whoever drains. */
   function save(commit: () => unknown, { onSaved, onRefused, onEnd }: GestureOutcome) {
-    const outcome = Promise.resolve(adopt(commit))
-      .then(onSaved)
-      .catch((error: unknown) => {
+    const committed = adopt(commit);
+    const run = async () => {
+      try {
+        const result = await committed;
+        onSaved?.(result);
+      } catch (error) {
         onRefused(error);
+        if (typeof error === "object" && error !== null) putBack.add(error);
         throw error;
-      })
-      .finally(onEnd);
+      } finally {
+        onEnd?.();
+      }
+    };
+    const outcome = run();
     settle(outcome);
     return outcome;
   }
@@ -465,19 +465,18 @@ async function drainEdits(
   waiting: () => Promise<unknown>[],
   flushed: string[],
 ): Promise<StudioPendingEditsDrainResult> {
-  let conflict: StudioFileConflictError | undefined;
-  let firstFailure: PromiseRejectedResult | undefined;
+  const failures: unknown[] = [];
   let promises = [...new Set([...initial, ...waiting()])];
   while (promises.length > 0) {
-    const batchFailures = inspectDrainFailures(await Promise.allSettled(promises));
-    conflict ??= batchFailures.conflict;
-    firstFailure ??= batchFailures.firstFailure;
+    for (const result of await Promise.allSettled(promises))
+      if (result.status === "rejected") failures.push(result.reason);
     promises = waiting();
   }
+  if (!failures.length) return { status: "clean", editIds: flushed };
+  const unsaved = failures.filter((error) => !studioEditPutBack(error));
+  const conflict = unsaved.find((error) => error instanceof StudioFileConflictError);
   if (conflict) return { status: "conflict", error: conflict, editIds: flushed };
-  return firstFailure
-    ? { status: "failed", error: firstFailure.reason, editIds: flushed }
-    : { status: "clean", editIds: flushed };
+  return { status: "failed", error: (unsaved.length ? unsaved : failures)[0], editIds: flushed };
 }
 
 export function addStudioPendingEditFlushListener(
