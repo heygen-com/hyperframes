@@ -1,5 +1,7 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { writeFileSync, readFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, readFileSync, readdirSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { parseExpressionAt } from "acorn";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Script } from "node:vm";
@@ -1103,6 +1105,65 @@ describe("patchCaptionHtml", () => {
       const again = write("caption-e.html", html);
       patchCaptionHtml(again, words);
       expect(readFileSync(join(again, "caption-e.html"), "utf8")).toContain("var DURATION = 8;");
+    });
+
+    it("finds scripts inside <template>, nested ones included, and fills a timed component wrapped in one", () => {
+      const nested = write(
+        "captions.html",
+        `<template id="a"><div><template><script>const script = [];</script></template></div></template>`,
+      );
+      expect(patchCaptionHtml(nested, words).filled).toEqual(["captions.html"]);
+      expect(readFileSync(join(nested, "captions.html"), "utf8")).toContain('"Hello"');
+
+      const wrapped = write(
+        "caption-w.html",
+        `<template><script>var WORDS = [{ text: "a", start: 0, end: 1 }];</script></template>`,
+      );
+      expect(patchCaptionHtml(wrapped, words).filled).toEqual(["caption-w.html"]);
+
+      const untimed = write(
+        "caption-camera-follow.html",
+        `<template><script>var WORDS = [{ text: "a" }];</script></template>`,
+      );
+      expect(patchCaptionHtml(untimed, words).skipped).toEqual([
+        { file: "caption-camera-follow.html", reason: "its words are untimed lines" },
+      ]);
+    });
+
+    it("tolerates <meta content>, comments and text next to scripts", () => {
+      const html = `<!doctype html><html><head><meta name="viewport" content="width=1920"><!-- <script>const script = [1];</script> --></head><body>text<script>const script = [];</script></body></html>`;
+      const dir = write("captions.html", html);
+      expect(patchCaptionHtml(dir, words).filled).toEqual(["captions.html"]);
+    });
+
+    // fails without it: a parser that skips <template> content stopped filling every shipped example with captions
+    it("fills every shipped example file that has a const script or TRANSCRIPT array, replacing only that array", () => {
+      const root = fileURLToPath(new URL("../../../../registry/examples", import.meta.url));
+      const shipped = readdirSync(root, { recursive: true, withFileTypes: true })
+        .filter((e) => e.isFile() && e.name.endsWith(".html"))
+        .map((e) => join(e.parentPath, e.name))
+        .filter((file) => /const (script|TRANSCRIPT) = \[/.test(readFileSync(file, "utf8")));
+      expect(shipped.length).toBeGreaterThanOrEqual(6);
+
+      const json = JSON.stringify(words, null, 2)
+        .replace(/</g, "\\u003c")
+        .replace(/\n/g, "\n          ");
+      for (const file of shipped) {
+        const original = readFileSync(file, "utf8");
+        const name = original.includes("const script = [") ? "script" : "TRANSCRIPT";
+        const start = original.indexOf(`const ${name} = [`);
+        const array = parseExpressionAt(original, start + `const ${name} = `.length, {
+          ecmaVersion: "latest",
+        });
+        const end = original.indexOf(";", array.end) + 1;
+        const expected = `${original.slice(0, start)}const ${name} = ${json};${original.slice(end)}`;
+
+        const dir = mkdtempSync(join(tmpdir(), "hf-patch-test-"));
+        dirs.push(dir);
+        writeFileSync(join(dir, "page.html"), original);
+        expect(patchCaptionHtml(dir, words), file).toEqual({ filled: ["page.html"], skipped: [] });
+        expect(readFileSync(join(dir, "page.html"), "utf8"), file).toBe(expected);
+      }
     });
 
     it("reports a project with no captions at all as an empty result", () => {

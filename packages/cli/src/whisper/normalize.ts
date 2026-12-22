@@ -690,9 +690,24 @@ function skipReason(source: string): string {
 const isCaptionComponent = (file: string, source: string) =>
   basename(file).startsWith("caption-") || source.includes('data-composition-id="caption-');
 
+type DomNode = {
+  nodeName: string;
+  textContent: string | null;
+  childNodes?: Iterable<DomNode>;
+  content?: DomNode;
+};
+
+/** The text of every script in document order, including those inside `<template>` (the parser keeps them in `.content`). */
 function scriptBlocks(html: string): string[] {
-  const { document } = parseHTML(html);
-  return [...document.querySelectorAll("script")].map((el) => el.textContent ?? "");
+  const blocks: string[] = [];
+  const collect = (parent: DomNode) => {
+    for (const node of parent.childNodes ?? []) {
+      if (node.nodeName === "SCRIPT") blocks.push(node.textContent ?? "");
+      else collect(node.nodeName === "TEMPLATE" && node.content ? node.content : node);
+    }
+  };
+  collect(parseHTML(html).document as unknown as DomNode);
+  return blocks;
 }
 
 /** Fills every caption array under `dir` with the transcript and reports what it filled and what it had to skip. */
