@@ -437,16 +437,20 @@ describe("core rules", () => {
     ["a sound", '<audio id="tone" src="a.mp3"></audio>'],
     ["a picture", '<img id="logo" src="a.png">'],
     ["a wrapper with children", '<div id="fonts"><span>a</span><span>b</span></div>'],
+    ["a picture with its own width", '<img id="logo" src="a.png" data-width="300">'],
+    ["a script with a width", '<script src="w.js" data-width="300"></script>'],
+    ["a mounted scene", '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>'],
   ])("finds the root after %s in the body", async (_name, before) => {
     expect(await rootFindings(before + ROOT)).toEqual([]);
   });
 
-  it("still reports a root without markers when only a scene inside it has them", async () => {
+  it("still reports a root without markers when only a scene in or after it has them", async () => {
     const scene = '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>';
-    expect(await rootFindings(`<div id="film">${scene}</div>`)).toEqual([
-      "root_missing_composition_id film",
-      "root_missing_dimensions film",
-    ]);
+    for (const body of [`<div id="film">${scene}</div>`, `<div id="film"></div>${scene}`])
+      expect(await rootFindings(body)).toEqual([
+        "root_missing_composition_id film",
+        "root_missing_dimensions film",
+      ]);
   });
 
   it("does not ask a sub-composition for its own size: a mounted one fills its host", async () => {

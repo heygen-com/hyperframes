@@ -157,7 +157,7 @@ const hasCompositionMarker = (tag: OpenTag): boolean =>
     readAttr(tag.raw, "data-height"),
   );
 
-const NEVER_ROOT = new Set(["html", "head", "script", "style", "meta", "link", "title"]);
+const NEVER_ROOT = new Set(["script", "style", "meta", "link", "title"]);
 
 /** What a document's body holds, each element's children included. */
 function bodyRange(bodyTag: OpenTag | undefined, source: string): [number, number] {
@@ -165,24 +165,34 @@ function bodyRange(bodyTag: OpenTag | undefined, source: string): [number, numbe
   return [bodyTag.index + bodyTag.raw.length, bodyTag.closeIndex ?? source.length];
 }
 
-/** The composition's root: the first element in `<body>` with its markers, siblings only. Else the first that could be
- * the root, so the rules name what it lacks: a marked scene inside it doesn't stand in for it. */
+/** Whether the player would take the element as the page's root: a scene mounted from another file is not. */
+const isPageRoot = (tag: OpenTag): boolean =>
+  readDecodedAttr(tag.raw, "data-composition-id") !== null &&
+  readDecodedAttr(tag.raw, "data-composition-src") === null;
+
+/** The elements directly in `<body>` that could be its root. */
+function rootCandidates(tags: readonly OpenTag[], bodyStart: number, bodyEnd: number): OpenTag[] {
+  const found: OpenTag[] = [];
+  // The tag list is flat: an element's own children come right after it, to the end when it is never closed.
+  let next = bodyStart;
+  for (const tag of tags) {
+    if (tag.index < next || tag.index >= bodyEnd || NEVER_ROOT.has(tag.name)) continue;
+    if ((tag.name === "html" || tag.name === "head") && !hasCompositionMarker(tag)) continue;
+    found.push(tag);
+    next = tag.endIndex ?? Infinity;
+  }
+  return found;
+}
+
+/** The composition's root: the element directly in `<body>` the player takes. Else the first that could be it, so the
+ * rules name what it lacks: a marked scene inside or beside it doesn't stand in for it. */
 export function findRootTag(source: string, parsedTags?: readonly OpenTag[]): OpenTag | null {
   const tags = parsedTags ?? parseHtmlStructure(source).tags;
   const bodyTag = tags.find((tag) => tag.name === "body");
   if (bodyTag && hasCompositionMarker(bodyTag)) return bodyTag;
-  const [bodyStart, bodyEnd] = bodyRange(bodyTag, source);
-  const siblings: OpenTag[] = [];
-  // The tag list is flat: an element's own children come right after it, to the end when it is never closed.
-  let next = bodyStart;
-  for (const tag of tags) {
-    if (tag.index < next || tag.index >= bodyEnd) continue;
-    if (hasCompositionMarker(tag)) return tag;
-    if (NEVER_ROOT.has(tag.name)) continue;
-    siblings.push(tag);
-    next = tag.endIndex ?? Infinity;
-  }
-  return siblings.find((tag) => tag.name !== "svg") ?? null;
+  const candidates = rootCandidates(tags, ...bodyRange(bodyTag, source));
+  const plain = (tag: OpenTag) => tag.name === "svg" && !hasCompositionMarker(tag);
+  return candidates.find(isPageRoot) ?? candidates.find((tag) => !plain(tag)) ?? null;
 }
 
 /**
