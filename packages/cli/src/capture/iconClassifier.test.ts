@@ -106,8 +106,15 @@ describe("classifyIcon", () => {
   });
 });
 
-it("judges a drawing by its paint when its title or style holds tags or comments", () => {
-  const source =
-    '<svg viewBox="0 0 10 10"><title/><title><!-- tool --><b>Logo</b></title><style><!-- .a{} --></style><rect width="10" height="10"/><path d="M1 1"/></svg>';
-  expect(classifySvgIcon(source).shape).toBe("badge");
+const PAINT = '<rect width="10" height="10"/><path d="M1 1"/>';
+
+it.each([
+  ["a comment in its title", `<title><!-- tool -->Logo</title>${PAINT}`],
+  ["a comment in its style", `<style><!-- .a{} --></style>${PAINT}`],
+  ["an empty title", `<title/>${PAINT}`],
+  ["a comment that names a title", `<!-- <title> -->${PAINT}<title>x</title>`],
+  ["a comment that holds --!>", `<!-- a --!> -->${PAINT}`],
+  ["a very long comment", `<!-- ${"<title ".repeat(40_000)} -->${PAINT}`],
+])("judges a drawing with %s by its paint", (_name, inside) => {
+  expect(classifySvgIcon(`<svg viewBox="0 0 10 10">${inside}</svg>`).shape).toBe("badge");
 });

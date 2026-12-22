@@ -18,10 +18,15 @@ const NEXT_BOOTSTRAP_MARKERS = [
   "__NEXT_P",
 ];
 
-function scriptsIn(node: PageNode): PageElement[] {
-  if ("tagName" in node && node.tagName === "script") return [node];
-  const children = "childNodes" in node ? node.childNodes : [];
-  return ("content" in node ? [...children, node.content] : children).flatMap(scriptsIn);
+function scriptsIn(page: PageNode): PageElement[] {
+  const found: PageElement[] = [];
+  const toRead = [page];
+  for (let node = toRead.pop(); node; node = toRead.pop()) {
+    if ("tagName" in node && node.tagName === "script") found.push(node);
+    else if ("childNodes" in node) for (const child of node.childNodes) toRead.push(child);
+    if ("content" in node) toRead.push(node.content);
+  }
+  return found;
 }
 
 const attributeOf = (script: PageElement, name: string) =>
