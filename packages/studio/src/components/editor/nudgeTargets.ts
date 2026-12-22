@@ -8,6 +8,8 @@ import {
 } from "./domEditOverlayGeometry";
 import type { PreviewGestureStart } from "./previewGestureStartRead";
 import { selectionElementLive } from "./previewSelection";
+import { previewStandInHandle } from "./previewDrafts";
+import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
 
 export interface NudgeTargets {
   targets: NudgeTarget[];
@@ -82,4 +84,22 @@ export function resolveSingleNudgeTarget(
       rect: rect ?? FALLBACK_NUDGE_RECT,
     },
   ];
+}
+
+export const handleOf = (element: HTMLElement, selection: DomEditSelection) =>
+  previewStandInHandle(element) ?? selection.handle;
+
+/** The frame drew this burst before Studio read its start: GSAP members start from the pre-draw x/y. */
+export function withPreDrawGsap(
+  targets: NudgeTarget[],
+  baseGsap: RuntimeNudgeStep["baseGsap"] | undefined,
+): NudgeTarget[] {
+  if (!baseGsap) return targets;
+  return targets.map((target) => {
+    const handle = handleOf(target.element, target.selection);
+    const base = handle ? baseGsap[handle] : undefined;
+    const { start } = target;
+    if (!base || !start?.gsap) return target;
+    return { ...target, start: { ...start, gsap: { ...start.gsap, x: base.x, y: base.y } } };
+  });
 }

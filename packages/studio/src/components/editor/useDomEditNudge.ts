@@ -45,11 +45,13 @@ import {
 } from "./domEditNudge";
 import {
   groupSelectionsIdentityKey,
+  handleOf,
   resolveGroupNudgeTargets,
   resolveSingleNudgeTarget,
   selectionIdentityKey,
   type NudgeTarget,
   type NudgeTargets,
+  withPreDrawGsap,
 } from "./nudgeTargets";
 import { previewFrameOpaque, samePreviewLoad } from "../../player/lib/previewChannel";
 import {
@@ -60,12 +62,7 @@ import {
   unansweredMoveReason,
 } from "./previewGestureStartRead";
 import { checkReadAheadWithFrame, gestureStartReadAhead } from "./gestureStartReadAhead";
-import {
-  endPreviewDraft,
-  frameDraftTranslate,
-  noteFrameDrawnDraft,
-  previewStandInHandle,
-} from "./previewDrafts";
+import { endPreviewDraft, frameDraftTranslate, noteFrameDrawnDraft } from "./previewDrafts";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
 import { onlyThisElement } from "./domEditSelectionRules";
 import { usePlayerStore } from "../../player/store/playerStore";
@@ -93,6 +90,7 @@ interface HeldStart {
   left: boolean;
   release: () => void;
   offerUndo: () => void;
+  order: number;
   step?: RuntimeNudgeStep;
   drawn?: { sameLoad: () => boolean; baseGsap: RuntimeNudgeStep["baseGsap"] };
 }
@@ -135,24 +133,6 @@ function shouldIgnoreNudgeKey(p: UseDomEditNudgeParams, event: KeyboardEvent): b
   if (p.gestureRef.current || p.groupGestureRef.current || p.blockedMoveRef.current) return true;
   if (p.waitingPressRef.current) return true;
   return ownsPlainKeys(event.target) || isModalDialogOpen();
-}
-
-const handleOf = (element: HTMLElement, selection: DomEditSelection) =>
-  previewStandInHandle(element) ?? selection.handle;
-
-/** The frame drew this burst before Studio read its start: GSAP members start from the pre-draw x/y. */
-function withPreDrawGsap(
-  targets: NudgeTarget[],
-  baseGsap: RuntimeNudgeStep["baseGsap"] | undefined,
-): NudgeTarget[] {
-  if (!baseGsap) return targets;
-  return targets.map((target) => {
-    const handle = handleOf(target.element, target.selection);
-    const base = handle ? baseGsap[handle] : undefined;
-    const { start } = target;
-    if (!base || !start?.gsap) return target;
-    return { ...target, start: { ...start, gsap: { ...start.gsap, x: base.x, y: base.y } } };
-  });
 }
 
 /** The frame counts from zero again each time its keys are armed, not when Undo took keys back (`undone`). */
@@ -383,9 +363,10 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
 
   const runHeldBurst = (
     session: NudgeSession,
-    { accum, step, left }: HeldStart,
+    { accum, step, left, order }: HeldStart,
     drawn: boolean,
   ) => {
+    session.edit.madeAt(order);
     Object.assign(session, { accum, step });
     if (drawn) recordRuntimeDrafts(session.members, accum, step?.drafts);
     startBurst(session);
@@ -434,7 +415,8 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
 
   const shownTargets = async (found: NudgeTargets) => {
     const iframe = paramsRef.current.iframeRef.current;
-    return iframe && previewFrameOpaque(iframe) ? readStarts(iframe, found) : onShownPage(found);
+    if (!iframe) return null;
+    return previewFrameOpaque(iframe) ? readStarts(iframe, found) : onShownPage(found);
   };
 
   const elementBusy = () => {
@@ -445,6 +427,8 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
 
   // A running save may be giving the element its first keyframes: the burst starts on the page it leaves. A sealed
   // frame's stand-in has no GSAP or translate: its members start from the frame's read, as a press does.
+  const gone = ({ dropped, projectId }: HeldStart) =>
+    dropped || projectId !== usePlayerStore.getState().timelineProjectId;
   const readOnceSettled = async (held: HeldStart) => {
     let found: Awaited<ReturnType<typeof shownTargets>>;
     let changes: number;
@@ -454,10 +438,9 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
       held.onSave ||= isPreviewChanging();
       if (elementBusy()) await previewSettled(elementBusy);
       changes = previewChangesOutsideTextSaves();
-      if (held.projectId !== usePlayerStore.getState().timelineProjectId) dropHeld(held);
-      found = held.dropped ? null : await shownTargets(held.found);
-    } while (!held.dropped && outdated());
-    return held.dropped ? null : found;
+      found = gone(held) ? null : await shownTargets(held.found);
+    } while (!gone(held) && outdated());
+    return gone(held) ? null : found;
   };
 
   const startWhenRead = async (held: HeldStart): Promise<void> => {
@@ -483,7 +466,8 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
       onSave: isPreviewChanging(),
       left: false,
       release: () => (releaseDrains(), withdrawUndoOfHeldKeys(undone)),
-      offerUndo: () => offerUndoOfHeldKeys(undone),
+      offerUndo: () => void (held.order = offerUndoOfHeldKeys(undone)),
+      order: 0,
     };
     held.offerUndo();
     readingRef.current = held;

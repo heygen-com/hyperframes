@@ -727,6 +727,42 @@ describe("arrow keys that wait for a running save", () => {
     expect(commit).not.toHaveBeenCalled();
   });
 
+  // fails without the fix: the first element's move, started last, counted as newer than the second one's keys.
+  it("are what Undo takes back after an older element's keys started saving", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async (_: { handle?: string }) => {});
+    const onlyCommit = commit as unknown as () => Promise<unknown>;
+    const land = runningSave();
+    mount({ commit: onlyCommit, selection: dot });
+    act(() => arrowRight());
+    mount({ commit: onlyCommit, selection: sealed("Square", "e2") });
+    act(() => arrowRight());
+    await land();
+    await frames();
+    let landed = () => {};
+    commit.mockImplementationOnce(() => new Promise<void>((resolve) => (landed = resolve)));
+    await answer(0);
+    expect(cancelNewestStudioWaitingPress()).toBe(true);
+    await act(async () => landed());
+    await answer(1);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit.mock.calls.map(([{ handle }]) => handle)).toEqual(["e1"]);
+  });
+
+  // fails without the fix: a project opened while the frame answered still got the move.
+  it("are dropped when another project is opened while the frame answers", async () => {
+    usePlayerStore.setState({ timelineProjectId: "a" });
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    mount({ commit, selection: dot });
+    act(() => arrowRight());
+    usePlayerStore.setState({ timelineProjectId: "b" });
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    usePlayerStore.setState({ timelineProjectId: null });
+    expect(commit).not.toHaveBeenCalled();
+  });
+
   // fails without the fix: the first read's silence was reported although the move then landed.
   it("say nothing when the frame answers only the second time", async () => {
     const onBlocked = vi.fn();
