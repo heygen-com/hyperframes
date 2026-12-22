@@ -25,7 +25,6 @@ export function heygenUserId(username: string): string {
   ].join("-");
 }
 
-/** A username that is safe to send: non-empty and not an email address. */
 export function usableUsername(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim() || value.includes("@")) return undefined;
   return value;
