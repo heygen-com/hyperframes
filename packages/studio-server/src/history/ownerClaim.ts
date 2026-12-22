@@ -238,7 +238,6 @@ async function sweep(home: string, owner: Owner) {
   const sibling = /^owner\.(?:pid-(\d+)-[\da-f]{24}|claim-(?:\d+-)?[\da-f-]{36}\.released)$/;
   for (const name of await fs.readdir(home)) {
     const match = sibling.exec(name);
-    // One leftover that cannot be cleaned must not keep the others.
     if (match) await sweepOne(join(home, name), match[1], owner).catch(() => undefined);
   }
 }
@@ -333,7 +332,6 @@ export async function claimedBy(home: string, pid: number): Promise<boolean> {
   return claims.some((name) => claimPid(name) === pid);
 }
 
-/** Whether `error` says another user's claim on `home` cannot be looked into. */
 export function claimUnreadable(home: string, error: unknown): boolean {
   const { path = "" } = error as NodeJS.ErrnoException;
   const dir = join(home, "owner.claim");

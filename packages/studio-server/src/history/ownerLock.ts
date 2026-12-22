@@ -284,7 +284,6 @@ async function reserveOrBusy(home: string, request: Request) {
   return "wait" as const;
 }
 
-/** A folder this process may only read is its live holder's; another user's closed claim is waited for or set aside. */
 async function refusedReserve(home: string, request: Request, error: unknown): Promise<Attempt> {
   const { file, urlFile, deadline } = request;
   const closed = claimUnreadable(home, error);
