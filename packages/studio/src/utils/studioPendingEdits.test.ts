@@ -20,6 +20,20 @@ import {
 import { StudioFileConflictError } from "./studioSaveDiagnostics";
 import { revertNewestStudioPendingEdit as hostRevert } from "../index";
 
+// fails when edits are ordered by when they were made: history undoes the one that started last.
+it("paints back the edit that started last, even when its keys were pressed first", () => {
+  const drag = vi.fn(() => () => undefined);
+  const keys = vi.fn(() => () => undefined);
+  const dragged = beginStudioPendingEdit(drag);
+  const nudged = beginStudioPendingEdit(keys);
+  nudged.madeAt(0);
+  paintBackNewestStudioPendingEdit();
+  dragged.settle();
+  nudged.settle();
+  expect(keys).toHaveBeenCalledOnce();
+  expect(drag).not.toHaveBeenCalled();
+});
+
 it("paints back the gesture while its delayed preview write is pending", async () => {
   const revert = vi.fn(() => () => undefined);
   const gesture = beginStudioPendingEdit(revert);

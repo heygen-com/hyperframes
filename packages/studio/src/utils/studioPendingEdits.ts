@@ -20,7 +20,10 @@ interface PendingEdit {
   redraws: Array<() => void>;
   showAgain: (() => void) | null;
   claimsAtBegin: number;
+  order: number;
 }
+
+let lastOrder = 0;
 
 export interface StudioEditInFlight {
   reverted: () => boolean;
@@ -49,8 +52,27 @@ export function setStudioWaitingPressCancel(cancel: (() => boolean) | null): voi
   cancelWaitingPress = cancel;
 }
 
+const heldKeys = new Map<() => void, number>();
+
+export function offerUndoOfHeldKeys(cancel: () => void): number {
+  heldKeys.set(cancel, ++lastOrder);
+  return lastOrder;
+}
+
+export function withdrawUndoOfHeldKeys(cancel: () => void): void {
+  heldKeys.delete(cancel);
+}
+
 export function cancelNewestStudioWaitingPress(): boolean {
-  return cancelWaitingPress?.() ?? false;
+  if (cancelWaitingPress?.()) return true;
+  const [cancel, order] = [...heldKeys].reduce((a, b) => (b[1] > a[1] ? b : a), [null, 0] as [
+    (() => void) | null,
+    number,
+  ]);
+  const isNewerCanvasMove = (edit: PendingEdit) => edit.revert !== null && edit.order > order;
+  if (!cancel || [...pendingEdits.values()].some(isNewerCanvasMove)) return false;
+  cancel();
+  return true;
 }
 let adopting: StudioEditInFlight | null = null;
 let editing: string | null = null;
@@ -184,6 +206,7 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
     redraws: [],
     showAgain: null,
     claimsAtBegin: historyClaims(),
+    order: ++lastOrder,
   });
   markEditsSavingOnPage();
   const done = () => {
@@ -368,6 +391,7 @@ function openPendingEdit(revert: StudioEditRevert | null) {
     editIds: [entry.editId] as StudioEditIds,
     settle,
     reverted: inFlight.reverted,
+    madeAt: (order: number) => void (entry.order = order),
     adopt,
     save,
   };

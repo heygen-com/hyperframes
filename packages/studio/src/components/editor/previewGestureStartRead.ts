@@ -10,6 +10,8 @@ import {
 import { previewRootHasNoSize, whenPreviewStageSized } from "../../player/lib/bridgePlayback";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import type { DomEditSelection } from "./domEditing";
+import { giveUpOnPreviewChange, isPreviewChanging } from "../../player/previewReloading";
+import { neverItsNeighbour } from "./domEditSelectionRules";
 import type { CropFrameStart } from "./domEditOverlayCrop";
 import type { OverlayRect } from "./domEditOverlayGeometry";
 import { invertManualOffsetDragMatrix, type ManualOffsetDragMatrix } from "./manualOffsetDrag";
@@ -147,7 +149,9 @@ export async function readShownGestureStarts(
   routeFromSnapshot = false,
 ): Promise<ShownStartsRead | null | typeof UNANSWERED> {
   const found = await Promise.all(
-    selections.map((selection) => findPreviewElementForSelection(iframe, selection, path)),
+    selections.map((selection) =>
+      findPreviewElementForSelection(iframe, neverItsNeighbour(selection), path),
+    ),
   );
   if (found.includes(undefined)) return UNANSWERED;
   const handles = found.map((element) => element?.handle);
@@ -185,4 +189,21 @@ export async function readCropFrameStart(
 ): Promise<CropFrameStart | null> {
   const start = (await previewGestureStart(iframe, [handle]))?.elements[0];
   return start ? { layout: start.layout } : null;
+}
+
+const HIDDEN_TAB_TICK_MS = 250;
+
+const nextFrameOrHiddenTabTick = () =>
+  new Promise<void>((resolve) => {
+    requestAnimationFrame(() => resolve());
+    setTimeout(resolve, HIDDEN_TAB_TICK_MS);
+  });
+
+export async function previewSettled(busy: () => boolean): Promise<void> {
+  let since = performance.now();
+  for (let shown = 0; shown < 2; shown = busy() ? 0 : shown + 1) {
+    if (!isPreviewChanging()) since = performance.now();
+    if (performance.now() - since > PRESS_WAIT_MAX_MS) giveUpOnPreviewChange();
+    await nextFrameOrHiddenTabTick();
+  }
 }
