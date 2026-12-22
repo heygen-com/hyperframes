@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { parseAutomation, sampleAutomationLane } from "./audioAutomation";
 import { fadeGain, readElementFades } from "./audioFade";
+import { gainTimesLane } from "./audioGain";
 import { applySplit, planSplit } from "./clipSplit";
 import { parseRateLane, sourceTimeAt, speedPresetLane } from "./speedRamp";
 
@@ -203,7 +204,9 @@ describe("splitting a clip with automation", () => {
     const written = clip.getAttribute("data-automation");
     const lane = written && parseAutomation(written).lanes.find((l) => l.target === "volume");
     const length = Number(clip.getAttribute("data-duration"));
-    return (lane ? sampleAutomationLane(lane, t) : 1) * fadeGain(t, length, readElementFades(clip));
+    const gain = Number(clip.getAttribute("data-volume") ?? 1);
+    const heard = gainTimesLane(gain, lane ? sampleAutomationLane(lane, t) : 1);
+    return heard * fadeGain(t, length, readElementFades(clip));
   };
 
   it.each([
@@ -363,6 +366,19 @@ describe("splitting a clip with automation", () => {
       for (let t = 0.05; t < 60; t += 0.1) expect(off(t), `${t} s`).toBeLessThan(0.005);
     },
   );
+
+  it.each([
+    [{ t: 0, v: 3 }],
+    [
+      { t: 0, v: 0.5 },
+      { t: 40, v: 3.5, curve: 0.5 },
+      { t: 60, v: 1 },
+    ],
+  ])("keeps a boosted clip at the loudest it may play, then fades it", (...points) => {
+    const boosted = `data-volume="2" data-fade-in="30" ${curve(points)}`;
+    const off = longClip(boosted, 20);
+    for (let t = 0.05; t < 60; t += 0.1) expect(off(t), `${t} s`).toBeLessThan(0.01);
+  });
 
   it("keeps the end of a curve that has no room for more points", () => {
     const dense = curve(
