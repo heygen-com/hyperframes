@@ -43,6 +43,7 @@ export interface CheckOptions {
   includeUnmounted?: boolean;
   cache?: boolean;
   craft?: boolean;
+  faces?: boolean;
 }
 
 export interface CaptionZoneOptions {

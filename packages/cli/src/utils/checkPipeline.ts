@@ -1674,9 +1674,11 @@ export function reportingProgress<T extends object>(
 
 async function textOverFace(
   collected: GridSamples,
+  faces: boolean,
   onFile: () => void,
   stop?: AbortSignal,
 ): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (!faces) return { issues: [], faceCheck: { ran: false, reason: "--no-faces" } };
   if (collected.textOverVideoUnavailable) {
     return {
       issues: [],
@@ -1723,7 +1725,7 @@ async function collectOverlaysBetweenSamples(
   grid: SampleGrid,
 ): Promise<TextOverVideoCandidate[]> {
   const { overlays } = driver;
-  if (!overlays || options.at?.length || options.range) return [];
+  if (!overlays || options.faces === false || options.at?.length || options.range) return [];
   const between = overlaySampleTimes(
     await overlays.clipEdgesIfVideo(),
     grid.layoutSamples,
@@ -1879,6 +1881,7 @@ export async function runAuditGrid(
   collected.textOverVideo.push(...(await collectOverlaysBetweenSamples(analysing, options, grid)));
   const overFace = await textOverFace(
     collected,
+    options.faces !== false,
     () => enter("analysis", "faces under text and graphics"),
     stop,
   );

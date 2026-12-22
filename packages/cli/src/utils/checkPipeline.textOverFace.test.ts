@@ -162,6 +162,16 @@ describe("text_over_face in the check grid", () => {
       expect((await run({}, [0, 2, 4.4, 5.4, 9])).seen).toEqual([3.2, 4.9]);
     });
 
+    it("is left alone with --no-faces, and the report says so", async () => {
+      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      const { faceCheck } = await runAuditGrid(
+        driver({ collectTextOverVideo: async () => [title(1)] }),
+        { ...OPTIONS, at: [1], faces: false },
+        { kind: "none" },
+      );
+      expect(faceCheck).toEqual({ ran: false, reason: "--no-faces" });
+    });
+
     it("is left alone when the person picked the times", async () => {
       expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
     });

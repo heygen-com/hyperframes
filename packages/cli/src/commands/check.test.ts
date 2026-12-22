@@ -756,7 +756,7 @@ it("--budget sets when the whole check stops, its report time kept back, counted
   expect(runPipeline.mock.calls[1]?.[1].budget).toBeUndefined();
 });
 
-it("--no-craft reaches the pipeline as craft: false, and the craft pass is on without it", async () => {
+it("--no-craft and --no-faces reach the pipeline, and both passes are on without them", async () => {
   const { report } = await runScenario(fakeDriver());
   const runPipeline = vi.fn(async (_project: ProjectDir, _options: CheckOptions) => report);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
@@ -767,11 +767,11 @@ it("--no-craft reaches the pipeline as craft: false, and the craft pass is on wi
     withMeta: (value) => value,
   });
 
-  await runCommand(command, { rawArgs: ["--json", "--no-craft"] });
+  await runCommand(command, { rawArgs: ["--json", "--no-craft", "--no-faces"] });
   await runCommand(command, { rawArgs: ["--json"] });
 
-  expect(runPipeline.mock.calls[0]?.[1].craft).toBe(false);
-  expect(runPipeline.mock.calls[1]?.[1].craft).toBe(true);
+  expect(runPipeline.mock.calls[0]?.[1]).toMatchObject({ craft: false, faces: false });
+  expect(runPipeline.mock.calls[1]?.[1]).toMatchObject({ craft: true, faces: true });
 });
 
 it("parses the caption-zone grammar and enables the frame gate", async () => {

@@ -2450,21 +2450,22 @@
       if (hit.contains(video)) return [];
       // A cutout repaints the speaker over whatever is beneath it.
       const media = authoredElement(hit);
-      if (media.tagName === "VIDEO" && faceVideoKind(media) !== "opaque") return graphics;
+      if (media.tagName === "VIDEO" && faceVideoKind(media) === "cutout") return graphics;
       if (!isScrim(hit) && !isBlended(hit, video)) graphics.push(hit);
     }
     return [];
   }
 
   // The panel a chip, an icon or a photo sits on, so one card is one graphic.
-  function wholeGraphic(element, video) {
+  function wholeGraphic(element, video, rootRect) {
     let whole = element;
     for (
       let current = element.parentElement;
       current && !current.contains(video);
       current = current.parentElement
     ) {
-      if (hasOpaqueBackground(getComputedStyle(current)) && !isScrim(current)) whole = current;
+      if (!hasOpaqueBackground(getComputedStyle(current)) || isScrim(current)) continue;
+      if (!fillsCanvas(current, rootRect) || hidesWholly(current)) whole = current;
     }
     return whole;
   }
@@ -2478,7 +2479,7 @@
 
   // Whether nothing shows through anywhere, where hasOpaqueBackground asks for the strongest part.
   function hidesWholly(element) {
-    if (element.tagName === "VIDEO") return faceVideoKind(element) === "opaque";
+    if (element.tagName === "VIDEO") return faceVideoKind(element) !== "cutout";
     if (RASTER_TAGS.has(element.tagName)) return true;
     const style = getComputedStyle(element);
     if (style.backgroundClip === "text" || hasMaskValue(style.maskImage)) return false;
@@ -2510,7 +2511,7 @@
     const layers = new Map();
     const inFront = new Map();
     const layerOf = (hit) => {
-      const element = wholeGraphic(authoredElement(hit), video);
+      const element = wholeGraphic(authoredElement(hit), video, rootRect);
       const known = layers.get(element);
       if (known) return known;
       const full = fillsCanvas(element, rootRect);

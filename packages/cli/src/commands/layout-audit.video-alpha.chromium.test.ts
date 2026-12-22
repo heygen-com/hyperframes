@@ -403,10 +403,12 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
 
     const cutaway = `<div id="broll" style="position:absolute;inset:0;width:640px;height:360px;z-index:1;background:#345"></div>`;
     const ring = "url(/ring.svg)";
+    const unreadBroll = `<video src="/cutout.webm" muted playsinline style="position:absolute;inset:0;width:640px;height:360px;z-index:1;transform:rotate(1deg) scale(1.1)"></video>`;
 
     it("leaves out a card on a cutaway, a blended panel and a CSS picture that may have clear parts", async () => {
       for (const body of [
         cutaway + panel(""),
+        unreadBroll + panel(""),
         panel("background:#fff;mix-blend-mode:multiply"),
         panel(`background:${ring}`),
       ])
@@ -442,6 +444,9 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
       expect(await selectors(under(`z-index:2;${shade}`))).toEqual(["#words"]);
       expect(await selectors(under("background:#345"))).toEqual(["#words"]);
       expect(await selectors(full("shade", shade) + panel(""))).toEqual(["#card"]);
+      expect(await selectors(full("shade", shade).replace("</div>", `${panel("")}</div>`))).toEqual(
+        ["#card"],
+      );
       expect(await selectors(cutoutAt(2) + panel("z-index:3"))).toEqual(["#card"]);
     });
 
