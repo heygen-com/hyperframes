@@ -1922,6 +1922,53 @@ describe("syncRuntimeMedia", () => {
       expect(clip.el.muted).toBe(false);
     });
 
+    describe("where a clip that starts to sound without a tap is stopped", () => {
+      const playingClip = () => {
+        const clip = lockedClip({ volume: 0 });
+        const { el } = clip;
+        let [muted, paused] = [false, true];
+        const stops = vi.fn();
+        const tap = { isActive: false };
+        vi.stubGlobal("navigator", { userAgent: "iPhone", userActivation: tap });
+        onTestFinished(() => void vi.unstubAllGlobals());
+        Object.defineProperties(el, {
+          paused: { get: () => paused, configurable: true },
+          muted: {
+            get: () => muted,
+            set: (value: boolean) => {
+              if (muted && !value && !paused && !tap.isActive) {
+                paused = true;
+                stops();
+              }
+              muted = value;
+            },
+            configurable: true,
+          },
+        });
+        el.play = vi.fn(async () => void (paused = false));
+        tick(clip);
+        expect([el.muted, el.paused]).toEqual([true, false]);
+        clip.volume = 1;
+        return { clip, el, tap, stops };
+      };
+
+      it("keeps the picture running without the sound, asks once, and says that sound needs a tap", () => {
+        const { clip, el, stops } = playingClip();
+        const onAutoplayBlocked = vi.fn();
+        for (let i = 0; i < 5; i++) tick(clip, { onAutoplayBlocked });
+        expect([el.paused, el.muted, stops.mock.calls.length]).toEqual([false, true, 1]);
+        expect(onAutoplayBlocked).toHaveBeenCalledTimes(1);
+      });
+
+      it("sounds with the next tap", () => {
+        const { clip, el, tap } = playingClip();
+        tick(clip);
+        tap.isActive = true;
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+    });
+
     it("does not mute for a fade or an envelope that starts at 0", () => {
       const fading = lockedClip({ fades: { fadeIn: 2, fadeOut: 0 } });
       tick(fading, { timeSeconds: 0 });

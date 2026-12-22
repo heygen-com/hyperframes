@@ -7,7 +7,9 @@ import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
 import {
   playInPage,
   hasKeptSeek,
+  isMutedForVolume,
   isWebKit,
+  markMutedForVolume,
   mediaElementTime,
   seekMediaElement,
   startsSoundOnlyInsideATap,
@@ -337,8 +339,25 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
-/** Muted here because its volume is 0 and the browser ignores that. */
-const mutedForVolume = new WeakSet<HTMLMediaElement>();
+const stoppedForSounding = new WeakSet<HTMLMediaElement>();
+
+/** Asking again on every tick would stop the clip on every tick. */
+const maySoundAgain = (el: HTMLMediaElement): boolean =>
+  !stoppedForSounding.has(el) || el.paused || navigator.userActivation?.isActive === true;
+
+/** An iPhone stops a clip that starts to sound without a tap, at once. Then it plays on without its sound. */
+function soundsAgain(el: HTMLMediaElement): boolean {
+  const played = !el.paused;
+  el.muted = false;
+  if (!played || !el.paused) {
+    stoppedForSounding.delete(el);
+    return true;
+  }
+  stoppedForSounding.add(el);
+  el.muted = true;
+  playInPage(el).catch(() => {});
+  return false;
+}
 
 const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
 function warnScriptVolume(el: HTMLMediaElement): void {
@@ -787,16 +806,16 @@ export function syncRuntimeMedia(params: {
       // track stays audible via the HTMLMedia fallback.
       const mutedElsewhere = forceMuteAll || params.isWebAudioOwned?.(el) === true;
       if (mutedElsewhere && !el.muted) el.muted = true;
-      // Only a level that stays 0. Unmuting outside a tap can pause the element, so a fade or an envelope that
-      // passes through 0 keeps playing.
+      // Only a level that stays 0: without a tap, a fade or an envelope that passes through 0 would stay silent.
       const staysSilent =
         volumeLocked && (hidden || userVol === 0 || (fallbackAuthorVolume === 0 && !tweened));
       if (staysSilent) {
-        if (!el.muted) {
-          el.muted = true;
-          mutedForVolume.add(el);
-        }
-      } else if (!mutedElsewhere && mutedForVolume.delete(el)) el.muted = false;
+        if (!el.muted || (forceMuteAll && !el.defaultMuted)) markMutedForVolume(el, true);
+        el.muted = true;
+      } else if (!mutedElsewhere && isMutedForVolume(el) && maySoundAgain(el)) {
+        if (soundsAgain(el)) markMutedForVolume(el, false);
+        else params.onAutoplayBlocked?.();
+      }
       // Ensure full preload for every active media element. Streaming
       // formats (MP3) may arrive with preload="metadata", which only
       // buffers the first few seconds and causes seeks to silently fail
