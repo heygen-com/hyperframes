@@ -5689,11 +5689,10 @@ export function initSandboxRuntimeModular(): void {
       if (destination !== undefined) applySeek(destination);
       pausedPictures.clear();
       const resumingStarved = bufferingFor.length > 0;
-      if (resumingStarved) waitingSinceMs = null;
-      else waitForEveryClipAgain();
       bufferingFor = [];
       const tl = state.capturedTimeline;
       if (clock.isPlaying()) return;
+      if (!resumingStarved) waitForEveryClipAgain();
       const dur = getSafeTimelineDurationSeconds(tl, 0);
       if (dur > 0) {
         clock.setDuration(dur);
@@ -6765,10 +6764,16 @@ export function initSandboxRuntimeModular(): void {
   };
 
   const LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS = 20_000;
-  let waitingSinceMs: number | null = null;
+  const LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS = 2000;
+  let waitedMs = 0;
+  let waitCheckedAtMs: number | null = null;
+  const startWaiting = () => {
+    waitedMs = 0;
+    waitCheckedAtMs = null;
+  };
   const playedOnWithout = new Map<HTMLMediaElement, string>();
   const waitForEveryClipAgain = () => {
-    waitingSinceMs = null;
+    startWaiting();
     playedOnWithout.clear();
   };
   const waitAgainForClipsThatCanPlay = () => {
@@ -6778,10 +6783,11 @@ export function initSandboxRuntimeModular(): void {
     const late = mediaNotReadyAt(state.currentTime, canResumeFrom).filter((el) =>
       bufferingFor.includes(el),
     );
-    if (late.length === 0) return true;
-    waitingSinceMs ??= performance.now();
-    if (performance.now() - waitingSinceMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
-    for (const el of late) playedOnWithout.set(el, el.currentSrc);
+    const now = performance.now();
+    waitedMs += Math.min(now - (waitCheckedAtMs ?? now), LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS);
+    waitCheckedAtMs = now;
+    if (late.length > 0 && waitedMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
+    for (const el of bufferingFor) if (!canResumeFrom(el)) playedOnWithout.set(el, el.currentSrc);
     return true;
   };
 
@@ -7009,7 +7015,7 @@ export function initSandboxRuntimeModular(): void {
       if (clock.isPlaying() && notReady.length > 0) {
         bufferingFor = notReady;
         haltPlayback(true);
-        waitingSinceMs = performance.now();
+        startWaiting();
         bufferingFor = [...notReady, ...reloadPlayedClipsForHold(state.currentTime, notReady)];
       } else if (bufferingFor.length > 0 && waitIsOver()) {
         transport.play();

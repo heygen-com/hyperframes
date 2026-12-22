@@ -284,6 +284,32 @@ it("a clip whose data only drips in holds the film for 20 s at most, once", () =
   expect(window.__player!.getTime()).toBeGreaterThan(7);
 });
 
+it("a clip that gets a few bytes every 9 s holds the film once, not again and again", () => {
+  const film = playPodcast(0, "video", "", 10);
+  for (let drips = 0; drips < 3; drips++) {
+    film.playFor(8.5);
+    dripInto(film, 0.5);
+  }
+  const holds = film.states.filter((s, i) => s.buffering && !film.states[i - 1]?.buffering);
+  expect(holds).toHaveLength(1);
+  expect(window.__player!.getTime()).toBeGreaterThan(9);
+});
+
+it("the time a tab was frozen does not count as waiting", () => {
+  const film = playPodcast(0, "video", "", 30);
+  dripInto(film, 2);
+  film.voiceReady.bufferedTo = 1;
+  film.step(30_000);
+  expect(dripInto(film, 3)).toBe(true);
+});
+
+it("pressing play while the film plays on without a clip does not stop it again", () => {
+  const film = playPodcast(0, "video", "", 30);
+  dripInto(film, 22);
+  window.__player!.play();
+  expect(dripInto(film, 2)).toBe(false);
+});
+
 it("a clip the film played on without is waited for again once it had played", () => {
   const film = playPodcast(0, "video", "", 30);
   dripInto(film, 21);
