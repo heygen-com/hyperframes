@@ -30,12 +30,18 @@ function mount(drainPendingDomEditSaves: () => Promise<unknown>) {
   return root;
 }
 
-it("a refused gesture, already put back, does not hold an outside file change; lost text does", async () => {
+it("a refused gesture, already put back, does not hold an outside file change; a lost value or text does", async () => {
   const root = mount(flushStudioPendingEdits);
-  const refused = beginStudioPendingEdit(null);
+  const refused = beginStudioPendingEdit(() => () => {});
   const drained = coordinator.options.drainPendingChanges();
   void refused.save(() => Promise.reject(new Error("disk full")), { onRefused: () => {} });
   await expect(drained).resolves.toEqual({ status: "clean" });
+
+  const value = beginStudioPendingEdit(null);
+  const unsaved = new Error("disk full");
+  const withValue = coordinator.options.drainPendingChanges();
+  void value.save(() => Promise.reject(unsaved), { onRefused: () => {} });
+  await expect(withValue).resolves.toMatchObject({ status: "failed", error: unsaved });
   act(() => root.unmount());
 
   const lost = { status: "failed", error: new Error("typed text lost") };

@@ -588,7 +588,7 @@ it("waits for an edit still starting even after a gesture that was put back fail
   const refusal = new Error("disk full");
   let land!: () => void;
   let refuse!: () => void;
-  void beginStudioPendingEdit(null).save(
+  void beginStudioPendingEdit(() => () => {}).save(
     () => new Promise<void>((_, reject) => (refuse = () => reject(refusal))),
     { onRefused: () => {} },
   );

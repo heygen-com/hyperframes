@@ -352,7 +352,7 @@ function openPendingEdit(revert: StudioEditRevert | null) {
         onSaved?.(result);
       } catch (error) {
         onRefused(error);
-        if (typeof error === "object" && error !== null) putBack.add(error);
+        if (revert && typeof error === "object" && error !== null) putBack.add(error);
         throw error;
       } finally {
         onEnd?.();
