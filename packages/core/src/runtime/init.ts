@@ -3477,7 +3477,7 @@ export function initSandboxRuntimeModular(): void {
   const safariStillDownloads = (el: HTMLMediaElement) => isWebKit() && el.networkState === 2;
   const hasItsOwnSeconds = (el: HTMLMediaElement) => {
     const clip = buildRuntimeMediaCache([el]).mediaClips[0];
-    if (!clip) return false;
+    if (!clip || clip.loop) return false;
     const from = mediaSourceTimeAt(clip, clip.start);
     const to = mediaSourceTimeAt(clip, clip.end);
     for (let i = 0; i < el.buffered.length; i++)
@@ -3493,7 +3493,9 @@ export function initSandboxRuntimeModular(): void {
   const onPrefetchSettled = (event: Event) => {
     const el = event.currentTarget as HTMLMediaElement;
     // A load() queues a suspend of the stopped fetch before the new one starts; only a playable clip is done.
-    if (event.type !== "error" && event.type !== "stalled" && !isPrefetched(el)) return;
+    const settled =
+      event.type === "error" || (event.type === "stalled" ? el.readyState >= 3 : isPrefetched(el));
+    if (!settled) return;
     endPrefetch(el);
     fillPrefetchSlots();
   };

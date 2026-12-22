@@ -637,6 +637,28 @@ it("on Safari a clip whose download has stalled gives its place back", async () 
   expect(loading(1.5)).toEqual([true, true]);
 });
 
+it("on Safari a clip that cannot play yet keeps its place though its download has stalled", async () => {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  for (const { video } of at(1)) video.dispatchEvent(new Event("stalled"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+});
+
+it("on Safari a looping clip keeps its place until its whole file is there", async () => {
+  const { video, loading } = await placesTakenBySafari();
+  video.loop = true;
+  video.dataset.duration = "5.2";
+  Object.defineProperty(video, "buffered", {
+    value: { length: 1, start: () => 0, end: () => 0.4 },
+    configurable: true,
+  });
+  video.dispatchEvent(new Event("progress"));
+  await Promise.resolve();
+  expect(loading(1.5)).toEqual([true, false]);
+});
+
 it("on Safari a track's next clip takes a place once the film no longer plays towards it", async () => {
   const onTracks = (start: number) =>
     [7, 8, 9]
