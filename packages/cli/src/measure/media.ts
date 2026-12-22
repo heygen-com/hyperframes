@@ -423,16 +423,13 @@ function readSelected(
 
 const syncFlags = new Map<string, string>();
 
-/**
- * Picked frames as they are: at a constant rate ffmpeg fills the gaps between them with repeats. FFmpeg 5.1 added
- * `-fps_mode` and 9.0 removed `-vsync`, so no one name works on every version.
- */
+/** Keeps ffmpeg from filling the gaps between picked frames. 5.1 added `-fps_mode`, 9.0 removed `-vsync`. */
 export function passThrough(bin: string): string[] {
   let flag = syncFlags.get(bin);
   if (!flag) {
     const said = execFileSync(bin, ["-version"], { windowsHide: true, stdio: "pipe" }).toString();
-    // The first line only: a nightly names no version there, and the next lines name the compiler's.
-    flag = (extractMajorVersion(said.split("\n", 1)[0]!) ?? 9) < 9 ? "-vsync" : "-fps_mode";
+    const [firstLine = ""] = said.split("\n", 1); // The next lines name the compiler's version.
+    flag = (extractMajorVersion(firstLine) ?? 9) < 9 ? "-vsync" : "-fps_mode";
     syncFlags.set(bin, flag);
   }
   return [flag, "passthrough"];
