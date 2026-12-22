@@ -993,6 +993,55 @@ describe("extractVideoFrameToBuffer", () => {
     }
   });
 
+  it.skipIf(noProbe)("keeps the full size of a clip that grows sharper midway", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-sharper-"));
+    try {
+      for (const { name, size, from } of [
+        { name: "low.ts", size: "160x90", from: "0" },
+        { name: "high.ts", size: "640x360", from: "2" },
+      ]) {
+        const made = ["-f", "lavfi", "-i", `testsrc2=d=2:r=25:s=${size}`, ...encode];
+        const out = ["-output_ts_offset", from, join(dir, name)];
+        execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, ...out]);
+      }
+      const joined = ["low.ts", "high.ts"].map((name) => readFileSync(join(dir, name)));
+      writeFileSync(join(dir, "clip.ts"), Buffer.concat(joined));
+
+      const received: Buffer[] = [];
+      let serve = (_event: unknown): void => {};
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({
+          on: (_name: string, handler: typeof serve) => (serve = handler),
+          send: async (_method: string, sent: { body?: string }) => {
+            if (sent.body) received.push(Buffer.from(sent.body, "base64"));
+          },
+        }),
+        evaluate: async (_script: unknown, items?: { dataUri?: string }[]) => {
+          for (const { dataUri: url } of items ?? [])
+            if (url) serve({ requestId: "1", request: { url } });
+          if (items) return [];
+          return [
+            {
+              ...{ id: "v", src: "http://localhost/clip.ts", loop: false, mediaStart: 0 },
+              ...{ authoredStart: 0, authoredDuration: 4, runtimeResolvedStart: 0, srcDuration: 4 },
+              ...{ defaultRate: 1, displayedSize: 600, devicePixelRatio: 1 },
+            },
+          ];
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 4, fps: 25 },
+        warnings: [],
+      });
+      await source.paint(page, 3, [3]);
+      expect(received).toHaveLength(1);
+      expect(received[0]!.readUInt32BE(16), "the width in the PNG header").toBe(640);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(noProbe).each([
     { name: "while it slowly grows on screen", shown: ["v"], decodes: 1 },
     { name: "for a full picture over its own backdrop", shown: ["front", "back"], decodes: 2 },
