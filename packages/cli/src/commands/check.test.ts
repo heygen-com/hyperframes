@@ -3785,6 +3785,23 @@ describe("check pipeline", () => {
       };
     }
 
+    it.each([1, 13])("keeps seeking after comparison %i fails", async (failure) => {
+      let count = 0;
+      const restoredFrame = vi.fn(async () => "frame");
+      const driver = craftDriver({
+        restoredFrame,
+        framesDiffer: async () => {
+          if (++count === failure) throw new Error("decode failed");
+          return false;
+        },
+      });
+      const { verifyHolds } = await import("../utils/verifyHolds.js");
+      const { deadStretch } = await import("../utils/craftAudit.js");
+      expect(await verifyHolds(driver, [deadStretch(0, 6)], false)).toMatchObject([
+        { code: "hold_unverified", severity: "info" },
+      ]);
+      expect(restoredFrame).toHaveBeenCalledTimes(14);
+    });
     function craftDriver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
       return fakeDriver({
         getDuration: vi.fn(async () => 20),
@@ -3812,6 +3829,46 @@ describe("check pipeline", () => {
       const strict = await runScenario(craftDriver(), { strict: true });
       expect(checkExitCode(strict.report)).toBe(0);
     });
+
+    it("spends no verification captures without a candidate", async () => {
+      const restoredFrame = vi.fn(async () => "unused");
+      await runScenario(
+        craftDriver({
+          restoredFrame,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: String(time) }),
+        }),
+      );
+      expect(restoredFrame).not.toHaveBeenCalled();
+    });
+
+    it.each(["delayed", "continuous", "cuts", "failed", "drift"])(
+      "verifies a possible hold with %s paint",
+      async (scene) => {
+        const visited: number[] = [];
+        const driver = craftDriver({
+          getDuration: async () => 9,
+          collectCraftFrame: async (time) => ({ ...craftFrame(time), signature: "same" }),
+          restoredFrame: async (time) => {
+            visited.push(time);
+            if (scene === "failed" && time === 2) return undefined;
+            if (scene === "drift" && time === 0) return String(visited.length);
+            if (scene === "cuts") return String(Math.floor(time / 2));
+            if (scene === "continuous" && time > 1) return String(time);
+            return "first paint";
+          },
+        });
+        const { report } = await runScenario(driver);
+        expect(visited.filter((t) => t === 0)).toHaveLength(2);
+        expect(visited).toContain(6);
+        const holds = report.craft.findings.filter((f) => f.code === "dead_stretch");
+        if (scene === "delayed") expect(holds).toMatchObject([{ time: 0, until: 6 }]);
+        else expect(holds).toHaveLength(0);
+        if (scene === "failed" || scene === "drift")
+          expect(report.craft.findings).toContainEqual(
+            expect.objectContaining({ code: "hold_unverified", severity: "info" }),
+          );
+      },
+    );
 
     it("--no-craft never samples the craft frames and the report says the pass was skipped", async () => {
       const driver = craftDriver();
