@@ -287,6 +287,7 @@ let _printUpdateNotice: (() => void) | undefined;
 let _printStalePinNotice: (() => void) | undefined;
 let _printSkillsUpdateNotice: (() => void) | undefined;
 let telemetryReady: Promise<void> = Promise.resolve();
+let telemetryNoticeRun = false;
 
 // `events` is a telemetry-internal beacon: it self-tracks + self-flushes, so it
 // skips the per-command wrapper (no duplicate cli_command, no first-run notice
@@ -302,11 +303,17 @@ if (
     _flushSync = mod.flushSync;
     _trackCliError = mod.trackCliError;
     _trackCommandResult = mod.trackCommandResult;
-    mod.showTelemetryNotice();
+    telemetryNoticeRun = mod.showTelemetryNotice() === true;
     mod.trackCommand(command, runId);
     if (mod.shouldTrack()) mod.incrementCommandCount();
   });
 }
+
+// The run that prints the telemetry notice reaches no network: its background checks wait to learn it is that run.
+const afterNoticeRun = async <T>(start: () => Promise<T>): Promise<T | undefined> => {
+  await telemetryReady.catch(() => {});
+  return telemetryNoticeRun ? undefined : start();
+};
 
 // `events` skips the update check too — a skill-usage beacon must not add
 // network latency or trigger a background self-upgrade on the calling skill.
@@ -339,7 +346,9 @@ if (
         _printStalePinNotice = mod.printStalePinNotice;
         const result = mod.cachedUpdateCheck();
         if (result.updateAvailable) {
-          const auto = await import("./utils/autoUpdate.js").catch(() => null);
+          const auto = await afterNoticeRun(() => import("./utils/autoUpdate.js")).catch(
+            () => null,
+          );
           auto?.scheduleBackgroundInstall(result.latest, result.current);
         }
       })
@@ -355,7 +364,9 @@ if (
       .catch(() => {});
 
   // The notices read the caches; a detached child refreshes them for the next run.
-  import("./utils/backgroundChecks.js").then((mod) => mod.launchBackgroundChecks()).catch(() => {});
+  afterNoticeRun(() => import("./utils/backgroundChecks.js"))
+    .then((mod) => mod?.launchBackgroundChecks())
+    .catch(() => {});
 }
 
 // A command run on a project the desktop app chatted about since it was last caught up on ends by saying so.

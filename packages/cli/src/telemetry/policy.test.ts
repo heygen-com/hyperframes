@@ -18,6 +18,7 @@ describe("telemetry policy", () => {
     vi.doUnmock("../utils/env.js");
     vi.doUnmock("./transport.js");
     vi.resetModules();
+    vi.unstubAllEnvs();
     delete process.env["HYPERFRAMES_NO_TELEMETRY"];
     delete process.env["DO_NOT_TRACK"];
     delete process.env["SITES_MANAGED_LINUX_CONTAINER"];
@@ -29,6 +30,12 @@ describe("telemetry policy", () => {
     process.env["SITES_MANAGED_LINUX_CONTAINER"] = "1";
     const { effectiveTelemetryStatus } = await loadPolicy();
     expect(effectiveTelemetryStatus(true)).toEqual({ enabled: false, source: "managed_sandbox" });
+  });
+
+  it("is off in CI and says so", async () => {
+    vi.stubEnv("CI", "true");
+    const { effectiveTelemetryStatus } = await loadPolicy();
+    expect(effectiveTelemetryStatus(true)).toEqual({ enabled: false, source: "ci" });
   });
 
   it.each(["1", "true", "TRUE", " yes ", "on"])(

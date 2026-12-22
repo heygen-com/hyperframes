@@ -48,6 +48,11 @@ export const examples: Example[] = [
   ],
 ];
 
+// A person at a terminal is told where typed text goes; scripts and agents get no extra line.
+function sayTextGoesToHeyGen(): void {
+  if (process.stdout.isTTY) console.log(c.dim("What you wrote is sent to HeyGen."));
+}
+
 function normalizeComment(raw?: string): string | undefined {
   return raw || undefined;
 }
@@ -63,6 +68,7 @@ async function reportSearchMiss(rawWanted?: string, rawTier?: string): Promise<v
     failUsage();
   }
   const tier = normalizeComment(rawTier);
+  sayTextGoesToHeyGen();
   trackCatalogSearchMiss({ wanted, tier });
   // Ack before the forward, which is best-effort and bounded, so the
   // reporter is never left waiting on it.
@@ -419,6 +425,7 @@ export default defineCommand({
     });
     const envWithJoinKeys = doctorSummary ? `${doctorSummary} ${joinKeys}` : joinKeys;
 
+    if (comment) sayTextGoesToHeyGen();
     trackFeedback({
       rating,
       comment,

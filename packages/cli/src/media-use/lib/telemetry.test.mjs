@@ -234,7 +234,7 @@ test("track identifies a signed-in HeyGen account once and still sends events", 
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-1" }),
+      JSON.stringify({ anonymousId: "anon-1", telemetryNoticeShown: true }),
     );
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
@@ -300,6 +300,10 @@ test("track uses the selected dev HyperFrames account instead of a HeyGen or pro
         }),
       );
     }
+    writeFileSync(
+      join(process.env.HYPERFRAMES_CONFIG_DIR, "config.json"),
+      JSON.stringify({ telemetryNoticeShown: true }),
+    );
     await track("media_use_resolve", { type: "voice" });
     const identify = parseFetchBodies(calls).filter((item) => item.event === "$identify");
     assert.equal(identify.length, 1);
@@ -329,7 +333,7 @@ test("track falls back to a lowercased email when the account has no username", 
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-3" }),
+      JSON.stringify({ anonymousId: "anon-3", telemetryNoticeShown: true }),
     );
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
@@ -368,7 +372,7 @@ test("track does not identify when signed out", async () => {
     mkdirSync(join(home, ".hyperframes"), { recursive: true });
     writeFileSync(
       join(home, ".hyperframes/config.json"),
-      JSON.stringify({ anonymousId: "anon-2" }),
+      JSON.stringify({ anonymousId: "anon-2", telemetryNoticeShown: true }),
     );
 
     await track("media_use_resolve", { type: "bgm", source: "search" });
@@ -389,7 +393,7 @@ test("track does not identify when signed out", async () => {
   }
 });
 
-test("first run notice prints to stderr once and never stdout", async () => {
+test("first run prints the CLI notice to stderr once and sends nothing", async () => {
   const savedEnv = { ...process.env };
   const originalFetch = globalThis.fetch;
   const originalError = console.error;
@@ -397,17 +401,24 @@ test("first run notice prints to stderr once and never stdout", async () => {
   const { root, home } = sandbox();
   const stderr = [];
   const stdout = [];
-  globalThis.fetch = async () => ({ ok: true });
+  const calls = [];
+  globalThis.fetch = async (url, options) => {
+    calls.push({ url, options });
+    return { ok: true };
+  };
   console.error = (...args) => stderr.push(args.join(" "));
   console.log = (...args) => stdout.push(args.join(" "));
   try {
     withoutTelemetryOptOut();
     await track("media_use_resolve", { type: "bgm" });
+    assert.equal(calls.length, 0);
     await track("media_use_resolve", { type: "sfx" });
 
     assert.equal(stderr.length, 1);
-    assert.match(stderr[0], /media-use sends usage telemetry/);
+    assert.match(stderr[0], /Hyperframes collects usage data/);
+    assert.match(stderr[0], /Nothing is sent on this first run/);
     assert.equal(stdout.length, 0);
+    assert.equal(parseFetchBodies(calls).length, 1);
     // notice-shown lives in the shared config (config.telemetryNoticeShown), so
     // the CLI and media-use show it once per person — not a media-use-only marker.
     assert.equal(
@@ -546,7 +557,6 @@ test("waits for another process's locked settings write, then keeps the no it sa
     await exited;
     assert.equal(saved.localEmbeddingEnabled, false);
     assert.equal(saved.telemetryNoticeShown, true);
-    assert.equal(typeof saved.anonymousId, "string");
   } finally {
     restoreEnv(savedEnv);
     rmSync(root, { recursive: true, force: true });
