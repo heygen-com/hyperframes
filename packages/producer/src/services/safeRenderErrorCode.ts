@@ -18,6 +18,7 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "COMPOSITION_SETUP_REJECTED",
   "PAGE_ASSET_NOT_READY",
   "RENDER_BLOCKED",
+  "SOURCE_FILE_CHANGED",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
@@ -26,6 +27,7 @@ type WhoAndRetry = { owner?: "user" | "system"; retryable?: boolean; trueUnderAn
 const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
   [SETUP_REJECTED, { owner: "user", retryable: false }],
   ["COMPOSITION_SCRIPT_FAILED", { trueUnderAnyWrapper: true }],
+  ["SOURCE_FILE_CHANGED", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
   ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
 ]);
 

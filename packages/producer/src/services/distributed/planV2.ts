@@ -62,6 +62,7 @@ import {
 } from "./planV2Publisher.js";
 import { PLAN_V2_INTEGRITY_UNRECOVERABLE, PlanV2IntegrityError } from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
+import { isLinkedMediaPath, LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import { chunkAudioSliceTarget } from "./chunkAudio.js";
 import { resolveRenderFpsConfig } from "../fileServer.js";
 import {
@@ -720,7 +721,11 @@ export async function publishPlanV2FromExecutionPlan(
 async function publishExecutionPlan(
   executionPlanDir: string,
   publisher: PlanV2ArtifactPublisher,
-  { digests, log = defaultLogger }: { digests?: PlanFileDigests; log?: ProducerLogger },
+  {
+    digests,
+    log = defaultLogger,
+    linkedMedia,
+  }: { digests?: PlanFileDigests; log?: ProducerLogger; linkedMedia?: LinkedMedia },
 ): Promise<PlanV2Manifest> {
   try {
     let stageStarted = Date.now();
@@ -735,6 +740,7 @@ async function publishExecutionPlan(
       ...publication.storedBlobs.map((blob) => () => publisher.referenceStoredBlob!(blob)),
     ]);
     logPlanStage(log, "upload", stageStarted);
+    linkedMedia?.assertUnchanged();
     stageStarted = Date.now();
     await publisher.commitManifest(canonicalJsonStringify(publication.manifest));
     logPlanStage(log, "manifest", stageStarted);
@@ -775,10 +781,12 @@ export async function planV2WithPublisher(
 ): Promise<PlanV2Manifest> {
   const stagingRoot = createStagingDir(options.stagingParentDir ?? tmpdir(), ".execution-plan-");
   const digests: PlanFileDigests = new Map();
+  const linkedMedia = new LinkedMedia();
   try {
     const planned = await buildLocalExecutionPlan(projectDir, config, stagingRoot, {
       executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
       deferVideoExtraction: true,
+      linkedMedia,
       remoteFiles: options.remoteFiles,
       digests,
       // artifactTargets ships every compiled/ file to all chunks, so each is in the manifest.
@@ -797,23 +805,27 @@ export async function planV2WithPublisher(
       strictVariablesChecked: planned.strictVariablesChecked,
       outputDimensionsChecked: planned.outputDimensionsChecked,
     });
-    return await publishExecutionPlan(stagingRoot, publisher, { digests, log: config.logger });
+    return await publishExecutionPlan(stagingRoot, publisher, {
+      digests,
+      log: config.logger,
+      linkedMedia,
+    });
   } catch (error) {
     try {
       await publisher.abort();
     } catch {
       // Preserve the planning/publication failure; cleanup is best-effort.
     }
-    throw error;
+    throw linkedMedia.changeError() ?? error;
   } finally {
     removeWorkDir(stagingRoot, config.logger);
   }
 }
 
 /**
- * Plan directly into v2. The shared local execution representation exists
- * only as planner-private staging; the legacy 2 GiB transport cap is disabled
- * because no monolithic archive is emitted.
+ * Plan directly into v2. The shared local execution representation exists only as planner-private
+ * staging; the legacy 2 GiB transport cap is disabled because no monolithic archive is emitted.
+ * On one volume it shares the project's media bytes: edit a clip in place and the saved plan no longer renders.
  */
 export async function planV2(
   projectDir: string,
@@ -1084,7 +1096,9 @@ export function materializePlanV2Target(
     for (const { artifact, sourcePath } of verified) {
       const destinationPath = join(tempDir, ...artifact.path.split("/"));
       mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath);
+      const linked =
+        target.role === "chunk" && placePlanMedia(sourcePath, destinationPath, artifact.path);
+      if (!linked) copyFileSync(sourcePath, destinationPath);
     }
     // Plan v2 transports only files, so a chunk where a video is inactive has
     // no selected frame artifact from which to create its per-video directory.
@@ -1149,10 +1163,30 @@ export function validatePlanV2MaterializedTarget(
   return readValidatedPlanV2Materialization(planDir, expectedTarget)?.manifest ?? null;
 }
 
+function verifyMaterializedArtifact(
+  planDir: string,
+  artifact: Readonly<PlanV2Artifact>,
+  linkedMedia: LinkedMedia,
+): void {
+  const path = join(planDir, ...artifact.path.split("/"));
+  if (isLinkedMediaPath(artifact.path))
+    linkedMedia.record(path, artifact.path.replace(/^compiled\//, ""));
+  if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
+    throw new PlanV2IntegrityError(`materialized artifact missing or truncated: ${artifact.path}`);
+  }
+  if (sha256File(path) !== artifact.sha256) {
+    throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
+  }
+}
+
 export function readValidatedPlanV2Materialization(
   planDir: string,
   expectedTarget: PlanV2MaterializationTarget,
-): { manifest: Readonly<PlanV2Manifest>; remoteSources: PlanV2RemoteSources } | null {
+): {
+  manifest: Readonly<PlanV2Manifest>;
+  remoteSources: PlanV2RemoteSources;
+  linkedMedia: LinkedMedia;
+} | null {
   const markerPath = join(planDir, PLAN_V2_MATERIALIZATION_MARKER);
   if (!existsSync(markerPath)) return null;
   const marker = readJsonFile(markerPath, "materialization marker");
@@ -1172,17 +1206,10 @@ export function readValidatedPlanV2Materialization(
   const required = listPlanV2ArtifactsForTarget(manifest, expectedTarget);
   const remoteSources = marker.remoteSources ?? {};
   assertRemoteSources(remoteSources, required);
+  const linkedMedia = new LinkedMedia();
   for (const artifact of required) {
     if (Object.hasOwn(remoteSources, artifact.path)) continue;
-    const path = join(planDir, ...artifact.path.split("/"));
-    if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
-      throw new PlanV2IntegrityError(
-        `materialized artifact missing or truncated: ${artifact.path}`,
-      );
-    }
-    if (sha256File(path) !== artifact.sha256) {
-      throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
-    }
+    verifyMaterializedArtifact(planDir, artifact, linkedMedia);
   }
-  return { manifest, remoteSources };
+  return { manifest, remoteSources, linkedMedia };
 }
