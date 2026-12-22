@@ -8,7 +8,7 @@ import {
   type ThumbnailSnapshot,
 } from "../lib/thumbnailScheduler";
 import { bindThumbnailPlaybackHold } from "../lib/thumbnailPlaybackHold";
-import { useMediaRevision } from "../lib/mediaRevision";
+import { useMediaRevision, withoutRevision } from "../lib/mediaRevision";
 import { decodeVideoThumbnail } from "../lib/thumbnailVideoDecoder";
 import { usePlayerStore } from "../store/playerStore";
 import { ThumbnailTiles } from "./ThumbnailTiles";
@@ -49,14 +49,16 @@ function createVideoThumbnailRequest(
     sessionEpoch,
     priority,
   } = props;
+  const asked = {
+    kind: "video",
+    source: videoSrc,
+    start: sourceStart,
+    duration: sourceRangeDuration ?? duration,
+    frames: frameCount,
+  };
   return {
-    key: createThumbnailKey({
-      kind: "video",
-      source: videoSrc,
-      start: sourceStart,
-      duration: sourceRangeDuration ?? duration,
-      frames: frameCount,
-    }),
+    key: createThumbnailKey(asked),
+    media: createThumbnailKey({ ...asked, source: withoutRevision(videoSrc) }),
     projectId,
     sessionEpoch,
     kind: "video" as const,
@@ -83,7 +85,7 @@ function selectThumbnailSnapshot(
   shown: ThumbnailSnapshot,
 ): ThumbnailSnapshot {
   if (rich.status === "ready") return rich;
-  if (shown.status === "ready") return shown;
+  if (shown.status === "ready" && poster.status !== "error") return shown;
   if (poster.status === "ready") return poster;
   if (rich.status === "loading" || poster.status === "loading") return { status: "loading" };
   return poster;
@@ -164,7 +166,7 @@ export const VideoThumbnail = memo(function VideoThumbnail({
   const snapshot = useVideoThumbnailSnapshot(
     measured ? posterRequest : null,
     measured && requestFrameCount > 1 ? richRequest : null,
-    posterRequest.key,
+    posterRequest.media,
   );
   const value = snapshot.status === "ready" ? snapshot.value : null;
   const urls =

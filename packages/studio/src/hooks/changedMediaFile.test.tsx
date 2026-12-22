@@ -6,6 +6,7 @@ import { ClipPeakMarks } from "../player/components/ClipPeakMarks";
 import { ImageThumbnail } from "../player/components/ImageThumbnail";
 import { createHappyDomRootHarness } from "../player/components/testRootHarness";
 import { VideoThumbnail } from "../player/components/VideoThumbnail";
+import { atMediaRevision } from "../player/lib/mediaRevision";
 import { decodeImageThumbnail } from "../player/lib/thumbnailImageDecoder";
 import { thumbnailScheduler } from "../player/lib/thumbnailScheduler";
 import { decodeVideoThumbnail } from "../player/lib/thumbnailVideoDecoder";
@@ -145,4 +146,56 @@ it("keeps the pictures through a page edit and through another project's change"
   await change({ path: "assets/photo.png", projectId: "other" });
   expect(asked()).toEqual({ video: [], image: [], sound: [] });
   expect(usePlayerStore.getState().thumbnailRevisions).toEqual({});
+});
+
+it("asks once for one version of a file, and again when that version returns after a deletion", async () => {
+  await mount();
+  const photo = { path: "assets/photo.png", projectId: "p" };
+  await change({ ...photo, version: "one" });
+  expect(asked().image).toHaveLength(1);
+  await change({ ...photo, version: "one" });
+  expect(asked().image).toEqual([]);
+  await change({ ...photo, version: null });
+  await change({ ...photo, version: "one" });
+  expect(asked().image).toEqual([`${api}/preview/assets/photo.png?revision=3`]);
+});
+
+it("keeps the old pictures until the changed film's are ready, and drops them for one that cannot be read", async () => {
+  await mount();
+  const shown = () => document.querySelector("img")?.getAttribute("src");
+  const old = `${api}/preview/assets/my%20clip.mp4`;
+  expect(shown()).toBe(old);
+
+  let ready = () => {};
+  vi.mocked(decodeVideoThumbnail).mockImplementation(
+    ({ source }) =>
+      new Promise((resolve) => {
+        const load = ready;
+        ready = () => {
+          load();
+          resolve({ value: { kind: "image", url: source, aspect: 1 }, weight: 1 });
+        };
+      }),
+  );
+  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  expect(shown()).toBe(old);
+  await act(async () => ready());
+  expect(shown()).toBe(`${old}?revision=1`);
+
+  vi.mocked(decodeVideoThumbnail).mockRejectedValue(new Error("half written"));
+  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  await act(async () => {});
+  expect(shown()).toBe(`${api}/preview/assets/photo.png`);
+});
+
+it("knows the file behind a sealed preview's address, a query, another letter case and another Unicode form", () => {
+  const { bumpThumbnailRevisions } = usePlayerStore.getState();
+  bumpThumbnailRevisions(["assets/Cafe\u0301 #1.mp4"]);
+  const { thumbnailRevisions } = usePlayerStore.getState();
+  const file = "assets/caf%C3%A9%20%231.mp4";
+  const at = (url: string) => atMediaRevision(url, thumbnailRevisions);
+  const sealed = `${api}/preview/~${"a".repeat(43)}/${file}`;
+  expect(at(sealed)).toBe(`${sealed}?revision=1`);
+  expect(at(`${api}/preview/${file}?x=1#t=2`)).toBe(`${api}/preview/${file}?x=1&revision=1#t=2`);
+  expect(at(`https://elsewhere.test${api}/preview/${file}`)).not.toContain("revision");
 });

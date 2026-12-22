@@ -12,7 +12,8 @@ function revisionKey(path: string): string {
   return (path.split(/[?#]/)[0] ?? "")
     .replace(/\\/g, "/")
     .replace(/^\.?\//, "")
-    .normalize("NFC");
+    .normalize("NFC")
+    .toLowerCase();
 }
 
 export interface ThumbnailSlice {
