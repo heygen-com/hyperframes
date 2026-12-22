@@ -48,7 +48,6 @@ export const examples: Example[] = [
   ],
 ];
 
-// A person at a terminal is told where typed text goes; scripts and agents get no extra line.
 function sayTextGoesToHeyGen(): void {
   if (process.stdout.isTTY) console.log(c.dim("What you wrote is sent to HeyGen."));
 }

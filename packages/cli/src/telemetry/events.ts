@@ -281,7 +281,6 @@ function renderCpuEventProperties(props: RenderCpuTelemetryPayload) {
   };
 }
 
-// Typed feedback keeps its length (the report endpoint caps it at the same 2000) but loses local paths and web-address query strings.
 const FEEDBACK_TEXT_MAX = 2000;
 
 function redactTelemetryMessage(value: string): string {
