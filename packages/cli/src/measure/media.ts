@@ -383,17 +383,72 @@ export function readClip(clip: Clip, opts: Omit<ReadOptions, "start" | "seconds"
   return decode(clip.input, filters, w, h, gray, limit);
 }
 
+type PickOptions = Omit<ReadOptions, "start" | "seconds" | "fps" | "limit">;
+
 /** The frame shown at `t`, picked by its index: seeking by time can land a frame early or late. */
-export function readFrameAt(
-  info: VideoInfo,
-  t: number,
-  opts: Omit<ReadOptions, "start" | "seconds" | "fps"> = {},
-): Frames {
-  const k = Math.min(info.frames - 1, frameAt(t, info.fps));
-  return readClip(
-    { ...videoClip(info.path, 0, undefined, info), filters: [`select=eq(n\\,${k})`] },
-    { ...opts, limit: 1 },
+export function readFrameAt(info: VideoInfo, t: number, opts: PickOptions = {}): Frames {
+  return readPicked(info, [Math.min(info.frames - 1, frameAt(t, info.fps))], opts);
+}
+
+/** Frame numbers as runs of consecutive ones, both ends included. */
+export function runsOf(ks: number[]): [first: number, last: number][] {
+  const out: [number, number][] = [];
+  for (const k of ks) {
+    const last = out.at(-1);
+    if (last && k === last[1] + 1) last[1] = k;
+    else out.push([k, k]);
+  }
+  return out;
+}
+
+/** The frames numbered `ks` (ascending), with those numbers counted over the whole file. */
+export function readPicked(info: VideoInfo, ks: number[], opts: PickOptions = {}): Frames {
+  const runs = runsOf(ks);
+  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
+  const renumber = `setpts=N/(${info.fpsText})/TB`;
+  const read = (start: number, filters: string[], limit: number) =>
+    readClip({ ...videoClip(info.path, start, undefined, info), filters }, { ...opts, limit });
+  const starts = seekStarts(info, runs);
+  if (starts) {
+    const parts = runs.map(([a, b], i) => read(starts[i]!, [renumber], b - a + 1));
+    const frames = parts.flatMap((part) => part.frames);
+    if (frames.length === ks.length) return { ...parts[0]!, frames };
+  }
+  const expr = sumOf(runs.map(([a, b]) => (a === b ? `eq(n\\,${a})` : `between(n\\,${a}\\,${b})`)));
+  return read(0, [`select=${expr}`, renumber], ks.length);
+}
+
+const WORTH_A_SEEK_S = 2;
+
+/** Where to seek so each run's first frame is the next one read; undefined where reading through is no slower. */
+export function seekStarts(info: VideoInfo, runs: [number, number][]): number[] | undefined {
+  const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
+  if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
+  const times = frameTimes(info.path);
+  if (!times || times.length !== info.frames) return undefined;
+  return runs.map(([k]) => (k === 0 ? 0 : (times[k - 1]! + times[k]!) / 2));
+}
+
+/** When each frame shows, in seconds after the file's start, read from its index without decoding a picture. */
+function frameTimes(path: string): number[] | undefined {
+  const out = execFileSync(
+    ffprobeBin(),
+    [
+      ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
+      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,flags:format=start_time"],
+      ...["-of", "json", "--", path],
+    ],
+    { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
   );
+  const read: {
+    packets?: { pts_time?: string; flags?: string }[];
+    format?: { start_time?: string };
+  } = JSON.parse(out.toString());
+  const start = Number(read.format?.start_time ?? 0) || 0;
+  const times = (read.packets ?? [])
+    .filter(({ flags }) => !flags?.includes("D"))
+    .map(({ pts_time }) => Number(pts_time) - start);
+  return times.some(Number.isNaN) ? undefined : times.sort((a, b) => a - b);
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */

@@ -16,6 +16,9 @@ import {
   unreadableFix,
   videoClip,
   writeImage,
+  readPicked,
+  runsOf,
+  seekStarts,
 } from "./media.js";
 
 const terms = (n: number) => Array.from({ length: n }, (_, i) => `eq(n\\,${i * 2})`);
@@ -67,6 +70,55 @@ describe.skipIf(!ffmpeg)("a select of many frames", () => {
 
 // A crop on yuv420p rounds an odd size or place down to even: a 33x33 box came back 32x32, so its bytes split into
 // 9.4 frames, and an odd place shifted the colour.
+describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
+  let dir: string;
+  const make = (name: string, ...args: string[]) =>
+    execFileSync("ffmpeg", ["-v", "error", "-y", ...args, join(dir, name)]);
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), "hf-picked-"));
+    const film = ["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=12", "-c:v", "libx264"];
+    make("even.mp4", ...film, "-bf", "3", "-g", "90");
+    const drop = "select='not(eq(mod(n,7),3))'";
+    make("uneven.mp4", ...film, "-vf", drop, "-fps_mode", "vfr", "-bf", "2", "-g", "120");
+    make("trimmed.mp4", "-ss", "1.37", "-i", join(dir, "even.mp4"), "-c", "copy");
+    make("late.mkv", "-i", join(dir, "even.mp4"), "-c", "copy", "-output_ts_offset", "2.5");
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  it.each(["even.mp4", "uneven.mp4", "trimmed.mp4", "late.mkv"])(
+    "%s: seeking gives the same frames as reading it all",
+    (name) => {
+      const path = join(dir, name);
+      const passthrough = ["-i", path, "-fps_mode", "passthrough"];
+      const raw = execFileSync(
+        "ffmpeg",
+        ["-v", "error", ...passthrough, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+        { maxBuffer: 2 ** 26 },
+      );
+      const size = 160 * 90 * 3;
+      const last = raw.length / size - 1;
+      const info = { ...probeVideo(path), frames: last + 1 };
+      // Apart from the others: a seek past the last frame reads it all, which would hide a wrong seek.
+      const run = Array.from({ length: 8 }, (_, i) => 100 + i);
+      for (const ks of [[0, ...run, 250], [last]]) {
+        expect(seekStarts(info, runsOf(ks))).toHaveLength(runsOf(ks).length);
+        const { frames } = readPicked(info, ks);
+        expect(frames).toHaveLength(ks.length);
+        ks.forEach((k, i) => {
+          const whole = raw.subarray(k * size, (k + 1) * size);
+          expect(Buffer.compare(Buffer.from(frames[i]!), whole), `frame ${k}`).toBe(0);
+        });
+      }
+    },
+  );
+
+  it("reads through when the frames are close together, and when the index and the count differ", () => {
+    const info = probeVideo(join(dir, "even.mp4"));
+    expect(seekStarts(info, runsOf([0, 10, 20]))).toBeUndefined();
+    expect(seekStarts({ ...info, frames: info.frames + 1 }, runsOf([300]))).toBeUndefined();
+  });
+});
+
 describe.skipIf(!ffmpeg)("an odd box", () => {
   const dir = mkdtempSync(join(tmpdir(), "hf-crop-"));
   const path = join(dir, "clip.mp4");
