@@ -796,7 +796,7 @@ export function syncRuntimeMedia(params: {
           el.muted = true;
           mutedForVolume.add(el);
         }
-      } else if (!mutedElsewhere && mutedForVolume.delete(el)) el.muted = el.defaultMuted;
+      } else if (!mutedElsewhere && mutedForVolume.delete(el)) el.muted = false;
       // Ensure full preload for every active media element. Streaming
       // formats (MP3) may arrive with preload="metadata", which only
       // buffers the first few seconds and causes seeks to silently fail

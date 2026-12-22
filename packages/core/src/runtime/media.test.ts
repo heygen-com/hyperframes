@@ -1912,6 +1912,16 @@ describe("syncRuntimeMedia", () => {
       expect(clip.el.muted).toBe(false);
     });
 
+    it("sounds again when a script had unmuted a clip its author wrote as muted", () => {
+      const clip = lockedClip({ volume: 0 });
+      clip.el.defaultMuted = true;
+      clip.el.muted = false;
+      tick(clip);
+      clip.volume = 1;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
+    });
+
     it("does not mute for a fade or an envelope that starts at 0", () => {
       const fading = lockedClip({ fades: { fadeIn: 2, fadeOut: 0 } });
       tick(fading, { timeSeconds: 0 });
