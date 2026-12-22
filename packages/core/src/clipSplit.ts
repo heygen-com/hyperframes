@@ -428,10 +428,19 @@ function continuePlayback(
   copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
 }
 
+function aScriptMaySetVolume(document: Document): boolean {
+  let may = false;
+  walkCompositionDescendants(document, (node) => {
+    if (node.tagName.toLowerCase() !== "script") return;
+    const src = node.getAttribute("src");
+    may ||= /volume/i.test(node.textContent ?? "") || (!!src && !/^(https?:)?\/\//i.test(src));
+  });
+  return may;
+}
+
 /** False where a lane would replace another: the clip's own, unreadable text, or a volume a script sets. */
 function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
-  const scripts = Array.from(el.ownerDocument.querySelectorAll("script"));
-  if (scripts.some((script) => /volume/i.test(script.textContent ?? ""))) return false;
+  if (aScriptMaySetVolume(el.ownerDocument)) return false;
   const written = el.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
   try {
     const { lanes } = written ? parseAutomation(written) : { lanes: [] };

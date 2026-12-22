@@ -227,16 +227,24 @@ describe("splitting a clip with automation", () => {
       expect(levelAt(right, t - 3)).toBeCloseTo(fadeGain(t, 10, fades), 3);
   });
 
-  it("adds no volume lane where a script changes the volume, which the lane would replace", () => {
-    split(
-      stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="3"></audio>
-<script>const tl = gsap.timeline(); tl.to("#v", { volume: 0.2, duration: 1 }, 6);</script>`),
-      "hf-v",
-      1,
-    );
-    expect(doc.getElementById("v-split")!.hasAttribute("data-automation")).toBe(false);
-    expect(levelAt(doc.getElementById("v-split")!, 0)).toBe(1);
-  });
+  const ducked = `<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="3"></audio>
+<script>const tl = gsap.timeline(); tl.to("#v", { volume: 0.2, duration: 1 }, 6);</script>`;
+  const scene = (body: string) => `<div data-composition-id="s" data-duration="10">${body}</div>`;
+
+  it.each([
+    ["a script", stage(ducked)],
+    ["a script in a template", `<template>${scene(ducked)}</template>`],
+    ["a script file", stage(`${ducked.split("<script>")[0]}<script src="film.js"></script>`)],
+  ])(
+    "adds no volume lane where %s may change the volume, which the lane would replace",
+    (_, page) => {
+      split(page, "hf-v", 1);
+      const all = [doc, ...doc.querySelectorAll("template")];
+      const right = all.map((root) => root.querySelector("#v-split")).find(Boolean)!;
+      expect(right.hasAttribute("data-automation")).toBe(false);
+      expect(levelAt(right, 0)).toBe(1);
+    },
+  );
 
   it("keeps a fade as written when the cut is exactly at its end", () => {
     split(
