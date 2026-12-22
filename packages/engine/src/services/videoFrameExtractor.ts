@@ -1686,8 +1686,7 @@ async function extractVideoFramesRangeUnredacted(
       framesReported += progress.done ?? 0;
       options.onProgress?.(progress);
     });
-  // Frames of a failed run were reported as done, and the next run writes them again.
-  const planThemAgain = () => {
+  const planFailedRunsFramesAgain = () => {
     options.onProgress?.({ planned: framesReported });
     framesReported = 0;
   };
@@ -1746,14 +1745,14 @@ async function extractVideoFramesRangeUnredacted(
     !DISK_FULL.test(processResult.stderr);
   const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
   if (ffmpegExitedFailing() && hwaccelWasOptional) {
-    planThemAgain();
+    planFailedRunsFramesAgain();
     processResult = await extract([]);
   }
   // Short of memory, ffmpeg fails on a sound file in many ways, so any failure gets one try with the least of it.
   // A tail probe that fails is answered by a full read already.
   if (ffmpegExitedFailing() && !options.tailProbe && !SEEK_INDEX_MISSING.test(processResult.stderr))
     processResult = await aloneInExtraction(() => {
-      planThemAgain();
+      planFailedRunsFramesAgain();
       return extract(
         keepsHdrForChrome && optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
         true,
