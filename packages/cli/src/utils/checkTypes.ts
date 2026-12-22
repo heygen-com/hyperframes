@@ -317,6 +317,7 @@ export interface CheckAuditDriver {
    * motion-signature.browser.js (shared with motion-sample's liveness). Legacy name kept. */
   collectLayoutGeometry(): Promise<string>;
   captureFrame(scope?: string): Promise<string>;
+  restoredFrame?(time: number): Promise<string | undefined>;
   framesDiffer(first: string, second: string): Promise<boolean>;
   collectSeekClock(): Promise<SeekClock[]>;
   readSceneStarts?(visitUnseen: boolean): Promise<PageSceneStarts>;
@@ -346,8 +347,13 @@ export interface CheckAuditDriver {
   /** Craft section: text, stillness and paint at the current seek. A driver without it skips the section. */
   collectCraftFrame?(time: number): Promise<CraftFrame>;
   collectCraftFilm?(): Promise<CraftFilm>;
-  stageIsEmpty?(captureOnceColourIsRead: () => Promise<string>): Promise<boolean>;
+  stageLook?(
+    captureOnceColourIsRead: () => Promise<string>,
+    onlyStage?: boolean,
+  ): Promise<StageLook>;
 }
+
+export type StageLook = "stage" | "plain" | "content";
 
 export interface CheckScreenshot {
   time: number;

@@ -1,3 +1,4 @@
+import { compareFiles } from "../fileId.js";
 /**
  * Folders and appends for figma's project writes that never follow a link out
  * of the project. Whole-file rewrites use `replaceFileAtomically`, whose rename
@@ -78,14 +79,13 @@ export function appendWithoutFollowing(path: string, text: string): void {
     throw error;
   }
   try {
-    const opened = fstatSync(fd);
-    const named = lstatSync(path);
+    const opened = fstatSync(fd, { bigint: true });
+    const named = lstatSync(path, { bigint: true });
     const samePlainFile =
       opened.isFile() &&
       named.isFile() &&
-      opened.nlink === 1 &&
-      named.ino === opened.ino &&
-      named.dev === opened.dev;
+      opened.nlink === 1n &&
+      compareFiles(named, opened) !== "different";
     if (!samePlainFile) throw notPlainFile(path);
     writeSync(fd, text);
   } finally {

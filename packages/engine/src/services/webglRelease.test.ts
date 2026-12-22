@@ -153,7 +153,13 @@ describe("capturing a frame", () => {
       const capture = await createCaptureSession(
         "http://localhost:0",
         dir,
-        { width: 320, height: 180, fps: { num: 30, den: 1 }, format: "jpeg" },
+        {
+          width: 320,
+          height: 180,
+          fps: { num: 30, den: 1 },
+          format: "jpeg",
+          requiresWebGpu: false,
+        },
         null,
         { forceScreenshot: true },
       );

@@ -893,8 +893,16 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
 
     player._observeDynamicMedia?.(fakeDoc);
 
-    expect(observeSpy).toHaveBeenCalledTimes(2);
-    const observedTargets = observeSpy.mock.calls.map((call) => call[0]);
+    expect(observeSpy).toHaveBeenCalledTimes(3);
+    expect(observeSpy).toHaveBeenCalledWith(fakeDoc.documentElement, {
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-hidden", "data-audio-group"],
+    });
+    const mediaCalls = observeSpy.mock.calls.filter(
+      ([target]) => target !== fakeDoc.documentElement,
+    );
+    const observedTargets = mediaCalls.map((call) => call[0]);
     expect(observedTargets.map((t) => (t as Element).getAttribute("data-composition-id"))).toEqual([
       "root-a",
       "root-b",
@@ -904,7 +912,7 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
     // inside the host (e.g. wrapper div around the `<audio>`).
     // Attribute observation on "preload" and "src" is required so the player creates
     // parent proxies when the preloader promotes a clip, and follows a re-pointed one.
-    for (const call of observeSpy.mock.calls) {
+    for (const call of mediaCalls) {
       expect(call[1]).toEqual({
         childList: true,
         subtree: true,
@@ -928,8 +936,11 @@ describe("HyperframesPlayer media MutationObserver scoping", () => {
 
     player._observeDynamicMedia?.(fakeDoc);
 
-    expect(observeSpy).toHaveBeenCalledTimes(1);
-    expect(observeSpy.mock.calls[0]?.[0]).toBe(fakeDoc.body);
+    expect(observeSpy).toHaveBeenCalledTimes(2);
+    expect(observeSpy).toHaveBeenCalledWith(
+      fakeDoc.body,
+      expect.objectContaining({ childList: true }),
+    );
   });
 });
 
@@ -4340,8 +4351,8 @@ describe("HyperframesPlayer retained runtime data", () => {
     expect(player.iframeElement.sandbox.contains("allow-top-navigation")).toBe(false);
   });
 
-  it("sends its host page's URL only to a composition on the same origin", () => {
-    expect(player.iframeElement.referrerPolicy).toBe("same-origin");
+  it("sends a composition only its host page's origin, never the page's path or query", () => {
+    expect(player.iframeElement.referrerPolicy).toBe("strict-origin");
   });
 
   it("supports an opaque-origin sandbox for hosts that do not need direct iframe DOM access", () => {

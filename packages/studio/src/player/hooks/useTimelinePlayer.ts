@@ -6,6 +6,7 @@ import { useTimelineSyncCallbacks } from "./useTimelineSyncCallbacks";
 import { useShadowPreviewReload } from "./useShadowPreviewReload";
 import { resolveFramePlaybackAdapter } from "./playbackAdapterResolution";
 import { subscribePreviewFrame, transportAdapter } from "../store/previewFrameStore";
+import type { PreviewErrorOrigin } from "../lib/bridgePlayback";
 import { clampToDuration } from "../lib/time";
 import { useTimelinePlayerLoop } from "./useTimelinePlayerLoop";
 import { logReload } from "../../utils/reloadDebug";
@@ -51,7 +52,7 @@ export interface UseTimelinePlayerOptions {
   /** Runs right after a reloaded preview becomes the live iframe. */
   onShadowPromoted?: () => void;
   /** A reload was abandoned (cause in the message); the previous preview is still showing. */
-  onPreviewReloadFailed?: (message: string) => void;
+  onPreviewReloadFailed?: (message: string, errorFrom: PreviewErrorOrigin | null) => void;
   holdPreviewStill?: (live: HTMLIFrameElement) => Promise<(() => void) | null>;
   beforePreviewShown?: (shadow: HTMLIFrameElement) => Promise<void> | void;
 }

@@ -1,5 +1,7 @@
 import {
   mkdtempSync,
+  renameSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -521,3 +523,28 @@ it("records each successful render without replacing revision or artifact state"
   expect(state.revisions).toEqual(before.revisions);
   expect(state.checks).toEqual(before.checks);
 });
+
+it("saves again when the project moved away during the previous save and came back", async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), "hf-save-move-"));
+  cleanups.push(async () => rmSync(projectDir, { recursive: true, force: true }));
+  const out = join(projectDir, "out.mp4");
+  writeFileSync(out, "video");
+  const away = projectDir + "-away";
+  const replace = atomicFile.replaceFileAtomicallyAsync;
+  let writes = 0;
+  const move = vi
+    .spyOn(atomicFile, "replaceFileAtomicallyAsync")
+    .mockImplementation(async (path, ...rest) => {
+      const result = await replace(path, ...rest);
+      if (path.endsWith("video-state.json") && ++writes === 2) renameSync(projectDir, away);
+      return result;
+    });
+  try {
+    await recordRenderSuccess(projectDir, out);
+  } finally {
+    move.mockRestore();
+    if (existsSync(away)) renameSync(away, projectDir);
+  }
+  expect(writes).toBe(2);
+  await expect(recordRenderSuccess(projectDir, out)).resolves.toHaveProperty("id");
+}, 10_000);

@@ -245,7 +245,10 @@ export default defineCommand({
           postNavigationBudgetMs: captureBudgetMs,
           captureDeadlineMs: parseCaptureDeadline(process.env.HYPERFRAMES_CAPTURE_DEADLINE_MS),
           json: isJson,
-          ...(shouldEmitCapturePhases(isJson) ? { onPhase: emitCapturePhase } : {}),
+          onPhase(event) {
+            if (event.reason === "non-html" || shouldEmitCapturePhases(isJson))
+              emitCapturePhase(event);
+          },
         },
         isJson
           ? undefined

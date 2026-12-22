@@ -3,6 +3,7 @@
 // This branch only repointed the scaffolded npm scripts; the refactor is its
 // own task.
 // fallow-ignore-file complexity
+import { fileId } from "@hyperframes/core/file-id";
 import { failCommand, finishCommand, failUsage } from "../utils/commandResult.js";
 import { printFailureLine } from "../utils/jsonError.js";
 import { playlistLeavingItsFolder } from "../utils/playlistInput.js";
@@ -336,8 +337,7 @@ const MEDIA_THE_SCAFFOLD_NEVER_WRITES =
 
 function fileOnDisk(path: string): string | undefined {
   try {
-    const { dev, ino } = statSync(path);
-    return `${dev}:${ino}`;
+    return fileId(statSync(path, { bigint: true })) ?? undefined;
   } catch {
     return undefined;
   }
@@ -347,12 +347,13 @@ function holdsFilesBesideProjectConfigOrSources(
   dir: string,
   sources: (string | undefined)[] = [],
 ): boolean {
-  const kept = new Set(
-    sources.flatMap((s) => (s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s) ? [fileOnDisk(s)] : [])),
-  );
-  kept.delete(undefined);
+  const media = sources.filter((s): s is string => !!s && MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(s));
+  const keptPaths = new Set(media.map((s) => resolve(s)));
+  const keptFiles = new Set(media.map(fileOnDisk));
+  keptFiles.delete(undefined);
   const isKeptSource = (name: string) =>
-    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) && kept.has(fileOnDisk(resolve(dir, name)));
+    MEDIA_THE_SCAFFOLD_NEVER_WRITES.test(name) &&
+    (keptPaths.has(resolve(dir, name)) || keptFiles.has(fileOnDisk(resolve(dir, name))));
   return (
     existsSync(dir) &&
     readdirSync(dir).some((name) => name !== "hyperframes.json" && !isKeptSource(name))

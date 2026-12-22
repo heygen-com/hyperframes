@@ -70,7 +70,7 @@ export default defineCommand({
     "background-output": {
       type: "string",
       description:
-        "Optional second output path for the inverse-alpha background plate (subject region transparent, original surroundings opaque). Hole-cut, not inpainted — composite something underneath to fill the hole. Must be .webm or .mov; not allowed for image inputs.",
+        "Optional second output path for the inverse-alpha background plate (subject region transparent, original surroundings opaque). Hole-cut, not inpainted — composite something underneath to fill the hole. Use .png for images and .webm or .mov for video.",
       alias: "b",
     },
     device: {

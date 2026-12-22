@@ -23,6 +23,7 @@ import { lstat, open, readFile, readlink, stat, type FileHandle } from "node:fs/
 import { resolve, dirname, join } from "node:path";
 import type { StudioApiAdapter } from "../types.js";
 import { isAudioFile } from "../helpers/mime.js";
+import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
@@ -101,7 +102,6 @@ import {
   dedupePositionWritesInScript,
   syncPositionHoldsBeforeKeyframes,
   trimTrailingKeyframeSpans,
-  clipQueryRoot,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import {
   removeElementFromHtml,
@@ -822,30 +822,46 @@ function updateReferences(
 
 const escapeScriptEndTags = (code: string) => code.replace(/<\/(script)/gi, "<\\/$1");
 
+interface GsapScriptBlock {
+  script: Element;
+  scriptText: string;
+  document: Document;
+  root: ParentNode;
+  replaceScript: (newText: string) => string;
+}
+
 /**
  * Mint the HTML's ids (so a tween saved on a served id writes that id too), parse it with
  * linkedom, locate the inline `<script>` holding GSAP timeline code, and return its text and
  * a function that replaces that script block and serialises back to HTML.
  */
-function extractGsapScriptBlock(html: string): {
-  scriptText: string;
-  document: Document;
-  root: ParentNode;
-  replaceScript: (newText: string) => string;
-} | null {
+function extractGsapScriptBlock(html: string): GsapScriptBlock | null {
   const { document } = parseHTML(ensureHfIds(html));
-  const scripts = [
-    ...document.querySelectorAll("script:not([src])"),
-    ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
-      Array.from(tmpl.querySelectorAll("script:not([src])")),
-    ),
-  ];
-  const script = findTimelineScript(scripts);
-  if (!script) return null;
+  const script = findTimelineScript(inlineScripts(document));
+  return script && scriptBlockOf(script);
+}
+
+const inlineScripts = (document: Document): Element[] => [
+  ...document.querySelectorAll("script:not([src])"),
+  ...Array.from(document.querySelectorAll("template")).flatMap((tmpl) =>
+    Array.from(tmpl.querySelectorAll("script:not([src])")),
+  ),
+];
+
+function timelineBlocks(first: GsapScriptBlock): GsapScriptBlock[] {
+  const others = inlineScripts(first.document).filter(
+    (script) => script !== first.script && findTimelineScript([script]),
+  );
+  return [first, ...others.map(scriptBlockOf)];
+}
+
+function scriptBlockOf(script: Element): GsapScriptBlock {
+  const document = script.ownerDocument;
   return {
+    script,
     scriptText: script.textContent || "",
     document,
-    root: clipQueryRoot(script),
+    root: scriptQueryRoot(script),
     replaceScript(newText: string): string {
       script.textContent = escapeScriptEndTags(newText);
       return document.toString();
@@ -1308,6 +1324,7 @@ export type GsapMutationRequest =
   | {
       type: "shift-positions";
       targetSelector: string;
+      hfId?: string;
       delta: number;
     }
   | {
@@ -1320,6 +1337,7 @@ export type GsapMutationRequest =
   | {
       type: "scale-positions";
       targetSelector: string;
+      hfId?: string;
       oldStart: number;
       oldDuration: number;
       newStart: number;
@@ -1401,7 +1419,7 @@ const HOLD_SYNC_MUTATION_TYPES = new Set<string>([
 
 async function executeGsapMutation(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
   writer: "recast" | "acorn",
 ): Promise<GsapMutationResult | Response> {
@@ -1450,7 +1468,7 @@ async function prepareGsapMutationScript(
   | {
       html: string;
       beforeHtml: string;
-      block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>;
+      block: GsapScriptBlock;
     }
 > {
   const beforeHtml = readFileSync(res.absPath, "utf-8");
@@ -1500,18 +1518,6 @@ async function prepareGsapMutationScript(
 
 type RetimeSlot = ClipTweenRetime | "no-op";
 
-function retimeRuns(mutations: readonly GsapMutationRequest[]): Map<number, RetimeSlot[]> {
-  const runs = new Map<number, RetimeSlot[]>();
-  let start = -1;
-  mutations.forEach((mutation, index) => {
-    const retime = clipRetimeOf(mutation);
-    if (!retime) return void (start = -1);
-    if (start < 0) runs.set((start = index), []);
-    runs.get(start)!.push(retime);
-  });
-  return runs;
-}
-
 // The one owner of the clip-retime no-op rules; a no-op keeps its slot so flags line up.
 function clipRetimeOf(mutation: GsapMutationRequest): RetimeSlot | null {
   if (mutation.type === "shift-positions") {
@@ -1538,6 +1544,28 @@ function retimeRun(script: string, run: readonly RetimeSlot[], root: ParentNode 
   return { script: synced, changed: synced === script ? changed.map(() => false) : changed };
 }
 
+type RetimeRequest = Extract<GsapMutationRequest, { type: "shift-positions" | "scale-positions" }>;
+const isRetime = (mutation: GsapMutationRequest | undefined): mutation is RetimeRequest =>
+  mutation?.type === "shift-positions" || mutation?.type === "scale-positions";
+
+function retimeBlocks(
+  blocks: readonly GsapScriptBlock[],
+  run: readonly RetimeRequest[],
+  seenBy: ReturnType<typeof clipRetimesByScript>,
+): boolean[] {
+  const changed = run.map(() => false);
+  for (const block of blocks) {
+    const slots = run.map((request): RetimeSlot => {
+      const seen = seenBy(request, block.script);
+      return (seen && clipRetimeOf(seen)) ?? "no-op";
+    });
+    const retimed = retimeRun(block.scriptText, slots, block.root);
+    block.scriptText = retimed.script;
+    retimed.changed.forEach((hit, i) => (changed[i] ||= hit));
+  }
+  return changed;
+}
+
 async function applyGsapMutations(
   c: RouteContext,
   res: ResolvedGsapFile,
@@ -1547,10 +1575,12 @@ async function applyGsapMutations(
   if (!firstMutation) return c.json({ error: "mutations array required" }, 400);
   const prepared = await prepareGsapMutationScript(c, res, firstMutation);
   if (prepared instanceof Response) return prepared;
-  const { html, beforeHtml, block } = prepared;
+  const { html, beforeHtml, block: firstBlock } = prepared;
   let lengthIsAuthored: boolean | undefined;
 
-  const initialScript = block.scriptText;
+  const blocks = mutations.some(isRetime) ? timelineBlocks(firstBlock) : [firstBlock];
+  const seenBy = clipRetimesByScript(firstBlock.document);
+  const initialScripts = blocks.map(({ scriptText }) => scriptText);
   const skippedSelectors = new Set<string>();
   const respond = (data: unknown, status?: number) =>
     status ? c.json(data, status) : c.json(data);
@@ -1564,38 +1594,45 @@ async function applyGsapMutations(
   }
 
   const mutationChanges: boolean[] = [];
-  const retimes = writer === "acorn" ? retimeRuns(mutations) : new Map<number, RetimeSlot[]>();
   for (let index = 0; index < mutations.length; index++) {
-    const run = retimes.get(index);
-    if (run) {
-      const retimed = retimeRun(block.scriptText, run, block.root);
-      mutationChanges.push(...retimed.changed);
-      block.scriptText = retimed.script;
+    let end = index;
+    while (writer === "acorn" && isRetime(mutations[end])) end++;
+    const run = mutations.slice(index, end).filter(isRetime);
+    if (run.length > 0) {
+      mutationChanges.push(...retimeBlocks(blocks, run, seenBy));
       index += run.length - 1;
       continue;
     }
-    const mutation = mutations[index]!;
-    const previousScript = block.scriptText;
-    const result = await executeGsapMutation(mutation, block, respond, writer);
-    if (result instanceof Response) return result;
-    let newScript = typeof result === "string" ? result : result.script;
-    if (typeof result !== "string") {
-      for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
+    const asked = mutations[index]!;
+    let mutationChanged = false;
+    for (const block of isRetime(asked) ? blocks : [firstBlock]) {
+      const mutation = isRetime(asked) ? seenBy(asked, block.script) : asked;
+      if (!mutation) continue;
+      const previousScript = block.scriptText;
+      const result = await executeGsapMutation(mutation, block, respond, writer);
+      if (result instanceof Response) return result;
+      let newScript = typeof result === "string" ? result : result.script;
+      if (typeof result !== "string") {
+        for (const selector of result.skippedSelectors) skippedSelectors.add(selector);
+      }
+      if (HOLD_SYNC_MUTATION_TYPES.has(mutation.type)) {
+        lengthIsAuthored ??= !lengthIsTimeline(res.project.dir, res.filePath);
+        if (lengthIsAuthored) newScript = trimTrailingKeyframeSpans(previousScript, newScript);
+        newScript =
+          writer === "acorn"
+            ? syncPositionHoldsBeforeKeyframes(newScript, previousScript)
+            : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(newScript, previousScript);
+      }
+      mutationChanged ||= newScript !== previousScript;
+      block.scriptText = newScript;
     }
-    if (HOLD_SYNC_MUTATION_TYPES.has(mutation.type)) {
-      lengthIsAuthored ??= !lengthIsTimeline(res.project.dir, res.filePath);
-      if (lengthIsAuthored) newScript = trimTrailingKeyframeSpans(previousScript, newScript);
-      newScript =
-        writer === "acorn"
-          ? syncPositionHoldsBeforeKeyframes(newScript, previousScript)
-          : (await loadGsapParser()).syncPositionHoldsBeforeKeyframes(newScript, previousScript);
-    }
-    mutationChanges.push(newScript !== previousScript);
-    block.scriptText = newScript;
+    mutationChanges.push(mutationChanged);
   }
 
-  const changed = block.scriptText !== initialScript;
-  const newHtml = changed ? block.replaceScript(block.scriptText) : html;
+  const changedBlocks = blocks.filter(({ scriptText }, i) => scriptText !== initialScripts[i]);
+  const changed = changedBlocks.length > 0;
+  const newHtml = changedBlocks.reduce((_, b) => b.replaceScript(b.scriptText), html);
+  const shownScript = (changedBlocks[0] ?? firstBlock).scriptText;
   let backupPath: string | null = null;
   // Parsing can await lazy imports. Revalidate before EVERY successful response,
   // including semantic no-ops: a stale no-op response would otherwise claim
@@ -1621,10 +1658,11 @@ async function applyGsapMutations(
     changed,
     mutated: changed,
     mutationChanges,
-    parsed: parseGsapScriptAcorn(block.scriptText),
+    parsed: parseGsapScriptAcorn(shownScript),
     before: beforeHtml,
     after: newHtml,
-    scriptText: block.scriptText,
+    // The preview swaps in one script; without one it loads the whole file.
+    scriptText: changedBlocks.length > 1 ? null : shownScript,
     path: res.filePath,
     version: fileContentVersion(newHtml),
     backupPath,
@@ -1636,7 +1674,7 @@ async function applyGsapMutations(
 
 function executeGsapMutationAcorn(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
 ): GsapMutationResult | Response {
   function requireAnimation(
@@ -1944,7 +1982,7 @@ function executeGsapMutationAcorn(
 
 async function executeGsapMutationRecast(
   body: GsapMutationRequest,
-  block: NonNullable<ReturnType<typeof extractGsapScriptBlock>>,
+  block: GsapScriptBlock,
   respond: (data: unknown, status?: number) => Response,
 ): Promise<GsapMutationResult | Response> {
   const parser = await loadGsapParser();

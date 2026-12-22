@@ -7,7 +7,27 @@ export function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   const kb = Math.round((bytes / 1024) * 10) / 10;
   if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  const mb = Math.round((bytes / 1024 ** 2) * 10) / 10;
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+export function formatSizeOverLimit(
+  sizeBytes: number,
+  limitBytes: number,
+): { size: string; limit: string } {
+  const size = formatBytes(sizeBytes);
+  const limit = formatBytes(limitBytes);
+  if (size !== limit) return { size, limit };
+  const sizeMB = (sizeBytes / 1024 ** 2).toFixed(1);
+  const limitMB = (limitBytes / 1024 ** 2).toFixed(1);
+  if (sizeMB !== limitMB) return { size: `${sizeMB} MB`, limit: `${limitMB} MB` };
+  return { size: `${sizeBytes} B`, limit: `${limitBytes} B` };
+}
+
+export function formatGigabytes(bytes: number, round: "up" | "down"): string {
+  const tenths = Math[round === "up" ? "ceil" : "floor"]((bytes / 2 ** 30) * 10);
+  return `${(tenths / 10).toFixed(1)} GB`;
 }
 
 export function formatDuration(ms: number): string {

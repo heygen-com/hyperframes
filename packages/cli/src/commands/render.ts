@@ -617,7 +617,7 @@ export interface RenderOptions {
   includeOutsideScripts?: boolean;
   /**
    * True brings in no file from outside the project folder (--refuse-outside-files). False means
-   * the caller already applied the received-files rule and it allows them. Absent, the render applies it.
+   * the caller already applied the outside-files rule and it allows them. Absent, the render applies it.
    */
   refuseOutsideFiles?: boolean;
   browserPath?: string;

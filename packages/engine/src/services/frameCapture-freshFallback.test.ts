@@ -59,6 +59,7 @@ async function session() {
       height: 1080,
       fps: { num: 30, den: 1 },
       format: "jpeg",
+      requiresWebGpu: false,
     },
     null,
     { forceScreenshot: true },

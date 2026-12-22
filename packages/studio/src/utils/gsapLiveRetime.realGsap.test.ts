@@ -471,6 +471,16 @@ it("moves the live tweens beside a helper-built tween in a reformatted copy of t
   expect(reloadPreview).not.toHaveBeenCalled();
 });
 
+it("moves a helper-built tween when the edit rewrites the time at its call", () => {
+  const helper = "function pop(sel, at) { tl.to(sel, { x: 5, duration: 1 }, at); }";
+  const before = script('tl.to("#a", { x: 1, duration: 1 }, 0);', helper, 'pop("#b", 2);');
+  const after = script('tl.to("#a", { x: 1, duration: 1 }, 0);', helper, 'pop("#b", 4);');
+  const plan = planLiveRetime(before, after);
+  expect(plan.kind === "retime" && plan.tweens.filter((tween) => tween.moved)).toMatchObject([
+    { selector: "#b", wasStart: 2, start: 4 },
+  ]);
+});
+
 it("moves the live tweens beside a multi-line value in a reformatted copy of the script", async () => {
   const raw = 'tl.to("#b", { x: [\n  1,\n  2,\n].length, duration: 1 }, 2);';
   const before = script('tl.to("#a", { y: 1, duration: 1 }, 0);', raw);
