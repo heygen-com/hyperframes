@@ -114,7 +114,7 @@ it.each([
   ["an empty title", `<title/>${PAINT}`],
   ["a comment that names a title", `<!-- <title> -->${PAINT}<title>x</title>`],
   ["a comment that holds --!>", `<!-- a --!> -->${PAINT}`],
-  ["a very long comment", `<!-- ${"<title ".repeat(40_000)} -->${PAINT}`],
+  ["a very long comment", `<!-- ${"<title ".repeat(80_000)} -->${PAINT}`],
 ])("judges a drawing with %s by its paint", (_name, inside) => {
   expect(classifySvgIcon(`<svg viewBox="0 0 10 10">${inside}</svg>`).shape).toBe("badge");
 });
