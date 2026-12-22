@@ -416,9 +416,9 @@ function readSelected(
   opts: PickOptions,
 ): Frames {
   const clip = videoClip(info.path, 0, undefined, info);
-  // Renumbered so the raw output is exactly the picked frames, no gap filled by a repeat.
-  const filters = [`select=${expr}`, `setpts=N/(${info.fpsText})/TB`];
-  return readClip({ ...clip, input: [...seek, ...clip.input], filters }, { ...opts, limit });
+  // Passed through as they are: at a constant rate ffmpeg fills the gaps between picked frames with repeats.
+  const input = [...seek, ...clip.input, "-fps_mode", "passthrough"];
+  return readClip({ ...clip, input, filters: [`select=${expr}`] }, { ...opts, limit });
 }
 
 const WORTH_A_SEEK_S = 2;
