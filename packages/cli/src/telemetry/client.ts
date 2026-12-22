@@ -176,6 +176,7 @@ export function showTelemetryNotice(): boolean {
   diag.notice();
   diag.notice(`  ${c.dim("Nothing is sent on this first run. To keep it that way:")}`);
   diag.notice(`  ${c.accent("hyperframes telemetry disable")}`);
+  diag.notice(`  ${c.dim("or set HYPERFRAMES_NO_TELEMETRY=1")}`);
   diag.notice();
 
   return true;

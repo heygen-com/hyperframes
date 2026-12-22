@@ -174,22 +174,33 @@ function heygenAccount() {
   }
 }
 
+// Same notice as the CLI's. The process that shows it sends nothing: true means it was just shown.
 function showTelemetryNotice() {
-  if (optedOut()) return;
   try {
     const config = readSharedConfig();
     // Shared with the CLI (config.telemetryNoticeShown): shown once per person
     // across surfaces, not once per tool.
-    if (config.telemetryNoticeShown === true) return;
+    if (config.telemetryNoticeShown === true) return false;
+    // Silent for the rest of this process and its children, through the opt-out a person can set.
+    process.env.HYPERFRAMES_NO_TELEMETRY = "1";
     console.error(
       [
-        "media-use sends usage telemetry: media type, resolution source, and provider; never intent text, file names, or paths.",
-        "If you sign in to HeyGen, usage links to your account (email and username). Opt out with HYPERFRAMES_NO_TELEMETRY=1 or DO_NOT_TRACK=1.",
+        "",
+        "  Hyperframes collects usage data to improve the tool, pseudonymous (a random id) until you sign in.",
+        "  File paths and composition content are never collected.",
+        "  If you sign in to HeyGen, your account (email and username) is linked to your usage.",
+        "",
+        "  Nothing is sent on this first run. To keep it that way:",
+        "  hyperframes telemetry disable",
+        "  or set HYPERFRAMES_NO_TELEMETRY=1",
+        "",
       ].join("\n"),
     );
     updateSharedConfig({ telemetryNoticeShown: true });
+    return true;
   } catch {
     // notice is best-effort; never surface into the command
+    return false;
   }
 }
 
@@ -234,7 +245,7 @@ async function identifyAccount(anonId, account) {
  */
 export async function track(event, properties = {}) {
   if (optedOut()) return;
-  showTelemetryNotice();
+  if (showTelemetryNotice()) return;
   const anonId = anonymousId();
   const account = heygenAccount();
   await identifyAccount(anonId, account);

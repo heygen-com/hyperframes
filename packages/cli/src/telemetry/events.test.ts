@@ -1331,6 +1331,15 @@ describe("trackFeedbackComment", () => {
     expect(name).toBe("cli_feedback_comment");
     expect(props).toEqual({ comment: "MISSING FEATURE: trim", feedback_id: "f1" });
   });
+
+  it("removes a local path from the typed text", () => {
+    trackEvent.mockClear();
+    trackFeedbackComment({ comment: "crashed on /Users/jane/clips/final.mp4 again" });
+
+    const [, props] = trackEvent.mock.calls[0] as [string, Record<string, unknown>];
+    expect(String(props.comment)).not.toContain("/Users/jane");
+    expect(String(props.comment)).toContain("crashed on");
+  });
 });
 
 describe("trackRenderFeedback", () => {
