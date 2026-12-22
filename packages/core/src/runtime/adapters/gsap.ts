@@ -512,8 +512,6 @@ function stepsAt(
   const { points } = placedLandingMarks(timeline, structure);
   const first = points[firstPointFrom(points, t - PLAYHEAD_FLOAT_NOISE)];
   if (!first || first.at > t + PLAYHEAD_FLOAT_NOISE) return [];
-  // Rewinding to a set followed by a simultaneous fromTo must leave the from
-  // value on screen. GSAP keeps that start step outside the timeline's children.
   const tweens = timeline.getChildren?.(true, true, false) ?? [];
   return (tweens as (GsapPlaced & GsapAnimation & GsapStep)[]).flatMap((tween) => {
     const at = startOnOwner(tween, structure.owner);
