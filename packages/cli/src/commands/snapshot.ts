@@ -1643,7 +1643,9 @@ async function captureSnapshotsFrom(
           writeCaptureFileSync(
             framePath,
             await atStep(`capturing the frame at ${time}s`, () =>
-              screenshotOnceMore(() => page.screenshot({ type: "png", omitBackground: true })),
+              screenshotOnceMore(() =>
+                page.screenshot({ type: "png", omitBackground: true, optimizeForSpeed: true }),
+              ),
             ),
           );
           if (elementsByPath) {
