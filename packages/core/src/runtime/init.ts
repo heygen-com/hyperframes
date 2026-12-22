@@ -3472,9 +3472,8 @@ export function initSandboxRuntimeModular(): void {
     for (const { stop } of pictures.values()) stop();
   });
   const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
-  // Safari downloads a clip to its end, long after it can play: until then it still takes the line from the next one.
-  const isPrefetched = (el: HTMLMediaElement) =>
-    el.readyState >= 3 && !(isWebKit() && el.networkState === 2);
+  const safariStillDownloads = (el: HTMLMediaElement) => isWebKit() && el.networkState === 2;
+  const isPrefetched = (el: HTMLMediaElement) => el.readyState >= 3 && !safariStillDownloads(el);
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
     return prefetching.delete(el);
@@ -3523,8 +3522,8 @@ export function initSandboxRuntimeModular(): void {
   const startPrefetch = (el: HTMLMediaElement) => {
     prefetchMedia(el);
     prepareInWindow(el);
-    // On Safari a place is held until the download ends: too long for a track's next clip, which may be far off.
-    if (prefetching.has(el) || isPrefetched(el) || (isWebKit() && isArmed(el))) return;
+    const mayBeFarOffAndHoldAPlaceForLong = isWebKit() && isArmed(el);
+    if (prefetching.has(el) || isPrefetched(el) || mayBeFarOffAndHoldAPlaceForLong) return;
     prefetching.add(el);
     for (const type of PREFETCH_SETTLED_EVENTS) el.addEventListener(type, onPrefetchSettled);
   };
