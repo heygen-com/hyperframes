@@ -328,6 +328,15 @@ it("a jump during the wait starts the 20 s again, and they still end", () => {
   expect(dripInto(film, 7)).toBe(false);
 });
 
+it("a clip is still waited for after a jump back out of its wait", () => {
+  const film = playPodcast(5, "video", "", 20);
+  film.playFor(5.5);
+  expect(dripInto(film, 3)).toBe(true);
+  window.__player!.seek(2);
+  expect(dripInto(film, 5)).toBe(true);
+  expect(window.__player!.getTime()).toBeCloseTo(5, 0);
+});
+
 it("a clip the film played on without is waited for again after a jump", () => {
   const film = playPodcast(0, "video", "", 30);
   expect(dripInto(film, 21)).toBe(false);

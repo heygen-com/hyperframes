@@ -6787,7 +6787,9 @@ export function initSandboxRuntimeModular(): void {
     waitedMs += Math.min(now - (waitCheckedAtMs ?? now), LONGEST_TICK_THAT_COUNTS_AS_WAITING_MS);
     waitCheckedAtMs = now;
     if (late.length > 0 && waitedMs <= LONGEST_WAIT_WHILE_DATA_DRIPS_IN_MS) return false;
-    for (const el of bufferingFor) if (!canResumeFrom(el)) playedOnWithout.set(el, el.currentSrc);
+    const gaveUp = (el: HTMLMediaElement) =>
+      late.includes(el) || (holdsWithoutData.get(el)?.gaveUp === true && !canResumeFrom(el));
+    for (const el of bufferingFor) if (gaveUp(el)) playedOnWithout.set(el, el.currentSrc);
     return true;
   };
 
