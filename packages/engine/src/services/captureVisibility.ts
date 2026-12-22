@@ -1,24 +1,35 @@
-type VisibilityStep = {
+type VisibilityTimeline = {
+  parent: VisibilityTimeline | null;
   startTime(): number;
+  timeScale(): number;
+  paused(): boolean;
+  repeat(): number;
+  time(): number;
+  getChildren(nested: boolean, tweens: boolean, timelines: boolean): VisibilityStep[];
+};
+
+type VisibilityStep = {
+  parent: VisibilityTimeline;
+  startTime(): number;
+  endTime(): number;
   duration(): number;
-  vars: { visibility?: unknown };
+  vars: { visibility?: unknown; autoAlpha?: unknown; clearProps?: unknown; runBackwards?: boolean };
   targets(): unknown[];
 };
 
 type CapturePage = {
   __player?: { getTime(): number };
-  __timelines?: Record<
-    string,
-    {
-      time(): number;
-      getChildren(nested: boolean, tweens: boolean, timelines: boolean): VisibilityStep[];
-    }
-  >;
+  __timelines?: Record<string, VisibilityTimeline>;
 };
+
+type ObserveCapture = (
+  ids: readonly string[],
+  isVisualAncestorHidden: (element: Element) => boolean,
+) => void;
 
 declare global {
   interface Window {
-    __hfObserveCapture?: (ids: readonly string[]) => void;
+    __hfObserveCapture?: ObserveCapture;
   }
 }
 
@@ -46,25 +57,61 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     );
   };
 
-  const scheduleFor = (timeline: NonNullable<CapturePage["__timelines"]>[string]) => {
+  const clearsVisibility = (props: unknown) =>
+    props === true ||
+    props === "all" ||
+    (typeof props === "string" && props.split(",").includes("visibility"));
+
+  const inSceneTime = (changes: Change[], step: VisibilityStep, scene: VisibilityTimeline) => {
+    for (
+      let parent: VisibilityTimeline | null = step.parent;
+      parent && parent !== scene;
+      parent = parent.parent
+    ) {
+      const start = parent.startTime();
+      const scale = parent.timeScale();
+      if (parent.paused() || parent.repeat() || scale <= 0) {
+        changes = [{ at: start, visible: false }];
+        continue;
+      }
+      for (const change of changes) change.at = start + change.at / scale;
+    }
+    for (const change of changes) change.at = Math.round(change.at * 1e7) / 1e7;
+    return changes;
+  };
+  const fadesToZero = (step: VisibilityStep) =>
+    step.vars.autoAlpha === 0 && !step.vars.runBackwards && step.duration() > 0;
+
+  const visibilityChanges = (step: VisibilityStep): Change[] => {
+    const { visibility, autoAlpha, clearProps } = step.vars;
+    const changes: Change[] = [];
+    if (visibility !== undefined || autoAlpha !== undefined) {
+      changes.push({
+        at: step.startTime(),
+        visible: autoAlpha === undefined && step.duration() === 0 && visibility === "visible",
+      });
+    }
+    if (fadesToZero(step) || clearsVisibility(clearProps)) {
+      changes.push({ at: step.endTime(), visible: false });
+    }
+    return changes;
+  };
+  const scheduleFor = (timeline: VisibilityTimeline) => {
     const cached = schedules.get(timeline);
     if (cached) return cached;
     const schedule = new Map<Element, Change[]>();
-    for (const step of timeline.getChildren(false, true, false)) {
-      const visibility = step.vars.visibility;
-      if (visibility === undefined) continue;
-      const change = {
-        at: step.startTime(),
-        visible: step.duration() === 0 && visibility === "visible",
-      };
+    for (const step of timeline.getChildren(true, true, false)) {
+      const local = visibilityChanges(step);
+      if (!local.length) continue;
+      const events = inSceneTime(local, step, timeline);
       for (const target of step.targets()) {
         if (!(target instanceof Element)) continue;
         const changes = schedule.get(target) ?? [];
-        changes.push(change);
+        changes.push(...events);
         schedule.set(target, changes);
       }
     }
-    for (const changes of schedule.values()) changes.reverse();
+    for (const changes of schedule.values()) changes.sort((a, b) => a.at - b.at).reverse();
     schedules.set(timeline, schedule);
     return schedule;
   };
@@ -94,6 +141,7 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     for (const [target, changes] of scheduleFor(timeline)) {
       if (remaining <= 0) break;
       if (!expectsVisible(changes, time) || !host.contains(target)) continue;
+      if (target.closest("[data-hidden],[data-hf-clip-hidden]")) continue;
       remaining--;
       if (getComputedStyle(target).visibility === "hidden") {
         record("hidden_target", index, target);
@@ -113,7 +161,7 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
       }
     }
   };
-  const inspect = (ids: readonly string[]) => {
+  const inspect: ObserveCapture = (ids, isVisualAncestorHidden) => {
     const hosts = new Map<Element, number>();
     ids.forEach((id, index) => {
       const video = window.__hfMediaEl?.(id) ?? document.getElementById(id);
@@ -121,7 +169,7 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
       const host = video.closest(hostSelector);
       if (!host || host.closest("[data-hidden]")) return;
       if (host.hasAttribute("data-hf-clip-hidden")) return record("hidden_host", index, host);
-      inspectImage(video, index);
+      if (!isVisualAncestorHidden(video)) inspectImage(video, index);
       if (!hosts.has(host)) hosts.set(host, index);
     });
     addTimedHosts(hosts);
@@ -129,10 +177,10 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     for (const [host, index] of hosts) inspectReveal(host, index);
   };
 
-  window.__hfObserveCapture = (ids) => {
+  window.__hfObserveCapture = (ids, isVisualAncestorHidden) => {
     if (count >= 16) return;
     try {
-      inspect(ids);
+      inspect(ids, isVisualAncestorHidden);
     } catch {
       record("observation_failed", -1, "page");
     }

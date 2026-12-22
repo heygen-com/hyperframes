@@ -914,8 +914,8 @@ async function injectResolvedVideoFramesBatch(
       // shorter than the host's authored data-duration, where the runtime
       // truncates visibility but the replacement <img> must hold its last
       // frame) — those must NOT be skipped here.
-      const ancestorHiddenCache = new Map<HTMLElement, boolean>();
-      const isVisualAncestorHidden = (el: HTMLElement): boolean => {
+      const ancestorHiddenCache = new Map<Element, boolean>();
+      const isVisualAncestorHidden = (el: Element): boolean => {
         const cached = ancestorHiddenCache.get(el);
         if (cached !== undefined) return cached;
         let hidden = false;
@@ -1107,7 +1107,7 @@ async function injectResolvedVideoFramesBatch(
         );
       }
       try {
-        if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds);
+        if (activeVideoIds) window.__hfObserveCapture?.(activeVideoIds, isVisualAncestorHidden);
       } catch {
         return injectedIds;
       }
