@@ -5,19 +5,21 @@ export function createTimelinePostWait(
   needsCopy: (video: HTMLVideoElement) => boolean,
   post: () => void,
 ) {
-  let pending: AbortController | undefined;
+  type Request = { controller: AbortController; phase: "waiting" | "scheduled" };
+  let pending: Request | undefined;
 
   const cancel = () => {
-    pending?.abort();
+    pending?.controller.abort();
     pending = undefined;
   };
 
-  const wait = async (request: AbortController) => {
-    await seekCompletionsSettled(needsCopy, request.signal);
-    if (request.signal.aborted) return;
+  const wait = async (request: Request) => {
+    await seekCompletionsSettled(needsCopy, request.controller.signal);
+    if (request.controller.signal.aborted) return;
+    request.phase = "scheduled";
     window.requestAnimationFrame(() =>
       wallSetTimeout(() => {
-        if (request.signal.aborted) return;
+        if (request.controller.signal.aborted) return;
         pending = undefined;
         post();
       }),
@@ -25,7 +27,7 @@ export function createTimelinePostWait(
   };
 
   const schedule = () => {
-    const request = new AbortController();
+    const request: Request = { controller: new AbortController(), phase: "waiting" };
     pending = request;
     queueMicrotask(() => void wait(request));
   };
@@ -33,7 +35,7 @@ export function createTimelinePostWait(
   return {
     cancel,
     refresh() {
-      if (!pending) return;
+      if (pending?.phase !== "waiting") return;
       cancel();
       schedule();
     },

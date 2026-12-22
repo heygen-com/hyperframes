@@ -2,22 +2,21 @@ import { afterEach, expect, it, vi } from "vitest";
 import { registerSeekCompletion, waitForSeekCompletion } from "./adapters/seek-dispatch";
 import { initSandboxRuntimeModular } from "./init";
 import { setProxyDisplayScale, swapToProxy } from "./mediaProxy";
+import * as proxyWait from "./proxyWait";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
 afterEach(() => {
   window.__hfRuntimeTeardown?.();
   vi.useRealTimers();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
   resetRuntimeFixtureDom();
 });
 
 async function preview(served = true) {
   resetRuntimeFixtureDom();
   vi.useFakeTimers();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("copy", { status: served ? 206 : 202 })),
+  vi.spyOn(proxyWait, "waitForServedProxy").mockImplementation(() =>
+    served ? Promise.resolve(true) : new Promise<boolean>(() => {}),
   );
   document.body.innerHTML =
     '<meta name="hyperframes-studio-preview"><div data-composition-id="main" data-root="true" data-duration="10"><video id="shot" src="/shot.mp4" preload="none" data-start="3" data-duration="1.5" data-playback-rate="2" muted></video></div>';
@@ -114,4 +113,68 @@ it("drops a removed copy from a waiting timeline without dropping the capture ba
   await vi.advanceTimersByTimeAsync(80);
   expect(timeline()).toHaveLength(1);
   await expect(waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
+});
+
+it("waits at the first snapped frame and leaves the clip at its snapped end", async () => {
+  const { video, timeline } = await preview(false);
+  video.dataset.start = "3.00001";
+  window.__player!.seek(3);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(video.style.visibility).toBe("visible");
+  expect(timeline()).toHaveLength(0);
+  window.__player!.seek(6);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(video.style.visibility).toBe("hidden");
+  expect(timeline()).toHaveLength(1);
+});
+
+it("releases at the exclusive snapped end", async () => {
+  const { video, timeline } = await preview(false);
+  video.dataset.duration = "3.00001";
+  window.__player!.seek(6);
+  await vi.advanceTimersByTimeAsync(80);
+  expect(video.style.visibility).toBe("hidden");
+  expect(timeline()).toHaveLength(1);
+});
+
+it("uses the authored end when a video is trimmed without a duration", async () => {
+  const { video, timeline } = await preview(false);
+  delete video.dataset.duration;
+  video.dataset.end = "4";
+  window.__player!.seek(4);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(video.style.visibility).toBe("hidden");
+  expect(timeline()).toHaveLength(1);
+});
+
+it("keeps a visible video with an unknown end waiting", async () => {
+  const { video, timeline } = await preview(false);
+  delete video.dataset.duration;
+  window.__player!.seek(4);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(timeline()).toHaveLength(0);
+});
+
+it("releases a copy inside an inactive timed ancestor", async () => {
+  const { video, timeline } = await preview(false);
+  const parent = document.createElement("div");
+  parent.dataset.start = "0";
+  parent.dataset.duration = "2";
+  video.replaceWith(parent);
+  parent.append(video);
+  window.__player!.seek(4);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(timeline()).toHaveLength(1);
+});
+
+it("publishes during continuous seeks away from a waiting copy", async () => {
+  const { timeline } = await preview(false);
+  window.__player!.seek(4);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(timeline()).toHaveLength(0);
+  for (let i = 0; i < 60; i++) {
+    window.__player!.seek(i / 30);
+    await vi.advanceTimersByTimeAsync(1);
+  }
+  expect(timeline()).toHaveLength(1);
 });

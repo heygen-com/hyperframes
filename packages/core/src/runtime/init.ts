@@ -64,7 +64,7 @@ import {
 import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
-import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
+import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
 import { freezesIfSoughtBeforeFirstPicture, isIOS, isWebKit, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
@@ -4326,15 +4326,14 @@ export function initSandboxRuntimeModular(): void {
   const needsCopy = (video: HTMLVideoElement) => {
     if (!video.isConnected) return false;
     return withTimingResolver(() => {
-      const clip = buildRuntimeMediaCache([video]).videoClips[0];
-      if (!clip) return true;
-      const duration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
+      if (!isTransportManagedMedia(video)) return true;
+      const visibleAt = timedVisibilityAt();
       return (
-        isClipVisibleAt(state.currentTime, clip.start, clip.end, duration) &&
+        visibleAt(video, state.currentTime) &&
         clipChainVisibleAt(
           video.parentElement,
           state.currentTime,
-          timedVisibilityAt(),
+          visibleAt,
           resolveRootCompositionElement(),
         )
       );
@@ -5498,7 +5497,7 @@ export function initSandboxRuntimeModular(): void {
           !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
           (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
-          isClipVisibleAt(time, clip.start, clip.end, duration) &&
+          isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
     });
