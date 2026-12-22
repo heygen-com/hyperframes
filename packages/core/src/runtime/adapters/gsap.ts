@@ -495,6 +495,7 @@ function placedLandingMarks(
   timeline: { getChildren?: RuntimeTimelineLike["getChildren"] },
   structure: GsapStructureKey,
 ): PlacedMarks {
+  if (!structure.version) return placeLandingMarks(timeline, structure);
   let placed = landingMarksCache.get(structure.owner);
   if (placed?.version !== structure.version) {
     placed = placeLandingMarks(timeline, structure);
@@ -508,15 +509,18 @@ function stepsAt(
   structure: GsapStructureKey,
   t: number,
 ): GsapStep[] {
-  const { points } = structure.version
-    ? placedLandingMarks(timeline, structure)
-    : placeLandingMarks(timeline, structure);
-  const steps: GsapStep[] = [];
-  for (let i = firstPointFrom(points, t - PLAYHEAD_FLOAT_NOISE); i < points.length; i++) {
-    if (points[i]!.at > t + PLAYHEAD_FLOAT_NOISE) break;
-    steps.push(points[i]!.mark as GsapStep);
-  }
-  return steps;
+  const { points } = placedLandingMarks(timeline, structure);
+  const first = points[firstPointFrom(points, t - PLAYHEAD_FLOAT_NOISE)];
+  if (!first || first.at > t + PLAYHEAD_FLOAT_NOISE) return [];
+  // Rewinding to a set followed by a simultaneous fromTo must leave the from
+  // value on screen. GSAP keeps that start step outside the timeline's children.
+  const tweens = timeline.getChildren?.(true, true, false) ?? [];
+  return (tweens as (GsapPlaced & GsapAnimation & GsapStep)[]).flatMap((tween) => {
+    const at = startOnOwner(tween, structure.owner);
+    if (at === null || Math.abs(at - t) > PLAYHEAD_FLOAT_NOISE) return [];
+    if (tween.totalDuration() === 0) return tween;
+    return tween.vars?.startAt && tween._startAt && playsForward(tween) ? tween._startAt : [];
+  });
 }
 
 export function holdLandingMarks(
@@ -626,10 +630,8 @@ type GsapAnimation = {
   totalDuration: () => number;
   paused: () => boolean;
   render: (totalTime: number, suppressEvents: boolean) => unknown;
-  vars?: { keyframes?: unknown; immediateRender?: unknown };
-  _startAt?:
-    | 0
-    | { render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown };
+  vars?: { keyframes?: unknown; immediateRender?: unknown; startAt?: unknown };
+  _startAt?: 0 | GsapStep;
   getChildren?: (nested: boolean, tweens: boolean, timelines: boolean) => unknown[];
   timeline?: Pick<GsapAnimation, "getChildren">;
 };
