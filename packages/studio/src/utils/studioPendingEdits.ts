@@ -132,6 +132,25 @@ export function beginStudioShownRestore(): () => void {
   return end;
 }
 
+const startingEdits = new Set<Promise<void>>();
+
+export function holdDrainsUntilEditStarts(): () => void {
+  let end = () => {};
+  const started = new Promise<void>((resolve) => (end = resolve));
+  startingEdits.add(started);
+  return () => {
+    startingEdits.delete(started);
+    end();
+  };
+}
+
+const drainsHeld = (onlyCurrent: boolean) =>
+  !onlyCurrent && editing === null && startingEdits.size > 0;
+
+async function heldEditsStarted(): Promise<void> {
+  while (startingEdits.size) await Promise.all(startingEdits);
+}
+
 export function isStudioEditSaving(): boolean {
   return pendingEdits.size > 0 || shownRestores.size > 0;
 }
@@ -373,6 +392,7 @@ export function settleOnDrain(settle: () => unknown): () => void {
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
+  if (drainsHeld(onlyCurrent)) await heldEditsStarted();
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const insideEdit = callersEdit !== null;

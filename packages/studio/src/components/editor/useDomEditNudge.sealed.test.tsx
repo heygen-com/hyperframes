@@ -192,6 +192,49 @@ it("lets another edit save while a sealed nudge waits on its frame, and drops th
   expect(commit).not.toHaveBeenCalled();
 });
 
+// fails without the fix: the flush dropped the keys, so an export or a log out right after a nudge lost it for good.
+it("a flush saves a sealed nudge still waiting on its frame, keys pressed meanwhile included", async () => {
+  const answer = heldReads();
+  let land = () => {};
+  const commit = vi.fn(() => new Promise<void>((resolve) => (land = resolve)));
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  let drained: string | null = null;
+  void flushStudioPendingEdits().then(({ status }) => (drained = status));
+  await settle();
+  act(() => arrowRight());
+  expect(commit).not.toHaveBeenCalled();
+  await answer(0);
+  await settle();
+  expect(commit).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ handle: "e1" }),
+    { x: 2, y: 0 },
+    { plainTranslate: false },
+  );
+  expect(drained).toBeNull();
+  await act(async () => land());
+  await settle();
+  expect(drained).toBe("clean");
+});
+
+it("a flush doesn't wait for a sealed nudge a drag has since dropped", async () => {
+  heldReads();
+  const commit = vi.fn(async () => {});
+  const flush = { current: () => {} };
+  mount({ commit, selection: dot, flush });
+
+  act(() => arrowRight());
+  let drained: string | null = null;
+  void flushStudioPendingEdits().then(({ status }) => (drained = status));
+  await settle();
+  expect(drained).toBeNull();
+  act(() => flush.current());
+  await settle();
+  expect(drained).toBe("clean");
+  expect(commit).not.toHaveBeenCalled();
+});
+
 // fails without the fix: the old element's read stayed open, so the new selection's arrow moved the old element.
 it("moves the newly selected element, not the one still waiting on its frame", async () => {
   const answer = heldReads();
