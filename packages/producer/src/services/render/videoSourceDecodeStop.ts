@@ -53,7 +53,7 @@ async function straightReadEndsAt(
     [
       "-nostdin",
       "-v",
-      "error",
+      "warning",
       "-nostats",
       "-progress",
       "pipe:2",

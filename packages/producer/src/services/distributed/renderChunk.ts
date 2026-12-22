@@ -1440,6 +1440,8 @@ export async function renderChunk(
       // success below.
     }
 
+    v2Materialization?.linkedMedia.assertUnchanged();
+
     // ── Hash the output + write the perf sidecar ──
     if (!captureMode) {
       throw new Error("[renderChunk] capture stage completed without reporting a capture mode");
@@ -1507,7 +1509,10 @@ export async function renderChunk(
       perfPath,
     };
   } catch (error) {
-    throw settleSetupRejectedCode(error, setupPassedEarlier);
+    throw (
+      v2Materialization?.linkedMedia.changeError() ??
+      settleSetupRejectedCode(error, setupPassedEarlier)
+    );
   } finally {
     // Restore the controller's runtime env even on the error path so the
     // next chunk on the same process boots from a clean env.

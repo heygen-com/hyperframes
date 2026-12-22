@@ -63,11 +63,14 @@ import {
   capturePlanOf,
   type AudioProcessingFailure,
   declareContentAddressedUrl,
+  type SourceEtag,
+  withSourceEtags,
   renameWithRetry,
   declareProbeFactsUrl,
 } from "@hyperframes/engine";
 import { defaultLogger, type ProducerLogger } from "../../logger.js";
 import { refusesOutsideLink } from "../../utils/paths.js";
+import { LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import {
   applyRenderWarningPolicy,
   type RenderJob,
@@ -353,6 +356,11 @@ export interface BuildLocalExecutionPlanOptions {
    * chunks write those frames into their own work directory.
    */
   readonly deferVideoExtraction?: boolean;
+  /**
+   * Hard link the project's media into the plan and record each file here. The caller must call `assertUnchanged`
+   * before it uses the plan. Plan v2 only: once a file is edited in place, chunks of a saved plan refuse it.
+   */
+  readonly linkedMedia?: LinkedMedia;
   /** Project files absent locally: probe their URL and publish their existing digest. */
   readonly remoteFiles?: Readonly<Record<string, RemoteProjectFile>>;
   /** Shared with the publisher so each plan file is hashed once. */
@@ -372,8 +380,12 @@ export interface BuildLocalExecutionPlanOptions {
 
 export interface RemoteProjectFile {
   readonly url: string;
+  /** The strong ETag `url` must still have: every read of it sends If-Match, and a mismatch fails the plan. */
+  readonly etag?: string;
   /** A file of only this video's audio, when one was stored: the audio mix reads it, not the video. */
   readonly audioSidecarUrl?: string;
+  /** Same as `etag`, for `audioSidecarUrl`. */
+  readonly audioSidecarEtag?: string;
   /** The file's stored ffprobe JSON: the plan reads it instead of probing the file over the network. */
   readonly probeFactsUrl?: string;
   readonly sha256: string;
@@ -1241,6 +1253,7 @@ async function compilePlanComposition(
     BuildLocalExecutionPlanOptions,
     | "executionPlanSizeLimitBytes"
     | "remoteFiles"
+    | "linkedMedia"
     | "allowOutsideProjectAssets"
     | "includeOutsideScripts"
   >,
@@ -1320,7 +1333,7 @@ async function compilePlanComposition(
   cpSync(projectDir, compiledDir, {
     recursive: true,
     dereference: true,
-    filter: (src) => {
+    filter: (src, dest) => {
       // cpSync passes the absolute source path. Compare relative-to-projectDir
       // so a parent directory of projectDir matching a skip name doesn't
       // false-positive every descendant.
@@ -1333,7 +1346,9 @@ async function compilePlanComposition(
         if (refusesOutsideLink(projectDir, src, warn, policy)) return false;
       } else if (!isSafePath(projectDir, src)) return false;
       const firstSegment = rel.split(sep, 1)[0];
-      return firstSegment === undefined || !PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment);
+      if (firstSegment !== undefined && PLAN_PROJECT_DIR_SKIP_SEGMENTS.has(firstSegment))
+        return false;
+      return !(options.linkedMedia && placePlanMedia(src, dest, rel, options.linkedMedia));
     },
   });
   logPlanStage(log, "copy", stageStarted);
@@ -1589,6 +1604,28 @@ export async function buildLocalExecutionPlan(
   config: DistributedRenderConfig,
   executionPlanDir: string,
   options: Readonly<BuildLocalExecutionPlanOptions> = {},
+): Promise<LocalExecutionPlan> {
+  return withSourceEtags(remoteFileEtags(options), () =>
+    buildExecutionPlan(projectDir, config, executionPlanDir, options),
+  );
+}
+
+function remoteFileEtags({
+  remoteFiles = {},
+}: Pick<BuildLocalExecutionPlanOptions, "remoteFiles">): SourceEtag[] {
+  return Object.entries(remoteFiles).flatMap(([path, file]) => [
+    ...(file.etag === undefined ? [] : [{ url: file.url, etag: file.etag, path }]),
+    ...(file.audioSidecarUrl === undefined || file.audioSidecarEtag === undefined
+      ? []
+      : [{ url: file.audioSidecarUrl, etag: file.audioSidecarEtag, path: `${path} (audio file)` }]),
+  ]);
+}
+
+async function buildExecutionPlan(
+  projectDir: string,
+  config: DistributedRenderConfig,
+  executionPlanDir: string,
+  options: Readonly<BuildLocalExecutionPlanOptions>,
 ): Promise<LocalExecutionPlan> {
   const planDir = executionPlanDir;
   const c = await compilePlanComposition(projectDir, config, planDir, options);
@@ -1952,8 +1989,22 @@ export async function buildPlanAudio(
   outputPath: string,
   options: Pick<BuildLocalExecutionPlanOptions, "remoteFiles"> = {},
 ): Promise<{ hasAudio: boolean }> {
+  return withSourceEtags(remoteFileEtags(options), () =>
+    mixDeferredPlanAudio(projectDir, config, workRoot, outputPath, options),
+  );
+}
+
+async function mixDeferredPlanAudio(
+  projectDir: string,
+  config: DistributedRenderConfig,
+  workRoot: string,
+  outputPath: string,
+  options: Pick<BuildLocalExecutionPlanOptions, "remoteFiles">,
+): Promise<{ hasAudio: boolean }> {
+  const linkedMedia = new LinkedMedia();
   const c = await compilePlanComposition(projectDir, config, workRoot, {
     ...options,
+    linkedMedia,
     executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
   });
   try {
@@ -1968,12 +2019,15 @@ export async function buildPlanAudio(
     stageStarted = Date.now();
     const mixed = await mixPlanAudio(c, c.compiledDir);
     logPlanStage(c.log, "audio", stageStarted);
+    linkedMedia.assertUnchanged();
     if (mixed.audioError) {
       applyDistributedAudioWarningPolicy(c.job, mixed.audioError, mixed.audioFailures, c.log);
     }
     if (!mixed.hasAudio || !existsSync(mixed.audioOutputPath)) return { hasAudio: false };
     renameWithRetry(mixed.audioOutputPath, outputPath);
     return { hasAudio: true };
+  } catch (error) {
+    throw linkedMedia.changeError() ?? error;
   } finally {
     removeWorkDir(c.workDir, c.log);
   }
