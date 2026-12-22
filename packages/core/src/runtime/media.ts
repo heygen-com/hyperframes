@@ -339,24 +339,37 @@ export function isUnplayable(el: HTMLMediaElement): boolean {
 
 const lastRuntimeAppliedVolume = new WeakMap<HTMLMediaElement, number>();
 
-const stoppedForSounding = new WeakSet<HTMLMediaElement>();
+const inTap = (): boolean => navigator.userActivation?.isActive === true;
 
-/** Asking again on every tick would stop the clip on every tick. */
-const maySoundAgain = (el: HTMLMediaElement): boolean =>
-  !stoppedForSounding.has(el) || el.paused || navigator.userActivation?.isActive === true;
+/** Clips the browser stopped for sounding without a tap, and whether the tap that is still active was tried. */
+const stoppedForSounding = new WeakMap<HTMLMediaElement, boolean>();
+const unmutedHere = new WeakSet<HTMLMediaElement>();
+
+/** Once for each tap: asking on every tick would stop the clip on every tick. */
+function maySoundAgain(el: HTMLMediaElement): boolean {
+  if (!stoppedForSounding.has(el)) return true;
+  if (!inTap()) stoppedForSounding.set(el, false);
+  return inTap() && !stoppedForSounding.get(el);
+}
+
+function silenceUntilTap(el: HTMLMediaElement): void {
+  stoppedForSounding.set(el, inTap());
+  markMutedForVolume(el, true);
+  el.muted = true;
+}
 
 /** An iPhone stops a clip that starts to sound without a tap, at once. Then it plays on without its sound. */
 function soundsAgain(el: HTMLMediaElement): boolean {
   const played = !el.paused;
+  markMutedForVolume(el, false);
   el.muted = false;
-  if (!played || !el.paused) {
-    stoppedForSounding.delete(el);
-    return true;
+  if (played && el.paused) {
+    silenceUntilTap(el);
+    playInPage(el).catch(() => {});
+    return false;
   }
-  stoppedForSounding.add(el);
-  el.muted = true;
-  playInPage(el).catch(() => {});
-  return false;
+  unmutedHere.add(el);
+  return true;
 }
 
 const warnedScriptVolume = new WeakSet<HTMLMediaElement>();
@@ -813,8 +826,7 @@ export function syncRuntimeMedia(params: {
         if (!el.muted || (forceMuteAll && !el.defaultMuted)) markMutedForVolume(el, true);
         el.muted = true;
       } else if (!mutedElsewhere && isMutedForVolume(el) && maySoundAgain(el)) {
-        if (soundsAgain(el)) markMutedForVolume(el, false);
-        else params.onAutoplayBlocked?.();
+        if (!soundsAgain(el)) params.onAutoplayBlocked?.();
       }
       // Ensure full preload for every active media element. Streaming
       // formats (MP3) may arrive with preload="metadata", which only
@@ -1052,7 +1064,9 @@ export function syncRuntimeMedia(params: {
               ? String((err as { name?: unknown }).name ?? "")
               : "";
           if (name === "NotAllowedError") {
-            noteRefusal(el);
+            // The picture can still play on, without the sound given back here.
+            if (unmutedHere.delete(el) && !el.muted) silenceUntilTap(el);
+            else noteRefusal(el);
             params.onAutoplayBlocked?.();
           }
         });

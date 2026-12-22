@@ -1923,12 +1923,13 @@ describe("syncRuntimeMedia", () => {
     });
 
     describe("where a clip that starts to sound without a tap is stopped", () => {
+      // `inHandler`: whether the browser lets the clip sound now. `isActive` can say yes for longer than that.
       const playingClip = () => {
         const clip = lockedClip({ volume: 0 });
         const { el } = clip;
         let [muted, paused] = [false, true];
         const stops = vi.fn();
-        const tap = { isActive: false };
+        const tap = { isActive: false, inHandler: false };
         vi.stubGlobal("navigator", { userAgent: "iPhone", userActivation: tap });
         onTestFinished(() => void vi.unstubAllGlobals());
         Object.defineProperties(el, {
@@ -1936,7 +1937,7 @@ describe("syncRuntimeMedia", () => {
           muted: {
             get: () => muted,
             set: (value: boolean) => {
-              if (muted && !value && !paused && !tap.isActive) {
+              if (muted && !value && !paused && !tap.inHandler) {
                 paused = true;
                 stops();
               }
@@ -1945,7 +1946,11 @@ describe("syncRuntimeMedia", () => {
             configurable: true,
           },
         });
-        el.play = vi.fn(async () => void (paused = false));
+        el.play = vi.fn(async () => {
+          if (!muted && !tap.inHandler) throw new DOMException("", "NotAllowedError");
+          paused = false;
+        });
+        el.pause = vi.fn(() => void (paused = true));
         tick(clip);
         expect([el.muted, el.paused]).toEqual([true, false]);
         clip.volume = 1;
@@ -1963,9 +1968,43 @@ describe("syncRuntimeMedia", () => {
       it("sounds with the next tap", () => {
         const { clip, el, tap } = playingClip();
         tick(clip);
-        tap.isActive = true;
+        Object.assign(tap, { isActive: true, inHandler: true });
         tick(clip);
         expect([el.paused, el.muted]).toEqual([false, false]);
+      });
+
+      it("asks once for each tap where the tap itself is over by the next tick", () => {
+        const { clip, el, tap, stops } = playingClip();
+        tick(clip);
+        for (let taps = 0; taps < 2; taps++) {
+          tap.isActive = true;
+          for (let i = 0; i < 5; i++) tick(clip);
+          tap.isActive = false;
+          tick(clip);
+        }
+        expect([el.paused, el.muted, stops.mock.calls.length]).toEqual([false, true, 3]);
+      });
+
+      it("plays on after a pause without a tap, still without its sound", () => {
+        const { clip, el } = playingClip();
+        tick(clip);
+        tick(clip, { playing: false });
+        expect(el.paused).toBe(true);
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, true]);
+      });
+
+      it("plays on without its sound when it was raised during a pause and its start is refused", async () => {
+        const { clip, el } = playingClip();
+        clip.volume = 0;
+        tick(clip, { playing: false });
+        clip.volume = 1;
+        tick(clip, { playing: false });
+        expect(el.muted).toBe(false);
+        tick(clip);
+        await vi.waitFor(() => expect(el.muted).toBe(true));
+        tick(clip);
+        expect([el.paused, el.muted]).toEqual([false, true]);
       });
     });
 
