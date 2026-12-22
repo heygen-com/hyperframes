@@ -3431,7 +3431,8 @@ export function initSandboxRuntimeModular(): void {
     pictures.set(el, picture);
   };
   const isPictureMissing = (el: HTMLVideoElement, picture: Picture): boolean => {
-    if (!picture.visible || isUnplayable(el)) return false;
+    const hasNoPicture = el.readyState >= 1 && el.videoWidth === 0;
+    if (!picture.visible || isUnplayable(el) || hasNoPicture) return false;
     const { mediaTime, paintedAtMs } = picture;
     // Its first picture came before the player listened, and is the right one at the file's start.
     if (Number.isNaN(mediaTime) && el.currentTime <= PICTURE_OF_ITS_TIME_SECONDS)

@@ -530,3 +530,30 @@ it("on Safari a later clip keeps its place in the line until its download ends",
   await Promise.resolve();
   expect(loading(1.5)).toEqual([true, true]);
 });
+
+it("on Safari a video file without a picture holds no clip back", async () => {
+  const { at, loading } = safariFilm([0, 4]);
+  for (const { video } of at(0))
+    Object.defineProperty(video, "videoWidth", { value: 0, configurable: true });
+  void window.__player!.seek(3.5);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
+});
+
+it("on Safari the next clip on a playing track loads once the one on screen has painted", async () => {
+  const onTrack = (start: number) =>
+    `<video data-start="${start}" data-duration="2" data-playback-start="1" data-track-index="7" ` +
+    `src="/cut-${start}.mp4" muted></video>`;
+  // The four later clips take every place in the line, so only the track's next one can start.
+  const { at, loading, paint } = safariFilm([0, 2.2, 2.3], onTrack(2) + onTrack(4));
+  paint(0);
+  window.__player!.play();
+  void window.__player!.seek(2.1, { keepPlaying: true });
+  for (const clip of at(2)) clip.finishLoad();
+  for (const clip of at(2)) clip.land();
+  await Promise.resolve();
+  expect(loading(4)).toEqual([false]);
+  paint(0);
+  paint(2);
+  await vi.waitFor(() => expect(loading(4)).toEqual([true]));
+});
