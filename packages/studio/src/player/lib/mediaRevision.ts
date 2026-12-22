@@ -24,7 +24,6 @@ function withRevision(url: string, revision: number): string {
   return [address + query, ...hash].join("#");
 }
 
-/** The address every revision of a file shares, for what tells its versions apart by itself. */
 export const withoutRevision = (url: string): string => url.replace(/[?&]revision=\d+(?=#|$)/, "");
 
 /** A project file's address, new after each change to the file: every cache on the way is keyed by address. */
@@ -33,7 +32,6 @@ export function atMediaRevision(url: string, revisions: Readonly<Record<string, 
   return file === null ? url : withRevision(url, mediaRevisionOf(revisions, file));
 }
 
-/** `url` at its file's revision, drawn again when that file changes. */
 export function useMediaRevision<T extends string | undefined>(url: T): T | string {
   const file = useMemo(() => (url ? projectFileOf(url) : null), [url]);
   const revision = usePlayerStore((state) =>
