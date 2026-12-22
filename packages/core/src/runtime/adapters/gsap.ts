@@ -424,21 +424,27 @@ type GsapStep = GsapLandingMarks & {
   render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown;
 };
 
+function hasLandingMarks(child: GsapPlaced): boolean {
+  return typeof child.getChildren === "function" || child.totalDuration?.() === 0;
+}
+
 function childrenWithLandingMarksIn(timeline: {
   getChildren?: RuntimeTimelineLike["getChildren"];
 }): GsapLandingMarks[] {
-  return (timeline.getChildren?.(true, true, true) ?? []).filter((child) => {
-    const animation = child as { totalDuration?: () => number; getChildren?: unknown };
-    return typeof animation.getChildren === "function" || animation.totalDuration?.() === 0;
-  }) as unknown as GsapLandingMarks[];
+  const children = timeline.getChildren?.(true, true, true) ?? [];
+  return children.filter(hasLandingMarks) as unknown as GsapLandingMarks[];
 }
 
 export type GsapStructureKey = { owner: object; version: string };
 
+type LandingStep = { at: number; order: number; mark: GsapStep };
+type LandingStart = { at: number; order: number; tween: GsapAnimation };
+
 type PlacedMarks = {
   version: string;
   always: GsapLandingMarks[];
-  points: { at: number; mark: GsapLandingMarks }[];
+  points: LandingStep[];
+  replay: (LandingStep | LandingStart)[];
 };
 
 const landingMarksCache = new WeakMap<object, PlacedMarks>();
@@ -464,23 +470,38 @@ function startOnOwner(child: GsapPlaced, owner: object): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+function indexLandingChild(
+  placed: PlacedMarks,
+  tween: GsapPlaced & GsapAnimation & GsapStep,
+  order: number,
+  owner: object,
+): void {
+  if (hasLandingMarks(tween)) {
+    const at = typeof tween.getChildren === "function" ? null : startOnOwner(tween, owner);
+    if (at === null) placed.always.push(tween);
+    else placed.replay.push({ at, order, mark: tween });
+  } else if (tween.vars?.startAt) {
+    const at = startOnOwner(tween, owner);
+    if (at !== null) placed.replay.push({ at, order, tween });
+  }
+}
+
 function placeLandingMarks(
   timeline: { getChildren?: RuntimeTimelineLike["getChildren"] },
   structure: GsapStructureKey,
 ): PlacedMarks {
-  const placed: PlacedMarks = { version: structure.version, always: [], points: [] };
-  for (const mark of childrenWithLandingMarksIn(timeline)) {
-    const child = mark as unknown as GsapPlaced;
-    const at =
-      typeof child.getChildren === "function" ? null : startOnOwner(child, structure.owner);
-    if (at === null) placed.always.push(mark);
-    else placed.points.push({ at, mark });
+  const placed: PlacedMarks = { version: structure.version, always: [], points: [], replay: [] };
+  const children = timeline.getChildren?.(true, true, true) ?? [];
+  for (const [order, child] of children.entries()) {
+    const tween = child as GsapPlaced & GsapAnimation & GsapStep;
+    indexLandingChild(placed, tween, order, structure.owner);
   }
-  placed.points.sort((a, b) => a.at - b.at);
+  placed.replay.sort((a, b) => a.at - b.at);
+  placed.points = placed.replay.filter((point) => "mark" in point);
   return placed;
 }
 
-function firstPointFrom(points: PlacedMarks["points"], time: number): number {
+function firstPointFrom(points: { at: number }[], time: number): number {
   let lo = 0;
   let hi = points.length;
   while (lo < hi) {
@@ -495,6 +516,7 @@ function placedLandingMarks(
   timeline: { getChildren?: RuntimeTimelineLike["getChildren"] },
   structure: GsapStructureKey,
 ): PlacedMarks {
+  if (!structure.version) return placeLandingMarks(timeline, structure);
   let placed = landingMarksCache.get(structure.owner);
   if (placed?.version !== structure.version) {
     placed = placeLandingMarks(timeline, structure);
@@ -508,15 +530,20 @@ function stepsAt(
   structure: GsapStructureKey,
   t: number,
 ): GsapStep[] {
-  const { points } = structure.version
-    ? placedLandingMarks(timeline, structure)
-    : placeLandingMarks(timeline, structure);
-  const steps: GsapStep[] = [];
-  for (let i = firstPointFrom(points, t - PLAYHEAD_FLOAT_NOISE); i < points.length; i++) {
-    if (points[i]!.at > t + PLAYHEAD_FLOAT_NOISE) break;
-    steps.push(points[i]!.mark as GsapStep);
-  }
-  return steps;
+  const { points, replay } = placedLandingMarks(timeline, structure);
+  const first = points[firstPointFrom(points, t - PLAYHEAD_FLOAT_NOISE)];
+  if (!first || first.at > t + PLAYHEAD_FLOAT_NOISE) return [];
+  const start = firstPointFrom(replay, t - PLAYHEAD_FLOAT_NOISE);
+  let end = start;
+  while (end < replay.length && replay[end]!.at <= t + PLAYHEAD_FLOAT_NOISE) end++;
+  return replay
+    .slice(start, end)
+    .sort((a, b) => a.order - b.order)
+    .flatMap((point) => {
+      if ("mark" in point) return point.mark;
+      const { tween } = point;
+      return tween._startAt && playsForward(tween) ? tween._startAt : [];
+    });
 }
 
 export function holdLandingMarks(
@@ -626,10 +653,8 @@ type GsapAnimation = {
   totalDuration: () => number;
   paused: () => boolean;
   render: (totalTime: number, suppressEvents: boolean) => unknown;
-  vars?: { keyframes?: unknown; immediateRender?: unknown };
-  _startAt?:
-    | 0
-    | { render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown };
+  vars?: { keyframes?: unknown; immediateRender?: unknown; startAt?: unknown };
+  _startAt?: 0 | GsapStep;
   getChildren?: (nested: boolean, tweens: boolean, timelines: boolean) => unknown[];
   timeline?: Pick<GsapAnimation, "getChildren">;
 };

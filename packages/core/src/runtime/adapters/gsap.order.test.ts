@@ -1,6 +1,6 @@
 import gsap from "gsap";
-import { beforeAll, describe, expect, it } from "vitest";
-import { rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { holdLandingMarks, rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
 import { stampAuthoredOrder } from "./gsapAuthoredOrder";
 import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
@@ -46,6 +46,62 @@ const range = (from: number, to: number, step = 1) =>
 
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
+
+  it("uses the cached cut even when the fromTo initializes after indexing", () => {
+    const tile = { x: 0 };
+    const real = gsap.timeline({ paused: true });
+    real.set(tile, { x: 10 }, 1);
+    real.fromTo(tile, { x: 20 }, { x: 40, duration: 1, immediateRender: false }, 1);
+    const film = producerStandIn(real);
+    const structure = { owner: film, version: "1" };
+    holdLandingMarks(film, structure)();
+    const children = vi.fn(film.getChildren!);
+    film.getChildren = children;
+    const seek = (time: number) => seekGsapTimeline(film, time, true, structure);
+    seek(1.5);
+    children.mockClear();
+    seek(1.25);
+    const scans = children.mock.calls.length;
+    children.mockClear();
+    seek(1);
+    expect(tile.x).toBe(20);
+    expect(children).toHaveBeenCalledTimes(scans);
+  });
+
+  it.each([
+    { last: "fromTo", x: 20 },
+    { last: "set", x: 10 },
+  ])("keeps the $last written last at a nested cut without repeating callbacks", ({ last, x }) => {
+    const tile = { x: 0, y: 0, opacity: 0 };
+    const calls: string[] = [];
+    const scene = gsap.timeline();
+    const set = () => scene.set(tile, { x: 10, opacity: 1 }, 0.5);
+    if (last === "fromTo") set();
+    scene.fromTo(
+      tile,
+      { x: 20, y: 100 },
+      {
+        x: 40,
+        y: 200,
+        duration: 1,
+        ease: "none",
+        onUpdate: () => void calls.push("update"),
+        onReverseComplete: () => void calls.push("rewind"),
+      },
+      0.5,
+    );
+    if (last === "set") set();
+    const film = producerStandIn(gsap.timeline({ paused: true }).add(scene, 0.5));
+    const structure = { owner: film, version: "1" };
+    const seek = (time: number) => seekGsapTimeline(film, time, false, structure, FPS);
+    seek(1.5);
+    calls.length = 0;
+    seek(1);
+    expect(tile).toMatchObject({ x, y: 100, opacity: 1 });
+    expect(calls).toEqual(["update", "rewind"]);
+    seek(1 + 1 / FPS);
+    expect(tile.x).toBeCloseTo(20 + 20 / FPS, 5);
+  });
 
   it.each([0, 1])("keeps the last set when a capture worker rewinds to %s s", (at) => {
     const title = { visibility: "hidden", opacity: 0 };
