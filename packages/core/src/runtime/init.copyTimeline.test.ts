@@ -1,4 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
+// Load the runtime during collection so its initial transform does not consume the first test’s timeout.
+import "./init";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
 afterEach(() => {
@@ -6,12 +8,12 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.resetModules();
   resetRuntimeFixtureDom();
 });
 
 async function preview(served = true) {
   resetRuntimeFixtureDom();
-  vi.resetModules();
   const seek = await import("./adapters/seek-dispatch");
   const { initSandboxRuntimeModular } = await import("./init");
   const { setProxyDisplayScale, swapToProxy } = await import("./mediaProxy");
