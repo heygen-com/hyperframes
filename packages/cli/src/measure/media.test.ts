@@ -92,6 +92,9 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     make("long-gop.mp4", ...film, "-bf", "3", "-g", "250");
     make("cut.mp4", "-ss", "2.07", "-i", join(dir, "long-gop.mp4"), "-c", "copy");
     writeFileSync(join(dir, "takes.txt"), "file 'cut.mp4'\nfile 'cut.mp4'\n");
+    const midway = ["-ss", "1.3", "-i", join(dir, "noindex.ts")];
+    make("midway.mp4", ...midway, "-c", "copy", "-copyinkf");
+    make("hevc.ts", ...source, "-c:v", "libx265", "-x265-params", "log-level=error");
     make("joined.mp4", "-f", "concat", "-i", join(dir, "takes.txt"), "-c", "copy");
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -138,10 +141,12 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     ["hidden.webm", "a packet for each hidden frame"],
     ["cut.mp4", "packets that are never shown"],
     ["joined.mp4", "two takes that overlap in time"],
+    ["midway.mp4", "a start between two keyframes"],
+    ["hevc.ts", "an HEVC stream without an index"],
   ])("%s: %s never shift a single pick", (name) => {
     const path = join(dir, name);
     const whole = wholeFile(path);
-    for (const k of [61, 62, 81, 97, 144, 200, 280])
+    for (const k of [61, 62, 81, 97, 144, 200, 280].filter((k) => k < whole.length))
       sameFrames(readPicked(probeVideo(path), [k]).frames, whole, [k]);
   });
 

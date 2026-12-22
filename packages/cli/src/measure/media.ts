@@ -452,8 +452,9 @@ export function readBySeeking(
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
   try {
     const near = frameTimes(info.path, runs.at(-1)![1] + 1 + REORDER);
+    if (!near.seekable) return undefined;
     const trusted = !near.whole && !near.dropped && apart(near.times, 0.6 / info.avgFps);
-    const { times, start } = trusted ? near : frameTimes(info.path);
+    const { times, start } = trusted || near.whole ? near : frameTimes(info.path);
     if (!trusted && (times.length !== info.frames || !apart(times, 0.1 / info.avgFps))) return;
     const before = (k: number) => {
       if (k === 0) return times[0]! - 1;
@@ -483,7 +484,12 @@ function frameTimes(path: string, most?: number) {
     ffprobeBin(),
     [
       ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
-      ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,flags:format=start_time"],
+      ...[
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "packet=pts_time,flags:format=start_time,format_name",
+      ],
       ...(most ? ["-read_intervals", `%+#${most}`] : []),
       ...["-of", "json", "--", path],
     ],
@@ -491,7 +497,7 @@ function frameTimes(path: string, most?: number) {
   );
   const read: {
     packets?: { pts_time?: string; flags?: string }[];
-    format?: { start_time?: string };
+    format?: { start_time?: string; format_name?: string };
   } = JSON.parse(out.toString());
   const packets = read.packets ?? [];
   const times = packets
@@ -500,7 +506,10 @@ function frameTimes(path: string, most?: number) {
     .sort((a, b) => a - b);
   const start = Number(read.format?.start_time ?? 0) || 0;
   const dropped = times.length < packets.length;
-  return { times, start, dropped, whole: !most || packets.length < most };
+  const hasIndex = !read.format?.format_name?.startsWith("mpeg");
+  const startsOnKeyframe = !!packets[0]?.flags?.includes("K");
+  const seekable = hasIndex && startsOnKeyframe;
+  return { times, start, dropped, seekable, whole: !most || packets.length < most };
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */
