@@ -28,6 +28,7 @@ import {
   type AudioFades,
 } from "./audioFade";
 import { HF_AUDIO_FX_ATTR } from "./audioFx";
+import { isGsapCoreUrl } from "./gsapCdn";
 import {
   escapeCssAttributeValue,
   escapeCssIdentifier,
@@ -434,7 +435,8 @@ function aScriptMaySetVolume(document: Document): boolean {
   walkCompositionDescendants(document, (node) => {
     if (node.tagName.toLowerCase() !== "script") return;
     const src = node.getAttribute("src");
-    may ||= /volume/i.test(node.textContent ?? "") || (!!src && !/^(https?:)?\/\//i.test(src));
+    const ownFile = !!src && !/^(https?:)?\/\//i.test(src) && !isGsapCoreUrl(src);
+    may ||= ownFile || /volume/i.test(node.textContent ?? "");
   });
   return may;
 }

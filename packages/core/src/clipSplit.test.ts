@@ -251,6 +251,20 @@ describe("splitting a clip with automation", () => {
     },
   );
 
+  it.each(["gsap.min.js", "vendor/gsap.min.js?v=3", "./lib/gsap-3.15.0.js"])(
+    "shares a fade out in a film that loads GSAP from its own folder (%s)",
+    (src) => {
+      const { document } = parseHTML(
+        `<html><body>${stage(`<audio id="v" data-hf-id="hf-v" data-start="0" data-duration="10" data-fade-in="8"></audio><script src="${src}"></script>`)}</body></html>`,
+      );
+      const plan = planSplit(document.querySelector("#v")!, 4);
+      if ("refusal" in plan) throw new Error(plan.refusal);
+      applySplit(document, plan);
+      expect(levelAt(document.querySelector("#v")!, 2)).toBeCloseTo(0.25, 3);
+      expect(levelAt(document.querySelector("#v-split")!, 0)).toBeCloseTo(0.5, 3);
+    },
+  );
+
   it.each([
     ["out", 9, [3, 5, 7, 8.9]],
     ["in", 1, [1.1, 2, 4, 7]],
