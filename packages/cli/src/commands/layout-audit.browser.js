@@ -2432,7 +2432,7 @@
     const fades = (layer) =>
       layer.includes("gradient(") &&
       (layer.match(new RegExp(`${COLOR_FN}|transparent`, "gi")) ?? []).some(
-        (color) => stopAlpha(color) <= 0.6,
+        (color) => stopAlpha(color) <= 0.2,
       );
     return colorAlpha(backgroundColor) <= 0.6 && splitTopLevelCommas(backgroundImage).every(fades);
   }
@@ -2466,7 +2466,20 @@
   function isPassingScene(element, rootRect) {
     const { width, height } = element.getBoundingClientRect();
     const share = (width * height) / (rootRect.width * rootRect.height);
-    return element.tagName !== "CANVAS" && share >= CUTAWAY_SHARE;
+    return element.tagName !== "CANVAS" && share >= COVER_CANVAS_SHARE;
+  }
+
+  // Words on a scene of their own: its background hides every video outside it.
+  function isOnOwnScene(element, videos, rootRect) {
+    for (
+      let current = element;
+      current && !videos.some((video) => current.contains(video));
+      current = current.parentElement
+    ) {
+      const solid = hasOpaqueBackground(getComputedStyle(current)) && !isScrim(current);
+      if (solid && isPassingScene(current, rootRect)) return true;
+    }
+    return false;
   }
 
   // Each graphic in front, with the runs of cells it covers. None once a graphic at any depth is a cutaway.
@@ -2492,7 +2505,8 @@
         const hits = mayHitForeign(video, x, y) ? hitsAt(video, x, y) : [];
         const wholes = hits.map((hit) => wholeGraphic(authoredElement(hit), video));
         for (const whole of new Set(wholes)) hidden.set(whole, (hidden.get(whole) ?? 0) + 1);
-        const graphic = wholes[hits.findIndex((hit) => mayCoverVideo(hit, video))];
+        const onScene = wholes.some((whole) => isPassingScene(whole, rootRect));
+        const graphic = !onScene && wholes[hits.findIndex((hit) => mayCoverVideo(hit, video))];
         if (graphic && last?.graphic === graphic) last.run.width += width;
         else if (graphic) {
           const run = { x: box.x + column * width, y: box.y + row * height, width, height };
@@ -2502,8 +2516,7 @@
       }
     }
     const isCutaway = [...hidden.values()].some((cells) => cells >= CUTAWAY_SHARE * rows * columns);
-    if (isCutaway) return new Map();
-    return new Map([...inFront].filter(([graphic]) => !isPassingScene(graphic, rootRect)));
+    return isCutaway ? new Map() : inFront;
   }
 
   function graphicsOverVideoCandidates(video, root, rootRect) {
@@ -2547,7 +2560,7 @@
     const videoRects = videos.map((video) => video.getBoundingClientRect());
     const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
     const texts = elements
-      .filter((element) => hasOwnTextCandidate(element))
+      .filter((element) => hasOwnTextCandidate(element) && !isOnOwnScene(element, videos, rootRect))
       .flatMap((element) =>
         textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
           const card = graphics.find(

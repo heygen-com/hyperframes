@@ -421,6 +421,22 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
       expect(await graphics(full("next", "left:320px;background:#345"))).toEqual([]);
       const wipe = "clip-path:inset(0 0 0 50%);background:#345";
       expect(await graphics(full("next", wipe))).toEqual([]);
+      const onOwnBackground = `<div style="position:absolute;left:320px;top:0;z-index:2">${full("bg", "background:#345")}${panel("left:20px")}</div>`;
+      expect(await graphics(onOwnBackground)).toEqual([]);
+    });
+
+    it("says nothing of words on a scene of their own, sliding in or settled", async () => {
+      const scene = (left: number) =>
+        `<div style="position:absolute;left:${left}px;top:0;width:640px;height:360px;z-index:2;background:#345"><p id="words" style="margin:40px;font:700 24px/1 Arial;color:#fff">SHIP IT</p></div>`;
+      expect(await textOverVideo(stage(take() + scene(320)))).toEqual([]);
+      expect(await textOverVideo(stage(take() + scene(0)))).toEqual([]);
+    });
+
+    it("keeps a large panel and a glass card", async () => {
+      const large = panel("left:360px;top:15px;width:560px;height:330px");
+      expect(await graphics(large)).toHaveLength(1);
+      const glass = "linear-gradient(135deg,rgba(15,23,42,.95),rgba(15,23,42,.6))";
+      expect(await graphics(panel(`background:${glass}`))).toHaveLength(1);
     });
 
     it("looks through a scrim and a vignette, to a card behind or in front", async () => {

@@ -1696,14 +1696,15 @@ Text painted in front of an opaque `<video>` is judged against the faces in the
 frame that video shows at the sample. `text_over_face` is an info finding when
 the words cover 5% or more of a face, and `graphic_over_face` when a card, a
 picture or another video covers 20% or more. One graphic over three quarters of the
-video is taken for a cutaway and left out with everything on it, as are a scene that slides or wipes in, see-through
-or blended layers, scrims and vignettes, cutouts, a CSS background picture that may have clear parts and a
-second copy of the same video. Words on a reported card count with the card. A clip
-that is on screen between two samples, or sampled only near its start or end, is looked
-at in the middle of its own time,
-unless `--at` or `--range` picks the times. `coveredFraction` is the share of the face
-covered and `faceRect` is the face in canvas pixels. Neither is ever more than info,
-so they never fail `--strict`: the detector can take texture for a face. The
+video is taken for a cutaway and left out with everything on it, as are a scene that
+slides in or is wiped in with `clip-path`, see-through or blended layers, scrims and
+vignettes, cutouts, a CSS background picture that may have clear parts and a second
+copy of the same video. Words on a reported card count with the card. A clip that is
+on screen between two samples, or sampled only near its start or end, is looked at in
+the middle of its own time, unless `--at` or `--range` picks the times.
+`coveredFraction` is the share of the face covered and `faceRect` is the face in
+canvas pixels. Neither is ever more than info, so they never fail `--strict`: the
+detector can take texture for a face. The
 faces are found in the video file itself, with the detector
 [`measure face`](#measure) uses, so only a video served from the project is
 looked at. That detector's first use downloads OpenCV; when the download has not
