@@ -283,28 +283,44 @@ describe("layout-audit.browser", () => {
   );
 
   const FROM_CORNER = { left: 0, top: 0, width: 1056, height: 594 };
+  const TURNED = { left: -22, top: -41, width: 1004, height: 622 };
+  const zoom = (by: number, x = 0, y = 0) => `matrix(${by}, 0, 0, ${by}, ${x}, ${y})`;
   it.each([
+    ["a zoom anchored to a corner", FROM_CORNER, { transform: zoom(1.1) }, false],
+    ["a zoom by the scale property", FROM_CORNER, { scale: "1.1" }, false],
+    ["a zoom at the end of a turn", FROM_CORNER, { scale: "1.1", rotate: "0deg" }, false],
     [
-      "a zoom anchored to a corner",
-      FROM_CORNER,
-      { transform: "matrix(1.1, 0, 0, 1.1, 0, 0)" },
+      "a mirrored zoom anchored to the right",
+      { ...FROM_CORNER, left: -96 },
+      { scale: "-1.1 1.1" },
       false,
     ],
-    ["a zoom by the scale property", FROM_CORNER, { scale: "1.1" }, false],
+    [
+      "a zoom that also pans",
+      { left: -96, top: -40, width: 1152, height: 648 },
+      { transform: zoom(1.2, -96, -40) },
+      false,
+    ],
     ["the same box without a zoom", FROM_CORNER, { transform: "none", scale: "none" }, true],
-    ["a photo shrunk but still too large", FROM_CORNER, { scale: "0.5" }, true],
+    [
+      "a photo nobody sized under a slow zoom from its corner",
+      { left: 0, top: 0, width: 1958.4, height: 1101.6 },
+      { transform: zoom(1.02) },
+      true,
+    ],
+    [
+      "a photo nobody sized under a slow zoom from its middle",
+      { left: -48, top: -27, width: 2016, height: 1134 },
+      { transform: zoom(1.05), transformOrigin: "960px 540px" },
+      true,
+    ],
     [
       "a turned photo, whose box covers corners it leaves empty",
-      { left: -22, top: -41, width: 1004, height: 622 },
+      TURNED,
       { transform: "matrix(0.9962, 0.0872, -0.0872, 0.9962, 0, 0)" },
       true,
     ],
-    [
-      "a photo turned by the rotate property",
-      { left: -22, top: -41, width: 1004, height: 622 },
-      { rotate: "5deg" },
-      true,
-    ],
+    ["a photo turned by the rotate property", TURNED, { rotate: "5deg" }, true],
     ["a photo tilted in depth", ZOOMED, { transform: "matrix3d(1, 0, 0, 0)" }, true],
   ])("reads a photo's own transform: %s", (_, box, art, flagged) => {
     document.body.innerHTML = `
@@ -318,7 +334,7 @@ describe("layout-audit.browser", () => {
         frame: rect({ left: 0, top: 0, width: 960, height: 540 }),
         art: rect(box),
       },
-      { frame: HIDDEN, art },
+      { frame: HIDDEN, art: { transformOrigin: "0px 0px", ...art } },
     );
     installAuditScript();
 
