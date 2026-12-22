@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { constants, createReadStream, createWriteStream, type Stats } from "node:fs";
+import {
+  constants,
+  createReadStream,
+  createWriteStream,
+  type BigIntStats,
+  type Stats,
+} from "node:fs";
 import {
   chmod,
   copyFile,
@@ -36,7 +42,7 @@ export interface BlobStore {
     root: string,
     path: string,
     beforeReplace?: () => void,
-  ): Promise<Stats | null>;
+  ): Promise<BigIntStats | null>;
   bytes(): number;
   size(hash: string): number;
   keep(path: string, absPath: string, remove: boolean, hash: string): Promise<"kept" | "changed">;
@@ -147,7 +153,7 @@ async function cloneOrCopy(
   root: string,
   path: string,
   beforeReplace?: () => void,
-): Promise<Stats | null> {
+): Promise<BigIntStats | null> {
   const folder = folderWithin(root, path, true)!;
   const to = join(folder, basename(path));
   const servedAs = join(root, path);
@@ -158,11 +164,11 @@ async function cloneOrCopy(
     assertLandedIn(folder, temp, path);
     if ((await hashFile(temp)) !== hash) throw damaged();
     await stopServingAndClose(servedAs);
-    let placed: Stats | null = null;
+    let placed: BigIntStats | null = null;
     try {
       await renameWithRetryAsync(temp, to, {
         rename: async (from, to) => {
-          placed = await lstat(from);
+          placed = await lstat(from, { bigint: true });
           beforeReplace?.();
           assertStillWithin(folder, path);
           await rename(from, to);

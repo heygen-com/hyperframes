@@ -1,5 +1,6 @@
 import { type BigIntStats, copyFileSync, linkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { extname } from "node:path";
+import { compareFiles } from "@hyperframes/core/file-id";
 import { SourceFileChangedError } from "@hyperframes/engine";
 
 // Kinds a render only reads. `.ts` (also TypeScript) and `.svg` (text that can carry scripts) are copied like a page.
@@ -27,7 +28,7 @@ export function isLinkedMediaPath(relativePath: string): boolean {
 
 /** Files a plan or chunk reads through a hard link, and what each looked like when it started to. */
 export class LinkedMedia {
-  readonly #files = new Map<string, { name: string; state: FileState }>();
+  readonly #files = new Map<string, { name: string; state: BigIntStats }>();
 
   record(path: string, name: string): void {
     const state = fileState(path);
@@ -39,8 +40,8 @@ export class LinkedMedia {
     const changed: string[] = [];
     for (const [path, { name, state }] of this.#files) {
       const now = fileState(path);
-      if (now?.ino === state.ino && (now.size !== state.size || now.mtimeNs !== state.mtimeNs))
-        changed.push(name);
+      const edited = now?.size !== state.size || now.mtimeNs !== state.mtimeNs;
+      if (edited && now && compareFiles(now, state) !== "different") changed.push(name);
     }
     return changed.length > 0 ? new SourceFileChangedError(changed) : undefined;
   }
@@ -52,12 +53,8 @@ export class LinkedMedia {
 }
 
 // Not ctime: making or removing another link to the file changes that, with no edit.
-type FileState = Pick<BigIntStats, "ino" | "size" | "mtimeNs">;
-
-function fileState(path: string): FileState | undefined {
-  const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
-  return stats && { ino: stats.ino, size: stats.size, mtimeNs: stats.mtimeNs };
-}
+const fileState = (path: string): BigIntStats | undefined =>
+  statSync(path, { bigint: true, throwIfNoEntry: false });
 
 /**
  * Give a video, audio or image file a second name at `target` instead of a second copy; when the link fails for any

@@ -92,6 +92,12 @@
       "types": "./dist/atomicFile.d.ts",
       "environments": ["bun", "node"]
     },
+    "./file-id": {
+      "source": "./src/fileId.ts",
+      "runtime": "./dist/fileId.js",
+      "types": "./dist/fileId.d.ts",
+      "environments": ["bun", "node"]
+    },
     "./page-progress": {
       "source": "./src/pageProgress.ts",
       "runtime": "./dist/pageProgress.js",

@@ -21,6 +21,7 @@ import { mediaInputArgs } from "@hyperframes/parsers/ff-binaries";
 import { findFFmpeg, findFFprobe, getFFmpegInstallHint } from "../browser/ffmpeg.js";
 import { runCancellableProcess } from "../utils/cancellableProcess.js";
 import { sha256File } from "../whisper/modelFile.js";
+import { compareFiles, fileId } from "@hyperframes/core/file-id";
 import { sameFile } from "../utils/sameFile.js";
 import { readFrames } from "./frameReader.js";
 import { createSession, type Session } from "./inference.js";
@@ -444,7 +445,7 @@ async function publishPair(
   plate: string,
 ): Promise<void> {
   const encoded = lstatSync(output, { bigint: true });
-  const digest = encoded.ino === 0n ? await sha256File(output) : undefined;
+  const digest = fileId(encoded) === null ? await sha256File(output) : undefined;
   const previous = lstatSync(cutout, { throwIfNoEntry: false }) && tempBeside(cutout);
   if (previous) renameSync(cutout, previous);
   try {
@@ -458,8 +459,7 @@ async function publishPair(
     const current = lstatSync(cutout, { bigint: true, throwIfNoEntry: false });
     const owned =
       current?.isFile() &&
-      current.ino === encoded.ino &&
-      current.dev === encoded.dev &&
+      compareFiles(current, encoded) === (digest === undefined ? "same" : "unknown") &&
       (digest === undefined ||
         (current.size === encoded.size && (await sha256File(cutout)) === digest));
     if (previous && (!current || owned)) renameSync(previous, cutout);
