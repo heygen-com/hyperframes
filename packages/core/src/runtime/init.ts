@@ -3409,6 +3409,7 @@ export function initSandboxRuntimeModular(): void {
     typeof HTMLVideoElement.prototype.requestVideoFrameCallback === "function";
   const followPicture = (el: HTMLVideoElement, visible: boolean) => {
     const known = pictures.get(el);
+    if (visible && !known?.visible && picturesGoFirst()) awaitPictureAfterThisPass();
     if (known) known.visible = visible;
     if (known || !visible || !picturesGoFirst()) return;
     const none = { mediaTime: Number.NaN, paintedAtMs: Number.POSITIVE_INFINITY };
@@ -3462,9 +3463,13 @@ export function initSandboxRuntimeModular(): void {
         awaited ||= waited < LONGEST_HEAD_START_FOR_A_PICTURE_MS;
       }
     }
-    wallClearTimeout(pictureTimer);
+    // One already set runs on: a playing film asks on every tick.
     if (awaited)
-      pictureTimer = wallSetTimeout(fillPrefetchSlots, A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
+      pictureTimer ??= wallSetTimeout(() => {
+        pictureTimer = undefined;
+        withTimingResolver(stopOthersForStarvedClip);
+        fillPrefetchSlots();
+      }, A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
     return awaited;
   };
   runtimeCleanupCallbacks.push(() => {
@@ -3694,14 +3699,70 @@ export function initSandboxRuntimeModular(): void {
       // Not a clip a jump lands on: the media sync arms that one, and load() would undo its seek.
       if (visible) preloadMedia(el);
       else startPrefetch(el);
+    } else if (!playingOrHeldForData()) syncMediaAfterThisPass();
+  };
+  // Paused, only a jump syncs the media: a clip that an edit brings on screen from the queue would never load.
+  let syncQueued = false;
+  const syncMediaAfterThisPass = () => {
+    if (syncQueued) return;
+    syncQueued = true;
+    queueMicrotask(() => {
+      syncQueued = false;
+      if (state.tornDown || clock.isPlaying()) return;
+      state.mediaForceSyncNextTick = true;
+      syncMediaForCurrentState();
+    });
+  };
+  const lacksItsSecond = (el: HTMLVideoElement): boolean => {
+    if (el.networkState !== 2) return false;
+    if (el.readyState < 1 || hasKeptSeek(el)) return true;
+    const at = el.currentTime;
+    for (let i = 0; i < el.buffered.length; i++)
+      if (el.buffered.start(i) <= at + 0.1 && el.buffered.end(i) > at) return false;
+    return true;
+  };
+  const keepsDownloading = (el: HTMLMediaElement): boolean =>
+    playingOrHeldForData()
+      ? el.readyState >= 1 // its cut may be next
+      : el.readyState >= 3 && shownVideos.has(el); // a step back shows it again
+  // A visible clip still without its data after the timer's wait gets the line to itself: the others stop and go back
+  // to the queue, which waits for its picture. The wait lets a scrub pass and Safari report what it loads.
+  const stopOthersForStarvedClip = () => {
+    if (state.tornDown || !awaitsPicture()) return;
+    const now = performance.now();
+    const starved = ([el, { missingSinceMs }]: [HTMLVideoElement, Picture]) =>
+      missingSinceMs !== null &&
+      now - missingSinceMs < LONGEST_HEAD_START_FOR_A_PICTURE_MS &&
+      lacksItsSecond(el);
+    if (![...pictures].some(starved)) return;
+    const time = previewSeek?.targetTime ?? state.currentTime;
+    const visibleAt = timedVisibilityAt();
+    for (const el of metadataBoundMedia) {
+      const loads = el.networkState === 2 && mediaNearPlayhead.get(el) === true;
+      if (!loads || el.querySelector("source") || keepsDownloading(el)) continue;
+      // A jump that waits still shows the picture of the clip it leaves.
+      if (visibleForLoad(el, time, visibleAt) || hasVisibleVideoPicture(el)) continue;
+      preloadNearPlayhead(el, false, false, time, false);
+      addWaitingForSlot(el);
     }
+  };
+  let awaitQueued = false;
+  const awaitPictureAfterThisPass = () => {
+    if (awaitQueued) return;
+    awaitQueued = true;
+    queueMicrotask(() => {
+      awaitQueued = false;
+      if (state.tornDown) return;
+      wallClearTimeout(pictureTimer);
+      pictureTimer = undefined;
+      awaitsPicture();
+    });
   };
   const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
     isVideoElement(el) &&
     visibilityDecided.get(el) === true &&
     el.videoWidth > 0 &&
-    (el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
-      (el.readyState >= HTMLMediaElement.HAVE_METADATA && el.seeking)) &&
+    (el.readyState >= 2 || (el.readyState >= 1 && el.seeking)) &&
     !el.hasAttribute(HELD_VIDEO_ATTR) &&
     !getPausedVideoFrame(el);
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>

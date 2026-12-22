@@ -3,6 +3,9 @@ import { initSandboxRuntimeModular } from "./init";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 import { STUDIO_PREVIEW_MARK_META } from "../studioPreviewMark";
 
+// Safari says that it loads a clip only in a later task; a test that depends on it switches this on.
+let tellsLoadingLate = false;
+
 function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
   let ready = loaded ? 4 : 0;
   let network = 1;
@@ -15,6 +18,11 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
     seeking = false;
     fetching = video.hasAttribute("src") && video.preload !== "none";
     network = !video.hasAttribute("src") ? 0 : fetching ? 2 : 1;
+    if (fetching) startLoading(3);
+  };
+  const startLoading = (until: number) => {
+    network = tellsLoadingLate ? until : 2;
+    if (tellsLoadingLate) setTimeout(() => void (fetching && (network = 2)), 0);
   };
   const setAttribute = video.setAttribute.bind(video);
   const removeAttribute = video.removeAttribute.bind(video);
@@ -34,7 +42,7 @@ function media(video: HTMLVideoElement, loaded: boolean, length = 5) {
         preload.set!.call(video, value);
         if (value === "none" || ready > 0 || network !== 1) return;
         fetching = true;
-        network = 2;
+        startLoading(1);
       },
       configurable: true,
     },
@@ -689,4 +697,168 @@ it("on Safari a track's next clip takes a place once the film no longer plays to
   at(4)[0]!.land();
   at(4)[0]!.endDownload();
   await vi.waitFor(() => expect(loading(4.3)).toEqual([true, false]));
+});
+
+it("on Safari a clip that comes on screen without its data stops the ones still loading", async () => {
+  const { at, loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  expect(loading(1.5)).toEqual([true, false]);
+  void window.__player!.seek(1.2);
+  await vi.waitFor(() => expect(loading(1.5)).toEqual([false, false]));
+  expect(loading(1)).toEqual([true, true]);
+  for (const clip of at(1)) clip.finishLoad();
+  for (const clip of [...at(0), ...at(1)]) clip.land();
+  await vi.waitFor(() => {
+    paint(0);
+    paint(1);
+    expect(loading(1.5)).toEqual([true, true]);
+  });
+});
+
+const short = (start: number, track = "") =>
+  `<video data-start="${start}" data-duration="0.5" ${track} src="/s-${start}.mp4" muted></video>`;
+const STOP_AFTER_MS = 700;
+
+/** Three clips around 9 s hold every place; the one at 10.2 s still waits. */
+async function placesTakenBefore(extraHtml = "") {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    tellsLoadingLate = false;
+    vi.useRealTimers();
+  });
+  const starts = [8.8, 8.9, 9];
+  const rig = safariFilm([0], starts.map((at) => short(at)).join("") + short(10.2) + extraHtml);
+  rig.paint(0);
+  void window.__player!.seek(8.7);
+  await vi.advanceTimersByTimeAsync(STOP_AFTER_MS);
+  const others = () => starts.map((start) => rig.loading(start)[0]);
+  expect(others()).toEqual([true, true, true]);
+  expect(rig.loading(10.2)).toEqual([false]);
+  const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+  return { ...rig, others, wait, starts };
+}
+
+it("on Safari a clip that starts loading as it comes on screen stops the others too", async () => {
+  const { others, wait, loading } = await placesTakenBefore();
+  tellsLoadingLate = true;
+  void window.__player!.seek(10.3);
+  await wait(STOP_AFTER_MS);
+  expect(others()).toEqual([false, false, false]);
+  expect(loading(10.2)).toEqual([true]);
+});
+
+it("on Safari the stopped clips load again after 8 s when the picture never comes", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { loading, paint } = safariFilm([0, 1, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  void window.__player!.seek(1.2);
+  await vi.advanceTimersByTimeAsync(STOP_AFTER_MS);
+  expect(loading(1.5)).toEqual([false, false]);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(loading(1.5)).toEqual([true, true]);
+});
+
+it("on Safari frames of another second do not put off the stop", async () => {
+  const { others, wait, paint } = await placesTakenBefore();
+  void window.__player!.seek(10.3);
+  for (let frame = 0; frame < 7; frame++) {
+    await wait(100);
+    paint(10.2, 99);
+  }
+  expect(others()).toEqual([false, false, false]);
+});
+
+it("on Safari a scrub back and forth over a cut throws no download away", async () => {
+  const { at, wait, starts } = await placesTakenBefore();
+  for (let jump = 0; jump < 24; jump++) {
+    void window.__player!.seek(jump % 2 ? 8.7 : 10.3);
+    await wait(60);
+  }
+  expect(starts.map((start) => at(start)[0]!.releases())).toEqual([0, 0, 0]);
+});
+
+it("on Safari a paused film keeps the clip a step back shows again", async () => {
+  const { at, others, wait } = await placesTakenBefore();
+  void window.__player!.seek(8.85);
+  for (const clip of [...at(8.8), ...at(9)]) {
+    clip.finishLoad();
+    clip.land();
+  }
+  await wait(60);
+  void window.__player!.seek(10.3);
+  await wait(STOP_AFTER_MS);
+  expect(others()).toEqual([true, false, false]);
+});
+
+it("loads a waiting clip that an edit brings on screen while the film is paused", async () => {
+  const { at, loading, wait } = await placesTakenBefore();
+  for (const clip of at(0)) clip.land();
+  at(10.2)[0]!.video.dataset.start = "8.5";
+  await wait(0);
+  window.__hfForceTimelineRebind!();
+  await wait(60);
+  expect(loading(8.5)).toEqual([true]);
+});
+
+it("on Safari the stopped clips load again in a paused film that nobody touches", async () => {
+  const { at, others, paint, wait } = await placesTakenBefore();
+  for (const clip of at(0)) clip.land();
+  const moved = at(10.2)[0]!;
+  moved.video.dataset.start = "8.5";
+  await wait(0);
+  window.__hfForceTimelineRebind!();
+  await wait(STOP_AFTER_MS);
+  expect(others()).toEqual([false, false, false]);
+  moved.finishLoad();
+  moved.land();
+  for (let frame = 0; frame < 3; frame++) {
+    paint(8.5);
+    await wait(600);
+  }
+  expect(others()).toEqual([true, true, true]);
+});
+
+it("on Safari a jump that waits keeps the clip whose picture still shows", async () => {
+  const { at, wait } = await placesTakenBefore();
+  // As for a video of another origin, no still copy can stand in for it.
+  vi.mocked(HTMLCanvasElement.prototype.getContext).mockReturnValue(null);
+  const shown = at(8.8)[0]!;
+  void window.__player!.seek(8.85);
+  shown.finishLoad();
+  shown.land();
+  await wait(60);
+  void window.__player!.seek(9.1);
+  void window.__player!.seek(8.9);
+  await wait(60);
+  Object.defineProperty(shown.video, "readyState", { value: 2, configurable: true });
+  void window.__player!.seek(10.3);
+  await wait(STOP_AFTER_MS);
+  expect(shown.releases()).toBe(0);
+});
+
+it("on Safari a playing film keeps a clip that has begun to load", async () => {
+  const { at, loading, wait } = await placesTakenBefore();
+  window.__player!.play();
+  for (const clip of at(9)) clip.finishLoad();
+  void window.__player!.seek(8.85, { keepPlaying: true });
+  await wait(STOP_AFTER_MS);
+  expect(loading(9)).toEqual([true]);
+  expect(at(9)[0]!.releases()).toBe(0);
+});
+
+it("on Safari a clip that only decodes to its second stops no download", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  const { at, loading, paint } = safariFilm([0, 1.5]);
+  paint(0);
+  await vi.waitFor(() => expect(loading(1.5)).toEqual([true, true]));
+  const buffered = { length: 1, start: () => 0, end: () => 5 };
+  for (const { video } of at(0))
+    Object.defineProperty(video, "buffered", { value: buffered, configurable: true });
+  void window.__player!.seek(0.8);
+  await vi.advanceTimersByTimeAsync(STOP_AFTER_MS);
+  expect(at(1.5).map((clip) => clip.releases())).toEqual([0, 0]);
 });
