@@ -218,6 +218,43 @@ it("a flush saves a sealed nudge still waiting on its frame, keys pressed meanwh
   expect(drained).toBe("clean");
 });
 
+// fails without the fix: the flush answered clean as the first save landed, with the second nudge still starting.
+it("a flush also saves a sealed nudge begun while it was saving another", async () => {
+  const answer = heldReads();
+  const lands: (() => void)[] = [];
+  const commit = vi.fn(() => new Promise<void>((resolve) => lands.push(resolve)));
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  await answer(0);
+  let drained: string | null = null;
+  void flushStudioPendingEdits().then(({ status }) => (drained = status));
+  await settle();
+  act(() => arrowRight());
+  await act(async () => lands[0]!());
+  await settle();
+  expect(drained).toBeNull();
+  await answer(1);
+  await settle();
+  await act(async () => lands[1]!());
+  await settle();
+  expect(commit).toHaveBeenCalledTimes(2);
+  expect(drained).toBe("clean");
+});
+
+it("undo's flush doesn't wait for a sealed nudge still starting", async () => {
+  heldReads();
+  const commit = vi.fn(async () => {});
+  mount({ commit, selection: dot });
+
+  act(() => arrowRight());
+  let drained: string | null = null;
+  void flushStudioPendingEdits({ onlyCurrent: true }).then(({ status }) => (drained = status));
+  await settle();
+  expect(drained).toBe("clean");
+  expect(commit).not.toHaveBeenCalled();
+});
+
 it("a flush doesn't wait for a sealed nudge a drag has since dropped", async () => {
   heldReads();
   const commit = vi.fn(async () => {});

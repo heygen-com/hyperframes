@@ -144,9 +144,6 @@ export function holdDrainsUntilEditStarts(): () => void {
   };
 }
 
-const drainsHeld = (onlyCurrent: boolean) =>
-  !onlyCurrent && editing === null && startingEdits.size > 0;
-
 async function heldEditsStarted(): Promise<void> {
   while (startingEdits.size) await Promise.all(startingEdits);
 }
@@ -389,10 +386,19 @@ export function settleOnDrain(settle: () => unknown): () => void {
   return () => openEdits.delete(settle);
 }
 
+function countEdits(
+  counted: Map<Promise<unknown>, string>,
+  edits: (Promise<unknown> | undefined)[],
+) {
+  for (const edit of edits) {
+    const editId = edit && pendingEdits.get(edit)?.editId;
+    if (edit && editId) counted.set(edit, editId);
+  }
+}
+
 export async function flushStudioPendingEdits({
   onlyCurrent = false,
 } = {}): Promise<StudioPendingEditsDrainResult> {
-  if (drainsHeld(onlyCurrent)) await heldEditsStarted();
   const callersEdit = editing;
   const othersPending = () => [...pendingEdits].filter(([, edit]) => edit.editId !== callersEdit);
   const insideEdit = callersEdit !== null;
@@ -407,13 +413,12 @@ export async function flushStudioPendingEdits({
       for (const [promise, edit] of othersPending()) counted.set(promise, edit.editId);
     }
   }
+  const all = !onlyCurrent && !insideEdit;
+  if (all && startingEdits.size) await heldEditsStarted();
   const started = [...openEdits].map((settle) => startEdit(settle));
   const detail: StudioFlushPendingEditsDetail = { promises: [] };
   dispatchFlush(detail);
-  for (const edit of [...started, ...detail.promises]) {
-    const editId = edit && pendingEdits.get(edit)?.editId;
-    if (edit && editId) counted.set(edit, editId);
-  }
+  countEdits(counted, [...started, ...detail.promises]);
   const named = new Set(counted.values());
   for (const [promise, edit] of othersPending()) {
     if (named.has(edit.editId)) counted.set(promise, edit.editId);
@@ -422,7 +427,16 @@ export async function flushStudioPendingEdits({
     othersPending()
       .map(([promise]) => promise)
       .filter((promise) => !(onlyCurrent || insideEdit) || counted.has(promise));
-  return drainEdits([...detail.promises, ...counted.keys()], waiting, [...named]);
+  const drained = await drainEdits([...detail.promises, ...counted.keys()], waiting, [...named]);
+  return all ? flushedWithLaterStarts(drained) : drained;
+}
+
+async function flushedWithLaterStarts(
+  drained: StudioPendingEditsDrainResult,
+): Promise<StudioPendingEditsDrainResult> {
+  if (drained.status !== "clean" || !startingEdits.size) return drained;
+  const later = await flushStudioPendingEdits();
+  return { ...later, editIds: [...drained.editIds, ...later.editIds] };
 }
 
 async function drainEdits(

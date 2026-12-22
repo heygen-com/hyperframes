@@ -248,7 +248,7 @@ export type {
 } from "./hooks/useTimelineEditingTypes";
 export type { RecordEditInput } from "./utils/studioFileHistory";
 // Only openTrackedStudioEdit starts older debounced saves. Neither opener waits.
-// Before ordered edits or undo/redo, await a clean result from flushStudioPendingEdits.
+// Before ordered edits, await a clean flushStudioPendingEdits; before undo/redo, one with onlyCurrent.
 export {
   flushStudioPendingEdits,
   inStudioEdit,
