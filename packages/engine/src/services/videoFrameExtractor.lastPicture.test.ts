@@ -1,0 +1,97 @@
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  extractAllVideoFrames,
+  type ExtractedFrames,
+  type VideoElement,
+} from "./videoFrameExtractor.js";
+
+const ffmpeg = (...args: string[]) => {
+  const run = spawnSync("ffmpeg", ["-v", "error", "-y", ...args], { maxBuffer: 1 << 24 });
+  if (run.status !== 0) throw new Error(String(run.stderr));
+  return run.stdout;
+};
+const HAS_FFMPEG = spawnSync("ffmpeg", ["-version"]).status === 0;
+
+// macOS writes a screen recording like this when the screen stops changing: the last picture stays on for a while.
+describe.skipIf(!HAS_FFMPEG)("a recording whose last picture stays on screen", () => {
+  const dir = mkdtempSync(join(tmpdir(), "hf-last-picture-"));
+  const at = (name: string) => join(dir, name);
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** Blue at 60 fps, then one red picture that stays on for `hold` seconds. */
+  function record(name: string, pick: string, seconds: number, hold: number) {
+    ffmpeg(
+      ...["-f", "lavfi", "-i", `color=blue:s=64x64:r=60:d=${seconds}`],
+      ...["-vf", `drawbox=color=red:t=fill:enable='gte(t,${seconds - 0.02})',select='${pick}'`],
+      ...["-fps_mode", "vfr", "-c:v", "libx264", "-bf", "2", "-g", "60", "-pix_fmt", "yuv420p"],
+      at("source.mp4"),
+    );
+    const probe = ["-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"];
+    const count = Number(spawnSync("ffprobe", ["-v", "error", ...probe, at("source.mp4")]).stdout);
+    const length = `setts=pts=PTS:dts=DTS:duration=if(eq(N\\,${count - 1})\\,${hold}/TB\\,DURATION)`;
+    ffmpeg(
+      "-i",
+      at("source.mp4"),
+      "-c",
+      "copy",
+      "-movflags",
+      "+faststart",
+      "-bsf:v",
+      length,
+      at(name),
+    );
+  }
+
+  beforeAll(() => {
+    record("variable.mp4", "lt(t,3)*not(mod(n,3))+gte(t,3)", 6, 0.6);
+    record("steady.mp4", "1", 40, 2.5);
+    const whole = readFileSync(at("variable.mp4"));
+    writeFileSync(at("cut.mp4"), whole.subarray(0, Math.floor(whole.length * 0.8)));
+  }, 60_000);
+
+  async function extract(src: string, from: number, seconds: number, defer = false) {
+    const outputDir = mkdtempSync(join(dir, "out-"));
+    const clip: VideoElement = {
+      ...{ id: "clip", src: at(src), start: 0, end: seconds },
+      ...{ mediaStart: from, loop: false, hasAudio: false },
+    };
+    const options = { fps: 30, outputDir, deferRangeExtraction: defer };
+    const { extracted } = await extractAllVideoFrames([clip], dir, options);
+    return extracted[0]!;
+  }
+
+  function isRed(frames: ExtractedFrames, index: number): boolean {
+    const image = ["-i", frames.framePaths.get(index)!, "-vf", "scale=1:1"];
+    const [red, , blue] = ffmpeg(...image, "-f", "rawvideo", "-pix_fmt", "rgb24", "-");
+    return red! > blue!;
+  }
+
+  it.each([
+    ["variable.mp4", 3.5, 3],
+    ["steady.mp4", 38, 4],
+  ])("shows it for every frame of a clip in %s", async (src, from, seconds) => {
+    const frames = await extract(src, from, seconds);
+    expect(frames.totalFrames).toBe(seconds * 30);
+    expect(isRed(frames, seconds * 30 - 1)).toBe(true);
+    expect(isRed(frames, 30)).toBe(false);
+  });
+
+  it("extracts such a clip in full where extraction is usually postponed", async () => {
+    const frames = await extract("steady.mp4", 37, 4, true);
+    expect(frames.deferredRange).toBeUndefined();
+    expect(frames.framePaths.size).toBe(120);
+  });
+
+  it("still postpones a clip that ends before the last picture", async () => {
+    expect((await extract("steady.mp4", 30, 4, true)).deferredRange).toBeDefined();
+  });
+
+  it("leaves a cut-off file short, so the render can refuse it", async () => {
+    const frames = await extract("cut.mp4", 2, 4);
+    expect(frames.totalFrames).toBeLessThan(110);
+  });
+});

@@ -1359,6 +1359,13 @@ export function readStoredFinalFrame(
   });
 }
 
+export async function hasEveryIndexedFrame(filePath: string, signal?: AbortSignal) {
+  const counts = ["-count_packets", "-show_entries", "stream=nb_frames,nb_read_packets"];
+  const args = ["-select_streams", "v:0", ...counts, "-of", "json"];
+  const [stream] = JSON.parse(await runFfprobe(filePath, args, signal)).streams ?? [];
+  return Number(stream?.nb_frames) > 0 && stream.nb_frames === stream.nb_read_packets;
+}
+
 const PACKET_TAIL_CHARS = 64 * 1024;
 
 /** The video stream's length from its packets (last end time), for a file whose headers state none. */
