@@ -297,6 +297,12 @@ export function holdStudioPendingEdit() {
   return openPendingEdit(null);
 }
 
+interface GestureOutcome {
+  onSaved: (result: unknown) => void;
+  onRefused: (error: unknown) => void;
+  onEnd: () => void;
+}
+
 function openPendingEdit(revert: StudioEditRevert | null) {
   let settle!: (saved?: Promise<unknown>) => void;
   const promise = trackStudioPendingEdit(new Promise<unknown>((resolve) => (settle = resolve)))!;
@@ -331,25 +337,39 @@ function openPendingEdit(revert: StudioEditRevert | null) {
     },
     markSaved: () => void (saved = true),
   };
+  // Only what `start` registers synchronously is adopted; a later write joins only through `within`.
+  function adopt<T>(start: () => T): T {
+    try {
+      const deferred = afterOlderSaves(() => inFlight.within(start));
+      const committed = (deferred ?? inFlight.within(start)) as T;
+      landed = Promise.resolve(committed).then(
+        () => true,
+        () => saved,
+      );
+      return committed;
+    } catch (error) {
+      settle();
+      throw error;
+    }
+  }
+  /** Saves a gesture and settles this edit with what became of it: refused stays refused for whoever drains. */
+  function save(commit: () => unknown, { onSaved, onRefused, onEnd }: GestureOutcome) {
+    const outcome = Promise.resolve(adopt(commit))
+      .then(onSaved)
+      .catch((error: unknown) => {
+        onRefused(error);
+        throw error;
+      })
+      .finally(onEnd);
+    settle(outcome);
+    return outcome;
+  }
   return {
     editIds: [entry.editId] as StudioEditIds,
     settle,
     reverted: inFlight.reverted,
-    // Only what `start` registers synchronously is adopted; a later write joins only through `within`.
-    adopt<T>(start: () => T): T {
-      try {
-        const deferred = afterOlderSaves(() => inFlight.within(start));
-        const committed = (deferred ?? inFlight.within(start)) as T;
-        landed = Promise.resolve(committed).then(
-          () => true,
-          () => saved,
-        );
-        return committed;
-      } catch (error) {
-        settle();
-        throw error;
-      }
-    },
+    adopt,
+    save,
   };
 }
 
