@@ -123,7 +123,7 @@ async function readCacheFiles(cacheDir: string): Promise<CacheEntry[]> {
       path,
       name: dirent.name,
       size: Number(found.size),
-      modifiedAt: Number(found.mtimeNs) / 1e6,
+      modifiedAt: Number(found.mtimeMs),
       found,
     });
   }
