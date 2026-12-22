@@ -106,6 +106,7 @@ const MEMORY_EXHAUSTION_ERROR_PATTERNS = [
   /Reached heap limit/i,
   /JavaScript heap out of memory/i,
   /capture memory limit reached/i,
+  /paging file is too small/i,
 ];
 
 // Bun/JSC reports oversized allocations as the bare string "Out of memory".

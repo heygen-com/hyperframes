@@ -21,6 +21,10 @@ describe("classifyCaptureFailure", () => {
     ["drawElement worker encode timed out (frame 42)", "protocol_timeout"],
     ["Waiting failed: 30000ms exceeded", "protocol_timeout"],
     ["JavaScript heap out of memory", "memory_exhaustion"],
+    [
+      "[audioTruePeak] FFmpeg exited with code 3762504530\nffmpeg stderr (tail):\nThe paging file is too small for this operation to complete.",
+      "memory_exhaustion",
+    ],
     ["drawElement self-verify failed", "verification"],
     ["Composition has zero duration. Runtime ready: true", "authoring"],
     ["[FrameCapture] Composition setup did not finish within 45000ms.", "transient_browser"],
