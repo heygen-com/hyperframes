@@ -97,7 +97,7 @@ import {
   unrollTarget,
   clipQueryRoot,
   retimeClipTweensInScript,
-  tweensLeftBehind,
+  retimeNamingTheLeftBehind,
   type ClipTweenRetime,
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
@@ -642,19 +642,25 @@ function clipRetime(
 const tweenRoot = (parsed: ParsedDocument, { slot }: ScriptEdit) =>
   slot.element ? clipQueryRoot(slot.element) : parsed.document;
 
-/** The animations a move of `clips` would leave at their old time. */
-function leftBehindBy(parsed: ParsedDocument, clips: PartnerEdit[]): string[] {
+/** The animations a move would leave at their old time, in the steps `applySetTiming` moves its clips. */
+function leftBehindBy(parsed: ParsedDocument, steps: PartnerEdit[][]): string[] {
   const scripts = scriptEdits(parsed);
-  const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
-  for (const { id, timing } of clips) {
-    const el = resolveEditable(parsed.document, id);
-    const edit = el && scripts.of(el);
-    const retime = edit && clipRetime(clipSelectors(el, id), readClipTiming(el), timing);
-    if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
+  const left = new Set<string>();
+  for (const step of steps) {
+    const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
+    for (const { id, timing } of step) {
+      const el = resolveEditable(parsed.document, id);
+      const edit = el && scripts.of(el);
+      const retime = edit && clipRetime(clipSelectors(el, id), readClipTiming(el), timing);
+      if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
+    }
+    for (const [edit, list] of retimes) {
+      const moved = retimeNamingTheLeftBehind(edit.after, list, tweenRoot(parsed, edit));
+      edit.after = moved.script;
+      for (const id of moved.leftBehind) left.add(id);
+    }
   }
-  return [...retimes].flatMap(([edit, list]) =>
-    tweensLeftBehind(edit.before, list, tweenRoot(parsed, edit)),
-  );
+  return [...left];
 }
 
 function validateTiming(
@@ -665,7 +671,8 @@ function validateTiming(
   const linked = op.linked === false ? null : planLinkedTiming(parsed, ids, op);
   if (linked?.refusal) return canErr("E_LINKED_PARTNER_CROSSED", linked.refusal);
   const own = ids.map((id) => ({ id, timing: op }));
-  const leftBehind = leftBehindBy(parsed, [...own, ...(linked?.partners ?? [])]);
+  const partners = linked?.partners ?? [];
+  const leftBehind = leftBehindBy(parsed, [own, ...partners.map((partner) => [partner])]);
   return leftBehind.length > 0 ? { ok: true, animationsLeftBehind: leftBehind } : CAN_OK;
 }
 

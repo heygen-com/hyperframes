@@ -636,7 +636,19 @@ export function retimeClipTweensInScript(
   return { script: wrote ? ms.toString() : script, changed };
 }
 
-const near = (a: number, b: number) => Math.abs(a - b) < 0.002;
+/** Whether a tween that `want` retimes kept both its start and its length. */
+function isLeft(
+  was: GsapAnimation,
+  now: GsapAnimation,
+  want: { start: number; duration?: number },
+) {
+  const differs = (a = 0, b = 0) => Math.abs(a - b) > 0.001;
+  return (
+    was.resolvedStart === now.resolvedStart &&
+    was.duration === now.duration &&
+    (differs(was.resolvedStart, want.start) || differs(was.duration, want.duration))
+  );
+}
 
 /** Where `retimes` want a tween that plays from `start` for `duration`, in order. */
 function wantedPlay(play: { start: number; duration?: number }, retimes: ClipTweenRetime[]) {
@@ -650,31 +662,27 @@ function wantedPlay(play: { start: number; duration?: number }, retimes: ClipTwe
 }
 
 /**
- * The ids of the clip's tweens that `retimeClipTweensInScript` cannot take along: a time several tweens share, a loop
- * index, a variable. A tween whose start cannot be read is left out.
+ * `retimeClipTweensInScript`, and the ids of the tweens on the clip whose time it had to leave: written once for
+ * several tweens or targets, or set by something outside the clip. One whose start cannot be read is not named.
  */
-export function tweensLeftBehind(
+export function retimeNamingTheLeftBehind(
   script: string,
   retimes: readonly ClipTweenRetime[],
   root?: ParentNode,
-): string[] {
-  const before = readExpandedTweens(script)?.tweens ?? [];
+): { script: string; leftBehind: string[] } {
   const next = retimeClipTweensInScript(script, retimes, root).script;
+  const before = readExpandedTweens(script)?.tweens ?? [];
   const after = readExpandedTweens(next)?.tweens ?? [];
-  if (before.length !== after.length) return [];
+  if (before.length !== after.length) return { script: next, leftBehind: [] };
   const queries = new Map<string, Element[]>();
-  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
-  return before.flatMap(({ animation: was }, i) => {
-    const now = after[i]!.animation;
+  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries, "some"));
+  const stuck = before.filter(({ animation: was }, i) => {
     const own = retimes.filter((_, at) => matchers[at]!(was));
-    if (own.length === 0 || was.global) return [];
-    if (was.resolvedStart === undefined || now.resolvedStart === undefined) return [];
+    if (own.length === 0 || was.global || was.resolvedStart === undefined) return false;
     const want = wantedPlay({ start: was.resolvedStart, duration: was.duration }, own);
-    const lands =
-      near(want.start, now.resolvedStart) &&
-      (!want.duration || !now.duration || near(want.duration, now.duration));
-    return lands ? [] : [was.id];
+    return isLeft(was, after[i]!.animation, want);
   });
+  return { script: next, leftBehind: stuck.map(({ animation }) => animation.id) };
 }
 
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or
