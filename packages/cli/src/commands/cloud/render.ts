@@ -125,6 +125,7 @@ import {
   compositionEntryErrorMessage,
   parseCompositionEntryArg,
 } from "../../utils/compositionEntry.js";
+import { wordArg } from "../../utils/shellArg.js";
 
 const VALID_QUALITY = ["draft", "standard", "high"] as const;
 const VALID_FORMAT = ["mp4", "webm", "mov"] as const;
@@ -395,7 +396,9 @@ export default defineCommand({
       } else {
         console.log("");
         console.log(`${c.success("✓")}  Submitted ${c.accent(terminalText(renderId))}`);
-        console.log(c.dim(`   Poll with: hyperframes cloud get ${terminalText(renderId)}`));
+        console.log(
+          c.dim(`   Poll with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`),
+        );
       }
       return;
     }
@@ -417,7 +420,7 @@ export default defineCommand({
     if (!detail.video_url) {
       errorBox(
         "Render completed but returned no video_url",
-        `render_id: ${renderId}. Try \`hyperframes cloud get ${renderId}\` to inspect raw fields.`,
+        `render_id: ${renderId}. Try \`hyperframes cloud get ${wordArg(renderId, "<render id>")}\` to inspect raw fields.`,
       );
       failCommand();
     }
@@ -1353,12 +1356,12 @@ async function pollWithProgress(
       errorBox(
         "Poll timed out",
         err.message,
-        `The render may still complete. Resume with: hyperframes cloud get ${renderId}`,
+        `The render may still complete. Resume with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`,
       );
       failCommand();
     }
     return reportApiError("API error during poll", err, {
-      suggestion: `The render may still be running. Resume with: hyperframes cloud get ${renderId}`,
+      suggestion: `The render may still be running. Resume with: hyperframes cloud get ${wordArg(renderId, "<render id>")}`,
     });
   } finally {
     if (!asJson && lastStatus && interactive) process.stdout.write("\n");
@@ -1400,7 +1403,7 @@ function handleFailedRender(
   errorBox(
     "Render failed",
     [detail.failure_message ?? "(no failure_message returned)", fontUse].filter(Boolean).join("\n"),
-    `Inspect: hyperframes cloud get ${detail.render_id}`,
+    `Inspect: hyperframes cloud get ${wordArg(detail.render_id, "<render id>")}`,
   );
   failCommand();
 }

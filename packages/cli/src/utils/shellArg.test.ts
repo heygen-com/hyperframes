@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join, win32 } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { shellArg } from "./shellArg.js";
+import { pathArg, shellArg, wordArg } from "./shellArg.js";
 
 const WINDOWS_ROUND_TRIP = [
   "my-video",
@@ -174,4 +174,16 @@ describe("shellArg", () => {
       });
     },
   );
+});
+
+describe("pathArg and wordArg", () => {
+  it("a path that starts with a dash is no option, and a name that does gives the placeholder", () => {
+    expect(pathArg("-rf", "darwin")).toBe("./-rf");
+    expect(pathArg("-my film", "win32")).toBe('"./-my film"');
+    expect(pathArg("films/-a", "darwin")).toBe("films/-a");
+    expect(wordArg("--yes", "<name>", "darwin")).toBe("<name>");
+    expect(wordArg("Ann $x", "<name>", "darwin")).toBe("'Ann $x'");
+    expect(wordArg("Ann $x", "<name>", "win32")).toBe("<name>");
+    expect(wordArg("a\nb", "<name>", "darwin")).toBe("<name>");
+  });
 });

@@ -1,4 +1,4 @@
-import { terminalText } from "@hyperframes/core";
+import { terminalText } from "@hyperframes/core/terminal-text";
 
 const PLAIN = /^[\p{L}\p{M}\p{N}_./@:+,=-]+$/u;
 const PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT = /^(?!@)[\p{L}\p{M}\p{N}_./@:+=-]+$/u;
@@ -24,4 +24,14 @@ function windowsShellArg(text: string): string | null {
   if (SPECIAL_IN_POWERSHELL_OR_BASH_DOUBLE_QUOTES.test(text) || CMD_VARIABLE.test(text))
     return null;
   return `"${text.replace(TRAILING_BACKSLASHES, "$&$&")}"`;
+}
+
+/** `path` as shellArg writes it, with `./` before a leading dash so no command takes it for an option. */
+export function pathArg(path: string, platform?: NodeJS.Platform): string | null {
+  return shellArg(path.startsWith("-") ? `./${path}` : path, platform);
+}
+
+/** A name or id as one word of a pasteable command, or `placeholder` when it cannot be typed or reads as an option. */
+export function wordArg(text: string, placeholder: string, platform?: NodeJS.Platform): string {
+  return (text.startsWith("-") ? null : shellArg(text, platform)) ?? placeholder;
 }

@@ -152,6 +152,7 @@ import {
 } from "./snapshotElements.js";
 import { trackSnapshotRun } from "../telemetry/events.js";
 import { failureMessage, jsonFailure } from "../utils/jsonError.js";
+import { pathArg } from "../utils/shellArg.js";
 
 const WALKED_BY_PROJECT_VIDEO_FILE = { playlists: true };
 
@@ -2169,15 +2170,19 @@ export default defineCommand({
       log(c.error("  Aborting snapshot because the default index.html entry is blank."));
       if (candidate && posix.basename(candidate) === "index.html") {
         const candidateDir = posix.dirname(candidate);
-        const target = terminalText(`<project>/${candidateDir}`);
+        const target = pathArg(`./${candidateDir}`) ?? "<its folder>";
         log(
           c.dim(
-            `  Move or mount the authored file, or snapshot its directory directly: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
+            `  Move or mount the authored file, or snapshot its directory directly, from the project folder: hyperframes snapshot ${target}. Only use the directory form when its assets are self-contained under that directory; otherwise mount it from the project root.`,
           ),
         );
       } else if (candidate) {
-        const target = terminalText(`<project>/${candidate}`);
-        log(c.dim(`  Snapshot the authored file directly: hyperframes snapshot ${target}`));
+        const target = pathArg(`./${candidate}`) ?? "<the file>";
+        log(
+          c.dim(
+            `  Snapshot the authored file directly, from the project folder: hyperframes snapshot ${target}`,
+          ),
+        );
       }
       log("");
       if (asJson) {

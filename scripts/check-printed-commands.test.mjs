@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { it } from "node:test";
+import { check, printedCommandValues } from "./check-printed-commands.mjs";
+
+const values = (code) => printedCommandValues("a.ts", code).map(({ value }) => value);
+
+it("finds a value put into a printed command as it is", () => {
+  assert.deepEqual(values("say(`Run npx hyperframes lint ${dir}.`)"), ["dir"]);
+  assert.deepEqual(values('say("Run hyperframes lint " + dir)'), ["dir"]);
+  assert.deepEqual(values("say(`cd ${name} && npx hyperframes preview`)"), ["name"]);
+  assert.deepEqual(values("say(`npx hyperframes init ${JSON.stringify(dir)}`)"), [
+    "JSON.stringify(dir)",
+  ]);
+  assert.deepEqual(values("say(`hyperframes cloud get ${terminalText(id)}`)"), [
+    "terminalText(id)",
+  ]);
+  assert.deepEqual(values('say(`npm install x --prefix "${dir}"`)'), ["dir"]);
+});
+
+it("finds one that reaches the command in pieces", () => {
+  assert.deepEqual(values('const at = here ? "" : ` --dir "${dir}"`;'), ["dir"]);
+  assert.deepEqual(values('say(`hyperframes catch-up${dir ? ` ${dir}` : ""}`)'), ["dir"]);
+  assert.deepEqual(values("say(`Pass --review ${id} to share`)"), ["id"]);
+});
+
+it("accepts a value written by the shared helpers, here or in a variable", () => {
+  assert.deepEqual(values('say(`hyperframes lint ${pathArg(dir) ?? "<folder>"}`)'), []);
+  assert.deepEqual(values('say(`hyperframes cloud get ${wordArg(id, "<id>")}`)'), []);
+  assert.deepEqual(values("const shown = shellArg(dir); say(`hyperframes lint ${shown}`)"), []);
+});
+
+it("leaves text around a command alone", () => {
+  assert.deepEqual(values("say(`Run \\`hyperframes lint\\` in ${dir}`)"), []);
+  assert.deepEqual(values("say(`HyperFrames could not read ${dir}`)"), []);
+});
+
+it("lets a listed value pass only in its own file", () => {
+  const code = "say(`npx hyperframes lambda ${subcommand}`)";
+  assert.equal(check([{ path: "packages/cli/src/commands/lambda.ts", code }]).length, 0);
+  assert.equal(check([{ path: "packages/cli/src/commands/other.ts", code }]).length, 1);
+});

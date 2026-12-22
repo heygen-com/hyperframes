@@ -79,7 +79,7 @@ import {
 } from "@hyperframes/parsers";
 import { decodableAudioStream } from "@hyperframes/parsers/media-streams";
 import { cliSourced } from "../utils/sourceTag.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg, shellArg } from "../utils/shellArg.js";
 
 function resolveScaffoldTemplateId(exampleFlag: string | undefined, hasMediaFile: boolean): string {
   const example = exampleFlag === "agent" ? "blank" : exampleFlag;
@@ -1165,7 +1165,7 @@ export default defineCommand({
         await keepSkillsCurrent(destDir, false);
       }
 
-      const shownName = shellArg(name);
+      const shownName = pathArg(name);
       const inFolder = (command: string) =>
         shownName === null
           ? c.accent(command)

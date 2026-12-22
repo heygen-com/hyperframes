@@ -8,7 +8,7 @@ import { createProjectConfig } from "./projectConfig.js";
 import { isCI } from "./attendedTerminal.js";
 import { isAgentDriven } from "../telemetry/agent_runtime.js";
 import { readRecord, removeRecord, writeRecord } from "./projectRecords.js";
-import { shellArg } from "./shellArg.js";
+import { pathArg } from "./shellArg.js";
 import { projectEnvDir } from "./dotEnv.js";
 import { detectLinuxDistro } from "../browser/linuxDeps.js";
 
@@ -263,7 +263,7 @@ function leaveIntent(dir: string, cta?: string, doc?: "storyboard"): () => void 
 }
 
 function shownDir(dir: string, cwd: string, platform: NodeJS.Platform): string | null {
-  return shellArg(relative(cwd, dir) || ".", platform);
+  return pathArg(relative(cwd, dir) || ".", platform);
 }
 
 /** The `hyperframes open` line for a project, relative to where the person is. */

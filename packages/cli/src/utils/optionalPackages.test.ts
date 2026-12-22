@@ -138,7 +138,7 @@ describe("loadOptionalPackage", () => {
       /--describe needs @google\/genai, and installing it failed \(npm error code ENOTFOUND\)\. /,
     );
     await expect(failure).rejects.toThrow(
-      `npm install @google/genai@${OPTIONAL_PACKAGES["@google/genai"]} --prefix "${optionalPackageDir("@google/genai", "/cache")}"`,
+      `npm install @google/genai@${OPTIONAL_PACKAGES["@google/genai"]} --prefix ${optionalPackageDir("@google/genai", "/cache")}`,
     );
   });
 
@@ -227,7 +227,7 @@ describe("loadSharp", () => {
     await expect(loadSharp("compare", deps, absent)).rejects.toThrow(
       `compare needs sharp, and installing it failed (npm error code ENOTFOUND). ` +
         `Check your network connection, then retry, or install it yourself: ` +
-        `npm install sharp@${SHARP_VERSION} --prefix "${optionalPackageDir("sharp", "/cache")}"`,
+        `npm install sharp@${SHARP_VERSION} --prefix ${optionalPackageDir("sharp", "/cache")}`,
     );
   });
 
