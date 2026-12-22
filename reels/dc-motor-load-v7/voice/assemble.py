@@ -3,10 +3,10 @@
 import json, wave, numpy as np
 def rd(p):
     w = wave.open(p); return np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float64) / 32768, w.getframerate()
-h, sr = rd("hookf.wav"); b, _ = rd("body.wav"); K = 1.2
+h, sr = rd("hookf.wav"); b, _ = rd("body.wav"); s12, _ = rd("s12.wav"); K = 1.2
 HS = [("Same motor.", 0.26, 0.88), ("Add a load.", 1.12, 1.64), ("Watch the current jump.", 1.84, 2.78)]
 # (unit audio span, gap after, [(text, a, c)] sub-segments inside)
-BU = [((0.23, 1.86), 0.45, [("Same twelve volts on both.", 0.23, 1.86)]),
+BU = [((0.20, 1.16), 0.45, [("Same twelve volts.", 0.20, 1.16)]),
       ((2.30, 3.77), 0.45, [("The load slows the rotor.", 2.30, 3.77)]),
       ((4.32, 6.69), 0.45, [("A slower rotor makes less back EMF.", 4.32, 6.69)]),
       ((7.48, 11.34), 0.40, [("Current is supply minus back EMF,", 7.48, 10.08), ("over resistance.", 10.27, 11.34)]),
@@ -24,8 +24,12 @@ def put(x, a, c, at):
 put(h, HS[0][1] / K, HS[-1][2] / K, 0.08)
 for t, a, c in HS: segs.append((t, round(0.08 + (a - HS[0][1]) / K, 3), round(0.08 + (c - HS[0][1]) / K, 3)))
 cur = 3.05
-for (a, c), gap, subs in BU:
-    put(b, a, c, cur)
+for ui, ((a, c), gap, subs) in enumerate(BU):
+    if ui == 1: cur = 5.13                      # keep "The load slows the rotor." where it was
+    src = b
+    if ui == 0:
+        src = s12 * (rms(b[int(2.3 * sr):int(3.77 * sr)]) / rms(s12[int(0.2 * sr):int(1.16 * sr)]))
+    put(src, a, c, cur)
     for t, sa, sc in subs: segs.append((t, round(cur + sa - a, 3), round(cur + sc - a, 3)))
     cur += (c - a) + gap
 end = cur + 0.05; out = out[:int(end * sr)]

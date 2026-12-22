@@ -14,7 +14,7 @@ const LEAD = 0.1;
 const sg = (s) => { const x = SEG.find((q) => q[0] === s); if (!x) throw new Error("segment " + s); return [+(x[1] + LEAD).toFixed(3), +(x[2] + LEAD).toFixed(3)]; };
 const VEND = SEG[SEG.length - 1][2] + LEAD, DUR = Math.max(24, Math.ceil(VEND + 1.2 - 1e-9));
 if (DUR > 25) throw new Error("DUR");
-const T = { same: sg("Same twelve volts on both.")[0], slow: sg("The load slows the rotor.")[0], emf: sg("A slower rotor makes less back EMF.")[0], cur: sg("Current is supply minus back EMF,")[0],
+const T = { same: sg("Same twelve volts.")[0], slow: sg("The load slows the rotor.")[0], emf: sg("A slower rotor makes less back EMF.")[0], cur: sg("Current is supply minus back EMF,")[0],
   less: sg("So less back EMF means more current.")[0], tq: sg("Torque is k times current:")[0], dem: sg("the motor draws what the load demands.")[0] };
 // load: on at frame 0 (hook shows the contrast), released just before "Same twelve volts", re-applied on "The load slows the rotor", on until the end (frame DUR = frame 0)
 T.app0 = 1.5; T.app1 = 2.3; T.appr = 1.0; T.rel0 = +(VEND + 0.05).toFixed(3); T.rel1 = +(T.rel0 + 0.6).toFixed(3);   // both motors start UNLOADED; the brake bites on "Watch the current jump"; released after the last word so frame DUR = frame 0

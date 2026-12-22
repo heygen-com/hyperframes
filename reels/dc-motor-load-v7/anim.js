@@ -121,7 +121,7 @@ function place(t) {
   mo.fieldM.opacity = 0.4 * ex * (0.55 + 0.45 * E / 12);
   mo.coilM.forEach((m) => { m.emissiveIntensity = 0.25 * (I / 8) + 0.25 * ex * (E / 12); });
 }
-const KEYS = [[0, 0.95, 0.34, 10.4, 0.3, -0.3, 0], [1.0, 0.85, 0.31, 10.6, 0.6, -0.25, 0], [1.6, 0.55, 0.28, 8.2, 1.3, -0.1, 0], [2.35, -0.05, 0.30, 6.8, -0.4, 0, 0.1], [3.2, -1.05, 0.26, 5.4, -1.7, 0.1, 0.3], [4.6, -1.0, 0.3, 5.8, -1.6, 0.1, 0.3],
+const KEYS = [[0, 0.95, 0.34, 10.4, 0.3, -0.3, 0], [1.0, 0.85, 0.31, 10.6, 0.6, -0.25, 0], [1.6, 0.6, 0.28, 10.0, 1.0, -0.1, 0], [2.5, 0.45, 0.3, 10.0, 0.9, -0.1, 0], [3.4, -0.85, 0.27, 8.8, -1.3, 0.1, 0.3], [4.6, -1.0, 0.3, 9.0, -1.3, 0.1, 0.3],
   [5.6, 0.1, 0.38, 11.0, 0.3, -0.3, 0], [7.0, 0.9, 0.5, 10.6, -0.2, 0.3, 0], [8.5, 0.3, 0.58, 10.0, -0.2, 0.35, 0], [10.0, -0.5, 0.56, 9.8, -0.3, 0.3, 0], [11.3, -1.05, 0.28, 6.0, -1.6, 0.1, 0.3], [13.3, -0.95, 0.3, 6.3, -1.5, 0.1, 0.3],
   [14.8, -0.1, 0.4, 10.8, 0.3, -0.3, 0], [16.5, 0.6, 0.36, 10.2, 0.3, -0.3, 0], [17.5, 0.75, 0.26, 7.6, 1.9, 0, 0], [19.6, 0.95, 0.3, 7.2, 1.9, 0, 0], [21.0, 0.9, 0.34, 10.4, 0.5, -0.3, 0]];
 // closed path: the keys repeat shifted by DUR, the last segment returns to key 0 (az .95, el .34, d 11.5)
@@ -144,17 +144,17 @@ function render3d(t) {
 const hl = (t, a, b) => seg(t, a - 0.1, a + 0.1) * (1 - seg(t, b - 0.1, b + 0.1));
 function rowHl(r, t) { if (r === 0) return hl(t, T.slow, T.emf); if (r === 1) return Math.max(hl(t, 1.5, 3.2), hl(t, T.cur, T.less), hl(t, T.tq, DUR + 1)); if (r === 2) return Math.max(hl(t, T.emf, T.cur), hl(t, T.less, T.tq)); return hl(t, T.tq, DUR + 1); }
 function ring(x, y, w, h, a, K) { if (a < 0.003) return; ctx.save(); ctx.globalAlpha = a * K * 0.9; ctx.strokeStyle = RED; ctx.lineWidth = 5; ctx.fillStyle = "rgba(255,0,68,.08)"; rrect(x, y, w, h, 22); ctx.fill(); ctx.stroke(); ctx.restore(); }
-const CX = [172, 402, 632, 862];
+const CX = [164, 382, 600, 868], BW = [204, 200, 204, 292];
 function cells(t, K) {
   const w = smp(SIM.W[1], t), I = smp(SIM.I[1], t), E = smp(SIM.E[1], t), TL = smp(SIM.TL[1], t), lf = clamp((TL - 0.02) / 0.78);
   const items = [["Speed", Math.round((w * 60) / (2 * Math.PI)) + " rpm", w / W0, BLUE], ["Current", I.toFixed(1) + " A", I / 8, RED], ["Back-EMF", E.toFixed(1) + " V", E / 12, PURPLE], ["Load torque", Math.max(TL, 0.02).toFixed(2) + " N·m", TL / 0.8, BLUE]];
   items.forEach(([lab, val, fr, color], k) => {
     const x = CX[k];
-    ring(x - 108, 1064, 216, 140, rowHl(k, t), K);
+    ring(x - BW[k] / 2, 1062, BW[k], 152, rowHl(k, t), K);
     txt(lab, x, 1086, 36, DARK, K, U); txt(val, x, 1130, 44, color, K, U);
     ctx.save(); ctx.fillStyle = "rgba(20,33,61,.12)"; rrect(x - 90, 1156, 180, 8, 4); ctx.fill(); ctx.fillStyle = color; rrect(x - 90, 1156, Math.max(8, 180 * clamp(fr)), 8, 4); ctx.fill(); ctx.restore();
   });
-  txt(lf < 0.5 ? "friction only" : "load + friction", CX[3], 1186, 36, DARK, K, U);
+  txt(TL > 0.0205 ? "load + friction" : "friction only", CX[3], 1186, 38, DARK, K, U);
 }
 const EQ1 = 1250, EQ2 = 1318;
 const IS = [[-1, "Same motor  ·  same 12 V", "k = 0.1 V·s/rad  ·  R = 0.5 Ω", DARK], [T.emf - 0.1, "E = k · ω", "11.9 V  →  8.0 V", PURPLE], [T.cur, "I = (V − E) / R", "(12 − 8.0) / 0.5 = 8.0 A", RED], [T.less, "E ↓   →   I ↑", "0.2 A  →  8.0 A   (×40)", RED],
