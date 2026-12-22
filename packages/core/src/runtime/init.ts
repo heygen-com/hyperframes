@@ -3382,6 +3382,47 @@ export function initSandboxRuntimeModular(): void {
   const removeWaitingForSlot = (element: HTMLMediaElement) => {
     if (waitingForSlot.delete(element)) compactWaitingForSlot();
   };
+  // Safari loads a later clip in full, so beside a visible one it takes the line its picture needs. Only a
+  // painted frame counts: Safari reports data, time and no seek while the old frame is still on screen.
+  const LONGEST_HEAD_START_FOR_A_PICTURE_MS = 8000;
+  const pictureTurns = new Map<HTMLVideoElement, { over: boolean; end: () => void }>();
+  const endPictureTurn = (el: HTMLVideoElement) => {
+    pictureTurns.get(el)?.end();
+    pictureTurns.delete(el);
+  };
+  const startPictureTurn = (el: HTMLVideoElement) => {
+    if (!isWebKit() || !loadsAhead || pictureTurns.has(el)) return;
+    if (typeof el.requestVideoFrameCallback !== "function") return;
+    const turn = { over: false, end: () => {} };
+    const finish = () => {
+      turn.end();
+      turn.over = true;
+      if (!state.tornDown) fillPrefetchSlots();
+    };
+    const frame = el.requestVideoFrameCallback(finish);
+    const timer = window.setTimeout(finish, LONGEST_HEAD_START_FOR_A_PICTURE_MS);
+    el.addEventListener("error", finish);
+    turn.end = () => {
+      window.clearTimeout(timer);
+      el.removeEventListener("error", finish);
+      el.cancelVideoFrameCallback(frame);
+    };
+    pictureTurns.set(el, turn);
+  };
+  const visibleClipAwaitsPicture = (time: number): boolean => {
+    if (!isWebKit() || !loadsAhead) return false;
+    const visibleAt = timedVisibilityAt();
+    for (const el of metadataBoundMedia) {
+      if (!isVideoElement(el) || !el.isConnected || !inPreloadWindow(el)) continue;
+      if (!visibleForLoad(el, time, visibleAt)) continue;
+      startPictureTurn(el);
+      if (pictureTurns.get(el)?.over === false) return true;
+    }
+    return false;
+  };
+  runtimeCleanupCallbacks.push(() => {
+    for (const el of pictureTurns.keys()) endPictureTurn(el);
+  });
   const PREFETCH_SETTLED_EVENTS = ["canplay", "suspend", "error"];
   const endPrefetch = (el: HTMLMediaElement) => {
     for (const type of PREFETCH_SETTLED_EVENTS) el.removeEventListener(type, onPrefetchSettled);
@@ -3395,6 +3436,11 @@ export function initSandboxRuntimeModular(): void {
     fillPrefetchSlots();
   };
   const fillPrefetchSlots = () => {
+    if (
+      waitingForSlot.size > 0 &&
+      withTimingResolver(() => visibleClipAwaitsPicture(state.currentTime))
+    )
+      return;
     withTimingResolver(() => refreshWaitingForSlotOrder(readCompositionTimingRevision()));
     while (prefetching.size < PREFETCH_SLOTS && waitingForSlotHead < waitingForSlotOrder.length) {
       const entry = waitingForSlotOrder[waitingForSlotHead++]!;
@@ -3431,6 +3477,7 @@ export function initSandboxRuntimeModular(): void {
     if (!next || !inPreloadWindow(next.el)) return;
     armedBy.set(next.el, el);
     if (mediaNearPlayhead.get(next.el) !== true) {
+      if (visibleClipAwaitsPicture(state.currentTime)) return addWaitingForSlot(next.el);
       mediaNearPlayhead.set(next.el, true);
       removeWaitingForSlot(next.el);
       startPrefetch(next.el);
@@ -3507,8 +3554,12 @@ export function initSandboxRuntimeModular(): void {
     const armer = armedBy.get(el);
     const armed = armer !== undefined && armedFrom.has(armer);
     const decided = mediaNearPlayhead.get(el);
-    const unslotted = !visible && !armed && decided !== true && prefetching.size >= PREFETCH_SLOTS;
-    if (unslotted && upcoming) addWaitingForSlot(el);
+    if (isVideoElement(el)) (visible ? startPictureTurn : endPictureTurn)(el);
+    const starts = !visible && decided !== true && (armed || upcoming);
+    const yields = starts && visibleClipAwaitsPicture(time);
+    const unslotted =
+      yields || (!visible && !armed && decided !== true && prefetching.size >= PREFETCH_SLOTS);
+    if (unslotted && (upcoming || armed)) addWaitingForSlot(el);
     else removeWaitingForSlot(el);
     // While playing, a clip that has passed is not fetched again, and one still downloading is released:
     // either only takes bandwidth from the next ones. A loaded clip stays for a scrub back.
@@ -3520,7 +3571,7 @@ export function initSandboxRuntimeModular(): void {
         resolveAbsoluteMediaStartSeconds(el) + (resolveDurationForElement(el) ?? Number.NaN)) <=
         time;
     const spent = passed && (decided !== true || (el.networkState === 2 && el.readyState < 4));
-    const near = visible || armed || (upcoming && !unslotted && !spent);
+    const near = visible || (armed && !yields) || (upcoming && !unslotted && !spent);
     decideFileTurn(el, visible);
     if (near) giveBackWhenDue(el);
     if ((visible || !near) && endPrefetch(el)) queueMicrotask(fillPrefetchSlots);
