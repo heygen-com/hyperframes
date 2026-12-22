@@ -27,6 +27,7 @@ import {
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { pathArg } from "../utils/shellArg.js";
 import { consumeCommandResult } from "../utils/commandResult.js";
 import { historyDeps, withOwner, withReader, writeTurn, type Turn } from "../utils/historyOwner.js";
 import historyCommand from "./history.js";
@@ -498,7 +499,7 @@ describe("hyperframes history, one owner", () => {
   });
 
   it("undo --who of a split turn with a conflict changes nothing and offers the choices for the whole turn", async () => {
-    const { write, hf, files } = project();
+    const { dir, write, hf, files } = project();
     await hf();
     await hf("begin", "--who", "claude", "--label", "Retitle");
     write("index.html", "A2");
@@ -509,7 +510,9 @@ describe("hyperframes history, one owner", () => {
 
     const refused = await hf("undo", "--who", "claude");
     expect(refused.code).toBe(2);
-    expect(refused.out).toContain("hyperframes history undo --who claude --just-this");
+    expect(refused.out).toContain(
+      `hyperframes history undo --who claude --dir ${pathArg(dir)} --just-this`,
+    );
     expect(files(), "no part stays undone").toEqual(["A3", "N2"]);
 
     expect((await hf("undo", "--who", "claude", "--just-this")).code).toBe(0);
