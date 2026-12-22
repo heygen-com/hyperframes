@@ -9,6 +9,7 @@ import {
 import { studioEditPutBack } from "../utils/studioPendingEdits";
 import { readFileChangeField, readStudioFileChangePath } from "../components/editor/manualEdits";
 import { onExternalFileChange } from "./fileChangeFanout";
+import { createSettledPaths } from "./settledPaths";
 import { notifyExternalFileReload } from "./externalFileReloadBus";
 import { useExternalFileChangeCoordinator } from "./useExternalFileChangeCoordinator";
 import type { useFileManager } from "./useFileManager";
@@ -67,7 +68,7 @@ export function useStudioExternalFileChanges({
   );
   useEffect(() => {
     const versions = new Map<string, string | null>();
-    const settling = new Map<string, ReturnType<typeof setTimeout>>();
+    const settled = createSettledPaths(QUIET_AFTER_LAST_WRITE_MS, bumpThumbnailRevisions);
     const stop = onExternalFileChange((payload) => {
       const path = readStudioFileChangePath(payload);
       const from = readFileChangeField(payload, "projectId");
@@ -76,18 +77,11 @@ export function useStudioExternalFileChanges({
       if (version && versions.get(path) === version) return;
       if (path === ".") versions.clear();
       else versions.set(path, version);
-      clearTimeout(settling.get(path));
-      settling.set(
-        path,
-        setTimeout(() => {
-          settling.delete(path);
-          bumpThumbnailRevisions([path]);
-        }, QUIET_AFTER_LAST_WRITE_MS),
-      );
+      settled.add(path);
     });
     return () => {
       stop();
-      settling.forEach(clearTimeout);
+      settled.clear();
       bumpThumbnailRevisions(["."]);
     };
   }, [bumpThumbnailRevisions, projectId]);

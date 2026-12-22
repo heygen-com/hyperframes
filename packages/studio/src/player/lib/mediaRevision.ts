@@ -24,7 +24,9 @@ function withRevision(url: string, revision: number): string {
   return [address + query, ...hash].join("#");
 }
 
-export const withoutRevision = (url: string): string => url.replace(/[?&]revision=\d+(?=#|$)/, "");
+const REVISION = /[?&]revision=(\d+)(?=#|$)/;
+export const withoutRevision = (url: string): string => url.replace(REVISION, "");
+export const revisionOf = (url: string): number => Number(REVISION.exec(url)?.[1] ?? 0);
 
 /** A project file's address, new after each change to the file: every cache on the way is keyed by address. */
 export function atMediaRevision(url: string, revisions: Readonly<Record<string, number>>): string {

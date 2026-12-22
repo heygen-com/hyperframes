@@ -37,11 +37,12 @@ export function mediaRevisionOf(
   mediaPath: string,
 ): number {
   let path = revisionKey(mediaPath);
-  let revision = (revisions[EVERY_MEDIA_FILE] ?? 0) + (revisions[path] ?? 0);
+  const at = (key: string) => (Object.hasOwn(revisions, key) ? (revisions[key] ?? 0) : 0);
+  let revision = at(EVERY_MEDIA_FILE) + at(path);
   // macOS and Windows report a folder moved into the project once, by the folder's own path.
   while (path.includes("/")) {
     path = path.slice(0, path.lastIndexOf("/"));
-    revision += revisions[path] ?? 0;
+    revision += at(path);
   }
   return revision;
 }
