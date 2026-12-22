@@ -2250,6 +2250,8 @@ describe("preview quality: lighter copies of heavy files", () => {
       });
     }
 
+    // fails without the fix: the still was asked without the lighter-copy mark, so Studio's server refused it for a
+    // browser-safe H.264 file (422 browser_safe_codec) and the held clip showed black for as long as its copy took.
     it("stands in its own frame from the server, asked as a lighter copy's still, while it is held", async () => {
       const { el } = await waitingForItsCopy(making);
       await showAtOneSecond(el);

@@ -42,7 +42,7 @@ async function preview(served = true) {
   window.__player!.seek(0);
   const timeline = () =>
     send.mock.calls.map(([message]) => message).filter((message) => message.type === "timeline");
-  return { video, timeline, seek };
+  return { video, timeline, seek, send };
 }
 
 it("reports restored timing before an off-screen copy loads while capture still waits", async () => {
@@ -179,4 +179,22 @@ it("publishes during continuous seeks away from a waiting copy", async () => {
     await vi.advanceTimersByTimeAsync(1);
   }
   expect(timeline()).toHaveLength(1);
+});
+
+it("posts at the first frame task after the visible copy deadline during six seconds of scrubbing", async () => {
+  const { send } = await preview(false);
+  vi.stubGlobal("__HF_MEDIA_SOURCE_FACTS__", {
+    "/shot.mp4": { width: 1920, height: 1080, bitDepth: 10, bitrate: 1000000 },
+  });
+  let firstPost: number | undefined;
+  send.mockImplementation((message) => {
+    if (message.type === "timeline") firstPost ??= performance.now();
+  });
+  // A seek at 5008 ms falls between the first frame after the 5 s cap and its timer task.
+  await vi.advanceTimersByTimeAsync(8);
+  for (let i = 0; i < 600; i++) {
+    window.__player!.seek(i % 2 === 0 ? 4 : 4.1);
+    await vi.advanceTimersByTimeAsync(10);
+  }
+  expect(firstPost).toBe(5009);
 });
