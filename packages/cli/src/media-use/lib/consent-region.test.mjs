@@ -10,6 +10,8 @@ test("asks for a yes in EU, EEA, UK and Swiss time zones, and lets the variable 
     [{}, "Europe/Zurich", true],
     [{}, "America/New_York", false],
     [{}, "UTC", false],
+    [{}, null, true],
+    [{}, "Etc/Unknown", true],
     [{ HYPERFRAMES_TELEMETRY_REGION: "other" }, "Europe/Paris", false],
     [{ HYPERFRAMES_TELEMETRY_REGION: " Consent " }, "Asia/Tokyo", true],
   ])

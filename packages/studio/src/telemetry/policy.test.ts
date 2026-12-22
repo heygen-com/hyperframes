@@ -45,6 +45,15 @@ describe("browserTelemetryAllowed", () => {
     expect(browserTelemetryAllowed()).toBe(true);
   });
 
+  it.each(["", "Etc/Unknown"])(
+    "treats an unreadable time zone (%j) as one that needs a yes",
+    (zone) => {
+      inTimeZone(zone);
+      window.__HF_CLI_TELEMETRY_DISABLED = false;
+      expect(browserTelemetryAllowed()).toBe(false);
+    },
+  );
+
   it("refuses a CLI opt-out even when browser storage permits telemetry", () => {
     expect(browserTelemetryAllowed()).toBe(true);
     window.__HF_CLI_TELEMETRY_DISABLED = true;

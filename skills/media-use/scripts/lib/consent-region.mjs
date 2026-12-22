@@ -74,10 +74,10 @@ function systemTimeZone() {
   }
 }
 
-/** True where usage data needs an explicit yes; `HYPERFRAMES_TELEMETRY_REGION=consent|other` overrides. */
+/** True where usage data needs an explicit yes, or the zone cannot be read; the variable overrides. */
 export function isConsentRegion(env, timeZone = systemTimeZone()) {
   const region = env.HYPERFRAMES_TELEMETRY_REGION?.trim().toLowerCase();
   if (region === "consent") return true;
   if (region === "other") return false;
-  return typeof timeZone === "string" && CONSENT_TIME_ZONES.includes(timeZone);
+  return !timeZone || timeZone === "Etc/Unknown" || CONSENT_TIME_ZONES.includes(timeZone);
 }
