@@ -235,3 +235,97 @@ it.skipIf(!hasBrowser)(
   },
   30000,
 );
+
+it.skipIf(!hasBrowser)(
+  "checks replacements only where the injector expects to paint",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      const records: string[] = [];
+      page.on("console", (message) => {
+        if (message.text().includes("capture_visibility")) records.push(message.text());
+      });
+      await page.setContent(`
+        <div data-composition-src="hidden.html" style="visibility:hidden">
+          <video data-start="0" id="host"></video>
+        </div>
+        <div data-composition-file="scene.html">
+          <div style="display:none"><video data-start="0" id="wrapper"></video></div>
+          <div style="visibility:hidden"><video data-start="0" id="ordinary"></video></div>
+        </div>`);
+      await page.evaluate(installCaptureVisibility, 1, 30);
+      const ids = ["host", "wrapper", "ordinary"];
+      await syncVideoFrameVisibility(page, ids);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toContain('"reason":"missing_replacement","index":2');
+      await page.evaluate(() => {
+        for (const div of document.querySelectorAll("div")) div.removeAttribute("style");
+      });
+      await syncVideoFrameVisibility(page, ids);
+      expect(records).toHaveLength(3);
+      expect(records[1]).toContain('"reason":"missing_replacement","index":0');
+      expect(records[2]).toContain('"reason":"missing_replacement","index":1');
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);
+
+it.skipIf(!hasBrowser)(
+  "respects nested exits and timed clips while checking later losses",
+  async () => {
+    const browser = await launchTestChrome(chromePath);
+    try {
+      const page = await browser.newPage();
+      const records: string[] = [];
+      page.on("console", (message) => {
+        if (message.text().includes("capture_visibility")) records.push(message.text());
+      });
+      await page.setContent(`
+        <style>[data-hf-clip-hidden], [data-hf-clip-hidden] * {visibility:hidden !important}</style>
+        <div data-composition-file="scene.html" data-composition-id="title" data-start="0" data-duration="5">
+          <i id="paused" style="visibility:hidden"></i>
+          <span id="exit"></span><span data-hf-clip-hidden></span>
+          <div data-hf-clip-hidden><span></span></div><span id="later"></span>
+        </div>`);
+      await page.addScriptTag({ path: gsap });
+      await page.addScriptTag({
+        content: `
+          const scene = gsap.timeline({paused:true})
+            .set("span", {visibility:"visible"}, 0)
+            .add(gsap.timeline({paused:true}).set("#paused", {visibility:"visible"}, 0.5), 1)
+            .add(gsap.timeline().set("#exit", {visibility:"hidden"}, 0.5), 1)
+            .add(gsap.timeline().set("#later", {visibility:"hidden"}, 1).timeScale(0.5), 1)
+            .set("#exit", {visibility:"visible"}, 3)
+            .set({}, {}, 5).seek(2);
+          window.__timelines = {title:scene};
+          window.__player = {getTime:()=>scene.time()};
+        `,
+      });
+      await page.evaluate(installCaptureVisibility, 1, 30);
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toEqual([]);
+      await page.evaluate(() => {
+        document.getElementById("later")!.style.visibility = "hidden";
+      });
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toContain('"frame":60,"reason":"hidden_target"');
+      await page.evaluate(() => {
+        Reflect.get(window, "__timelines").title.seek(4);
+        for (const clip of document.querySelectorAll("[data-hf-clip-hidden]"))
+          clip.removeAttribute("data-hf-clip-hidden");
+        for (const span of document.querySelectorAll("span")) span.style.visibility = "hidden";
+      });
+      await syncVideoFrameVisibility(page, []);
+      expect(records).toHaveLength(4);
+      for (const record of records.slice(1))
+        expect(record).toContain('"frame":120,"reason":"hidden_target"');
+    } finally {
+      await closeTestChrome(browser);
+    }
+  },
+  30000,
+);
