@@ -424,13 +424,15 @@ type GsapStep = GsapLandingMarks & {
   render: (totalTime: number, suppressEvents: boolean, force: boolean) => unknown;
 };
 
+function hasLandingMarks(child: GsapPlaced): boolean {
+  return typeof child.getChildren === "function" || child.totalDuration?.() === 0;
+}
+
 function childrenWithLandingMarksIn(timeline: {
   getChildren?: RuntimeTimelineLike["getChildren"];
 }): GsapLandingMarks[] {
-  return (timeline.getChildren?.(true, true, true) ?? []).filter((child) => {
-    const animation = child as { totalDuration?: () => number; getChildren?: unknown };
-    return typeof animation.getChildren === "function" || animation.totalDuration?.() === 0;
-  }) as unknown as GsapLandingMarks[];
+  const children = timeline.getChildren?.(true, true, true) ?? [];
+  return children.filter(hasLandingMarks) as unknown as GsapLandingMarks[];
 }
 
 export type GsapStructureKey = { owner: object; version: string };
@@ -468,6 +470,22 @@ function startOnOwner(child: GsapPlaced, owner: object): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+function indexLandingChild(
+  placed: PlacedMarks,
+  tween: GsapPlaced & GsapAnimation & GsapStep,
+  order: number,
+  owner: object,
+): void {
+  if (hasLandingMarks(tween)) {
+    const at = typeof tween.getChildren === "function" ? null : startOnOwner(tween, owner);
+    if (at === null) placed.always.push(tween);
+    else placed.replay.push({ at, order, mark: tween });
+  } else if (tween.vars?.startAt) {
+    const at = startOnOwner(tween, owner);
+    if (at !== null) placed.replay.push({ at, order, tween });
+  }
+}
+
 function placeLandingMarks(
   timeline: { getChildren?: RuntimeTimelineLike["getChildren"] },
   structure: GsapStructureKey,
@@ -476,16 +494,7 @@ function placeLandingMarks(
   const children = timeline.getChildren?.(true, true, true) ?? [];
   for (const [order, child] of children.entries()) {
     const tween = child as GsapPlaced & GsapAnimation & GsapStep;
-    if (typeof tween.getChildren === "function") {
-      placed.always.push(tween);
-    } else if (tween.totalDuration?.() === 0) {
-      const at = startOnOwner(tween, structure.owner);
-      if (at === null) placed.always.push(tween);
-      else placed.replay.push({ at, order, mark: tween });
-    } else if (tween.vars?.startAt) {
-      const at = startOnOwner(tween, structure.owner);
-      if (at !== null) placed.replay.push({ at, order, tween });
-    }
+    indexLandingChild(placed, tween, order, structure.owner);
   }
   placed.replay.sort((a, b) => a.at - b.at);
   placed.points = placed.replay.filter((point) => "mark" in point);
