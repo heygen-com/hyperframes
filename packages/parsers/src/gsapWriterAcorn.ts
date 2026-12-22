@@ -33,6 +33,7 @@ import {
   parseGsapScriptAcornForWrite,
   type ParsedGsapAcornForWrite,
   type TweenCallInfo,
+  readExpandedTweens,
 } from "./gsapParserAcorn.js";
 import {
   classifyPropertyGroup,
@@ -633,6 +634,47 @@ export function retimeClipTweensInScript(
   }
   wrote ||= expanded.edits.length > 0;
   return { script: wrote ? ms.toString() : script, changed };
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) < 0.002;
+
+/** Where `retimes` want a tween that plays from `start` for `duration`, in order. */
+function wantedPlay(play: { start: number; duration?: number }, retimes: ClipTweenRetime[]) {
+  return retimes.reduce(({ start, duration }, r) => {
+    if (r.kind === "shift") return { start: Math.max(0, start + r.delta), duration };
+    if (!isLiveRetime(r)) return { start, duration };
+    const ratio = r.newDuration / r.oldDuration;
+    const scaled = Math.max(0, r.newStart + (start - r.oldStart) * ratio);
+    return { start: scaled, duration: duration && duration * ratio };
+  }, play);
+}
+
+/**
+ * The ids of the clip's tweens that `retimeClipTweensInScript` cannot take along: a time several tweens share, a loop
+ * index, a variable. A tween whose start cannot be read is left out.
+ */
+export function tweensLeftBehind(
+  script: string,
+  retimes: readonly ClipTweenRetime[],
+  root?: ParentNode,
+): string[] {
+  const before = readExpandedTweens(script)?.tweens ?? [];
+  const next = retimeClipTweensInScript(script, retimes, root).script;
+  const after = readExpandedTweens(next)?.tweens ?? [];
+  if (before.length !== after.length) return [];
+  const queries = new Map<string, Element[]>();
+  const matchers = retimes.map((r) => clipTweenMatcher(r.targetSelector, root, queries));
+  return before.flatMap(({ animation: was }, i) => {
+    const now = after[i]!.animation;
+    const own = retimes.filter((_, at) => matchers[at]!(was));
+    if (own.length === 0 || was.global) return [];
+    if (was.resolvedStart === undefined || now.resolvedStart === undefined) return [];
+    const want = wantedPlay({ start: was.resolvedStart, duration: was.duration }, own);
+    const lands =
+      near(want.start, now.resolvedStart) &&
+      (!want.duration || !now.duration || near(want.duration, now.duration));
+    return lands ? [] : [was.id];
+  });
 }
 
 /** Copies each tween on `fromSelector` for `toSelector`, `delta` seconds later, in its own argument text. Exact or

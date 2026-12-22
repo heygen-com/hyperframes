@@ -97,6 +97,7 @@ import {
   unrollTarget,
   clipQueryRoot,
   retimeClipTweensInScript,
+  tweensLeftBehind,
   type ClipTweenRetime,
 } from "@hyperframes/core/gsap-writer-acorn";
 import { deriveKeyframeBackfillDefaults } from "./keyframeBackfill.js";
@@ -638,6 +639,36 @@ function clipRetime(
   return delta === 0 ? null : { kind: "shift", targetSelector, delta };
 }
 
+const tweenRoot = (parsed: ParsedDocument, { slot }: ScriptEdit) =>
+  slot.element ? clipQueryRoot(slot.element) : parsed.document;
+
+/** The animations a move of `clips` would leave at their old time. */
+function leftBehindBy(parsed: ParsedDocument, clips: PartnerEdit[]): string[] {
+  const scripts = scriptEdits(parsed);
+  const retimes = new Map<ScriptEdit, ClipTweenRetime[]>();
+  for (const { id, timing } of clips) {
+    const el = resolveEditable(parsed.document, id);
+    const edit = el && scripts.of(el);
+    const retime = edit && clipRetime(clipSelectors(el, id), readClipTiming(el), timing);
+    if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
+  }
+  return [...retimes].flatMap(([edit, list]) =>
+    tweensLeftBehind(edit.before, list, tweenRoot(parsed, edit)),
+  );
+}
+
+function validateTiming(
+  parsed: ParsedDocument,
+  ids: HfId[],
+  op: Extract<EditOp, { type: "setTiming" }>,
+): CanResult {
+  const linked = op.linked === false ? null : planLinkedTiming(parsed, ids, op);
+  if (linked?.refusal) return canErr("E_LINKED_PARTNER_CROSSED", linked.refusal);
+  const own = ids.map((id) => ({ id, timing: op }));
+  const leftBehind = leftBehindBy(parsed, [...own, ...(linked?.partners ?? [])]);
+  return leftBehind.length > 0 ? { ok: true, animationsLeftBehind: leftBehind } : CAN_OK;
+}
+
 // fallow-ignore-next-line complexity
 function handleSetTiming(
   parsed: ParsedDocument,
@@ -729,10 +760,8 @@ function handleSetTiming(
     if (retime) retimes.set(edit, [...(retimes.get(edit) ?? []), retime]);
   }
 
-  for (const [edit, list] of retimes) {
-    const clipRoot = edit.slot.element ? clipQueryRoot(edit.slot.element) : parsed.document;
-    edit.after = retimeClipTweensInScript(edit.before, list, clipRoot).script;
-  }
+  for (const [edit, list] of retimes)
+    edit.after = retimeClipTweensInScript(edit.before, list, tweenRoot(parsed, edit)).script;
 
   scripts.flush(result);
 
@@ -1886,11 +1915,7 @@ export function validateOp(
             `Cannot remove composition root: ${protectedIds.join(", ")}.`,
           );
       }
-      const refusal =
-        op.type === "setTiming" && op.linked !== false
-          ? planLinkedTiming(parsed, ids, op).refusal
-          : null;
-      return refusal ? canErr("E_LINKED_PARTNER_CROSSED", refusal) : CAN_OK;
+      return op.type === "setTiming" ? validateTiming(parsed, ids, op) : CAN_OK;
     }
     case "addElement": {
       const parent = op.parent === null ? null : resolveScoped(parsed.document, op.parent);
