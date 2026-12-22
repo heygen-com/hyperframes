@@ -1767,7 +1767,6 @@ export function initSandboxRuntimeModular(): void {
     }
   };
 
-  /** Paused where the transport last put it; GSAP rounds the second it was given. */
   const restsWhereTransportPutIt = (timeline: RuntimeTimelineLike): boolean => {
     const at = sceneRestingAt(timeline);
     if (at === undefined) return false;
@@ -1957,8 +1956,7 @@ export function initSandboxRuntimeModular(): void {
             swallow("runtime.init.site4", err);
           }
         }
-        // GSAP moves a child it unpauses to the root's second, without its host's in-point and rate, so one the
-        // transport already put at its own second stays as it is.
+        // Unpausing one moves it to the root's second, without its host's in-point and rate.
         const toDraw = nestedCandidates(rootTimeline, candidates).filter(
           ({ compositionId, timeline }) =>
             addedIds.includes(compositionId) ||
