@@ -18,7 +18,7 @@ import type { HyperframesRenderDetail } from "../../cloud/index.js";
 import { c } from "../../ui/colors.js";
 import { terminalTextDeep } from "@hyperframes/core";
 import { errorBox } from "../../ui/format.js";
-import { wordArg } from "../../utils/shellArg.js";
+import { shellArg } from "../../utils/shellArg.js";
 
 // Safety cap on --all to defend against a buggy backend serving the
 // same next_token in a loop. 50 pages at the maximum page size of 100
@@ -143,6 +143,8 @@ function emit(
   }
   if (nextToken) {
     console.log("");
-    console.log(c.dim(`More results — pass --token ${wordArg(nextToken, "<token>")} to continue.`));
+    console.log(
+      c.dim(`More results — pass --token=${shellArg(nextToken) ?? "<token>"} to continue.`),
+    );
   }
 }

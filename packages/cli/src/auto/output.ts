@@ -177,7 +177,7 @@ function outsideRefusal(
 ): string {
   const inProject = join(project, ".hyperframes", "auto");
   if (make)
-    return `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use ${inProject}.`;
+    return `${dir} is outside the project; Auto keeps its work folder in the project. Leave out --out, or use --out ${pathArg(inProject) ?? "<that folder>"}.`;
   if (byCurrentFolder)
     return `${dir} is outside the project, which is the current folder when no --project is given. Pass --project with the project folder that holds it.`;
   return `${dir} is outside the project ${project}; Auto keeps its work folder in the project. Use --work ${pathArg(inProject) ?? "<that folder>"}.`;

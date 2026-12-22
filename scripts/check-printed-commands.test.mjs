@@ -7,6 +7,7 @@ const values = (code) => printedCommandValues("a.ts", code).map(({ value }) => v
 it("finds a value put into a printed command as it is", () => {
   assert.deepEqual(values("say(`Run npx hyperframes lint ${dir}.`)"), ["dir"]);
   assert.deepEqual(values('say("Run hyperframes lint " + dir)'), ["dir"]);
+  assert.deepEqual(values("say(`hyperframes render . --output ${out}`)"), ["out"]);
   assert.deepEqual(values("say(`cd ${name} && npx hyperframes preview`)"), ["name"]);
   assert.deepEqual(values("say(`npx hyperframes init ${JSON.stringify(dir)}`)"), [
     "JSON.stringify(dir)",
@@ -34,6 +35,15 @@ it("finds one in a joined list, beside a coloured text, or after a command from 
 it("does not take a helper's result in double quotes, in one branch, or under a name used elsewhere", () => {
   assert.deepEqual(values('say(`hyperframes lint "${pathArg(dir)}"`)'), ["pathArg(dir)"]);
   assert.deepEqual(values("const x = ok ? shellArg(a) : a; say(`hyperframes lint ${x}`)"), ["x"]);
+  assert.deepEqual(values("say(`hyperframes lint '${pathArg(dir)}'`)"), ["pathArg(dir)"]);
+  assert.deepEqual(values("let s = shellArg(d); s = d; say(`hyperframes lint ${s}`)"), ["s"]);
+  assert.deepEqual(
+    values("const s = shellArg(d); for (const s of all) say(`hyperframes lint ${s}`)"),
+    ["s"],
+  );
+  assert.deepEqual(values("const s = shellArg(d); const f = ({ s }) => `hyperframes lint ${s}`"), [
+    "s",
+  ]);
   const twoFunctions =
     "function a(dir) { const shown = shellArg(dir); return `hyperframes lint ${shown}`; }" +
     "function b(shown) { return `hyperframes lint ${shown}`; }";

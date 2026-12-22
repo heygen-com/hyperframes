@@ -140,7 +140,7 @@ describe("compileForRender media-type ownership", () => {
       const sparseWarning = warnings.mock.calls.find(([message]) =>
         message.includes("sparse keyframes"),
       )?.[0];
-      expect(sparseWarning).toContain('Video "single-gop"');
+      expect(sparseWarning).toContain('Video "single-gop" (single-gop.mp4)');
       expect(sparseWarning).toContain("max interval: 10s");
       expect(sparseWarning).not.toMatch(/causes seek failures|frame freezing/);
       expect(sparseWarning).toContain("If preview seeking is slow");

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // A command the CLI prints for someone to paste must read a folder, file or name back exactly, so each value
 // in one goes through shellArg, pathArg or wordArg (packages/cli/src/utils/shellArg.ts).
-// SAFE lists the values that never need it.
+// SAFE lists the values that never need it. A command put together across functions or by += is not followed.
 import { readFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { dirname, resolve } from "node:path";
@@ -23,14 +23,16 @@ const PROGRAM = [
   "ffmpeg -",
   "chmod [0-7u+]",
   "cd ",
+  "export [A-Z_]+=",
 ].join("|");
 const START = new RegExp(String.raw`(?:^|[\s\`"'(:;&|${HOLE}])(?:${PROGRAM})`, "g");
 // A piece of a command built on its own (` --dir ${x}`), or a sentence that says which option to pass.
 const FLAG = /(?:^ |\b(?:pass|add|with|use) |--[a-z-]+ )--[a-z][a-z-]*[ =]["']?$/i;
-const END = /[`\n#]|&&|[.;:,!?)](?:\s|$)/;
+const END = /[`\n#]|&&|(?<!\s)[.;:,!?)](?:\s|$)/;
 
 // Our own constants, numbers, versions and fixed choices, text built from shellArg on another line, and prose that only
-// reads like a command. A folder, file, name or id from a project or a service never belongs here.
+// reads like a command. A folder, file, name or id from a project or a service belongs here only when a strict pattern
+// in the same function already refused everything else.
 export const SAFE = {
   "packages/cli/scripts/gen-skills-manifest.ts": ["MANIFEST_FILE"],
   "packages/producer/src/services/render/captureCost.ts": ["sizing.heapBasedWorkers"],
@@ -119,27 +121,37 @@ function valuesInCommands(parts) {
     }
     const last = [...text.matchAll(START)].at(-1);
     const inCommand = (last && !END.test(text.slice(last.index + 1))) || FLAG.test(text);
-    if (inCommand) found.push({ node: part, quotedAgain: text.endsWith('"') });
+    if (inCommand) found.push({ node: part, quotedAgain: /["']$/.test(text) });
     text += HOLE;
   }
   return found;
 }
 
+const binds = (binding, name) =>
+  ts.isIdentifier(binding)
+    ? binding.text === name
+    : binding.elements.some((one) => one.name !== undefined && binds(one.name, name));
+
+function declaredIn(scope) {
+  const lists = (scope.statements ?? [])
+    .filter(ts.isVariableStatement)
+    .map((s) => s.declarationList);
+  const loop = scope.initializer && ts.isVariableDeclarationList(scope.initializer);
+  if (loop) lists.push(scope.initializer);
+  return [...lists.flatMap((list) => [...list.declarations]), ...(scope.parameters ?? [])];
+}
+
 function declarationOf(name, from) {
   for (let scope = from.parent; scope; scope = scope.parent) {
-    const variables = (scope.statements ?? [])
-      .filter(ts.isVariableStatement)
-      .flatMap((one) => [...one.declarationList.declarations]);
-    const found = [...variables, ...(scope.parameters ?? [])].find(
-      (one) => one.name.getText() === name,
-    );
+    const found = declaredIn(scope).find((one) => binds(one.name, name));
     if (found) return found;
   }
 }
 
 function holdsHelperResult(value) {
   const made = ts.isIdentifier(value) && declarationOf(value.text, value);
-  if (!made || ts.isParameter(made) || !made.initializer) return false;
+  if (!made || !ts.isIdentifier(made.name) || !made.initializer) return false;
+  if (!(made.parent.flags & ts.NodeFlags.Const)) return false;
   return pieces(made.initializer).every((one) => typeof one === "string" || isHelperCall(one));
 }
 
