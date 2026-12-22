@@ -1,0 +1,61 @@
+{
+ "take": "take.wav",
+ "len": 21.45,
+ "segs": [
+  [
+   "Same motor.",
+   0.08,
+   0.597
+  ],
+  [
+   "Add a load.",
+   0.797,
+   1.23
+  ],
+  [
+   "Watch the current jump.",
+   1.397,
+   2.18
+  ],
+  [
+   "Same twelve volts on both.",
+   3.05,
+   4.68
+  ],
+  [
+   "The load slows the rotor.",
+   5.13,
+   6.6
+  ],
+  [
+   "A slower rotor makes less back EMF.",
+   7.05,
+   9.42
+  ],
+  [
+   "Current is supply minus back EMF,",
+   9.87,
+   12.47
+  ],
+  [
+   "over resistance.",
+   12.66,
+   13.73
+  ],
+  [
+   "So less back EMF means more current.",
+   14.13,
+   16.95
+  ],
+  [
+   "Torque is k times current:",
+   17.35,
+   19.25
+  ],
+  [
+   "the motor draws what the load demands.",
+   19.55,
+   21.4
+  ]
+ ]
+}
