@@ -187,7 +187,7 @@ it.skipIf(!hasBrowser)(
         <div data-composition-file="scene.html" data-composition-id="title" data-start="0" data-duration="4">
           ${"<span class='removed'></span>".repeat(16)}
           <span class="decimal"></span><span class="decimal" id="renewed"></span>
-          <span id="fade"></span><span id="clear"></span><span id="all"></span>
+          <span id="fadeIn"></span><span id="fade"></span><span id="clear"></span><span id="all"></span>
           <span id="list"></span><span id="everything"></span><span id="badge"></span>
         </div>`);
       await page.addScriptTag({ path: gsap });
@@ -199,7 +199,8 @@ it.skipIf(!hasBrowser)(
           .to(".decimal", {clearProps:"visibility", duration:0.2}, 0.1)
           .set("#renewed", {visibility:"visible"}, 0.3)
           .to("#fade", {autoAlpha:0, duration:1}, 0.5)
-          .set("#fade", {visibility:"visible"}, 1)
+          .from("#fadeIn", {autoAlpha:0, duration:1, immediateRender:false}, 0.5)
+          .set("#fade, #fadeIn", {visibility:"visible"}, 1)
           .to("#clear", {clearProps:"visibility", duration:0.5}, 0.5)
           .set("#list", {clearProps:"opacity,visibility"}, 0.5)
           .set("#all", {clearProps:"all"}, 0.5)
@@ -223,11 +224,12 @@ it.skipIf(!hasBrowser)(
       await page.evaluate(() => {
         Reflect.get(window, "__timelines").title.seek(2.5);
         document.getElementById("renewed")!.style.visibility = "hidden";
+        document.getElementById("fadeIn")!.style.visibility = "hidden";
         document.getElementById("fade")!.style.visibility = "hidden";
         document.getElementById("badge")!.style.visibility = "hidden";
       });
       await syncVideoFrameVisibility(page, []);
-      expect(records).toHaveLength(3);
+      expect(records).toHaveLength(4);
       for (const record of records) expect(record).toContain('"frame":75,"reason":"hidden_target"');
     } finally {
       await closeTestChrome(browser);

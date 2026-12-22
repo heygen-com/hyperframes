@@ -13,7 +13,7 @@ type VisibilityStep = {
   startTime(): number;
   endTime(): number;
   duration(): number;
-  vars: { visibility?: unknown; autoAlpha?: unknown; clearProps?: unknown };
+  vars: { visibility?: unknown; autoAlpha?: unknown; clearProps?: unknown; runBackwards?: boolean };
   targets(): unknown[];
 };
 
@@ -79,6 +79,9 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
     for (const change of changes) change.at = Math.round(change.at * 1e7) / 1e7;
     return changes;
   };
+  const fadesToZero = (step: VisibilityStep) =>
+    step.vars.autoAlpha === 0 && !step.vars.runBackwards && step.duration() > 0;
+
   const visibilityChanges = (step: VisibilityStep): Change[] => {
     const { visibility, autoAlpha, clearProps } = step.vars;
     const changes: Change[] = [];
@@ -88,7 +91,7 @@ export function installCaptureVisibility(chunk: number, fps: number): void {
         visible: autoAlpha === undefined && step.duration() === 0 && visibility === "visible",
       });
     }
-    if ((autoAlpha === 0 && step.duration() > 0) || clearsVisibility(clearProps)) {
+    if (fadesToZero(step) || clearsVisibility(clearProps)) {
       changes.push({ at: step.endTime(), visible: false });
     }
     return changes;
