@@ -12,7 +12,7 @@ import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
 import {
   HF_AUDIO_AUTOMATION_ATTR,
   HF_AUDIO_AUTOMATION_VERSION,
-  isBentSegment,
+  MAX_AUTOMATION_POINTS,
   parseAutomation,
   sampleAutomationLane,
   serializeAutomation,
@@ -442,36 +442,33 @@ function aScriptMaySetVolume(document: Document): boolean {
   return may;
 }
 
-const FADE_STEP = 0.001;
-const BENT_SAMPLES = 16;
+const LEVEL_STEP = 0.001;
+const MOST_HALVINGS = 12;
 
-/** How many straight steps follow one bent stretch to within FADE_STEP: two slopes multiplied make a bent line. */
-const stepsFor = (rise: number, fadeRise: number) =>
-  Math.max(1, Math.ceil(Math.sqrt(Math.abs(rise * fadeRise) / (4 * FADE_STEP))));
-
+/** The points of `lane` times `fade`: a stretch both change, or a bent one cut short, is halved until straight. */
 function fadedPoints(lane: HfAutomationLane, fade: HfAutomationPoint[]): HfAutomationPoint[] {
-  const level = (t: number) => sampleAutomationLane(lane, t);
   const faded = (t: number) => sampleAutomationLane({ target: lane.target, points: fade }, t);
-  const stretch = (from: number, to: number): HfAutomationPoint[] => {
-    const own = lane.points.filter(({ t }) => t <= from).at(-1);
-    const bent = own !== undefined && isBentSegment(own);
-    const whole = own?.t === from && lane.points.some(({ t }) => t === to);
-    if (whole && faded(from) === faded(to)) return [{ ...own, v: own.v * faded(from) }];
-    const steps = bent ? BENT_SAMPLES : stepsFor(level(to) - level(from), faded(to) - faded(from));
-    return Array.from({ length: steps }, (_, k) => {
-      const t = from + ((to - from) * k) / steps;
-      return { t, v: level(t) * faded(t) };
-    });
+  const level = (t: number) => sampleAutomationLane(lane, t) * faded(t);
+  const follow = (from: number, to: number, halvings: number): HfAutomationPoint[] => {
+    const line = (at: number) => level(from) + (level(to) - level(from)) * at;
+    const straight = [0.1, 0.25, 0.5, 0.75, 0.9].every(
+      (at) => Math.abs(level(from + (to - from) * at) - line(at)) <= LEVEL_STEP,
+    );
+    if (straight || halvings === 0) return [{ t: from, v: level(from) }];
+    const middle = (from + to) / 2;
+    return [...follow(from, middle, halvings - 1), ...follow(middle, to, halvings - 1)];
+  };
+  const stretch = (from: number, to: number) => {
+    const own = lane.points.find(({ t }) => t === from);
+    const whole = own && lane.points.some(({ t }) => t === to) && faded(from) === faded(to);
+    return whole ? [{ ...own, v: own.v * faded(from) }] : follow(from, to, MOST_HALVINGS);
   };
   const times = [...new Set([...lane.points, ...fade].map(({ t }) => t))].sort((a, b) => a - b);
   const end = times.at(-1)!;
-  return [
-    ...times.slice(1).flatMap((to, i) => stretch(times[i]!, to)),
-    { t: end, v: level(end) * faded(end) },
-  ];
+  return [...times.slice(1).flatMap((to, i) => stretch(times[i]!, to)), { t: end, v: level(end) }];
 }
 
-/** False where the lane would replace a volume a script sets, or text it cannot read. */
+/** False where the lane would replace a volume a script sets, or can't be read or written whole. */
 function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
   if (aScriptMaySetVolume(el.ownerDocument)) return false;
   const written = el.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
@@ -479,6 +476,7 @@ function addVolumeLane(el: Element, points: HfAutomationPoint[]): boolean {
     const { lanes } = written ? parseAutomation(written) : { lanes: [] };
     const own = lanes.find((lane) => lane.target === VOLUME_TARGET && lane.points.length > 0);
     const volume = { target: VOLUME_TARGET, points: own ? fadedPoints(own, points) : points };
+    if (volume.points.length > MAX_AUTOMATION_POINTS) return false;
     const next = [...lanes.filter((lane) => lane.target !== VOLUME_TARGET), volume];
     const automation = { version: HF_AUDIO_AUTOMATION_VERSION, lanes: next };
     el.setAttribute(HF_AUDIO_AUTOMATION_ATTR, serializeAutomation(automation));

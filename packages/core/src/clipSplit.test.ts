@@ -340,6 +340,38 @@ describe("splitting a clip with automation", () => {
     }
   });
 
+  const longClip = (attrs: string, cut: number) => {
+    const page = document.implementation.createHTMLDocument("");
+    page.body.innerHTML = `<audio id="v" data-start="0" data-duration="60" ${attrs}></audio>`;
+    const uncut = page.querySelector("audio")!.cloneNode() as Element;
+    const plan = planSplit(page.querySelector("audio")!, cut);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    const right = applySplit(page, plan).rightHalf;
+    const left = page.getElementById("v")!;
+    return (t: number) =>
+      Math.abs((t < cut ? levelAt(left, t) : levelAt(right, t - cut)) - levelAt(uncut, t));
+  };
+
+  it.each([{ curve: -1 }, { curve: 1 }, { viaX: 0.05, viaY: 0.95 }, { viaX: 0.2, viaY: 0.8 }])(
+    "keeps a long bent curve %o far from the cut",
+    (shape) => {
+      const points = [
+        { t: 0, v: 0, ...shape },
+        { t: 60, v: 1 },
+      ];
+      const off = longClip(`data-fade-out="3" ${curve(points)}`, 58.5);
+      for (let t = 0.05; t < 60; t += 0.1) expect(off(t), `${t} s`).toBeLessThan(0.005);
+    },
+  );
+
+  it("keeps the end of a curve that has no room for more points", () => {
+    const dense = curve(
+      Array.from({ length: 480 }, (_, i) => ({ t: (i * 60) / 479, v: i % 2 ? 1 : 0.2 })),
+    );
+    const off = longClip(`data-fade-in="3" ${dense}`, 1.5);
+    for (const t of [30, 55, 59.5, 59.95]) expect(off(t), `${t} s`).toBeLessThan(0.005);
+  });
+
   it.each(["audio", "div"])("keeps the volume of a split %s at its place in the film", (tag) => {
     const [, right] = halves(tag, "");
     expect(parseAutomation(right.getAttribute("data-automation")!).lanes[1]!.points).toEqual([
