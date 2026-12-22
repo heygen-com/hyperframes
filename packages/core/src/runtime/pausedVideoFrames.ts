@@ -380,7 +380,7 @@ export function createRevealBacking() {
     rafId = requestAnimationFrame(step);
   };
   const back = (videos: HTMLVideoElement[]) => {
-    clear();
+    clear((video) => videos.includes(video));
     if (!isChromium()) return;
     for (const video of videos) backVideo(video);
   };

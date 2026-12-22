@@ -11,6 +11,7 @@ import {
   STUDIO_PREVIEW_MARK_META,
   PLAYER_FRAME_ATTR,
 } from "../studioPreviewMark";
+import { hasDecodedVideoFrame } from "./pausedVideoFrames";
 import type {
   PausedVideoFrame,
   PausedVideoFrameProvider,
@@ -2440,6 +2441,11 @@ it.each([
   ["an unreadable WebM", (f, v) => (f.tainted.add(v), (v.src = "/bg.webm")), false],
   ["an unreadable MP4", (f, v) => f.tainted.add(v), true],
   ["a drop shadow", (_f, v) => (v.style.filter = "drop-shadow(0 0 4px black)"), false],
+  [
+    "a mask",
+    (_f, v) => v.style.setProperty("mask-image", "linear-gradient(black, transparent)"),
+    false,
+  ],
   ["an opaque clip", () => {}, true],
 ] as [
   string,
@@ -2528,6 +2534,43 @@ it("backs a video that playback itself cuts back to", async () => {
   );
 });
 
+it("keeps one clip's backing when playback reveals another a moment later", async () => {
+  let nowMs = 1000;
+  vi.spyOn(performance, "now").mockImplementation(() => nowMs);
+  const { clips, decoded, rafs } = chromiumPlayerLoopFilm((all) => {
+    all[2]!.video.dataset.start = "3.04";
+  });
+  void window.__player!.seek(4);
+  for (const { video, land } of clips.slice(1)) {
+    decoded.add(video);
+    land();
+  }
+  void window.__player!.seek(2.98);
+  clips[0]!.land();
+  window.__player!.play();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  for (const { presentAt } of clips.slice(1)) presentAt(0);
+  const step = () => {
+    nowMs += 16;
+    for (const cb of rafs.splice(0)) cb(nowMs);
+  };
+  for (let i = 0; i < 8 && clips[2]!.video.style.visibility !== "visible"; i++) step();
+  expect(clips[2]!.video.style.visibility).toBe("visible");
+  for (const { video } of clips.slice(1))
+    expect(video.previousElementSibling?.hasAttribute("data-hf-preview-video-canvas")).toBe(true);
+});
+
+it("reads the decoded-frame count only in Chromium", () => {
+  const { clips } = chromiumPlayerLoopFilm();
+  const { video } = clips[1]!;
+  clips[1]!.presentAt(0);
+  expect(hasDecodedVideoFrame(video)).toBe(false);
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15",
+  );
+  expect(hasDecodedVideoFrame(video)).toBe(true);
+});
+
 it("resets the Chromium decode-wait cap when a returning video reloads mid-wait", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const { main, clips, decoded, stepRaf } = chromiumPlayerLoopFilm();
@@ -2546,12 +2589,11 @@ it("resets the Chromium decode-wait cap when a returning video reloads mid-wait"
   expect(main.time?.()).toBeCloseTo(3 - 1 / 30, 3);
 
   await vi.advanceTimersByTimeAsync(150);
-  // Video reloads mid-wait, then passes the original 250 ms mark before returning undecoded.
+  // The video reloads and is back, still undecoded, before the first wait's 250 ms are up.
   clips[1]!.reload();
-  await vi.advanceTimersByTimeAsync(150);
-
-  // Returning video reaches readyState 4 again, still undecoded: must still wait for frame 0.
+  await vi.advanceTimersByTimeAsync(50);
   clips[1]!.land();
+  await vi.advanceTimersByTimeAsync(100);
   expect(main.time?.()).toBeCloseTo(3 - 1 / 30, 3);
 
   decoded.add(clips[1]!.video);
