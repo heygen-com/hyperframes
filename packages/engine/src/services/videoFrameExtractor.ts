@@ -301,6 +301,8 @@ export interface ExtractionOptions {
   /** Extract exactly one frame at `startTime`. Used only after ffprobe has
    *  resolved the actual final decoded-frame timestamp for a held tail. */
   finalFrameOnly?: boolean;
+  /** With `finalFrameOnly`: the file has a frame index, so FFmpeg can seek there instead of decoding up to it. */
+  seekByIndex?: boolean;
   /**
    * Absolute composition/timeline end in seconds. Applied only after source
    * metadata resolves open-ended/natural-duration media. Invisible negative
@@ -1599,14 +1601,10 @@ async function extractVideoFramesRangeUnredacted(
     // sample. This is intentionally reserved for the one-frame path: input
     // seeking is faster, but valid unindexed transports (notably MPEG-TS with
     // a negative timestamp base) can seek to EOF and emit zero frames.
-    args.push(
-      "-i",
-      videoPath,
-      "-ss",
-      formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime))),
-      "-frames:v",
-      "1",
-    );
+    const input = ["-i", videoPath];
+    const seek = ["-ss", formatFfmpegSeconds(Math.max(0, ffmpegSeek(startTime)))];
+    args.push(...(options.seekByIndex ? [...seek, ...input] : [...input, ...seek]));
+    args.push("-frames:v", "1");
   } else {
     // An accurate seek drops the frame on screen at startTime; the fps sampling below needs it.
     if (sampleAtOutputFps) args.push("-noaccurate_seek");
@@ -1834,7 +1832,8 @@ async function extractVideoFramesRangeUnredacted(
     });
     if (slots > 0) {
       const pictureDir = `${videoOutputDir}.last-picture`;
-      const lastPicture = { ...options, format, finalFrameOnly: true, onProgress: undefined };
+      const only = { finalFrameOnly: true, seekByIndex: true, onProgress: undefined };
+      const lastPicture = { ...options, format, ...only };
       try {
         const { framePaths: found } = await extractVideoFramesRangeUnredacted(
           ...([videoPath, videoId, pictureAt, duration, lastPicture] as const),

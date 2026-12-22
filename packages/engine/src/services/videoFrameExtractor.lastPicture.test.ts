@@ -1,8 +1,9 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { FFMPEG_PATH_ENV, getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import {
   extractAllVideoFrames,
   type ExtractedFrames,
@@ -94,6 +95,27 @@ describe.skipIf(!HAS_FFMPEG)(
       expect(isRed(frames, seconds * 30 - 1)).toBe(true);
       expect(isRed(frames, 30)).toBe(false);
     });
+
+    it.skipIf(process.platform === "win32")(
+      "seeks to that picture, so a long recording costs no more than a short one",
+      async () => {
+        const [shim, calls] = [at("ffmpeg-shim.sh"), at("calls.txt")];
+        const script = `#!/bin/sh\necho "$*" >> "${calls}"\nexec "${getFfmpegBinary()}" "$@"\n`;
+        writeFileSync(shim, script);
+        chmodSync(shim, 0o755);
+        vi.stubEnv(FFMPEG_PATH_ENV, shim);
+        try {
+          await extract("steady.mp4", 17, 4);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+        const ran = readFileSync(calls, "utf8").split("\n");
+        const picture = ran.filter((call) => call.includes("-frames:v 1 "));
+        expect(picture).toHaveLength(1);
+        // Seconds before `-i` are seeked over; after it, they are all decoded.
+        expect(picture[0]).toMatch(/-ss 19\.9\d* .*-i /);
+      },
+    );
 
     it("extracts such a clip in full where extraction is usually postponed", async () => {
       const frames = await extract("steady.mp4", 16.4, 4, true);
