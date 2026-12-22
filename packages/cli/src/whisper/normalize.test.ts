@@ -8,6 +8,7 @@ import {
   loadTranscript,
   detectFormat,
   patchCaptionHtml,
+  noCaptionsToFill,
   formatSrt,
   formatVtt,
   wordsToCues,
@@ -994,6 +995,89 @@ describe("patchCaptionHtml", () => {
     const result = readFileSync(join(dir, "index.html"), "utf-8");
     expect(result).toContain("const TRANSCRIPT = ");
     expect(result).toContain('"Hi"');
+  });
+
+  describe("caption-* components", () => {
+    const words = [
+      { id: "w0", text: "Hello", start: 0.25, end: 0.5 },
+      { id: "w1", text: "there", start: 0.5, end: 0.9 },
+    ];
+    const write = (name: string, html: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "hf-patch-test-"));
+      dirs.push(dir);
+      writeFileSync(join(dir, name), html);
+      return dir;
+    };
+
+    it("fills a timed `var WORDS` with { text, start, end } only, and counts the file", () => {
+      const html = `<script>var WORDS = [{ text: "Every", start: 0.0, end: 0.3 }, { text: "great", start: 0.3, end: 0.6 }];\nvar after = 1;</script>`;
+      const dir = write("caption-x.html", html);
+
+      expect(patchCaptionHtml(dir, words)).toBe(1);
+
+      const source = readFileSync(join(dir, "caption-x.html"), "utf8").slice(
+        "<script>".length,
+        -"</script>".length,
+      );
+      expect(() => new Script(source)).not.toThrow();
+      expect(source).toContain("var after = 1;");
+      const json = source.slice("var WORDS = ".length, source.indexOf(";\nvar after"));
+      expect(JSON.parse(json)).toEqual([
+        { text: "Hello", start: 0.25, end: 0.5 },
+        { text: "there", start: 0.5, end: 0.9 },
+      ]);
+    });
+
+    it("fills a timed `var TRANSCRIPT`, keeping the declaration as the component wrote it", () => {
+      const dir = write(
+        "caption-y.html",
+        `<script>var TRANSCRIPT = [{ text: "a", start: 0, end: 1, emoji: "x" }];</script>`,
+      );
+      expect(patchCaptionHtml(dir, words)).toBe(1);
+      const html = readFileSync(join(dir, "caption-y.html"), "utf8");
+      expect(html).toContain("var TRANSCRIPT = [");
+      expect(html).toContain('"Hello"');
+      expect(html).not.toContain("emoji");
+    });
+
+    it("leaves an untimed `var WORDS` (caption-camera-follow's lines) alone and counts 0", () => {
+      const html = `<script>var WORDS = [{ text: "Move", accent: true }, { text: "it" }];</script>`;
+      const dir = write("caption-camera-follow.html", html);
+      expect(patchCaptionHtml(dir, words)).toBe(0);
+      expect(readFileSync(join(dir, "caption-camera-follow.html"), "utf8")).toBe(html);
+    });
+
+    it("leaves a `var WORDS` that is not an array of word objects alone", () => {
+      const html = `<script>var WORDS = ["a", "b"]; var TRANSCRIPT = 5;</script>`;
+      const dir = write("page.html", html);
+      expect(patchCaptionHtml(dir, words)).toBe(0);
+      expect(readFileSync(join(dir, "page.html"), "utf8")).toBe(html);
+    });
+
+    it("still writes full words (with ids) into the examples' `const script`, and counts it", () => {
+      const dir = write("captions.html", `<script>const script = [];</script>`);
+      expect(patchCaptionHtml(dir, words)).toBe(1);
+      expect(readFileSync(join(dir, "captions.html"), "utf8")).toContain('"id": "w0"');
+    });
+
+    it("counts every file it filled, and 0 for a project with no captions composition", () => {
+      const dir = write(
+        "a.html",
+        `<script>var WORDS = [{ text: "x", start: 0, end: 1 }];</script>`,
+      );
+      writeFileSync(join(dir, "b.html"), `<script>const TRANSCRIPT = [];</script>`);
+      writeFileSync(join(dir, "c.html"), `<script>console.log(1);</script>`);
+      expect(patchCaptionHtml(dir, words)).toBe(2);
+      expect(patchCaptionHtml(write("none.html", "<p>no script</p>"), words)).toBe(0);
+      expect(patchCaptionHtml(dir, [])).toBe(0);
+    });
+
+    it("says what to do when nothing was filled", () => {
+      expect(noCaptionsToFill(20)).toBe(
+        "transcribed 20 words; no captions composition to fill: add one with hyperframes add caption-<style>",
+      );
+      expect(noCaptionsToFill(3, "imported")).toMatch(/^imported 3 words; no captions composition/);
+    });
   });
 
   it("does not modify HTML files without matching script patterns", () => {

@@ -108,12 +108,19 @@ export type TranscribeResult =
       model: string;
       detectedLanguage: string | null;
       wordCount: number;
+      captionFilesPatched: number;
       durationSeconds: number;
       speechOnsetSeconds: number | null;
       transcriptPath: string;
       captions?: { format: CaptionFormat; outputPath: string };
     }
-  | { kind: "imported"; format: TranscriptFormat; wordCount: number; transcriptPath: string }
+  | {
+      kind: "imported";
+      format: TranscriptFormat;
+      wordCount: number;
+      captionFilesPatched: number;
+      transcriptPath: string;
+    }
   | { kind: "exported"; format: CaptionFormat; wordCount: number; outputPath: string };
 
 export type TranscribeErrorCode =
@@ -272,8 +279,8 @@ function importTranscript(inputPath: string, dir: string): TranscribeResult {
 
   const transcriptPath = join(dir, TRANSCRIPT_FILE);
   replaceFileAtomically(transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
-  return { kind: "imported", format, wordCount: words.length, transcriptPath };
+  const captionFilesPatched = patchCaptionHtml(dir, words);
+  return { kind: "imported", format, wordCount: words.length, captionFilesPatched, transcriptPath };
 }
 
 function exportTranscript(inputPath: string, sidecar: CaptionSidecar): TranscribeResult {
@@ -380,7 +387,7 @@ function finishTranscript(
   const { words } = loadTranscript(result.transcriptPath);
 
   replaceFileAtomically(result.transcriptPath, JSON.stringify(words, null, 2));
-  patchCaptionHtml(dir, words);
+  const captionFilesPatched = patchCaptionHtml(dir, words);
   if (sidecar) {
     try {
       writeCaptionSidecar(words, sidecar, false);
@@ -399,6 +406,7 @@ function finishTranscript(
     model: result.model,
     detectedLanguage: result.detectedLanguage,
     wordCount: words.length,
+    captionFilesPatched,
     durationSeconds: result.durationSeconds,
     speechOnsetSeconds: result.speechOnsetSeconds,
     transcriptPath: result.transcriptPath,

@@ -6,6 +6,7 @@ import * as clack from "../ui/prompts.js";
 import { terminalLines, terminalText } from "@hyperframes/core";
 import { c } from "../ui/colors.js";
 import { DEFAULT_MODEL } from "../whisper/manager.js";
+import { noCaptionsToFill } from "../whisper/normalize.js";
 import { trackTranscribeUnavailable } from "../telemetry/events.js";
 import {
   MIN_TIMEOUT_MS,
@@ -298,15 +299,22 @@ function reportSidecar(to: CaptionFormat, wordCount: number, outPath: string): v
   );
 }
 
+function reportNoCaptions(filled: number, wordCount: number, verb?: "imported"): void {
+  if (filled === 0) console.log(c.dim(terminalText(noCaptionsToFill(wordCount, verb))));
+}
+
 function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | null): void {
   if (result.kind === "imported") {
-    const { format, wordCount, transcriptPath } = result;
+    const { format, wordCount, transcriptPath, captionFilesPatched } = result;
     if (json) {
-      console.log(JSON.stringify({ ok: true, format, wordCount, transcriptPath }));
+      console.log(
+        JSON.stringify({ ok: true, format, wordCount, captionFilesPatched, transcriptPath }),
+      );
     } else {
       console.log(
         `${c.success("◇")}  Imported ${c.accent(String(wordCount))} words from ${c.accent(format)} format → ${c.accent("transcript.json")}`,
       );
+      reportNoCaptions(captionFilesPatched, wordCount, "imported");
     }
     return;
   }
@@ -327,6 +335,7 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
         model: result.model,
         detectedLanguage: result.detectedLanguage,
         wordCount: result.wordCount,
+        captionFilesPatched: result.captionFilesPatched,
         durationSeconds: result.durationSeconds,
         speechOnsetSeconds: result.speechOnsetSeconds,
         transcriptPath: result.transcriptPath,
@@ -345,4 +354,5 @@ function reportResult(result: TranscribeResult, json: boolean, spin: Spinner | n
     ),
   );
   if (captions) reportSidecar(captions.format, result.wordCount, captions.outputPath);
+  else reportNoCaptions(result.captionFilesPatched, result.wordCount);
 }

@@ -609,14 +609,23 @@ export function loadTranscript(filePath: string): { words: Word[]; format: Trans
   return { words, format };
 }
 
-function findCaptionArray(source: string, name: "script" | "TRANSCRIPT"): string | undefined {
-  const prefix = `const ${name} = `;
+type CaptionArray = { keyword: "const" | "var"; name: "script" | "TRANSCRIPT" | "WORDS" };
+const CAPTION_ARRAYS: CaptionArray[] = [
+  { keyword: "const", name: "script" },
+  { keyword: "const", name: "TRANSCRIPT" },
+  { keyword: "var", name: "WORDS" },
+  { keyword: "var", name: "TRANSCRIPT" },
+];
+
+function findCaptionArray(source: string, { keyword, name }: CaptionArray): string | undefined {
+  const prefix = `${keyword} ${name} = `;
   const start = source.indexOf(`${prefix}[`);
   if (start < 0) return undefined;
 
   try {
     const array = parseExpressionAt(source, start + prefix.length, { ecmaVersion: "latest" });
     if (array.type !== "ArrayExpression") return undefined;
+    if (keyword === "var" && !isTimedWordList(array)) return undefined;
     const terminator = tokenizer(source.slice(array.end), { ecmaVersion: "latest" }).getToken();
     if (terminator.type.label !== ";") return undefined;
     return source.slice(start, array.end + terminator.end);
@@ -625,13 +634,38 @@ function findCaptionArray(source: string, name: "script" | "TRANSCRIPT"): string
   }
 }
 
-export function patchCaptionHtml(dir: string, words: Word[]): void {
-  if (words.length === 0) return;
+/** caption-camera-follow's `var WORDS` is untimed lines: a transcript would not fit it. */
+function isTimedWordList(array: { elements: Array<unknown> }): boolean {
+  const first = array.elements[0] as
+    | { type: string; properties?: Array<{ key?: { name?: string; value?: unknown } }> }
+    | null
+    | undefined;
+  if (first?.type !== "ObjectExpression") return false;
+  const keys = new Set(first.properties?.map((p) => p.key?.name ?? p.key?.value));
+  return keys.has("start") && keys.has("end");
+}
+
+export function noCaptionsToFill(
+  wordCount: number,
+  verb: "transcribed" | "imported" = "transcribed",
+): string {
+  return `${verb} ${wordCount} words; no captions composition to fill: add one with hyperframes add caption-<style>`;
+}
+
+/** Fills every caption array under `dir` with the transcript; returns how many files it filled (0: no captions composition). */
+export function patchCaptionHtml(dir: string, words: Word[]): number {
+  if (words.length === 0) return 0;
 
   // Indent to 10 spaces to match typical composition script indentation
-  const wordsJson = JSON.stringify(words, null, 2)
-    .replace(/</g, "\\u003c")
-    .replace(/\n/g, "\n          ");
+  const indent = (json: string) => json.replace(/</g, "\\u003c").replace(/\n/g, "\n          ");
+  const wordsJson = indent(JSON.stringify(words, null, 2));
+  const timedJson = indent(
+    JSON.stringify(
+      words.map(({ text, start, end }) => ({ text, start, end })),
+      null,
+      2,
+    ),
+  );
 
   let htmlFiles: string[];
   try {
@@ -639,23 +673,31 @@ export function patchCaptionHtml(dir: string, words: Word[]): void {
       .filter((e) => e.isFile() && e.name.endsWith(".html"))
       .map((e) => join(e.parentPath, e.name));
   } catch {
-    return;
+    return 0;
   }
 
+  let patched = 0;
   for (const file of htmlFiles) {
-    let content = readFileSync(file, "utf-8");
-    const scriptBlocks = content.match(/<script>[\s\S]*?<\/script>/g) ?? [];
-    let scriptMatch: string | undefined;
-    let transcriptMatch: string | undefined;
-    for (const block of scriptBlocks) {
-      scriptMatch = scriptMatch ?? findCaptionArray(block, "script");
-      transcriptMatch = transcriptMatch ?? findCaptionArray(block, "TRANSCRIPT");
-    }
-    const match = scriptMatch ?? transcriptMatch;
-    if (match) {
-      const varName = scriptMatch ? "script" : "TRANSCRIPT";
-      content = content.replace(match, () => `const ${varName} = ${wordsJson};`);
-      replaceFileAtomically(file, content);
+    const content = readFileSync(file, "utf-8");
+    const found = firstCaptionArray(content.match(/<script>[\s\S]*?<\/script>/g) ?? []);
+    if (!found) continue;
+    const { keyword, name } = found.target;
+    const json = keyword === "const" ? wordsJson : timedJson;
+    replaceFileAtomically(
+      file,
+      content.replace(found.match, () => `${keyword} ${name} = ${json};`),
+    );
+    patched++;
+  }
+  return patched;
+}
+
+function firstCaptionArray(blocks: string[]): { target: CaptionArray; match: string } | undefined {
+  for (const target of CAPTION_ARRAYS) {
+    for (const block of blocks) {
+      const match = findCaptionArray(block, target);
+      if (match) return { target, match };
     }
   }
+  return undefined;
 }

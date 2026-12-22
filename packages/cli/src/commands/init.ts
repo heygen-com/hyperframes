@@ -563,10 +563,12 @@ async function finishScaffold(destDir: string, templateId: string, tailwind: boo
 }
 
 async function patchTranscript(dir: string, transcriptPath: string): Promise<void> {
-  const { loadTranscript, patchCaptionHtml } = await import("../whisper/normalize.js");
+  const { loadTranscript, patchCaptionHtml, noCaptionsToFill } =
+    await import("../whisper/normalize.js");
   const { words } = loadTranscript(transcriptPath);
   if (words.length === 0) return;
-  patchCaptionHtml(dir, words);
+  if (patchCaptionHtml(dir, words) === 0)
+    console.log(c.dim(terminalText(noCaptionsToFill(words.length))));
 }
 
 async function refuseInteractive(path: string): Promise<void> {
