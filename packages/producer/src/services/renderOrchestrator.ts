@@ -192,6 +192,7 @@ import {
   buildRenderErrorDetails,
   cleanWorkDirExcept,
   hasNonEmptyFile,
+  removeIntermediate,
 } from "./render/cleanup.js";
 import { describeMissingPath, type MissingPathFacts } from "./render/missingPath.js";
 import { publishRenderFailure } from "./render/renderEventPublisher.js";
@@ -4263,7 +4264,7 @@ async function executeRenderPipeline(input: {
       throw new Error("File server failed to initialize before frame capture");
     }
 
-    const framesDir = join(workDir, "captured-frames");
+    let framesDir = join(workDir, "captured-frames");
     if (!existsSync(framesDir)) mkdirSync(framesDir, { recursive: true });
 
     updateJobStatus(job, "rendering", "Checking browser GPU", 25, onProgress, {
@@ -5687,7 +5688,7 @@ async function executeRenderPipeline(input: {
         /** Points the render at the checkpoints of one capture policy and reuses the valid ones it will match. */
         const openSegmentCache = async (forcedScreenshot: boolean): Promise<void> => {
           segmentPlanHash = segmentCacheHash(forcedScreenshot);
-          if (segmentDir) rmSync(segmentDir, { recursive: true, force: true });
+          if (segmentDir) removeIntermediate(segmentDir, log);
           segmentCacheDir = segmentDirFor(projectDir, segmentPlanHash);
           segmentDir = openSegmentRun(segmentCacheDir);
           segmentManifest = emptySegmentManifest();
@@ -5728,7 +5729,7 @@ async function executeRenderPipeline(input: {
             candidateSegments = toRun === undefined ? kept : new Set<number>();
             for (const { index, path } of existing.completed) {
               if (!kept.has(index) && dirname(path) === segmentDir) {
-                rmSync(path, { force: true });
+                removeIntermediate(path, log);
               }
             }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
@@ -5742,6 +5743,11 @@ async function executeRenderPipeline(input: {
           }
           reclaimEndedSegmentRuns(segmentCacheDir);
         };
+        /** The manifest first: a segment that then can't be removed is in no list a later resume reads. */
+        const dropSegments = (): void => {
+          writeSegmentManifest(segmentCacheDir, emptySegmentManifest(), manifestKey);
+          removeIntermediate(segmentDir, log);
+        };
         /** Keeps the candidates captured in `modes`; the others leave the manifest and the disk. */
         const keepCandidatesFor = (modes: SegmentModes): ReadonlySet<number> => {
           const matches = (entry: SegmentModes) => segmentModeKey(entry) === segmentModeKey(modes);
@@ -5751,7 +5757,7 @@ async function executeRenderPipeline(input: {
               !matches(entry) &&
               dirname(entry.path) === segmentDir
             )
-              rmSync(entry.path, { force: true });
+              removeIntermediate(entry.path, log);
           }
           segmentManifest.completed = segmentManifest.completed.filter(
             (entry) => !candidateSegments.has(entry.index) || matches(entry),
@@ -5893,7 +5899,7 @@ async function executeRenderPipeline(input: {
             `${why}; retrying with a fresh screenshot session`,
           );
           // This attempt's segments were never self-verified; the retry keeps only its own policy's checkpoints.
-          rmSync(segmentDir, { recursive: true, force: true });
+          dropSegments();
           startFreshAttempt();
           await switchToScreenshotRetry(
             replanAfterFailure(capturePlan, {
@@ -5941,7 +5947,7 @@ async function executeRenderPipeline(input: {
           // Only after a successful capture: a failure leaves the directory
           // in place, because that is exactly what --resume reads next time.
           if (job.config.keepSegments !== true) {
-            rmSync(segmentDir, { recursive: true, force: true });
+            removeIntermediate(segmentDir, log);
           }
         } else {
           // Only the first segment's encoder can fail to spawn this way, so
@@ -6342,9 +6348,11 @@ async function executeRenderPipeline(input: {
             "drawElement capture failed; retrying with a fresh screenshot session",
           );
           // The failed attempt's frames are untrusted BUT satisfy the
-          // completeness check — wipe them so the retry re-captures everything
-          // instead of silently keeping damaged files.
-          rmSync(framesDir, { recursive: true, force: true });
+          // completeness check, so the retry captures into its own folder:
+          // it then re-captures everything even if a damaged file can't be removed.
+          removeIntermediate(framesDir, log);
+          framesDir = join(workDir, "retry", "captured-frames");
+          encodeInput.framesDir = framesDir;
           mkdirSync(framesDir, { recursive: true });
           resetCaptureAttemptProgress(job);
           startFreshAttempt();
@@ -6450,7 +6458,7 @@ async function executeRenderPipeline(input: {
     // directory deliverable, and gif is written directly to outputPath by the
     // two-pass palette encoder. hls is a directory deliverable but still runs
     // this stage — the HLS packaging IS its assemble step.
-    if (!job.config.debug) rmSync(framesDir, { recursive: true, force: true });
+    if (!job.config.debug) removeIntermediate(framesDir, log);
     const { audioOutputPath, audioPeakVerified, deliverySourcePath, hasAudio } = await mixedAudio();
     if (!isPngSequence && !isGif) {
       const assembleRes = await observeRenderStage(
