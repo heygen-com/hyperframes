@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord } from "../helpers/safePath.js";
@@ -22,6 +21,8 @@ import {
   type SnapshotRun,
 } from "./snapshotRuns.js";
 import type { HistoryEntry, HistoryWho, HistoryTarget } from "./historyLog.js";
+import { hashFile } from "./blobStore.js";
+import { statOf, type Tracked } from "./trackedFiles.js";
 
 export interface FileVersion {
   hash: string;
@@ -370,14 +371,29 @@ function dropArtifactsOfGoneRevisions(state: VideoState): void {
   }
 }
 
-async function fileHashes(dir: string): Promise<Record<string, string>> {
+async function filesHistoryRead({ historyId, files }: VideoState): Promise<Map<string, Tracked>> {
+  const [any] = Object.values(files);
+  const home = any && resolve(any.content, "../../..");
+  if (!home || basename(home) !== historyId) return new Map();
+  try {
+    return new Map(Object.entries(JSON.parse(await readFile(join(home, "stat.json"), "utf8"))));
+  } catch {
+    return new Map();
+  }
+}
+
+const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
+
+async function fileHashes(dir: string, state: VideoState): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const { path } of (await listProjectFilesAsync(dir)).sort((a, b) =>
+  const read = await filesHistoryRead(state);
+  for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
-    const hash = createHash("sha256");
-    for await (const chunk of createReadStream(join(dir, path))) hash.update(chunk);
-    files[path] = hash.digest("hex");
+    const known = file.size > READ_IN_FULL_UP_TO_BYTES ? read.get(file.path) : undefined;
+    const now = statOf(file);
+    const isUnchanged = known?.stat === now || known?.read === now;
+    files[file.path] = isUnchanged ? known!.hash : await hashFile(join(dir, file.path));
   }
   return files;
 }
@@ -388,7 +404,7 @@ export interface ArtifactCapture {
 }
 
 export async function beginArtifactCapture(projectDir: string): Promise<ArtifactCapture> {
-  const files = await fileHashes(projectDir);
+  const files = await fileHashes(projectDir, await readState(projectDir));
   const state = await readState(projectDir);
   const matches =
     state.historyId !== null &&

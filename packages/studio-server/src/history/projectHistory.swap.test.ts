@@ -62,8 +62,9 @@ vi.mock("./blobStore", async (importOriginal) => {
         }) satisfies typeof store.put,
         writeTo: async (hash: string, root: string, path: string, beforeReplace?: () => void) => {
           hooks.beforeWrite?.();
-          await store.writeTo(hash, root, path, beforeReplace);
+          const placed = await store.writeTo(hash, root, path, beforeReplace);
           hooks.afterWrite?.();
+          return placed;
         },
       };
     },

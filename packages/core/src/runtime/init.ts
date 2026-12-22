@@ -45,8 +45,14 @@ import { audibleHere, noteTroubleTick, watchMediaErrors } from "./previewTrouble
 import { noteSetupStart, noteTimingTick, sceneStartAt } from "./previewTiming";
 import { sourceFactsOfSrc } from "./mediaSourceLookup";
 import { hasFrozenPicture } from "./frozenPicture";
-import { createPreviewSeek } from "./previewSeek";
-import { createPausedVideoFrames, releasePausedVideoFrame } from "./pausedVideoFrames";
+import { createPreviewSeek, HELD_VIDEO_ATTR } from "./previewSeek";
+import {
+  createPausedVideoFrames,
+  createPausedPictures,
+  createRevealBacking,
+  getPausedVideoFrame,
+  releasePausedVideoFrame,
+} from "./pausedVideoFrames";
 import { copiesReady } from "./previewCopies";
 import {
   installRuntimeControlBridge,
@@ -58,8 +64,8 @@ import {
 import { createScrubAudio } from "./scrubAudio";
 import { installEditingAgent } from "./editingAgent";
 import { instantTolerance } from "../clipFacts";
-import { isClipVisibleAt, isInClipWindow } from "./clipWindow";
-import { isWebKit, mediaElementTime } from "./mediaClock";
+import { isClipOnScreenAt, isInClipWindow } from "./clipWindow";
+import { freezesIfSoughtBeforeFirstPicture, isIOS, isWebKit, seekMediaElement } from "./mediaClock";
 import {
   CLIP_HIDDEN_ATTR,
   revealTimedClipsAfterFirstPass,
@@ -111,12 +117,11 @@ import {
 } from "./adapters/video-texture-compat";
 import {
   forceDispatchSeekEvent,
-  hasPendingSeekCompletion,
   dropPendingSeeks,
   registerSeekCompletion,
-  seekCompletionsSettled,
   waitForSeekCompletion,
 } from "./adapters/seek-dispatch";
+import { createTimelinePostWait } from "./timelinePostWait";
 import { sourceTimeAt } from "../speedRamp";
 import { createWaapiAdapter } from "./adapters/waapi";
 import {
@@ -134,6 +139,7 @@ import {
   syncRuntimeMedia,
   MEDIA_PRESEEK_SECONDS,
   type RuntimeMediaClip,
+  stoppedByRefusal,
 } from "./media";
 import {
   PREVIEW_QUALITY_LEVELS,
@@ -241,7 +247,7 @@ import {
   audioGroupOf,
   ensureAudioGroupInertStyle,
   HF_AUDIO_GROUP_TAG,
-  isMemberGroupHidden,
+  isSilencedByHidden,
   readMasterFxChain,
 } from "../audioGroups";
 import { ensureColorGroupInertStyle } from "../colorGroups";
@@ -451,11 +457,12 @@ const authoredShape = (el: Element): string =>
     el.innerHTML,
   ]);
 
-// What the runtime writes on a video or audio: style (reset on a kept one), preload, the opacity stamp, a moved
-// element's original translate, preview marks and its own __hf- classes. A proxied src is compared as written.
+// What the runtime writes on a video or audio: style (reset on a kept one), preload, playsinline, the opacity stamp,
+// a moved element's original translate, preview marks and its own __hf- classes. A proxied src is compared as written.
 const RUNTIME_MEDIA_ATTRS = new Set([
   "style",
   "preload",
+  "playsinline",
   "src",
   COLOR_GRADING_AUTHORED_OPACITY_ATTR,
   EDIT_ORIGINAL_TRANSLATE_ATTR,
@@ -726,11 +733,6 @@ export function initSandboxRuntimeModular(): void {
     if (window.__hfRuntimeGifs === listRuntimeGifs) delete window.__hfRuntimeGifs;
   });
   holdRenderUntilRuntimeGifsAreRead(listRuntimeGifs);
-  /** Hidden by an ancestor, or by the BUS this clip belongs to. The bus is
-   *  never an ancestor — membership is on the member's `data-audio-group` — so
-   *  `closest()` alone could not see a muted group, which the render drops. */
-  const isSilencedByHidden = (el: Element): boolean =>
-    el.closest("[data-hidden]") !== null || isMemberGroupHidden(el.ownerDocument, el);
   // `_auto` is a Studio-internal keyframe marker (an auto-tracked endpoint the
   // parser reads back), NOT an animatable property. Register it as a no-op GSAP
   // plugin so GSAP doesn't log "Invalid property _auto" on every tween build —
@@ -1577,7 +1579,13 @@ export function initSandboxRuntimeModular(): void {
   // during init.
   let wakeTransport: () => void = () => {};
 
+  const timelineWait = createTimelinePostWait(
+    (video) => needsCopy(video),
+    () => postTimeline(),
+  );
+  runtimeCleanupCallbacks.push(timelineWait.cancel);
   const invalidateCompositionTimingCaches = () => {
+    timelineWait.refresh();
     compositionTimingRevision += 1;
     queryCache.clear();
     // The same records that stale the duration caches are what a parked
@@ -2808,17 +2816,13 @@ export function initSandboxRuntimeModular(): void {
       handleMetadataForProxy(event.currentTarget);
     }
   };
-  const onMediaLoadedMetadataForPlayhead = (event: Event) => {
-    const el = event.currentTarget;
-    if (
-      state.tornDown ||
-      previewSeek?.time !== undefined ||
-      clock.isPlaying() ||
-      !isMediaElement(el) ||
-      isRenderMode(el)
-    )
+  const placeAtPausedPlayhead = (el: HTMLMediaElement) => {
+    if (state.tornDown || previewSeek?.time !== undefined || clock.isPlaying() || isRenderMode(el))
       return;
     syncMediaForCurrentState(undefined, el);
+  };
+  const onMediaLoadedMetadataForPlayhead = (event: Event) => {
+    if (isMediaElement(event.currentTarget)) placeAtPausedPlayhead(event.currentTarget);
   };
   // Chromium's software decoders cost threads per loaded video; WebKit's reload of a shared file stalls audio.
   const freesBufferedVideo = (el: unknown): el is HTMLVideoElement =>
@@ -2952,10 +2956,9 @@ export function initSandboxRuntimeModular(): void {
       mediaEl.addEventListener("loadedmetadata", onMediaLoadedWhileFar);
       mediaEl.addEventListener("error", onMediaErrorForProxy);
 
-      // Proactive proxy-fallback trigger: consult the codec map and swap
-      // BEFORE the eager load() below, so a known-hostile asset never even
-      // attempts to load (and error-flash) the original. No-op in render
-      // mode, for <audio>, or when the codec map is absent.
+      // Proactive proxy-fallback trigger: swap BEFORE the eager load() below, so a
+      // known-hostile asset never error-flashes. No-op in render mode, for
+      // <audio>, or when the codec map is absent.
       maybeProxyProactively(mediaEl);
 
       if (
@@ -2978,6 +2981,12 @@ export function initSandboxRuntimeModular(): void {
       // the timeline is ready are re-probed the first time bindMediaMetadataListeners
       // fires after the timeline has been captured (every 30 transport ticks).
       probeAndCacheVolumeKeyframes(mediaEl, bindMovers);
+      // Compiled pages start the runtime after web fonts, which Chrome reports once the page's clips have loaded.
+      const metadataEventHasPassed = mediaEl.readyState >= 1;
+      if (metadataEventHasPassed) {
+        handleMetadataForProxy(mediaEl);
+        placeAtPausedPlayhead(mediaEl);
+      }
     }
     if (nearPlayheadPending.length === 0) return;
     const pending =
@@ -3459,6 +3468,7 @@ export function initSandboxRuntimeModular(): void {
       attributes: true,
       attributeFilter: [
         ...DURATION_FLOOR_INPUT_ATTRIBUTES,
+        "data-hidden",
         "src",
         "preload",
         "muted",
@@ -3537,6 +3547,14 @@ export function initSandboxRuntimeModular(): void {
       else startPrefetch(el);
     }
   };
+  const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
+    isVideoElement(el) &&
+    visibilityDecided.get(el) === true &&
+    el.videoWidth > 0 &&
+    (el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA ||
+      (el.readyState >= HTMLMediaElement.HAVE_METADATA && el.seeking)) &&
+    !el.hasAttribute(HELD_VIDEO_ATTR) &&
+    !getPausedVideoFrame(el);
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>
     withTimingResolver(() => {
       const visibleAt = timedVisibilityAt();
@@ -3545,7 +3563,8 @@ export function initSandboxRuntimeModular(): void {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
         if (
           visibleForLoad(el, time, visibleAt) ||
-          (loadsAhead && dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS))
+          (loadsAhead &&
+            (dueSoon(el, visibleAt, time, RELEASE_LOOKAHEAD_SECONDS) || hasVisibleVideoPicture(el)))
         )
           continue;
         preloadNearPlayhead(el, false, false, time, false);
@@ -3568,6 +3587,7 @@ export function initSandboxRuntimeModular(): void {
     (mediaNearPlayhead.get(el) === true && dueSoon(el, visibleAt, t, RELEASE_LOOKAHEAD_SECONDS)) ||
     dueAtLoopStart(el, visibleAt);
 
+  const shownVideos = new WeakSet<Element>();
   const visibilityDecided = new WeakMap<Element, boolean>();
   // The pass hides with `!important`; a script's write replaces the declaration and drops it. So a
   // plain inline hidden on a clip in its window is the script's, except on a clip authored that way.
@@ -3715,6 +3735,11 @@ export function initSandboxRuntimeModular(): void {
         visibleAt(rawNode, currentTime) &&
         clipChainVisibleAt(rawNode.parentElement, currentTime, visibleAt, rootComp) &&
         !underScript;
+      if (isVisibleNow && isVideoElement(rawNode)) {
+        if (clock.isPlaying() && visibilityDecided.get(rawNode) === false)
+          revealedByPlayback.push(rawNode);
+        shownVideos.add(rawNode);
+      }
       visibilityDecided.set(rawNode, isVisibleNow);
       const isRuntimeStamped = isDiscoveryStamped(rawNode);
       if (!clipsSeen.has(rawNode)) {
@@ -3804,6 +3829,10 @@ export function initSandboxRuntimeModular(): void {
     if (stale.length > 0) syncTimedElementVisibility(currentTime, stale);
   };
 
+  const revealBacking = createRevealBacking();
+  runtimeCleanupCallbacks.push(revealBacking.clear);
+  let revealedByPlayback: HTMLVideoElement[] = [];
+
   // Scope 2 of 3 (see `withTimingResolver`). One resolver for the whole
   // visibility pass: every node costs 2 x (1 + ancestor depth) resolves, and
   // ancestor chains are shared between siblings. Its `el.load()` calls reach only clips timed by an
@@ -3814,9 +3843,12 @@ export function initSandboxRuntimeModular(): void {
     timingRevision?: number,
     playedFromSeconds?: number,
   ) =>
-    withTimingResolver(() =>
-      applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds),
-    );
+    withTimingResolver(() => {
+      revealedByPlayback = [];
+      applyTimedElementVisibility(currentTime, visibilityNodes, timingRevision, playedFromSeconds);
+      revealBacking.sync();
+      if (revealedByPlayback.length > 0) backRevealedVideos(revealedByPlayback);
+    });
 
   // Images a seek to `time` would reveal undecoded: skipped with their hidden clip, or still loading.
   const undecodedImagesShownAt = (time: number): HTMLImageElement[] =>
@@ -4253,7 +4285,7 @@ export function initSandboxRuntimeModular(): void {
       type: "state",
       frame,
       currentTime,
-      ended: clock.reachedEnd(),
+      ended: previewSeek?.time === undefined && clock.reachedEnd(),
       isPlaying: state.bridgeLastPostedPlaying,
       buffering: bufferingFor.length > 0,
       muted: state.bridgeMuted,
@@ -4290,19 +4322,22 @@ export function initSandboxRuntimeModular(): void {
   let timelinePostHeld = false;
   // A jump paints its frame first; the posts its scene mounts cause become one after.
   let jumpLanding = false;
-  let timelinePostAfterSeek = false;
-  const postTimelineAfterSeek = () => {
-    if (timelinePostAfterSeek) return;
-    timelinePostAfterSeek = true;
-    void seekCompletionsSettled().then(() =>
-      window.requestAnimationFrame(() =>
-        wallSetTimeout(() => {
-          timelinePostAfterSeek = false;
-          jumpLanding = false;
-          if (!state.tornDown) postTimeline();
-        }),
-      ),
-    );
+  // Undo can land while a later clip has preload=none, so its copy may have no first frame until playback.
+  const needsCopy = (video: HTMLVideoElement) => {
+    if (!video.isConnected) return false;
+    return withTimingResolver(() => {
+      if (!isTransportManagedMedia(video)) return true;
+      const visibleAt = timedVisibilityAt();
+      return (
+        visibleAt(video, state.currentTime) &&
+        clipChainVisibleAt(
+          video.parentElement,
+          state.currentTime,
+          visibleAt,
+          resolveRootCompositionElement(),
+        )
+      );
+    });
   };
   let measuredRootObserver: ResizeObserver | null = null;
   const postStageSize = () => {
@@ -4334,8 +4369,8 @@ export function initSandboxRuntimeModular(): void {
       delete window.__clipTree;
       return;
     }
-    if (jumpLanding && !renderCaptureSeekStarted && hasPendingSeekCompletion())
-      return postTimelineAfterSeek();
+    if (jumpLanding && !renderCaptureSeekStarted && timelineWait.defer()) return;
+    timelineWait.cancel();
     jumpLanding = false;
     const payload = collectRuntimeTimelinePayload(timelinePayloadParams());
     window.__clipManifest = payload;
@@ -5350,6 +5385,37 @@ export function initSandboxRuntimeModular(): void {
     heldSeek = null;
     return held?.apply();
   };
+  const pausedPictures = createPausedPictures();
+  const keepPictures = () => {
+    if (
+      !playerFrame ||
+      studioPreview ||
+      !isIOS() ||
+      !isWebKit() ||
+      state.nativeMediaSyncDisabled ||
+      isExportRenderDrivingFrames() ||
+      window.__HF_EXPORT_RENDER_SEEK_CONFIG
+    )
+      return;
+    pausedPictures.update(
+      previewVideoClipsAt(state.currentTime)
+        .map(({ el }) => el)
+        .filter(isVideoElement),
+    );
+  };
+  const backRevealedVideos = (videos: HTMLVideoElement[]) => {
+    if (
+      !playerFrame ||
+      studioPreview ||
+      state.nativeMediaSyncDisabled ||
+      isExportRenderDrivingFrames() ||
+      window.__HF_EXPORT_RENDER_SEEK_CONFIG
+    )
+      return;
+    revealBacking.back(videos);
+  };
+  runtimeCleanupCallbacks.push(pausedPictures.clear);
+
   const applySeek = (quantized: number, options?: { keepPlaying?: boolean }) => {
     webAudio.stopAll();
     clock.detachAudioSource();
@@ -5361,6 +5427,7 @@ export function initSandboxRuntimeModular(): void {
     state.mediaForceSyncNextTick = true;
     const keepPlaying = options?.keepPlaying && wasPlaying;
     jumpLanding = !keepPlaying;
+    timelineWait.refresh();
     // Decoding starts before the page renders, so the two overlap.
     if (!keepPlaying) syncMediaForCurrentState();
     const tl = state.capturedTimeline;
@@ -5378,7 +5445,24 @@ export function initSandboxRuntimeModular(): void {
     paintVfx(state.currentTime);
     const blurred = paintCaptureMotionBlur(state.currentTime);
     if (blurred) registerSeekCompletion(blurred, "motion-blur");
+    keepPictures();
     postState(true);
+  };
+
+  const stopAtEnd = (timingRevision?: number) => {
+    webAudio.stopAll();
+    clock.detachAudioSource();
+    clock.pause();
+    state.isPlaying = false;
+    const stop = clock.getStopTime();
+    if (Number.isFinite(stop)) {
+      clock.seek(stop);
+      state.currentTime = stop;
+      seekTimelineAndAdapters(stop);
+    }
+    runAdapters("pause");
+    syncMediaForCurrentState(timingRevision);
+    keepPictures();
   };
 
   const haltPlayback = (starved = false) => {
@@ -5398,6 +5482,7 @@ export function initSandboxRuntimeModular(): void {
     colorGrading.redraw();
     // Paused: back to plain DOM so Studio can select inside the composition.
     void paintCaptureMotionBlur(state.currentTime);
+    if (!starved) keepPictures();
     postState(true);
   };
 
@@ -5412,7 +5497,7 @@ export function initSandboxRuntimeModular(): void {
           !(clip.el.readyState >= 1 && clip.el.videoWidth === 0) &&
           !isSilencedByHidden(clip.el) &&
           (clip.el.hasAttribute("src") || clip.el.querySelector("source[src]") !== null) &&
-          isClipVisibleAt(time, clip.start, clip.end, duration) &&
+          isClipOnScreenAt(time, clip.start, clip.end, state.canonicalFps, duration) &&
           clipChainVisibleAt(clip.el.parentElement, time, visibleAt, root),
       );
     });
@@ -5463,17 +5548,20 @@ export function initSandboxRuntimeModular(): void {
           if (playing && corrected.has(video)) return true;
           if (Math.abs(video.currentTime - expected) < (playing ? 0.5 : 0.02)) return true;
           if (playing) corrected.add(video);
-          video.currentTime = mediaElementTime(expected);
+          seekMediaElement(video, expected);
           return false;
         });
       },
     },
-    videosToHold: () =>
-      withTimingResolver(() =>
+    borrowPicture: pausedPictures.borrow,
+    videosToHold: () => {
+      pausedPictures.beginSeek();
+      return withTimingResolver(() =>
         (transportMovableClips(buildRuntimeMediaCache().mediaClips) ?? [])
           .map(({ el }) => el)
           .filter(isVideoElement),
-      ),
+      );
+    },
     scenesReadyAt: (time) =>
       !windowScenes.some(
         ({ name, start, end }) => start <= time && time <= end && parkedNames.has(name),
@@ -5488,8 +5576,7 @@ export function initSandboxRuntimeModular(): void {
       for (const clip of clips) {
         const { el } = clip;
         if (el.preload !== "auto") setRuntimePreload(el, "auto");
-        if (el.readyState === 1 && !el.seeking)
-          el.currentTime = mediaElementTime(mediaSourceTimeAt(clip, time));
+        if (el.readyState === 1 && !el.seeking) seekMediaElement(el, mediaSourceTimeAt(clip, time));
       }
       syncRuntimeMedia({
         clips,
@@ -5517,7 +5604,17 @@ export function initSandboxRuntimeModular(): void {
           syncMediaForCurrentState();
         }, 120);
     },
+    clearReveal: revealBacking.clear,
+    onReveal: backRevealedVideos,
   });
+
+  const returnsToShownVideo = (time: number) =>
+    playerFrame &&
+    previewVideoClipsAt(time).some(
+      ({ el }) =>
+        shownVideos.has(el) &&
+        (visibilityDecided.get(el) === false || previewSeek?.time !== undefined),
+    );
 
   const seekWhenReady = (
     time: number,
@@ -5528,13 +5625,15 @@ export function initSandboxRuntimeModular(): void {
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
     if (
-      !(studioPreview || (playerFrame && isWebKit())) ||
       state.nativeMediaSyncDisabled ||
       isExportRenderDrivingFrames() ||
       window.__HF_EXPORT_RENDER_SEEK_CONFIG ||
-      (options?.keepPlaying && playingOrHeldForData())
+      (options?.keepPlaying && playingOrHeldForData()) ||
+      !(studioPreview || (playerFrame && isWebKit()) || returnsToShownVideo(time))
     ) {
+      pausedPictures.clear();
       previewSeek?.cancel();
+      revealBacking.clear();
       pausedFrames.clear();
       applySeek(time, options);
       return;
@@ -5565,7 +5664,10 @@ export function initSandboxRuntimeModular(): void {
       flushHeldSeek();
       if (
         (pausedFrames.active ||
-          ((pausedFrames.available() || studioPreview) && previewSeek?.time !== undefined)) &&
+          (previewSeek?.time !== undefined &&
+            (pausedFrames.available() ||
+              studioPreview ||
+              returnsToShownVideo(previewSeek.time)))) &&
         !clock.isPlaying()
       ) {
         wallClearTimeout(nativeWarmTimer);
@@ -5594,6 +5696,7 @@ export function initSandboxRuntimeModular(): void {
       const destination = previewSeek?.time;
       previewSeek?.cancel();
       if (destination !== undefined) applySeek(destination);
+      pausedPictures.clear();
       const resumingStarved = bufferingFor.length > 0;
       bufferingFor = [];
       const tl = state.capturedTimeline;
@@ -5692,6 +5795,8 @@ export function initSandboxRuntimeModular(): void {
       return landed;
     },
     renderSeek: (timeSeconds, options) => {
+      pausedPictures.clear();
+      revealBacking.clear();
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
@@ -6213,6 +6318,7 @@ export function initSandboxRuntimeModular(): void {
     const animations = seekRootChildrenAndAdapters(tl, t, opts);
     lastTransportSeekTime = t;
     lastTransportSeekTimeline = tl;
+    revealBacking.sync();
     return animations;
   }
 
@@ -6500,7 +6606,7 @@ export function initSandboxRuntimeModular(): void {
             () => {
               const sameHold =
                 bufferingFor.includes(el) && Math.abs(state.currentTime - time) < 1e-3;
-              if (sameHold) el.currentTime = mediaElementTime(mediaSourceTimeAt(clip, time));
+              if (sameHold) seekMediaElement(el, mediaSourceTimeAt(clip, time));
             },
             { once: true },
           );
@@ -6655,12 +6761,13 @@ export function initSandboxRuntimeModular(): void {
     if (
       !hold ||
       hold.wokenBySeek ||
+      freezesIfSoughtBeforeFirstPicture(el) ||
       performance.now() - hold.sinceMs <= WAKE_A_CLIP_SUSPENDED_WITH_DATA_AHEAD_AFTER_MS ||
       !buffersAhead(el)
     )
       return;
     hold.wokenBySeek = true;
-    el.currentTime = mediaElementTime(el.currentTime);
+    seekMediaElement(el, el.currentTime);
   };
 
   const mediaNotReadyAt = (t: number, ready = hasDataAhead): HTMLMediaElement[] =>
@@ -6671,6 +6778,7 @@ export function initSandboxRuntimeModular(): void {
             ({ el, start, end }) =>
               isInClipWindow(t, start, end) &&
               !ready(el) &&
+              !stoppedByRefusal(el) &&
               !stoppedReceivingData(el) &&
               isPlayableTrack(el) &&
               !stillStandsIn(el) &&
@@ -6863,18 +6971,7 @@ export function initSandboxRuntimeModular(): void {
       // tl.totalTime(t) directly); the parent loops by seeking to its range
       // start, or 0, and playing again.
       if (clock.isPlaying() && clock.reachedEnd()) {
-        webAudio.stopAll();
-        clock.detachAudioSource();
-        clock.pause();
-        state.isPlaying = false;
-        const stop = clock.getStopTime();
-        if (Number.isFinite(stop)) {
-          clock.seek(stop);
-          state.currentTime = stop;
-          seekTimelineAndAdapters(stop);
-        }
-        runAdapters("pause");
-        syncMediaForCurrentState(timingRevision);
+        stopAtEnd(timingRevision);
         void paintCaptureMotionBlur(state.currentTime);
         postState(true);
         return;
@@ -6921,7 +7018,7 @@ export function initSandboxRuntimeModular(): void {
       // A seek flushes the decoder even when it lands where the video already is.
       if (Math.abs(clip.el.currentTime - target) <= tolerance) continue;
       try {
-        clip.el.currentTime = mediaElementTime(target);
+        seekMediaElement(clip.el, target);
       } catch {
         // ignore seek restrictions
       }
@@ -7141,7 +7238,10 @@ export function initSandboxRuntimeModular(): void {
       nativePlayGeneration++;
       nativePlayTime = undefined;
       wallClearTimeout(nativeWarmTimer);
+      if (previewSeek?.targetTime !== undefined) pausedPictures.clear();
+      else pausedPictures.stopPending();
       previewSeek?.cancel();
+      revealBacking.clear();
       bufferingFor = [];
       webAudio.stopAll();
       const mediaEls = document.querySelectorAll("video, audio");
@@ -7201,6 +7301,8 @@ export function initSandboxRuntimeModular(): void {
         nativePlayTime = undefined;
         wallClearTimeout(nativeWarmTimer);
         previewSeek?.cancel();
+        revealBacking.clear();
+        pausedPictures.clear();
         pausedFrames.clear();
         bufferingFor = [];
       }
@@ -7313,18 +7415,7 @@ export function initSandboxRuntimeModular(): void {
         seekTimelineAndAdapters(t);
       }
       if (clock.reachedEnd()) {
-        webAudio.stopAll();
-        clock.detachAudioSource();
-        clock.pause();
-        state.isPlaying = false;
-        const stop = clock.getStopTime();
-        if (Number.isFinite(stop)) {
-          clock.seek(stop);
-          state.currentTime = stop;
-          seekTimelineAndAdapters(stop);
-        }
-        runAdapters("pause");
-        syncMediaForCurrentState();
+        stopAtEnd();
         postState(true);
       }
     },

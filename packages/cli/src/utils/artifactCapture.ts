@@ -7,9 +7,22 @@ function unlessAnotherProcessKeepsTheHistory(error: unknown): void {
   if (!(error instanceof HistoryBusyError)) throw error;
 }
 
+const SAY_SO_AFTER_MS = 3_000;
+
 export async function captureArtifactRevision(projectDir: string) {
-  await withOwner(projectDir, (owner) => owner.checkpoint(), SKIP_BUSY_HISTORY).catch(
-    unlessAnotherProcessKeepsTheHistory,
+  const notice = setTimeout(
+    () =>
+      console.error(
+        "[hyperframes] still looking at the project's files, large new ones take a while",
+      ),
+    SAY_SO_AFTER_MS,
   );
-  return beginArtifactCapture(projectDir);
+  try {
+    await withOwner(projectDir, (owner) => owner.checkpoint(), SKIP_BUSY_HISTORY).catch(
+      unlessAnotherProcessKeepsTheHistory,
+    );
+    return await beginArtifactCapture(projectDir);
+  } finally {
+    clearTimeout(notice);
+  }
 }

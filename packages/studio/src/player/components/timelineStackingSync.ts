@@ -1,10 +1,9 @@
 /**
  * timelineStackingSync — lane ↔ stacking unification (pure).
  *
- * A row move restacks the moved clip only: moved up, it rises above every clip
- * it overlaps in time on the rows now below it; moved down, it sinks below every
- * such clip on the rows now above it. Neighbours never change, so a clip nobody
- * moved never goes behind anything (a full-frame scene on the top row stays put).
+ * A row move restacks the moved clip: up, it rises above the clips it overlaps
+ * on the rows now below it; down, it sinks below those on the rows now above it,
+ * and where it cannot they rise; either way a clip above that painted over it still does (liftOver).
  *
  * Lane → screen mapping (see Timeline.tsx trackOrder / TimelineCanvas rows):
  * tracks are sorted ASCENDING and rendered top → bottom, so a LOWER `track`
@@ -154,11 +153,62 @@ function loweredZ(clip: StackingElement, overlapping: StackingElement[]): number
   return z < clip.zIndex ? z : null;
 }
 
+/** Whether `c` has to rise over `under`: it overlaps it in its paint scope and does not paint over it now, and either
+ * `under` is the moved clip and `c` is on a row above it (moved up: and painted over it before), or `c` painted
+ * over `under` before and can rise without going over the moved clip, which still paints over it. */
+function mustRise(
+  c: StackingElement,
+  under: StackingElement,
+  moved: StackingElement,
+  before: ReadonlyMap<string, StackingElement>,
+  movedUp: boolean,
+): boolean {
+  if (c === under || c === moved || !samePaintScope(c, under)) return false;
+  if (!overlapsInTime(c, under) || paintsAbove(c, under)) return false;
+  if (under === moved) return risesOverMoved(c, moved, before, movedUp);
+  return paintsAbove(before.get(c.key)!, before.get(under.key)!) && !staysUnder(c, moved);
+}
+
+/** `c` is on a row above the moved clip and, after an up move, painted over it before the move. */
+function risesOverMoved(
+  c: StackingElement,
+  moved: StackingElement,
+  before: ReadonlyMap<string, StackingElement>,
+  movedUp: boolean,
+): boolean {
+  if (!laneIsAbove(c, moved)) return false;
+  return !movedUp || paintsAbove(before.get(c.key)!, before.get(moved.key)!);
+}
+
+/** The moved clip paints over `c` where they overlap, and must keep doing so (every risen clip shares its scope). */
+function staysUnder(c: StackingElement, moved: StackingElement): boolean {
+  return overlapsInTime(c, moved) && paintsAbove(moved, c);
+}
+
+/** The clips on rows above the moved clip that it now paints over (moved up: only those that painted over it before)
+ * rise to one above it, and every clip that painted over a risen clip rises with it, unless the moved clip must stay
+ * over it. */
+function liftOver(
+  moved: StackingElement,
+  live: StackingElement[],
+  patches: Map<string, number>,
+  before: ReadonlyMap<string, StackingElement>,
+  movedUp: boolean,
+) {
+  const queue = [moved];
+  for (let under = queue.shift(); under; under = queue.shift()) {
+    for (const c of live.filter((each) => mustRise(each, under!, moved, before, movedUp))) {
+      c.zIndex = under.zIndex + 1;
+      patches.set(c.key, c.zIndex);
+      queue.push(c);
+    }
+  }
+}
+
 /**
- * The z-index patches for a row move: each edited clip, and only it, is raised (`up`) or lowered (`down`) against the
- * clips it overlaps in time in its own paint scope. Clips whose live z is unresolved (non-finite) and audio clips take
- * no part. Several edited clips resolve against each other's new z: the bottom one first when moving up, the top one
- * first when moving down.
+ * The z-index patches for a row move: each edited clip is raised (`up`) or lowered (`down`) against the clips it
+ * overlaps in its paint scope; clips above it that it now paints over rise (liftOver). Unresolved z and audio take no
+ * part. Several edited clips resolve against each other's new z: the bottom one first moving up, the top one down.
  */
 export function computeStackingPatches(
   elements: StackingElement[],
@@ -173,15 +223,18 @@ export function computeStackingPatches(
     .filter((e) => editedSet.has(e.key))
     .sort((a, b) => (direction === "up" ? b.track - a.track : a.track - b.track));
 
-  const patches: StackingPatch[] = [];
+  const patches = new Map<string, number>();
   for (const clip of edited) {
     const overlapping = live.filter(
       (o) => o.key !== clip.key && overlapsInTime(clip, o) && samePaintScope(clip, o),
     );
+    const before = new Map(live.map((c) => [c.key, { ...c }]));
     const zIndex = direction === "up" ? raisedZ(clip, overlapping) : loweredZ(clip, overlapping);
-    if (zIndex === null) continue;
-    clip.zIndex = zIndex;
-    patches.push({ key: clip.key, zIndex });
+    if (zIndex !== null) {
+      clip.zIndex = zIndex;
+      patches.set(clip.key, zIndex);
+    }
+    liftOver(clip, live, patches, before, direction === "up");
   }
-  return patches;
+  return [...patches].map(([key, zIndex]) => ({ key, zIndex }));
 }

@@ -2,7 +2,7 @@ import { setRuntimeVolume } from "./runtimeVolume";
 import type { HeldReason } from "./previewTrouble";
 import { wallClearInterval, wallSetInterval, wallSetTimeout } from "./wallClock";
 import { runtimeLoad } from "./runtimeLoad";
-import { mediaElementTime } from "./mediaClock";
+import { seekMediaElement } from "./mediaClock";
 import { postRuntimeMessage } from "./bridge";
 import { swallow } from "./diagnostics";
 import {
@@ -355,6 +355,7 @@ function requestBox(
   const wanted = () =>
     pendingUpgrades.get(el) === href && el.isConnected && el.getAttribute("src") === copy.href;
   if (track()) noteCopy(el, "making", null, copy.light);
+  let reason: string | undefined;
   void waitForServedProxy(
     href,
     wanted,
@@ -363,10 +364,11 @@ function requestBox(
     background,
     undefined,
     isPreviewPlaying,
+    (word) => (reason = word),
   )
     .then((served) => {
       if (wanted()) {
-        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light);
+        if (track()) noteCopy(el, served ? "ready" : "failed", null, copy.light, reason);
         if (served) loadProxy(el, href, copy.originalSrc, copy.variant, box, copy.light);
       } else if (pendingUpgrades.get(el) === href) {
         dropCopy(el);
@@ -409,7 +411,7 @@ function swapWhenStill(el: HTMLMediaElement, swap: () => void): boolean {
       el.addEventListener(
         "loadedmetadata",
         () => {
-          if (el.currentTime < 0.05) el.currentTime = mediaElementTime(currentTime);
+          if (el.currentTime < 0.05) seekMediaElement(el, currentTime);
         },
         { once: true },
       );
@@ -768,6 +770,7 @@ function holdForCopy(el: HTMLMediaElement, holdsCaptures = true): boolean {
       el.addEventListener("loadeddata", landed, { once: true });
       el.addEventListener("error", landed, { once: true });
     }),
+    isVideoElement(el) ? el : undefined,
   );
   return true;
 }
@@ -840,10 +843,11 @@ function endCopyHold(el: HTMLMediaElement, giveBack: string | null): void {
   if (src !== null) el.setAttribute("src", src);
 }
 
-function holdFrameCaptures(until: Promise<unknown>): void {
+function holdFrameCaptures(until: Promise<unknown>, copy?: HTMLVideoElement): void {
   registerSeekCompletion(
     Promise.race([until, new Promise((cap) => wallSetTimeout(cap, HOLD_CAP_MS))]),
     "video-frame",
+    copy,
   );
 }
 
@@ -920,6 +924,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   if (still) stillsWhenDue.set(el, still);
   const releaseFullTurn = light && level >= 1 ? await acquireFullLightTurn(el, live) : null;
   let served = false;
+  let reason: string | undefined;
   try {
     if (!light || level < 1 || releaseFullTurn !== null) {
       served = await waitForServedProxy(
@@ -930,6 +935,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
         background,
         still,
         isPreviewPlaying,
+        (word) => (reason = word),
       );
     }
   } finally {
@@ -957,7 +963,7 @@ async function makeCopy(el: HTMLMediaElement, job: CopyJob, scale: number | null
   }
   if (!served) {
     dropStill(el, forThisSource);
-    if (track()) noteCopy(el, "failed", null, light);
+    if (track()) noteCopy(el, "failed", null, light, reason);
     emitUnavailableDiagnostic(el, "proxy_playback_failed", originalSrc);
     finishCopy();
     return;

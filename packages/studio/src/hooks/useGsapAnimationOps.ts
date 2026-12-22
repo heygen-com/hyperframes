@@ -1,4 +1,5 @@
 import { useCallback } from "react";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import {
   serializeStudioFileMutation,
   type StudioProjectFileWriter,
@@ -49,6 +50,7 @@ export function useGsapAnimationOps({
       animationId: string,
       updates: { duration?: number; ease?: string; easeEach?: string; position?: number },
     ) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkGsapTweenPersist(
@@ -60,7 +62,7 @@ export function useGsapAnimationOps({
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      return commitMutationSafely(
+      return commit(
         selection,
         { type: "update-meta", animationId, updates },
         { label: "Edit GSAP animation", coalesceKey: `gsap:${animationId}:meta`, softReload: true },
@@ -71,6 +73,7 @@ export function useGsapAnimationOps({
 
   const deleteGsapAnimation = useCallback(
     async (selection: DomEditSelection, animationId: string) => {
+      const commit = inCapturedStudioEdit(commitMutationSafely);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkGsapTweenPersist(
@@ -82,7 +85,7 @@ export function useGsapAnimationOps({
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      return commitMutationSafely(
+      return commit(
         selection,
         { type: "delete", animationId, stripStudioEdits: true },
         { label: "Delete GSAP animation", softReload: true },
@@ -93,6 +96,7 @@ export function useGsapAnimationOps({
 
   const deleteAllForSelector = useCallback(
     async (selection: DomEditSelection, targetSelector: string) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkGsapDeleteAllForSelectorPersist(
@@ -104,7 +108,7 @@ export function useGsapAnimationOps({
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      void commitMutation(
+      return commit(
         selection,
         { type: "delete-all-for-selector", targetSelector },
         { label: "Delete all animations for element", softReload: true },
@@ -121,6 +125,7 @@ export function useGsapAnimationOps({
       method: "to" | "from" | "set" | "fromTo",
       _currentTime?: number,
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       const address = ensureElementAddressable(selection);
       const { autoId } = address;
       let selector = address.selector;
@@ -177,7 +182,7 @@ export function useGsapAnimationOps({
         if (cutoverCommittedOrThrow(handled)) return;
       }
 
-      await commitMutation(
+      await commit(
         selection,
         {
           type: "add",
@@ -220,6 +225,7 @@ export function useGsapAnimationOps({
       ease?: string,
       label = "Add animation with keyframes",
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkAddWithKeyframesPersist(
@@ -235,7 +241,7 @@ export function useGsapAnimationOps({
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      void commitMutation(
+      return commit(
         selection,
         {
           type: "add-with-keyframes",
@@ -262,6 +268,7 @@ export function useGsapAnimationOps({
       ease?: string,
       label = "Replace animation with keyframes",
     ) => {
+      const commit = inCapturedStudioEdit(commitMutation);
       if (sdkSession && sdkDeps) {
         const targetPath = selection.sourceFile || activeCompPath || "index.html";
         const handled = await sdkReplaceWithKeyframesPersist(
@@ -278,7 +285,7 @@ export function useGsapAnimationOps({
         );
         if (cutoverCommittedOrThrow(handled)) return;
       }
-      void commitMutation(
+      return commit(
         selection,
         {
           type: "replace-with-keyframes",

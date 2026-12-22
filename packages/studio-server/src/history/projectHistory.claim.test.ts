@@ -907,3 +907,20 @@ describe("claim: a writer that records after writing", () => {
     ]);
   });
 });
+
+it("an open turn keeps the history from being handed over until it ends or goes idle; the person's held edit does not", async () => {
+  let now = 1_000_000;
+  const { history, write } = await project({ "index.html": "A" }, { now: () => now });
+  write("index.html", "B");
+  await history.claim(you, "Dragged", ["index.html"], { coalesceKey: "drag", idleMs: Infinity });
+  expect(history.releaseBlocker()).toBeNull();
+
+  const closed = await history.beginWindow(agent, "Agent turn", { idleMs: 60_000 });
+  expect(history.releaseBlocker()).toBe("turn_open");
+  await closed.close();
+  expect(history.releaseBlocker()).toBeNull();
+
+  await history.beginWindow(agent, "Agent turn", { idleMs: 60_000 });
+  now += 60_001;
+  expect(history.releaseBlocker()).toBeNull();
+});

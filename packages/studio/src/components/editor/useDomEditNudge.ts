@@ -1,3 +1,4 @@
+import { isModalDialogOpen } from "../../utils/modalDialog";
 import { trackPreviewEditResult } from "../../utils/previewFeatureUsage";
 /**
  * Canvas arrow-key nudge for DomEditOverlay: arrows move the selected
@@ -13,6 +14,7 @@ import { acquireCanvasNudgeKeys } from "../../utils/canvasNudgeGate";
 import {
   addStudioPendingEditFlushListener,
   beginStudioPendingEdit,
+  holdDrainsUntilEditStarts,
 } from "../../utils/studioPendingEdits";
 import type { DomEditSelection } from "./domEditing";
 import {
@@ -70,6 +72,7 @@ interface NudgeSession {
 interface SealedStartRead {
   accum: { x: number; y: number };
   dropped: boolean;
+  releaseDrains: () => void;
   runtimeDrafts?: Record<string, number>;
   baseGsap?: RuntimeNudgeStep["baseGsap"];
 }
@@ -193,13 +196,13 @@ function resolveSingleNudgeTarget(
 
 /**
  * True when a keydown must not start/extend a nudge: canvas movement disabled,
- * a pointer gesture owns or is about to own the element, or focus is in a field or a player.
+ * a dialog is open, a pointer gesture owns or is about to own the element, or focus is in a field or a player.
  */
 function shouldIgnoreNudgeKey(p: UseDomEditNudgeParams, event: KeyboardEvent): boolean {
   if (!p.allowCanvasMovement || event.defaultPrevented) return true;
   if (p.gestureRef.current || p.groupGestureRef.current || p.blockedMoveRef.current) return true;
   if (p.waitingPressRef.current) return true;
-  return ownsPlainKeys(event.target);
+  return ownsPlainKeys(event.target) || isModalDialogOpen();
 }
 
 const handleOf = (element: HTMLElement, selection: DomEditSelection) =>
@@ -305,6 +308,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const reading = readingRef.current;
     if (!reading) return false;
     reading.dropped = true;
+    reading.releaseDrains();
     readingRef.current = null;
     return true;
   };
@@ -393,7 +397,11 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   ): SealedStartRead => {
     const p = paramsRef.current;
     const selections = found.targets.map((target) => target.selection);
-    const read: SealedStartRead = { accum: { x: 0, y: 0 }, dropped: false };
+    const read: SealedStartRead = {
+      accum: { x: 0, y: 0 },
+      dropped: false,
+      releaseDrains: holdDrainsUntilEditStarts(),
+    };
     void askShownGestureStarts(
       iframe,
       p.overlayRef.current,
@@ -404,7 +412,8 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
       .then((answer) => {
         if (readingRef.current === read) readingRef.current = null;
         if (!read.dropped) startFrom(answer);
-      });
+      })
+      .finally(read.releaseDrains);
     const startFrom = (answer: Awaited<ReturnType<typeof askShownGestureStarts>> | null) => {
       if (answer === UNANSWERED && selections[0])
         p.onBlockedMoveRef.current(selections[0], unansweredMoveReason(iframe));

@@ -81,9 +81,26 @@ describe("createFrameBank", () => {
     expect(bank.take("other.mp4", want(10))).toBeUndefined();
   });
 
-  it("leaves a frame to the single-frame path when its landing is unknown", async () => {
+  it("decodes every frame read from the start of a source in one pass, apart from those with a seek", async () => {
     const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
-    const bank = createFrameBank({ probe: async () => ({ select: 1 }), decode });
+    const bank = createFrameBank({
+      probe: async (_path, time) =>
+        time < 5 ? { select: time } : { seek: time - 0.1, select: 0.1, decodesFrom: 0 },
+      decode,
+    });
+    const times = [1, 2, 3, 6];
+    await bank.plan("clip.mp4", times.map(want));
+    for (const time of times)
+      expect((await bank.take("clip.mp4", want(time)))?.toString()).toBe(String(time));
+    expect(decode.mock.calls.map(([, frames]) => frames.map((frame) => frame.time))).toEqual([
+      [1, 2, 3],
+      [6],
+    ]);
+  });
+
+  it("leaves a frame to the single-frame path when its cut is unknown", async () => {
+    const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
+    const bank = createFrameBank({ probe: async () => ({ seek: 10 }), decode });
     await bank.plan("rec.mp4", [want(10)]);
     expect(decode).not.toHaveBeenCalled();
     expect(bank.take("rec.mp4", want(10))).toBeUndefined();
@@ -121,6 +138,19 @@ describe("createFrameBank", () => {
     await bank.plan("rec.mp4", [want(30), small, want(50)]);
     await Promise.all([want(30), small, want(50)].map((frame) => bank.take("rec.mp4", frame)));
     expect(decode).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves two elements that show the same clip at once from one pass", async () => {
+    const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
+    const bank = createFrameBank({ probe: singleKeyframe, decode });
+    const times = [30, 40, 50];
+    await Promise.all([1, 2].map(() => bank.plan("rec.mp4", times.map(want))));
+    await bank.plan("rec.mp4", times.map(want));
+    for (const time of times)
+      for (const element of [1, 2, 3])
+        expect(await bank.take("rec.mp4", want(time)), `${element} at ${time}s`).toBeDefined();
+    expect(bank.take("rec.mp4", want(30)), "nothing is kept once all took it").toBeUndefined();
+    expect(decode).toHaveBeenCalledTimes(1);
   });
 
   it("serves a time asked for twice from one decoded frame", async () => {

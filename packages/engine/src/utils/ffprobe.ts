@@ -29,6 +29,7 @@ import {
 import { decodableAudioStream, misstatesPcmByteRate } from "@hyperframes/parsers/media-streams";
 import { inspectPcmWavFile } from "../services/wavChunks.js";
 import { runFfmpeg } from "./runFfmpeg.js";
+import { ifMatchArgs, sourceRefusalWatcher, sourceVersionOf } from "./sourceEtags.js";
 import { createSharedProbes, createSlotPool } from "./ffprobeScheduler.js";
 import { FFPROBE_PATH_ENV, getFfprobeBinary } from "./ffmpegBinaries.js";
 import { ManagedChildProcess } from "./managedChildProcess.js";
@@ -37,7 +38,7 @@ import { retrySpawnWhileLocked } from "./spawnLockRetry.js";
 import { usableCpuCount } from "../services/systemMemory.js";
 
 const FFPROBE_DEADLINE_MS = 30_000;
-const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
+export const FFPROBE_SLOTS = Math.min(8, Math.max(2, Math.floor(usableCpuCount() / 2)));
 const ffprobeSlots = createSlotPool(FFPROBE_SLOTS);
 const shareProbe = createSharedProbes();
 
@@ -137,9 +138,11 @@ async function runFfprobeOnce(
   signal.throwIfAborted();
 
   const command = getFfprobeBinary();
+  const ifMatch = ifMatchArgs(filePath);
   const args = [
     "-v",
-    "error",
+    ifMatch.length > 0 ? "warning" : "error",
+    ...ifMatch,
     ...urlInputArgs(filePath, { tool: "ffprobe" }),
     ...argsWithoutInput,
     "--",
@@ -218,6 +221,7 @@ async function spawnFfprobe(
     signal,
     deadlineAtMs: Date.now() + FFPROBE_DEADLINE_MS,
     stderrMaxBytes: FFPROBE_STDERR_MAX_BYTES,
+    onStderr: sourceRefusalWatcher([filePath]),
   });
   const outcome = await managed.wait();
   stdout += decoder.end();
@@ -486,6 +490,8 @@ export function declareProbeFactsUrl(url: string, factsUrl: string): void {
 export function mediaFileIdentity(filePath: string): string | null {
   if (/^https?:\/\//i.test(filePath)) {
     const sha256 = contentAddressedSha256(filePath);
+    const version = sourceVersionOf(filePath);
+    if (version) return `sha256:${sha256 ?? ""}:${version}`;
     return sha256 ? `sha256:${sha256}` : null;
   }
   try {
@@ -1354,6 +1360,44 @@ export function readStoredFinalFrame(
 }
 
 const PACKET_TAIL_CHARS = 64 * 1024;
+
+/** The last stored picture's time in the stream, without decoding it, and whether every listed frame is there. */
+export async function lastStoredPicture(
+  filePath: string,
+  metadata: Pick<VideoMetadata, "videoStreamDurationSeconds" | "videoStreamStartSeconds">,
+  options: { from?: number; signal?: AbortSignal } = {},
+): Promise<{ seconds: number; isWhole: boolean }> {
+  const { videoStreamStartSeconds: start, videoStreamDurationSeconds } = resolveStreamWindow(
+    filePath,
+    metadata,
+  );
+  const tail =
+    options.from === undefined
+      ? []
+      : [
+          "-read_intervals",
+          readIntervalSpec(start + options.from, start + videoStreamDurationSeconds),
+        ];
+  const stdout = await runFfprobe(
+    filePath,
+    [
+      ...["-select_streams", "v:0", ...tail, "-count_packets", "-show_entries"],
+      ...["packet=pts_time,flags:stream=nb_frames,nb_read_packets", "-of", "csv"],
+    ],
+    options.signal,
+    { retainTail: true, maxChars: PACKET_TAIL_CHARS },
+  );
+  const rows = stdout.split("\n").map((line) => line.trim().split(","));
+  const times = rows
+    .filter(([kind, pts, flags]) => kind === "packet" && pts && !flags?.includes("D"))
+    .map(([, pts]) => Number(pts))
+    .filter(Number.isFinite);
+  const [, listed, there] = rows.find(([kind]) => kind === "stream") ?? [];
+  return {
+    seconds: Math.max(...times) - start,
+    isWhole: Number(listed) > 0 && listed === there,
+  };
+}
 
 /** The video stream's length from its packets (last end time), for a file whose headers state none. */
 async function scanPacketDuration(
