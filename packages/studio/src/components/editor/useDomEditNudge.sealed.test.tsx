@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PARITY_MODES as MODES } from "../../../tests/parityModes";
 import { installReactActEnvironment, makeSelection } from "../../hooks/domSelectionTestHarness";
 import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
-import { whileScriptWrites } from "../../player/previewReloading";
+import { isPreviewChanging, whileScriptWrites } from "../../player/previewReloading";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import {
   cancelNewestStudioWaitingPress,
@@ -48,7 +48,11 @@ function Harness({
   frameNudge,
   pressing = ref(null),
   onBlocked = () => {},
+  iframe = document.createElement("iframe"),
+  onSavingChange,
 }: {
+  iframe?: HTMLIFrameElement;
+  onSavingChange?: (saving: boolean) => void;
   commit: () => Promise<unknown>;
   selection: ReturnType<typeof sealed>;
   flush?: { current: () => void };
@@ -60,7 +64,7 @@ function Harness({
     selection,
     groupSelections: NONE,
     allowCanvasMovement: true,
-    iframeRef: ref(document.createElement("iframe")),
+    iframeRef: ref(iframe),
     overlayRef: ref(document.createElement("div")),
     activeCompositionPathRef: ref("index.html"),
     selectionRef: ref(selection),
@@ -74,6 +78,7 @@ function Harness({
     onBlockedMoveRef: ref(onBlocked),
     onPathOffsetCommitRef: ref(commit),
     onGroupPathOffsetCommitRef: ref(async () => {}),
+    onNudgeSavingChangeRef: ref(onSavingChange),
   });
   if (flush) flush.current = flushNudge;
   if (frameNudge) frameNudge.current = applyRuntimeNudge;
@@ -579,5 +584,143 @@ describe("arrow keys that wait for a running save", () => {
     step(2, 1);
     await finish();
     expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(4));
+  });
+
+  const nudgeStep = (revision: number, totalDx: number): RuntimeNudgeStep => ({
+    revision,
+    handles: ["e1"],
+    totalDx,
+    totalDy: 0,
+    drafts: {},
+    baseGsap: { e1: { x: 5, y: 0 } },
+  });
+
+  // fails without the fix: the frame counts on after Undo, so the next key brought the undone ones back.
+  it("stay undone when another key follows, and the frame's keys are armed anew", async () => {
+    const frameNudge = { current: (_: RuntimeNudgeStep) => {} };
+    const onSavingChange = vi.fn();
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    mount({ commit, selection: dot, frameNudge, onSavingChange });
+    act(() => frameNudge.current(nudgeStep(1, 1)));
+    act(() => frameNudge.current(nudgeStep(1, 3)));
+    expect(cancelNewestStudioWaitingPress()).toBe(true);
+    expect(onSavingChange).toHaveBeenCalledExactlyOnceWith(false);
+    act(() => frameNudge.current(nudgeStep(1, 4)));
+    await land();
+    await frames();
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+  });
+
+  // fails without the fix: the move was saved under the drag, from a place the drag had left.
+  it("wait for a drag that begins while the frame answers", async () => {
+    const pressing: { current: WaitingPressState | null } = { current: null };
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    mount({ commit, selection: dot, pressing });
+    act(() => arrowRight());
+    await land();
+    await frames();
+    pressing.current = {} as WaitingPressState;
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).not.toHaveBeenCalled();
+    pressing.current = null;
+    await frames();
+    await answer(1);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+  });
+
+  // fails without the fix: the time in the drag counted, so nothing waited for the drag's own save.
+  it("wait for the save of a drag that took longer than a save may", async () => {
+    const pressing: { current: WaitingPressState | null } = { current: null };
+    heldReads();
+    const commit = vi.fn(async () => {});
+    const land = runningSave();
+    mount({ commit, selection: dot, pressing });
+    act(() => arrowRight());
+    pressing.current = {} as WaitingPressState;
+    await land();
+    await frames(PRESS_WAIT_MAX_MS + 500);
+    const landDrag = runningSave();
+    pressing.current = null;
+    await frames(200);
+    expect(isPreviewChanging()).toBe(true);
+    expect(askShownGestureStarts).not.toHaveBeenCalled();
+    await landDrag();
+  });
+
+  // fails without the fix: a read begun before the save made them droppable.
+  it("are kept when the first key came just before the save", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async () => {});
+    mount({ commit, selection: dot });
+    act(() => arrowRight());
+    const land = runningSave();
+    act(() => arrowRight());
+    mount({ commit, selection: sealed("Square", "e2") });
+    await answer(0);
+    await land();
+    await frames();
+    await answer(1);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(2));
+  });
+
+  // fails without the fix: starting the first element's move dropped the second one's keys.
+  it("leave the keys pressed for the next element alone", async () => {
+    const answer = heldReads();
+    const commit = vi.fn(async (_: { handle?: string }, _to: { x: number }) => {});
+    const land = runningSave();
+    mount({ commit: commit as unknown as () => Promise<unknown>, selection: dot });
+    act(() => arrowRight());
+    mount({
+      commit: commit as unknown as () => Promise<unknown>,
+      selection: sealed("Square", "e2"),
+    });
+    await land();
+    await frames();
+    act(() => arrowRight());
+    act(() => arrowRight());
+    await answer(0);
+    await answer(1);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+    if (askShownGestureStarts.mock.calls.length > 2) await answer(2);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+    expect(commit.mock.calls.map(([{ handle }, { x }]) => [handle, x])).toEqual([
+      ["e1", 1],
+      ["e2", 2],
+    ]);
+  });
+
+  // fails without the fix: a scene swapped in the same page left the keys on the removed element.
+  it("move the element the save put in place of the old one", async () => {
+    preview.sealed = false;
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    const page = iframe.contentDocument!;
+    page.body.innerHTML = '<div id="dot"></div>';
+    const selection = {
+      ...makeSelection("Dot", page.getElementById("dot")!),
+      id: "dot",
+      handle: "",
+    };
+    const commit = vi.fn(async (_: { element: Element }, _to: { x: number }) => {});
+    const land = runningSave();
+    mount({ commit: commit as unknown as () => Promise<unknown>, selection, iframe });
+    act(() => arrowRight());
+    page.getElementById("dot")!.outerHTML = '<div id="dot" style="translate: 50px 0px"></div>';
+    await land();
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS * 2);
+    preview.sealed = true;
+    expect(commit).toHaveBeenCalledOnce();
+    const [[{ element }, to]] = commit.mock.calls;
+    expect(element.isConnected).toBe(true);
+    expect(to).toEqual({ x: 51, y: 0 });
+    iframe.remove();
   });
 });

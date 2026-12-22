@@ -50,8 +50,6 @@ import {
   type NudgeTarget,
   type NudgeTargets,
 } from "./nudgeTargets";
-import type { EditMoment } from "./manualEditsTypes";
-import { playheadMoment } from "../../hooks/editMoment";
 import { previewFrameOpaque, samePreviewLoad } from "../../player/lib/previewChannel";
 import {
   askShownGestureStarts,
@@ -68,7 +66,11 @@ import {
   previewStandInHandle,
 } from "./previewDrafts";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
-import { giveUpOnPreviewChange, isPreviewChanging } from "../../player/previewReloading";
+import {
+  giveUpOnPreviewChange,
+  isPreviewChanging,
+  previewChangesOutsideTextSaves,
+} from "../../player/previewReloading";
 
 interface NudgeSession {
   members: ManualOffsetDragMember[];
@@ -83,7 +85,6 @@ interface NudgeSession {
 /** Keys pressed before the burst can start: a sealed frame is read, a changing preview waited for. */
 interface HeldStart {
   found: NudgeTargets;
-  at: EditMoment;
   accum: { x: number; y: number };
   dropped: boolean;
   /** They wait for a running save: only Undo takes them back. */
@@ -140,8 +141,9 @@ const handleOf = (element: HTMLElement, selection: DomEditSelection) =>
 
 /** Two shown frames with nothing `busy`, or the time a press waits on a save that never lands. */
 async function previewSettled(busy: () => boolean): Promise<void> {
-  const since = performance.now();
+  let since = performance.now();
   for (let shown = 0; shown < 2; shown = busy() ? 0 : shown + 1) {
+    if (!isPreviewChanging()) since = performance.now();
     if (performance.now() - since > PRESS_WAIT_MAX_MS) giveUpOnPreviewChange();
     await new Promise(requestAnimationFrame);
   }
@@ -162,9 +164,13 @@ function withPreDrawGsap(
   });
 }
 
-/** The frame counts from zero again each time its keys are armed. */
-function addRuntimeStep(burst: Pick<NudgeSession, "accum" | "step">, step: RuntimeNudgeStep): void {
-  const { accum, step: last } = burst;
+/** The frame counts from zero again each time its keys are armed, not when Undo took keys back (`undone`). */
+function addRuntimeStep(
+  burst: Pick<NudgeSession, "accum" | "step">,
+  step: RuntimeNudgeStep,
+  undone: RuntimeNudgeStep | undefined,
+): void {
+  const { accum, step: last = undone } = burst;
   const counted = last?.revision === step.revision ? last : { totalDx: 0, totalDy: 0 };
   burst.accum = {
     x: accum.x + step.totalDx - counted.totalDx,
@@ -173,11 +179,14 @@ function addRuntimeStep(burst: Pick<NudgeSession, "accum" | "step">, step: Runti
   burst.step = step;
 }
 
-/** What a frame drew ahead counts only on the page it drew it on. */
-function joinRuntimeStep(held: HeldStart, iframe: HTMLIFrameElement, step: RuntimeNudgeStep): void {
-  addRuntimeStep(held, step);
-  if (!held.drawn?.sameLoad())
-    held.drawn = { sameLoad: samePreviewLoad(iframe), baseGsap: step.baseGsap };
+/** Takes back on the frame what it drew ahead for held keys. */
+function restoreDrawnAhead({ found, drawn, step }: HeldStart): void {
+  if (!drawn?.sameLoad()) return;
+  for (const { element, selection } of found.targets) {
+    const handle = handleOf(element, selection);
+    noteFrameDrawnDraft(element, {}, handle ? step?.drafts[handle] : undefined);
+    endPreviewDraft(element, "restore");
+  }
 }
 
 function recordRuntimeDrafts(
@@ -204,6 +213,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
 } {
   const sessionRef = useRef<NudgeSession | null>(null);
   const readingRef = useRef<HeldStart | null>(null);
+  const undoneStepRef = useRef<RuntimeNudgeStep | undefined>(undefined);
   const paramsRef = useRef(params);
   paramsRef.current = params;
 
@@ -288,7 +298,11 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
 
   useEffect(() => {
     if (params.allowCanvasMovement) return;
-    if (readingRef.current) dropHeld(readingRef.current);
+    const held = readingRef.current;
+    if (held) {
+      dropHeld(held);
+      restoreDrawnAhead(held);
+    }
     if (!sessionRef.current) return;
     const session = sessionRef.current;
     sessionRef.current = null;
@@ -315,7 +329,6 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     found: NudgeTargets,
     repeat: boolean,
     baseGsap?: RuntimeNudgeStep["baseGsap"],
-    at?: EditMoment,
   ): NudgeSession | "refused" | null => {
     const p = paramsRef.current;
     const { isGroup } = found;
@@ -324,7 +337,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     p.onManualDragStartRef.current?.();
     const members: ManualOffsetDragMember[] = [];
     for (const target of targets) {
-      const result = createManualOffsetDragMember({ ...target, gesture: "nudge", at });
+      const result = createManualOffsetDragMember({ ...target, gesture: "nudge" });
       if (!result.ok) {
         restoreManualOffsetDragMembers(members);
         if (!repeat) p.onBlockedMoveRef.current(result.selection, result.reason);
@@ -364,14 +377,25 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   };
 
   const startHeldBurst = (found: NudgeTargets, held: HeldStart) => {
+    // Beginning this edit flushes the ones before it; keys held since, for another element, came after it.
+    const later = readingRef.current === held ? null : readingRef.current;
+    readingRef.current = null;
     const drawn = held.drawn?.sameLoad() ? held.drawn : undefined;
-    const session = beginSession(found, false, drawn?.baseGsap, held.at);
-    if (!session || session === "refused") return;
-    Object.assign(session, { accum: held.accum, step: held.step });
-    recordRuntimeDrafts(session.members, session.accum, drawn && held.step?.drafts);
-    if (!held.left) return startBurst(session);
-    for (const member of session.members) applyManualOffsetNudgeDraft(member, session.accum);
-    void commit(session);
+    const session = beginSession(found, false, drawn?.baseGsap);
+    if (session && session !== "refused") runHeldBurst(session, held, Boolean(drawn));
+    readingRef.current = later;
+    if (later) later.onSave = true;
+  };
+
+  const runHeldBurst = (
+    session: NudgeSession,
+    { accum, step, left }: HeldStart,
+    drawn: boolean,
+  ) => {
+    Object.assign(session, { accum, step });
+    if (drawn) recordRuntimeDrafts(session.members, accum, step?.drafts);
+    startBurst(session);
+    if (left) void commitSession();
   };
 
   const askStarts = (iframe: HTMLIFrameElement, targets: NudgeTarget[]) => {
@@ -388,12 +412,13 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const p = paramsRef.current;
     const doc = p.iframeRef.current?.contentDocument;
     const shown = targets.flatMap((target) => {
-      if (!doc || target.element.ownerDocument === doc) return [target];
+      if (!doc || (target.element.isConnected && target.element.ownerDocument === doc))
+        return [target];
       const { selection } = target;
       const element = findElementForSelection(doc, selection, p.activeCompositionPathRef.current);
       return element ? [{ ...target, element, selection: { ...selection, element } }] : [];
     });
-    return shown.length === targets.length ? { targets: shown, isGroup } : null;
+    return shown.length ? { targets: shown, isGroup } : null;
   };
 
   const readStarts = async (
@@ -427,12 +452,15 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
   // frame's stand-in has no GSAP or translate: its members start from the frame's read, as a press does.
   const startWhenRead = async (held: HeldStart): Promise<void> => {
     let found: NudgeTargets | null;
+    let changes: number;
+    // A save or a drag can begin while the frame answers: its answer is of the page before it.
+    const outdated = () => elementBusy() || changes !== previewChangesOutsideTextSaves();
     do {
       held.onSave ||= isPreviewChanging();
-      if (held.onSave) await previewSettled(elementBusy);
+      if (elementBusy()) await previewSettled(elementBusy);
+      changes = previewChangesOutsideTextSaves();
       found = held.dropped ? null : await shownTargets(held.found);
-      // The save's reload can begin while the frame answers: its answer is of the page being replaced.
-    } while (!held.dropped && isPreviewChanging());
+    } while (!held.dropped && outdated());
     if (found && !held.dropped) startHeldBurst(found, held);
   };
 
@@ -440,12 +468,14 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const releaseDrains = holdDrainsUntilEditStarts();
     const undone = () => {
       dropHeld(held);
-      if (held.drawn) for (const { element } of found.targets) endPreviewDraft(element, "restore");
+      restoreDrawnAhead(held);
+      undoneStepRef.current = held.step;
+      // Arms the frame's keys anew, so it draws the next ones from where the element is now.
+      paramsRef.current.onNudgeSavingChangeRef?.current?.(false);
     };
     const withdrawUndo = offerUndoOfHeldKeys(undone);
     const held: HeldStart = {
       found,
-      at: playheadMoment(),
       accum: { x: 0, y: 0 },
       dropped: false,
       onSave: isPreviewChanging(),
@@ -460,15 +490,23 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     return held;
   };
 
+  const joinHeld = (held: HeldStart, iframe: HTMLIFrameElement, step: RuntimeNudgeStep) => {
+    held.onSave ||= isPreviewChanging();
+    addRuntimeStep(held, step, undoneStepRef.current);
+    // What a frame drew ahead counts only on the page it drew it on.
+    if (!held.drawn?.sameLoad())
+      held.drawn = { sameLoad: samePreviewLoad(iframe), baseGsap: step.baseGsap };
+  };
+
   const startFromStep = (iframe: HTMLIFrameElement, step: RuntimeNudgeStep) => {
     const found = previewFrameOpaque(iframe) ? nudgeTargets() : null;
     const session = found && startFromReadAhead(iframe, found, false, step.baseGsap);
     if (session && session !== "refused") return addStepToBurst(session, step);
-    if (found && !session) joinRuntimeStep(holdStart(found), iframe, step);
+    if (found && !session) joinHeld(holdStart(found), iframe, step);
   };
 
   const addStepToBurst = (session: NudgeSession, step: RuntimeNudgeStep) => {
-    addRuntimeStep(session, step);
+    addRuntimeStep(session, step, undoneStepRef.current);
     recordRuntimeDrafts(session.members, session.accum, step.drafts);
     startBurst(session);
   };
@@ -478,7 +516,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     const iframe = p.iframeRef.current;
     if (!p.allowCanvasMovement || !iframe) return;
     if (sessionRef.current) return addStepToBurst(sessionRef.current, step);
-    if (readingRef.current) return joinRuntimeStep(readingRef.current, iframe, step);
+    if (readingRef.current) return joinHeld(readingRef.current, iframe, step);
     startFromStep(iframe, step);
   }, []);
 
@@ -502,6 +540,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
     if (burst === "refused") return;
     burst.accum = { x: burst.accum.x + delta.dx, y: burst.accum.y + delta.dy };
     if ("members" in burst) startBurst(burst);
+    else burst.onSave ||= isPreviewChanging();
   };
   const handleKeyDownRef = useRef(handleKeyDown);
   handleKeyDownRef.current = handleKeyDown;
