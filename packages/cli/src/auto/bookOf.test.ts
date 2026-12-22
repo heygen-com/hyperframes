@@ -37,7 +37,12 @@ it("keeps the pictures a run makes for an effect, and the effect's own look", as
   for (const picture of own) expect(await imageRead(picture)).toBe(picture);
 });
 
-it.each(["/elsewhere/p1.jpg", "//host/share/p1.jpg", "\\\\host\\share\\p1.jpg", "../p1.jpg"])(
+it.each(["/elsewhere/p1.jpg", "//host/share/p1.jpg", "../p1.jpg"])(
+  "a book written as %s still shows this work folder's own picture",
+  async (picture) => expect(await imageRead(picture)).toBe(work.file("p1.jpg")),
+);
+
+it.each(["/elsewhere/other.jpg", "//host/share/other.jpg", "\\\\host\\share\\other.jpg"])(
   "a book that names %s has no picture",
   async (picture) => expect(await imageRead(picture)).toBeNull(),
 );

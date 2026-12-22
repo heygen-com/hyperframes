@@ -1,6 +1,7 @@
 // Steps parts, place and cutout: the plan checked and cut into the parts each fit takes; a fit checked and its effects put
 // live on the timeline; a cut-out put in place under its effect.
 import { readFile } from "node:fs/promises";
+import { basename } from "node:path";
 import { copyOver, copyOwn } from "./output.js";
 import { type Clip, cutOf } from "./clip.js";
 import { Refused } from "./refused.js";
@@ -185,9 +186,11 @@ export async function bookOf(
   p: Placed,
 ): Promise<{ text: string; image: string | null }> {
   const book = objectOf(await work.json(bookFile(p.id)).catch(() => ({})));
+  const named = typeof book.image === "string" ? basename(book.image) : null;
+  const own = [...fitPicturesOf(work, p), lookOf(p.effect)];
   return {
     text: typeof book.text === "string" ? book.text : "",
-    image: [...fitPicturesOf(work, p), lookOf(p.effect)].find((own) => own === book.image) ?? null,
+    image: own.find((picture) => picture && basename(picture) === named) ?? null,
   };
 }
 

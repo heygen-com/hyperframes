@@ -11,7 +11,7 @@ import { join, basename } from "node:path";
 import { createHash } from "node:crypto";
 import { readManifest, appendRecord, normalizePrompt, ownTypeDir } from "./manifest.mjs";
 import { globalMediaDir, mediaHome } from "./media-home.mjs";
-import { recordPathInProject } from "./record-path.mjs";
+import { recordPathInProject, resolveInsideProject } from "./record-path.mjs";
 
 export { globalMediaDir };
 
@@ -156,9 +156,9 @@ export function promote(projectDir, id) {
   const record = records.find((r) => r.id === id);
   if (!record) throw new Error(`asset not found in project manifest: ${id}`);
 
-  const filePath = recordPathInProject(projectDir, record.path);
-  if (!filePath || !existsSync(filePath))
-    throw new Error(`asset file not found in the project: ${record.path}`);
+  const named = recordPathInProject(projectDir, record.path);
+  const filePath = named && resolveInsideProject(projectDir, named);
+  if (!filePath) throw new Error(`asset file not found in the project: ${record.path}`);
 
   return cachePut(filePath, record);
 }
