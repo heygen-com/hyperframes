@@ -1927,6 +1927,10 @@ function localRenderFailureHint(cancelled: boolean): string {
   return "Try --docker for containerized rendering";
 }
 
+export function renderFailureText(message: string, job?: Pick<RenderJob, "error">): string {
+  return (job?.error ?? message).split(/\r?\n/).map(terminalText).join("\n");
+}
+
 function handleRenderError(
   error: unknown,
   options: RenderOptions,
@@ -1974,7 +1978,7 @@ function handleRenderError(
   if (options.throwOnError) {
     throw new Error(message);
   }
-  const shown = message.split(/\r?\n/).map(terminalText).join("\n");
+  const shown = renderFailureText(message, job);
   const launch = chromeLaunchFailure(message);
   if (launch) {
     errorBox(launch.title, shown, launch.remediation);

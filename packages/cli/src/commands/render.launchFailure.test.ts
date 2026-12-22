@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chromeLaunchFailure } from "./render.js";
+import { chromeLaunchFailure, renderFailureText } from "./render.js";
 
 describe("chromeLaunchFailure", () => {
   it("names a sandbox that refused Chrome, with its remediation", () => {
@@ -12,5 +12,17 @@ describe("chromeLaunchFailure", () => {
 
   it("leaves a failure that is not a launch problem to the generic message", () => {
     expect(chromeLaunchFailure("Composition has no duration")).toBeNull();
+  });
+});
+
+describe("renderFailureText", () => {
+  it("shows the render's own explanation, which names the setting that helps", () => {
+    const error = "Render ran out of memory: exit 1\nUse `--low-memory-mode`";
+    expect(renderFailureText("exit 1", { error })).toBe(error);
+  });
+
+  it("shows the error when the render stopped without an explanation", () => {
+    expect(renderFailureText("exit 1", undefined)).toBe("exit 1");
+    expect(renderFailureText("exit 1", {})).toBe("exit 1");
   });
 });
