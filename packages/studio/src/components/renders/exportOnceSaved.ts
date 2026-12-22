@@ -1,5 +1,4 @@
-export const EXPORT_HELD_BY_EDIT =
-  "The export didn't start because an edit couldn't be saved. Try the edit again, then export.";
+export const EXPORT_HELD_BY_EDIT = "Export didn't start: an edit couldn't be saved.";
 
 /** Starts an export once every edit is saved; says so when one could not be. */
 export async function exportOnceSaved(
