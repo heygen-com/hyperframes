@@ -227,6 +227,10 @@ export function isHTMLElement(el: Node): el is HTMLElement {
   return HTMLEl ? el instanceof HTMLEl : el.nodeType === 1 && "style" in el;
 }
 
+export function isHTMLElementOrSvgClip(el: Element): el is HTMLElement {
+  return isHTMLElement(el) || (el.hasAttribute("data-start") && el.closest("svg") !== null);
+}
+
 export function dedupeClonedCompositionId(document: Document, clone: Element): void {
   const compositionId = clone.getAttribute("data-composition-id");
   if (!compositionId || mountsComposition(document, clone, compositionId)) return;
@@ -325,7 +329,7 @@ export function patchElementInHtml(
 ): { html: string; matched: boolean; elementId?: string | null } {
   const { document, wrappedFragment } = parseSourceDocument(source);
   const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el)) return { html: source, matched: false };
+  if (!el || !isHTMLElementOrSvgClip(el)) return { html: source, matched: false };
   if (isNonContentElement(el)) return { html: source, matched: false };
   const htmlEl = el;
   const originalHtml = wrappedFragment ? document.body.innerHTML || "" : document.toString();
@@ -469,7 +473,7 @@ export function splitElementInDocument(
 ): Omit<SplitElementResult, "html"> {
   const refused = (refusal: SplitRefusal) => ({ matched: false, newId: null, refusal });
   const el = findTargetElement(document, target);
-  if (!el || !isHTMLElement(el) || isNotALayerToRestructure(document, el))
+  if (!el || !isHTMLElementOrSvgClip(el) || isNotALayerToRestructure(document, el))
     return refused("target-not-found");
   const plan = planSplit(el, splitTime, fallbackTiming);
   if ("refusal" in plan) return refused(plan.refusal);
