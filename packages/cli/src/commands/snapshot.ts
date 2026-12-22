@@ -1171,12 +1171,18 @@ export async function createVideoFrameSource(opts: {
           page,
           active.map((a) => a.id),
         );
-    } catch {
-      warnings.push(`Video injection failed at ${time}s`);
+    } catch (error) {
+      const why = normalizeErrorMessage(error);
+      unreadVideoFrames += updates.length;
+      warnings.push(`Video injection failed at ${time}s: ${why}`);
       for (const { src } of active)
-        opts.onUnread?.(projectLocalFile(serveDir, src) ?? src, time, "it could not be drawn");
+        opts.onUnread?.(
+          projectLocalFile(serveDir, src) ?? src,
+          time,
+          `it could not be drawn: ${why}`,
+        );
       console.warn(
-        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot`,
+        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot: ${terminalText(why)}`,
       );
     }
   };

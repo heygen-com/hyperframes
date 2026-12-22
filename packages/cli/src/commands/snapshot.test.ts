@@ -1042,6 +1042,41 @@ describe("extractVideoFrameToBuffer", () => {
     }
   });
 
+  it.skipIf(noProbe)("says why a frame could not be drawn, and counts it as missing", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hf-snapshot-not-drawn-"));
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const made = ["-f", "lavfi", "-i", "testsrc2=d=2:r=25:s=160x90", ...encode];
+      execFileSync(ffmpeg!, ["-hide_banner", "-loglevel", "error", ...made, join(dir, "clip.mp4")]);
+      const page = {
+        ...{ url: () => "http://localhost/", once: () => {} },
+        createCDPSession: async () => ({ on: () => {}, send: async () => {} }),
+        evaluate: async (_script: unknown, ...args: unknown[]) => {
+          if (args.length > 0) throw new Error("The source image cannot be decoded.");
+          return [
+            {
+              ...{ id: "v", src: "http://localhost/clip.mp4", loop: false, mediaStart: 0 },
+              ...{ authoredStart: 0, authoredDuration: 2, runtimeResolvedStart: 0, srcDuration: 2 },
+              ...{ defaultRate: 1, displayedSize: 160, devicePixelRatio: 1 },
+            },
+          ];
+        },
+      } as unknown as Parameters<Awaited<ReturnType<typeof createVideoFrameSource>>["paint"]>[0];
+      const warnings: string[] = [];
+      const source = await createVideoFrameSource({
+        ...{ serveDir: dir, heldVideoIds: [], heldProbes: new Map(), duration: 2, fps: 25 },
+        warnings,
+      });
+      await source.paint(page, 1, [1]);
+      expect(warnings.join()).toContain("The source image cannot be decoded.");
+      expect(warn.mock.calls.join()).toContain("The source image cannot be decoded.");
+      expect(source.unread()).toBe(1);
+    } finally {
+      warn.mockRestore();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(noProbe).each([
     { name: "while it slowly grows on screen", shown: ["v"], decodes: 1 },
     { name: "for a full picture over its own backdrop", shown: ["front", "back"], decodes: 2 },
