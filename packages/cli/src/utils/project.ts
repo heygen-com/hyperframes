@@ -13,7 +13,6 @@ export interface ProjectDir {
 
 export interface ResolveProjectOptions {
   requireIndex?: boolean;
-  /** For commands that recover or watch a project: an emptied page must not lock them out. */
   allowEmptyIndex?: boolean;
   searchParents?: boolean;
 }
