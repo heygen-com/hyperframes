@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { existsSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { rm } from "node:fs/promises";
+import { rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
@@ -8,10 +8,11 @@ import { HistoryBusyError, processStart, takeHistoryOwnership } from "./ownerLoc
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...actual, rm: vi.fn(actual.rm) };
+  return { ...actual, rename: vi.fn(actual.rename) };
 });
 
-const { rm: realRm } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+const { rename: realRename } =
+  await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 const DEAD = "2147483646";
 const parentStart = await processStart(process.ppid);
 const ownStart = await processStart(process.pid);
@@ -43,9 +44,9 @@ describe("takeHistoryOwnership and start records", () => {
     writeFileSync(evictor, DEAD);
     writeFileSync(`${evictor}.start`, `${DEAD}\nleft behind`);
     const recordLeft: boolean[] = [];
-    vi.mocked(rm).mockImplementation(async (path, options) => {
+    vi.mocked(rename).mockImplementation(async (path, to) => {
       if (path === evictor) recordLeft.push(existsSync(`${evictor}.start`));
-      await realRm(path, options);
+      await realRename(path, to);
     });
     const release = await takeHistoryOwnership(home, 0);
     expect(recordLeft[0]).toBe(false);
@@ -58,13 +59,13 @@ describe("takeHistoryOwnership and start records", () => {
       const home = newHome();
       const lock = join(home, "owner.pid");
       const release = await takeHistoryOwnership(home, 0);
-      vi.mocked(rm).mockImplementation(async (path, options) => {
+      vi.mocked(rename).mockImplementation(async (path, to) => {
         if (path === lock)
           throw Object.assign(new Error("EBUSY: resource busy"), { code: "EBUSY" });
-        await realRm(path, options);
+        await realRename(path, to);
       });
       await expect(release()).rejects.toThrow(/EBUSY/);
-      vi.mocked(rm).mockImplementation(realRm);
+      vi.mocked(rename).mockImplementation(realRename);
       expect([existsSync(`${lock}.start`), existsSync(lock)]).toEqual([false, true]);
 
       const reclaimed = await takeHistoryOwnership(home, 0, undefined, true);

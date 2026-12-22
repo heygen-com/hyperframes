@@ -94,12 +94,17 @@ it("reads a refused lock file as the last holder still letting go, and says so",
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("still looks held"));
 });
 
-it("reads a refusal on the lock file as held however long after the last holder", async () => {
-  const { held, refuseNext } = await afterAHolderLetGo();
-  vi.advanceTimersByTime(60_000);
-  refuseNext(eperm(join(historyRoot, "id", "owner.pid")));
-  expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
-});
+it.each(["owner.pid", "owner.claim", join("owner.claim", "7-token"), "owner.pid-7-0a1b2c"])(
+  "reads a refusal on %s as held however long after the last holder, then opens",
+  async (file) => {
+    const { held, refuseNext } = await afterAHolderLetGo();
+    vi.advanceTimersByTime(60_000);
+    refuseNext(eperm(join(historyRoot, "id", file)));
+    expect(await held.get()).toBe(HISTORY_HELD_ELSEWHERE);
+    expect(await held.get()).toHaveProperty("noteChange");
+    await held.close();
+  },
+);
 
 it("does not read a real permission error as another app long after the last holder", async () => {
   const { held, warn, refuseNext } = await afterAHolderLetGo();
