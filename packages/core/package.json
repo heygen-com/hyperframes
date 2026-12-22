@@ -11,6 +11,7 @@
     "dist/**/*.js",
     "dist/**/*.d.ts",
     "!dist/hyperframe.runtime.mjs",
+    "!dist/vfx/refs/**",
     "docs",
     "schemas",
     "README.md"
