@@ -35,6 +35,7 @@ import {
   convertTransfer,
   isVideoHiddenBeforeStreamStart,
 } from "@hyperframes/engine";
+import { mediaElementTime, sourceTimeAt, type RateSpec } from "@hyperframes/core";
 import type { ProducerLogger } from "../logger.js";
 import { type HdrImageTransferCache } from "./hdrImageTransferCache.js";
 import { writeFileExclusiveSync } from "./render/shared.js";
@@ -239,6 +240,8 @@ export interface HdrVideoFrameSource {
   alpha?: { colour: Buffer; plane: AlphaPlane };
   /** The playable range is one source cycle and must wrap at its end. */
   loop?: boolean;
+  /** The clip's speed from its extraction start; a clip at normal speed may leave it out. */
+  playbackRate?: RateSpec;
   mediaStart?: number;
   videoStartSeconds?: number;
 }
@@ -260,8 +263,14 @@ export function resolveHdrVideoFrameIndex(
   fps: number,
   frameCount: number,
   loop = false,
+  playbackRate: RateSpec = 1,
 ): number | null {
-  const frameIndex = Math.round((time - startTime) * fps);
+  const localTime = time - startTime;
+  // A sped-up clip floors, as the SDR frame lookup does, so both exports show the same frame.
+  const frameIndex =
+    playbackRate === 1 || localTime < 0
+      ? Math.round(localTime * fps)
+      : Math.floor(mediaElementTime(sourceTimeAt(playbackRate, localTime)) * fps);
   if (frameIndex < 0 || frameCount < 1) return null;
   return loop ? frameIndex % frameCount : Math.min(frameIndex, frameCount - 1);
 }
@@ -297,6 +306,7 @@ export async function blitHdrVideoLayer(
     fps,
     frameSource.frameCount,
     frameSource.loop,
+    frameSource.playbackRate,
   );
   if (effectiveIndex === null) return;
   const mediaTime = (frameSource.mediaStart ?? 0) + effectiveIndex / fps;
@@ -840,7 +850,16 @@ export async function compositeHdrFrame(
           const frameSource = hdrVideoFrameSources.get(layer.element.id);
           const startTime = hdrVideoStartTimes.get(layer.element.id) ?? 0;
           const localTime = time - startTime;
-          const frameNum = Math.floor(localTime * fps) + 1;
+          const frameIndex =
+            frameSource &&
+            resolveHdrVideoFrameIndex(
+              time,
+              startTime,
+              fps,
+              frameSource.frameCount,
+              frameSource.loop,
+              frameSource.playbackRate,
+            );
           log.info("[diag] hdr layer blit", {
             frame: debugFrameIndex,
             layerIdx,
@@ -850,7 +869,7 @@ export async function compositeHdrFrame(
             totalNonZero: after,
             startTime,
             localTime: localTime.toFixed(3),
-            hdrFrameNum: frameNum,
+            hdrFrameNum: frameIndex == null ? null : frameIndex + 1,
             dir: frameSource?.dir ?? null,
             frameCount: frameSource?.frameCount ?? null,
           });

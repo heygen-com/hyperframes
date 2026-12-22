@@ -38,7 +38,7 @@ import {
   type VideoMetadata,
   videoStartOnMediaTimeline,
 } from "@hyperframes/engine";
-import { fpsToFfmpegArg, fpsToNumber } from "@hyperframes/core";
+import { fpsToFfmpegArg, fpsToNumber, normalizeRateSpec, shiftRateLane } from "@hyperframes/core";
 import type { ProducerLogger } from "../../../logger.js";
 import {
   closeHdrVideoFrameSource,
@@ -671,6 +671,10 @@ async function extractSingleHdrVideoSource(args: {
       },
     }),
     loop: video.loop,
+    playbackRate: shiftRateLane(
+      normalizeRateSpec(video.playbackRate),
+      window.compositionStart - video.start,
+    ),
     mediaStart: extractionMediaStart,
     videoStartSeconds: videoStartOnMediaTimeline(metadata),
   };
