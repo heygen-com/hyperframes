@@ -31,7 +31,6 @@ async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
   return driver.framesDiffer(a, b).catch(() => undefined);
 }
 
-/** The moments the picture changed, or undefined as soon as the stretch cannot be verified. */
 // Each frame is a fresh page in its own browser context, so stopping early never changes what another one shows.
 async function sample(
   driver: CheckAuditDriver,
@@ -40,8 +39,9 @@ async function sample(
 ) {
   const cuts = new Set<number>();
   const first = await restore(times[0]!);
-  const repeats = async () => (await compare(driver, first, await restore(times[0]!))) === false;
-  if (!first || !(await repeats())) return undefined;
+  const firstFrameRepeats = async () =>
+    (await compare(driver, first, await restore(times[0]!))) === false;
+  if (!first || !(await firstFrameRepeats())) return undefined;
   let reference: string | undefined = first;
   for (const time of times.slice(1)) {
     const frame = await restore(time);
@@ -52,8 +52,7 @@ async function sample(
       reference = frame;
     }
   }
-  // A change between frames counts only while the first one still looks as it did.
-  return !cuts.size || (await repeats()) ? cuts : undefined;
+  return !cuts.size || (await firstFrameRepeats()) ? cuts : undefined;
 }
 
 async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<CraftFinding[]> {
@@ -83,7 +82,6 @@ export async function verifyHolds(
   findings: CraftFinding[],
   sweepReported: boolean,
 ) {
-  // The sweep already said nothing moves: a hold would repeat it.
   if (sweepReported) return findings.filter((finding) => finding.code !== "dead_stretch");
   const result: CraftFinding[] = [];
   for (const finding of findings) {
