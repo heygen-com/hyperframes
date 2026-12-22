@@ -157,40 +157,32 @@ const hasCompositionMarker = (tag: OpenTag): boolean =>
     readAttr(tag.raw, "data-height"),
   );
 
-// fallow-ignore-next-line complexity
+const NEVER_ROOT = new Set(["html", "head", "script", "style", "meta", "link", "title"]);
+
+/** What a document's body holds, each element's children included. */
+function bodyRange(bodyTag: OpenTag | undefined, source: string): [number, number] {
+  if (!bodyTag) return [0, source.length];
+  return [bodyTag.index + bodyTag.raw.length, bodyTag.closeIndex ?? source.length];
+}
+
+/** The composition's root: the first element in `<body>` with its markers, siblings only. Else the first that could be
+ * the root, so the rules name what it lacks: a marked scene inside it doesn't stand in for it. */
 export function findRootTag(source: string, parsedTags?: readonly OpenTag[]): OpenTag | null {
   const tags = parsedTags ?? parseHtmlStructure(source).tags;
   const bodyTag = tags.find((tag) => tag.name === "body");
   if (bodyTag && hasCompositionMarker(bodyTag)) return bodyTag;
-  const bodyStart = bodyTag ? bodyTag.index + bodyTag.raw.length : 0;
-  const bodyEnd = bodyTag?.closeIndex ?? source.length;
-  const bodyTags = tags.filter((tag) => tag.index >= bodyStart && tag.index < bodyEnd);
-  // Set when a leading <svg> defs block is skipped (see below) — extractOpenTags
-  // is a flat, nesting-unaware scan, so without this the very next tag it
-  // returns is the svg's own nested child (<defs>, <filter>, ...), not the
-  // sibling that follows the closed </svg>.
-  let skipBefore = -1;
-  for (const tag of bodyTags) {
-    if (tag.index < skipBefore) continue;
-    if (["script", "style", "meta", "link", "title"].includes(tag.name)) continue;
-    if ((tag.name === "html" || tag.name === "head") && !hasCompositionMarker(tag)) continue;
-    // A leading <svg> block (icon/gradient/filter <defs>, referenced by url(#id)
-    // from elsewhere in the document) is shared visual plumbing, not the
-    // composition root — two independent reports of this being mistaken for
-    // the root, manufacturing root_missing_composition_id/root_missing_dimensions
-    // on an otherwise-correct composition. Only skip it when it carries none of
-    // the composition markers itself, so an intentionally SVG-rooted composition
-    // (data-composition-id/data-width/data-height directly on the <svg>) is
-    // still eligible as the root.
-    if (tag.name === "svg" && !hasCompositionMarker(tag)) {
-      // No closing tag found (malformed HTML) — skip everything rather than
-      // risk returning one of the svg's own children as the root.
-      skipBefore = tag.endIndex ?? Infinity;
-      continue;
-    }
-    return tag;
+  const [bodyStart, bodyEnd] = bodyRange(bodyTag, source);
+  const siblings: OpenTag[] = [];
+  // The tag list is flat: an element's own children come right after it, to the end when it is never closed.
+  let next = bodyStart;
+  for (const tag of tags) {
+    if (tag.index < next || tag.index >= bodyEnd) continue;
+    if (hasCompositionMarker(tag)) return tag;
+    if (NEVER_ROOT.has(tag.name)) continue;
+    siblings.push(tag);
+    next = tag.endIndex ?? Infinity;
   }
-  return null;
+  return siblings.find((tag) => tag.name !== "svg") ?? null;
 }
 
 /**

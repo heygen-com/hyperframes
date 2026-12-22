@@ -426,6 +426,29 @@ describe("core rules", () => {
     expect(result.findings.find((f) => f.code === "root_missing_dimensions")).toBeUndefined();
   });
 
+  const rootFindings = async (body: string) =>
+    (await lintHyperframeHtml(`<html><body>${body}</body></html>`)).findings
+      .filter(({ code }) => code.startsWith("root_missing_"))
+      .map(({ code, elementId }) => `${code} ${elementId}`);
+  const ROOT =
+    '<div id="root" data-composition-id="c1" data-width="1920" data-height="1080"></div>';
+
+  it.each([
+    ["a sound", '<audio id="tone" src="a.mp3"></audio>'],
+    ["a picture", '<img id="logo" src="a.png">'],
+    ["a wrapper with children", '<div id="fonts"><span>a</span><span>b</span></div>'],
+  ])("finds the root after %s in the body", async (_name, before) => {
+    expect(await rootFindings(before + ROOT)).toEqual([]);
+  });
+
+  it("still reports a root without markers when only a scene inside it has them", async () => {
+    const scene = '<div id="s" data-composition-id="s" data-composition-src="s.html"></div>';
+    expect(await rootFindings(`<div id="film">${scene}</div>`)).toEqual([
+      "root_missing_composition_id film",
+      "root_missing_dimensions film",
+    ]);
+  });
+
   it("does not ask a sub-composition for its own size: a mounted one fills its host", async () => {
     const html = `<template id="scene-template">
   <div id="scene" data-composition-id="scene"><p>Hi</p></div>
