@@ -22,6 +22,7 @@ const SAFE_RENDER_ERROR_CODES = new Set<string>([
   "SOURCE_FILE_MISSING",
   "SOURCE_URL_REFUSED",
   "INVALID_SOURCE_ETAG",
+  "LINKED_FILE_NEEDED_WHOLE",
 ]);
 
 const SETUP_REJECTED = "COMPOSITION_SETUP_REJECTED";
@@ -33,6 +34,7 @@ const WHO_AND_RETRY_BY_CODE = new Map<string, WhoAndRetry>([
   ["SOURCE_FILE_CHANGED", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
   ["SOURCE_FILE_MISSING", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
   ["SOURCE_URL_REFUSED", { owner: "system", retryable: false, trueUnderAnyWrapper: true }],
+  ["LINKED_FILE_NEEDED_WHOLE", { owner: "user", retryable: false, trueUnderAnyWrapper: true }],
   ["PAGE_ASSET_NOT_READY", { retryable: true, trueUnderAnyWrapper: true }],
 ]);
 
