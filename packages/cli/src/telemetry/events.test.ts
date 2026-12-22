@@ -1584,21 +1584,21 @@ describe("auth login telemetry events", () => {
   });
 
   it("forwards an explicit distinctId to trackEvent for user-level attribution", () => {
-    trackAuthLoginCompleted("oauth", "alice@example.com");
+    trackAuthLoginCompleted("oauth", "user-id-1");
     expect(trackEvent).toHaveBeenCalledWith(
       "auth_login_completed",
       { method: "oauth" },
-      "alice@example.com",
+      "user-id-1",
     );
   });
 
   it("identifyUser emits a $identify alias linking the anon install to the identity", () => {
-    identifyUser("user-id-1", { email: "alice@example.com", heygen_username: "alice" });
+    identifyUser("user-id-1", { heygen_username: "alice" });
     expect(trackEvent).toHaveBeenCalledWith(
       "$identify",
       {
         $anon_distinct_id: "anon-test-123",
-        $set: { email: "alice@example.com", heygen_username: "alice" },
+        $set: { heygen_username: "alice" },
       },
       "user-id-1",
     );
