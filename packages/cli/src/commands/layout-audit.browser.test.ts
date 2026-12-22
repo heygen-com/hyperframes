@@ -199,6 +199,7 @@ describe("layout-audit.browser", () => {
 
   const ZOOMED = { left: -29, top: -16, width: 1018, height: 572 };
   const TALL = { ...ZOOMED, left: 0, width: 960 };
+  const WIDE = { ...ZOOMED, top: 0, height: 540 };
   const VIDEO = '<video id="art"></video>';
   const GRADED = '<video></video><canvas id="art" data-hf-color-grading-canvas></canvas>';
   const HIDDEN = { overflowX: "hidden", overflowY: "hidden" };
@@ -243,6 +244,20 @@ describe("layout-audit.browser", () => {
       VIDEO,
       TALL,
       { overflowX: "clip", overflowY: "visible" },
+      true,
+    ],
+    [
+      "a video spilling over the sides its frame leaves open",
+      VIDEO,
+      WIDE,
+      { overflowX: "visible", overflowY: "clip" },
+      true,
+    ],
+    [
+      "a photo as tall as its frame that runs past one side",
+      '<img id="art">',
+      { ...WIDE, left: 0 },
+      HIDDEN,
       true,
     ],
   ])(
