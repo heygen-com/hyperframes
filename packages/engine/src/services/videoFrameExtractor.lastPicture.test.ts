@@ -31,7 +31,9 @@ describe.skipIf(!HAS_FFMPEG)("a recording whose last picture stays on screen", (
       at("source.mp4"),
     );
     const probe = ["-count_packets", "-show_entries", "stream=nb_read_packets", "-of", "csv=p=0"];
-    const count = Number(spawnSync("ffprobe", ["-v", "error", ...probe, at("source.mp4")]).stdout);
+    const count = Number(
+      spawnSync("ffprobe", ["-v", "error", ...probe, "--", at("source.mp4")]).stdout,
+    );
     const length = `setts=pts=PTS:dts=DTS:duration=if(eq(N\\,${count - 1})\\,${hold}/TB\\,DURATION)`;
     ffmpeg(
       "-i",
@@ -53,7 +55,7 @@ describe.skipIf(!HAS_FFMPEG)("a recording whose last picture stays on screen", (
     writeFileSync(at("cut.mp4"), whole.subarray(0, Math.floor(whole.length * 0.8)));
     const end = ["-select_streams", "v", "-show_entries", "packet=pos,size", "-of", "csv=p=0"];
     const packets = String(
-      spawnSync("ffprobe", ["-v", "error", ...end, at("variable.mp4")]).stdout,
+      spawnSync("ffprobe", ["-v", "error", ...end, "--", at("variable.mp4")]).stdout,
     );
     const unfinished = Buffer.from(whole);
     for (const packet of packets.trim().split("\n").slice(-40)) {
