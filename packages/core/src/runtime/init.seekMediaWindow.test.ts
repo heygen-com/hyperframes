@@ -401,6 +401,14 @@ it("on Safari a second jump inside a clip lets its picture go first again", asyn
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
 });
 
+it("on Safari a jump that may show the same picture again holds no clip back", async () => {
+  const { at, loading, paint } = safariFilm([0, 2.1]);
+  paint(0);
+  void window.__player!.seek(0.2);
+  for (const clip of at(0)) clip.land();
+  await vi.waitFor(() => expect(loading(2.1)).toEqual([true, true]));
+});
+
 it("on Safari a picture that never comes holds the next clips back for 8 s at most", async () => {
   vi.useFakeTimers();
   onTestFinished(() => void vi.useRealTimers());

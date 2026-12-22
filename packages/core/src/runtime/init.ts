@@ -5704,7 +5704,7 @@ export function initSandboxRuntimeModular(): void {
     clock.pause();
     state.isPlaying = false;
     bufferingFor = [];
-    if (time !== state.currentTime) endPictureTurns();
+    if (Math.abs(time - state.currentTime) > PICTURE_OF_ITS_TIME_SECONDS) endPictureTurns();
     pauseTimelineIfPossible(state.capturedTimeline);
     runAdapters("pause");
     const clips = withTimingResolver(() => buildRuntimeMediaCache().mediaClips);
