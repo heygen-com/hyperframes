@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAdaptorServer } from "@hono/node-server";
 import {
@@ -993,7 +993,7 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       onTestFinished(() => dirs.forEach((dir) => chmodSync(dir, 0o755)));
     }
 
-    it("lists the history as last recorded when its folder cannot be written, and says so", async () => {
+    it("quietly lists saved history when its folder cannot be written", async () => {
       const { hf, turn } = project();
       await hf();
       const entry = await turn("claude", "Retitle", "index.html", "A2");
@@ -1003,10 +1003,29 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(JSON.parse(listed.out).entries.map((item: { id: string }) => item.id)).toContain(
         entry.id,
       );
-      expect(listed.err).toMatch(/could not write this project's history/i);
+      expect(listed.err).toBe("");
     });
 
-    // fails without the fix: the refused claim draft (EPERM in a macOS sandbox, EACCES here) is warned on stderr.
+    it("reads the last edit when a different mount would rewrite read-only project metadata", async () => {
+      const { dir, hf, turn } = project();
+      const entry = await turn("claude", "Retitle", "index.html", "A2");
+      const record = join(dirname(keptLastTurns(dir)), "project.json");
+      const saved = JSON.stringify({
+        ...JSON.parse(readFileSync(record, "utf8")),
+        mount: "/elsewhere",
+      });
+      writeFileSync(record, saved);
+      chmodSync(record, 0o444);
+      lock(0o555);
+      const listed = await hf("--json");
+      expect(listed).toMatchObject({ code: 0, err: "" });
+      expect(JSON.parse(listed.out).entries).toContainEqual(
+        expect.objectContaining({ id: entry.id }),
+      );
+      expect((await hf("show", entry.id, "--diff")).out).toContain("+A2");
+      expect(readFileSync(record, "utf8")).toBe(saved);
+    });
+
     it("lists a history another app holds quietly when its folder cannot be written", async () => {
       const { hf, turn } = project();
       await hf();
@@ -1040,7 +1059,7 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       expect(JSON.parse(listed.out).entries.map((item: { id: string }) => item.id)).toContain(
         entry.id,
       );
-      expect(listed.err).toMatch(/could not write this project's history/i);
+      expect(listed.err).toBe("");
     });
 
     it("lists the history when only its stored file copies cannot be written", async () => {

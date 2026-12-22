@@ -2241,6 +2241,8 @@ exits 2 and says how to fix it.
 
 List, undo and restore the project's recorded changes. Each change is an entry
 with who made it, a label and the files it touched.
+When the history folder is read-only, `history`, `history show` and `history peek`
+use the last saved entries. Edits that have yet to be recorded won’t appear.
 
 ```bash
 npx hyperframes history                              # newest 20 entries

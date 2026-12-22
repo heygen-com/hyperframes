@@ -1,6 +1,6 @@
 import { studioKeyHeaders } from "@hyperframes/core/preview-proof";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, lstatSync, rmSync, statSync } from "node:fs";
+import { lstatSync, rmSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { replaceFileAtomically } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
@@ -19,6 +19,7 @@ import {
   recordedHistoryDir,
 } from "@hyperframes/studio-server/history";
 
+import { historyWriteFailure } from "./historyWriteFailure.js";
 import { resolveProject } from "./project.js";
 import {
   readPlainFile,
@@ -448,39 +449,6 @@ export async function withOwner<T>(
   }
 }
 
-const CANNOT_WRITE = new Set(["ENOSPC", "EDQUOT", "EACCES", "EPERM", "EROFS"]);
-const WRITE_CALLS = new Set([
-  "mkdir",
-  "write",
-  "rename",
-  "unlink",
-  "link",
-  "copyfile",
-  "rmdir",
-  "symlink",
-  "utime",
-  "ftruncate",
-  "fsync",
-]);
-
-function openedForWriting(path: string): boolean {
-  try {
-    accessSync(path, constants.R_OK);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
-  }
-}
-
-/** A write the history could not make, never a read: a denied `open` of a missing or readable file was a write. */
-function failedWrite(error: unknown): boolean {
-  const { code = "", syscall = "", path } = error as NodeJS.ErrnoException;
-  if (!CANNOT_WRITE.has(code)) return false;
-  return (
-    WRITE_CALLS.has(syscall) || (syscall === "open" && path !== undefined && openedForWriting(path))
-  );
-}
-
 export async function withReader<T>(
   dir: string | undefined,
   task: (reader: Reader) => Promise<T>,
@@ -492,9 +460,9 @@ export async function withReader<T>(
       return task(owner);
     });
   } catch (error) {
-    const unwritable = failedWrite(error);
-    if (ran || !(error instanceof HistoryBusyError || unwritable)) throw error;
-    if (unwritable)
+    const failure = historyWriteFailure(error);
+    if (ran || !(error instanceof HistoryBusyError || failure)) throw error;
+    if (failure === "full")
       console.error(
         `[hyperframes] Could not write this project's history (${terminalText((error as Error).message)}); showing it as last recorded.`,
       );
