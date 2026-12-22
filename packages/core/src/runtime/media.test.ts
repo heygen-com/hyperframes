@@ -1891,6 +1891,8 @@ describe("syncRuntimeMedia", () => {
       byViewer.volume = 1;
       tick(byViewer, { userMuted: true });
       expect(byViewer.el.muted).toBe(true);
+      tick(byViewer);
+      expect(byViewer.el.muted).toBe(false);
 
       const byScript = lockedClip({ volume: 0 });
       byScript.el.muted = true;
@@ -1898,6 +1900,16 @@ describe("syncRuntimeMedia", () => {
       byScript.volume = 1;
       tick(byScript);
       expect(byScript.el.muted).toBe(true);
+    });
+
+    it("sounds again after Web Audio took a silent clip over and gave it back muted", () => {
+      const clip = lockedClip({ volume: 0 });
+      tick(clip, { playing: false });
+      tick(clip, { isWebAudioOwned: () => true, isWebAudioRouted: () => true });
+      expect(clip.el.muted).toBe(true);
+      clip.volume = 1;
+      tick(clip);
+      expect(clip.el.muted).toBe(false);
     });
 
     it("does not mute for a fade or an envelope that starts at 0", () => {

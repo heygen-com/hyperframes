@@ -17,11 +17,11 @@ const lockedVolumes = new WeakMap<HTMLMediaElement, boolean>();
 export function isVolumeLocked(el: HTMLMediaElement): boolean {
   const known = lockedVolumes.get(el);
   if (known !== undefined) return known;
-  let locked = false;
+  let locked: boolean;
   try {
     locked = el.matches(":volume-locked");
   } catch {
-    // A browser that does not know the selector has no lock.
+    locked = false;
   }
   lockedVolumes.set(el, locked);
   return locked;
