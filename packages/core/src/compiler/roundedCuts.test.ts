@@ -99,6 +99,12 @@ describe("a cut saved a millisecond apart", () => {
     expect(upAt(held, 86)).toEqual(["a"]);
   });
 
+  it("holds it across two roundings in a row, to its scene and on to the next one", () => {
+    const inner = scene("inner", 2.86, video("a", 0, 2.85));
+    const held = closeRoundedCuts(scene("main", 6, inner + video("b", 2.87, 2.8)));
+    expect(["inner", "a"].map((id) => windowOf(held, id).end)).toEqual([2.87, 2.87]);
+  });
+
   it("holds it in a scene that writes no start of its own", () => {
     const html = scene("main", 2.867, video("a", 0, 2.866)).replace(' data-start="0"', "");
     expect(windowOf(closeRoundedCuts(html), "a").end).toBeCloseTo(2.867, 9);

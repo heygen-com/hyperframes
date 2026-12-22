@@ -39,18 +39,26 @@ export function closeRoundedCuts(html: string): string {
   const followed = referredNames(spans);
   // Outer scenes come first, so a clip that ends with its scene follows the scene's new end.
   const heldUntil = new Map<Timed, number>();
-  const edits = picturesByScene(html, timed).flatMap(({ root, clips, end }) => {
-    const until = root && heldUntil.get(root);
-    const sceneEnd = root && until ? until - root.start : end;
-    const gaps = gapsAfter(clips, [...clips.map(({ start }) => start), sceneEnd]);
+  const edits = picturesByScene(html, timed).flatMap((scene) => {
+    const until = scene.root && heldUntil.get(scene.root);
+    const sceneEnd = scene.root && until ? until - scene.root.start : scene.end;
     // A clip that starts relative to this one would move along with its end.
-    return [...gaps].flatMap(([clip, next]) => {
+    return [...heldInScene(scene, sceneEnd)].flatMap(([clip, next]) => {
       if (namesOf(clip.span).some((name) => followed.has(name))) return [];
       heldUntil.set(clip, next);
       return lastingUntil(clip, next);
     });
   });
   return spliced(html, edits);
+}
+
+function heldInScene({ clips, end }: Scene, sceneEnd: number): Map<Timed, number> {
+  const held = gapsAfter(clips, [...clips.map(({ start }) => start), end]);
+  for (const clip of clips) {
+    const until = held.get(clip) ?? clip.start + clip.duration;
+    if (sceneEnd !== end && Math.abs(until - end) < SAME_TIME_SECONDS) held.set(clip, sceneEnd);
+  }
+  return held;
 }
 
 interface Edit {
