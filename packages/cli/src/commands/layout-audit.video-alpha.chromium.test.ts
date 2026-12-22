@@ -23,6 +23,8 @@ interface Box {
 }
 
 interface TextOverVideo {
+  kind?: "graphic";
+  card?: string;
   selector: string;
   wordRects: Box[];
   video: { selector: string; src: string; mediaTime: number; box: Box; frame: Box };
@@ -32,6 +34,7 @@ declare global {
   interface Window {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): AuditIssue[];
     __hyperframesTextOverVideo(options: { time: number }): TextOverVideo[];
+    __hyperframesOverVideoNow(): TextOverVideo[];
   }
 }
 
@@ -358,6 +361,51 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
     expect(await textOverVideo(stage(take("transform:rotate(8deg)") + title()))).toEqual([]);
     const waived = stage(take() + title("data-layout-allow-on-face"));
     expect(await textOverVideo(waived)).toEqual([]);
+  });
+
+  describe("graphics in front of a take", () => {
+    const panel = (style: string, inside = "", extra = "") =>
+      `<div id="card" ${extra} style="position:absolute;left:160px;top:90px;width:320px;height:180px;z-index:2;background:#123;${style}">${inside}</div>`;
+    const graphics = async (body: string) =>
+      (await textOverVideo(stage(take() + body))).filter(({ kind }) => kind === "graphic");
+    const covered = ({ wordRects }: TextOverVideo) =>
+      wordRects.reduce((sum, { width, height }) => sum + width * height, 0) / (640 * 360);
+
+    it("reports a card with the part of the take it covers, and which card its words are on", async () => {
+      const words = `<p id="words" style="margin:0;font:700 24px/1 Arial;color:#fff">SHIP IT</p>`;
+      const found = await textOverVideo(stage(take() + panel("", words)));
+      expect(found.map(({ selector, card }) => [selector, card])).toEqual([
+        ["#words", "#card"],
+        ["#card", undefined],
+      ]);
+      expect(covered(found[1]!)).toBeCloseTo(0.25, 1);
+      expect(found[1]!.video.selector).toBe("#take");
+    });
+
+    it("takes a chip on a panel as part of the panel", async () => {
+      const chip = `<div id="chip" style="width:40px;height:40px;background:#f80"></div>`;
+      expect((await graphics(panel("", chip))).map(({ selector }) => selector)).toEqual(["#card"]);
+    });
+
+    it("leaves out a cutaway, a tint, a marked card, a cutout and the take's own copy", async () => {
+      const cutaway = panel("left:0;top:0;width:640px;height:360px");
+      const copy = `<video id="copy" src="/opaque.webm" muted playsinline style="position:absolute;left:160px;top:90px;width:320px;height:180px;z-index:2"></video>`;
+      for (const body of [
+        cutaway,
+        panel("background:rgba(0,0,0,.35)"),
+        panel("", "", "data-layout-allow-on-face"),
+        cutoutAt(2),
+        copy,
+      ])
+        expect(await graphics(body)).toEqual([]);
+    });
+
+    it("answers the same at a time the audit did not visit", async () => {
+      const now = await audited(stage(take() + panel("")), 0.25, () =>
+        window.__hyperframesOverVideoNow(),
+      );
+      expect(now.map(({ selector }) => selector)).toEqual(["#card"]);
+    });
   });
 
   it("falls back to opaque with an info note when no frame has been decoded", async () => {

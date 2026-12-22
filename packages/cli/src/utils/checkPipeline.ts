@@ -110,6 +110,7 @@ import type {
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 
@@ -1689,6 +1690,52 @@ async function textOverFace(
   return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
 }
 
+const OVERLAY_PROBES_MAX = 120;
+const OVERLAY_SAMPLES_MAX = 20;
+
+/** The middle of each stretch between clip edges that no layout sample falls in: where a short card is on screen. */
+function overlaySampleTimes(edges: number[], samples: number[], end: number): number[] {
+  const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
+  const middles = cuts.slice(1).flatMap((to, index) => {
+    const from = cuts[index] ?? 0;
+    return samples.some((time) => time >= from && time < to) ? [] : [(from + to) / 2];
+  });
+  return evenlyPicked(middles, OVERLAY_PROBES_MAX);
+}
+
+async function coveredTimes(
+  driver: CheckAuditDriver,
+  overlays: OverlayReader,
+  times: number[],
+): Promise<number[]> {
+  const covered: number[] = [];
+  for (const time of times) {
+    await driver.seekGeometry(time);
+    if (await overlays.graphicInFront()) covered.push(time);
+  }
+  return evenlyPicked(covered, OVERLAY_SAMPLES_MAX);
+}
+
+async function collectOverlaysBetweenSamples(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+): Promise<TextOverVideoCandidate[]> {
+  const { overlays } = driver;
+  if (!overlays || options.at?.length || options.range) return [];
+  const between = overlaySampleTimes(
+    await overlays.clipEdgesIfVideo(),
+    grid.layoutSamples,
+    grid.duration,
+  );
+  const found: TextOverVideoCandidate[] = [];
+  for (const time of await coveredTimes(driver, overlays, between)) {
+    await driver.seek(time, false);
+    found.push(...(await overlays.candidates(time)));
+  }
+  return found;
+}
+
 /** The anchored issue for each of `issues`, taken from `anchored`, which resolved the selectors of `sampled`. */
 function reanchored(
   issues: LayoutIssue[],
@@ -1828,7 +1875,12 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
-  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
+  collected.textOverVideo.push(...(await collectOverlaysBetweenSamples(analysing, options, grid)));
+  const overFace = await textOverFace(
+    collected,
+    () => enter("analysis", "faces under text and graphics"),
+    stop,
+  );
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)

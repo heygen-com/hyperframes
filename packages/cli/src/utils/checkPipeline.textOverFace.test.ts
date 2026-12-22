@@ -55,6 +55,7 @@ function driver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
 // A title over the middle of a full-canvas video; the video's clock runs half a second behind.
 function title(time: number): TextOverVideoCandidate {
   return {
+    kind: "text",
     selector: "#title",
     dataAttributes: {},
     sourceFile: "index.html",
@@ -114,6 +115,54 @@ describe("text_over_face in the check grid", () => {
     expect(result.faceCheck).toEqual({ ran: true, candidates: 3, faces: 2 });
   });
 
+  describe("a card on screen between two samples", () => {
+    const run = (options: Partial<typeof OPTIONS>, clips: number[]) => {
+      const seen: number[] = [];
+      const probed: number[] = [];
+      const card = (time: number): TextOverVideoCandidate => ({
+        ...title(time),
+        kind: "graphic",
+        selector: "#card",
+      });
+      mocks.probeVideo.mockReturnValue(INFO);
+      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) =>
+        frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] })),
+      );
+      const result = runAuditGrid(
+        driver({
+          collectTextOverVideo: async () => [],
+          seekGeometry: async (time) => void probed.push(time),
+          overlays: {
+            clipEdgesIfVideo: async () => clips,
+            graphicInFront: async () => (probed.at(-1) ?? 0) < 5,
+            candidates: async (time) => {
+              seen.push(time);
+              return time > 2 && time < 3 ? [card(time)] : [];
+            },
+          },
+        }),
+        { ...OPTIONS, at: undefined, samples: 3, ...options },
+        { kind: "none" },
+      );
+      return result.then(({ layoutIssues }) => ({
+        seen,
+        found: layoutIssues.filter(({ code }) => code === "graphic_over_face"),
+      }));
+    };
+
+    // Three samples of 9 s fall at 1.5, 4.5 and 7.5 s, and the closing one near 9 s.
+    it("is looked at in the middle of its own time", async () => {
+      // 5.2 s lies between samples too, but nothing is in front of the video there.
+      const { seen, found } = await run({}, [0, 2, 3, 5, 5.4, 9]);
+      expect(seen).toEqual([2.5]);
+      expect(found).toMatchObject([{ selector: "#card", time: 2.5 }]);
+    });
+
+    it("is left alone when the person picked the times", async () => {
+      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+    });
+  });
+
   it("hands the detector the signal that ends with the check", async () => {
     mocks.probeVideo.mockReturnValue(INFO);
     mocks.faceBoxesAt.mockResolvedValue([]);
@@ -163,7 +212,7 @@ describe("text_over_face in the check grid", () => {
     const said = stderr.mock.calls.filter(([line]) => String(line).includes("face"));
     expect(said).toEqual([
       [
-        "[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): could not download opencv.js (fetch failed)",
+        "[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): could not download opencv.js (fetch failed)",
       ],
     ]);
   });

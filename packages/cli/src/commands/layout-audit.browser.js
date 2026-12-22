@@ -2377,6 +2377,150 @@
     return candidates;
   }
 
+  // graphic_over_face: the cards and pictures painted in front of an opaque video, as the cells of a
+  // grid over what the video shows. Node measures them against the faces, as it does the words.
+  const FACE_GRID_CELLS = 48;
+  // One graphic over this much of the video is a cutaway, and hides the speaker on purpose.
+  const CUTAWAY_SHARE = 0.75;
+
+  function isBlurred(element, root) {
+    for (let current = element; current && current !== root; current = current.parentElement) {
+      if ((getComputedStyle(current).filter || "").includes("blur(")) return true;
+    }
+    return false;
+  }
+
+  function mayCoverVideo(hit, video) {
+    const media = authoredElement(hit);
+    if (hasIgnoreFlag(hit) || media.closest("[data-layout-allow-on-face]")) return false;
+    if (media.tagName !== "VIDEO") return true;
+    // A cutout repaints the speaker, and a copy of the take over its own backdrop shows the face again.
+    return faceVideoKind(media) === "opaque" && media.currentSrc !== video.currentSrc;
+  }
+
+  function graphicOverVideoAt(video, x, y) {
+    let graphic = null;
+    for (const hit of document.elementsFromPoint(x, y)) {
+      if (authoredElement(hit) === video) return graphic;
+      if (!isForeignElement(video, hit)) return null;
+      if (!graphic && mayCoverVideo(hit, video) && isOpaqueOccluder(hit, x, y, video))
+        graphic = authoredElement(hit);
+    }
+    return null;
+  }
+
+  // The panel a chip, an icon or a photo sits on, so one card is one graphic.
+  function wholeGraphic(element, video) {
+    let whole = element;
+    for (
+      let current = element.parentElement;
+      current && !current.contains(video);
+      current = current.parentElement
+    ) {
+      if (hasOpaqueBackground(getComputedStyle(current))) whole = current;
+    }
+    return whole;
+  }
+
+  function graphicCellsOver(video, box, gridCells = FACE_GRID_CELLS, hitAt = graphicOverVideoAt) {
+    const size = Math.max(box.width, box.height) / gridCells;
+    const columns = Math.max(1, Math.round(box.width / size));
+    const rows = Math.max(1, Math.round(box.height / size));
+    const width = box.width / columns;
+    const height = box.height / rows;
+    const graphics = new Map();
+    for (let row = 0; row < rows; row++) {
+      let last = null;
+      for (let column = 0; column < columns; column++) {
+        const x = box.x + (column + 0.5) * width;
+        const y = box.y + (row + 0.5) * height;
+        const hit = mayHitForeign(video, x, y) ? hitAt(video, x, y) : null;
+        const graphic = hit && wholeGraphic(hit, video);
+        if (!graphic) {
+          last = null;
+          continue;
+        }
+        const found = graphics.get(graphic) ?? { cells: 0, runs: [] };
+        graphics.set(graphic, found);
+        found.cells += 1;
+        if (last && last.graphic === graphic) last.run.width += width;
+        else {
+          const run = { x: box.x + column * width, y: box.y + row * height, width, height };
+          found.runs.push(run);
+          last = { graphic, run };
+        }
+      }
+    }
+    return { graphics, cells: rows * columns };
+  }
+
+  function graphicsOverVideoCandidates(video, root, rootRect) {
+    if (!isVisibleElement(video, OCCLUDING_ALPHA) || isBlurred(video, root)) return [];
+    const placement = videoPlacement(video, rootRect);
+    if (!placement || !placement.src) return [];
+    const { graphics, cells } = graphicCellsOver(video, placement.box);
+    if (graphics.size === 0 || faceVideoKind(video) !== "opaque") return [];
+    return [...graphics]
+      .filter(([, found]) => found.cells < CUTAWAY_SHARE * cells)
+      .map(([element, found]) => ({
+        ...candidateAnchor(element),
+        kind: "graphic",
+        element,
+        text: textContentFor(element, true),
+        rect: toRect(element.getBoundingClientRect()),
+        wordRects: found.runs.map((run) => ({
+          x: round(run.x),
+          y: round(run.y),
+          width: round(run.width),
+          height: round(run.height),
+        })),
+        video: placement,
+      }));
+  }
+
+  // Whether anything but another video is in front of part of a video, read without a decoded frame.
+  function hasGraphicOverVideo(root, rootRect) {
+    const inFront = (video, x, y) => {
+      const stack = document.elementsFromPoint(x, y);
+      return stack
+        .slice(0, Math.max(0, stack.indexOf(video)))
+        .find(
+          (hit) =>
+            hit.tagName !== "VIDEO" &&
+            isForeignElement(video, hit) &&
+            isOpaqueOccluder(hit, x, y, video),
+        );
+    };
+    return Array.from(root.querySelectorAll("video")).some((video) => {
+      if (!isVisibleElement(video, OCCLUDING_ALPHA)) return false;
+      const rect = onCanvasRect(video, rootRect);
+      if (!rect) return false;
+      const box = { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+      const { graphics, cells } = graphicCellsOver(video, box, 16, inFront);
+      return [...graphics.values()].some((found) => found.cells < CUTAWAY_SHARE * cells);
+    });
+  }
+
+  function overVideoCandidates(elements, root, rootRect) {
+    if (typeof document.elementsFromPoint !== "function") return [];
+    const videos = Array.from(root.querySelectorAll("video"));
+    const videoRects = videos.map((video) => video.getBoundingClientRect());
+    const graphics = videos.flatMap((video) => graphicsOverVideoCandidates(video, root, rootRect));
+    const texts = elements
+      .filter((element) => hasOwnTextCandidate(element))
+      .flatMap((element) =>
+        textOverVideoCandidates(element, videoRects, rootRect).map((candidate) => {
+          const card = graphics.find(
+            (graphic) =>
+              graphic.element.contains(element) &&
+              graphic.video.selector === candidate.video.selector,
+          );
+          return card ? { ...candidate, card: card.selector } : candidate;
+        }),
+      );
+    return [...texts, ...graphics.map(({ element: _element, ...candidate }) => candidate)];
+  }
+
   // canvas_covered: an opaque element over most of the canvas with every other painted clip beneath it.
   const COVER_CANVAS_SHARE = 0.9;
   const COVERED_CONTENT_SHARE = 0.9;
@@ -3725,10 +3869,7 @@
     const matteResults = new Map();
     videoAlphaFrames = new Map();
     faceVideoKinds = new Map();
-    const overVideo = [];
-    const videoRects = Array.from(root.querySelectorAll("video"), (video) =>
-      video.getBoundingClientRect(),
-    );
+    let overVideo = [];
 
     const restoreHits = restoreHitTesting(root);
     try {
@@ -3748,8 +3889,8 @@
         }
         const invisible = invisibleTextIssue(element, time);
         if (invisible) issues.push(invisible);
-        overVideo.push(...textOverVideoCandidates(element, videoRects, rootRect));
       }
+      overVideo = overVideoCandidates(elements, root, rootRect);
       issues.push(...textOverLineIssues(root, rootRect, elements, occludedElements, time));
       const covered = canvasCoveredIssue(root, rootRect, elements, time);
       if (covered) issues.push(covered);
@@ -3776,6 +3917,34 @@
   // and each video's frame is read once.
   window.__hyperframesTextOverVideo = function collectTextOverVideo(options) {
     return options && options.time === textOverVideo.time ? textOverVideo.candidates : [];
+  };
+
+  function withHitIndex(read) {
+    const root =
+      document.querySelector("[data-composition-id][data-width][data-height]") ||
+      document.querySelector("[data-composition-id]") ||
+      document.body;
+    const restoreHits = restoreHitTesting(root);
+    try {
+      hitIndex = buildHitIndex();
+      return read(root, rootRectFor(root));
+    } finally {
+      hitIndex = null;
+      restoreHits();
+    }
+  }
+
+  // The same candidates at a time the full audit does not visit.
+  window.__hyperframesOverVideoNow = function collectOverVideoNow() {
+    videoAlphaFrames = new Map();
+    faceVideoKinds = new Map();
+    return withHitIndex((root, rootRect) =>
+      overVideoCandidates(visibleElementsIn(root), root, rootRect),
+    );
+  };
+
+  window.__hyperframesGraphicOverVideo = function graphicOverVideo() {
+    return typeof document.elementsFromPoint === "function" && withHitIndex(hasGraphicOverVideo);
   };
 
   // Reruns only the overlap detector (same threshold, no new surface) on a fine grid for the dense motion re-sampling pass.

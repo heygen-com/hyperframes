@@ -1694,9 +1694,14 @@ enters with `data-layout-allow-occlusion`.
 
 Text painted in front of an opaque `<video>` is judged against the faces in the
 frame that video shows at the sample. `text_over_face` is an info finding when
-the words cover 5% or more of a face; `coveredFraction` is the share of the face
-covered and `faceRect` is the face in canvas pixels. It is never more than info,
-so it never fails `--strict`: the detector can take texture for a face. The
+the words cover 5% or more of a face, and `graphic_over_face` when a card, a
+picture or another video covers 20% or more. One graphic over three quarters of the
+video is taken for a cutaway and left out, as are see-through tints, cutouts and a
+second copy of the same video. Words on a reported card count with the card. A card
+that is on screen between two samples is looked at in the middle of its own time,
+unless `--at` or `--range` picks the times. `coveredFraction` is the share of the face
+covered and `faceRect` is the face in canvas pixels. Neither is ever more than info,
+so they never fail `--strict`: the detector can take texture for a face. The
 faces are found in the video file itself, with the detector
 [`measure face`](#measure) uses, so only a video served from the project is
 looked at. That detector's first use downloads OpenCV; when the download has not
@@ -1704,10 +1709,11 @@ answered within 30 seconds the check goes on without this pass and `faceCheck`
 says why. A rotated video and a frame not yet
 decoded are skipped, a transparent cutout between the text and the take is looked
 through, and text behind a cutout stays `text_occluded`'s to judge. Mark an
-intended overlap with `data-layout-allow-on-face` on the text or an ancestor.
+intended overlap with `data-layout-allow-on-face` on the text or graphic, or an
+ancestor.
 `layout.faceCheck` in the JSON says whether the pass looked, so no finding reads
 apart from no look: `{ "ran": true, "candidates": 3, "faces": 2 }` counts the
-text-over-video samples examined and the distinct video frames a face was found
+samples of text or a graphic over a video examined and the distinct video frames a face was found
 in (`unreadVideos` is added when some files could not be read, `unreadTimes` when the
 samples asked for more than 300 video times, which are then read evenly spread), and
 `{ "ran": false, "reason": "..." }` says why it could not.

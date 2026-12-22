@@ -194,6 +194,8 @@ export interface CheckGeometryCandidate extends CheckAnchor {
 }
 
 export interface TextOverVideoCandidate extends CheckAnchor {
+  kind: "text" | "graphic";
+  card?: string;
   text: string;
   rect: LayoutRect;
   wordRects: CheckBbox[];
@@ -208,7 +210,13 @@ export interface TextOverVideoCandidate extends CheckAnchor {
   };
 }
 
-/** `candidates`: text-over-video samples examined. `faces`: distinct video frames a face was found in. */
+export interface OverlayReader {
+  clipEdgesIfVideo(): Promise<number[]>;
+  graphicInFront(): Promise<boolean>;
+  candidates(time: number): Promise<TextOverVideoCandidate[]>;
+}
+
+/** `candidates`: text or graphics seen over a video. `faces`: distinct video frames a face was found in. */
 export type FaceCheck =
   | { ran: true; candidates: number; faces: number; unreadVideos?: number; unreadTimes?: number }
   | { ran: false; reason: string };
@@ -329,6 +337,7 @@ export interface CheckAuditDriver {
    * frame envelope. */
   collectOffPivotRotationSample(time: number): Promise<OffPivotFrame>;
   collectTextOverVideo?(time: number): Promise<TextOverVideoCandidate[]>;
+  overlays?: OverlayReader;
   collectGeometryCandidates(
     time: number,
     request: GeometryCandidateRequest,
