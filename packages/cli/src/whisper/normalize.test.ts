@@ -751,6 +751,29 @@ describe("whisper-cpp fragment merging", () => {
     expect(words).toHaveLength(1);
     expect(words[0]?.text).toBe("shinin'");
   });
+
+  it.each([
+    [[" 17", " M", " figures"], "17 M figures"],
+    [[" Plan", " B", " was", " better"], "Plan B was better"],
+    [[" Vitamin", " C", " is", " good"], "Vitamin C is good"],
+    [[" '", "Let", " him", " in", "'"], "'Let him in'"],
+  ])("keeps spaced tokens as separate words: %j", (tokens, expected) => {
+    const path = tmpFile(
+      "spaced.json",
+      JSON.stringify({
+        transcription: [
+          {
+            tokens: tokens.map((text, i) => ({
+              text,
+              offsets: { from: i * 100, to: i * 100 + 100 },
+            })),
+          },
+        ],
+      }),
+    );
+    const { words } = loadTranscript(path);
+    expect(words.map((word) => word.text).join(" ")).toBe(expected);
+  });
 });
 
 describe("whisper-cpp CJK tokens", () => {
