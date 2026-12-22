@@ -92,9 +92,10 @@ export function captureNativeVideoFrame(video: HTMLVideoElement): HTMLCanvasElem
   return drawNativeFrame(video, verifyWebKitStill);
 }
 
-/** Chromium reports a metadata-only video ready before it decodes a frame; its frame count tells. */
+const reportsReadyBeforeDecodingAFrame = isChromium;
+
 export function hasDecodedVideoFrame(video: HTMLVideoElement): boolean {
-  if (!isChromium() || !hasFrame(video)) return true;
+  if (!reportsReadyBeforeDecodingAFrame() || !hasFrame(video)) return true;
   return (video as { webkitDecodedFrameCount?: number }).webkitDecodedFrameCount !== 0;
 }
 
@@ -280,6 +281,8 @@ export type BorrowPicture = (
   video: HTMLVideoElement,
 ) => { canvas: HTMLCanvasElement; release(): void } | null | undefined;
 
+const FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT = /\.(mp4|m4v)(?:[?#]|$)/i;
+
 function isOpaquePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): boolean {
   const sample = document.createElement("canvas");
   sample.width = sample.height = 8;
@@ -289,8 +292,7 @@ function isOpaquePicture(video: HTMLVideoElement, canvas: HTMLCanvasElement): bo
   try {
     return context.getImageData(0, 0, 8, 8).data.every((value, i) => i % 4 !== 3 || value === 255);
   } catch {
-    // Another site's pixels can't be read; Chromium plays no transparency from an MP4.
-    return /\.(mp4|m4v)(?:[?#]|$)/i.test(video.currentSrc || video.src);
+    return FILE_CHROMIUM_NEVER_PLAYS_TRANSPARENT.test(video.currentSrc || video.src);
   }
 }
 
