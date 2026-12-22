@@ -18,7 +18,12 @@ import { withFileLock } from "../media-use/lib/config-lock.mjs";
 import { normalizeErrorMessage } from "../utils/errorMessage.js";
 import { c } from "../ui/colors.js";
 import { parseToolVersion, runEnvironmentChecks } from "../browser/preflight.js";
-import { KOKORO_MODULES, KOKORO_PIP, MUSICGEN_MODULES, MUSICGEN_PIP } from "../audio/providers.js";
+import {
+  KOKORO_MODULES,
+  KOKORO_PIP,
+  MUSICGEN_MODULES,
+  MUSICGEN_PIP,
+} from "../providers/audio/readiness.js";
 import { hasPythonModules, describeRejectedPythonOverride } from "../tts/python.js";
 import { VERSION } from "../version.js";
 import { getUpdateMeta, withMeta } from "../utils/updateCheck.js";

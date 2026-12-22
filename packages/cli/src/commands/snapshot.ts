@@ -105,7 +105,13 @@ import {
   lintProject,
 } from "../utils/lintProject.js";
 import { formatLintFindings } from "../utils/lintFormat.js";
-import { geminiKeyName, noteProjectProviderKey } from "../utils/dotEnv.js";
+import {
+  createVisionClient,
+  missingVisionKeyMessage,
+  noteVisionKeys,
+  resolveVisionRequestTimeoutMs,
+  selectVisionProvider,
+} from "../providers/vision/index.js";
 import { normalizeErrorMessage, atStep } from "../utils/errorMessage.js";
 import { describeSharpLoadFailure } from "../utils/sharpLoadFailure.js";
 import { serveStaticProjectHtml } from "../utils/staticProjectServer.js";
@@ -130,7 +136,7 @@ import {
   type HeldVideoProbe,
 } from "./snapshotHeldVideos.js";
 import type { Example } from "./_examples.js";
-import { loadInstalledSharp, loadOptionalPackage } from "../utils/optionalPackages.js";
+import { loadInstalledSharp } from "../utils/optionalPackages.js";
 import { resolveLocalBrowserGpuMode, type BrowserGpuMode } from "../browser/gpuPolicy.js";
 import {
   REVIEW_PHONE_WIDTH,
@@ -1221,7 +1227,7 @@ const DEFAULT_DESCRIBE_PROMPT =
   "Describe this video composition frame in 1-2 sentences. Be specific and factual: what elements are visible, what text appears, is the frame blank/black/loading, what is the composition. Flag any obvious problems.";
 
 /**
- * The Gemini prompt for `--describe`, or null when frames stay local. Opt-in:
+ * The vision prompt for `--describe`, or null when frames stay local. Opt-in:
  * no flag and `--describe false` return null; a bare `--describe` (or `true`)
  * uses the default prompt; any other value is the question to ask.
  */
@@ -2065,7 +2071,7 @@ const SNAPSHOT_ARGS = {
   describe: {
     type: "string",
     description:
-      "Send each frame to Gemini for a vision description (off by default; needs GEMINI_API_KEY or GOOGLE_API_KEY). A bare --describe uses the default prompt; --describe 'Is the logo visible in every beat?' asks your own question.",
+      "Send each frame to a vision model for a description (off by default; needs OPENROUTER_API_KEY, Vertex AI credentials, GEMINI_API_KEY / GOOGLE_API_KEY, or DEEPINFRA_API_KEY, picked in that order unless HYPERFRAMES_VISION_PROVIDER names one). A bare --describe uses the default prompt; --describe 'Is the logo visible in every beat?' asks your own question.",
   },
   proxy: {
     type: "boolean",
@@ -2315,22 +2321,23 @@ export default defineCommand({
         }
 
         let describedPath: string | undefined;
-        // Gemini vision descriptions upload the frames, so they run only when
-        // --describe was passed. A missing key logs a skip and continues.
+        // Vision descriptions upload the frames, so they run only when --describe was
+        // passed. The provider comes from the same table capture uses
+        // (providers/vision/table.ts). A missing key logs a skip and continues.
         if (describePrompt !== null) {
           try {
-            const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-            if (!geminiKey) {
-              log(`   ${c.dim("--describe: GEMINI_API_KEY or GOOGLE_API_KEY not set, skipping")}`);
+            const selection = selectVisionProvider();
+            if (!selection) {
+              log(`   ${c.dim(`--describe: ${missingVisionKeyMessage()}, skipping`)}`);
             } else if (paths.length > 0) {
-              await noteProjectProviderKey(
-                geminiKeyName(),
-                "frames go to that key's Gemini account",
-              );
-              log(`   ${c.dim("Describing frames with Gemini vision...")}`);
-              const { GoogleGenAI } = await loadOptionalPackage("@google/genai", "--describe");
-              const ai = new GoogleGenAI({ apiKey: geminiKey });
-              const model = process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite";
+              const providerName = selection.label;
+              await noteVisionKeys(selection, `frames go to that key's ${providerName} account`);
+              log(`   ${c.dim(`Describing frames with ${providerName} vision...`)}`);
+              const client = await createVisionClient(selection, "--describe");
+              // Reported by the catch below as "--describe failed: …".
+              if (!client.ok) throw new Error(client.problem);
+              const { captionOne } = client;
+              const timeoutMs = resolveVisionRequestTimeoutMs();
 
               const descriptions: string[] = [
                 `# Snapshot Frame Descriptions`,
@@ -2341,7 +2348,7 @@ export default defineCommand({
                 ``,
               ];
 
-              // Scale down PNGs before sending to stay under Gemini's 4 MB inline
+              // Scale down PNGs before sending to stay under the providers' ~4 MB inline
               // limit. Full 1920×1080 PNGs are typically 3-6 MB. Use sharp if it is
               // already there (never installed for this); otherwise skip files over the limit.
               let sharp: ReturnType<typeof loadInstalledSharp> = null;
@@ -2368,26 +2375,20 @@ export default defineCommand({
                       return {
                         filename,
                         desc: sharpFailure
-                          ? "file too large for Gemini — sharp failed to load, so it was not resized"
-                          : "file too large for Gemini — install sharp to enable auto-resize",
+                          ? `file too large for ${providerName} — sharp failed to load, so it was not resized`
+                          : `file too large for ${providerName} — install sharp to enable auto-resize`,
                       };
                     imageData = raw;
                   }
                   const base64 = imageData.toString("base64");
-                  const response = await ai.models.generateContent({
-                    model,
-                    contents: [
-                      {
-                        role: "user",
-                        parts: [
-                          { inlineData: { mimeType, data: base64 } },
-                          { text: describePrompt },
-                        ],
-                      },
-                    ],
-                    config: { maxOutputTokens: 250 },
+                  const desc = await captionOne({
+                    mimeType,
+                    base64,
+                    prompt: describePrompt,
+                    maxTokens: 250,
+                    timeoutMs,
                   });
-                  return { filename, desc: response.text?.trim() || "no description" };
+                  return { filename, desc: desc || "no description" };
                 }),
               );
 
@@ -2395,11 +2396,11 @@ export default defineCommand({
                 if (result.status === "fulfilled") {
                   descriptions.push(`## ${result.value.filename}`, `${result.value.desc}`, ``);
                 } else {
-                  // Log first failure so Gemini issues are visible rather than silent
+                  // Log each failure so provider issues are visible rather than silent
                   const errMsg = normalizeErrorMessage(result.reason);
                   descriptions.push(
                     `## (error)`,
-                    `Gemini call failed: ${errMsg.slice(0, 120)}`,
+                    `${providerName} call failed: ${errMsg.slice(0, 120)}`,
                     ``,
                   );
                 }
@@ -2408,7 +2409,7 @@ export default defineCommand({
               const descPath = join(snapshotDir, "descriptions.md");
               replaceFileAtomically(descPath, descriptions.join("\n"));
               describedPath = descPath;
-              log(`   ${c.dim("descriptions.md")} (Gemini frame analysis)`);
+              log(`   ${c.dim("descriptions.md")} (${providerName} frame analysis)`);
             }
           } catch (descErr) {
             const msg = normalizeErrorMessage(descErr);

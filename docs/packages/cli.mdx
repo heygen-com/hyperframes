@@ -517,8 +517,18 @@ URL unchanged.
 
 For AI image descriptions, set `GEMINI_API_KEY` in a `.env` file
 (~$0.001/image), or `OPENROUTER_API_KEY` to route any vision model through
-[OpenRouter](https://openrouter.ai) — it wins if both are set, and
-`HYPERFRAMES_OPENROUTER_MODEL` overrides the model.
+[OpenRouter](https://openrouter.ai). Vertex AI works too: set
+`HYPERFRAMES_VERTEX_PROJECT_ID` with `HYPERFRAMES_VERTEX_ACCESS_TOKEN` or
+`HYPERFRAMES_VERTEX_SERVICE_ACCOUNT`. `DEEPINFRA_API_KEY` uses
+[DeepInfra](https://deepinfra.com) (default model `Qwen/Qwen3-VL-30B-A3B-Instruct`).
+When several are set, the first in this order wins: OpenRouter, Vertex AI,
+`GEMINI_API_KEY` / `GOOGLE_API_KEY`, then DeepInfra.
+`HYPERFRAMES_OPENROUTER_MODEL`, `HYPERFRAMES_VERTEX_MODEL`,
+`HYPERFRAMES_GEMINI_MODEL` and `HYPERFRAMES_DEEPINFRA_MODEL` override the model. To use one
+provider when several keys are set, name it in `HYPERFRAMES_VISION_PROVIDER`
+(`openrouter`, `vertex`, `gemini` or `deepinfra`); without its key, captioning
+is skipped rather than handed to another provider. `snapshot --describe` picks its
+provider the same way.
 
 A received project's `.env` (one its received-files record lists) never
 replaces a vision or Gemini credential you set in your shell or your own
@@ -1966,7 +1976,7 @@ npx hyperframes snapshot my-project/boards/plan.html
 | `--review`              | Capture the frames that show the film over time instead of evenly spaced ones: `review-beats.jpg` (each scene at its start + 0.3 s and at its middle, and each timed `data-beat="name"` element at its start + 0.3 s), `review-seam-NN.jpg` (−0.2 to +0.2 s around every cut) and `review-phone.jpg` (the beat frames 360 px wide). Scenes are the top-level timed clips and sub-composition hosts; `--composition` scopes to one. |
 | `--json`                | Print one envelope: `frames` with path, time and (under `--review`) role and label, the contact sheets, and under `--review` the scenes, beats and seams behind them. Progress goes to stderr. |
 | `--elements <file>`     | Write a JSON file listing the visible elements of each frame: `{version, frames[{path, time, width, height, elements[{kind, tag, selector, label, box}]}]}`. `kind` is `text`, `media` or `block`; `label` is the element's own text, with a space where a line break or block splits it (up to 120 characters), or `null`; `box` is `[x0, y0, x1, y1]` as fractions of the frame, clipped to it. Text and block boxes cover the painted text; every box is cropped by the overflow, clip-path and gradient mask around it, and an element that paints nothing is left out. A `<video>` is listed as itself. The file is removed at the start of the run, so a failed run leaves no old one. Not with `--zoom`. |
-| `--describe`            | Off by default. Sends each frame to Gemini and writes `descriptions.md`. Needs `GEMINI_API_KEY` or `GOOGLE_API_KEY`. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
+| `--describe`            | Off by default. Sends each frame to a vision model and writes `descriptions.md`. Needs `OPENROUTER_API_KEY`, Vertex AI credentials (`HYPERFRAMES_VERTEX_PROJECT_ID` with `HYPERFRAMES_VERTEX_ACCESS_TOKEN` or `HYPERFRAMES_VERTEX_SERVICE_ACCOUNT`), `GEMINI_API_KEY` / `GOOGLE_API_KEY`, or `DEEPINFRA_API_KEY`; the first set, in that order, is used. A bare `--describe` uses the default prompt; `--describe "<question>"` asks your own. Put the project directory before a bare `--describe`. |
 | `--timeout`             | Ms to wait for the runtime (default 5000)                                                                                                                           |
 | `--browser-gpu`, `--proxy` | Same meaning as on [`check`](#check)                                                                                                                             |
 

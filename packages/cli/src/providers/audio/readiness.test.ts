@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decideMusic, decideVoice, KOKORO_PIP, MUSICGEN_PIP } from "./providers.js";
+import { decideMusic, decideVoice, KOKORO_PIP, MUSICGEN_PIP } from "./readiness.js";
 
 describe("decideVoice — mirrors the skill's heygen → elevenlabs → kokoro order", () => {
   it("prefers HeyGen when configured", () => {

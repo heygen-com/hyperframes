@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { captionImagesWithGemini } from "./contentExtractor.js";
+import { captionImages } from "./contentExtractor.js";
 
 const hooks = vi.hoisted(() => ({
   afterStat: () => {},
@@ -80,7 +80,7 @@ describe("caption image file reads", () => {
       fs.renameSync(file, join(dir, "original.png"));
       fs.writeFileSync(file, "replacement image");
     };
-    expect(await captionImagesWithGemini(dir, () => {}, [])).toEqual({ "hero.png": "A hero." });
+    expect(await captionImages(dir, () => {}, [])).toEqual({ "hero.png": "A hero." });
     expect(sentBody).toContain(Buffer.from("original image").toString("base64"));
     expect(sentBody).not.toContain(Buffer.from("replacement image").toString("base64"));
     expectClosed();
@@ -90,7 +90,7 @@ describe("caption image file reads", () => {
     fs.writeFileSync(file, Buffer.alloc(size));
     const read = vi.fn();
     hooks.beforeRead = read;
-    const captions = await captionImagesWithGemini(dir, () => {}, []);
+    const captions = await captionImages(dir, () => {}, []);
     expect(captions).toEqual(size === 4_000_000 ? { "hero.png": "A hero." } : {});
     expect(fetchMock).toHaveBeenCalledTimes(size === 4_000_000 ? 1 : 0);
     expect(read).toHaveBeenCalledTimes(size === 4_000_000 ? 1 : 0);
@@ -104,7 +104,7 @@ describe("caption image file reads", () => {
     if (step === "stat") hooks.afterStat = fail;
     else hooks.beforeRead = fail;
     const warnings: string[] = [];
-    expect(await captionImagesWithGemini(dir, () => {}, warnings)).toEqual({});
+    expect(await captionImages(dir, () => {}, warnings)).toEqual({});
     expect(warnings).toEqual(["OpenRouter vision failed for 1 asset(s); captions omitted."]);
     expect(fetchMock).not.toHaveBeenCalled();
     expectClosed();

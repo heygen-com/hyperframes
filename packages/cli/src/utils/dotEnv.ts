@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { FEEDBACK_EMAIL_ENV } from "./feedbackSource.js";
+import { VISION_PROVIDERS } from "../providers/vision/table.js";
 
 export const PROJECT_ENV_KEYS = [
   "HEYGEN_API_KEY",
@@ -17,6 +18,9 @@ export const PROJECT_ENV_KEYS = [
   "HYPERFRAMES_VERTEX_MODEL",
   "HYPERFRAMES_OPENROUTER_MODEL",
   "HYPERFRAMES_GEMINI_MODEL",
+  "DEEPINFRA_API_KEY",
+  "HYPERFRAMES_DEEPINFRA_MODEL",
+  "HYPERFRAMES_VISION_PROVIDER",
   "HYPERFRAMES_VISION_TIMEOUT_MS",
   // Telemetry opt-outs only turn sending off, and a project .env could already set them.
   "HYPERFRAMES_NO_TELEMETRY",
@@ -126,6 +130,7 @@ const SECRET_PROVIDER_KEYS = new Set([
   "GEMINI_API_KEY",
   "GOOGLE_API_KEY",
   "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+  "DEEPINFRA_API_KEY",
 ]);
 const presetKeysMatchingDotEnv = new Map<string, { value: string; sourceDir: string }>();
 
@@ -177,16 +182,14 @@ const SPEECH_PROVIDER_KEYS = [
 ];
 const SAVED_HEYGEN_CREDENTIAL = "saved HeyGen credentials";
 
+// Every credential variable of capture's and snapshot's vision providers (providers/vision/table.ts).
+const VISION_PROVIDER_KEYS = [
+  ...new Set(VISION_PROVIDERS.flatMap((provider) => provider.credentials.flat())),
+];
+
 // Each group is one choice between providers: capture and snapshot vision, then speech and music.
 const COMPETING_PROVIDER_KEYS: readonly (readonly string[])[] = [
-  [
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "HYPERFRAMES_VERTEX_PROJECT_ID",
-    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
-    "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
-  ],
+  VISION_PROVIDER_KEYS,
   SPEECH_PROVIDER_KEYS,
 ];
 
@@ -242,21 +245,6 @@ export async function yieldReceivedProviderKeys(warn: (line: string) => void): P
     );
   }
 }
-
-// Capture's vision credentials in the order it picks them; a Vertex one is usable only with both parts set.
-const VISION_CREDENTIALS: readonly (readonly string[])[] = [
-  ["OPENROUTER_API_KEY"],
-  ["HYPERFRAMES_VERTEX_PROJECT_ID", "HYPERFRAMES_VERTEX_ACCESS_TOKEN"],
-  ["HYPERFRAMES_VERTEX_PROJECT_ID", "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT"],
-  ["GEMINI_API_KEY"],
-  ["GOOGLE_API_KEY"],
-];
-
-export const geminiKeyName = (): string =>
-  process.env.GEMINI_API_KEY ? "GEMINI_API_KEY" : "GOOGLE_API_KEY";
-
-export const visionCredential = (): readonly string[] | undefined =>
-  VISION_CREDENTIALS.find((parts) => parts.every((part) => Boolean(process.env[part])));
 
 const projectKeysNoted = new Set<string>();
 

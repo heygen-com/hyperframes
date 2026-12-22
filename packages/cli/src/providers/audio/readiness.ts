@@ -7,11 +7,30 @@
  *   voice: HeyGen Starfish → ElevenLabs (key + `elevenlabs`) → Kokoro (local)
  *   music: HeyGen library  → Lyria (key + `google.genai`)   → MusicGen (local)
  *
+ * Keep this order in step with the media-use scripts (`skills/media-use`):
+ * a reorder here without one there makes `auth status` name an engine the
+ * render never uses.
+ *
  * The decision is split from the probing: `decide*` is pure (unit-tested
  * without spawning Python); `gather*` collects the live facts.
  */
 
-import { hasPythonModules } from "../tts/python.js";
+import { hasPythonModules } from "../../tts/python.js";
+import { usableCredential, type ApiProvider } from "../types.js";
+
+/** Cloud voice API keyed by the environment (HeyGen has its own sign-in, see `auth/`). */
+const ELEVENLABS_PROVIDER: ApiProvider<"elevenlabs"> = {
+  id: "elevenlabs",
+  label: "ElevenLabs",
+  credentials: [["ELEVENLABS_API_KEY"]],
+};
+
+/** Cloud music API keyed by the environment; the two Google key names are aliases. */
+const LYRIA_PROVIDER: ApiProvider<"lyria"> = {
+  id: "lyria",
+  label: "Lyria (Gemini)",
+  credentials: [["GEMINI_API_KEY"], ["GOOGLE_API_KEY"]],
+};
 
 /** Python import names probed for each local engine. */
 export const KOKORO_MODULES = ["kokoro_onnx", "soundfile"];
@@ -54,7 +73,8 @@ export interface MusicFacts {
 
 export function decideVoice(f: VoiceFacts): EngineReadiness<VoiceEngine> {
   if (f.hasHeygen) return { engine: "heygen", label: "HeyGen Starfish", local: false, ready: true };
-  if (f.elevenlabs) return { engine: "elevenlabs", label: "ElevenLabs", local: false, ready: true };
+  if (f.elevenlabs)
+    return { engine: "elevenlabs", label: ELEVENLABS_PROVIDER.label, local: false, ready: true };
   return {
     engine: "kokoro",
     label: "Kokoro",
@@ -66,7 +86,7 @@ export function decideVoice(f: VoiceFacts): EngineReadiness<VoiceEngine> {
 
 export function decideMusic(f: MusicFacts): EngineReadiness<MusicEngine> {
   if (f.hasHeygen) return { engine: "heygen", label: "HeyGen library", local: false, ready: true };
-  if (f.lyria) return { engine: "lyria", label: "Lyria (Gemini)", local: false, ready: true };
+  if (f.lyria) return { engine: "lyria", label: LYRIA_PROVIDER.label, local: false, ready: true };
   return {
     engine: "musicgen",
     label: "MusicGen",
@@ -79,7 +99,8 @@ export function decideMusic(f: MusicFacts): EngineReadiness<MusicEngine> {
 /** Collect live voice facts. Skips Python probes when HeyGen is configured. */
 function gatherVoiceFacts(hasHeygen: boolean): VoiceFacts {
   if (hasHeygen) return { hasHeygen, elevenlabs: false, kokoro: false };
-  const elevenlabs = Boolean(process.env["ELEVENLABS_API_KEY"]) && hasPythonModules(["elevenlabs"]);
+  const elevenlabs =
+    usableCredential(ELEVENLABS_PROVIDER) !== undefined && hasPythonModules(["elevenlabs"]);
   const kokoro = hasPythonModules(KOKORO_MODULES);
   return { hasHeygen, elevenlabs, kokoro };
 }
@@ -87,7 +108,7 @@ function gatherVoiceFacts(hasHeygen: boolean): VoiceFacts {
 /** Collect live music facts. Skips Python probes when HeyGen is configured. */
 function gatherMusicFacts(hasHeygen: boolean): MusicFacts {
   if (hasHeygen) return { hasHeygen, lyria: false, musicgen: false };
-  const hasLyriaKey = Boolean(process.env["GEMINI_API_KEY"] || process.env["GOOGLE_API_KEY"]);
+  const hasLyriaKey = usableCredential(LYRIA_PROVIDER) !== undefined;
   const lyria = hasLyriaKey && hasPythonModules(["google.genai"]);
   const musicgen = hasPythonModules(MUSICGEN_MODULES);
   return { hasHeygen, lyria, musicgen };

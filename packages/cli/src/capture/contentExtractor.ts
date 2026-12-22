@@ -19,18 +19,17 @@ import {
   closeSync,
 } from "node:fs";
 import { basename, join } from "node:path";
-import type { GoogleGenAIOptions } from "@google/genai";
 import type sharpType from "sharp";
 import type { CatalogedAsset } from "./assetCataloger.js";
 import type { DesignTokens } from "./types.js";
+import { loadSharp } from "../utils/optionalPackages.js";
 import {
-  loadOptionalPackage,
-  loadSharp,
-  type OptionalPackageModules,
-} from "../utils/optionalPackages.js";
-import { noteProjectProviderKey, visionCredential } from "../utils/dotEnv.js";
-
-const DEFAULT_VISION_REQUEST_TIMEOUT_MS = 30_000;
+  createVisionClient,
+  noteVisionKeys,
+  resolveVisionRequestTimeoutMs,
+  selectVisionProvider,
+  VisionRequestTimeoutError,
+} from "../providers/vision/index.js";
 
 export interface VisionCaptionOutcome {
   timedOutRequests: number;
@@ -68,114 +67,6 @@ export function resolveVisionPhaseCompletion(
     return { status: "degraded", reason: "provider-error" };
   }
   return { status: "completed" };
-}
-
-class VisionRequestTimeoutError extends Error {
-  constructor(timeoutMs: number) {
-    super(`Vision request timed out after ${timeoutMs}ms`);
-    this.name = "VisionRequestTimeoutError";
-  }
-}
-
-const GOOGLE_TOKEN_URIS = new Set([
-  "https://oauth2.googleapis.com/token",
-  "https://accounts.google.com/o/oauth2/token",
-]);
-const CREDENTIAL_SOURCE_FIELDS = [
-  "credential_source",
-  "service_account_impersonation_url",
-  "source_credentials",
-  "executable",
-];
-
-// Only a plain service-account key is accepted. Other credential types (external_account,
-// impersonated_service_account) make Google's auth library read files or URLs named in the
-// JSON and send the result to the token endpoint the JSON names.
-function isServiceAccountKey(credentials: Record<string, unknown>): boolean {
-  if (!credentials || typeof credentials !== "object" || credentials.type !== "service_account")
-    return false;
-  const tokenUri = credentials.token_uri;
-  if (tokenUri !== undefined && !GOOGLE_TOKEN_URIS.has(String(tokenUri))) return false;
-  return !CREDENTIAL_SOURCE_FIELDS.some((field) => Object.hasOwn(credentials, field));
-}
-
-function vertexCredentials(raw: string): Record<string, unknown> | string {
-  let parsed: Record<string, unknown>;
-  try {
-    parsed = JSON.parse(raw) as Record<string, unknown>;
-  } catch {
-    return "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT is not valid JSON; skipped vision captioning.";
-  }
-  return isServiceAccountKey(parsed)
-    ? parsed
-    : "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT is not a service-account key; skipped vision captioning.";
-}
-
-type VertexAuthClient = NonNullable<
-  NonNullable<GoogleGenAIOptions["googleAuthOptions"]>["authClient"]
->;
-
-// Visible ASCII only: a token is sent as a header value, so no whitespace or line breaks.
-const BEARER_TOKEN = /^[\x21-\x7e]+$/;
-
-// A caller that mints a short-lived token passes it instead of a key file. Google's auth library
-// asks a supplied client only for request headers, so the token is used as given and never refreshed.
-function vertexAccessTokenAuth(token: string): { authClient: VertexAuthClient } | string {
-  if (!BEARER_TOKEN.test(token)) {
-    return "HYPERFRAMES_VERTEX_ACCESS_TOKEN is not an access token; skipped vision captioning.";
-  }
-  const client = {
-    getRequestHeaders: async () => new Headers({ authorization: `Bearer ${token}` }),
-  };
-  return { authClient: client as unknown as VertexAuthClient };
-}
-
-// The SDK builds the request host from the location and the request path from the model id.
-// `:` stays legal inside a segment for endpoint paths in domain-scoped projects (`example.com:proj`).
-const VERTEX_LOCATION = /^[a-z][a-z0-9-]*$/;
-const GOOGLE_MODEL_ID = /^[A-Za-z0-9][\w.:@-]*(?:\/[A-Za-z0-9][\w.:@-]*)*$/;
-
-function googleClientSettingsProblem(
-  provider: "vertex" | "gemini",
-  model: string,
-  location: string,
-): string | undefined {
-  if (provider === "vertex" && !VERTEX_LOCATION.test(location)) {
-    return "HYPERFRAMES_VERTEX_LOCATION is not a Google Cloud region; skipped vision captioning.";
-  }
-  if (!GOOGLE_MODEL_ID.test(model)) {
-    const variable =
-      provider === "vertex" ? "HYPERFRAMES_VERTEX_MODEL" : "HYPERFRAMES_GEMINI_MODEL";
-    return `${variable} is not a model id; skipped vision captioning.`;
-  }
-  return undefined;
-}
-
-function resolveVisionRequestTimeoutMs(): number {
-  const configured = Number(process.env.HYPERFRAMES_VISION_TIMEOUT_MS);
-  return Number.isFinite(configured) && configured > 0
-    ? configured
-    : DEFAULT_VISION_REQUEST_TIMEOUT_MS;
-}
-
-async function runBoundedVisionRequest<T>(
-  request: (signal: AbortSignal) => Promise<T>,
-  timeoutMs: number,
-): Promise<T> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(new VisionRequestTimeoutError(timeoutMs));
-      controller.abort();
-    }, timeoutMs);
-  });
-
-  try {
-    return await Promise.race([request(controller.signal), timeout]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
 }
 
 /**
@@ -321,21 +212,21 @@ export async function extractVisibleText(page: Page): Promise<string> {
 /**
  * Caption downloaded images using a vision model.
  *
- * Provider is chosen by which API key is present: OPENROUTER_API_KEY → OpenRouter
- * (any vision model via its OpenAI-style API), else GEMINI_API_KEY/GOOGLE_API_KEY
- * → Google Gemini, else no captioning. OpenRouter wins if both are set.
+ * The provider is the first one in `VISION_PROVIDERS` (`providers/vision/table.ts`) the
+ * environment has credentials for: OpenRouter, Vertex AI, a Gemini API key, then DeepInfra. With
+ * none of them set, nothing is captioned.
  *
  * Batches requests to stay under free-tier rate limits.
  * Returns a map of filename -> caption string.
  */
 // fallow-ignore-next-line complexity
-export async function captionImagesWithGemini(
+export async function captionImages(
   outputDir: string,
   progress: (stage: string, detail?: string) => void,
   warnings: string[],
   options: VisionCaptionOptions = {},
 ): Promise<Record<string, string>> {
-  const geminiCaptions: Record<string, string> = {};
+  const captions: Record<string, string> = {};
   let timedOutCount = 0;
   let failedRequestCount = 0;
   let budgetExhausted = false;
@@ -351,181 +242,33 @@ export async function captionImagesWithGemini(
   };
   if (options.skipVision) {
     reportOutcome();
-    return geminiCaptions;
+    return captions;
   }
-  const openRouterKey = process.env.OPENROUTER_API_KEY;
-  const geminiKey = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
   // Vertex authenticates with a project plus a service account or a short-lived access token,
   // instead of an API key. Server deployments have those; they often do not have a working
   // Gemini API key, and a rejected key is indistinguishable from an unset one in the output —
   // every request simply returns nothing and the capture reports "0 images captioned".
-  const vertexProject = process.env.HYPERFRAMES_VERTEX_PROJECT_ID;
-  const vertexAccessToken = process.env.HYPERFRAMES_VERTEX_ACCESS_TOKEN;
-  const vertexServiceAccount = process.env.HYPERFRAMES_VERTEX_SERVICE_ACCOUNT;
-  const useVertex = Boolean(vertexProject && (vertexAccessToken || vertexServiceAccount));
-  if (!openRouterKey && !useVertex && !geminiKey) {
+  const selection = selectVisionProvider();
+  if (!selection) {
     reportOutcome();
-    return geminiCaptions;
+    return captions;
   }
-
-  // OpenRouter takes priority — it's the explicit opt-in for users without Google access.
-  // Vertex outranks the bare API key because it is the credential a deployment actually
-  // holds. All three satisfy the same single-image → one-line-caption contract
-  // (`captionOne`), so the batching and SVG-rasterization loops stay provider-agnostic.
-  const provider: "openrouter" | "vertex" | "gemini" = openRouterKey
-    ? "openrouter"
-    : useVertex
-      ? "vertex"
-      : "gemini";
-  const providerName = { openrouter: "OpenRouter", vertex: "Vertex AI", gemini: "Gemini" }[
-    provider
-  ];
-  // Override per provider via HYPERFRAMES_OPENROUTER_MODEL / HYPERFRAMES_VERTEX_MODEL /
-  // HYPERFRAMES_GEMINI_MODEL. Vertex publishes a different model set than the Gemini API,
-  // so it carries its own default.
-  const model = {
-    openrouter: process.env.HYPERFRAMES_OPENROUTER_MODEL || "google/gemini-3.1-flash-lite",
-    vertex: process.env.HYPERFRAMES_VERTEX_MODEL || "gemini-2.5-flash",
-    gemini: process.env.HYPERFRAMES_GEMINI_MODEL || "gemini-3.1-flash-lite",
-  }[provider];
+  const providerName = selection.label;
   const requestTimeoutMs = resolveVisionRequestTimeoutMs();
-  for (const name of visionCredential() ?? []) {
-    await noteProjectProviderKey(name, `images go to that key's ${providerName} account`);
-  }
+  await noteVisionKeys(selection, `images go to that key's ${providerName} account`);
 
   progress("design", `Captioning images with ${providerName} vision...`);
   try {
-    // One image → one short caption. Each provider implements this contract;
-    // everything below is provider-agnostic.
-    type CaptionOne = (args: {
-      mimeType: string;
-      base64: string;
-      prompt: string;
-      maxTokens: number;
-      timeoutMs: number;
-    }) => Promise<string>;
-
-    let captionOne: CaptionOne;
-    if (provider === "openrouter") {
-      captionOne = async ({ mimeType, base64, prompt, maxTokens, timeoutMs }) => {
-        return runBoundedVisionRequest(async (signal) => {
-          const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${openRouterKey}`,
-              "Content-Type": "application/json",
-              "HTTP-Referer": "https://hyperframes.heygen.com",
-              "X-Title": "HyperFrames",
-            },
-            signal,
-            body: JSON.stringify({
-              model,
-              messages: [
-                {
-                  role: "user",
-                  content: [
-                    { type: "text", text: prompt },
-                    {
-                      type: "image_url",
-                      image_url: { url: `data:${mimeType};base64,${base64}` },
-                    },
-                  ],
-                },
-              ],
-              max_tokens: maxTokens,
-            }),
-          });
-          if (!res.ok) {
-            await res.text();
-            throw new Error(`OpenRouter request failed with HTTP ${res.status}`);
-          }
-          const data = (await res.json()) as {
-            choices?: Array<{ message?: { content?: string } }>;
-          };
-          return data.choices?.[0]?.message?.content?.trim() || "";
-        }, timeoutMs);
-      };
-    } else {
-      const vertexLocation = process.env.HYPERFRAMES_VERTEX_LOCATION || "us-central1";
-      const settingsProblem = googleClientSettingsProblem(provider, model, vertexLocation);
-      if (settingsProblem) {
-        warnings.push(settingsProblem);
-        internalError = true;
-        reportOutcome();
-        return geminiCaptions;
-      }
-      let GoogleGenAI: OptionalPackageModules["@google/genai"]["GoogleGenAI"];
-      try {
-        ({ GoogleGenAI } = await loadOptionalPackage("@google/genai", "vision captioning"));
-      } catch (err) {
-        warnings.push(`Skipped vision captioning: ${(err as Error).message}`);
-        internalError = true;
-        reportOutcome();
-        return geminiCaptions;
-      }
-      let ai: InstanceType<typeof GoogleGenAI>;
-      if (provider === "vertex") {
-        // Re-narrow for TS; `useVertex` already guaranteed a project and one credential.
-        if (!vertexProject) return geminiCaptions;
-        // The token wins when both are set: it is the narrower credential.
-        let googleAuthOptions: { authClient: VertexAuthClient } | { credentials: object };
-        if (vertexAccessToken) {
-          const auth = vertexAccessTokenAuth(vertexAccessToken);
-          if (typeof auth === "string") {
-            warnings.push(auth);
-            internalError = true;
-            reportOutcome();
-            return geminiCaptions;
-          }
-          googleAuthOptions = auth;
-        } else {
-          if (!vertexServiceAccount) return geminiCaptions;
-          const credentials = vertexCredentials(vertexServiceAccount);
-          if (typeof credentials === "string") {
-            warnings.push(credentials);
-            internalError = true;
-            reportOutcome();
-            return geminiCaptions;
-          }
-          googleAuthOptions = { credentials };
-        }
-        ai = new GoogleGenAI({
-          vertexai: true,
-          project: vertexProject,
-          location: vertexLocation,
-          googleAuthOptions,
-        });
-      } else {
-        // Unreachable when geminiKey is unset (guarded above); re-narrow for TS.
-        if (!geminiKey) return geminiCaptions;
-        ai = new GoogleGenAI({ apiKey: geminiKey });
-      }
-      captionOne = async ({ mimeType, base64, prompt, maxTokens, timeoutMs }) => {
-        const response = await runBoundedVisionRequest(
-          (signal) =>
-            ai.models.generateContent({
-              model,
-              contents: [
-                {
-                  role: "user",
-                  parts: [{ inlineData: { mimeType, data: base64 } }, { text: prompt }],
-                },
-              ],
-              config: {
-                maxOutputTokens: maxTokens,
-                // Thinking tokens are drawn from maxOutputTokens, so the model can spend the
-                // whole budget and return a successful request with no caption text.
-                thinkingConfig: { thinkingBudget: 0 },
-                abortSignal: signal,
-                httpOptions: { timeout: timeoutMs },
-              },
-            }),
-          timeoutMs,
-        );
-        return response.text?.trim() || "";
-      };
+    // Every provider satisfies the same single-image → one-line-caption contract
+    // (`captionOne`), so the batching and SVG-rasterization loops below stay provider-agnostic.
+    const client = await createVisionClient(selection, "vision captioning");
+    if (!client.ok) {
+      warnings.push(client.problem);
+      internalError = true;
+      reportOutcome();
+      return captions;
     }
-
+    const { captionOne } = client;
     const imageFiles = readdirSync(join(outputDir, "assets")).filter((f: string) =>
       /\.(png|jpg|jpeg|webp|gif)$/i.test(f),
     );
@@ -542,7 +285,7 @@ export async function captionImagesWithGemini(
       let failures = 0;
       for (const result of results) {
         if (result.status === "fulfilled" && result.value.caption) {
-          geminiCaptions[result.value.file] = result.value.caption;
+          captions[result.value.file] = result.value.caption;
         } else if (
           result.status === "rejected" &&
           result.reason instanceof VisionRequestTimeoutError
@@ -600,10 +343,7 @@ export async function captionImagesWithGemini(
         `Captioned ${Math.min(i + BATCH_SIZE, imageFiles.length)}/${imageFiles.length} images...`,
       );
     }
-    progress(
-      "design",
-      `${Object.keys(geminiCaptions).length} images captioned with ${providerName}`,
-    );
+    progress("design", `${Object.keys(captions).length} images captioned with ${providerName}`);
 
     // Rasterize SVGs to PNG before captioning — Vision hallucinates wordmarks when reading SVG path text.
     const svgFiles: Array<{ file: string; relPath: string }> = [];
@@ -632,7 +372,7 @@ export async function captionImagesWithGemini(
             `Reinstall with optional dependencies enabled (e.g. \`npm i sharp\`) to caption SVG assets.`,
         );
         reportOutcome();
-        return geminiCaptions;
+        return captions;
       }
       // libvips' worker pool sizes itself to the host's core count, and several concurrent SVG
       // renders then multiply that — the combination corrupted the heap in production (see the
@@ -730,7 +470,7 @@ export async function captionImagesWithGemini(
           `Captioned ${Math.min(i + SVG_BATCH, svgFiles.length)}/${svgFiles.length} SVGs...`,
         );
       }
-      progress("design", `${Object.keys(geminiCaptions).length} total assets captioned`);
+      progress("design", `${Object.keys(captions).length} total assets captioned`);
       if (svgsSkipped > 0) {
         progress(
           "design",
@@ -754,7 +494,7 @@ export async function captionImagesWithGemini(
   }
 
   reportOutcome();
-  return geminiCaptions;
+  return captions;
 }
 
 /**
@@ -766,7 +506,7 @@ export function generateAssetDescriptions(
   outputDir: string,
   tokens: DesignTokens,
   catalogedAssets: CatalogedAsset[],
-  geminiCaptions: Record<string, string>,
+  captions: Record<string, string>,
 ): string[] {
   // Sort: Gemini-captioned images first (richest descriptions), then uncaptioned, then SVGs, then fonts
   const captionedLines: string[] = [];
@@ -790,7 +530,7 @@ export function generateAssetDescriptions(
       const heading = catalogMatch?.nearestHeading || "";
       const section = catalogMatch?.sectionClasses || "";
       const aboveFold = catalogMatch?.aboveFold ? "above fold" : "";
-      const geminiCaption = geminiCaptions[file];
+      const geminiCaption = captions[file];
       const cleanName = file.replace(/\.[^.]+$/, "").replace(/[-_]/g, " ");
       const parts = [`${file} — ${sizeKb}KB`];
       if (geminiCaption) {
@@ -824,7 +564,7 @@ export function generateAssetDescriptions(
               .slice(0, 15),
           ),
       );
-      const geminiCaption = geminiCaptions[`svgs/${file}`];
+      const geminiCaption = captions[`svgs/${file}`];
       if (geminiCaption) {
         svgLines.push(`svgs/${file} — ${geminiCaption}`);
         continue;

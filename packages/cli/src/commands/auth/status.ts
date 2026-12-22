@@ -36,7 +36,7 @@ import { isManagedCloudSandbox, isRemoteOrHeadless } from "../../utils/attendedT
 import { getSystemMeta } from "../../telemetry/system.js";
 import { c } from "../../ui/colors.js";
 import { MANAGE_LABEL, pageUrl, readPlan, type Plan } from "../../heygen/plan.js";
-import { resolveMusic, resolveVoice } from "../../audio/providers.js";
+import { resolveMusic, resolveVoice } from "../../providers/audio/readiness.js";
 import {
   buildUnconfiguredJson,
   buildUnconfiguredLines,
