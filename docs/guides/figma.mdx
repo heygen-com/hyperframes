@@ -25,8 +25,15 @@ the other is a component.
 
 ## Animate a Figma design in three steps
 
-1. **Connect Figma once.** A Figma token covers assets, brand tokens and components; a Figma connector adds motion
-   and shaders. See [One-time setup](#one-time-setup).
+1. **Connect Figma once and install the skill.** A Figma token covers assets, brand tokens, components and
+   storyboard frames; a Figma connector adds motion and shaders. See [One-time setup](#one-time-setup). The `/figma`
+   skill is not in the core set, so with standalone skills install it by name:
+
+   ```bash
+   npx hyperframes skills update figma
+   ```
+
+   The Claude Code plugin already includes it, as `/hyperframes:figma`.
 2. **Ask your agent for the video.** For example:
 
    ```text
