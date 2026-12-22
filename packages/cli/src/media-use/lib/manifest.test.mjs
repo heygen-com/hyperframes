@@ -369,6 +369,8 @@ function runTests() {
       symlinkSync(outside, linked);
       appendRecord(tmp, makeRecord({ id: "bgm_002", path: relative(tmp, linked), provenance }));
       assert.throws(() => promote(tmp, "bgm_002"), /not found in the project/);
+      appendRecord(tmp, makeRecord({ id: "bgm_003", path: ".media/audio", provenance }));
+      assert.throws(() => promote(tmp, "bgm_003"), /not found in the project/);
       assert.equal(cacheGet("kept outside", "bgm"), null);
     } finally {
       rmSync(outside, { force: true });
