@@ -110,6 +110,8 @@ import type {
   OffPivotRotationSample,
   RotationSample,
   SeekClock,
+  LayoutOptions,
+  OverlayReader,
   TextOverVideoCandidate,
 } from "./checkTypes.js";
 
@@ -584,7 +586,11 @@ async function collectSampleAt(
   // that render time — never a stale bbox from an earlier/later sample.
   const issuesAtTime: AnchoredLayoutIssue[] = [];
   if (sets.layout.has(time)) {
-    const layoutIssues = await driver.collectLayout(time, options.tolerance, options.layout);
+    const layoutIssues = await driver.collectLayout(
+      time,
+      options.tolerance,
+      layoutOptions(options),
+    );
     collected.layoutIssues.push(...layoutIssues);
     issuesAtTime.push(...layoutIssues);
     collected.layoutStateSignatures.push({
@@ -611,6 +617,10 @@ async function collectSampleAt(
   if (sets.contrast.has(time))
     await collectContrastAt(driver, options, time, issuesAtTime, collected);
   return collected;
+}
+
+function layoutOptions({ layout, faces }: CheckOptions): LayoutOptions | undefined {
+  return faces === false ? { ...layout, faces } : layout;
 }
 
 async function buildSampleSets(
@@ -1673,9 +1683,11 @@ export function reportingProgress<T extends object>(
 
 async function textOverFace(
   collected: GridSamples,
+  faces: boolean,
   onFile: () => void,
   stop?: AbortSignal,
 ): Promise<{ issues: AnchoredLayoutIssue[]; faceCheck: FaceCheck }> {
+  if (!faces) return { issues: [], faceCheck: { ran: false, reason: "--no-faces" } };
   if (collected.textOverVideoUnavailable) {
     return {
       issues: [],
@@ -1687,6 +1699,88 @@ async function textOverFace(
   }
   const { findTextOverFace } = await import("./textOverFace.js");
   return findTextOverFace(collected.textOverVideo, undefined, onFile, stop);
+}
+
+const OVERLAY_PROBES_MAX = 120;
+const OVERLAY_SAMPLES_MAX = 20;
+
+interface Stretch {
+  from: number;
+  to: number;
+}
+
+function stretchesBetween(edges: number[], end: number): Stretch[] {
+  const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
+  return cuts.slice(1).map((to, index) => ({ from: cuts[index] ?? 0, to }));
+}
+
+/** Away from the ends of the stretch, where a card may still fade or slide. */
+function isClearIn({ from, to }: Stretch, time: number): boolean {
+  const fade = (to - from) / 5;
+  return time >= from + fade && time < to - fade;
+}
+
+/**
+ * The times worth a full look: where a graphic is in front of a video for the first time, so a logo on screen
+ * throughout costs none. Heights with more graphics than there are looks, as captions have, get what is left.
+ */
+async function firstCoveredTimes(
+  driver: CheckAuditDriver,
+  overlays: OverlayReader,
+  times: number[],
+  seen: Set<string>,
+): Promise<number[]> {
+  const { height } = await driver.getCanvas();
+  const perBand = new Map<number, number>();
+  const probes: Array<{ time: number; bands: number[] }> = [];
+  for (const time of times) {
+    await driver.seekGeometry(time);
+    const bands: number[] = [];
+    for (const { selector, middle } of await overlays.graphicsInFront()) {
+      if (seen.has(selector)) continue;
+      seen.add(selector);
+      const band = Math.round((10 * middle) / height);
+      bands.push(band);
+      perBand.set(band, (perBand.get(band) ?? 0) + 1);
+    }
+    if (bands.length > 0) probes.push({ time, bands });
+  }
+  const isRare = ({ bands }: { bands: number[] }) =>
+    bands.some((band) => (perBand.get(band) ?? 0) <= OVERLAY_SAMPLES_MAX);
+  const timesOf = (wanted: boolean) =>
+    probes.filter((probe) => isRare(probe) === wanted).map(({ time }) => time);
+  const rare = evenlyPicked(timesOf(true), OVERLAY_SAMPLES_MAX);
+  const left = OVERLAY_SAMPLES_MAX - rare.length;
+  return left > 0 ? mergeSampleTimes([...rare, ...evenlyPicked(timesOf(false), left)]) : rare;
+}
+
+async function collectOverlaysBetweenSamples(
+  driver: CheckAuditDriver,
+  options: CheckOptions,
+  grid: SampleGrid,
+  sampled: TextOverVideoCandidate[],
+): Promise<TextOverVideoCandidate[]> {
+  const { overlays } = driver;
+  if (!overlays || options.faces === false || options.at?.length || options.range) return [];
+  const stretches = stretchesBetween(await overlays.clipEdgesIfVideo(), grid.duration);
+  const middles = stretches
+    .filter((stretch) => !grid.layoutSamples.some((time) => isClearIn(stretch, time)))
+    .map(({ from, to }) => (from + to) / 2);
+  const seen = sampled.filter(
+    ({ kind, time }) => kind === "graphic" && stretches.some((stretch) => isClearIn(stretch, time)),
+  );
+  const times = await firstCoveredTimes(
+    driver,
+    overlays,
+    evenlyPicked(middles, OVERLAY_PROBES_MAX),
+    new Set(seen.map(({ selector }) => selector)),
+  );
+  const found: TextOverVideoCandidate[] = [];
+  for (const time of times) {
+    await driver.seek(time, false);
+    found.push(...(await overlays.candidates(time)));
+  }
+  return found;
 }
 
 /** The anchored issue for each of `issues`, taken from `anchored`, which resolved the selectors of `sampled`. */
@@ -1746,7 +1840,7 @@ async function probeSettledFinalFrameIssues(
   const settleTime = finalFrameSettleTime(grid.duration, finalTime);
   if (settleTime === null) return [];
   await driver.seek(settleTime, false);
-  const earlier = await driver.collectLayout(settleTime, options.tolerance, options.layout);
+  const earlier = await driver.collectLayout(settleTime, options.tolerance, layoutOptions(options));
   return [
     ...new Set(
       candidates
@@ -1828,7 +1922,15 @@ export async function runAuditGrid(
     await analysing.getCanvas(),
   );
   const offPivotFindings = detectOffPivotRotation(collected.indicatorFrames);
-  const overFace = await textOverFace(collected, () => enter("analysis", "faces under text"), stop);
+  collected.textOverVideo.push(
+    ...(await collectOverlaysBetweenSamples(analysing, options, grid, collected.textOverVideo)),
+  );
+  const overFace = await textOverFace(
+    collected,
+    options.faces !== false,
+    () => enter("analysis", "faces under text and graphics"),
+    stop,
+  );
   const contrast = buildContrastResults(collected.contrastEntries);
   report("analyze", 2, 3);
   const craft = craftEnabled(analysing, options)

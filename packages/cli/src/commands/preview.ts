@@ -56,7 +56,7 @@ import { createRequire } from "node:module";
 import * as clack from "../ui/prompts.js";
 import { c } from "../ui/colors.js";
 import { desktopHint, insideHostApp } from "../utils/desktopApp.js";
-import { shellArg } from "../utils/shellArg.js";
+import { pathArg } from "../utils/shellArg.js";
 import { isDevMode } from "../utils/env.js";
 import { normalizeErrorMessage as errorMessage } from "../utils/errorMessage.js";
 import { buildNpxCommand } from "../utils/npxCommand.js";
@@ -770,7 +770,7 @@ export function stopBackgroundCommand(
   dir: string,
   platform: NodeJS.Platform = process.platform,
 ): string {
-  const shown = shellArg(dir, platform);
+  const shown = pathArg(dir, platform);
   return shown === null
     ? "hyperframes preview --stop from the project folder"
     : `hyperframes preview ${shown} --stop`;

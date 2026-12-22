@@ -1,7 +1,7 @@
-import { terminalText } from "@hyperframes/core";
+import { terminalText } from "@hyperframes/core/terminal-text";
 
-const PLAIN = /^[\p{L}\p{M}\p{N}_./@:+,=-]+$/u;
-const PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT = /^(?!@)[\p{L}\p{M}\p{N}_./@:+=-]+$/u;
+const PLAIN = /^(?!=)[\p{L}\p{M}\p{N}_./@:+,=-]+$/u;
+const PLAIN_WINDOWS_WORD_WITHOUT_BACKSLASH_COMMA_OR_SPLAT = /^(?![@=])[\p{L}\p{M}\p{N}_./@:+=-]+$/u;
 const SPECIAL_IN_DOUBLE_QUOTES = /["$`\\!]/;
 const SPECIAL_IN_POWERSHELL_OR_BASH_DOUBLE_QUOTES = /["$`!\u201C-\u201E\p{Cc}]/u;
 const CMD_VARIABLE = /%[^%]+%/;
@@ -24,4 +24,14 @@ function windowsShellArg(text: string): string | null {
   if (SPECIAL_IN_POWERSHELL_OR_BASH_DOUBLE_QUOTES.test(text) || CMD_VARIABLE.test(text))
     return null;
   return `"${text.replace(TRAILING_BACKSLASHES, "$&$&")}"`;
+}
+
+export function pathArg(path: string, platform?: NodeJS.Platform): string | null {
+  const neverAnOption = path.startsWith("-") ? `./${path}` : path;
+  return shellArg(neverAnOption, platform);
+}
+
+export function wordArg(text: string, placeholder: string, platform?: NodeJS.Platform): string {
+  const readsAsOption = text.startsWith("-");
+  return (readsAsOption ? null : shellArg(text, platform)) ?? placeholder;
 }

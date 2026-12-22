@@ -1,6 +1,6 @@
-// text_over_face: text painted in front of a video, over a face in it. The page reports the text's
-// word boxes and where the video's frame lands (layout-audit.browser.js); the faces come from the
-// file itself, with the detector `measure face` uses, because headless Chrome has none.
+// text_over_face, graphic_over_face: words, a card or a picture in front of a video, over a face in it. The page
+// reports what covers the video and where its frame lands (layout-audit.browser.js); the faces come from the file
+// itself, with the detector `measure face` uses, because headless Chrome has none.
 import type {
   AnchoredLayoutIssue,
   CheckBbox,
@@ -10,8 +10,9 @@ import type {
 import { terminalLines } from "@hyperframes/core/terminal-text";
 import { normalizeErrorMessage } from "./errorMessage.js";
 
-/** Below this share of the face a descender or a letter's corner touches it, which hides nothing. */
+/** Below these shares of the face a letter's corner, or a graphic at the chin or the hair, hides nothing. */
 export const FACE_COVER_REPORT = 0.05;
+const GRAPHIC_COVER_REPORT = 0.2;
 // A face the video's own box crops to less than half is not one the viewer is shown.
 const FACE_SHOWN_MIN = 0.5;
 const MESSAGE_TEXT_MAX = 40;
@@ -94,18 +95,21 @@ export function textOverFaceIssue(
     const coveredFraction = round2(coveredShare(candidate.wordRects, faceRect));
     if (!most || coveredFraction > most.coveredFraction) most = { faceRect, coveredFraction };
   }
-  if (!most || most.coveredFraction < FACE_COVER_REPORT) return [];
+  const graphic = candidate.kind === "graphic";
+  if (!most || most.coveredFraction < (graphic ? GRAPHIC_COVER_REPORT : FACE_COVER_REPORT))
+    return [];
   const { faceRect, coveredFraction } = most;
+  const subject = graphic ? `A graphic (${candidate.selector})` : quoted(candidate.text);
   return [
     {
-      code: "text_over_face",
+      code: graphic ? "graphic_over_face" : "text_over_face",
       // The detector can take texture for a face, so a cover is reported and never fails a strict check.
       severity: "info",
       time: candidate.time,
       selector: candidate.selector,
       containerSelector: candidate.video.selector,
       text: candidate.text,
-      message: `${quoted(candidate.text)} covers ${Math.round(coveredFraction * 100)}% of a face in the video beneath it.`,
+      message: `${subject} covers ${Math.round(coveredFraction * 100)}% of a face in the video beneath it.`,
       rect: candidate.rect,
       coveredFraction,
       faceRect: {
@@ -114,8 +118,7 @@ export function textOverFaceIssue(
         width: round2(faceRect.width),
         height: round2(faceRect.height),
       },
-      fixHint:
-        "Move the text off the face, or mark an intended overlap with data-layout-allow-on-face.",
+      fixHint: `Move the ${graphic ? "graphic" : "text"} off the face, or mark an intended overlap with data-layout-allow-on-face.`,
       dataAttributes: candidate.dataAttributes,
       sourceFile: candidate.sourceFile,
       bbox: candidate.bbox,
@@ -204,7 +207,7 @@ export async function findTextOverFace(
   const unreadTimes = Math.max(0, asked.length - MAX_FACE_TIMES);
   if (unreadTimes > 0) {
     console.error(
-      `[hyperframes] check: text over a face was not looked for at ${unreadTimes} of ${asked.length} video times`,
+      `[hyperframes] check: text and graphics over a face were not looked for at ${unreadTimes} of ${asked.length} video times`,
     );
   }
   const { faces, unread } = await readFaces(timesByFile, facesIn, onFile, stop);
@@ -212,7 +215,7 @@ export async function findTextOverFace(
   if (reason !== undefined) {
     console.error(
       terminalLines(
-        `[hyperframes] check: text over a face was not looked for in ${unread.length} of ${timesByFile.size} video(s): ${reason}`,
+        `[hyperframes] check: text and graphics over a face were not looked for in ${unread.length} of ${timesByFile.size} video(s): ${reason}`,
       ),
     );
     if (faces.size === 0) return { issues: [], faceCheck: { ran: false, reason } };
@@ -223,12 +226,24 @@ export async function findTextOverFace(
       if (boxes.length > 0) framesWithFace.add(`${file}\0${frame}`);
     }
   }
-  const issues = candidates.flatMap((candidate) =>
+  const issuesOf = (candidate: TextOverVideoCandidate) =>
     textOverFaceIssue(
       candidate,
       faces.get(candidate.video.file)?.get(candidate.video.mediaTime)?.boxes ?? [],
+    );
+  const graphics = candidates.filter(({ kind }) => kind === "graphic").flatMap(issuesOf);
+  const cards = new Set(
+    graphics.map(({ selector, containerSelector, time }) =>
+      [selector, containerSelector, time].join("\0"),
     ),
   );
+  const texts = candidates
+    .filter(
+      ({ kind, card, video, time }) =>
+        kind === "text" && !cards.has([card, video.selector, time].join("\0")),
+    )
+    .flatMap(issuesOf);
+  const issues = [...graphics, ...texts];
   return {
     // Worst first: a finding collapsed over time keeps the numbers of its first sample.
     issues: issues.sort((a, b) => (b.coveredFraction ?? 0) - (a.coveredFraction ?? 0)),
