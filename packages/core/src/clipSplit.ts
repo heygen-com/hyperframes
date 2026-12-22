@@ -28,7 +28,6 @@ import {
   type AudioFades,
 } from "./audioFade";
 import { HF_AUDIO_FX_ATTR } from "./audioFx";
-import { isGsapCoreUrl } from "./gsapCdn";
 import {
   escapeCssAttributeValue,
   escapeCssIdentifier,
@@ -43,6 +42,7 @@ import {
   writeClipTiming,
   type ReferenceExpression,
 } from "./compositionContract";
+import { isGsapCoreUrl } from "./gsapCdn";
 import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
 
 /** Why a split changed nothing. */
