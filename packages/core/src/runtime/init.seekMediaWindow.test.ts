@@ -105,7 +105,8 @@ function film(starts: number[], extraHtml = "", firstLoaded = true) {
   const main = createMockTimeline(70);
   window.__timelines = { main };
   initSandboxRuntimeModular();
-  const at = (start: number) => clips.filter(({ video }) => video.dataset.start === String(start));
+  const at = (start: number | "inherited") =>
+    clips.filter(({ video }) => (video.dataset.start ?? "inherited") === String(start));
   for (const clip of at(0)) clip.land();
   return { main, at };
 }
@@ -492,4 +493,19 @@ it("on Safari a playing clip whose first frame lasts for seconds holds nothing b
   for (const { video } of at(0))
     Object.defineProperty(video, "paused", { value: false, configurable: true });
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
+});
+
+it("on Safari a scene's video left before it painted holds no clip back", async () => {
+  const { at, loading, paint } = safariFilm(
+    [0, 6],
+    '<div data-composition-id="scene" data-start="20" data-duration="8" style="width:64px;height:36px">' +
+      '<video id="inner" src="/inner.mp4" muted></video></div>',
+  );
+  paint(0);
+  void window.__player!.seek(22);
+  for (const clip of at("inherited")) clip.finishLoad();
+  for (const clip of at("inherited")) clip.land();
+  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(22));
+  void window.__player!.seek(5.2);
+  await vi.waitFor(() => expect(loading(6)).toContain(true));
 });

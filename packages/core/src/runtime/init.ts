@@ -3435,15 +3435,17 @@ export function initSandboxRuntimeModular(): void {
     const { mediaTime, paintedAtMs } = picture;
     // Its first picture came before the player listened, and is the right one at the file's start.
     if (Number.isNaN(mediaTime) && el.currentTime <= PICTURE_OF_ITS_TIME_SECONDS)
-      return el.seeking || el.readyState < 2;
+      return el.seeking || hasKeptSeek(el) || el.readyState < 2;
     if (Math.abs(mediaTime - el.currentTime) <= PICTURE_OF_ITS_TIME_SECONDS) return hasKeptSeek(el);
     // A screen recording holds one frame for seconds. The file's first is no such sign in a paused clip: iOS paints
     // it before the one a seek asked for.
     const longFrame = !el.seeking && (mediaTime > PICTURE_OF_ITS_TIME_SECONDS || !el.paused);
     return !(longFrame && performance.now() - paintedAtMs > A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
   };
-  const giveEachPictureItsWholeHeadStart = () => {
-    for (const picture of pictures.values()) picture.missingSinceMs = null;
+  // The jump and its pass tell anew what is on screen: no pass visits a scene's video without a data-start of its own.
+  const startPicturesOver = () => {
+    for (const picture of pictures.values())
+      Object.assign(picture, { visible: false, missingSinceMs: null });
   };
   let pictureTimer: ReturnType<typeof wallSetTimeout> | undefined;
   const awaitsPicture = (): boolean => {
@@ -5747,7 +5749,7 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
-    giveEachPictureItsWholeHeadStart();
+    startPicturesOver();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
