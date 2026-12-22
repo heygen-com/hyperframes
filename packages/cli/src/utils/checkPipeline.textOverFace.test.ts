@@ -158,6 +158,10 @@ describe("text_over_face in the check grid", () => {
       expect(found).toMatchObject([{ selector: "#card", time: 2.5 }]);
     });
 
+    it("is looked at again when its only sample falls in its fade", async () => {
+      expect((await run({}, [0, 2, 4.4, 5.4, 9])).seen).toEqual([3.2, 4.9]);
+    });
+
     it("is left alone when the person picked the times", async () => {
       expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
     });

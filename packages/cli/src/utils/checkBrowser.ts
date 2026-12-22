@@ -1384,7 +1384,7 @@ async function readPageSceneStarts(page: Page): Promise<PageSceneStarts> {
   };
 }
 
-function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDriver {
+function failWhenPageDies<T extends object>(page: Page, driver: T): T {
   const dead = new Promise<never>((_, reject) => {
     page.on("error", (error) =>
       reject(new Error(`The page crashed: ${normalizeErrorMessage(error)}`)),
@@ -1402,7 +1402,7 @@ function failWhenPageDies(page: Page, driver: CheckAuditDriver): CheckAuditDrive
           }
         : member,
     ]),
-  ) as unknown as CheckAuditDriver;
+  ) as T;
 }
 
 export function createPageDriver(
@@ -1479,7 +1479,7 @@ export function createPageDriver(
       : {
           collectTextOverVideo: (time) =>
             collectTextOverVideo(page, time, projectDir, "__hyperframesTextOverVideo"),
-          overlays: overlayReader(page, projectDir),
+          overlays: failWhenPageDies(page, overlayReader(page, projectDir)),
         }),
     collectGeometryCandidates: (time, request) => collectGeometryCandidates(page, time, request),
     collectMotionFrame: (time, selectors, scopes) =>

@@ -1693,12 +1693,13 @@ async function textOverFace(
 const OVERLAY_PROBES_MAX = 120;
 const OVERLAY_SAMPLES_MAX = 20;
 
-/** The middle of each stretch between clip edges that no layout sample falls in: where a short card is on screen. */
+/** The middle of each stretch between clip edges with no layout sample clear of its ends, where a card may fade. */
 function overlaySampleTimes(edges: number[], samples: number[], end: number): number[] {
   const cuts = mergeSampleTimes(edges.filter((time) => time >= 0 && time <= end));
   const middles = cuts.slice(1).flatMap((to, index) => {
     const from = cuts[index] ?? 0;
-    return samples.some((time) => time >= from && time < to) ? [] : [(from + to) / 2];
+    const fade = (to - from) / 5;
+    return samples.some((time) => time >= from + fade && time < to - fade) ? [] : [(from + to) / 2];
   });
   return evenlyPicked(middles, OVERLAY_PROBES_MAX);
 }

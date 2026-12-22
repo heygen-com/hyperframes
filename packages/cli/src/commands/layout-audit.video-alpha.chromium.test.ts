@@ -35,6 +35,7 @@ declare global {
     __hyperframesLayoutAudit(options: { time: number; tolerance: number }): AuditIssue[];
     __hyperframesTextOverVideo(options: { time: number }): TextOverVideo[];
     __hyperframesOverVideoNow(): TextOverVideo[];
+    __hyperframesGraphicOverVideo(): boolean;
   }
 }
 
@@ -398,6 +399,31 @@ describe.runIf(executablePath && hasFfmpeg)("text_occluded behind a <video> in C
         copy,
       ])
         expect(await graphics(body)).toEqual([]);
+    });
+
+    const cutaway = `<div id="broll" style="position:absolute;inset:0;width:640px;height:360px;z-index:1;background:#345"></div>`;
+    const ring = "url(/ring.svg)";
+
+    it("leaves out a card on a cutaway, a blended panel and a CSS picture that may have clear parts", async () => {
+      for (const body of [
+        cutaway + panel(""),
+        panel("background:#fff;mix-blend-mode:multiply"),
+        panel(`background:${ring}`),
+      ])
+        expect(await graphics(body)).toEqual([]);
+      expect(await graphics(panel(`background:${ring} #123`))).toHaveLength(1);
+    });
+
+    it("skips a blurred take, which shows no face", async () => {
+      expect(await textOverVideo(stage(take("filter:blur(20px)") + panel("")))).toEqual([]);
+    });
+
+    it("says whether a time is worth a full look", async () => {
+      const worth = (body: string) =>
+        audited(stage(take() + body), 0.25, () => window.__hyperframesGraphicOverVideo());
+      expect(await worth(panel(""))).toBe(true);
+      expect(await worth("")).toBe(false);
+      expect(await worth(cutaway + panel(""))).toBe(false);
     });
 
     it("answers the same at a time the audit did not visit", async () => {
