@@ -264,6 +264,69 @@ describe("a preview started with a Studio key", () => {
     expect(page.headers.get("location")).toBe(`${tokenPage}?t=1`);
   });
 
+  describe("one-time start link", () => {
+    const keyed = { host: "localhost:3002", "x-hyperframes-studio-key": KEY };
+    const tab = { host: "localhost:3002", "sec-fetch-dest": "document", "sec-fetch-site": "none" };
+
+    async function startLink(): Promise<string> {
+      const issued = await send("/__hyperframes_launch", { method: "POST", headers: keyed });
+      const { ticket } = (await issued.json()) as { ticket: string };
+      return `/?hf_open=${ticket}`;
+    }
+
+    it("lets one page load in and leaves the address", async () => {
+      const unkeyed = await send("/__hyperframes_launch", {
+        method: "POST",
+        headers: PAGE_HEADERS,
+      });
+      expect(unkeyed.status).toBe(401);
+      const link = await startLink();
+      const first = await send(link, { headers: tab });
+      expect(first.status).toBe(200);
+      expect(first.headers.get("set-cookie")).toMatch(/hf_studio_3002=/);
+      expect(await first.text()).toContain('location.replace("/" + location.hash)');
+      const second = await send(link, { headers: tab });
+      expect(second.status).toBe(401);
+      expect(second.headers.get("set-cookie")).toBeNull();
+    });
+
+    it("is used up by a page the cookie already lets in", async () => {
+      const opened = await send(await startLink(), { headers: tab });
+      const cookie = (opened.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const link = await startLink();
+      expect((await send(link, { headers: { ...tab, cookie } })).status).toBe(200);
+      expect((await send(link, { headers: tab })).status).toBe(401);
+    });
+
+    it("is not used up by a HEAD, a prefetch or a request that is not a page", async () => {
+      const link = await startLink();
+      const prefetch = { ...tab, "sec-purpose": "prefetch;prerender" };
+      expect((await send(link, { method: "HEAD", headers: tab })).status).toBe(401);
+      expect((await send(link, { headers: prefetch })).status).toBe(401);
+      const api = await send(`${project()}${link.slice(1)}`, { headers: { host: tab.host } });
+      expect(api.status).toBe(401);
+      expect((await send(link, { headers: tab })).status).toBe(200);
+    });
+
+    it("works only on the preview that issued it, for a minute", async () => {
+      const link = await startLink();
+      const other = createStudioServer({ projectDir: path.join(root, "project"), studioKey: KEY });
+      try {
+        const elsewhere = await other.app.request(link, { headers: tab }, LOCAL_PEER);
+        expect(elsewhere.status).toBe(401);
+      } finally {
+        other.watcher.close();
+        await other.shutdown();
+      }
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 61_000 });
+      try {
+        expect((await send(link, { headers: tab })).status).toBe(401);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
   it("refuses a page opened without the key with a page that says what to open", async () => {
     const response = await send("/", {
       headers: { host: "localhost:3002", "sec-fetch-dest": "document" },
