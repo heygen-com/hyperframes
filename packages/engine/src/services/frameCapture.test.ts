@@ -358,6 +358,34 @@ describe("classifyPageError", () => {
     expect(session.scriptLoadCauses?.map((cause) => cause.origin)).toEqual(["remote", "remote"]);
   });
 
+  it("forwards page console lines and page errors without URL queries", async () => {
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { session, pageListeners } = await listenedSession();
+      const gif =
+        "https://cdn.example.com/media/g.gif?Expires=1767225600&Signature=SIGVALUE&Key-Pair-Id=KTESTPAIR";
+      pageListeners.get("console")?.({
+        type: () => "warn",
+        text: () =>
+          `[hyperframes] unreadable GIF: ${gif}, a GIF set by a script or a variable that this page cannot read`,
+        location: () => ({ url: "" }),
+      });
+      pageListeners.get("pageerror")?.(new Error(`Error: could not load ${gif} for the scene`));
+
+      const shown = [
+        ...stderr.mock.calls.map((call) => call.join(" ")),
+        ...session.browserConsoleBuffer,
+      ];
+      expect(shown).toHaveLength(4);
+      for (const line of shown) {
+        expect(line).toContain("https://cdn.example.com/media/g.gif?…");
+        expect(line).not.toMatch(/Signature=SIGVALUE|Key-Pair-Id=K|Expires=1767/);
+      }
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it("still fails fast on a blocked integrity check whose URL is long", async () => {
     const { session, pageListeners } = await listenedSession();
     const url = `https://cdn.example.com/lib.js?signature=${"s".repeat(1_900)}`;

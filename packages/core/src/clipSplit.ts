@@ -9,6 +9,8 @@ import {
   syncPositionHoldsBeforeKeyframes,
 } from "@hyperframes/parsers/gsap-writer-acorn";
 import { findTimelineScript } from "@hyperframes/parsers/gsap-parser-acorn";
+import { HF_AUDIO_AUTOMATION_ATTR, shiftAutomationAttr } from "./audioAutomation";
+import { HF_AUDIO_FX_ATTR } from "./audioFx";
 import {
   escapeCssAttributeValue,
   escapeCssIdentifier,
@@ -23,6 +25,7 @@ import {
   writeClipTiming,
   type ReferenceExpression,
 } from "./compositionContract";
+import { resolveRateSpec, sourceTimeAt } from "./speedRamp";
 
 /** Why a split changed nothing. */
 export type SplitRefusal = "reference-without-range" | "no-duration" | "outside-clip";
@@ -400,10 +403,13 @@ function continuePlayback(
   const read = (name: string) => timed.getAttribute(name);
   const authored = timed.getAttribute(attr);
   const inPoint = authored !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
-  const rate = readPlaybackRate(read, range?.playbackRate);
+  const rate = resolveRateSpec(
+    read(HF_AUDIO_AUTOMATION_ATTR),
+    readPlaybackRate(read, range?.playbackRate),
+  );
   if (authored === null || Number(authored) !== inPoint)
     timed.setAttribute(attr, String(roundMs(inPoint)));
-  copyTimed.setAttribute(attr, String(roundMs(inPoint + left * rate)));
+  copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
 }
 
 function retime(plan: SplitPlan, copyTimed: Element): void {
@@ -415,6 +421,11 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
     : roundMs(splitTime);
   writeClipTiming(copyTimed, { start: rightStart, duration: roundMs(duration - left), ...track });
   continuePlayback(timed, copyTimed, left, range);
+  const automation = timed.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  if (automation) {
+    const shifted = shiftAutomationAttr(automation, timed.getAttribute(HF_AUDIO_FX_ATTR), left);
+    copyTimed.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
+  }
   writeClipTiming(timed, {
     start: startsAfter ?? roundMs(start),
     duration: roundMs(left),

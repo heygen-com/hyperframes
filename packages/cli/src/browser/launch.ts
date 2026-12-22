@@ -14,13 +14,13 @@ import { explainChromeLaunchFailure } from "@hyperframes/engine/chrome-startup";
 import type { Browser, LaunchOptions, Page, PuppeteerNode } from "puppeteer-core";
 import { withHyperframesBrowserMarker } from "@hyperframes/core/browser-marker";
 import { buildChromeLaunchEnv } from "@hyperframes/core/chrome-env";
-import { terminalLines } from "@hyperframes/core/terminal-text";
+import { terminalFailure } from "@hyperframes/core/terminal-text";
 import {
   resolveCaptureBrowserGpuMode,
   type BrowserGpuMode,
   type ResolvedBrowserGpuMode,
 } from "./gpuPolicy.js";
-import { normalizeErrorMessage, notePageCrash, stackOrMessage } from "../utils/errorMessage.js";
+import { normalizeErrorMessage, notePageCrash } from "../utils/errorMessage.js";
 import { requestCliExit } from "../utils/commandResult.js";
 import { processIsAlive, terminateWindowsProcessTree } from "../utils/processTree.js";
 import { chromeDescendants, reapChromeTree } from "./chromeTree.js";
@@ -59,7 +59,7 @@ function stopForSignal(signal: "SIGINT" | "SIGTERM"): void {
   void shutdown.then(
     () => requestCliExit(signal === "SIGINT" ? 130 : 143),
     (error: unknown) => {
-      console.error("Browser shutdown failed:", terminalLines(stackOrMessage(error)));
+      console.error("Browser shutdown failed:", terminalFailure(error));
       requestCliExit(1);
     },
   );
@@ -360,7 +360,7 @@ async function closedWithoutKill(browser: Browser): Promise<boolean> {
     if (!hasExited(child)) {
       await Promise.race([
         closeGracefully(browser).catch((error: unknown) =>
-          console.warn("Browser close failed:", terminalLines(stackOrMessage(error))),
+          console.warn("Browser close failed:", terminalFailure(error)),
         ),
         grace,
       ]);

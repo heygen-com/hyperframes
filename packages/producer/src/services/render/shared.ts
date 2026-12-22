@@ -185,6 +185,7 @@ export function writeCompiledArtifacts(
       continue;
     }
     mkdirSync(dirname(outPath), { recursive: true });
+    rmSync(outPath, { force: true });
     writeFileSync(outPath, html, "utf-8");
   }
 
