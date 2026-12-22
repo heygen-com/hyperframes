@@ -11,6 +11,7 @@ import {
   previewProof,
   previewToken,
   STUDIO_KEY_HEADER,
+  STUDIO_TICKET_PATH,
 } from "@hyperframes/core/preview-proof";
 import type { HttpBindings } from "@hono/node-server";
 import { Hono, type Context } from "hono";
@@ -52,7 +53,7 @@ import {
 import { emitStudioRenderComplete, emitStudioRenderError } from "./studioRenderTelemetry.js";
 import { startRenderCpuSampler } from "../telemetry/renderCpu.js";
 import { mountDesktopRoutes } from "./desktopRoutes.js";
-import { newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
+import { createLaunchTickets, newStudioSessionKey, requireStudioKey } from "./studioKeyGate.js";
 import { followReceivedRecords } from "./followReceivedRecords.js";
 import {
   hostHeaderAllowed,
@@ -1037,7 +1038,14 @@ export function createStudioServer(options: StudioServerOptions): StudioServer {
   const studioKeys = options.studioKey
     ? { user: options.studioKey, session: newStudioSessionKey() }
     : null;
-  if (studioKeys) app.use(requireStudioKey(studioKeys));
+  if (studioKeys) {
+    const tickets = createLaunchTickets();
+    app.use(requireStudioKey(studioKeys, tickets));
+    app.post(STUDIO_TICKET_PATH, (c) => {
+      c.header("Cache-Control", "no-store");
+      return c.json({ ticket: tickets.issue() });
+    });
+  }
 
   // Config probe endpoint — used by port detection to identify existing
   // HyperFrames instances and reuse them instead of spawning duplicates.

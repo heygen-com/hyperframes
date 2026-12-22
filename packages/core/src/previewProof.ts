@@ -166,6 +166,9 @@ export function studioKeyHeaders(key = studioClientKey()): Record<string, string
 
 export const STUDIO_KEY_PARAM = "hf_key";
 
+export const STUDIO_TICKET_PARAM = "hf_open";
+export const STUDIO_TICKET_PATH = "/__hyperframes_launch";
+
 export function withStudioKey(url: string, key: string | null): string {
   if (!key) return url;
   const at = url.indexOf("#");

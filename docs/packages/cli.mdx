@@ -1264,7 +1264,7 @@ A preview address or project file opened by itself in a browser tab, outside
 Studio, plays in a sandboxed page: it cannot call the Studio API and is not
 editable from that tab. Open the Studio project URL to edit.
 
-The Studio link `preview` prints and opens carries a code, `?hf_key=…`, and the
+The Studio link `preview` prints carries a code, `?hf_key=…`, and the
 preview answers only requests that carry a key. Opening the link trades the
 code for a key the preview makes when it starts. The browser keeps that key in
 a cookie for that port until it closes, and the code leaves the address bar.
@@ -1272,6 +1272,10 @@ The code leaves the address bar even when the browser already holds the
 cookie: any page opened with a code in its address is sent to the same address
 without it. Studio and the player give a composition only their origin as its
 referrer, never their path or query.
+The browser `preview` opens for you gets a one-time address instead,
+`?hf_open=…`. It works for one page load within a minute, on that preview only,
+and leaves the address bar the same way. When a running preview from an older
+CLI cannot issue one, the browser stays closed: open the printed link.
 The cookie counts only on requests from the Studio page itself or on an
 address you open yourself. Studio sends its key with its own requests, and the
 CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints
