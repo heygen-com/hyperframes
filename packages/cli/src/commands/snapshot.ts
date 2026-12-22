@@ -1162,21 +1162,29 @@ export async function createVideoFrameSource(opts: {
     }
 
     // Sync visibility even when empty — clears stale overlays from prior seeks
+    let undrawn = updates.length;
     try {
       if (updates.length > 0) {
         await injectVideoFramesBatch(page, updates, [], onlyIds && { reseekGpuTime: time });
+        undrawn = 0;
       }
       if (!onlyIds)
         await syncVideoFrameVisibility(
           page,
           active.map((a) => a.id),
         );
-    } catch {
-      warnings.push(`Video injection failed at ${time}s`);
+    } catch (error) {
+      const why = normalizeErrorMessage(error);
+      unreadVideoFrames += undrawn;
+      warnings.push(`Video injection failed at ${time}s: ${why}`);
       for (const { src } of active)
-        opts.onUnread?.(projectLocalFile(serveDir, src) ?? src, time, "it could not be drawn");
+        opts.onUnread?.(
+          projectLocalFile(serveDir, src) ?? src,
+          time,
+          `it could not be drawn: ${why}`,
+        );
       console.warn(
-        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot`,
+        `   ${c.warn("⚠")} video frame injection failed at ${time.toFixed(1)}s — <video> elements will appear black/stale in this snapshot: ${terminalText(why)}`,
       );
     }
   };
@@ -2256,7 +2264,7 @@ export default defineCommand({
         }
         if (captured.unreadVideoFrames > 0) {
           fail(
-            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
+            `${c.error("✗")} ${captured.unreadVideoFrames} video frame(s) could not be read or drawn, so those videos are black or stale in the snapshots saved to ${terminalText(snapshotDir)}.`,
           );
         }
         if (against) {
