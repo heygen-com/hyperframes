@@ -422,7 +422,7 @@ export async function withOwner<T>(
   task: (owner: Owner, turn: Turn | null, projectDir: string) => Promise<T>,
   { ownerWaitMs }: { ownerWaitMs?: number } = {},
 ): Promise<T> {
-  const { dir: projectDir } = resolveProject(dir);
+  const { dir: projectDir } = resolveProject(dir, { allowEmptyIndex: true });
   const { owner, turn } = await connect(projectDir, ownerWaitMs);
   try {
     return await task(owner, turn, projectDir);
@@ -469,7 +469,7 @@ export async function withReader<T>(
   }
   // Opening failed, so the task has not run; an open turn's marker is left as it is.
   const view = await readProjectHistory({
-    projectDir: resolveProject(dir).dir,
+    projectDir: resolveProject(dir, { allowEmptyIndex: true }).dir,
     historyRoot: historyDeps.historyRoot,
   });
   return task({

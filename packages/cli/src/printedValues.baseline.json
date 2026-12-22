@@ -32,7 +32,7 @@
   "commands/figma/component.ts": 1,
   "commands/figma/tokens.ts": 1,
   "commands/info.ts": 6,
-  "commands/init.ts": 18,
+  "commands/init.ts": 17,
   "commands/keyframes.ts": 12,
   "commands/lambda.ts": 3,
   "commands/lambda/deploy.ts": 1,

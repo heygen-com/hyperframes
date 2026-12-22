@@ -1,6 +1,11 @@
 import gsap from "gsap";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { holdLandingMarks, rerenderGsapTimelineAt, seekGsapTimeline } from "./gsap";
+import {
+  redrawGsapTimelineAt,
+  holdLandingMarks,
+  rerenderGsapTimelineAt,
+  seekGsapTimeline,
+} from "./gsap";
 import { stampAuthoredOrder } from "./gsapAuthoredOrder";
 import { producerStandIn } from "./gsapStandIn.test-helpers";
 import type { RuntimeTimelineLike } from "../types";
@@ -46,6 +51,84 @@ const range = (from: number, to: number, step = 1) =>
 
 describe("a render that captures frames out of order", () => {
   const inOrder = capture(range(0, FRAMES));
+
+  it.each([
+    { last: "fromTo", x: 40, immediateRender: true },
+    { last: "set", x: 140, immediateRender: true },
+    { last: "fromTo", x: 40, immediateRender: false },
+    { last: "set", x: 140, immediateRender: false },
+  ])(
+    "keeps the $last on the first forward frame of a nested scene (immediateRender=$immediateRender)",
+    ({ last, x, immediateRender }) => {
+      const tile = { x: 0 };
+      let evaluations = 0;
+      const calls: string[] = [];
+      const root = gsap.timeline({ paused: true });
+      const set = () => root.set(tile, { x: 140, onComplete: () => void calls.push("set") }, 1);
+      if (last === "fromTo") set();
+      const scene = gsap.timeline().fromTo(
+        tile,
+        { x: immediateRender ? 40 : () => 40 * ++evaluations },
+        {
+          x: 100,
+          duration: 1,
+          immediateRender,
+          onUpdate: () => void calls.push("update"),
+          ease: "none",
+          onStart: () => void calls.push("start"),
+        },
+        0,
+      );
+      root.add(scene, 1);
+      if (last === "set") set();
+      const film = producerStandIn(root);
+      const seek = (time: number) => seekGsapTimeline(film, time, false, undefined, FPS);
+      seek(1 - 1 / FPS);
+      calls.length = 0;
+      seek(1);
+      expect(tile.x).toBe(x);
+      redrawGsapTimelineAt(film, 1);
+      expect(tile.x).toBe(x);
+      if (!immediateRender) expect(evaluations).toBe(1);
+      expect(calls).toEqual(["set"]);
+      seek(1 + 1 / FPS);
+      if (!immediateRender) expect(evaluations).toBe(1);
+      expect(tile.x).toBeCloseTo(41, 5);
+      expect(calls).toEqual(["set", "update", "start", "update"]);
+    },
+  );
+
+  it("consumes a deferred update silently when the first tick suppresses events", () => {
+    const tile = { x: 0 };
+    const update = vi.fn();
+    const root = gsap.timeline({ paused: true });
+    root.add(gsap.timeline().set(tile, { x: 140 }, 0), 1);
+    root.add(
+      gsap.timeline().fromTo(
+        tile,
+        { x: 40 },
+        {
+          x: 100,
+          duration: 1,
+          ease: "none",
+          immediateRender: false,
+          onUpdate: update,
+        },
+        0,
+      ),
+      1,
+    );
+    const film = producerStandIn(root);
+    const structure = { owner: film, version: "1" };
+    seekGsapTimeline(film, 1, false, structure);
+    redrawGsapTimelineAt(film, 1, structure);
+    expect(tile.x).toBe(40);
+    seekGsapTimeline(film, 1 + 1 / FPS, true, structure);
+    expect(update).not.toHaveBeenCalled();
+    seekGsapTimeline(film, 1 + 2 / FPS, false, structure);
+    expect(tile.x).toBeCloseTo(42, 5);
+    expect(update).toHaveBeenCalledTimes(1);
+  });
 
   it("uses the cached cut even when the fromTo initializes after indexing", () => {
     const tile = { x: 0 };

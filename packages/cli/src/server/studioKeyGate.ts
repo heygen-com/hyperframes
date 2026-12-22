@@ -69,10 +69,13 @@ function loadsAPage(c: Context, url: URL): boolean {
   return (c.req.header("accept") ?? "").includes("text/html");
 }
 
-const addressWithoutCode = (url: URL) => {
+const LEADING_SLASHES_A_BROWSER_READS_AS_ANOTHER_HOST = /^[/\\\t\n\r]+/;
+
+export const addressWithoutCode = (url: URL) => {
   const target = new URL(url);
   target.searchParams.delete(STUDIO_KEY_PARAM);
-  return `${target.pathname}${target.search}`;
+  const path = target.pathname.replace(LEADING_SLASHES_A_BROWSER_READS_AS_ANOTHER_HOST, "/");
+  return `${path}${target.search}`;
 };
 
 function keepSessionAndDropCodeFromAddress(c: Context, url: URL, keys: StudioKeys): Response {

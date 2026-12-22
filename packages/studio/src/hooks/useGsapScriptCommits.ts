@@ -566,6 +566,7 @@ export function useGsapScriptCommits({ projectIdRef, activeCompPath, previewIfra
     sdkSession,
     sdkDeps,
     activeCompPath,
+    commitMutation,
     onFlushError: handleGsapSaveFailure,
   });
   const animationOps = useGsapAnimationOps({

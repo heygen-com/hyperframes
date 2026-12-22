@@ -43,6 +43,7 @@ export interface CheckOptions {
   includeUnmounted?: boolean;
   cache?: boolean;
   craft?: boolean;
+  faces?: boolean;
 }
 
 export interface CaptionZoneOptions {
@@ -64,6 +65,7 @@ export interface FrameCheckOptions {
 export interface LayoutOptions {
   /** Prose `text_occluded` coveredFraction floor (0–1; default 0.15); atomic labels still flag at any hit. */
   proseCoverageFloor?: number;
+  faces?: boolean;
 }
 
 export type CheckSeverity = "error" | "warning" | "info";
@@ -194,6 +196,8 @@ export interface CheckGeometryCandidate extends CheckAnchor {
 }
 
 export interface TextOverVideoCandidate extends CheckAnchor {
+  kind: "text" | "graphic";
+  card?: string;
   text: string;
   rect: LayoutRect;
   wordRects: CheckBbox[];
@@ -208,7 +212,13 @@ export interface TextOverVideoCandidate extends CheckAnchor {
   };
 }
 
-/** `candidates`: text-over-video samples examined. `faces`: distinct video frames a face was found in. */
+export interface OverlayReader {
+  clipEdgesIfVideo(): Promise<number[]>;
+  graphicsInFront(): Promise<Array<{ selector: string; middle: number }>>;
+  candidates(time: number): Promise<TextOverVideoCandidate[]>;
+}
+
+/** `candidates`: text or graphics seen over a video. `faces`: distinct video frames a face was found in. */
 export type FaceCheck =
   | { ran: true; candidates: number; faces: number; unreadVideos?: number; unreadTimes?: number }
   | { ran: false; reason: string };
@@ -329,6 +339,7 @@ export interface CheckAuditDriver {
    * frame envelope. */
   collectOffPivotRotationSample(time: number): Promise<OffPivotFrame>;
   collectTextOverVideo?(time: number): Promise<TextOverVideoCandidate[]>;
+  overlays?: OverlayReader;
   collectGeometryCandidates(
     time: number,
     request: GeometryCandidateRequest,

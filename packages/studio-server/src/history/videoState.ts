@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
 import { open, readFile, stat, unlink, type FileHandle } from "node:fs/promises";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { replaceFileAtomicallyAsync } from "@hyperframes/core/atomic-file";
 import { terminalText } from "@hyperframes/core/terminal-text";
 import { pinProjectRecord } from "../helpers/safePath.js";
 import { listProjectFilesAsync } from "../helpers/projectSignature.js";
-import { readId } from "./historyId.js";
+import { readId, recordedHistoryDir } from "./historyId.js";
 import { takeHistoryOwnership } from "./ownerLock.js";
 import {
   planArtifactCleanup,
@@ -371,11 +371,14 @@ function dropArtifactsOfGoneRevisions(state: VideoState): void {
   }
 }
 
-async function filesHistoryRead({ historyId, files }: VideoState): Promise<Map<string, Tracked>> {
-  const [any] = Object.values(files);
-  const home = any && resolve(any.content, "../../..");
-  if (!home || basename(home) !== historyId) return new Map();
+async function filesHistoryRead(
+  projectDir: string,
+  historyRoot: string | undefined,
+): Promise<Map<string, Tracked>> {
+  if (!historyRoot) return new Map();
   try {
+    const home = await recordedHistoryDir(projectDir, historyRoot);
+    if (!home) return new Map();
     return new Map(Object.entries(JSON.parse(await readFile(join(home, "stat.json"), "utf8"))));
   } catch {
     return new Map();
@@ -384,9 +387,9 @@ async function filesHistoryRead({ historyId, files }: VideoState): Promise<Map<s
 
 const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
 
-async function fileHashes(dir: string, state: VideoState): Promise<Record<string, string>> {
+async function fileHashes(dir: string, historyRoot?: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  const read = await filesHistoryRead(state);
+  const read = await filesHistoryRead(dir, historyRoot);
   for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
@@ -401,10 +404,14 @@ async function fileHashes(dir: string, state: VideoState): Promise<Record<string
 export interface ArtifactCapture {
   revision: string | null;
   fingerprint: string;
+  historyRoot?: string;
 }
 
-export async function beginArtifactCapture(projectDir: string): Promise<ArtifactCapture> {
-  const files = await fileHashes(projectDir, await readState(projectDir));
+export async function beginArtifactCapture(
+  projectDir: string,
+  historyRoot?: string,
+): Promise<ArtifactCapture> {
+  const files = await fileHashes(projectDir, historyRoot);
   const state = await readState(projectDir);
   const matches =
     state.historyId !== null &&
@@ -417,6 +424,7 @@ export async function beginArtifactCapture(projectDir: string): Promise<Artifact
   return {
     revision: matches ? state.currentRevision : null,
     fingerprint: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    ...(historyRoot && { historyRoot }),
   };
 }
 
@@ -445,7 +453,7 @@ export async function recordArtifacts(
         .digest("hex"),
     );
   }
-  const after = await beginArtifactCapture(projectDir);
+  const after = await beginArtifactCapture(projectDir, capture.historyRoot);
   const unchanged = after.fingerprint === capture.fingerprint;
   let cleanup: SnapshotRun[] = [];
   await updateState(projectDir, (state) => {
@@ -563,7 +571,7 @@ export async function recordRenderSuccess(
     (outputFile.isFile() && outputFile.size === 0)
   )
     throw new Error("Render output is missing or empty.");
-  const after = capture ? await beginArtifactCapture(projectDir) : null;
+  const after = capture ? await beginArtifactCapture(projectDir, capture.historyRoot) : null;
   const record: RenderRecord = {
     id: randomUUID(),
     completedAt: Date.now(),

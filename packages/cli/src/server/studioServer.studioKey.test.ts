@@ -219,6 +219,24 @@ describe("a preview started with a Studio key", () => {
   });
 
   it.each([
+    ["two slashes", "//evil.example/x"],
+    ["a backslash", "/\\evil.example/x"],
+    ["slashes and backslashes mixed", "/\\/\\evil.example/x"],
+  ])("keeps a page whose path starts with %s on this preview", async (_, rawPath) => {
+    const origin = "http://localhost:3002";
+    const page = await send(`${origin}${rawPath}?hf_key=anything&lang=en`, {
+      headers: {
+        host: "localhost:3002",
+        "sec-fetch-dest": "document",
+        "x-hyperframes-studio-key": KEY,
+      },
+    });
+    const target = /location\.replace\(("[^"]*")/.exec(await page.text())?.[1];
+    expect(target).toBe('"/evil.example/x?lang=en"');
+    expect(new URL(JSON.parse(target ?? '""') as string, origin).origin).toBe(origin);
+  });
+
+  it.each([
     ["a frame", { "sec-fetch-dest": "iframe" }],
     ["a tab", { "sec-fetch-dest": "document" }],
     ["a page load with no fetch metadata", { accept: "text/html,*/*" }],

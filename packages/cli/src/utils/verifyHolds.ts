@@ -31,7 +31,7 @@ async function compare(driver: CheckAuditDriver, a?: string, b?: string) {
   return driver.framesDiffer(a, b).catch(() => undefined);
 }
 
-// Independent contexts could run in parallel. Never let a pixel verdict change the seek schedule.
+// Each frame is a fresh page in its own browser context, so stopping early never changes what another one shows.
 async function sample(
   driver: CheckAuditDriver,
   restore: NonNullable<CheckAuditDriver["restoredFrame"]>,
@@ -39,20 +39,20 @@ async function sample(
 ) {
   const cuts = new Set<number>();
   const first = await restore(times[0]!);
-  let reference = first;
-  let failed = false;
+  const firstFrameRepeats = async () =>
+    (await compare(driver, first, await restore(times[0]!))) === false;
+  if (!first || !(await firstFrameRepeats())) return undefined;
+  let reference: string | undefined = first;
   for (const time of times.slice(1)) {
     const frame = await restore(time);
     const changed = await compare(driver, reference, frame);
-    if (changed === undefined) failed = true;
+    if (changed === undefined) return undefined;
     if (changed) {
       cuts.add(time);
       reference = frame;
     }
   }
-  const repeat = await restore(times[0]!);
-  if (failed || (await compare(driver, first, repeat)) !== false) return undefined;
-  return cuts;
+  return !cuts.size || (await firstFrameRepeats()) ? cuts : undefined;
 }
 
 async function verify(driver: CheckAuditDriver, hold: CraftFinding): Promise<CraftFinding[]> {
@@ -82,13 +82,11 @@ export async function verifyHolds(
   findings: CraftFinding[],
   sweepReported: boolean,
 ) {
+  if (sweepReported) return findings.filter((finding) => finding.code !== "dead_stretch");
   const result: CraftFinding[] = [];
   for (const finding of findings) {
     if (finding.code !== "dead_stretch") result.push(finding);
-    else {
-      const verified = await verify(driver, finding);
-      if (!sweepReported) result.push(...verified);
-    }
+    else result.push(...(await verify(driver, finding)));
   }
   return result;
 }
