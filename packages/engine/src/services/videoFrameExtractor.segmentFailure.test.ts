@@ -5,11 +5,11 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FFMPEG_PATH_ENV, getFfmpegBinary } from "../utils/ffmpegBinaries.js";
 import { runFfmpeg } from "../utils/runFfmpeg.js";
 
-// Four CPUs: two extraction slots.
-vi.mock("os", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("os")>()),
-  availableParallelism: () => 4,
-  cpus: () => [{}, {}, {}, {}],
+// Four CPUs: two extraction slots, also where a quota leaves fewer.
+vi.mock("./systemMemory.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./systemMemory.js")>()),
+  usableCpuCount: () => 4,
+  cpuBudget: () => 4,
 }));
 
 const { extractVideoFramesRange } = await import("./videoFrameExtractor.js");

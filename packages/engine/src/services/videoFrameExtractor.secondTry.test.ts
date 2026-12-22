@@ -48,7 +48,7 @@ describe.skipIf(process.platform === "win32")(
           // Of the long clip, only the piece that starts at frame 121 needs to be alone.
           'case "$*" in *long.mp4*)',
           '  at="${*#*-start_number }"; at="${at%% *}"',
-          '  case " $* " in *" -threads 1 "*) how=alone ;; *) how=beside ;; esac',
+          '  case " $* " in *" -threads 1 "*) how="one thread" ;; *) how=beside ;; esac',
           '  echo "$at $how" >> "$HF_TEST_SHIM_DIR/pieces"',
           '  [ "$at $how" = "121 beside" ] && exit 244',
           `  exec "${getFfmpegBinary()}" "$@" ;; esac`,
@@ -100,8 +100,8 @@ describe.skipIf(process.platform === "win32")(
       const pieces = readFileSync(join(run, "pieces"), "utf8").trim().split("\n");
       expect(pieces.filter((piece) => /^\d/.test(piece)).sort()).toEqual([
         "1 beside",
-        "121 alone",
         "121 beside",
+        "121 one thread",
         "241 beside",
       ]);
     });

@@ -323,7 +323,7 @@ export interface ExtractionOptions {
   /** Extract only these runs of output frames, named as a full extraction names them. CFR only. */
   frameRanges?: readonly FrameRange[];
   onProgress?: (progress: { planned?: number; done?: number }) => void;
-  /** A short decode of a remote source, only to count its frames: it waits on the network, so it runs wider. */
+  /** A short decode, only to count its frames: a full read answers its failure. */
   tailProbe?: boolean;
   /**
    * Leave CFR windows longer than a second unextracted, returning `deferredRange` and an exact
@@ -1131,7 +1131,7 @@ async function whileExtractionRunsArePlanned<T>(runs: number, task: () => Promis
     extractionRunsPlanned -= runs;
   }
 }
-/** Runs `task` once every extraction slot is free, and holds them until it ends. Tail probes have their own. */
+/** Runs `task` once every extraction slot is free, and holds them until it ends. Remote tail probes have their own. */
 const oneAloneAtATime = createConcurrencyLimit(1);
 function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> {
   return oneAloneAtATime(async () => {
