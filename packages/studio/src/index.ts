@@ -251,9 +251,11 @@ export type { RecordEditInput } from "./utils/studioFileHistory";
 // Before ordered edits or undo/redo, await a clean result from flushStudioPendingEdits.
 export {
   flushStudioPendingEdits,
+  inStudioEdit,
   openStudioEdit,
   openTrackedStudioEdit,
 } from "./utils/studioPendingEdits";
+export type { StudioEditIds } from "./utils/studioPendingEdits";
 export { isAudibleVolume } from "./utils/studioUiPreferences";
 export { revertNewestStudioPendingEdit } from "./utils/studioPendingEdits";
 export { cancelNewestStudioWaitingPress } from "./utils/studioPendingEdits";
