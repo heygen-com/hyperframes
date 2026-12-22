@@ -61,10 +61,10 @@ function isBuildTimeOptOut(): boolean {
 
 declare const __HF_CONSENT_TIME_ZONES__: readonly string[] | undefined;
 
-// Where usage data needs an explicit yes, only a CLI that has one (and says so) lets Studio send.
+// Where usage data needs an explicit yes, only a launcher that has one (and says so) lets Studio send.
 // A bundle built without the zone list treats every zone as one that needs it.
 function awaitsConsent(): boolean {
-  if (typeof window !== "undefined" && window.__HF_CLI_TELEMETRY_DISABLED === false) return false;
+  if (typeof window !== "undefined" && window.__HF_CLI_TELEMETRY_CONSENT === true) return false;
   if (typeof __HF_CONSENT_TIME_ZONES__ === "undefined") return true;
   return __HF_CONSENT_TIME_ZONES__.includes(Intl.DateTimeFormat().resolvedOptions().timeZone);
 }
@@ -107,6 +107,7 @@ export function browserTelemetryAllowed(): boolean {
 declare global {
   interface Window {
     __HF_CLI_TELEMETRY_DISABLED?: boolean;
+    __HF_CLI_TELEMETRY_CONSENT?: boolean;
   }
 }
 

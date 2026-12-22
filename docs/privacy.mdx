@@ -60,7 +60,7 @@ npx hyperframes telemetry enable
 follows the same rule, and Studio in one of these time zones sends only when a
 CLI that has your yes launched it. To set the region yourself, use
 `HYPERFRAMES_TELEMETRY_REGION=consent` or `HYPERFRAMES_TELEMETRY_REGION=other`.
-An app that embeds Studio should set `window.__HF_CLI_TELEMETRY_DISABLED = false` only
+An app that embeds Studio should set `window.__HF_CLI_TELEMETRY_CONSENT = true` only
 once it has the person's own consent.
 Everywhere else usage data is on after the first-run notice.
 

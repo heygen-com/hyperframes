@@ -21,6 +21,7 @@ describe("browserTelemetryAllowed", () => {
   beforeEach(async () => {
     localStorage.clear();
     delete window.__HF_CLI_TELEMETRY_DISABLED;
+    delete window.__HF_CLI_TELEMETRY_CONSENT;
     vi.resetModules();
     // vitest sets import.meta.env.DEV; the policy suppresses under it, so the
     // baseline has to be an explicitly production-like env.
@@ -38,8 +39,9 @@ describe("browserTelemetryAllowed", () => {
 
   it("in a consent-region time zone sends only when a CLI with a yes launched it", () => {
     inTimeZone("Europe/Berlin");
-    expect(browserTelemetryAllowed()).toBe(false);
     window.__HF_CLI_TELEMETRY_DISABLED = false;
+    expect(browserTelemetryAllowed()).toBe(false);
+    window.__HF_CLI_TELEMETRY_CONSENT = true;
     expect(browserTelemetryAllowed()).toBe(true);
   });
 

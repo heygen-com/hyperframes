@@ -31,6 +31,7 @@ describe("studio client shouldTrack", () => {
     setNoTelemetry(undefined);
     localStorage.clear();
     window.__HF_CLI_TELEMETRY_DISABLED = false;
+    window.__HF_CLI_TELEMETRY_CONSENT = true;
     vi.unstubAllGlobals();
   });
 
@@ -101,6 +102,7 @@ it("suppresses actual render events in a CLI-opted-out Studio while the enabled 
   vi.stubGlobal("fetch", send);
   try {
     const { trackEvent } = await import("./client");
+    window.__HF_CLI_TELEMETRY_CONSENT = true;
     window.__HF_CLI_TELEMETRY_DISABLED = true;
     trackEvent("render_complete", { duration: 1 });
     await vi.advanceTimersByTimeAsync(1100);
