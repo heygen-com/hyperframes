@@ -624,9 +624,15 @@ describe("extractHdrVideoFrames", () => {
         ]);
         expect(fixture.prep.hdrVideoStartTimes.get(video.id)).toBe(expectedStart);
         const source = extracted.sources.get(video.id);
-        expect(source?.loop).toBe(loop);
+        expect(source?.loopSeconds).toBe(loop ? 3 : undefined);
         expect(
-          resolveHdrVideoFrameIndex(0, expectedStart, 2, source?.frameCount ?? 0, source?.loop),
+          resolveHdrVideoFrameIndex(
+            0,
+            expectedStart,
+            2,
+            source?.frameCount ?? 0,
+            source?.loopSeconds,
+          ),
         ).toBe(expectedFrameIndex);
       } finally {
         for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
@@ -671,10 +677,10 @@ describe("extractHdrVideoFrames", () => {
           expect(getHdrExtractionReservedBytes()).toBe(36);
           expect(fixture.prep.hdrVideoStartTimes.get(video.id)).toBe(0);
           const source = extracted.sources.get(video.id);
-          expect(source?.loop).toBe(loop);
-          expect(resolveHdrVideoFrameIndex(59, 0, 2, source?.frameCount ?? 0, source?.loop)).toBe(
-            expectedFrameIndex,
-          );
+          expect(source?.loopSeconds).toBe(loop ? 3 : undefined);
+          expect(
+            resolveHdrVideoFrameIndex(59, 0, 2, source?.frameCount ?? 0, source?.loopSeconds),
+          ).toBe(expectedFrameIndex);
         } finally {
           for (const source of extracted.sources.values()) cleanupHdrVideoFrameSource(source);
           extracted.releaseReservation();
@@ -724,7 +730,7 @@ describe("extractHdrVideoFrames", () => {
           start,
           2,
           source.frameCount,
-          source.loop,
+          source.loopSeconds,
           source.playbackRate,
         ),
       );
@@ -755,7 +761,7 @@ describe("extractHdrVideoFrames", () => {
       for (const time of [0, 0.5, 1, 1.5]) {
         const sourceSeconds = sourceTimeAt(lane, time + 1) - sourceTimeAt(lane, 1);
         expect(
-          resolveHdrVideoFrameIndex(time, start, 2, source.frameCount, false, source.playbackRate),
+          resolveHdrVideoFrameIndex(time, start, 2, source.frameCount, 0, source.playbackRate),
         ).toBe(Math.floor(sourceSeconds * 2 + 1e-4));
       }
     } finally {

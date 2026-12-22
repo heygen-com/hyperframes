@@ -670,7 +670,7 @@ async function extractSingleHdrVideoSource(args: {
         plane: new Uint16Array(dims.width * dims.height),
       },
     }),
-    loop: video.loop,
+    ...(video.loop && { loopSeconds: window.durationSeconds }),
     playbackRate: shiftRateLane(
       normalizeRateSpec(video.playbackRate),
       window.compositionStart - video.start,
