@@ -11,9 +11,10 @@ export interface SeekPlan {
   decodesFrom?: number;
 }
 
-/** A frame with its decode known: runs from `decodesFrom`, `-ss seek` drops the rest, `seek + select` is the cut. */
+/** A frame with its decode known: runs from `decodesFrom`, `-ss seek` drops the rest, `seek + select` is the cut.
+ * Without a `seek` the source is read from its start, and `select` alone is the cut. */
 export interface PlannedFrame extends FrameWant {
-  seek: number;
+  seek?: number;
   select: number;
   decodesFrom: number;
 }
@@ -32,18 +33,25 @@ interface FrameBankDeps {
 const slotKey = (path: string, want: FrameWant) =>
   `${path}\0${want.time.toFixed(6)}\0${want.displayedPixels}\0${want.holdLastFrame}`;
 
-/** Frames whose decode runs overlap share one pass: a one-keyframe source decodes once, not once per frame. */
+/** Frames whose decode runs overlap share one pass: a one-keyframe source decodes once, not once per frame.
+ * Frames read from the start share a pass of their own: a seek would move the zero their cuts count from. */
 export function groupOverlappingDecodes(frames: PlannedFrame[]): PlannedFrame[][] {
-  const sorted = [...frames].sort((a, b) => a.decodesFrom - b.decodesFrom);
-  const groups: PlannedFrame[][] = [];
+  const fromStart = frames.filter((frame) => frame.seek === undefined);
+  const sorted = frames
+    .filter((frame) => frame.seek !== undefined)
+    .sort((a, b) => a.decodesFrom - b.decodesFrom);
+  const groups: PlannedFrame[][] = fromStart.length > 0 ? [fromStart] : [];
   let end = Number.NEGATIVE_INFINITY;
   for (const frame of sorted) {
     if (frame.decodesFrom > end) groups.push([]);
     groups[groups.length - 1]!.push(frame);
-    end = Math.max(end, frame.seek + frame.select);
+    end = Math.max(end, cutTime(frame));
   }
   return groups;
 }
+
+/** Where the frame's cut falls, counted from the source's start. */
+const cutTime = (frame: PlannedFrame): number => (frame.seek ?? 0) + frame.select;
 
 type Probe = FrameBankDeps["probe"];
 
@@ -72,13 +80,13 @@ async function probeFrames(
       wants.map((want) => probe(path, want.time, want.holdLastFrame, horizon)),
     );
     return plans.flatMap((plan, i) =>
-      plan?.seek !== undefined && plan.select !== undefined
+      plan?.select !== undefined
         ? [
             {
               ...wants[i]!,
               seek: plan.seek,
               select: plan.select,
-              decodesFrom: plan.decodesFrom ?? plan.seek,
+              decodesFrom: plan.decodesFrom ?? plan.seek ?? 0,
             },
           ]
         : [],
@@ -110,7 +118,7 @@ function countPass(stats: BankStats, group: PlannedFrame[]): void {
   for (const frame of group)
     stats.longestDecodeSeconds = Math.max(
       stats.longestDecodeSeconds,
-      frame.seek + frame.select - frame.decodesFrom,
+      cutTime(frame) - frame.decodesFrom,
     );
 }
 

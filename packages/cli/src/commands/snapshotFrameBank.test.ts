@@ -81,9 +81,26 @@ describe("createFrameBank", () => {
     expect(bank.take("other.mp4", want(10))).toBeUndefined();
   });
 
-  it("leaves a frame to the single-frame path when its landing is unknown", async () => {
+  it("decodes every frame read from the start of a source in one pass, apart from those with a seek", async () => {
     const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
-    const bank = createFrameBank({ probe: async () => ({ select: 1 }), decode });
+    const bank = createFrameBank({
+      probe: async (_path, time) =>
+        time < 5 ? { select: time } : { seek: time - 0.1, select: 0.1, decodesFrom: 0 },
+      decode,
+    });
+    const times = [1, 2, 3, 6];
+    await bank.plan("clip.mp4", times.map(want));
+    for (const time of times)
+      expect((await bank.take("clip.mp4", want(time)))?.toString()).toBe(String(time));
+    expect(decode.mock.calls.map(([, frames]) => frames.map((frame) => frame.time))).toEqual([
+      [1, 2, 3],
+      [6],
+    ]);
+  });
+
+  it("leaves a frame to the single-frame path when its cut is unknown", async () => {
+    const decode = vi.fn(async (_p: string, f: PlannedFrame[]) => decoded(f));
+    const bank = createFrameBank({ probe: async () => ({ seek: 10 }), decode });
     await bank.plan("rec.mp4", [want(10)]);
     expect(decode).not.toHaveBeenCalled();
     expect(bank.take("rec.mp4", want(10))).toBeUndefined();
