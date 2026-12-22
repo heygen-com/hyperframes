@@ -2146,8 +2146,9 @@ function collectFixedTexts(ast: any): Map<string, { text: string; scope: any }> 
     if (/^For(In|Of)Statement$/.test(node.type) && node.left.type === "Identifier")
       bind(node.left.name);
     if (node.type !== "VariableDeclarator" || typeof node.init?.value !== "string") return;
-    const scope = enclosingScopeNodeFromAncestors(path);
-    if (path.at(-2).kind === "const" || scope.type !== "Program")
+    const { kind } = path.at(-2);
+    const scope = enclosingScopeNodeFromAncestors(path, kind !== "var");
+    if (kind === "const" || scope.type !== "Program")
       texts.set(node.id.name, { text: node.init.value, scope });
   });
   for (const name of texts.keys()) if (bound.get(name) !== 1) texts.delete(name);

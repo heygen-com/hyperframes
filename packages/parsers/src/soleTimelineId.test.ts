@@ -21,6 +21,7 @@ describe("soleTimelineId", () => {
   it.each([
     ["a name bound only in another function", `function a() { const ID = "intro"; } ${REGISTER}`],
     ["a var another script can set again", `var ID = "intro"; ${REGISTER}`],
+    ["a var in a block, which is global", `if (a) { var ID = "intro"; ${REGISTER} }`],
     ["a loop over the name", `(() => { let ID = "intro"; for (ID of all) ${REGISTER} })();`],
     ["a parameter", `const x = (ID) => { ${REGISTER} }; { const ID = "intro"; }`],
     ["text made of parts", `const ID = "intro" + n; ${REGISTER}`],
