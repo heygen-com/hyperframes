@@ -217,16 +217,19 @@ it("asks again for a version it saw before a reconnect or before another project
   expect(asked().image).toEqual([`${api}/preview/assets/photo.png?revision=6`]);
 });
 
-it("drops the old pictures when only the changed film's first picture can be read", async () => {
+it("drops the old pictures for good when only the changed film's first picture can be read", async () => {
   vi.mocked(decodeVideoThumbnail).mockImplementation(async ({ source, frameCount }) => {
     if (source.includes("revision") && (frameCount ?? 1) > 1) throw new Error("cut short");
     return { value: { kind: "image", url: source, aspect: 1 }, weight: 1 };
   });
   await mount();
   await change({ path: "assets/my clip.mp4", projectId: "p" });
-  expect(document.querySelector("img")?.getAttribute("src")).toBe(
-    `${api}/preview/assets/my%20clip.mp4?revision=1`,
-  );
+  const shown = () => document.querySelector("img")?.getAttribute("src");
+  expect(shown()).toBe(`${api}/preview/assets/my%20clip.mp4?revision=1`);
+
+  vi.mocked(decodeVideoThumbnail).mockImplementation(() => new Promise(() => {}));
+  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  expect(shown()).toBe(`${api}/preview/assets/photo.png`);
 });
 
 it("measures the changed file's loudness for the gain dialog", async () => {

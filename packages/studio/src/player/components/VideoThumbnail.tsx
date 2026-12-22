@@ -106,11 +106,12 @@ function useVideoThumbnailSnapshot(
   const richSnapshot = useThumbnailLease(rich);
   const [shown, setShown] = useState({ media, request: rich });
   const settled = richSnapshot.status === "ready" || rich === null;
-  if (settled && shown.request !== rich) setShown({ media, request: rich });
   const isNewVersion = shown.request?.source !== rich?.source;
   const newVersionFailed = isNewVersion && anyFailed(posterSnapshot, richSnapshot);
-  const keeps = shown.media === media && !newVersionFailed;
-  const shownSnapshot = useThumbnailLease(keeps ? shown.request : null);
+  const kept = newVersionFailed ? null : shown.request;
+  const next = settled ? rich : kept;
+  if (shown.request !== next) setShown({ media, request: next });
+  const shownSnapshot = useThumbnailLease(shown.media === media ? kept : null);
   return selectThumbnailSnapshot(posterSnapshot, richSnapshot, shownSnapshot);
 }
 
