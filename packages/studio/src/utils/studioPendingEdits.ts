@@ -20,7 +20,10 @@ interface PendingEdit {
   redraws: Array<() => void>;
   showAgain: (() => void) | null;
   claimsAtBegin: number;
+  order: number;
 }
+
+let lastOrder = 0;
 
 export interface StudioEditInFlight {
   reverted: () => boolean;
@@ -49,18 +52,28 @@ export function setStudioWaitingPressCancel(cancel: (() => boolean) | null): voi
   cancelWaitingPress = cancel;
 }
 
-const heldKeys = new Set<() => void>();
+const heldKeys = new Map<() => void, number>();
 
-export function offerUndoOfHeldKeys(cancel: () => void): () => void {
-  heldKeys.add(cancel);
-  return () => void heldKeys.delete(cancel);
+/** Offered again with every key, so Undo weighs the newest one against the moves saving now. */
+export function offerUndoOfHeldKeys(cancel: () => void): void {
+  heldKeys.set(cancel, ++lastOrder);
+}
+
+export function withdrawUndoOfHeldKeys(cancel: () => void): void {
+  heldKeys.delete(cancel);
 }
 
 export function cancelNewestStudioWaitingPress(): boolean {
   if (cancelWaitingPress?.()) return true;
-  const newest = [...heldKeys].at(-1);
-  newest?.();
-  return Boolean(newest);
+  const [cancel, order] = [...heldKeys].reduce((a, b) => (b[1] > a[1] ? b : a), [null, 0] as [
+    (() => void) | null,
+    number,
+  ]);
+  // Only a canvas move counts as newer: the save the keys wait for registers its own edits after them.
+  if (!cancel || [...pendingEdits.values()].some((edit) => edit.revert && edit.order > order))
+    return false;
+  cancel();
+  return true;
 }
 let adopting: StudioEditInFlight | null = null;
 let editing: string | null = null;
@@ -194,6 +207,7 @@ function register(result: unknown, editId: string): Promise<unknown> | undefined
     redraws: [],
     showAgain: null,
     claimsAtBegin: historyClaims(),
+    order: ++lastOrder,
   });
   markEditsSavingOnPage();
   const done = () => {

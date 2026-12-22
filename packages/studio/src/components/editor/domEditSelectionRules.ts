@@ -79,6 +79,10 @@ export interface SelectionLookupTarget {
   sourceFile?: string;
 }
 
+/** Finds only the element itself: a class and index would name its neighbour once it is deleted. */
+export const onlyThisElement = <T extends SelectionLookupTarget>(selection: T): T =>
+  selection.hfId || selection.id ? { ...selection, selector: undefined } : selection;
+
 /** The selectors tried in order, each with the index of its match among those from `sourceFile`. */
 export function selectionLookups(
   selection: SelectionLookupTarget,

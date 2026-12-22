@@ -8,6 +8,7 @@ import { PRESS_WAIT_MAX_MS } from "./previewGestureStarts";
 import { isPreviewChanging, whileScriptWrites } from "../../player/previewReloading";
 import { __resetForTests } from "../../utils/canvasNudgeGate";
 import {
+  beginStudioPendingEdit,
   cancelNewestStudioWaitingPress,
   flushStudioPendingEdits,
   trackedStudioEdit,
@@ -15,7 +16,8 @@ import {
 import { CANVAS_NUDGE_COMMIT_DEBOUNCE_MS } from "./domEditNudge";
 import type { WaitingPressState } from "./domEditOverlayGestures";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
-import type { OverChannel, Shown } from "./previewGestureStartRead";
+import { UNANSWERED, type OverChannel, type Shown } from "./previewGestureStartRead";
+import { usePlayerStore } from "../../player/store/playerStore";
 import { useDomEditNudge } from "./useDomEditNudge";
 
 const { askShownGestureStarts, preview } = vi.hoisted(() => ({
@@ -639,7 +641,7 @@ describe("arrow keys that wait for a running save", () => {
   // fails without the fix: the time in the drag counted, so nothing waited for the drag's own save.
   it("wait for the save of a drag that took longer than a save may", async () => {
     const pressing: { current: WaitingPressState | null } = { current: null };
-    heldReads();
+    const answer = heldReads();
     const commit = vi.fn(async () => {});
     const land = runningSave();
     mount({ commit, selection: dot, pressing });
@@ -653,6 +655,95 @@ describe("arrow keys that wait for a running save", () => {
     expect(isPreviewChanging()).toBe(true);
     expect(askShownGestureStarts).not.toHaveBeenCalled();
     await landDrag();
+    await frames();
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+  });
+
+  // fails without the fix: the element's class and index named its neighbour, which moved instead.
+  it("move nothing once their element is deleted", async () => {
+    preview.sealed = false;
+    const iframe = document.body.appendChild(document.createElement("iframe"));
+    const page = iframe.contentDocument!;
+    page.body.innerHTML =
+      '<div class="card" data-hf-id="hf-1"></div><div class="card" data-hf-id="hf-2"></div>';
+    const card = page.querySelector<HTMLElement>(".card")!;
+    const selection = {
+      ...makeSelection("Card", card),
+      id: undefined,
+      hfId: "hf-1",
+      selector: ".card",
+      selectorIndex: 0,
+      handle: "",
+    };
+    const { commit, finish } = await waiting({ selection, iframe });
+    card.remove();
+    await finish();
+    preview.sealed = true;
+    iframe.remove();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the move was saved into the project opened meanwhile.
+  it("are dropped when another project is opened", async () => {
+    usePlayerStore.setState({ timelineProjectId: "a" });
+    const { commit, finish } = await waiting();
+    usePlayerStore.setState({ timelineProjectId: "b" });
+    await finish();
+    usePlayerStore.setState({ timelineProjectId: null });
+    expect(commit).not.toHaveBeenCalled();
+    expect(askShownGestureStarts).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: a hidden tab draws no frames, so an export waited until it was shown again.
+  it("land in a hidden tab, so an export goes on", async () => {
+    const noFrames = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(0);
+    const commit = vi.fn(async () => {});
+    const answer = heldReads();
+    const land = runningSave();
+    mount({ commit, selection: dot });
+    act(() => arrowRight());
+    const drained = flushStudioPendingEdits();
+    await land();
+    await frames(1000);
+    noFrames.mockRestore();
+    expect(askShownGestureStarts).toHaveBeenCalledOnce();
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+    await expect(drained).resolves.toMatchObject({ status: "clean" });
+  });
+
+  // fails without the fix: Undo took the keys back and left the move made after them.
+  it("are not what Undo takes back when a newer move is still saving", async () => {
+    const { commit, finish } = await waiting();
+    const newer = beginStudioPendingEdit(() => () => {});
+    expect(cancelNewestStudioWaitingPress()).toBe(false);
+    act(() => arrowRight());
+    expect(cancelNewestStudioWaitingPress(), "a key pressed after it is newer").toBe(true);
+    newer.settle();
+    await finish();
+    expect(commit).not.toHaveBeenCalled();
+  });
+
+  // fails without the fix: the first read's silence was reported although the move then landed.
+  it("say nothing when the frame answers only the second time", async () => {
+    const onBlocked = vi.fn();
+    const commit = vi.fn(async () => {});
+    const answer = heldReads();
+    let noAnswer = (_: unknown) => {};
+    askShownGestureStarts.mockImplementationOnce(() => new Promise((r) => (noAnswer = r)));
+    mount({ commit, selection: dot, onBlocked });
+    act(() => arrowRight());
+    const land = runningSave();
+    await act(async () => noAnswer(UNANSWERED));
+    await land();
+    await frames();
+    await answer(0);
+    await frames(CANVAS_NUDGE_COMMIT_DEBOUNCE_MS);
+    expect(commit).toHaveBeenCalledExactlyOnceWith(...movedBy(1));
+    expect(onBlocked).not.toHaveBeenCalled();
   });
 
   // fails without the fix: a read begun before the save made them droppable.
