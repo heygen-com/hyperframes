@@ -26,12 +26,12 @@ function windowsShellArg(text: string): string | null {
   return `"${text.replace(TRAILING_BACKSLASHES, "$&$&")}"`;
 }
 
-/** `path` as shellArg writes it, with `./` before a leading dash so no command takes it for an option. */
 export function pathArg(path: string, platform?: NodeJS.Platform): string | null {
-  return shellArg(path.startsWith("-") ? `./${path}` : path, platform);
+  const neverAnOption = path.startsWith("-") ? `./${path}` : path;
+  return shellArg(neverAnOption, platform);
 }
 
-/** A name or id as one word of a pasteable command, or `placeholder` when it cannot be typed or reads as an option. */
 export function wordArg(text: string, placeholder: string, platform?: NodeJS.Platform): string {
-  return (text.startsWith("-") ? null : shellArg(text, platform)) ?? placeholder;
+  const readsAsOption = text.startsWith("-");
+  return (readsAsOption ? null : shellArg(text, platform)) ?? placeholder;
 }
