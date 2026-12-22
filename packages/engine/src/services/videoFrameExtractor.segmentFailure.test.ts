@@ -61,7 +61,10 @@ describe.skipIf(process.platform === "win32")("a failed segment of a split range
       const failed = expect(range).rejects.toThrow(/could not be decoded/);
       // Its second try waits until it is alone.
       await vi.waitFor(
-        () => expect(readFileSync(join(run, "alive"), "utf8").trim().split("\n")).toHaveLength(2),
+        () =>
+          expect(
+            readFileSync(join(run, "alive"), "utf8").trim().split("\n").length,
+          ).toBeGreaterThanOrEqual(2),
         { timeout: 10_000 },
       );
       writeFileSync(join(run, "release"), "");

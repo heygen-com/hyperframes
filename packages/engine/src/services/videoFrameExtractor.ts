@@ -1152,6 +1152,42 @@ function aloneInExtraction<T>(task: () => Promise<T>, signal?: AbortSignal): Pro
     }
   }, signal);
 }
+const exitedFailing = (result: RunFfmpegResult): boolean =>
+  result.terminationReason === "exit" &&
+  !result.success &&
+  !result.failureReason &&
+  !DISK_FULL.test(result.stderr);
+
+interface ExtractionRun {
+  gate: typeof inExtractionSlot;
+  readsAgain: boolean;
+  signal?: AbortSignal;
+  onProgress?: ExtractionOptions["onProgress"];
+}
+
+/** Short of memory, ffmpeg fails on a healthy file in many ways, so a failed run gets one try with the least of it. */
+async function runOnceMoreAlone(
+  { gate, readsAgain, signal, onProgress }: ExtractionRun,
+  run: (
+    alone: boolean,
+    onStderr: ReturnType<typeof framesWrittenReader>,
+  ) => Promise<RunFfmpegResult>,
+): Promise<RunFfmpegResult> {
+  let written = 0;
+  const counted: ExtractionOptions["onProgress"] =
+    onProgress &&
+    ((progress) => {
+      written += progress.done ?? 0;
+      onProgress(progress);
+    });
+  const first = await gate(() => run(false, framesWrittenReader(counted)), signal);
+  if (!readsAgain || !exitedFailing(first) || SEEK_INDEX_MISSING.test(first.stderr)) return first;
+  return aloneInExtraction(() => {
+    onProgress?.({ planned: written });
+    return run(true, framesWrittenReader(onProgress));
+  }, signal);
+}
+
 function withThreadShareOfPlannedRuns(alone: boolean, args: string[]): string[] {
   const runsSharingTheCpus = Math.min(EXTRACTION_SLOTS, Math.max(1, extractionRunsPlanned));
   if (runsSharingTheCpus === 1 && !alone) return args;
@@ -1176,7 +1212,7 @@ interface SegmentedExtraction {
   sourceFps: number;
   segments: readonly FrameRange[];
   gate: typeof inExtractionSlot;
-  alone: boolean;
+  readsAgain: boolean;
   runOptions: { signal?: AbortSignal; timeout: number };
   onProgress?: ExtractionOptions["onProgress"];
 }
@@ -1212,8 +1248,7 @@ function splitFrameRanges(
 }
 
 async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmpegResult> {
-  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments, gate } =
-    job;
+  const { decodeArgs, filterAndEncodeArgs, videoPath, startTime, fps, sourceFps, segments } = job;
   const segmentCount = segments.length;
   // One failed segment fails the range, so stop the others instead of finishing them.
   const failed = new AbortController();
@@ -1227,10 +1262,10 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
       const index = next++;
       const { firstFrame, frames } = segments[index]!;
       const seek = startTime + firstFrame / fps;
-      const result = await gate(async () => {
+      const result = await runOnceMoreAlone({ ...job, signal }, async (alone, onStderr) => {
         const start = await decodableStartUnlessAborted(videoPath, seek, signal);
         return runFfmpeg(
-          withThreadShareOfPlannedRuns(job.alone, [
+          withThreadShareOfPlannedRuns(alone, [
             ...decodeArgs,
             "-noaccurate_seek",
             "-ss",
@@ -1249,16 +1284,16 @@ async function runSegmentedExtraction(job: SegmentedExtraction): Promise<RunFfmp
           {
             ...job.runOptions,
             signal,
-            onStderr: framesWrittenReader(job.onProgress),
+            onStderr,
             timeout: stallTimeoutMs(job.runOptions.timeout, start.leadInSeconds, sourceFps),
           },
         );
-      }, signal);
+      });
       results[index] = result;
       if (!result.success) failed.abort();
     }
   };
-  const workers = job.alone ? 1 : Math.min(segmentCount, EXTRACTION_SLOTS);
+  const workers = Math.min(segmentCount, EXTRACTION_SLOTS);
   await whileExtractionRunsArePlanned(Math.max(0, workers - 1), () =>
     Promise.all(Array.from({ length: workers }, worker)),
   ).catch((error) => {
@@ -1678,7 +1713,6 @@ async function extractVideoFramesRangeUnredacted(
   const totalFrames = metadata.isVFR ? windowFrames : Math.min(windowFrames, framesBeforeSourceEnd);
   // A `-t` window ends at the nearest slot; segments read a frame past and keep exactly their own.
   // A decimal rate counts zero frames here and keeps the `-t` window.
-  const noGate: typeof inExtractionSlot = (task) => task();
   let framesReported = 0;
   const onProgress: ExtractionOptions["onProgress"] =
     options.onProgress &&
@@ -1686,11 +1720,8 @@ async function extractVideoFramesRangeUnredacted(
       framesReported += progress.done ?? 0;
       options.onProgress?.(progress);
     });
-  const planFailedRunsFramesAgain = () => {
-    options.onProgress?.({ planned: framesReported });
-    framesReported = 0;
-  };
-  const extract = (hwaccel: string[], alone = false) =>
+  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
+  const extract = (hwaccel: string[], readsAgain: boolean) =>
     sampleAtOutputFps && (options.frameRanges || totalFrames > 0)
       ? runSegmentedExtraction({
           decodeArgs: [...hwaccel, ...decodeArgs],
@@ -1703,8 +1734,8 @@ async function extractVideoFramesRangeUnredacted(
           startTime,
           fps,
           sourceFps: metadata.fps,
-          gate: alone ? noGate : options.tailProbe ? inTailProbeSlot : inExtractionSlot,
-          alone,
+          gate: options.tailProbe && isHttpUrl(videoPath) ? inTailProbeSlot : inExtractionSlot,
+          readsAgain,
           segments: splitFrameRanges(
             options.frameRanges ?? [{ firstFrame: 0, frames: totalFrames }],
             segmentFrames,
@@ -1713,51 +1744,43 @@ async function extractVideoFramesRangeUnredacted(
           runOptions,
           onProgress,
         })
-      : (alone ? noGate : inExtractionSlot)(async () => {
-          const start = options.finalFrameOnly
-            ? { from: startTime, leadInSeconds: startTime }
-            : await decodableStartUnlessAborted(videoPath, startTime, signal);
-          return runFfmpeg(
-            withThreadShareOfPlannedRuns(alone, [
-              ...hwaccel,
-              ...args,
-              ...inputFrom(start.from),
-              ...filterArgsFor(startTime, start.from),
-              ...encodeArgs,
-            ]),
-            {
-              ...runOptions,
-              onStderr: framesWrittenReader(onProgress),
-              timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
-            },
-          );
-        }, signal);
+      : runOnceMoreAlone(
+          { gate: inExtractionSlot, readsAgain, signal, onProgress },
+          async (alone, onStderr) => {
+            const start = options.finalFrameOnly
+              ? { from: startTime, leadInSeconds: startTime }
+              : await decodableStartUnlessAborted(videoPath, startTime, signal);
+            return runFfmpeg(
+              withThreadShareOfPlannedRuns(alone, [
+                ...hwaccel,
+                ...args,
+                ...inputFrom(start.from),
+                ...filterArgsFor(startTime, start.from),
+                ...encodeArgs,
+              ]),
+              {
+                ...runOptions,
+                onStderr,
+                timeout: stallTimeoutMs(ffmpegProcessTimeout, start.leadInSeconds, metadata.fps),
+              },
+            );
+          },
+        );
   options.onProgress?.({
     planned: options.frameRanges
       ? options.frameRanges.reduce((sum, range) => sum + range.frames, 0)
       : totalFrames,
   });
-  let processResult = await extract(optionalHwaccel ? ["-hwaccel", optionalHwaccel] : []);
-  const ffmpegExitedFailing = () =>
-    processResult.terminationReason === "exit" &&
-    !processResult.success &&
-    !processResult.failureReason &&
-    !DISK_FULL.test(processResult.stderr);
-  const hwaccelWasOptional = optionalHwaccel !== null && !keepsHdrForChrome;
-  if (ffmpegExitedFailing() && hwaccelWasOptional) {
-    planFailedRunsFramesAgain();
-    processResult = await extract([]);
-  }
-  // Short of memory, ffmpeg fails on a sound file in many ways, so any failure gets one try with the least of it.
   // A tail probe that fails is answered by a full read already.
-  if (ffmpegExitedFailing() && !options.tailProbe && !SEEK_INDEX_MISSING.test(processResult.stderr))
-    processResult = await aloneInExtraction(() => {
-      planFailedRunsFramesAgain();
-      return extract(
-        keepsHdrForChrome && optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
-        true,
-      );
-    }, signal);
+  const readsAgain = !options.tailProbe;
+  let processResult = await extract(
+    optionalHwaccel ? ["-hwaccel", optionalHwaccel] : [],
+    readsAgain && !hwaccelWasOptional,
+  );
+  if (exitedFailing(processResult) && hwaccelWasOptional) {
+    options.onProgress?.({ planned: framesReported });
+    processResult = await extract([], readsAgain);
+  }
   // The same failed seek exits 0 or not depending on the frame encoder, so match ffmpeg's message.
   if (
     processResult.terminationReason === "exit" &&
@@ -3081,7 +3104,7 @@ export async function extractAllVideoFrames(
         {
           ...scopedExtractionOptions(work),
           frameRanges: [{ firstFrame: firstTailFrame, frames: tailFrames }],
-          tailProbe: isHttpUrl(work.videoPath),
+          tailProbe: true,
         },
         signal,
         config,

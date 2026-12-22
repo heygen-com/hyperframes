@@ -45,6 +45,13 @@ describe.skipIf(process.platform === "win32")(
           'echo run >> "$HF_TEST_SHIM_DIR/runs"',
           'case "$*" in *broken*) exit 1 ;; esac',
           `case "$*" in *held*) until [ -f "$HF_TEST_SHIM_DIR/release" ] || [ ! -d "$HF_TEST_SHIM_DIR" ]; do sleep 0.02; done; exec "${getFfmpegBinary()}" "$@" ;; esac`,
+          // Of the long clip, only the piece that starts at frame 121 needs to be alone.
+          'case "$*" in *long.mp4*)',
+          '  at="${*#*-start_number }"; at="${at%% *}"',
+          '  case " $* " in *" -threads 1 "*) how=alone ;; *) how=beside ;; esac',
+          '  echo "$at $how" >> "$HF_TEST_SHIM_DIR/pieces"',
+          '  [ "$at $how" = "121 beside" ] && exit 244',
+          `  exec "${getFfmpegBinary()}" "$@" ;; esac`,
           `case " $* " in *" -threads 1 "*) ;; *late.mp4*) "${getFfmpegBinary()}" "$@"; exit 244 ;; esac`,
           'case " $* " in *" -threads 1 "*) ;; *) echo "Error while filtering: Cannot allocate memory" >&2; exit 244 ;; esac',
           'mkdir "$HF_TEST_SHIM_DIR/busy" 2>/dev/null || { echo beside >> "$HF_TEST_SHIM_DIR/runs"; exit 244; }',
@@ -78,6 +85,25 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(read.map((frames) => frames.totalFrames)).toEqual(ids.map(() => 40));
       expect(runsOf(run)).not.toContain("beside");
+    });
+
+    it("reads only the failed piece of a long clip alone", async () => {
+      const run = useShim("one-piece");
+      const long = join(dir, "long.mp4");
+      const made = await runFfmpeg([
+        ...["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=s=32x32:d=370:r=1"],
+        ...["-c:v", "libx264", "-preset", "ultrafast", "-g", "10", "-pix_fmt", "yuv420p", long],
+      ]);
+      expect(made.success, made.stderr).toBe(true);
+      const read = await extractVideoFramesRange(long, "long", 0, 360, { fps: 1, outputDir: run });
+      expect(read.totalFrames).toBe(360);
+      const pieces = readFileSync(join(run, "pieces"), "utf8").trim().split("\n");
+      expect(pieces.filter((piece) => /^\d/.test(piece)).sort()).toEqual([
+        "1 beside",
+        "121 alone",
+        "121 beside",
+        "241 beside",
+      ]);
     });
 
     it("gives up on a file that fails alone too, after that one try", async () => {
