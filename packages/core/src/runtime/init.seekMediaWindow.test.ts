@@ -700,20 +700,26 @@ it("on Safari a track's next clip takes a place once the film no longer plays to
 });
 
 it("on Safari a clip that comes on screen without its data stops the ones still loading", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
   const { at, loading, paint } = safariFilm([0, 1, 1.5]);
   paint(0);
-  await vi.waitFor(() => expect(loading(1)).toEqual([true, true]));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(loading(1)).toEqual([true, true]);
   expect(loading(1.5)).toEqual([true, false]);
   void window.__player!.seek(1.2);
-  await vi.waitFor(() => expect(loading(1.5)).toEqual([false, false]));
+  await vi.advanceTimersByTimeAsync(STOP_AFTER_MS);
+  expect(loading(1.5)).toEqual([false, false]);
   expect(loading(1)).toEqual([true, true]);
   for (const clip of at(1)) clip.finishLoad();
   for (const clip of [...at(0), ...at(1)]) clip.land();
-  await vi.waitFor(() => {
+  for (let frame = 0; frame < 3; frame++) {
+    await vi.advanceTimersByTimeAsync(300);
     paint(0);
     paint(1);
-    expect(loading(1.5)).toEqual([true, true]);
-  });
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(loading(1.5)).toEqual([true, true]);
 });
 
 const short = (start: number, track = "") =>

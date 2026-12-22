@@ -3730,7 +3730,7 @@ export function initSandboxRuntimeModular(): void {
       // A jump that waits still shows the picture of the clip it leaves.
       if (visibleForLoad(el, time, visibleAt) || hasVisibleVideoPicture(el)) continue;
       preloadNearPlayhead(el, false, false, time, false);
-      addWaitingForSlot(el);
+      if (mediaNearPlayhead.get(el) === false) addWaitingForSlot(el);
     }
   };
   let awaitQueued = false;
@@ -3742,7 +3742,8 @@ export function initSandboxRuntimeModular(): void {
       if (state.tornDown) return;
       wallClearTimeout(pictureTimer);
       pictureTimer = undefined;
-      awaitsPicture();
+      // The clip that others stopped for may be gone.
+      if (!awaitsPicture()) fillPrefetchSlots();
     });
   };
   const hasVisibleVideoPicture = (el: HTMLMediaElement): boolean =>
