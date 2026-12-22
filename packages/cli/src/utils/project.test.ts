@@ -77,6 +77,8 @@ describe("resolveProjectOrThrow", () => {
         "index.html is empty: " + join(dir, "index.html"),
       );
       expect(resolveProjectOrThrow(dir, { allowEmptyIndex: true }).dir).toBe(dir);
+      expect(resolveProjectOrThrow(dir, { entry: "scene.html" }).dir).toBe(dir);
+      expect(() => resolveProjectOrThrow(dir, { entry: "./index.html" })).toThrowError(/is empty/);
       expect(resolveProjectOrThrow(dir, { requireIndex: false }).dir).toBe(dir);
     } finally {
       rmSync(dir, { recursive: true, force: true });

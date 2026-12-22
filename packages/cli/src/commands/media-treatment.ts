@@ -700,7 +700,7 @@ function fileDeclaringSelector(projectDir: string, selector: string): string {
 function resolveMutationFile(args: MediaTreatmentCommandArgs, selector: string | undefined) {
   const file = readOptionalString(args.file);
   const project = resolveProject(readOptionalString(args.project), {
-    allowEmptyIndex: file !== undefined,
+    entry: file,
   });
   const fileArg = file ?? (selector ? fileDeclaringSelector(project.dir, selector) : "index.html");
   const filePath = resolve(project.dir, fileArg);

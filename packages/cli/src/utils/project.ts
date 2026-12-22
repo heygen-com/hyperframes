@@ -14,6 +14,7 @@ export interface ProjectDir {
 export interface ResolveProjectOptions {
   requireIndex?: boolean;
   allowEmptyIndex?: boolean;
+  entry?: string;
   searchParents?: boolean;
 }
 
@@ -69,11 +70,18 @@ export function resolveProjectOrThrow(
       "Run npx hyperframes init to create a new composition.",
     );
   }
-  if (options.requireIndex !== false && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
+  const readsIndex =
+    options.entry === undefined
+      ? options.requireIndex !== false
+      : resolve(dir, options.entry) === indexPath;
+  if (readsIndex && !options.allowEmptyIndex && isEmptyFile(indexPath)) {
+    const at = dir === process.cwd() ? "" : ` --dir "${dir}"`;
     throw new InvalidProjectError(
       "index.html is empty: " + indexPath,
       "There is no composition in it to read.",
-      "Write the composition into it. For an earlier version, find the change that emptied it with npx hyperframes history, then run npx hyperframes history undo <its id>.",
+      "Write the composition into it. If this project has a recorded history, " +
+        `npx hyperframes history${at} lists the change that emptied it, and ` +
+        `npx hyperframes history undo <its id>${at} takes it back.`,
     );
   }
 
@@ -81,7 +89,10 @@ export function resolveProjectOrThrow(
 }
 
 function isEmptyFile(file: string): boolean {
-  return statSync(file).isFile() && readFileSync(file, "utf8").trim() === "";
+  return (
+    statSync(file, { throwIfNoEntry: false })?.isFile() === true &&
+    readFileSync(file, "utf8").trim() === ""
+  );
 }
 
 export function resolveProject(
