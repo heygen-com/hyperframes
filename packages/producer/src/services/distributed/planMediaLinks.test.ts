@@ -143,7 +143,8 @@ describe("project media in a v2 plan", () => {
       await putBlob(blob);
       if (blob.sizeBytes === CLIP.length) editInPlace(join(projectDir, "media/clip.mp4"));
     };
-    await expect(planV2WithPublisher(projectDir, CONFIG, publisher)).rejects.toMatchObject({
+    const refused = await planV2WithPublisher(projectDir, CONFIG, publisher).catch((e) => e);
+    expect(refused).toMatchObject({
       code: "SOURCE_FILE_CHANGED",
       retryable: false,
       message: "source file changed during the render: media/clip.mp4",
