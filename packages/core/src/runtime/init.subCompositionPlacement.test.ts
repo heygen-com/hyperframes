@@ -1,5 +1,5 @@
 import gsap from "gsap";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { mediaElementTime } from "./mediaClock";
 import { initSandboxRuntimeModular } from "./init";
 import type { RuntimeTimelineLike } from "./types";
@@ -58,6 +58,39 @@ describe("runtime sub-composition placement", () => {
     window.__player?.seek(4.5);
     expect(shownX()).toBe(25);
   });
+
+  // fails without the fix: the metadata's root lookup unpaused the scene, which put it at the film's second.
+  it.each([
+    ["an in-point", 'data-playback-start="4"', 3, 5],
+    ["a rate", 'data-playback-rate="2"', 4, 4],
+    ["a rate GSAP rounds", 'data-playback-rate="1.5"', 2.7, 1.05],
+  ])(
+    "keeps a scene with %s at its own second when a video reports its length",
+    (_, cut, at, own) => {
+      vi.useFakeTimers();
+      onTestFinished(() => void vi.useRealTimers());
+      document.body.innerHTML =
+        `<div data-composition-id="main" data-root="true" data-duration="8">` +
+        `<div id="host" class="clip" data-composition-id="scene" data-start="2" data-duration="4" ${cut}>` +
+        `<div id="s"></div><video id="v" data-start="0" data-duration="4"></video></div></div>`;
+      const scene = gsap
+        .timeline({ paused: true })
+        .to("#s", { x: 80, duration: 8, ease: "none" }, 0);
+      const root = gsap.timeline({ paused: true });
+      window.__timelines = { main: root, scene } as unknown as Record<string, RuntimeTimelineLike>;
+      initSandboxRuntimeModular();
+      window.__player?.seek(at);
+      expect(shownX()).toBeCloseTo(own * 10);
+
+      const video = document.querySelector("video")!;
+      stubDuration(video, 4);
+      video.dispatchEvent(new Event("loadedmetadata"));
+      vi.advanceTimersByTime(1000);
+
+      expect(shownX()).toBeCloseTo(own * 10);
+      expect(scene.paused()).toBe(true);
+    },
+  );
 
   // fails without the fix: a scene's script re-run left the root at 0 after the rebind nested the new timeline.
   it("keeps the playhead when a scene's script re-runs and the rebind nests its new timeline", () => {

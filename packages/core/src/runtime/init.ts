@@ -1767,6 +1767,19 @@ export function initSandboxRuntimeModular(): void {
     }
   };
 
+  /** Paused where the transport last put it; GSAP rounds the second it was given. */
+  const restsWhereTransportPutIt = (timeline: RuntimeTimelineLike): boolean => {
+    const at = sceneRestingAt(timeline);
+    if (at === undefined) return false;
+    try {
+      return (
+        (timeline.paused as () => unknown)() === true &&
+        Math.abs(Number(timeline.totalTime?.()) - at) < 1e-4
+      );
+    } catch {
+      return false;
+    }
+  };
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
     // DX fallback (#6): when the root timeline cannot be resolved by id but
@@ -1841,11 +1854,12 @@ export function initSandboxRuntimeModular(): void {
     const followHostStart = (
       root: RuntimeTimelineLike,
       candidate: { compositionId: string; timeline: RuntimeTimelineLike },
-    ): void => {
+    ): boolean => {
       const placed = placedIn(root, candidate);
-      if (!placed || atHostStart(placed, candidate)) return;
+      if (!placed || atHostStart(placed, candidate)) return false;
       // GSAP takes a child out of its parent before adding it; the rebind's unpause aligns it to the root.
       nestAtHostStart(root, candidate);
+      return true;
     };
     const createCompositeTimelineFromCandidates = (
       candidates: Array<{
@@ -1919,19 +1933,20 @@ export function initSandboxRuntimeModular(): void {
         timeline: RuntimeTimelineLike;
         durationSeconds: number;
       }>,
-    ): { addedIds: string[]; nested: typeof candidates } => {
+    ): { addedIds: string[]; toDraw: typeof candidates } => {
       const rootWithChildren = rootTimeline as RuntimeTimelineLike & {
         getChildren?: (...args: unknown[]) => unknown[];
       };
-      const none = { addedIds: [], nested: [] };
+      const none = { addedIds: [], toDraw: [] };
       if (typeof rootWithChildren.getChildren !== "function") return none;
       try {
         const existingChildren = rootWithChildren.getChildren(true, true, true) ?? [];
         if (!Array.isArray(existingChildren)) return none;
         const addedIds: string[] = [];
+        const movedIds: string[] = [];
         for (const candidate of candidates) {
           if (existingChildren.includes(gsapTimelineOf(candidate.timeline))) {
-            followHostStart(rootTimeline, candidate);
+            if (followHostStart(rootTimeline, candidate)) movedIds.push(candidate.compositionId);
             continue;
           }
           try {
@@ -1942,7 +1957,15 @@ export function initSandboxRuntimeModular(): void {
             swallow("runtime.init.site4", err);
           }
         }
-        return { addedIds, nested: nestedCandidates(rootTimeline, candidates) };
+        // GSAP moves a child it unpauses to the root's second, without its host's in-point and rate, so one the
+        // transport already put at its own second stays as it is.
+        const toDraw = nestedCandidates(rootTimeline, candidates).filter(
+          ({ compositionId, timeline }) =>
+            addedIds.includes(compositionId) ||
+            movedIds.includes(compositionId) ||
+            !restsWhereTransportPutIt(timeline),
+        );
+        return { addedIds, toDraw };
       } catch {
         return none;
       }
@@ -2012,9 +2035,9 @@ export function initSandboxRuntimeModular(): void {
       const nesting =
         rootChildCandidates.length > 0
           ? addMissingChildCandidatesToRootTimeline(rootTimeline, rootChildCandidates)
-          : { addedIds: [], nested: [] };
+          : { addedIds: [], toDraw: [] };
       const autoNestedChildren = nesting.addedIds;
-      ensureChildCandidatesActive(nesting.nested);
+      ensureChildCandidatesActive(nesting.toDraw);
       // Mark children as bound so the polling loop stops re-resolving
       if (
         rootChildCandidates.length > 0 ||
