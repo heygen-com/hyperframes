@@ -36,7 +36,14 @@ export function mediaRevisionOf(
   revisions: Readonly<Record<string, number>>,
   mediaPath: string,
 ): number {
-  return (revisions[EVERY_MEDIA_FILE] ?? 0) + (revisions[revisionKey(mediaPath)] ?? 0);
+  let path = revisionKey(mediaPath);
+  let revision = (revisions[EVERY_MEDIA_FILE] ?? 0) + (revisions[path] ?? 0);
+  // macOS and Windows report a folder moved into the project once, by the folder's own path.
+  while (path.includes("/")) {
+    path = path.slice(0, path.lastIndexOf("/"));
+    revision += revisions[path] ?? 0;
+  }
+  return revision;
 }
 
 export function createThumbnailSlice(set: StoreApi<ThumbnailSlice>["setState"]): ThumbnailSlice {

@@ -31,6 +31,9 @@ type PreviewPersistence = Pick<
   "drainPendingDomEditSaves" | "resetDomEditSaveQueueBreaker"
 >;
 
+/** A file being exported changes several times a second; its clips read it again once it has been quiet this long. */
+const MEDIA_SETTLE_MS = 1000;
+
 interface UseStudioExternalFileChangesOptions {
   projectId: string | null;
   activeCompPath: string | null;
@@ -65,6 +68,7 @@ export function useStudioExternalFileChanges({
   );
   useEffect(() => {
     const versions = new Map<string, string | null>();
+    const settling = new Map<string, ReturnType<typeof setTimeout>>();
     const stop = onExternalFileChange((payload) => {
       const path = readStudioFileChangePath(payload);
       const from = readFileChangeField(payload, "projectId");
@@ -73,10 +77,18 @@ export function useStudioExternalFileChanges({
       if (version && versions.get(path) === version) return;
       if (path === ".") versions.clear();
       else versions.set(path, version);
-      bumpThumbnailRevisions([path]);
+      clearTimeout(settling.get(path));
+      settling.set(
+        path,
+        setTimeout(() => {
+          settling.delete(path);
+          bumpThumbnailRevisions([path]);
+        }, MEDIA_SETTLE_MS),
+      );
     });
     return () => {
       stop();
+      settling.forEach(clearTimeout);
       bumpThumbnailRevisions(["."]);
     };
   }, [bumpThumbnailRevisions, projectId]);

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AudioWaveform } from "../player/components/AudioWaveform";
 import { ClipPeakMarks } from "../player/components/ClipPeakMarks";
 import { ImageThumbnail } from "../player/components/ImageThumbnail";
-import { measureClipSourcePeak } from "../player/components/clipPeakMap";
+import { loadPeakMap, measureClipSourcePeak } from "../player/components/clipPeakMap";
 import { createHappyDomRootHarness } from "../player/components/testRootHarness";
 import { VideoThumbnail } from "../player/components/VideoThumbnail";
 import { atMediaRevision } from "../player/lib/mediaRevision";
@@ -34,6 +34,7 @@ let songs = 0;
 
 beforeEach(() => {
   song = `song-${++songs}.mp3`;
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("ResizeObserver", MockResizeObserver);
   vi.stubGlobal("IntersectionObserver", undefined);
   vi.stubGlobal("fetch", fetched);
@@ -50,6 +51,7 @@ afterEach(() => {
   usePlayerStore.setState({ thumbnailRevisions: {} });
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 // Registered after the reset above, so each test's clips unmount before the cache is cleared.
@@ -105,9 +107,17 @@ const asked = () => ({
   sound: fetched.mock.calls.map(([url]) => url),
 });
 
+const pass = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
+
+/** A change on disk, and the quiet second after it. */
+const announce = async (payload: object) => {
+  await act(async () => announceExternalFileChange(payload));
+  await pass(1000);
+};
+
 const change = async (payload: object) => {
   vi.clearAllMocks();
-  await act(async () => announceExternalFileChange(payload));
+  await announce(payload);
   await act(async () => {});
 };
 
@@ -180,13 +190,13 @@ it("keeps the old pictures until the changed film's are ready, and drops them fo
         };
       }),
   );
-  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  await announce({ path: "assets/my clip.mp4" });
   expect(shown()).toBe(old);
   await act(async () => ready());
   expect(shown()).toBe(`${old}?revision=1`);
 
   vi.mocked(decodeVideoThumbnail).mockRejectedValue(new Error("half written"));
-  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  await announce({ path: "assets/my clip.mp4" });
   await act(async () => {});
   expect(shown()).toBe(`${api}/preview/assets/photo.png`);
 });
@@ -228,7 +238,7 @@ it("drops the old pictures for good when only the changed film's first picture c
   expect(shown()).toBe(`${api}/preview/assets/my%20clip.mp4?revision=1`);
 
   vi.mocked(decodeVideoThumbnail).mockImplementation(() => new Promise(() => {}));
-  await act(async () => announceExternalFileChange({ path: "assets/my clip.mp4" }));
+  await announce({ path: "assets/my clip.mp4" });
   expect(shown()).toBe(`${api}/preview/assets/photo.png`);
 });
 
@@ -237,4 +247,46 @@ it("measures the changed file's loudness for the gain dialog", async () => {
   const clip = { id: "a", tag: "audio", start: 0, duration: 1, track: 0, src: `assets/${song}` };
   await measureClipSourcePeak(clip, "p");
   expect(asked().sound).toEqual([`${api}/peaks/assets/${song}?revision=1`]);
+});
+
+it("reads a file that is being exported once, after its last write", async () => {
+  await mount();
+  vi.clearAllMocks();
+  for (let write = 0; write < 20; write++) {
+    await act(async () => announceExternalFileChange({ path: `assets/${song}` }));
+    await pass(300);
+  }
+  expect(asked().sound).toEqual([]);
+  await pass(700);
+  expect(asked().sound.sort()).toEqual([
+    `${api}/peaks/assets/${song}?revision=1`,
+    `${api}/waveform/assets/${song}?revision=1`,
+  ]);
+});
+
+it("ends the loudness read of an older version, whose reader gets the newest answer", async () => {
+  const url = `${api}/peaks/assets/${song}`;
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal("fetch", (asked: string, { signal }: { signal: AbortSignal }) => {
+    signals.push(signal);
+    if (asked.endsWith("=2")) return Promise.resolve(Response.json({ binSeconds: 1, bins: [0.9] }));
+    return new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(signal.reason)),
+    );
+  });
+  const older = loadPeakMap(`${url}?revision=1`);
+  const newest = loadPeakMap(`${url}?revision=2`);
+  expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+  expect(await older).toEqual({ binSeconds: 1, bins: [0.9] });
+  expect(await newest).toEqual(await older);
+});
+
+it("reads every file of a folder that was swapped as one change, and no file beside it", () => {
+  const { bumpThumbnailRevisions } = usePlayerStore.getState();
+  bumpThumbnailRevisions(["assets/Takes"]);
+  const { thumbnailRevisions } = usePlayerStore.getState();
+  const at = (file: string) => atMediaRevision(`${api}/preview/${file}`, thumbnailRevisions);
+  expect(at("assets/takes/day1/a.mp4")).toBe(`${api}/preview/assets/takes/day1/a.mp4?revision=1`);
+  expect(at("assets/takes2/a.mp4")).not.toContain("revision");
+  expect(at("assets/a.mp4")).not.toContain("revision");
 });

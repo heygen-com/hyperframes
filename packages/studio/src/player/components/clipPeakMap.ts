@@ -1,24 +1,32 @@
 import { buildProjectApiPath } from "../../utils/projectRouting";
 import { studioApiFetch } from "../../utils/studioApiFetch";
 import { resolvePreviewRelative } from "../../utils/previewRelativePath";
-import { atMediaRevision } from "../lib/mediaRevision";
+import { atMediaRevision, withoutRevision } from "../lib/mediaRevision";
 import { usePlayerStore } from "../store/playerStore";
 import type { TimelineElement } from "../store/timelineElement";
 import { clipSourcePeak, isPeakMap, type ClipSourceWindow, type PeakMap } from "./clipPeakRuns";
 import { authoredSrcPath, encodePreviewPath, resolveMediaPreviewUrl } from "./thumbnailUtils";
 
-const peakMapRequests = new Map<string, Promise<PeakMap | null>>();
+type PeakMapRequest = { url: string; stop: AbortController; answer: Promise<PeakMap | null> };
+const peakMapRequests = new Map<string, PeakMapRequest>();
 
-/** One fetch per peak-map URL per session; a failed or malformed answer reads as null. */
+/**
+ * One fetch per file, of its newest version; a failed or malformed answer reads as null. A newer
+ * version ends the older one's fetch, whose callers then get the newer answer.
+ */
 export function loadPeakMap(url: string): Promise<PeakMap | null> {
-  const pending = peakMapRequests.get(url);
-  if (pending) return pending;
-  const request = studioApiFetch(url)
+  const file = withoutRevision(url);
+  const latest = peakMapRequests.get(file);
+  if (latest?.url === url) return latest.answer;
+  const stop = new AbortController();
+  const answer = studioApiFetch(url, { signal: stop.signal })
     .then((res) => (res.ok ? res.json() : null))
     .then((body: unknown) => (isPeakMap(body) ? body : null))
-    .catch(() => null);
-  peakMapRequests.set(url, request);
-  return request;
+    .catch(() => null)
+    .then((map) => (stop.signal.aborted ? (peakMapRequests.get(file)?.answer ?? null) : map));
+  peakMapRequests.set(file, { url, stop, answer });
+  latest?.stop.abort();
+  return answer;
 }
 
 /** The studio-server `/peaks/*` URL for a clip's project media, or undefined for outside media. */
