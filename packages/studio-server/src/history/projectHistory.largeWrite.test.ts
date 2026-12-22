@@ -9,6 +9,7 @@ import {
   change,
   createHistoryHarness,
   statCacheOf,
+  untilDriveIsPast,
   you,
 } from "./__fixtures__/projectHistoryHarness";
 
@@ -31,19 +32,6 @@ function counted(onRead?: (total: number) => void) {
 
 const named = (history: ProjectHistory, path: string) =>
   history.peek(history.list().at(-1)?.id ?? START)?.[path];
-
-// History trusts a read the drive's own clock dates past the file's last write; wait for that, not for a time.
-async function untilDriveIsPast(projectDir: string, path: string) {
-  const clock = join(projectDir, ".hyperframes", "test-clock");
-  const { mtimeMs, ctimeMs } = statSync(join(projectDir, path));
-  await vi.waitFor(
-    () => {
-      writeFileSync(clock, String(Math.random()));
-      expect(statSync(clock).ctimeMs - Math.max(mtimeMs, ctimeMs)).toBeGreaterThanOrEqual(50);
-    },
-    { timeout: 5_000, interval: 10 },
-  );
-}
 
 it("the first undo in another process after a large file was rewritten does not read it again", async () => {
   const first = await project({ "index.html": "A", "take.mp4": Buffer.alloc(4 * MiB, 1) });
@@ -139,4 +127,33 @@ it("hands a proven read to the next process, and the read after the confirming d
     },
     { timeout: 10_000, interval: 50 },
   );
+});
+
+it("a confirming read that finds the same bytes makes the proven stat trusted, so the process after reads nothing", async () => {
+  const first = await project({ "take.mp4": Buffer.alloc(4 * MiB, 1) });
+  const video = Buffer.alloc(4 * MiB, 2);
+  first.write("take.mp4", video);
+  await untilDriveIsPast(first.projectDir, "take.mp4");
+  await first.history.checkpoint();
+  await first.history.close();
+  const statFile = statCacheOf(first.historyRoot);
+  const entryOf = () =>
+    (JSON.parse(readFileSync(statFile, "utf-8")) as Record<string, object>)["take.mp4"];
+  const proof = (entryOf() as { read?: string }).read;
+  expect(proof).toBeTruthy();
+
+  const reads = counted();
+  const second = await open(first.projectDir, first.historyRoot, { confirmAfterMs: 50, ...reads });
+  await vi.waitFor(() => expect(entryOf()).toEqual({ hash: sha(video), stat: proof }), {
+    timeout: 10_000,
+    interval: 20,
+  });
+  expect(reads.bytes()).toBe(video.length);
+  await second.close();
+
+  const third = counted();
+  const next = await open(first.projectDir, first.historyRoot, { confirmAfterMs: 50, ...third });
+  await next.checkpoint();
+  expect(named(next, "take.mp4")).toBe(sha(video));
+  expect(third.bytes()).toBe(0);
 });

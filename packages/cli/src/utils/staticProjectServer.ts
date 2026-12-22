@@ -420,6 +420,7 @@ export async function serveStaticProjectHtml(
   // committed hyperframes.json setting.
   autoProxyOverride?: boolean,
   proxyWindows: ReadonlyMap<string, CopyWindow> = new Map(),
+  startsCopiesItself = true,
 ): Promise<StaticProjectServer> {
   const roots = [projectDir, ...assetRoots];
   // Codec-map injection lives here (not per-caller) so all seven callers of
@@ -427,17 +428,18 @@ export async function serveStaticProjectHtml(
   // static for the lifetime of this server, not re-scanned per request.
   const autoProxy = resolveAutoProxy(projectDir, autoProxyOverride);
   const copies = new AbortController();
-  const servedHtml = autoProxy
-    ? await injectMediaCodecMap(
-        html,
-        projectDir,
-        [{ html }],
-        undefined,
-        true,
-        copies.signal,
-        findStageProxyBox(html),
-      )
-    : html;
+  const servedHtml =
+    autoProxy && startsCopiesItself
+      ? await injectMediaCodecMap(
+          html,
+          projectDir,
+          [{ html }],
+          undefined,
+          true,
+          copies.signal,
+          findStageProxyBox(html),
+        )
+      : html;
   const markedHtml = markForAnotherSite(servedHtml);
 
   let listeningPort = -1;

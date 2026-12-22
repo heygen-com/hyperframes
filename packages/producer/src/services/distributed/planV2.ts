@@ -31,6 +31,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperframes/core";
 import {
   createFrameLookupTable,
+  assertSourceEtag,
   type ExtractedFrames,
   mediaIdPathSegment,
   renameWithRetry,
@@ -62,6 +63,7 @@ import {
 } from "./planV2Publisher.js";
 import { PLAN_V2_INTEGRITY_UNRECOVERABLE, PlanV2IntegrityError } from "./planV2Errors.js";
 import { planV2BlobPath } from "./planV2Layout.js";
+import { isLinkedMediaPath, LinkedMedia, placePlanMedia } from "./planMediaLinks.js";
 import { chunkAudioSliceTarget } from "./chunkAudio.js";
 import { resolveRenderFpsConfig } from "../fileServer.js";
 import {
@@ -182,10 +184,11 @@ export interface PlanV2MaterializationResult {
   readonly audioPath: string | null;
 }
 
-export type PlanV2RemoteSources = Readonly<Record<string, string>>;
+export type PlanV2RemoteSource = string | { readonly url: string; readonly etag?: string };
+export type PlanV2RemoteSources = Readonly<Record<string, PlanV2RemoteSource>>;
 
 export interface PlanV2MaterializeOptions {
-  /** Deferred video sources the chunk reads by URL; the caller vouches for their bytes. */
+  /** Deferred video sources the chunk reads by URL: the caller vouches for their bytes, or gives the ETag they must have. */
   readonly remoteSources?: PlanV2RemoteSources;
 }
 
@@ -634,13 +637,13 @@ function buildPlanV2Publication(
     });
   }
   const storedBlobs = new Map<string, Omit<PlanV2PublishBlob, "sourcePath">>();
-  for (const remote of readPlanRemoteFiles(executionPlanDir)) {
+  for (const { linkedUse, ...remote } of readPlanRemoteFiles(executionPlanDir)) {
     const { sha256, sizeBytes } = remote;
+    const targets = artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio);
+    const hasNoCopyToShip = linkedUse !== undefined;
+    if (hasNoCopyToShip && targets.chunks === "all") continue;
     if (!blobs.has(sha256)) storedBlobs.set(sha256, { sha256, sizeBytes });
-    artifacts.push({
-      ...remote,
-      ...artifactTargets(remote.path, videoDependencyPlan.dependencies, chunkAudio),
-    });
+    artifacts.push({ ...remote, ...targets });
   }
 
   const base: Omit<PlanV2Manifest, "planHash"> = {
@@ -720,7 +723,11 @@ export async function publishPlanV2FromExecutionPlan(
 async function publishExecutionPlan(
   executionPlanDir: string,
   publisher: PlanV2ArtifactPublisher,
-  { digests, log = defaultLogger }: { digests?: PlanFileDigests; log?: ProducerLogger },
+  {
+    digests,
+    log = defaultLogger,
+    linkedMedia,
+  }: { digests?: PlanFileDigests; log?: ProducerLogger; linkedMedia?: LinkedMedia },
 ): Promise<PlanV2Manifest> {
   try {
     let stageStarted = Date.now();
@@ -735,6 +742,7 @@ async function publishExecutionPlan(
       ...publication.storedBlobs.map((blob) => () => publisher.referenceStoredBlob!(blob)),
     ]);
     logPlanStage(log, "upload", stageStarted);
+    linkedMedia?.assertUnchanged();
     stageStarted = Date.now();
     await publisher.commitManifest(canonicalJsonStringify(publication.manifest));
     logPlanStage(log, "manifest", stageStarted);
@@ -775,10 +783,12 @@ export async function planV2WithPublisher(
 ): Promise<PlanV2Manifest> {
   const stagingRoot = createStagingDir(options.stagingParentDir ?? tmpdir(), ".execution-plan-");
   const digests: PlanFileDigests = new Map();
+  const linkedMedia = new LinkedMedia();
   try {
     const planned = await buildLocalExecutionPlan(projectDir, config, stagingRoot, {
       executionPlanSizeLimitBytes: Number.MAX_SAFE_INTEGER,
       deferVideoExtraction: true,
+      linkedMedia,
       remoteFiles: options.remoteFiles,
       digests,
       // artifactTargets ships every compiled/ file to all chunks, so each is in the manifest.
@@ -797,23 +807,27 @@ export async function planV2WithPublisher(
       strictVariablesChecked: planned.strictVariablesChecked,
       outputDimensionsChecked: planned.outputDimensionsChecked,
     });
-    return await publishExecutionPlan(stagingRoot, publisher, { digests, log: config.logger });
+    return await publishExecutionPlan(stagingRoot, publisher, {
+      digests,
+      log: config.logger,
+      linkedMedia,
+    });
   } catch (error) {
     try {
       await publisher.abort();
     } catch {
       // Preserve the planning/publication failure; cleanup is best-effort.
     }
-    throw error;
+    throw linkedMedia.changeError() ?? error;
   } finally {
     removeWorkDir(stagingRoot, config.logger);
   }
 }
 
 /**
- * Plan directly into v2. The shared local execution representation exists
- * only as planner-private staging; the legacy 2 GiB transport cap is disabled
- * because no monolithic archive is emitted.
+ * Plan directly into v2. The shared local execution representation exists only as planner-private
+ * staging; the legacy 2 GiB transport cap is disabled because no monolithic archive is emitted.
+ * On one volume it shares the project's media bytes: edit a clip in place and the saved plan no longer renders.
  */
 export async function planV2(
   projectDir: string,
@@ -1084,7 +1098,9 @@ export function materializePlanV2Target(
     for (const { artifact, sourcePath } of verified) {
       const destinationPath = join(tempDir, ...artifact.path.split("/"));
       mkdirSync(dirname(destinationPath), { recursive: true });
-      copyFileSync(sourcePath, destinationPath);
+      const linked =
+        target.role === "chunk" && placePlanMedia(sourcePath, destinationPath, artifact.path);
+      if (!linked) copyFileSync(sourcePath, destinationPath);
     }
     // Plan v2 transports only files, so a chunk where a video is inactive has
     // no selected frame artifact from which to create its per-video directory.
@@ -1130,7 +1146,8 @@ function assertRemoteSources(
   artifacts: readonly Readonly<PlanV2Artifact>[],
 ): asserts remoteSources is PlanV2RemoteSources {
   if (!isRecord(remoteSources)) throw new PlanV2IntegrityError("remoteSources must be an object");
-  for (const [path, url] of Object.entries(remoteSources)) {
+  for (const [path, source] of Object.entries(remoteSources)) {
+    const { url, etag } = isRecord(source) ? source : { url: source };
     const artifact = artifacts.find((candidate) => candidate.path === path);
     if (!artifact || !isPlanV2DeferredSourceArtifact(artifact)) {
       throw new PlanV2IntegrityError(`remote source is not a selected deferred video: ${path}`);
@@ -1138,6 +1155,7 @@ function assertRemoteSources(
     if (typeof url !== "string" || !/^https?:\/\//.test(url)) {
       throw new PlanV2IntegrityError(`remote source for ${path} must be an http(s) URL`);
     }
+    if (etag !== undefined) assertSourceEtag({ url, etag: etag as string, path });
   }
 }
 
@@ -1149,10 +1167,30 @@ export function validatePlanV2MaterializedTarget(
   return readValidatedPlanV2Materialization(planDir, expectedTarget)?.manifest ?? null;
 }
 
+function verifyMaterializedArtifact(
+  planDir: string,
+  artifact: Readonly<PlanV2Artifact>,
+  linkedMedia: LinkedMedia,
+): void {
+  const path = join(planDir, ...artifact.path.split("/"));
+  if (isLinkedMediaPath(artifact.path))
+    linkedMedia.record(path, artifact.path.replace(/^compiled\//, ""));
+  if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
+    throw new PlanV2IntegrityError(`materialized artifact missing or truncated: ${artifact.path}`);
+  }
+  if (sha256File(path) !== artifact.sha256) {
+    throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
+  }
+}
+
 export function readValidatedPlanV2Materialization(
   planDir: string,
   expectedTarget: PlanV2MaterializationTarget,
-): { manifest: Readonly<PlanV2Manifest>; remoteSources: PlanV2RemoteSources } | null {
+): {
+  manifest: Readonly<PlanV2Manifest>;
+  remoteSources: PlanV2RemoteSources;
+  linkedMedia: LinkedMedia;
+} | null {
   const markerPath = join(planDir, PLAN_V2_MATERIALIZATION_MARKER);
   if (!existsSync(markerPath)) return null;
   const marker = readJsonFile(markerPath, "materialization marker");
@@ -1172,17 +1210,10 @@ export function readValidatedPlanV2Materialization(
   const required = listPlanV2ArtifactsForTarget(manifest, expectedTarget);
   const remoteSources = marker.remoteSources ?? {};
   assertRemoteSources(remoteSources, required);
+  const linkedMedia = new LinkedMedia();
   for (const artifact of required) {
     if (Object.hasOwn(remoteSources, artifact.path)) continue;
-    const path = join(planDir, ...artifact.path.split("/"));
-    if (!existsSync(path) || statSync(path).size !== artifact.sizeBytes) {
-      throw new PlanV2IntegrityError(
-        `materialized artifact missing or truncated: ${artifact.path}`,
-      );
-    }
-    if (sha256File(path) !== artifact.sha256) {
-      throw new PlanV2IntegrityError(`materialized artifact hash mismatch: ${artifact.path}`);
-    }
+    verifyMaterializedArtifact(planDir, artifact, linkedMedia);
   }
-  return { manifest, remoteSources };
+  return { manifest, remoteSources, linkedMedia };
 }

@@ -1,4 +1,5 @@
 import type { PatchOperation } from "../utils/sourcePatcher";
+import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import {
   cssPropertyName,
   isImageBackgroundValue,
@@ -63,7 +64,8 @@ export async function commitDomStyles(
     return domEditCommitDeclined("geometry-property");
   if (!selection.capabilities.canEditStyles) return domEditCommitDeclined("styles-not-editable");
 
-  const { activeCompPath, previewIframeRef, persistDomEditOperations, showToast } = context;
+  const { activeCompPath, previewIframeRef, showToast } = context;
+  const persistDomEditOperations = inCapturedStudioEdit(context.persistDomEditOperations);
   // One version per element and property, so a failed save never reverts a later edit's property.
   const targetKey = getDomEditTargetKey(selection);
   const owned = entries.map(([property]) => ({

@@ -642,12 +642,25 @@ describe("openProjectHistory", () => {
 
     expect(await history.undo(first.id, { who: you })).toEqual({
       ok: false,
-      conflict: { files: ["index.html"], newer: [newer.id] },
+      conflict: { files: ["index.html"], newer: [newer.id], writers: [agent] },
     });
     expect([read("index.html"), read("notes.txt")]).toEqual(["C", "n2"]);
 
     expect((await history.undo(first.id, { who: you, mode: "just-this" })).ok).toBe(true);
     expect([read("index.html"), read("notes.txt")]).toEqual(["A", "n1"]);
+  });
+
+  it("names each writer of the newer changes once, in the order they wrote", async () => {
+    const { history, write } = await project({ "index.html": "A" });
+    const first = await change(history, you, "Title", () => write("index.html", "B"));
+    const other = { kind: "agent" as const, name: "Other" };
+    await change(history, agent, "Retitle", () => write("index.html", "C"));
+    await change(history, other, "Recolor", () => write("index.html", "D"));
+    await change(history, agent, "Retitle again", () => write("index.html", "E"));
+
+    expect(await history.undo(first.id, { who: you })).toMatchObject({
+      conflict: { writers: [agent, other] },
+    });
   });
 
   it("'go back to before this' reverts the change and everything after it as one entry", async () => {

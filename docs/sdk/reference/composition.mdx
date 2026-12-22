@@ -26,7 +26,9 @@ Typed methods are the recommended way to apply common edits. Each one calls `dis
 setStyle(id: HfId, styles: Record<string, string | null>): void
 ```
 
-Apply inline CSS styles to one element. Use camelCase property names (matching `CSSStyleDeclaration`). Pass `null` as a value to remove that property.
+Apply inline CSS styles to one element. Use camelCase property names (matching `CSSStyleDeclaration`). Use strings for values, including numbers like `"0.5"`. Pass `null` to remove a property.
+
+Give each property its own entry. For example, use `{ color: "blue", display: "none" }`. If a value contains a second declaration or consumes the next property's separator, `setStyle` throws before applying any edits and `can()` reports `E_INVALID_ARGS`. Quoted strings and data URLs can contain semicolons. Spell function names like `url` without escapes.
 
 ```typescript
 comp.setStyle("hf-title", { color: "#FFD60A", fontSize: "96px" });
@@ -103,6 +105,11 @@ setVariableValue(id: string, value: string | number | boolean | FontValue | Imag
 ```
 
 Update a composition variable. Font variables require a `FontValue` object `{ name, source }`; image variables require an `ImageValue` object `{ url, alt?, fit? }`. Scalar variables accept `string | number | boolean`.
+
+The SDK mirrors scalar values to a CSS custom property on the composition root.
+The SDK always saves the full text in the variable. It removes the CSS copy
+when text could affect another declaration, for example if it contains a
+semicolon or an unmatched quote.
 
 ```typescript
 comp.setVariableValue("brandColor", "#6C5CE7");

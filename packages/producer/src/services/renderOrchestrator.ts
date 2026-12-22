@@ -123,6 +123,7 @@ import {
   classifyCaptureFailure,
   type CaptureFailureKind,
   cloneCaptureWarning,
+  redactCaptureWarnings,
   isMemoryExhaustionError,
   isTransientBrowserError,
   isDrawElementVerificationError,
@@ -911,8 +912,9 @@ export type ProgressCallback = (job: RenderJob, message: string) => void | Promi
 export class RenderQualityError extends Error {
   /** Set only when rendering it again fails the same way: its own script threw, or every warning says so. */
   readonly code?: "COMPOSITION_SCRIPT_FAILED" | "RENDER_BLOCKED";
+  readonly warnings: readonly RenderWarning[];
 
-  constructor(readonly warnings: readonly RenderWarning[]) {
+  constructor(warnings: readonly RenderWarning[]) {
     super(
       `Render blocked by ${warnings.length} correctness warning${warnings.length === 1 ? "" : "s"}:\n` +
         warnings
@@ -920,6 +922,7 @@ export class RenderQualityError extends Error {
           .join("\n"),
     );
     this.name = "RenderQualityError";
+    this.warnings = redactCaptureWarnings(warnings);
     const failed = warnings.filter((warning) => warning.code === "sub_timeline_script_failure");
     if (failed.length > 0 && failed.every((warning) => warning.details?.scriptThrew === true)) {
       this.code = "COMPOSITION_SCRIPT_FAILED";
@@ -6492,7 +6495,7 @@ async function executeRenderPipeline(input: {
       observability.checkpoint("assemble", `skipped for ${outputFormat}`);
     }
 
-    await artifactTransaction.validate(
+    const missingFrame = await artifactTransaction.validate(
       buildArtifactExpectation({
         outputFormat,
         durationSeconds: job.duration,
@@ -6503,6 +6506,16 @@ async function executeRenderPipeline(input: {
       }),
       { signal: executionSignal },
     );
+    if (missingFrame) {
+      updateCaptureObservability({ missingFrame, missingFrameEncoder: videoEncoder?.codec });
+      log.warn("[Render] The video is one frame short of the plan.", {
+        plannedFrames: captureTotalFrames,
+        countedFrames: captureTotalFrames - 1,
+        missingFrame,
+        encoder: videoEncoder?.codec,
+        capturePath: captureObservability.capturePath,
+      });
+    }
     await commitArtifactTransaction(artifactTransaction, () => {
       assertRenderActive?.();
       assertNotAborted();

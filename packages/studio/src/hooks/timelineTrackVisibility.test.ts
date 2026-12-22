@@ -6,6 +6,7 @@ import { resolveAudioGroups } from "@hyperframes/core/audio-groups";
 import { ensureHfIds } from "@hyperframes/parsers/hf-ids";
 import { parseTimelineFromDOM } from "../player/lib/timelineDOM";
 import { readTagSnippetByTarget } from "../utils/sourcePatcher";
+import { trackedStudioEdit } from "../utils/studioPendingEdits";
 import { createAudioGroupAndAssignMembers } from "./timelineAudioGroupCreate";
 import { toggleTimelineElementHidden, toggleTimelineTrackHidden } from "./timelineTrackVisibility";
 
@@ -669,5 +670,30 @@ describe("createAudioGroupAndAssignMembers", () => {
     expect(
       iframe.contentDocument?.getElementById("interview-guest")?.hasAttribute("data-audio-group"),
     ).toBe(false);
+  });
+});
+
+describe("timeline visibility history claims", () => {
+  it("claims with the edit ids of the press that started the toggle", async () => {
+    const files = new Map([
+      ["index.html", `<div id="hero" data-start="0" data-duration="2"></div>`],
+    ]);
+    stubProjectFiles(files);
+    const recordEdit = vi.fn();
+    await trackedStudioEdit(() =>
+      toggleTimelineElementHidden({
+        projectId: "project-1",
+        activeCompPath: "index.html",
+        timelineElements: [element({ id: "hero", domId: "hero", track: 0 })],
+        elementKey: "hero",
+        hidden: true,
+        previewIframe: null,
+        writeProjectFile: async () => {},
+        recordEdit,
+        pendingTimelineEditPathRef: { current: new Set<string>() },
+      }),
+    )();
+    expect(recordEdit).toHaveBeenCalledOnce();
+    expect(recordEdit.mock.calls[0]?.[0]?.editIds).toHaveLength(1);
   });
 });

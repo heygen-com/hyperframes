@@ -22,6 +22,12 @@
 //   or fixture-default changes that would otherwise break this script silently.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { studioClientKey, studioLinkCode, withStudioKey } from "@hyperframes/core/preview-proof";
+
+const studioLink = () => {
+  const key = studioClientKey();
+  return key && studioLinkCode(key);
+};
 
 const STUDIO_URL = process.env.STUDIO_URL || "http://localhost:3002";
 const PROJECT_DIR = process.env.PROJECT_DIR;
@@ -294,7 +300,7 @@ async function openStudio(url) {
 
 // fallow-ignore-next-line complexity
 async function main() {
-  await openStudio(`${STUDIO_URL}/?v=e2e${Date.now()}`);
+  await openStudio(withStudioKey(`${STUDIO_URL}/?v=e2e${Date.now()}`, studioLink()));
   abEval("window.__qa.enableInspector()");
   await waitFor("document.body.textContent.includes('Select an element')", { timeout: 5000 });
 
@@ -366,7 +372,7 @@ async function main() {
   );
 
   // Reload survival for the headline edit.
-  await openStudio(`${STUDIO_URL}/?v=r${Date.now()}`);
+  await openStudio(withStudioKey(`${STUDIO_URL}/?v=r${Date.now()}`, studioLink()));
   const survived = abEval(
     `(() => { const f = window.__qa.frame(); const el = f && f.contentDocument.querySelector('#qa-headline'); return el ? f.contentWindow.getComputedStyle(el).fontSize : null; })()`,
   );

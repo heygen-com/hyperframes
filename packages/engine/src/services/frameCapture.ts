@@ -37,6 +37,7 @@ import {
   SCENE_CALLBACK_ERROR_PREFIX,
   RUNTIME_GIF_UNREADABLE_PREFIX,
   type RawAuthoredTiming,
+  redactUrlQueryStrings,
   terminalText,
   terminalTextDeep,
 } from "@hyperframes/core";
@@ -136,6 +137,7 @@ import {
 } from "./riskFrames.js";
 import { getAvailableMemoryMb } from "./systemMemory.js";
 import { isPsnrFilterAvailable } from "../utils/psnrFilterAvailability.js";
+import { redactUrlQueriesDeep } from "../utils/urlInput.js";
 import {
   DEFAULT_CONFIG,
   applyConcreteGpuScreenshotClamp,
@@ -1950,7 +1952,8 @@ async function constructCaptureSession(
       session.browserConsoleBuffer.push(
         `[Browser:UNRESPONSIVE] ${session.pageUnresponsive.message}`,
       );
-      void busyStack.then((stack) => {
+      void busyStack.then((busy) => {
+        const stack = redactUrlQueryStrings(busy);
         session.browserConsoleBuffer.push(`[Browser:UNRESPONSIVE] page script ${stack}`);
         console.warn(`[FrameCapture] page unresponsive, ${terminalText(boundedPageText(stack))}`);
         void page.close().catch(() => {});
@@ -2654,7 +2657,7 @@ export async function pollSubCompositionTimelines(
       console.warn(
         terminalText(
           `[FrameCapture] Sub-composition timeline wait cut short after ${now - start}ms: ` +
-            `script(s) failed (${listedInMessage(failed)}), so ` +
+            `script(s) failed (${redactUrlQueryStrings(listedInMessage(failed))}), so ` +
             `the timeline registration they carry can never arrive. ` +
             `Fix the script.`,
         ),
@@ -2883,15 +2886,19 @@ export async function collectMediaReadinessWarnings(
   return warnings;
 }
 
-function recordCaptureWarnings(session: CaptureSession, warnings: readonly CaptureWarning[]): void {
+/** @internal exported for contract testing. The log line drops URL queries; the kept warning holds sources as found. */
+export function recordCaptureWarnings(
+  session: CaptureSession,
+  warnings: readonly CaptureWarning[],
+): void {
   for (const raw of warnings) {
     const budget = (session.warningBudget ??= warningBudgetOf(session.warnings));
     const warning = keptWithinBudget(budget, raw);
     if (!warning) continue;
     session.warnings.push(warning);
     console.warn(
-      `[FrameCapture:${warning.code}] ${terminalText(warning.message)}`,
-      terminalTextDeep(warning.details ?? {}),
+      `[FrameCapture:${warning.code}] ${terminalText(redactUrlQueryStrings(warning.message))}`,
+      terminalTextDeep(redactUrlQueriesDeep(warning.details ?? {})),
     );
   }
 }
@@ -3244,12 +3251,68 @@ export async function applyVideoMetadataHints(
 
 async function waitForFonts(page: Page, timeoutMs: number): Promise<void> {
   if (await settlesWithin(page.evaluate(`document.fonts?.ready`), timeoutMs)) return;
-  const family = await askPage(page, () =>
-    Array.from(document.fonts)
-      .find((face) => face.status === "loading")
-      ?.family.replace(/["']/g, ""),
+  const face = await askPage(page, firstUnloadedFont);
+  console.warn(
+    terminalText(
+      `[FrameCapture] font wait ran out after ${timeoutMs}ms: ${describeUnloadedFont(face)}`,
+    ),
   );
-  throw new PageNotReadyError("font", family);
+  throw new PageNotReadyError("font", face?.status === "loading" ? face.family : undefined);
+}
+
+interface UnloadedFont {
+  family: string;
+  status: "loading" | "error";
+  source?: string;
+}
+
+/** Runs in the page. Null when it answers with no font loading or failed; a loading face wins over a failed one. */
+function firstUnloadedFont(): UnloadedFont | null {
+  const faces = Array.from(document.fonts ?? []);
+  const face =
+    faces.find((item) => item.status === "loading") ??
+    faces.find((item) => item.status === "error");
+  if (!face) return null;
+  const family = face.family.replace(/["']/g, "");
+  let source: string | undefined;
+  for (const sheet of Array.from(document.styleSheets)) {
+    let rules: CSSRuleList;
+    try {
+      rules = sheet.cssRules;
+    } catch {
+      continue;
+    }
+    for (const rule of Array.from(rules)) {
+      if (!(rule instanceof CSSFontFaceRule)) continue;
+      if (rule.style.getPropertyValue("font-family").replace(/["']/g, "").trim() !== family)
+        continue;
+      const url = /url\(\s*["']?([^"')]+)/.exec(rule.style.getPropertyValue("src"))?.[1];
+      try {
+        if (url) source = new URL(url, sheet.href ?? document.baseURI).href;
+      } catch {
+        source = url;
+      }
+      break;
+    }
+    if (source) break;
+  }
+  return { family, status: face.status === "loading" ? "loading" : "error", source };
+}
+
+function describeUnloadedFont(face: UnloadedFont | null | undefined): string {
+  if (face === undefined) return "page did not answer";
+  if (face === null) return "no font loading or failed";
+  return `font=${face.family.slice(0, 80)} status=${face.status} host=${fontHostOf(face.source)}`;
+}
+
+function fontHostOf(source: string | undefined): string {
+  if (!source) return "unknown";
+  if (/^(data|blob):/.test(source)) return "inline";
+  try {
+    return new URL(sanitizeDiagnosticUrl(source)).host || "local";
+  } catch {
+    return "local";
+  }
 }
 
 function stopOnUndecoded(sources: readonly string[]): void {
@@ -3572,14 +3635,15 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
     const text = msg.text();
     const locationUrl = msg.location()?.url ?? "";
     const diagnostic = formatConsoleDiagnostic(type, text, locationUrl);
+    const shown = redactUrlQueryStrings(diagnostic.text);
     if (
       !diagnostic.suppressHostLog &&
       !quietRuntimeDetail(text) &&
       !loggedEarlierInRender(session, text)
     ) {
-      console.error(terminalText(boundedPageText(diagnostic.text)));
+      console.error(terminalText(boundedPageText(shown)));
     }
-    appendBrowserDiagnostic(session, diagnostic.text);
+    appendBrowserDiagnostic(session, shown);
 
     // A blocked script can never register its timeline (#3352); a thrown one may still, so it only counts on timeout.
     const scriptFailure = classifyConsoleScriptFailure(type, text);
@@ -3590,7 +3654,7 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
 
   page.on("pageerror", (err) => {
     const message = err instanceof Error ? err.message : String(err);
-    const text = `[Browser:PAGEERROR] ${message}`;
+    const text = `[Browser:PAGEERROR] ${redactUrlQueryStrings(message)}`;
 
     // Benign play/pause race during frame capture — suppress terminal noise, keep in buffer.
     if (!isPlayPauseAbort(message)) console.error(terminalText(boundedPageText(text)));
@@ -3764,8 +3828,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         (failedImages) =>
           console.warn(
             terminalText(
-              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-                `Continuing render. Affected images may appear blank/missing in early frames.`,
+              redactUrlQueryStrings(
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                  `Continuing render. Affected images may appear blank/missing in early frames.`,
+              ),
             ),
           ),
         stopOnUndecoded,
@@ -3787,8 +3853,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       }, skipVideoIds);
       console.warn(
         terminalText(
-          `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
-            `Continuing render. Affected videos will appear as blank/black frames.`,
+          redactUrlQueryStrings(
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+              `Continuing render. Affected videos will appear as blank/black frames.`,
+          ),
         ),
       );
     }
@@ -3917,8 +3985,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
         (failedImages) =>
           console.warn(
             terminalText(
-              `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
-                `Continuing render. Affected images may appear blank/missing in early frames.`,
+              redactUrlQueryStrings(
+                `[FrameCapture] Some image elements did not load within ${pageReadyTimeout}ms: ${failedImages}. ` +
+                  `Continuing render. Affected images may appear blank/missing in early frames.`,
+              ),
             ),
           ),
         stopOnUndecoded,
@@ -3940,8 +4010,10 @@ async function initializeSessionPage(session: CaptureSession): Promise<void> {
       }, bfSkipVideoIds);
       console.warn(
         terminalText(
-          `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
-            `Continuing render. Affected videos will appear as blank/black frames.`,
+          redactUrlQueryStrings(
+            `[FrameCapture] Some video elements did not decode within ${pageReadyTimeout}ms: ${failedVideos}. ` +
+              `Continuing render. Affected videos will appear as blank/black frames.`,
+          ),
         ),
       );
     }
