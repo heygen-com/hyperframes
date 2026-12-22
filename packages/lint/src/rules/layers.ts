@@ -72,7 +72,6 @@ function parsed(read: () => postcss.Root): postcss.Root | undefined {
   }
 }
 
-/** Every rule that styles an element; a keyframe step does not. */
 function elementRules(styles: LintContext["styles"]): postcss.Rule[] {
   const rules: postcss.Rule[] = [];
   for (const style of styles) {
