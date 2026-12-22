@@ -403,28 +403,37 @@ it("on Safari a second jump inside a clip lets its picture go first again", asyn
   await vi.waitFor(() => expect(loading(4)).toEqual([true, true]));
 });
 
-it("on Safari a playing clip that is loaded but slow to draw holds no clip back", async () => {
+const setOn = (video: HTMLVideoElement, state: Partial<HTMLVideoElement>) => {
+  for (const [name, value] of Object.entries(state))
+    Object.defineProperty(video, name, { value, configurable: true });
+};
+
+it.each([
+  ["loaded in full", true, { networkState: 1, readyState: 4 }],
+  ["loading its later seconds", true, { networkState: 2, readyState: 4 }],
+  ["without data for its second", false, { networkState: 2, readyState: 1 }],
+  ["stopped short of its second", false, { networkState: 1, readyState: 2 }],
+])("on Safari in play a clip %s and not drawn yet, next ones load: %s", async (_, load, state) => {
+  vi.useFakeTimers();
+  onTestFinished(() => void vi.useRealTimers());
+  // The test browser lacks these.
+  const levels = { HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3, HAVE_ENOUGH_DATA: 4 };
+  Object.assign(HTMLMediaElement, levels);
+  onTestFinished(() => {
+    for (const name of Object.keys(levels)) Reflect.deleteProperty(HTMLMediaElement, name);
+  });
   const { at, loading, paint } = safariFilm([0, 4]);
   paint(0);
   void window.__player!.seek(3.5);
   for (const clip of at(0)) clip.land();
-  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(3.5));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(window.__player!.getTime()).toBe(3.5);
   expect(loading(4)).toEqual([false, false]);
+  for (const { video } of at(0)) setOn(video, state);
   window.__player!.play();
-  await vi.waitFor(() => expect(loading(4)).toEqual([true, true]), { timeout: 2500 });
-});
-
-it("on Safari a playing clip that still loads its picture holds the next ones back", async () => {
-  const { at, loading, paint } = safariFilm([0, 20, 23]);
-  paint(0);
-  void window.__player!.seek(22);
-  for (const clip of at(20)) clip.finishLoad();
-  for (const clip of at(20)) clip.land();
-  await vi.waitFor(() => expect(window.__player!.getTime()).toBe(22));
-  window.__player!.play();
-  await new Promise((done) => queueMicrotask(() => done(undefined)));
-  expect(at(20).map(({ video }) => video.networkState)).toEqual([2, 2]);
-  expect(loading(23)).toEqual([false, false]);
+  // The wait for a picture looks again every 500 ms.
+  await vi.advanceTimersByTimeAsync(1100);
+  expect(loading(4)).toEqual([load, load]);
 });
 
 it("on Safari a jump that may show the same picture again holds no clip back", async () => {
