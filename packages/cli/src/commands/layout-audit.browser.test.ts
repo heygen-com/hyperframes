@@ -206,8 +206,21 @@ describe("layout-audit.browser", () => {
     ["a zoomed video", VIDEO, ZOOMED, HIDDEN, false],
     ["a zoomed photo", '<img id="art">', ZOOMED, HIDDEN, false],
     ["a photo as wide as its frame", '<img id="art">', TALL, HIDDEN, false],
+    [
+      "a tall video in a frame that clips only that way",
+      VIDEO,
+      TALL,
+      { overflowX: "visible", overflowY: "clip" },
+      false,
+    ],
     ["a zoomed graded video", GRADED, ZOOMED, HIDDEN, false],
-    ["a video that leaves its frame part empty", VIDEO, { ...ZOOMED, left: 40 }, HIDDEN, true],
+    [
+      "a video that leaves its frame part empty",
+      VIDEO,
+      { ...TALL, left: 40, width: 880 },
+      HIDDEN,
+      true,
+    ],
     [
       "a photo nobody sized",
       '<img id="art">',
