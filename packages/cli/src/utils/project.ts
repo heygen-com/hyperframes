@@ -1,7 +1,8 @@
 import { failCommand } from "./commandResult.js";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { readProjectFile } from "@hyperframes/parsers/asset-resolution";
 import { errorBox } from "../ui/format.js";
 import { trackCommandFailure } from "../telemetry/events.js";
 
@@ -88,11 +89,9 @@ export function resolveProjectOrThrow(
   return { dir, name, indexPath };
 }
 
-function isEmptyFile(file: string): boolean {
-  return (
-    statSync(file, { throwIfNoEntry: false })?.isFile() === true &&
-    readFileSync(file, "utf8").trim() === ""
-  );
+function isEmptyFile(path: string): boolean {
+  const read = readProjectFile(path);
+  return read.kind === "file" && read.text.trim() === "";
 }
 
 export function resolveProject(
