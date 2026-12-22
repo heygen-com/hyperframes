@@ -339,8 +339,9 @@ for (const tag of ["audio", "video"])
     expect(Math.abs(film.voice.currentTime - window.__player!.getTime())).toBeLessThan(0.1);
   });
 
-/** From now on each seek of the voice takes `ms` and it plays nothing meanwhile; returns how often it was sought. */
-function seeksTake(film: ReturnType<typeof playPodcast>, ms: number) {
+/** From now on each seek of the voice takes `ms`, plays nothing meanwhile and has `ahead` seconds of data from where it
+ * lands; returns how often it was sought. */
+function seeksTake(film: ReturnType<typeof playPodcast>, ms: number, ahead = 10) {
   const { voice, voiceReady } = film;
   const place = Object.getOwnPropertyDescriptor(voice, "currentTime")!;
   let landsAt = 0;
@@ -360,6 +361,7 @@ function seeksTake(film: ReturnType<typeof playPodcast>, ms: number) {
       set: (t: number) => {
         place.set!.call(voice, t);
         voiceReady.value = 1;
+        voiceReady.bufferedTo = t + ahead;
         landsAt = performance.now() + ms;
         seeks += 1;
       },
@@ -369,15 +371,33 @@ function seeksTake(film: ReturnType<typeof playPodcast>, ms: number) {
   return () => seeks;
 }
 
-it("a given up clip whose seeks are slow is moved to the film once, not again and again", () => {
+it.each([
+  { ms: 150, ahead: 1.05 },
+  { ms: 300, ahead: 1.2 },
+  { ms: 600, ahead: 1.5 },
+  { ms: 300, ahead: 1.5 },
+  { ms: 300, ahead: 10 },
+])("a given up clip is sought once, with $ms ms seeks and $ahead s of data", ({ ms, ahead }) => {
   const film = playPodcast(0, "video", "", 10);
   dripInto(film, 22);
-  const seeks = seeksTake(film, 300);
+  const seeks = seeksTake(film, ms, ahead);
   film.voiceReady.value = 4;
-  film.voiceReady.bufferedTo = 10;
-  film.playFor(3);
-  expect(seeks()).toBeLessThanOrEqual(2);
-  expect(film.voice.currentTime).toBeGreaterThan(2);
+  film.voiceReady.bufferedTo = 2;
+  film.playFor(6);
+  expect(seeks()).toBe(1);
+});
+
+it("a given up clip on a slow connection is not sought again and again", () => {
+  const film = playPodcast(0, "video", "", 10);
+  dripInto(film, 22);
+  const seeks = seeksTake(film, 300, 1.2);
+  film.voiceReady.value = 4;
+  film.voiceReady.bufferedTo = 2;
+  while (window.__player!.getTime() < 9.8) {
+    film.voiceReady.bufferedTo += 0.05;
+    film.playFor(0.1);
+  }
+  expect(seeks()).toBe(1);
 });
 
 it("a given up clip with data only behind the film does not stop the film again", () => {

@@ -6771,14 +6771,14 @@ export function initSandboxRuntimeModular(): void {
     waitedMs = 0;
     waitCheckedAtMs = null;
   };
-  const playedOnWithout = new Map<HTMLMediaElement, { src: string; moved?: boolean }>();
+  const playedOnWithout = new Map<HTMLMediaElement, { src: string; sought?: boolean }>();
   const waitForEveryClipAgain = () => {
     startWaiting();
     playedOnWithout.clear();
   };
   const IN_STEP_SECONDS = 0.1;
-  // Its own place can be seconds behind the film: it counts again only once it can play from where the film is.
-  // The film moves on while it is sought there, so what is left after that is for the sync to steer, not to seek.
+  // Its own place can be seconds behind the film, so it is sought to the film's once each time it was given up. The
+  // film moves on meanwhile: the rest is for the sync to steer. It counts again once it can play from the film's place.
   const waitAgainForClipsThatCanPlay = () => {
     if (state.nativeMediaSyncDisabled) return;
     for (const clip of mediaClipsInWindow) {
@@ -6787,11 +6787,9 @@ export function initSandboxRuntimeModular(): void {
       if (!gaveUp || el.seeking || !canResumeFrom(el)) continue;
       const filmIsAt = mediaSourceTimeAt(clip, state.currentTime);
       const inStep = Math.abs(el.currentTime - filmIsAt) <= IN_STEP_SECONDS;
-      if (inStep || (gaveUp.moved && buffersAhead(el, filmIsAt))) {
-        playedOnWithout.delete(el);
-        continue;
-      }
-      gaveUp.moved = true;
+      if (inStep || (gaveUp.sought && buffersAhead(el, filmIsAt))) playedOnWithout.delete(el);
+      if (inStep || gaveUp.sought) continue;
+      gaveUp.sought = true;
       seekMediaElement(el, filmIsAt);
     }
   };
