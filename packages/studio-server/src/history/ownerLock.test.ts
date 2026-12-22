@@ -1065,6 +1065,42 @@ describe.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
       )();
     });
 
+    it.each([
+      ["missing", null],
+      ["empty", ""],
+    ])("leaves one whose owner.pid is %s, as its owner may live", async (_state, text) => {
+      const home = newHome();
+      const dir = closedClaim(home, process.ppid);
+      if (text === null) rmSync(join(home, "owner.pid"));
+      else {
+        writeFileSync(join(home, "owner.pid"), text);
+        utimesSync(join(home, "owner.pid"), 1, 1);
+      }
+      utimesSync(dir, 1, 1);
+      await expect(takeHistoryOwnership(home, 0)).rejects.toMatchObject({ code: "EACCES" });
+      expect(existsSync(dir)).toBe(true);
+    });
+
+    it("puts back a new owner's claim that came in just before the move", async () => {
+      const home = newHome();
+      const dir = closedClaim(home, 2147483646);
+      utimesSync(dir, 1, 1);
+      const real = vi.mocked(rename).getMockImplementation()!;
+      onTestFinished(() => void vi.mocked(rename).mockImplementation(real));
+      vi.mocked(rename).mockImplementation(async (from, to) => {
+        if (from === dir) {
+          vi.mocked(rename).mockImplementation(real);
+          renameSync(dir, join(home, "owner.claim-gone"));
+          mkdirSync(join(dir, `${process.ppid}-${randomUUID()}`), { recursive: true });
+          writeFileSync(join(home, "owner.pid"), String(process.ppid));
+        }
+        return real(from, to);
+      });
+      await expect(takeHistoryOwnership(home, 0)).rejects.toThrow();
+      expect(readdirSync(dir)).toHaveLength(1);
+      expect(readdirSync(home).filter((name) => name.endsWith(".released"))).toEqual([]);
+    });
+
     it("leaves one made just now, which may be a new owner's", async () => {
       const home = newHome();
       const dir = closedClaim(home, 2147483646);

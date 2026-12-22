@@ -294,7 +294,8 @@ async function refusedReserve(home: string, request: Request, error: unknown): P
     if (waits) return "wait";
     throw new HistoryBusyError(pid, await servedBy(file, urlFile, pid));
   }
-  if (closed && (await setClaimAside(home, TAKING_MS))) return "retry";
+  // Only a pid says its owner is dead: a missing or damaged owner.pid may belong to a live one.
+  if (closed && Number.isInteger(pid) && (await setClaimAside(home, TAKING_MS))) return "retry";
   if (waits) return "wait";
   throw error;
 }

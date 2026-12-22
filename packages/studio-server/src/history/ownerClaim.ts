@@ -205,7 +205,7 @@ async function setStraysAside(home: string, dir: string, strays: string[]) {
   await fs.mkdir(aside, { recursive: true });
   for (const name of strays) {
     try {
-      await move(join(dir, name), join(aside, `${randomUUID()}-${name}`));
+      await move(join(dir, name), join(aside, `${randomUUID()}-${name.slice(-60)}`));
     } catch (error) {
       if (!missing(error)) throw error;
     }
@@ -346,9 +346,13 @@ export function claimUnreadable(home: string, error: unknown): boolean {
 export async function setClaimAside(home: string, settledMs: number): Promise<boolean> {
   const dir = join(home, "owner.claim");
   try {
-    if (Date.now() - (await fs.lstat(dir)).mtimeMs < settledMs) return false;
-    await move(dir, `${dir}-${randomUUID()}.released`);
-    return true;
+    const { mtimeMs } = await fs.lstat(dir);
+    if (Date.now() - mtimeMs < settledMs) return false;
+    const aside = `${dir}-${randomUUID()}.released`;
+    await move(dir, aside);
+    if ((await fs.lstat(aside)).mtimeMs === mtimeMs) return true;
+    await move(aside, dir); // a new owner's claim came in between
+    return false;
   } catch (error) {
     if (missing(error)) return true;
     throw error;
