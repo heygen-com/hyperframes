@@ -18,6 +18,7 @@ import { writeClipTiming } from "@hyperframes/core/composition-contract";
 import { relinkSplitHalves } from "@hyperframes/core/media-link";
 import {
   applySplit,
+  holdContentAtStartTrim,
   nextUniqueId,
   planSplit,
   type SplitRefusal as CoreSplitRefusal,
@@ -483,6 +484,26 @@ export function splitElementInDocument(
     originalId: done.originalId,
     skippedSelectors: done.skippedSelectors,
   };
+}
+
+export type TrimRefusal = "target-not-found" | "before-media-start";
+
+/** Gives a clip a new window. A start moved from `from.start` cuts the clip's content; it doesn't shift it. */
+export function trimElementInHtml(
+  source: string,
+  target: SourceMutationTarget,
+  from: { start: number },
+  to: { start: number; duration: number },
+): { html: string; refusal?: TrimRefusal } {
+  const page = parseSourceDocument(source);
+  const el = findTargetElement(page.document, target);
+  if (!el || !isHTMLElement(el) || isNonContentElement(el))
+    return { html: source, refusal: "target-not-found" };
+  if (!holdContentAtStartTrim(el, to.start - from.start))
+    return { html: source, refusal: "before-media-start" };
+  el.setAttribute("data-start", String(to.start));
+  el.setAttribute("data-duration", String(to.duration));
+  return { html: serializeSourceDocument(page) };
 }
 
 // --- Element grouping -------------------------------------------------------

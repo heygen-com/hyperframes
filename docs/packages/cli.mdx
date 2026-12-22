@@ -2205,7 +2205,7 @@ npx hyperframes timeline delete '#outro' --start 6 --end 7   # cut one second ou
 | Command                     | What it does                                                                                                                              |
 | --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `move <ref> <time>`         | Start the clip at `<time>`, keeping its length                                                                                            |
-| `trim <ref>`                | Change the clip's `--start`, `--end`, or `--duration` (at least one)                                                                      |
+| `trim <ref>`                | Change the clip's `--start`, `--end`, or `--duration` (at least one). A new `--start` keeps the end and cuts into the clip                |
 | `split <ref> <time>`        | Cut the clip in two at `<time>`                                                                                                           |
 | `delete <ref>`              | Remove the clip, or only its `--start` to `--end` range, keeping the parts before and after                                               |
 | `set <ref> <field>=<value>` | Set `volume`, `rate` (playback rate) or `track` (a whole number)                                                                          |

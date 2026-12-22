@@ -14,6 +14,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { lintHyperframeHtml } from "@hyperframes/lint";
 import { isClipVisibleAt } from "@hyperframes/core";
+import { parseHTML } from "@hyperframes/parsers/linkedom";
 import { beforeAll, describe, expect, it } from "vitest";
 import { layLive } from "../auto/layout.js";
 import { Work } from "../auto/work.js";
@@ -556,6 +557,71 @@ describe.concurrent("timeline edit command", () => {
       const html = readFileSync(join(dir, "index.html"), "utf8");
       expect(endOf(html, "a")).toBeLessThanOrEqual(25.74);
       expect(visibleAt(html, 25.74, ["a", "b"])).toEqual(["b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const ramp = (t: number) =>
+    JSON.stringify({ version: 1, lanes: [{ target: "volume", points: [{ t, v: 0.5 }] }] });
+  it.each([
+    ["a video", "video", 'data-media-start="0.5"', "2", { "data-media-start": "1.5" }],
+    ["a video with no in-point", "video", "", "2", { "data-media-start": "1" }],
+    [
+      "a video at double speed",
+      "video",
+      'data-media-start="0.5" data-playback-rate="2"',
+      "2",
+      { "data-media-start": "2.5" },
+    ],
+    ["a scene", "div", 'data-composition-src="s.html"', "2", { "data-playback-start": "1" }],
+    [
+      "a sound's volume lane",
+      "audio",
+      `data-automation='${ramp(3)}'`,
+      "2",
+      { "data-media-start": "1", "data-automation": ramp(2) },
+    ],
+    [
+      "a start moved earlier",
+      "video",
+      'data-media-start="0.5"',
+      "0.5",
+      { "data-media-start": "0" },
+    ],
+    ["a card", "div", "", "2", { "data-media-start": null, "data-playback-start": null }],
+  ])("trims the start of %s, keeping its end and its content in place", async (...row) => {
+    const [, tag, attrs, start, expected] = row;
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      writeFileSync(
+        file,
+        `<div data-composition-id="main" data-duration="12"><${tag} id="a" ${attrs} data-start="1" data-duration="4" data-track-index="0"></${tag}></div>`,
+      );
+      const result = await run(dir, "trim", "#a", "--start", start);
+      expect(result.status, result.stdout).toBe(0);
+      const html = readFileSync(file, "utf8");
+      const el = parseHTML(html).document.getElementById("a")!;
+      expect(el.getAttribute("data-start")).toBe(start);
+      expect(Number(start) + Number(el.getAttribute("data-duration"))).toBe(5);
+      for (const [name, value] of Object.entries(expected))
+        expect(el.getAttribute(name), name).toBe(value);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a start trim that would play from before the media's first frame", async () => {
+    const dir = project();
+    try {
+      const file = join(dir, "index.html");
+      const source = `<div data-composition-id="main" data-duration="12"><video id="a" data-media-start="0.5" data-start="2" data-duration="4"></video></div>`;
+      writeFileSync(file, source);
+      const result = await run(dir, "trim", "#a", "--start", "1");
+      expect(result.status).toBe(2);
+      expect(result.stdout).toContain("use move to shift the clip");
+      expect(readFileSync(file, "utf8")).toBe(source);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

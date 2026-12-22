@@ -408,6 +408,19 @@ function playbackAttribute(timed: Element): string | null {
   return timed.matches("audio, video") ? "data-media-start" : null;
 }
 
+function inPointAfter(timed: Element, seconds: number, range?: SplitRange) {
+  const attr = playbackAttribute(timed);
+  if (!attr) return null;
+  const read = (name: string) => timed.getAttribute(name);
+  const inPoint =
+    timed.getAttribute(attr) !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
+  const rate = resolveRateSpec(
+    read(HF_AUDIO_AUTOMATION_ATTR),
+    readPlaybackRate(read, range?.playbackRate),
+  );
+  return { attr, inPoint, next: roundMs(inPoint + sourceTimeAt(rate, seconds)) };
+}
+
 /** Two views over the same media: the left half gets an explicit in-point, the right half plays on from it. */
 function continuePlayback(
   timed: Element,
@@ -415,18 +428,30 @@ function continuePlayback(
   left: number,
   range?: SplitRange,
 ): void {
-  const attr = playbackAttribute(timed);
-  if (!attr) return;
-  const read = (name: string) => timed.getAttribute(name);
+  const playback = inPointAfter(timed, left, range);
+  if (!playback) return;
+  const { attr, inPoint, next } = playback;
   const authored = timed.getAttribute(attr);
-  const inPoint = authored !== null ? readMediaOffsetSeconds(read) : (range?.playbackStart ?? 0);
-  const rate = resolveRateSpec(
-    read(HF_AUDIO_AUTOMATION_ATTR),
-    readPlaybackRate(read, range?.playbackRate),
-  );
   if (authored === null || Number(authored) !== inPoint)
     timed.setAttribute(attr, String(roundMs(inPoint)));
-  copyTimed.setAttribute(attr, String(roundMs(inPoint + sourceTimeAt(rate, left))));
+  copyTimed.setAttribute(attr, String(next));
+}
+
+function shiftAutomation(from: Element, to: Element, seconds: number): void {
+  const automation = from.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
+  if (!automation) return;
+  const shifted = shiftAutomationAttr(automation, from.getAttribute(HF_AUDIO_FX_ATTR), seconds);
+  to.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
+}
+
+/** Keeps the content in place in the film as the start moves; false, unchanged, before the media's first frame. */
+export function holdContentAtStartTrim(el: Element, delta: number): boolean {
+  if (delta === 0) return true;
+  const playback = inPointAfter(el, delta);
+  if (playback && playback.next < 0) return false;
+  if (playback) el.setAttribute(playback.attr, String(playback.next));
+  shiftAutomation(el, el, delta);
+  return true;
 }
 
 function aScriptMaySetVolume(document: Document): boolean {
@@ -511,11 +536,7 @@ function retime(plan: SplitPlan, copyTimed: Element): void {
   writeClipTiming(copyTimed, { start: rightStart, duration: roundMs(duration - left), ...track });
   continuePlayback(timed, copyTimed, left, range);
   splitFades(timed, copyTimed, duration, roundMs(left));
-  const automation = timed.getAttribute(HF_AUDIO_AUTOMATION_ATTR);
-  if (automation) {
-    const shifted = shiftAutomationAttr(automation, timed.getAttribute(HF_AUDIO_FX_ATTR), left);
-    copyTimed.setAttribute(HF_AUDIO_AUTOMATION_ATTR, shifted);
-  }
+  shiftAutomation(timed, copyTimed, left);
   writeClipTiming(timed, {
     start: startsAfter ?? roundMs(start),
     duration: roundMs(left),
