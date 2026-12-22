@@ -378,6 +378,8 @@ export interface RemoteProjectFile {
   readonly etag?: string;
   /** A file of only this video's audio, when one was stored: the audio mix reads it, not the video. */
   readonly audioSidecarUrl?: string;
+  /** Same as `etag`, for `audioSidecarUrl`. */
+  readonly audioSidecarEtag?: string;
   /** The file's stored ffprobe JSON: the plan reads it instead of probing the file over the network. */
   readonly probeFactsUrl?: string;
   readonly sha256: string;
@@ -1602,9 +1604,12 @@ export async function buildLocalExecutionPlan(
 function remoteFileEtags({
   remoteFiles = {},
 }: Pick<BuildLocalExecutionPlanOptions, "remoteFiles">): SourceEtag[] {
-  return Object.entries(remoteFiles).flatMap(([path, { url, etag }]) =>
-    etag === undefined ? [] : [{ url, etag, path }],
-  );
+  return Object.entries(remoteFiles).flatMap(([path, file]) => [
+    ...(file.etag === undefined ? [] : [{ url: file.url, etag: file.etag, path }]),
+    ...(file.audioSidecarUrl === undefined || file.audioSidecarEtag === undefined
+      ? []
+      : [{ url: file.audioSidecarUrl, etag: file.audioSidecarEtag, path: `${path} (audio file)` }]),
+  ]);
 }
 
 async function buildExecutionPlan(

@@ -141,7 +141,6 @@ async function runFfprobeOnce(
   const ifMatch = ifMatchArgs(filePath);
   const args = [
     "-v",
-
     ifMatch.length > 0 ? "warning" : "error",
     ...ifMatch,
     ...urlInputArgs(filePath, { tool: "ffprobe" }),

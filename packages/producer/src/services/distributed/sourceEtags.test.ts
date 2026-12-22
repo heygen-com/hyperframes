@@ -19,6 +19,7 @@ import { planV2BlobPath } from "./planV2Layout.js";
 import type { PlanV2ArtifactPublisher, PlanV2PublishBlob } from "./planV2Publisher.js";
 
 const ETAG = '"9b2cf535f27731c974343645a3985328-3"';
+const AUDIO_ETAG = '"0cc175b9c0f1b6a831c399e269772661"';
 const CONFIG = { fps: 30, width: 160, height: 90, format: "mp4" } as const;
 
 let root: string;
@@ -28,7 +29,7 @@ let server: Server;
 let origin: string;
 /** What the store answers in place of the file, and from which request on. */
 let refusal: { status: number; from: number } | undefined;
-let requests: { method?: string; ifMatch?: string; agent?: string }[] = [];
+let requests: { url?: string; method?: string; ifMatch?: string; agent?: string }[] = [];
 
 function sendRange(res: ServerResponse, range: string): void {
   const [start = 0, last] = (range.match(/\d+/g) ?? []).map(Number);
@@ -58,9 +59,10 @@ beforeAll(async () => {
   // Answers like a store whose URL was signed for a GET with exactly this If-Match.
   server = createServer((req, res) => {
     const ifMatch = req.headers["if-match"];
-    requests.push({ method: req.method, ifMatch, agent: req.headers["user-agent"] });
+    const expected = req.url?.startsWith("/audio") ? AUDIO_ETAG : ETAG;
+    requests.push({ url: req.url, method: req.method, ifMatch, agent: req.headers["user-agent"] });
     const refused = refusal && requests.length >= refusal.from ? refusal.status : undefined;
-    const status = refused ?? (req.method === "GET" && ifMatch === ETAG ? 206 : 403);
+    const status = refused ?? (req.method === "GET" && ifMatch === expected ? 206 : 403);
     if (status !== 206) return void res.writeHead(status).end();
     sendRange(res, req.headers.range ?? "bytes=0-");
   });
@@ -90,7 +92,11 @@ class DirectoryPublisher implements PlanV2ArtifactPublisher {
 }
 
 let runs = 0;
-async function planLinkedClip(etag: string | undefined, refuse?: typeof refusal) {
+async function planLinkedClip(
+  etag: string | undefined,
+  refuse?: typeof refusal,
+  audio?: { audioSidecarUrl: string; audioSidecarEtag: string },
+) {
   const dir = join(root, `run-${++runs}`);
   const projectDir = join(dir, "project");
   mkdirSync(projectDir, { recursive: true });
@@ -100,12 +106,12 @@ async function planLinkedClip(etag: string | undefined, refuse?: typeof refusal)
       <video id="v" src="clip.mp4" data-has-audio="true" data-start="0" data-duration="2"></video></div></body></html>`,
   );
   const publisher = new DirectoryPublisher(join(dir, "v2"));
-  const url = `${origin}/clip-${runs}.mp4?signature=secret`;
+  const url = `${origin}/clip-${runs}.mp4?X=a%2Fb%20c&signature=secret+/==`;
   requests = [];
   refusal = refuse;
   const planned = planV2WithPublisher(projectDir, CONFIG, publisher, {
     stagingParentDir: dir,
-    remoteFiles: { "clip.mp4": { url, sha256, sizeBytes: clip.length, etag } },
+    remoteFiles: { "clip.mp4": { url, sha256, sizeBytes: clip.length, etag, ...audio } },
   });
   return { dir, url, publisher, planned };
 }
@@ -150,6 +156,21 @@ describe.skipIf(NO_FFMPEG)("a linked file with an ETag", () => {
     expect(new Set(requests.map((r) => `${r.method} ${r.ifMatch}`))).toEqual(
       new Set([`GET ${ETAG}`]),
     );
+  });
+
+  // Guards a stored audio file, which has its own version. fails without the fix: it was read with no If-Match.
+  it("reads a clip's stored audio file at its own ETag", async () => {
+    const audioSidecarUrl = `${origin}/audio.m4a?signature=secret`;
+    const audio = { audioSidecarUrl, audioSidecarEtag: AUDIO_ETAG };
+    await (
+      await planLinkedClip(ETAG, undefined, audio)
+    ).planned;
+    expect(requests.some((r) => r.url?.startsWith("/audio"))).toBe(true);
+    const { planned } = await planLinkedClip(ETAG, undefined, { ...audio, audioSidecarEtag: ETAG });
+    expect(await caught(planned)).toMatchObject({
+      code: "SOURCE_URL_REFUSED",
+      message: "the URL of a source file was refused (HTTP 403): clip.mp4 (audio file)",
+    });
   });
 
   // Guards callers that give no ETag.
