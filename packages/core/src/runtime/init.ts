@@ -6262,12 +6262,20 @@ export function initSandboxRuntimeModular(): void {
       const scene = sceneClockOf(compositionId, timeline);
       if (scene) scenes.set(timeline, scene);
     }
-    const clips = clipsFirstRenderedIn(root, from, to, (nested) => scenes.has(nested));
+    const hasOwnClock = (nested: object) => scenes.has(nested);
+    // GSAP renders at times rounded like this, so a tween due at 0.3 also runs at 0.2999999999999998.
+    const rounded = (time: number) => Math.round(time * 1e7) / 1e7;
+    const clips = clipsFirstRenderedIn(root, from, to, hasOwnClock);
     for (const [timeline, scene] of scenes) {
-      const sceneFrom = from === Number.NEGATIVE_INFINITY ? from : sceneTimeAt(scene, from);
-      const sceneTo = sceneTimeAt(scene, to);
+      const sceneFrom = Number.isFinite(from) ? rounded(sceneTimeAt(scene, from)) : from;
+      const sceneTo = rounded(sceneTimeAt(scene, to));
       if (!clips || sceneFrom === sceneTo) continue;
-      const own = clipsFirstRenderedIn(timeline as RuntimeTimelineLike, sceneFrom, sceneTo);
+      const own = clipsFirstRenderedIn(
+        timeline as RuntimeTimelineLike,
+        sceneFrom,
+        sceneTo,
+        hasOwnClock,
+      );
       if (!own) return null;
       for (const clip of own) clips.add(clip);
     }
@@ -6278,10 +6286,6 @@ export function initSandboxRuntimeModular(): void {
     revision: number,
     options?: RuntimeSeekOptions,
   ) => {
-    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
-      sceneClocks = new WeakMap();
-      sceneClocksRevision = revision;
-    }
     for (const [compositionId, timeline] of sceneTimelines()) {
       const scene = sceneClockOf(compositionId, timeline);
       if (!scene) continue;
@@ -6388,6 +6392,10 @@ export function initSandboxRuntimeModular(): void {
     if (revision !== tweensRenderedThrough.revision)
       tweensRenderedThrough = { revision, time: Number.NEGATIVE_INFINITY };
     styleClipsDueVisibleOnce(t, revision);
+    if (sceneClocksRevision !== revision || renderCaptureSeekStarted) {
+      sceneClocks = new WeakMap();
+      sceneClocksRevision = revision;
+    }
     const firstRenders = t > tweensRenderedThrough.time;
     // Only clips holding a tween that renders for the first time on this seek need their authored style read.
     const firstRendered =
