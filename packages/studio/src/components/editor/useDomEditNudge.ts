@@ -64,7 +64,7 @@ import {
 import { checkReadAheadWithFrame, gestureStartReadAhead } from "./gestureStartReadAhead";
 import { endPreviewDraft, frameDraftTranslate, noteFrameDrawnDraft } from "./previewDrafts";
 import type { RuntimeNudgeStep } from "./useSealedCanvasKeys";
-import { onlyThisElement } from "./domEditSelectionRules";
+import { neverItsNeighbour } from "./domEditSelectionRules";
 import { usePlayerStore } from "../../player/store/playerStore";
 import { isPreviewChanging, previewChangesOutsideTextSaves } from "../../player/previewReloading";
 
@@ -391,7 +391,7 @@ export function useDomEditNudge(params: UseDomEditNudgeParams): {
         return [target];
       const { selection } = target;
       const path = p.activeCompositionPathRef.current;
-      const element = findElementForSelection(doc, onlyThisElement(selection), path);
+      const element = findElementForSelection(doc, neverItsNeighbour(selection), path);
       return element ? [{ ...target, element, selection: { ...selection, element } }] : [];
     });
     return shown.length ? { targets: shown, isGroup } : null;

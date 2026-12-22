@@ -4,7 +4,7 @@ import {
   type OverlayRect,
 } from "./domEditOverlayGeometry";
 import { findElementForSelection, type DomEditSelection } from "./domEditing";
-import { onlyThisElement } from "./domEditSelectionRules";
+import { neverItsNeighbour } from "./domEditSelectionRules";
 import { computeOverlayRootScale } from "./domEditOverlayBasis";
 import { resolveCenterResizeScale } from "./domEditResizeLocal";
 import {
@@ -341,7 +341,7 @@ export function createPreviewGestureStarts(
     const doc = opts.iframeRef.current?.contentDocument;
     if (!doc) return null;
     const path = opts.activeCompositionPathRef.current;
-    const element = findElementForSelection(doc, onlyThisElement(selection), path);
+    const element = findElementForSelection(doc, neverItsNeighbour(selection), path);
     return element && { ...selection, element };
   };
   const shownRect = (element: HTMLElement) => {

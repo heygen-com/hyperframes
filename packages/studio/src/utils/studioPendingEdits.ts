@@ -54,7 +54,6 @@ export function setStudioWaitingPressCancel(cancel: (() => boolean) | null): voi
 
 const heldKeys = new Map<() => void, number>();
 
-/** Offered again with every key, so Undo weighs the newest one against the moves saving now. */
 export function offerUndoOfHeldKeys(cancel: () => void): number {
   heldKeys.set(cancel, ++lastOrder);
   return lastOrder;
@@ -70,9 +69,8 @@ export function cancelNewestStudioWaitingPress(): boolean {
     (() => void) | null,
     number,
   ]);
-  // Only a canvas move counts as newer: the save the keys wait for registers its own edits after them.
-  if (!cancel || [...pendingEdits.values()].some((edit) => edit.revert && edit.order > order))
-    return false;
+  const isNewerCanvasMove = (edit: PendingEdit) => edit.revert !== null && edit.order > order;
+  if (!cancel || [...pendingEdits.values()].some(isNewerCanvasMove)) return false;
   cancel();
   return true;
 }
@@ -393,7 +391,6 @@ function openPendingEdit(revert: StudioEditRevert | null) {
     editIds: [entry.editId] as StudioEditIds,
     settle,
     reverted: inFlight.reverted,
-    /** An edit whose keys waited is as old as its last key, not as its start. */
     madeAt: (order: number) => void (entry.order = order),
     adopt,
     save,
