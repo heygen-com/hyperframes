@@ -53,7 +53,7 @@ export function hasNonEmptyFile(filePath: string): boolean {
   }
 }
 
-const RETRIED_REMOVAL = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
+export const RETRIED_REMOVAL = { recursive: true, force: true, maxRetries: 3, retryDelay: 100 };
 
 /** Removes a render's own intermediate path early, to save disk; a sync client or scanner may still hold it. */
 export function removeIntermediate(path: string, log: ProducerLogger = defaultLogger): void {

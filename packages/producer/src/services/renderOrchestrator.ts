@@ -5729,7 +5729,7 @@ async function executeRenderPipeline(input: {
             candidateSegments = toRun === undefined ? kept : new Set<number>();
             for (const { index, path } of existing.completed) {
               if (!kept.has(index) && dirname(path) === segmentDir) {
-                rmSync(path, { force: true });
+                removeIntermediate(path, log);
               }
             }
             log.info(`[Render] resuming: ${completedSegments.size} segments complete`, {
@@ -5757,7 +5757,7 @@ async function executeRenderPipeline(input: {
               !matches(entry) &&
               dirname(entry.path) === segmentDir
             )
-              rmSync(entry.path, { force: true });
+              removeIntermediate(entry.path, log);
           }
           segmentManifest.completed = segmentManifest.completed.filter(
             (entry) => !candidateSegments.has(entry.index) || matches(entry),

@@ -117,7 +117,7 @@ export function createSegmentVideoFrames(input: {
   return {
     async forFrames(frames, name) {
       const dir = join(input.rootDir, "segment-frames", name);
-      const release = () => void removeIntermediate(dir);
+      const release = () => removeIntermediate(dir);
       try {
         emptyFolderOrThrow(dir);
         const table = await tableFor([...frames], dir);
