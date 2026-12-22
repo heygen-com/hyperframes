@@ -84,6 +84,15 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     make("late.mp4", "-i", join(dir, "even.mp4"), "-c", "copy", "-output_ts_offset", "2.5");
     make("late.mkv", "-i", join(dir, "even.mp4"), "-c", "copy", "-output_ts_offset", "2.5");
     make("noindex.ts", "-i", join(dir, "even.mp4"), "-c", "copy");
+    const vp8 = ["-c:v", "libvpx", "-b:v", "200k", "-auto-alt-ref", "1", "-lag-in-frames", "16"];
+    const log = ["-passlogfile", join(dir, "vp8")];
+    const source = film.slice(0, 4);
+    make("first-pass.webm", ...source, ...vp8, ...log, "-pass", "1");
+    make("hidden.webm", ...source, ...vp8, ...log, "-pass", "2");
+    make("long-gop.mp4", ...film, "-bf", "3", "-g", "250");
+    make("cut.mp4", "-ss", "2.07", "-i", join(dir, "long-gop.mp4"), "-c", "copy");
+    writeFileSync(join(dir, "takes.txt"), "file 'cut.mp4'\nfile 'cut.mp4'\n");
+    make("joined.mp4", "-f", "concat", "-i", join(dir, "takes.txt"), "-c", "copy");
   });
   afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -123,6 +132,17 @@ describe.skipIf(!ffmpeg)("frames picked by number from a long clip", () => {
     const ks = [...picks, whole.length - 1];
     const sought = readBySeeking(probeVideo(path), runsOf(ks));
     sameFrames(sought?.frames ?? [], whole, ks);
+  });
+
+  it.each([
+    ["hidden.webm", "a packet for each hidden frame"],
+    ["cut.mp4", "packets that are never shown"],
+    ["joined.mp4", "two takes that overlap in time"],
+  ])("%s: %s never shift a single pick", (name) => {
+    const path = join(dir, name);
+    const whole = wholeFile(path);
+    for (const k of [61, 62, 81, 97, 144, 200, 280])
+      sameFrames(readPicked(probeVideo(path), [k]).frames, whole, [k]);
   });
 
   it.skipIf(process.platform === "win32")("lists only the packets up to an early pick", () => {

@@ -451,9 +451,10 @@ export function readBySeeking(
   const reach = (runs.at(-1)?.[1] ?? 0) / info.fps;
   if (info.guarded || reach < runs.length * WORTH_A_SEEK_S) return undefined;
   try {
-    const { times, start, whole } = frameTimes(info.path, runs.at(-1)![1] + 1 + REORDER);
-    if (times.some(Number.isNaN)) return undefined;
-    if (whole ? times.length !== info.frames : !onePacketPerFrame(times, info)) return undefined;
+    const near = frameTimes(info.path, runs.at(-1)![1] + 1 + REORDER);
+    const trusted = !near.whole && !near.dropped && apart(near.times, 0.6 / info.avgFps);
+    const { times, start } = trusted ? near : frameTimes(info.path);
+    if (!trusted && (times.length !== info.frames || !apart(times, 0.1 / info.avgFps))) return;
     const before = (k: number) => {
       if (k === 0) return times[0]! - 1;
       return k < times.length ? (times[k - 1]! + times[k]!) / 2 : times[k - 1]! + 1;
@@ -472,20 +473,18 @@ export function readBySeeking(
   }
 }
 
-/** Whether packets come at the clip's frame rate: a stream may carry each frame as two fields. */
-function onePacketPerFrame(times: number[], info: VideoInfo): boolean {
-  const rate = (times.length - 1) / (times.at(-1)! - times[0]!);
-  return Math.abs(rate - info.avgFps) / info.avgFps < 0.25;
-}
+/** Hidden frames, fields and overlapping cuts put two packets at about one time, which shifts every later index. */
+const apart = (times: number[], least: number): boolean =>
+  times.every((time, k) => k === 0 || time - times[k - 1]! >= least);
 
-/** When each of the first `most` packets' frames is shown, in order; `whole` when that is every one. */
-function frameTimes(path: string, most: number) {
+/** When each frame is shown, in order, from the first `most` packets; `dropped` when some of those are never shown. */
+function frameTimes(path: string, most?: number) {
   const out = execFileSync(
     ffprobeBin(),
     [
       ...["-v", "error", ...mediaInputArgs(ffprobeBin(), path, { playlists: false })],
       ...["-select_streams", "v:0", "-show_entries", "packet=pts_time,flags:format=start_time"],
-      ...["-read_intervals", `%+#${most}`],
+      ...(most ? ["-read_intervals", `%+#${most}`] : []),
       ...["-of", "json", "--", path],
     ],
     { maxBuffer: MAX_BUFFER, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] },
@@ -500,7 +499,8 @@ function frameTimes(path: string, most: number) {
     .map(({ pts_time }) => Number(pts_time))
     .sort((a, b) => a - b);
   const start = Number(read.format?.start_time ?? 0) || 0;
-  return { times, start, whole: packets.length < most };
+  const dropped = times.length < packets.length;
+  return { times, start, dropped, whole: !most || packets.length < most };
 }
 
 /** Frames of one ROI of a video file as raw RGB (or grey) bytes. */
