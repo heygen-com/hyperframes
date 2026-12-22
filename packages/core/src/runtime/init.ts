@@ -2905,6 +2905,7 @@ export function initSandboxRuntimeModular(): void {
     mediaEl.removeEventListener("loadedmetadata", onMediaLoadedMetadataForRoute);
     mediaEl.removeEventListener("error", onMediaErrorForProxy);
     metadataBoundMedia.delete(mediaEl);
+    if (isVideoElement(mediaEl)) pictures.get(mediaEl)?.stop();
   };
   const unbindMediaMetadataListeners = () => {
     for (const mediaEl of metadataBoundMedia) unbindMedia(mediaEl);
@@ -3418,8 +3419,7 @@ export function initSandboxRuntimeModular(): void {
     };
     let frame = el.requestVideoFrameCallback(onPainted);
     const onEmptied = () => Object.assign(picture, none, { missingSinceMs: null });
-    const onSeeking = () =>
-      Object.assign(picture, { paintedAtMs: none.paintedAtMs, missingSinceMs: null });
+    const onSeeking = () => void (picture.paintedAtMs = none.paintedAtMs);
     el.addEventListener("emptied", onEmptied);
     el.addEventListener("seeking", onSeeking);
     picture.stop = () => {
@@ -3433,10 +3433,17 @@ export function initSandboxRuntimeModular(): void {
   const isPictureMissing = (el: HTMLVideoElement, picture: Picture): boolean => {
     if (!picture.visible || isUnplayable(el)) return false;
     const { mediaTime, paintedAtMs } = picture;
+    // Its first picture came before the player listened, and is the right one at the file's start.
+    if (Number.isNaN(mediaTime) && el.currentTime <= PICTURE_OF_ITS_TIME_SECONDS)
+      return el.seeking || el.readyState < 2;
     if (Math.abs(mediaTime - el.currentTime) <= PICTURE_OF_ITS_TIME_SECONDS) return hasKeptSeek(el);
-    // A screen recording holds one frame for seconds. The file's first is no such sign: iOS paints it before a seek's.
-    const longFrame = !el.seeking && mediaTime > PICTURE_OF_ITS_TIME_SECONDS;
+    // A screen recording holds one frame for seconds. The file's first is no such sign in a paused clip: iOS paints
+    // it before the one a seek asked for.
+    const longFrame = !el.seeking && (mediaTime > PICTURE_OF_ITS_TIME_SECONDS || !el.paused);
     return !(longFrame && performance.now() - paintedAtMs > A_LONGER_FRAME_IS_THE_PICTURE_AFTER_MS);
+  };
+  const giveEachPictureItsWholeHeadStart = () => {
+    for (const picture of pictures.values()) picture.missingSinceMs = null;
   };
   let pictureTimer: ReturnType<typeof wallSetTimeout> | undefined;
   const awaitsPicture = (): boolean => {
@@ -3684,8 +3691,11 @@ export function initSandboxRuntimeModular(): void {
           continue;
         preloadNearPlayhead(el, false, false, time, false);
       }
-      for (const { el } of clips)
+      for (const { el } of clips) {
         if (mediaNearPlayhead.get(el) === false) mediaNearPlayhead.set(el, true);
+        // Its picture can be painted before the jump lands and a pass sees it.
+        if (isVideoElement(el)) followPicture(el, true);
+      }
     });
   // Held past the look-ahead so a scrub across its edge does not refetch, and while playing when
   // due at the loop start.
@@ -3825,6 +3835,7 @@ export function initSandboxRuntimeModular(): void {
       if (!isStylableElement(rawNode)) continue;
 
       if (rawNode.hasAttribute("data-hidden")) {
+        if (isVideoElement(rawNode)) followPicture(rawNode, false);
         if (!dataHiddenDisplayNodes.has(rawNode)) {
           dataHiddenDisplayNodes.add(rawNode);
           if (nodeAffectsAudio(rawNode)) hiddenAudioDirty = true;
@@ -5736,6 +5747,7 @@ export function initSandboxRuntimeModular(): void {
     options?: { keepPlaying?: boolean; settled?: boolean; seekMode?: "drag" | "commit" },
   ) => {
     if (nativePlayTime !== undefined && Math.abs(time - nativePlayTime) < 1e-5) return;
+    giveEachPictureItsWholeHeadStart();
     nativePlayGeneration++;
     nativePlayTime = undefined;
     wallClearTimeout(nativeWarmTimer);
