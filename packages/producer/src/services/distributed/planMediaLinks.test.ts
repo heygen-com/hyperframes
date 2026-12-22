@@ -5,7 +5,14 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildLocalExecutionPlan, plan } from "./plan.js";
-import { materializePlanV2Target, planV2 } from "./planV2.js";
+import { LinkedMedia } from "./planMediaLinks.js";
+import {
+  materializePlanV2Target,
+  planV2,
+  planV2WithPublisher,
+  readValidatedPlanV2Materialization,
+} from "./planV2.js";
+import { LocalPlanV2ArtifactPublisher } from "./planV2Publisher.js";
 
 const CLIP = Buffer.from("not decoded: no element on the page plays it");
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"></head><body>
@@ -31,6 +38,11 @@ function project(files: Record<string, string | Buffer>): { root: string; projec
 }
 
 const inode = (path: string) => statSync(path, { bigint: true }).ino;
+/** Same size and inode, other bytes. The time is set because a clock tick may be longer than the test. */
+function editInPlace(path: string): void {
+  writeFileSync(path, Buffer.alloc(statSync(path).size, 1));
+  fs.utimesSync(path, new Date(), new Date(Date.now() + 5000));
+}
 const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 async function planAndUnpack(root: string, projectDir: string): Promise<string> {
@@ -85,7 +97,7 @@ describe("project media in a v2 plan", () => {
     const path = "__hyperframes_video_frames/v1/frame_00001.jpg";
     const { root, projectDir } = project({ [path]: "the user's picture" });
     await buildLocalExecutionPlan(projectDir, CONFIG, join(root, "plan"), {
-      linkProjectMedia: true,
+      linkedMedia: new LinkedMedia(),
     });
     const planned = join(root, "plan", "video-frames/v1/frame_00001.jpg");
     expect(inode(planned)).not.toBe(inode(join(projectDir, path)));
@@ -120,6 +132,64 @@ describe("project media in a v2 plan", () => {
         join(root, "chunk"),
       ),
     ).toThrow("artifact hash mismatch");
+  });
+
+  // Guards against a plan whose parts come from two versions of one clip. fails without the check: the plan was committed.
+  it("refuses to publish a plan when a clip is edited in place while planning", async () => {
+    const { root, projectDir } = project({ "media/clip.mp4": CLIP });
+    const publisher = new LocalPlanV2ArtifactPublisher(join(root, "v2"));
+    const putBlob = publisher.putBlob.bind(publisher);
+    publisher.putBlob = async (blob) => {
+      await putBlob(blob);
+      if (blob.sizeBytes === CLIP.length) editInPlace(join(projectDir, "media/clip.mp4"));
+    };
+    await expect(planV2WithPublisher(projectDir, CONFIG, publisher)).rejects.toMatchObject({
+      code: "SOURCE_FILE_CHANGED",
+      retryable: false,
+      message: "source file changed during the render: media/clip.mp4",
+    });
+    expect(fs.existsSync(join(root, "v2"))).toBe(false);
+  });
+
+  // Guards the safe way to edit: a new file under the old name leaves the bytes the plan holds alone.
+  it("publishes when a clip is replaced by a new file while planning", async () => {
+    const { root, projectDir } = project({ "clip.mp4": CLIP });
+    await planV2WithPublisher(
+      projectDir,
+      CONFIG,
+      new LocalPlanV2ArtifactPublisher(join(root, "v2")),
+      {
+        onPlanned: () => {
+          writeFileSync(join(projectDir, "new.mp4"), "another clip");
+          fs.renameSync(join(projectDir, "new.mp4"), join(projectDir, "clip.mp4"));
+        },
+      },
+    );
+    const chunkDir = join(root, "chunk");
+    materializePlanV2Target(join(root, "v2"), { role: "chunk", chunkIndex: 0 }, chunkDir);
+    expect(readFileSync(join(chunkDir, "compiled/clip.mp4"))).toEqual(CLIP);
+  });
+
+  // Guards parallel chunks: a link made or removed by another chunk moves the inode's ctime, which is not an edit.
+  it("lets two chunks link the same clip, and notices an edit in place in both", async () => {
+    const { root, projectDir } = project({ "clip.mp4": CLIP });
+    await planV2(projectDir, { ...CONFIG, chunkSize: 3, maxParallelChunks: 2 }, join(root, "v2"));
+    const chunks = [0, 1].map((chunkIndex) => {
+      const target = { role: "chunk", chunkIndex } as const;
+      materializePlanV2Target(join(root, "v2"), target, join(root, `chunk-${chunkIndex}`));
+      return readValidatedPlanV2Materialization(join(root, `chunk-${chunkIndex}`), target)!;
+    });
+    const ctime = () => statSync(join(projectDir, "clip.mp4"), { bigint: true }).ctimeNs;
+    const before = ctime();
+    await Bun.sleep(20);
+    fs.linkSync(join(projectDir, "clip.mp4"), join(root, "one-more-link.mp4"));
+    rmSync(join(root, "one-more-link.mp4"));
+    expect(ctime()).not.toBe(before);
+    for (const { linkedMedia } of chunks) linkedMedia.assertUnchanged();
+
+    editInPlace(join(projectDir, "clip.mp4"));
+    for (const { linkedMedia } of chunks)
+      expect(() => linkedMedia.assertUnchanged()).toThrow("source file changed");
   });
 
   it("leaves v1 plans with their own copy, which nothing checks later", async () => {

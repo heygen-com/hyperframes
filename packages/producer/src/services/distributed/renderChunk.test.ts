@@ -33,6 +33,7 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -983,6 +984,17 @@ describe("renderChunk() — project media linked into the plan", () => {
     }
 
     expect(hashes()).toEqual(before);
+
+    // Guards against a mixed video. fails without the check: the chunk succeeded. The same bytes are written back, so
+    // nothing but the check can notice. The plan is validated before the first await, so this lands mid-render.
+    const rendering = renderChunk(chunkDir, 0, join(runRoot, "chunk-linked-media-edited"));
+    writeFileSync(video, readFileSync(video));
+    utimesSync(video, new Date(), new Date(Date.now() + 5000));
+    // Not `expect().rejects`: Bun polls inside it, which makes this render 50 times slower.
+    expect(await rendering.catch((error: unknown) => error)).toMatchObject({
+      code: "SOURCE_FILE_CHANGED",
+      message: "source file changed during the render: clip.mp4",
+    });
   }, 120_000);
 });
 
