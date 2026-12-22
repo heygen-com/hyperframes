@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const baseConfig = {
   telemetryEnabled: true,
@@ -74,15 +74,19 @@ async function runWithCapturedOutput(
 }
 
 describe("telemetry command", () => {
+  beforeEach(() => {
+    delete process.env["HYPERFRAMES_NO_TELEMETRY"];
+    delete process.env["DO_NOT_TRACK"];
+  });
   afterEach(() => {
     vi.doUnmock("../telemetry/config.js");
     vi.doUnmock("../utils/env.js");
     vi.doUnmock("../telemetry/transport.js");
     vi.restoreAllMocks();
     vi.resetModules();
+    vi.unstubAllEnvs();
     delete process.env["HYPERFRAMES_NO_TELEMETRY"];
     delete process.env["DO_NOT_TRACK"];
-    vi.unstubAllEnvs();
   });
 
   it("asks for a yes in a consent region, and enable and disable record the answer", async () => {

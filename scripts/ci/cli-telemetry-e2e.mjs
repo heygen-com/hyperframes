@@ -408,7 +408,6 @@ function runRender(fixtureDir, { extraEnv = {}, skill } = {}) {
       env: {
         ...withoutHfEnv(withoutCiEnv(process.env)),
         TELEMETRY_CAPTURE_FILE: capture,
-        HYPERFRAMES_TELEMETRY_REGION: "other",
         ...extraEnv,
       },
       stdio: "ignore",
