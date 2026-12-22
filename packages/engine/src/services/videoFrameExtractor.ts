@@ -56,10 +56,10 @@ import {
   extractMediaMetadata,
   ffmpegSeekSeconds,
   formatFfmpegSeconds,
-  hasEveryIndexedFrame,
   decodableStart,
   mediaFileIdentity,
   readMetadataCache,
+  lastStoredPicture,
   readStoredFinalFrame,
   resolvePlayableVideoDuration,
   runFfprobe,
@@ -1480,6 +1480,7 @@ async function streamCopyWithRebuiltSeekIndex(
   }
 }
 
+const SAME_PICTURE_SECONDS = 0.001;
 const LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS = 10;
 
 /**
@@ -1499,10 +1500,10 @@ async function slotsHoldingTheLastPicture(input: {
   const none = { slots: 0, pictureAt: 0 };
   if (delivered >= expected) return none;
   try {
-    if (!(await hasEveryIndexedFrame(videoPath, signal))) return none;
-    const pictureAt =
-      videoStartOnMediaTimeline(metadata) +
-      (await extractFinalVideoFrameTimestamp(videoPath, metadata, signal));
+    const stored = await lastStoredPicture(videoPath, metadata, { signal });
+    const decoded = await extractFinalVideoFrameTimestamp(videoPath, metadata, signal);
+    if (!stored.isWhole || Math.abs(stored.seconds - decoded) > SAME_PICTURE_SECONDS) return none;
+    const pictureAt = videoStartOnMediaTimeline(metadata) + decoded;
     const slotOfThePicture = Math.floor((pictureAt - startTime) * fps);
     return delivered >= slotOfThePicture ? { slots: expected - delivered, pictureAt } : none;
   } catch (error) {
@@ -1833,7 +1834,7 @@ async function extractVideoFramesRangeUnredacted(
     });
     if (slots > 0) {
       const pictureDir = `${videoOutputDir}.last-picture`;
-      const lastPicture = { ...options, format, finalFrameOnly: true };
+      const lastPicture = { ...options, format, finalFrameOnly: true, onProgress: undefined };
       try {
         const { framePaths: found } = await extractVideoFramesRangeUnredacted(
           ...([videoPath, videoId, pictureAt, duration, lastPicture] as const),
@@ -2930,13 +2931,17 @@ export async function extractAllVideoFrames(
     };
   }
 
-  /** Infinity when it can't be found: no picture is then known to be held. */
-  async function lastPictureAt({ videoPath, metadata }: PreparedExtraction): Promise<number> {
+  async function lastPictureStartsBefore(work: PreparedExtraction, mediaTime: number) {
+    const { videoPath, metadata } = work;
+    const start = videoStartOnMediaTimeline(metadata);
     try {
-      const inStream = await extractFinalVideoFrameTimestamp(videoPath, metadata, signal);
-      return videoStartOnMediaTimeline(metadata) + inStream;
+      const last = await lastStoredPicture(videoPath, metadata, {
+        from: mediaTime - start,
+        signal,
+      });
+      return start + last.seconds < mediaTime;
     } catch {
-      return Number.POSITIVE_INFINITY;
+      return false;
     }
   }
 
@@ -2992,7 +2997,7 @@ export async function extractAllVideoFrames(
     const secondsLeft = resolvePlayableVideoDuration(work.metadata) - windowEnd;
     if (secondsLeft >= 1) {
       const canHoldThatLong = secondsLeft < LONGEST_LAST_PICTURE_LOOKED_FOR_SECONDS;
-      return canHoldThatLong && (await lastPictureAt(work)) < windowEnd
+      return canHoldThatLong && (await lastPictureStartsBefore(work, windowEnd))
         ? null
         : deferred(expectedFrames);
     }

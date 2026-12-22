@@ -51,6 +51,16 @@ describe.skipIf(!HAS_FFMPEG)("a recording whose last picture stays on screen", (
     record("steady.mp4", "1", 40, 2.5);
     const whole = readFileSync(at("variable.mp4"));
     writeFileSync(at("cut.mp4"), whole.subarray(0, Math.floor(whole.length * 0.8)));
+    const end = ["-select_streams", "v", "-show_entries", "packet=pos,size", "-of", "csv=p=0"];
+    const packets = String(
+      spawnSync("ffprobe", ["-v", "error", ...end, at("variable.mp4")]).stdout,
+    );
+    const unfinished = Buffer.from(whole);
+    for (const packet of packets.trim().split("\n").slice(-40)) {
+      const [size, pos] = packet.split(",").map(Number);
+      unfinished.fill(0, pos!, pos! + size!);
+    }
+    writeFileSync(at("unfinished.mp4"), unfinished);
   }, 60_000);
 
   async function extract(src: string, from: number, seconds: number, defer = false) {
@@ -90,8 +100,10 @@ describe.skipIf(!HAS_FFMPEG)("a recording whose last picture stays on screen", (
     expect((await extract("steady.mp4", 30, 4, true)).deferredRange).toBeDefined();
   });
 
-  it("leaves a cut-off file short, so the render can refuse it", async () => {
-    const frames = await extract("cut.mp4", 2, 4);
-    expect(frames.totalFrames).toBeLessThan(110);
-  });
+  it.each(["cut.mp4", "unfinished.mp4"])(
+    "leaves a damaged file short, so the render can refuse it: %s",
+    async (src) => {
+      expect((await extract(src, 2, 4)).totalFrames).toBeLessThan(110);
+    },
+  );
 });
