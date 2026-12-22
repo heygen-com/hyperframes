@@ -1896,7 +1896,7 @@ function authoredDefinesPredicate(document: Document): (id: string) => boolean {
 /** Every `--name` written right before a `:`, including the tail of a longer word (`.a--b:hover`), in one pass. */
 function namesBeforeAColon(css: string): Set<string> {
   const names = new Set<string>();
-  const word = /[\w-]+/g;
+  const word = /[\w\u0080-\uffff-]+/g;
   const colonNext = /\s*:/y;
   for (let match = word.exec(css); match; match = word.exec(css)) {
     colonNext.lastIndex = word.lastIndex;

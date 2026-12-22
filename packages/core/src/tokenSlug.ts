@@ -20,8 +20,13 @@ export function slugify(name: string): string {
   return slug.length > 0 ? slug : "node";
 }
 
+const NOT_IN_VARIABLE_NAME =
+  /(?:[^a-z0-9\p{L}\p{M}\p{Nd}]|(?![a-z])[\p{Script=Latin}\p{Script=Inherited}])+/gu;
+
+/** `slugify`, but other scripts keep their letters. Accented Latin does not: files on disk say `--t-tulo`. */
 export function cssVariableName(id: string): string {
-  return `--${slugify(id)}`;
+  const words = id.normalize("NFC").toLowerCase().split(NOT_IN_VARIABLE_NAME).filter(Boolean);
+  return `--${words.join("-") || "node"}`;
 }
 
 /** Groups of distinct ids that collapse to the same CSS variable name. */
