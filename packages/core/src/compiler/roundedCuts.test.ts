@@ -93,6 +93,7 @@ describe("a cut saved a millisecond apart", () => {
   it.each([
     ["longer than it", video("a", 0, 2)],
     ["without a length", '<video class="a" data-start="0"></video>'],
+    ["that writes only a later end", '<video class="a" data-start="0" data-end="2"></video>'],
     ["beside a scene", scene("x", 1.6, "<img>") + video("a", 0, 1.6)],
   ])("holds a timed wrapper around a video %s", (_, body) => {
     const html = scene("main", 6, timed("div", "w", 0, 1.6, 0, body) + video("b", 1.61, 1));
@@ -169,6 +170,11 @@ describe("a page that keeps its times, byte for byte", () => {
     [
       "a wrapper whose picture ends before it",
       timed("div", "w", 0, 1.6, 0, video("a", 0, 1)) + video("b", 1.61, 1),
+    ],
+    [
+      "a wrapper whose picture writes only an end, before it",
+      timed("div", "w", 0, 1.6, 0, '<video data-start="0" data-end="1"></video>') +
+        video("b", 1.61, 1),
     ],
     [
       "a wrapper whose picture starts after another clip",

@@ -61,13 +61,20 @@ function heldInScene(
     const isUp = (inner: Element) => {
       if (inner.matches(SCENE)) return false;
       const timed = pictures.get(inner);
-      if (!timed) return !(inner.hasAttribute("data-start") && inner.hasAttribute("data-duration"));
-      const last = held.get(timed) ?? endOf(timed);
-      return timed.start < endOf(clip) && last > until - SAME_TIME_SECONDS;
+      const last = timed ? (held.get(timed) ?? endOf(timed)) : writtenEnd(inner);
+      return (timed?.start ?? 0) < endOf(clip) && last > until - SAME_TIME_SECONDS;
     };
     if (isFollowed(clip) || !hasPictureThat(isUp, element)) held.delete(clip);
   }
   return held;
+}
+
+function writtenEnd(element: Element): number {
+  const [start, duration, end] = ["data-start", "data-duration", "data-end"].map((name) =>
+    element.getAttribute(name),
+  );
+  if (start === null || (duration === null && end === null)) return Number.POSITIVE_INFINITY;
+  return (duration === null && parseStrictFiniteTimingNumber(end)) || Number.NEGATIVE_INFINITY;
 }
 
 function hasPictureThat(isUp: (inner: Element) => boolean, wrapper: Element): boolean {
