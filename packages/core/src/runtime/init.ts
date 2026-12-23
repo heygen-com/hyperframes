@@ -538,10 +538,14 @@ function flattenCachedGsapElements(root: ParentNode): void {
 // GSAP puts a tween's first write off (lazy), so a later from()'s start value could land over an earlier move at the
 // next seek. Not sooner than the first play: a script measuring while it builds would read the start positions.
 export function stopPutOffWrites(timeline: RuntimeTimelineLike): void {
-  const all = window.gsap?.globalTimeline ?? timeline;
-  for (const tween of all.getChildren?.(true, true, false) ?? []) {
-    const { vars } = tween as { vars?: { lazy?: boolean } };
+  for (const tween of timeline.getChildren?.(true, true, false) ?? []) {
+    // `timeline` holds the steps of keyframes and staggers.
+    const { vars, timeline: steps } = tween as {
+      vars?: { lazy?: boolean };
+      timeline?: RuntimeTimelineLike;
+    };
     if (vars) vars.lazy ??= false;
+    if (steps) stopPutOffWrites(steps);
   }
 }
 
@@ -1806,6 +1810,7 @@ export function initSandboxRuntimeModular(): void {
   };
   const resolveRootTimelineFromDocument = (): TimelineResolution => {
     const timelines = (window.__timelines ?? {}) as Record<string, RuntimeTimelineLike | undefined>;
+    for (const timeline of Object.values(timelines)) if (timeline) stopPutOffWrites(timeline);
     // DX fallback (#6): when the root timeline cannot be resolved by id but
     // EXACTLY ONE usable timeline is registered, bind it rather than silently
     // rendering the frozen t=0 DOM. Safe because with a single registered
@@ -2358,7 +2363,6 @@ export function initSandboxRuntimeModular(): void {
     }
     // Repair keyframe inner-timeline eases before any prime render (see helper above).
     repairKeyframeInnerEase(state.capturedTimeline);
-    stopPutOffWrites(state.capturedTimeline);
     const boundDuration = getSafeTimelineDurationSeconds(state.capturedTimeline, 0);
     if (boundDuration <= 0) {
       // No resolvable duration (e.g. a set()-only timeline, or one whose

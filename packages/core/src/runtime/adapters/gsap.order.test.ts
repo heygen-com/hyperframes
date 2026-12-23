@@ -221,6 +221,23 @@ describe("a render that captures frames out of order", () => {
       tl
         .add(gsap.timeline().from(box, { x: 120, duration: 0.4 }), 0.3)
         .add(gsap.timeline().from(box, { x: -60, duration: 0.5 }), 1.2),
+    "keyframes and a later entrance": (tl, box) =>
+      tl
+        .to(
+          box,
+          {
+            keyframes: [
+              { x: 100, duration: 0.3 },
+              { x: 20, duration: 0.3 },
+            ],
+          },
+          0.2,
+        )
+        .from(box, { x: 300, duration: 0.5 }, 1.2),
+    "a stagger and a later entrance": (tl, box) =>
+      tl
+        .to([box], { x: 100, duration: 0.4, stagger: 0.1 }, 0.2)
+        .from([box], { x: 300, duration: 0.5, stagger: 0.1 }, 1.2),
     "steps that add to each other": (tl, box) =>
       tl.to(box, { x: "+=40", duration: 0.3 }, 0.3).to(box, { x: "+=40", duration: 0.3 }, 1.2),
   };
