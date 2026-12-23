@@ -1488,9 +1488,8 @@ export function createPageDriver(
     collectContrast: (time, annotations, skipInMotion) =>
       collectContrast(page, time, annotations, skipInMotion, held),
     collectCraftFrame: (time) => collectCraftFrame(page, time),
-    collectCraftGrid: async (times) => {
-      const frames = await collectCraftGrid(page, times);
-      // What a craft batch queued for later lands after the batch, so it gets the batch's span, not its last time.
+    collectLeadingCraftFrames: async (times) => {
+      const frames = await collectLeadingCraftFrames(page, times);
       clock.during([times[0] ?? 0, times[frames.length - 1] ?? 0]);
       return frames;
     },
@@ -1741,7 +1740,6 @@ interface DenseGridConfig {
   skipDraws: boolean;
   videoFrames: boolean;
   timeoutMs: number;
-  /** Hands back what it has once this much time is spent; without it the whole grid shares `timeoutMs`. */
   yieldAfterMs?: number;
 }
 
@@ -1846,7 +1844,7 @@ async function collectOverlapGrid(page: Page, times: number[]): Promise<Anchored
 /** One slow jump may take almost the whole protocol timeout, so no batch starts another after this. */
 const CRAFT_YIELD_MS = 1_000;
 
-async function collectCraftGrid(page: Page, times: number[]): Promise<CraftFrame[]> {
+async function collectLeadingCraftFrames(page: Page, times: number[]): Promise<CraftFrame[]> {
   if (times.length === 0) return [];
   const grid = denseGridConfig(times, { skipDraws: false, yieldAfterMs: CRAFT_YIELD_MS });
   const rawSamples = (await page.evaluate(

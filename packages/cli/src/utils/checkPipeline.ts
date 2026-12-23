@@ -917,7 +917,7 @@ async function collectCraftFrames(
 ): Promise<CraftFrame[]> {
   const frames: CraftFrame[] = [];
   const last = craftTimes.length - 1;
-  const batchSize = driver.collectCraftGrid ? CRAFT_BATCH : 1;
+  const batchSize = driver.collectLeadingCraftFrames ? CRAFT_BATCH : 1;
   let at = -1;
   while (at < last) {
     const stride = frames.length > 0 ? craftStride(craftStart, frames.length, last - at) : 1;
@@ -928,8 +928,8 @@ async function collectCraftFrames(
     }
     const times = picks.map((index) => craftTimes[index]!);
     progress(`craft frames from ${times[0]}s`);
-    const taken = driver.collectCraftGrid
-      ? await driver.collectCraftGrid(times)
+    const taken = driver.collectLeadingCraftFrames
+      ? await driver.collectLeadingCraftFrames(times)
       : await seekCraftFrame(driver, times[0]!);
     if (taken.length === 0) throw new Error(`no craft frame at ${times[0]}s`);
     frames.push(...taken);
