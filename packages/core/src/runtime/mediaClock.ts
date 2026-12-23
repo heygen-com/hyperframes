@@ -56,3 +56,13 @@ function makeKeptSeek({ currentTarget }: Event): void {
   const sourceSeconds = seeksKeptForFirstPicture.get(el);
   if (sourceSeconds !== undefined) seekMediaElement(el, sourceSeconds);
 }
+
+const MUTED_FOR_VOLUME = Symbol.for("hyperframes.mutedForVolume");
+type Marked = HTMLMediaElement & { [MUTED_FOR_VOLUME]?: boolean };
+
+export const isMutedForVolume = (el: HTMLMediaElement): boolean =>
+  (el as Marked)[MUTED_FOR_VOLUME] === true;
+
+export function markMutedForVolume(el: HTMLMediaElement, muted: boolean): void {
+  (el as Marked)[MUTED_FOR_VOLUME] = muted;
+}

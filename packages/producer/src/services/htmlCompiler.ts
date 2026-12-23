@@ -40,6 +40,7 @@ import {
 } from "./htmlTagScans.js";
 import {
   COMPOSITION_SOURCE_URL,
+  closeRoundedCuts,
   compileTimingAttrs,
   injectDurations,
   extractResolvedMedia,
@@ -70,6 +71,7 @@ import {
   assignMediaRenderIds,
   MEDIA_RENDER_ID_ATTR,
   dropAuthoredCompositionFiles,
+  loadsCompositionFile,
   type BundledHostCompositionIdentity,
   emitScopedCompositionRuntimeScript,
   emitVariablesByCompScript,
@@ -344,7 +346,7 @@ function compositionSrcsIn(html: string): { mounts: string[]; templated: string[
   for (let next = stack.pop(); next; next = stack.pop()) {
     const [el, inTemplate] = next;
     const srcPath = el.getAttribute("data-composition-src");
-    if (srcPath && !isUnresolvedAssetPlaceholder(srcPath)) {
+    if (srcPath && loadsCompositionFile(el) && !isUnresolvedAssetPlaceholder(srcPath)) {
       (inTemplate ? templated : mounts).push(srcPath);
     }
     const childrenInTemplate = inTemplate || el.localName === "template";
@@ -975,7 +977,7 @@ async function compileHtmlFile(
   run?: CompileRun,
   assetRoot?: string,
 ): Promise<{ html: string; unresolvedCompositions: UnresolvedElement[] }> {
-  const { html: staticCompiled, unresolved } = compileTimingAttrs(html);
+  const { html: staticCompiled, unresolved } = compileTimingAttrs(closeRoundedCuts(html));
 
   const mediaUnresolved = unresolved.filter(
     (el) => (el.tagName === "video" || el.tagName === "audio") && el.src,
@@ -1121,7 +1123,7 @@ async function parseSubCompositions(
 
   for (const el of compEls) {
     const srcPath = el.getAttribute("data-composition-src");
-    if (!srcPath) continue;
+    if (!srcPath || !loadsCompositionFile(el)) continue;
 
     const filePath = resolveCompositionFile(projectDir, srcPath, assetRoot);
     if (filePath === null || isPrivateCompositionFile(projectDir, filePath)) continue;
@@ -1405,7 +1407,9 @@ function inlineSubCompositions(
   budget.chargeElements(ENTRY_PAGE, document.querySelectorAll("*").length);
   const head = document.querySelector("head");
   const body = document.querySelector("body");
-  const hosts = Array.from(document.querySelectorAll("[data-composition-src]"));
+  const hosts = Array.from(document.querySelectorAll("[data-composition-src]")).filter(
+    loadsCompositionFile,
+  );
 
   if (!hosts.length) {
     const dropped = dropAuthoredSvgReferenceAliases(document as unknown as Document);
@@ -3107,7 +3111,7 @@ async function compileWithAssets(
       continue;
     advised.add(videoPath);
     if (options.abortSignal?.aborted) continue;
-    const reencode = `ffmpeg -i "${video.src}" -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
+    const reencode = `ffmpeg -i <this video> -c:v libx264 -r 30 -g 30 -keyint_min 30 -movflags +faststart -c:a copy output.mp4`;
     const advisorySignal = options.abortSignal
       ? AbortSignal.any([options.abortSignal, AbortSignal.timeout(30_000)])
       : AbortSignal.timeout(30_000);
@@ -3121,7 +3125,7 @@ async function compileWithAssets(
       );
       if (analysis.isProblematic) {
         defaultLogger.warn(
-          `[Compiler] WARNING: Video "${video.id}" has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
+          `[Compiler] WARNING: Video "${video.id}" (${video.src}) has sparse keyframes (max interval: ${analysis.maxIntervalSeconds}s). ` +
             `Long GOPs can make preview seeking slower; rendering is unaffected. If preview seeking is slow, re-encode with: ${reencode}`,
         );
       }
@@ -3129,7 +3133,7 @@ async function compileWithAssets(
         // defaultLogger (stderr), not console.info (stdout) — matches the sibling
         // warning above; a stdout line here corrupts `check --json` / `validate --json`.
         defaultLogger.warn(
-          `[Compiler] Video "${video.id}" is variable frame rate (VFR); ` +
+          `[Compiler] Video "${video.id}" (${video.src}) is variable frame rate (VFR); ` +
             `the engine will normalize it to CFR before frame extraction. ` +
             `If rendering feels slow on this video, pre-encode once with: ${reencode}`,
         );

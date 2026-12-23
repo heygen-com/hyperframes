@@ -272,7 +272,16 @@ npx hyperframes init my-video --tailwind
 | `--skip-skills`     | Leave AI coding skills alone: `init` does not install the core set. `HYPERFRAMES_SKIP_SKILLS=1` does the same.
 
 Pass `--video` or `--audio` and the CLI transcribes the audio with Whisper and
-patches the captions into the composition for you. `--skip-transcribe` turns
+fills the words into the project's captions: the captions composition of the
+play-mode, swiss-grid, vignelli and warm-grain examples, and the `caption-*`
+components already in the project (`hyperframes add caption-<style>`) except
+four whose words you write by hand: `caption-camera-follow`,
+`caption-editorial-emphasis`, `caption-parallax-layers` and
+`caption-blend-difference`. It prints the files it filled (words already there are
+replaced) and the caption components it skipped, with why. A project with no
+caption composition at all (the blank template) gets `transcript.json` and one line,
+`transcribed N words; no captions composition to fill: add one with hyperframes add caption-<style>`;
+run `hyperframes transcribe` again after adding one. `--skip-transcribe` turns
 that off. Each must be a single self-contained media file; HLS playlists and
 concat lists are refused.
 
@@ -587,9 +596,13 @@ ru and uk; `auto` uses whisper for any other `--language`. If Parakeet fails und
 `auto`, the run says why, names the repair command, and uses whisper. Transcript files are imported and
 normalized instead: whisper.cpp JSON, OpenAI Whisper API JSON with word
 timestamps, SRT, and VTT all land as the same `[{text, start, end}]` word array
-in `transcript.json`. SRT import strips formatting such as `<i>` and keeps
-comparisons such as `2 < 3` in the caption text. If the project has caption HTML, it is patched
-automatically.
+in `transcript.json`. SRT import strips formatting such as `<i>` and the usual ASS overrides for alignment, position
+and text style such as `{\an8}`. It keeps an override when removing it would turn literal text into markup, and it keeps
+comparisons such as `2 < 3` in the caption text. If the project has a captions composition (an
+example template's, or a `caption-*` component added with `hyperframes add`), its words are filled
+automatically and the command lists the files; a component whose words are written by hand is
+listed as not filled, with why; with neither, it prints `no captions composition to fill` and the
+`hyperframes add caption-<style>` to run. The JSON output carries `captionFiles` (`filled` and `skipped`).
 
 Word-level transcripts get grouped into readable cues at sentence boundaries.
 For Chinese and Japanese, whisper.cpp token timestamps are preserved even for
@@ -1264,7 +1277,7 @@ A preview address or project file opened by itself in a browser tab, outside
 Studio, plays in a sandboxed page: it cannot call the Studio API and is not
 editable from that tab. Open the Studio project URL to edit.
 
-The Studio link `preview` prints and opens carries a code, `?hf_key=…`, and the
+The Studio link `preview` prints carries a code, `?hf_key=…`, and the
 preview answers only requests that carry a key. Opening the link trades the
 code for a key the preview makes when it starts. The browser keeps that key in
 a cookie for that port until it closes, and the code leaves the address bar.
@@ -1272,6 +1285,10 @@ The code leaves the address bar even when the browser already holds the
 cookie: any page opened with a code in its address is sent to the same address
 without it. Studio and the player give a composition only their origin as its
 referrer, never their path or query.
+The browser `preview` opens for you gets a one-time address instead,
+`?hf_open=…`. It works for one page load within a minute, on that preview only,
+and leaves the address bar the same way. When a running preview from an older
+CLI cannot issue one, the browser stays closed: open the printed link.
 The cookie counts only on requests from the Studio page itself or on an
 address you open yourself. Studio sends its key with its own requests, and the
 CLI's own commands (`history`, `--selection`, `--context`, and the checkpoints
@@ -1634,6 +1651,7 @@ cover every finding from the full check.
 | `--no-cache`                                  | Run the check even when the project files, flags, CLI and browser are unchanged since the last pass. Without it, an unchanged project returns that pass in about a second, marked as cached; remote scripts and assets are not fetched again for that. A failure is never cached, and a project with `node_modules` or a linked directory is never replayed. |
 | `--no-contrast`                              | Skip the WCAG pass while iterating                                                                                         |
 | `--no-craft`                                 | Skip the craft pass (dead stretches, blank stretches, unread lines, silent film), the longest part of a full check. The report marks it skipped. Use it for a render preflight; keep it on for the full check before a release. |
+| `--no-faces`                                 | Skip the search for text and graphics over a face in a video. `layout.faceCheck` says it was skipped. |
 | `--strict`                                   | Exit non-zero on warnings too (default: errors only)                                                                        |
 | `--caption-zone "<x0=..;y0=..;x1=..;y1=..>"` | Opt-in band gate. Flags a text element's DOM box that overlaps the fractional band. Optional `severity` and `seek`.         |
 | `--safe-zone <tiktok\|reels\|shorts\|standard\|off>` | Warn when text, captions included, leaves a safe area: a platform's on 9:16 compositions (default: all three), or `standard` title-safe margins (10% from each edge) on any frame. Never fails `--strict` |
@@ -1694,9 +1712,17 @@ enters with `data-layout-allow-occlusion`.
 
 Text painted in front of an opaque `<video>` is judged against the faces in the
 frame that video shows at the sample. `text_over_face` is an info finding when
-the words cover 5% or more of a face; `coveredFraction` is the share of the face
-covered and `faceRect` is the face in canvas pixels. It is never more than info,
-so it never fails `--strict`: the detector can take texture for a face. The
+the words cover 5% or more of a face, and `graphic_over_face` when a card, a
+picture or another video covers 20% or more. One graphic over three quarters of the
+video is taken for a cutaway and left out with everything on it, as are a scene that
+slides in or is wiped in with `clip-path`, see-through or blended layers, scrims that
+fade to clear, vignettes, cutouts, a CSS background picture that may have clear parts and a second
+copy of the same video. Words on a reported card count with the card. A clip that is
+on screen between two samples, or sampled only near its start or end, is looked at in
+the middle of its own time, unless `--at` or `--range` picks the times.
+`coveredFraction` is the share of the face covered and `faceRect` is the face in
+canvas pixels. Neither is ever more than info, so they never fail `--strict`: the
+detector can take texture for a face. The
 faces are found in the video file itself, with the detector
 [`measure face`](#measure) uses, so only a video served from the project is
 looked at. That detector's first use downloads OpenCV; when the download has not
@@ -1704,10 +1730,11 @@ answered within 30 seconds the check goes on without this pass and `faceCheck`
 says why. A rotated video and a frame not yet
 decoded are skipped, a transparent cutout between the text and the take is looked
 through, and text behind a cutout stays `text_occluded`'s to judge. Mark an
-intended overlap with `data-layout-allow-on-face` on the text or an ancestor.
+intended overlap with `data-layout-allow-on-face` on the text or graphic, or an
+ancestor.
 `layout.faceCheck` in the JSON says whether the pass looked, so no finding reads
 apart from no look: `{ "ran": true, "candidates": 3, "faces": 2 }` counts the
-text-over-video samples examined and the distinct video frames a face was found
+samples of text or a graphic over a video examined and the distinct video frames a face was found
 in (`unreadVideos` is added when some files could not be read, `unreadTimes` when the
 samples asked for more than 300 video times, which are then read evenly spread), and
 `{ "ran": false, "reason": "..." }` says why it could not.
@@ -1773,12 +1800,13 @@ last 3 s (a held end card) or time when an element marked `data-hold` is on
 screen, and it stays quiet when `sweep_static` already reports the sweep or a
 whole-composition `keepsMoving` assertion sets its own limit.
 Check replays only possible holds, loading a fresh page and seeking once per
-sample. It samples every 0.5 s (1.5 s for spans over 12 s) and repeats the
-first frame. Each seek gets 500 ms of virtual time to settle. Register asynchronous
-paint with the seek completion hook. Changes between samples or after settling
-can be missed. Replay has a 30 s capture budget per check. If the budget runs out, a frame
-cannot be captured, or the first frame differs on replay, `hold_unverified` asks for
-a preview check at info level.
+sample. It repeats the first frame, then samples every 0.5 s (1.5 s for spans
+over 12 s), stops at the first frame it cannot use, and repeats the first frame
+once more if anything changed. Each seek gets 500 ms of virtual time to settle.
+Register asynchronous paint with the seek completion hook. Changes between
+samples or after settling can be missed. Replay has a 30 s capture budget per
+check. If the budget runs out, a frame cannot be captured, or the first frame
+differs on replay, `hold_unverified` asks for a preview check at info level.
 
 `blank_span` never counts a blank that opens or ends the film, one beside a fade
 (content below full opacity an 8 fps step outside it), a full-bleed card or cover
@@ -3076,7 +3104,12 @@ surface includes. An app that launches the CLI can attach its signed-in
 person's email with the `HYPERFRAMES_FEEDBACK_EMAIL` environment variable. It
 is never a flag and never read from a project `.env`, and it goes only into
 the feedback report, not telemetry. It is not verified: treat it as a way to
-reply, not as proof of who sent the report. With
+reply, not as proof of who sent the report. Text you type
+(`--comment`, `--wanted`, and the "Any details?" prompt after a render) has local
+paths, file names and web-address query strings removed before it is sent. It still goes to the
+same places as before: the usage telemetry and, for `--comment` and `--wanted` (a
+catalog search miss), HeyGen's feedback endpoints. In a terminal the CLI tells you it is
+sent to HeyGen before it sends. With
 telemetry disabled it prints
 `Telemetry is disabled. Feedback not sent.` and exits cleanly.
 
@@ -3093,10 +3126,15 @@ Use `telemetry status --json` to check telemetry from an agent or script. It
 returns `enabled`, `source`, `configPath`, `statePath`, and `commandCount`.
 `enabled` reflects the effective state after environment
 and build overrides, and `source` names the setting or override that determines it.
-`--json` is supported only by `status`.
+In the EU, EEA, UK and Switzerland the source is `consent_required` until you run
+`telemetry enable`, and `hint` says so. `--json` is supported only by `status`.
 
-The first run only shows the telemetry notice and sends nothing. Events start
-on the next run, unless you turned telemetry off in between. A machine that
+The first run only shows the telemetry notice and sends nothing, and it makes
+no update or skills checks either. `media-use` follows the same rule. Events start
+on the next run, unless you turned telemetry off in between. In the EU, EEA, UK and
+Switzerland, told apart by the system time zone, nothing is sent until you run
+`telemetry enable`, and the notice says so once; `HYPERFRAMES_TELEMETRY_REGION=consent`
+or `=other` sets the region yourself. [Privacy and telemetry](/privacy) has the summary. A machine that
 does not keep its settings folder between runs (a fresh container per job, for
 example) shows the notice every time and so never sends.
 
@@ -3129,17 +3167,20 @@ They follow the same telemetry opt-outs.
 Until you sign in, usage is tied to a random install id, not a name or email. **Signed-in usage
 is not anonymous.** When you run `hyperframes auth login`, your usage is linked
 to your HeyGen account from then on: it is keyed on an id derived from your
-HeyGen username (the same id the HyperFrames web app and Desktop use), and your
-account email and username are stored with it. While you are signed in, every
-event carries that id and your username. Usage from before the first
-sign-in is merged in, unless an older CLI version had already linked the install
-to your email; that earlier history stays on its own profile. `media-use` links the same way when it finds a
-signed-in HeyGen account. Nothing else personal is added, and the opt-outs below
-still turn all of it off.
+HeyGen username (the same id the HyperFrames web app and Desktop use), so HeyGen
+can see your CLI, web and Desktop use together. Your username is stored with it;
+your email is not sent. While you are signed in, every event carries that id and
+your username. Usage from before the first sign-in is merged in, unless an older
+CLI version had already linked the install to your email; that earlier history
+stays on its own profile. An account with no username, or whose username is an email address, is not linked.
+`media-use` links the same way when it finds a signed-in HeyGen account. Nothing
+else personal is added, and the opt-outs below still turn all of it off.
 
 Turn it all off with `HYPERFRAMES_NO_TELEMETRY=1` or the command above.
 Telemetry is always off in ChatGPT and Codex cloud sandboxes, and `telemetry status`
-reports the source `managed_sandbox` there.
+reports the source `managed_sandbox` there. The CLI is also always off in CI
+(`CI=true`, GitHub Actions and the other common CI services), reported as the
+source `ci`; `media-use` checks only `CI=true` or `CI=1`.
 [Feedback collection](/help#share-feedback) explains the post-render prompt and the
 Studio feedback bar.
 
@@ -3237,32 +3278,34 @@ GIT_CLONE_PROTECTION_ACTIVE=0 npx skills add heygen-com/hyperframes
 ### `usage`
 
 See how much of your AI coding subscription is left — Claude Code, Codex, or
-Grok — so an agent can size a video to the allowance before it starts. The
-HyperFrames skills ask you once whether they may read it, then run it at the
-start of a video and again before rendering.
+Grok. The HyperFrames skills run it only when you ask about usage or cost.
 
 ```bash
 npx hyperframes usage
 npx hyperframes usage --json
 npx hyperframes usage --harness codex --json
-npx hyperframes usage --allow --json
-npx hyperframes usage --deny
+npx hyperframes usage --harness codex --allow --json
+npx hyperframes usage --harness codex --deny
 ```
 
 | Flag        | Description                                                                                                                           |
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | `--harness` | `claude-code`, `codex`, or `grok`. Default: the agent running the command, detected from `CLAUDECODE`, `CODEX_THREAD_ID`, or `GROK_AGENT=1` |
 | `--json`    | Print the result as one line of JSON                                                                                                  |
-| `--allow`   | Remember that agents may read coding-tool logins (one answer covers Claude Code, Codex and Grok), then read                           |
-| `--deny`    | Remember that agents may not read coding-tool logins                                                                                  |
+| `--allow`   | Remember that agents may read the sign-in of the tool being read (`--harness` or the detected one), then read                         |
+| `--deny`    | Remember that agents may not read the sign-in of the tool being read (`--harness` or the detected one)                                |
 
-The command reads another tool's sign-in file, so who runs it matters. Typed by
-you in a terminal, with no coding agent detected, it reads right away. Run by an
-agent (a coding agent is detected from its environment variables, or the output is not a terminal), it
-reads only after a stored yes from `--allow`. Without one it prints
-`{"status":"unknown","reason":"consent_required"}` and opens nothing; after
-`--deny` the reason is `consent_denied`. The answer is kept in the settings
-root (`~/.hyperframes`), and `--allow` or `--deny` changes it at any time.
+The command reads another tool's sign-in file, so it asks first, once per tool.
+Typed by you in a terminal, with no coding agent detected, it asks before
+reading that tool's sign-in (default no) and keeps your answer. Run by an agent
+(a coding agent is detected from its environment variables, or the output is
+not a terminal), or with `--json`, it reads only after a stored yes from
+`--allow`; without one it prints
+`{"status":"unknown","reason":"consent_required"}` and opens nothing. A stored
+no holds everywhere, a terminal included: the reason is `consent_denied`. An
+older single yes is not carried over, so each tool is asked again. Answers are
+kept in the settings root (`~/.hyperframes`), and `--allow` or `--deny` changes
+one tool's at any time.
 
 ```json
 {

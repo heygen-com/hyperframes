@@ -135,7 +135,7 @@ describe("publish default-entry preflight", () => {
   it("suggests a nested index.html directory with the re-rooting caveat", async () => {
     const output = await runEntryMismatch("compositions/brand/index.html");
 
-    expect(output).toContain("hyperframes publish <project>/compositions/brand");
+    expect(output).toContain("from the project folder: hyperframes publish ./compositions/brand");
     expect(output).toContain("assets are self-contained under that directory");
   });
 
@@ -143,7 +143,7 @@ describe("publish default-entry preflight", () => {
     const output = await runEntryMismatch("compositions/card.html");
 
     expect(output).toContain("compositions/card.html");
-    expect(output).not.toContain("hyperframes publish <project>/compositions");
+    expect(output).not.toContain("hyperframes publish ./compositions");
     expect(output).toContain("publish accepts project directories, not individual HTML files");
   });
 
@@ -158,7 +158,7 @@ describe("publish default-entry preflight", () => {
       const standalone = await runEntryMismatch(`compositions/c${esc}]0;x\x07d.html`);
 
       expect(withoutColors(nested)).not.toContain(esc);
-      expect(nested).toContain("hyperframes publish <project>/compositions/a\\x1b]0;x\\x07b");
+      expect(nested).toContain("hyperframes publish <its folder>");
       expect(withoutColors(standalone)).not.toContain(esc);
       expect(standalone).toContain("Move or mount compositions/c\\x1b]0;x\\x07d.html");
     },

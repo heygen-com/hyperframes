@@ -988,6 +988,7 @@ export function resolveScope(args: { target?: string; selector?: string }): Shot
   const entry = raw?.endsWith(".html") ? readProjectFile(raw) : undefined;
   if (raw && entry?.kind === "file") {
     const entryPath = resolve(raw);
+    if (basename(entryPath) === "index.html") resolveProject(dirname(entryPath));
     comps = [surfaceComposition(entry.text, basename(entryPath), entryPath)];
     projectName = basename(entryPath);
     projectDir = projectRootForFile(entryPath);

@@ -54,6 +54,12 @@ const FAST_KEYS = [
   { do: "drag", gesture: "move", by: [-50, 20] },
 ];
 
+/** Edits begun while Add keyframe is still saving: they must join the new tween, not the box's own place. */
+const WHILE_KEY_SAVES = {
+  nudge: { do: "nudge", count: 3 },
+  rotate: { do: "drag", gesture: "rotate" },
+};
+
 /** On a GSAP-tweened box: a resize, then a drag (with or without an undo between) must save where it is let go. */
 const GSAP_SEQUENCES = {
   resizeundodrag: [{ do: "drag", gesture: "resize" }, { do: "undo" }, MOVE],
@@ -119,6 +125,16 @@ export function dragCases() {
     })),
   );
   const fastKeys = [row("seqfastkeys", pxRoot(), FAST_KEYS)];
+  const heldKeys = Object.entries(WHILE_KEY_SAVES).map(([name, step]) => ({
+    ...row(`seqheldkey${name}`, pxRoot(), [
+      { do: "drag", gesture: "move", by: [90, -40] },
+      { do: "autokey" },
+      { do: "addkey" },
+      { do: "seek", time: 2 },
+      step,
+    ]),
+    slowSaves: 300,
+  }));
   // Saves slowed as on a busy machine: each press lands before the previous save does.
   const heldTwice = ["root", "nested"].map((nesting) => ({
     ...row("seqheldtwice", pxRoot({ nesting }), HELD_TWICE, "tlhold"),
@@ -148,6 +164,7 @@ export function dragCases() {
     ...sequences,
     ...plainToKeys,
     ...fastKeys,
+    ...heldKeys,
     ...scaleTwice,
     ...heldTwice,
     ...gsapSequences,

@@ -269,7 +269,7 @@ jobs:
               - "packages/cli/src/ui/**"
               - "packages/cli/src/{background-removal,registry,telemetry}/**"
               - "packages/cli/src/capture/{captureCompositionFrame,captureTimeout,navigateForCapture,readBoundedResponse}.ts"
-              - "packages/cli/src/media-use/lib/{config-lock,telemetry-opt-out,walk-budget}.mjs"
+              - "packages/cli/src/media-use/lib/{config-lock,consent-region,telemetry-opt-out,walk-budget}.mjs"
               - "packages/cli/src/auth/**"
               - "packages/cli/scripts/**"
               - "packages/core/stubs/**"
@@ -791,6 +791,7 @@ jobs:
       # Here, not only in Lint: this job gates merging through the required Test check.
       - run: node scripts/check-cache-dir-paths.mjs
       - run: node scripts/check-raw-file-ids.mjs
+      - run: node scripts/check-printed-commands.mjs
       - run: node scripts/check-no-bare-mkdtemp.mjs
       - run: bun run --cwd packages/core test --sequence.shuffle --sequence.seed=${{ github.run_id }}
         # Date reads ten years ahead (scripts/test-clock-ahead.mjs): a date-dependent test fails in its own PR.
@@ -1091,7 +1092,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.skills == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
@@ -1101,6 +1102,16 @@ jobs:
         run: node scripts/check-skill-list.mjs
       - name: Verify .claude/skills/ and .agents/skills/ are byte-identical
         run: node scripts/check-skill-mirror.mjs
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-v2-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-v2-${{ runner.os }}-
+            bun-${{ runner.os }}-
+      - run: bash scripts/ci/install-workspace-dependencies.sh --ignore-scripts
+      - name: Verify suggested commands in skill scripts hold no raw file name
+        run: node scripts/check-printed-commands.mjs
 
   codex-plugin-package:
     name: "Codex plugin package"

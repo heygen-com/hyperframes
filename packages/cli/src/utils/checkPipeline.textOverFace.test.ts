@@ -55,6 +55,7 @@ function driver(overrides: Partial<CheckAuditDriver> = {}): CheckAuditDriver {
 // A title over the middle of a full-canvas video; the video's clock runs half a second behind.
 function title(time: number): TextOverVideoCandidate {
   return {
+    kind: "text",
     selector: "#title",
     dataAttributes: {},
     sourceFile: "index.html",
@@ -114,6 +115,118 @@ describe("text_over_face in the check grid", () => {
     expect(result.faceCheck).toEqual({ ran: true, candidates: 3, faces: 2 });
   });
 
+  describe("a card on screen between two samples", () => {
+    const run = (
+      options: Partial<typeof OPTIONS>,
+      clips: number[],
+      inFront = (time: number) => (time < 5 ? [`#card-${time}`] : []),
+      sampled: string[] = [],
+      sampledAt?: number,
+    ) => {
+      const seen: number[] = [];
+      const probed: number[] = [];
+      const card = (time: number): TextOverVideoCandidate => ({
+        ...title(time),
+        kind: "graphic",
+        selector: "#card",
+      });
+      mocks.probeVideo.mockReturnValue(INFO);
+      mocks.faceBoxesAt.mockImplementation(async (_info: VideoInfo, frames: number[]) =>
+        frames.map((frame) => ({ frame, t: frame / 24, boxes: [CENTRE_FACE] })),
+      );
+      const result = runAuditGrid(
+        driver({
+          collectTextOverVideo: async (time) =>
+            (sampledAt === undefined || time === sampledAt ? sampled : []).map((selector) => ({
+              ...card(time),
+              selector,
+              rect: selector.startsWith("#pill")
+                ? { ...card(0).rect, top: 1800, height: 0 }
+                : card(0).rect,
+            })),
+          seekGeometry: async (time) => void probed.push(time),
+          overlays: {
+            clipEdgesIfVideo: async () => clips,
+            graphicsInFront: async () =>
+              inFront(probed.at(-1) ?? 0).map((selector) => ({
+                selector,
+                middle: selector.startsWith("#pill") ? 1800 : card(0).rect.top,
+              })),
+            candidates: async (time) => {
+              seen.push(time);
+              return time > 2 && time < 3 ? [card(time)] : [];
+            },
+          },
+        }),
+        { ...OPTIONS, at: undefined, samples: 3, ...options },
+        { kind: "none" },
+      );
+      return result.then(({ layoutIssues }) => ({
+        seen,
+        found: layoutIssues.filter(({ code }) => code === "graphic_over_face"),
+      }));
+    };
+
+    // Three samples of 9 s fall at 1.5, 4.5 and 7.5 s, and the closing one near 9 s.
+    it("is looked at in the middle of its own time", async () => {
+      // 5.2 s lies between samples too, but nothing is in front of the video there.
+      const { seen, found } = await run({}, [0, 2, 3, 5, 5.4, 9]);
+      expect(seen).toEqual([2.5]);
+      expect(found).toMatchObject([{ selector: "#card", time: 2.5 }]);
+    });
+
+    it("is looked at again when its only sample falls in its fade", async () => {
+      expect((await run({}, [0, 2, 4.4, 5.4, 9])).seen).toEqual([3.2, 4.9]);
+    });
+
+    it("is looked at once, and a logo that stays on screen never takes its look", async () => {
+      const edges = Array.from({ length: 91 }, (_, index) => index / 10);
+      const cards = (time: number) => (time > 2 && time < 2.5 ? ["#logo", "#card"] : ["#logo"]);
+      const { seen } = await run({}, edges, cards, ["#logo"]);
+      expect(seen).toHaveLength(1);
+      expect(seen[0]).toBeCloseTo(2.05);
+    });
+
+    const tenths = Array.from({ length: 91 }, (_, index) => index / 10);
+
+    it("is looked at first, before more caption pills than there are looks", async () => {
+      const pills = (time: number) =>
+        time > 2 && time < 2.1 ? [`#pill-${time}`, "#card"] : [`#pill-${time}`];
+      const { seen } = await run({}, tenths, pills);
+      expect(seen).toHaveLength(20);
+      expect(seen.some((time) => time > 2 && time < 2.1)).toBe(true);
+    });
+
+    it("gets a look for each of 20 when more cards than that share a place, or cover two videos", async () => {
+      const { seen } = await run({}, tenths, (time) => [`#card-${time}`]);
+      expect(seen).toHaveLength(20);
+      const twice = (time: number) =>
+        time < 1.5 ? [`#card-${time}`, `#card-${time}`] : [`#pill-${time}`];
+      const early = (await run({}, tenths, twice)).seen.filter((time) => time < 1.5);
+      expect(early).toHaveLength(15);
+    });
+
+    it("is looked at again when its only sample falls in its entrance", async () => {
+      const inFront = (time: number) => (time > 4.4 && time < 5.4 ? ["#card"] : []);
+      expect((await run({}, [0, 4.4, 5.4, 9], inFront, ["#card"], 4.5)).seen).toEqual([4.9]);
+      expect((await run({}, [0, 4, 5, 9], inFront, ["#card"], 4.5)).seen).toEqual([]);
+    });
+
+    it("is left alone with --no-faces, and the report says so", async () => {
+      expect(await run({ faces: false }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+      const { faceCheck } = await runAuditGrid(
+        driver({ collectTextOverVideo: async () => [title(1)] }),
+        { ...OPTIONS, at: [1], faces: false },
+        { kind: "none" },
+      );
+      expect(faceCheck).toEqual({ ran: false, reason: "--no-faces" });
+    });
+
+    it("is left alone when the person picked the times", async () => {
+      expect(await run({ at: [1] }, [0, 2, 3, 9])).toEqual({ seen: [], found: [] });
+    });
+  });
+
   it("hands the detector the signal that ends with the check", async () => {
     mocks.probeVideo.mockReturnValue(INFO);
     mocks.faceBoxesAt.mockResolvedValue([]);
@@ -163,7 +276,7 @@ describe("text_over_face in the check grid", () => {
     const said = stderr.mock.calls.filter(([line]) => String(line).includes("face"));
     expect(said).toEqual([
       [
-        "[hyperframes] check: text over a face was not looked for in 1 of 1 video(s): could not download opencv.js (fetch failed)",
+        "[hyperframes] check: text and graphics over a face were not looked for in 1 of 1 video(s): could not download opencv.js (fetch failed)",
       ],
     ]);
   });
