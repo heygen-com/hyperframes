@@ -204,10 +204,10 @@ describe("loadCompositions external hosts", () => {
     document.body.appendChild(host);
 
     const compositionHtml = `
-      <html><body data-composition-id="comp">
+      <html><body><div data-composition-id="comp">
         <style>.test { color: red; }</style>
         <p>Styled</p>
-      </body></html>
+      </div></body></html>
     `;
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
@@ -475,6 +475,18 @@ describe("loadCompositions external hosts", () => {
       `<template id="x-template"><p>page</p><script>window.__page = 1;</script></template>`,
     ],
     [
+      "a page with the id on its body element",
+      `<html><body data-composition-id="x"><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
+      "a page with the id on its html element",
+      `<html data-composition-id="x"><body><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
+      "a page with the id in its head",
+      `<html><head><meta data-composition-id="x"></head><body><p>page</p><script>window.__page = 1;</script></body></html>`,
+    ],
+    [
       "a page whose id sits outside its template",
       `<div data-composition-id="x"></div><template><p>page</p><script>window.__page = 1;</script></template>`,
     ],
@@ -494,17 +506,6 @@ describe("loadCompositions external hosts", () => {
     });
   });
 
-  it("mounts a file whose composition is its body element", async () => {
-    const host = appendExternalHost("https://example.com/scene.html", "x");
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(`<html><body data-composition-id="x"><p>scene</p></body></html>`),
-    );
-    const onDiagnostic = vi.fn();
-    await loadFixture({ onDiagnostic });
-    expect(host.textContent).toContain("scene");
-    expect(onDiagnostic).not.toHaveBeenCalled();
-  });
-
   it("leaves a drawing alone, even when it carries composition attributes", async () => {
     document.body.innerHTML =
       `<svg data-composition-src="scene.html" data-composition-id="x"><path d="M0 0"/></svg>` +
@@ -516,6 +517,15 @@ describe("loadCompositions external hosts", () => {
     await loadFixture();
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(document.body.innerHTML).toBe(before);
+  });
+
+  it("loads into a div inside a foreignObject", async () => {
+    document.body.innerHTML = `<svg><foreignObject><div data-composition-src="https://example.com/scene.html" data-composition-id="x"></div></foreignObject></svg>`;
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`<div data-composition-id="x"><p>scene</p></div>`),
+    );
+    await loadFixture();
+    expect(document.body.textContent).toContain("scene");
   });
 
   describe("a project under /api/projects/p1/preview/", () => {
@@ -626,7 +636,7 @@ describe("loadCompositions external hosts", () => {
     host.innerHTML = "<span>Old content</span>";
     document.body.appendChild(host);
 
-    const compositionHtml = `<html><body data-composition-id="comp"><p>New</p></body></html>`;
+    const compositionHtml = `<html><body><div data-composition-id="comp"><p>New</p></div></body></html>`;
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
 
     await loadFixture();
@@ -640,10 +650,10 @@ describe("loadCompositions external hosts", () => {
 
     // Only inline scripts (no external src) to avoid waitForExternalScriptLoad timeout
     const compositionHtml = `
-      <html><body data-composition-id="comp">
+      <html><body><div data-composition-id="comp">
         <script>console.log("inline")</script>
         <p>With inline script</p>
-      </body></html>
+      </div></body></html>
     `;
 
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(compositionHtml, { status: 200 }));
@@ -660,7 +670,7 @@ describe("loadCompositions external hosts", () => {
     document.body.appendChild(host);
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
-        `<html><body data-composition-id="comp"><p>Text</p><script>void 0</script></body></html>`,
+        `<html><body><div data-composition-id="comp"><p>Text</p><script>void 0</script></div></body></html>`,
         {
           status: 200,
         },
@@ -992,11 +1002,14 @@ describe("loadCompositions external hosts", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = typeof input === "string" ? input : (input as Request).url;
       if (url.includes("a.html")) {
-        return new Response(`<html><body data-composition-id="a"><p>A</p></body></html>`, {
-          status: 200,
-        });
+        return new Response(
+          `<html><body><div data-composition-id="a"><p>A</p></div></body></html>`,
+          {
+            status: 200,
+          },
+        );
       }
-      return new Response(`<html><body data-composition-id="b"><p>B</p></body></html>`, {
+      return new Response(`<html><body><div data-composition-id="b"><p>B</p></div></body></html>`, {
         status: 200,
       });
     });

@@ -16,6 +16,7 @@ import {
   countPageRoot,
   planCompositionAssembly,
   extractedCompositionAssets,
+  loadsCompositionFile,
 } from "../compiler/compositionAssembly";
 import {
   scopeCssToComposition,
@@ -353,18 +354,11 @@ function isMountedInlineCompositionHost(host: Element): boolean {
 }
 
 function shouldAssignRuntimeCompositionId(host: Element): boolean {
-  if (host.hasAttribute("data-composition-src")) return true;
+  if (loadsCompositionFile(host)) return true;
   if (!hasMatchingInlineTemplate(host)) return false;
   if (host.children.length === 0) return true;
   if (host.hasAttribute("data-hf-original-composition-id")) return true;
   return isMountedInlineCompositionHost(host);
-}
-
-function loadsCompositionFile(element: Element): boolean {
-  return (
-    element.hasAttribute(COMPOSITION_SRC_ATTR) &&
-    element.namespaceURI !== "http://www.w3.org/2000/svg"
-  );
 }
 
 function getTrackedCompositionHosts(): Element[] {
@@ -846,7 +840,7 @@ async function mountExternalCompositions(
         const content =
           (authoredCompositionId ? mountTemplateContent(doc, authoredCompositionId) : null) ??
           sceneOrFirstTemplateContent(doc);
-        if (!(content ?? doc).querySelector("[data-composition-id]")) {
+        if (!(content ?? doc.body).querySelector("[data-composition-id]")) {
           throw new Error("data-composition-src names a file with no data-composition-id element");
         }
         host.setAttribute("data-composition-file", src);
