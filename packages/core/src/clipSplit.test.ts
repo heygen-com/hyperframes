@@ -206,6 +206,7 @@ describe("splitting a clip that CSS animates", () => {
     ["a var() easing beside both times", "animation: k 3s var(--ease) 1s both", "-0.5s"],
     ["easing with commas", "animation: k 3s cubic-bezier(0.1, 0.2, 0.3, 1) both", "-1.5s"],
     ["!important", "animation: k 3s both !important", "-1.5s !important"],
+    ["an initial delay", "animation: k 3s both; animation-delay: initial", "-1.5s"],
     [
       "a computed delay",
       "animation: k 3s both; animation-delay: var(--d)",
@@ -232,6 +233,22 @@ describe("splitting a clip that CSS animates", () => {
     const name = `[data-hf-id="${id}"]`;
     expect(text).toContain(`${name} { animation: k 3s both; animation-delay: -1.5s; }`);
     expect(text).toContain(`${name} .in { animation: k 3s both; }`);
+  });
+
+  const PARTS = `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="w"></i><i class="w late"></i></div>`;
+
+  it("keeps the delay of a part whose animation comes from a class, so the parts stay in step", () => {
+    const css = `.w { animation: k 3s both; } [data-hf-id="hf-a"] .late { animation-delay: 0.2s; }`;
+    expect(cut(css, PARTS).declared).toEqual(["animation-delay: 0.2s"]);
+  });
+
+  it("moves the delay of a part whose animation another copied rule plays on", () => {
+    const clip = `[data-hf-id="hf-a"]`;
+    const { text, id } = cut(
+      `${clip} .w { animation: k 3s both; } ${clip} .late { animation-delay: 0.2s; }`,
+      PARTS,
+    );
+    expect(text).toContain(`[data-hf-id="${id}"] .late { animation-delay: -1.3s; }`);
   });
 
   it("copies the rules of a clip inside a template", () => {
