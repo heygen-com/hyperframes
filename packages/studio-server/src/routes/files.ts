@@ -825,7 +825,8 @@ async function updateReferences(
         if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
       } catch (error) {
         if (!isWindowsHold(error)) throw error;
-        held.push(file);
+        if ((error as NodeJS.ErrnoException).code === "EBUSY") held.push(file);
+        else unchanged.push(projectRelativePath(projectDir, file));
       }
     }
     pending = held;
@@ -2632,6 +2633,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
       c.res = new Response(null, { status: 423, headers: { [HELD]: "1" } });
       return;
     }
+    while (heldEdits.has(project)) await heldEdits.get(project);
     const waiting = sendAgainOnceFree(api, replay);
     heldEdits.set(project, waiting);
     const again = await waiting.finally(() => {

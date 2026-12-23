@@ -88,7 +88,7 @@ function fixture(name: string, onError?: (error: Error) => void) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ target: { id: "a" }, splitTime: 2, newId: "a-2" }),
     });
-  return { project, file, app, get, put, remove, patch, cut, cutFiles, cutOne };
+  return { project, file, adapter, app, get, put, remove, patch, cut, cutFiles, cutOne };
 }
 
 const answered = async (response: Response) => ({
@@ -395,7 +395,7 @@ describe("an element edit while Windows briefly holds the file", () => {
 describe("a move while Windows holds a file that names the moved one", () => {
   const page = '<img src="sub/a.png">';
   const setUp = () => {
-    const { project, file, app } = fixture("held.html");
+    const { project, file, adapter, app } = fixture("held.html");
     writeFileSync(file, page);
     writeFileSync(join(project, "sub", "a.png"), "a");
     writeFileSync(join(project, "z.html"), page);
@@ -411,7 +411,7 @@ describe("a move while Windows holds a file that names the moved one", () => {
         expect(vi.mocked(fs.renameSync).mock.calls.some(([, to]) => to === file)).toBe(true),
       );
     vi.mocked(fs.renameSync).mockClear();
-    return { project, file, move, refused };
+    return { project, file, adapter, app, move, refused };
   };
 
   // The holder can be this process, reading the file for the history: asleep, it could never let go.
@@ -458,6 +458,46 @@ describe("a move while Windows holds a file that names the moved one", () => {
     },
     10_000,
   );
+
+  it("stays ahead of a second move when an edit begun before it is held too", async () => {
+    const { project, file, adapter, app, move, refused } = setUp();
+    const other = join(project, "z.html");
+    writeFileSync(other, `${page}<p id="gone">tag</p>`);
+    let begin!: () => void;
+    const begun = new Promise<void>((resolve) => (begin = resolve));
+    const resolveProject = adapter.resolveProject;
+    adapter.resolveProject = async (id) => {
+      adapter.resolveProject = resolveProject;
+      await begun;
+      return resolveProject(id);
+    };
+    const edit = app.request(
+      "http://localhost/projects/demo/file-mutations/remove-elements/z.html",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ targets: [{ id: "gone" }] }),
+      },
+    );
+    await vi.waitFor(() => expect(adapter.resolveProject).toBe(resolveProject));
+    const releaseFile = holdFor(file, 60_000);
+    const releaseOther = holdFor(other, 60_000);
+    const first = move();
+    await refused();
+    begin();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseOther();
+    // Unqueued, the edit ends here and takes the first move's place in the queue with it.
+    await Promise.race([edit, new Promise((resolve) => setTimeout(resolve, 1_000))]);
+    const second = move("sub/b.png", "sub/c.png");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    releaseFile();
+    const answers = await Promise.all([first, second, edit]);
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 200]);
+    for (const path of [file, other])
+      expect(readFileSync(path, "utf8")).toContain('src="sub/c.png"');
+    expect(readFileSync(other, "utf8")).not.toContain("tag");
+  }, 20_000);
 
   it("waits for a file it may not even read for a moment", async () => {
     const { project, file, move } = setUp();
