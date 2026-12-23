@@ -10,6 +10,7 @@ import {
 import { loadOptionalPackage } from "../utils/optionalPackages.js";
 import { yieldReceivedProviderKeys } from "../utils/dotEnv.js";
 import { loadEnvFile } from "./scaffolding.js";
+import { VISION_PROVIDERS } from "../providers/vision/table.js";
 
 const { generateContentMock, clientOptions, sharpState } = vi.hoisted(() => ({
   generateContentMock: vi.fn(),
@@ -90,6 +91,23 @@ function makeProjectWithImages(files = ["hero.png"]): string {
   }
   return dir;
 }
+
+// Keys in the developer's shell would change what a test sees: any vision provider in the table, a forced
+// provider, or a speech key that a received project's Gemini key yields to (SPEECH_PROVIDER_KEYS in
+// utils/dotEnv.ts). Clear them all, and let each test set only what it needs.
+const SPEECH_KEYS = [
+  "HEYGEN_ACCESS_TOKEN",
+  "HEYGEN_API_KEY",
+  "HYPERFRAMES_API_KEY",
+  "ELEVENLABS_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GCS_CREDS",
+];
+beforeEach(() => {
+  const keys = new Set(VISION_PROVIDERS.flatMap((provider) => provider.credentials.flat()));
+  for (const key of [...keys, ...SPEECH_KEYS, "HYPERFRAMES_VISION_PROVIDER"])
+    vi.stubEnv(key, undefined);
+});
 
 describe("captionImages — OpenRouter provider", () => {
   const dirs: string[] = [];

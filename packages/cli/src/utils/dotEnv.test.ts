@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { VISION_PROVIDERS } from "../providers/vision/table.js";
 import {
   applyDotEnv,
   inheritProjectEnvOrigins,
@@ -23,6 +24,11 @@ vi.mock("./privateProjectFile.js", async (importOriginal) => {
       records.unchecked ? ("unchecked" as const) : actual.receivedRecordStatus(dir),
   };
 });
+
+/** Every vision credential the table knows, so a key in the developer's shell never reaches a test. */
+const VISION_KEYS = [
+  ...new Set(VISION_PROVIDERS.flatMap((provider) => provider.credentials.flat())),
+];
 
 describe("applyDotEnv", () => {
   it("copies a project's keys without overwriting what is already set", () => {
@@ -167,12 +173,7 @@ describe("loadProjectDotEnv", () => {
 
 describe("yieldReceivedProviderKeys", () => {
   const PROVIDER_KEYS = [
-    "OPENROUTER_API_KEY",
-    "GEMINI_API_KEY",
-    "GOOGLE_API_KEY",
-    "HYPERFRAMES_VERTEX_PROJECT_ID",
-    "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
-    "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
+    ...VISION_KEYS,
     "GOOGLE_APPLICATION_CREDENTIALS",
     "GCS_CREDS",
     "HEYGEN_API_KEY",
@@ -445,9 +446,7 @@ describe("a provider key already set to the project .env's value", () => {
 });
 
 const PRESET_NAMES = [
-  "OPENROUTER_API_KEY",
-  "GEMINI_API_KEY",
-  "GOOGLE_API_KEY",
+  ...VISION_KEYS,
   "HYPERFRAMES_VERTEX_PROJECT_ID",
   "HYPERFRAMES_VERTEX_ACCESS_TOKEN",
   "HYPERFRAMES_VERTEX_SERVICE_ACCOUNT",
