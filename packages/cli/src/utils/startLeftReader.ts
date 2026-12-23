@@ -20,22 +20,26 @@ export function commandStillRuns(home: string): boolean {
   }
 }
 
+/** Not on Windows yet: how a process that outlives its command behaves there is not tested. */
+export function mayLeaveReader(platform: NodeJS.Platform = process.platform): boolean {
+  const { CI, HYPERFRAMES_NO_WARM_CHECK } = process.env;
+  return platform !== "win32" && !CI && HYPERFRAMES_NO_WARM_CHECK !== "1";
+}
+
 /** Once this command is over, a process of its own reads the large files it left. */
 export async function startLeftReader(projectDir: string, historyRoot: string): Promise<void> {
   const entry = join(dirname(fileURLToPath(import.meta.url)), "leftReader.js");
-  const { CI, HYPERFRAMES_NO_WARM_CHECK } = process.env;
-  const mayLeaveProcess = !CI && HYPERFRAMES_NO_WARM_CHECK !== "1";
-  if (!mayLeaveProcess || !existsSync(entry) || asked.has(projectDir)) return;
+  if (!mayLeaveReader() || !existsSync(entry) || asked.has(projectDir)) return;
   asked.add(projectDir);
   const home = await recordedHistoryDir(projectDir, historyRoot);
-  if (home) writeFileSync(join(home, COMMAND_FILE), String(process.pid));
+  if (!home) return;
+  writeFileSync(join(home, COMMAND_FILE), String(process.pid));
   process.once("exit", (code) => {
     if (code >= 128) return;
     spawn(process.execPath, [entry, ...hyperframesOwnerArgs(process.env), projectDir], {
       cwd: homedir(),
       detached: true,
       stdio: "ignore",
-      windowsHide: true,
     }).unref();
   });
 }

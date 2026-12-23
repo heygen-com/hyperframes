@@ -433,7 +433,10 @@ async function directOwner(
       takeRead: (path, stat, hash) => history.takeRead(path, stat, hash),
       close: async () => {
         if (history.leftUnread().length)
-          await historyDeps.startLeftReader(projectDir, historyDeps.historyRoot);
+          // The files wait for the next command then; this one has done its work.
+          await historyDeps
+            .startLeftReader(projectDir, historyDeps.historyRoot)
+            .catch(() => undefined);
         return history.close();
       },
     },

@@ -35,12 +35,16 @@ function whileNoCommandRuns(isCommandRunning: () => Promise<boolean>): () => Pro
 }
 
 async function readEach(projectDir: string, home: string, mayGoOn: () => Promise<void>) {
+  // An open during a turn would cut it in two, and one after the project moved would start a second history.
+  const mayFile = async () =>
+    !(await readTurn(projectDir)) &&
+    (await recordedHistoryDir(projectDir, historyDeps.historyRoot)) === home;
   for (const { path, stat } of await filesLeftAt(home)) {
+    if (!(await mayFile())) return;
     const hash = await hashFile(join(projectDir, path), undefined, mayGoOn).catch(() => null);
     if (hash === null) continue;
     await mayGoOn();
-    // An open now would cut an agent's turn in two.
-    if (await readTurn(projectDir)) return;
+    if (!(await mayFile())) return;
     await withOwner(projectDir, (owner) => owner.takeRead(path, stat, hash), FILES_HASHES_ONLY);
   }
 }

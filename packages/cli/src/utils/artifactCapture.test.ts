@@ -3,9 +3,11 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   truncateSync,
   writeFileSync,
@@ -20,7 +22,7 @@ import {
   openProjectHistory,
   type StudioApiAdapter,
 } from "@hyperframes/studio-server";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import {
@@ -31,6 +33,7 @@ import {
 import { captureArtifactRevision } from "./artifactCapture.js";
 import { historyDeps, withOwner, writeTurn } from "./historyOwner.js";
 import { readLeftFiles } from "./readLeftFiles.js";
+import { mayLeaveReader } from "./startLeftReader.js";
 import { consumeCommandResult } from "./commandResult.js";
 import check from "../commands/check.js";
 const roots: string[] = [];
@@ -151,14 +154,46 @@ it("a command that leaves files says so for the reader, which rests until that c
   await reading;
   expect((await captureArtifactRevision(f.dir)).unread).toBeUndefined();
 });
-it("leaves an agent's turn whole: files nothing it read while one is open", async () => {
+it("reads nothing while an agent's turn is open, and leaves the turn whole", async () => {
   const f = await leftFilm({ "a.mp4": LARGE });
   const who = { kind: "agent", name: "bot" } as const;
   const id = randomUUID();
   const turn = { id, who, label: "Turn", startedAt: Date.now(), lastWriteAt: Date.now() };
   await writeTurn(f.dir, { ...turn, via: "direct", parts: [] });
-  await readLeftFiles(f.dir);
+  let looks = 0;
+  await readLeftFiles(f.dir, async () => {
+    looks += 1;
+    return false;
+  });
+  expect(looks).toBe(0);
   await withOwner(f.dir, async (_, open) => expect(open?.id).toBe(id));
+});
+it("starts no history for another project that took the folder while it read", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE });
+  const moved = `${f.dir}-moved`;
+  roots.push(moved);
+  await readLeftFiles(f.dir, async () => {
+    if (existsSync(moved)) return false;
+    renameSync(f.dir, moved);
+    mkdirSync(f.dir);
+    writeFileSync(join(f.dir, "index.html"), "<html>another</html>");
+    return false;
+  });
+  expect(readdirSync(f.dir)).toEqual(["index.html"]);
+});
+it("answers as ever when no reader can be started", async () => {
+  const f = await leftFilm({ "a.mp4": LARGE });
+  historyDeps.startLeftReader = () => Promise.reject(new Error("EISDIR"));
+  expect((await captureArtifactRevision(f.dir)).unread).toEqual(["a.mp4"]);
+  expect((await captureArtifactRevision(f.dir)).unread).toEqual(["a.mp4"]);
+});
+it("leaves no process behind on Windows", () => {
+  vi.stubEnv("CI", "");
+  vi.stubEnv("HYPERFRAMES_NO_WARM_CHECK", "");
+  expect([mayLeaveReader("win32"), mayLeaveReader("darwin")]).toEqual([false, true]);
+  vi.stubEnv("HYPERFRAMES_NO_WARM_CHECK", "1");
+  expect(mayLeaveReader("darwin")).toBe(false);
+  vi.unstubAllEnvs();
 });
 it("does not assign results when inputs change during capture", async () => {
   const f = await fixture();
