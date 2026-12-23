@@ -237,8 +237,7 @@ describe("loadTranscript", () => {
 
     expect(again.map(({ text, start, end }) => [text, start, end])).toEqual([
       ["index<length", 1, 3],
-      ["count>0", 3, 4],
-      ["Then stop", 4, 5],
+      ["count>0 Then stop", 3, 5],
     ]);
   });
 
