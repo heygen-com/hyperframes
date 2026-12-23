@@ -1180,7 +1180,7 @@ export function trackSnapshotRun(props: {
   longestDecodeSeconds: number;
   slowStage: "open" | "seek" | "video" | "capture";
   stageMs: Record<"open" | "seek" | "video" | "capture", number>;
-  /** The parts of `stageMs.open`; a page opened again for its transitions counts as load. */
+  /** The parts of `stageMs.open`; a page opened again for its transitions adds to `browser` and `load`. */
   openMs: Record<"history" | "bundle" | "browser" | "load", number>;
   warm: boolean;
 }): void {

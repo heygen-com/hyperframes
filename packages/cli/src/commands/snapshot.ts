@@ -1435,14 +1435,15 @@ async function captureSnapshotsFrom(
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
     const bundledAt = performance.now();
-    let browserReadyAt: number | undefined;
-    const openPage = (transitions: "as-render" | "as-preview") =>
-      openSettledCompositionPage(html, pageUrl, {
+    let browserMs = 0;
+    const openPage = (transitions: "as-render" | "as-preview") => {
+      const askedAt = performance.now();
+      return openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
         prelaunched,
-        onBrowserReady: () => (browserReadyAt ??= performance.now()),
+        onBrowserReady: () => (browserMs += performance.now() - askedAt),
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
           if (heldVideoIds.length > 0)
@@ -1454,6 +1455,7 @@ async function captureSnapshotsFrom(
         },
         onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
       });
+    };
     const stageIsTilted = opts.angle && (opts.angle.yaw !== 0 || opts.angle.pitch !== 0);
     let opened = await openPage(stageIsTilted ? "as-preview" : "as-render");
     const warm = opened.browser === (await prelaunched?.launched)?.browser;
@@ -1757,14 +1759,13 @@ async function captureSnapshotsFrom(
         video: videoMs,
         capture: Math.max(0, loopMs - seekMs - videoMs),
       };
-      const loadedFrom = browserReadyAt ?? loopStartedAt;
       trackSnapshotRun({
         stageMs,
         openMs: {
           history: historyReadAt - startedAt,
           bundle: bundledAt - historyReadAt,
-          browser: loadedFrom - bundledAt,
-          load: loopStartedAt - loadedFrom,
+          browser: browserMs,
+          load: loopStartedAt - bundledAt - browserMs,
         },
         warm,
         frames: positions.length,
