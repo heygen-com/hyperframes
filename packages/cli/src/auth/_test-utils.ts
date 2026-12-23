@@ -25,6 +25,13 @@ const ENV_KEYS = [
   "HYPERFRAMES_OAUTH_AUTHORIZE_URL",
   "HYPERFRAMES_OAUTH_REVOKE_URL",
   "HYPERFRAMES_OAUTH_DEVICE_URL",
+  // Speech providers that compete with a HeyGen key (SPEECH_PROVIDER_KEYS in utils/dotEnv.ts): a developer's own
+  // key would otherwise change which credential a test sees as "your own".
+  "ELEVENLABS_API_KEY",
+  "GEMINI_API_KEY",
+  "GOOGLE_API_KEY",
+  "GOOGLE_APPLICATION_CREDENTIALS",
+  "GCS_CREDS",
 ] as const;
 
 type EnvKey = (typeof ENV_KEYS)[number];
