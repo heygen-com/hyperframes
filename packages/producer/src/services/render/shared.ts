@@ -352,21 +352,27 @@ export function reportFrameProgress(
   });
 }
 
-const lastVolumeWalkReportAt = new WeakMap<RenderJob, number>();
+const lastFilmWalkReportAt = new WeakMap<RenderJob, number>();
+const FILM_WALKS = {
+  volume: { stage: "Reading volume changes", from: 5, to: 8 },
+  videos: { stage: "Finding videos on screen", from: 8, to: 10 },
+} as const;
 
-/** Pictures of the film looked at for volume changes, 5% to 10%. */
-export function reportVolumeWalkProgress(
+/** How far the page has been taken through the film to look for one thing, 5% to 10%. */
+export function reportFilmWalkProgress(
   job: RenderJob,
+  walk: keyof typeof FILM_WALKS,
   done: number,
   total: number,
   onProgress: ProgressCallback | undefined,
 ): void {
   if (total <= 0) return;
+  const { stage, from, to } = FILM_WALKS[walk];
   reportThrottled(
-    lastVolumeWalkReportAt,
+    lastFilmWalkReportAt,
     job,
-    "Reading volume changes",
-    5 + (5 * done) / total,
+    stage,
+    from + ((to - from) * done) / total,
     onProgress,
     done === total,
     { code: "compile", done: Math.floor(done), total: Math.ceil(total) },

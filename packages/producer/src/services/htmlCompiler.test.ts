@@ -3028,13 +3028,13 @@ h1 { font-size: 2rem; }`;
 
 describe("walks over a long film", () => {
   class TestAudioElement {
-    id = "music";
     dataset = { start: "0", duration: "60", volume: "0.5" };
     volume = 0.5;
+    constructor(readonly id: string) {}
   }
   const saved = new Map<string, unknown>();
   const stand = (name: string, value: unknown) => {
-    saved.set(name, Reflect.get(globalThis, name));
+    if (!saved.has(name)) saved.set(name, Reflect.get(globalThis, name));
     Reflect.set(globalThis, name, value);
   };
   afterEach(() => {
@@ -3042,73 +3042,119 @@ describe("walks over a long film", () => {
     saved.clear();
   });
 
-  /** A page of one root timeline; `seeks` holds how many each browser call made. */
-  function open(onSeek: (time: number) => void, elements: Record<string, unknown>) {
-    const seeks: number[] = [];
-    stand("window", {
-      __timelines: {
-        root: {
-          totalTime: (time: number) => {
-            seeks[seeks.length - 1]! += 1;
-            onSeek(time);
-          },
-        },
+  /** A page whose seeks take `seekMs`; `calls` holds how long each browser call lasted. */
+  function open(
+    seekMs: (time: number) => number,
+    onSeek: (time: number) => void,
+    elements: Record<string, unknown>,
+  ) {
+    const calls: number[] = [];
+    let now = 0;
+    let at = 0;
+    const timeline = {
+      time: () => at,
+      totalTime: (time: number) => {
+        now += seekMs(time);
+        // As GSAP does: a seek to where it already is draws nothing.
+        if (time !== at) onSeek(time);
+        at = time;
       },
+    };
+    stand("window", {
+      __timelines: { root: timeline },
       getComputedStyle: (el: { opacity: string }) => el,
     });
-    stand("document", {
-      querySelector: () => ({ getAttribute: () => "root" }),
-      ...elements,
-    });
+    stand("document", { querySelector: () => ({ getAttribute: () => "root" }), ...elements });
     stand("HTMLAudioElement", TestAudioElement);
     stand("HTMLVideoElement", class {});
-    return {
-      seeks,
-      page: (betweenCalls = () => {}) =>
-        ({
-          evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
-            betweenCalls();
-            seeks.push(0);
-            return fn(arg);
-          },
-        }) as unknown as Parameters<typeof discoverAudioVolumeAutomationFromTimeline>[0],
-    };
+    stand(
+      "Event",
+      class {
+        timeStamp = now;
+      },
+    );
+    const page = (betweenCalls: (tl: typeof timeline) => void = () => {}) =>
+      ({
+        evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
+          betweenCalls(timeline);
+          const startedAt = now;
+          const answer = fn(arg);
+          calls.push(now - startedAt);
+          return answer;
+        },
+      }) as unknown as Parameters<typeof discoverAudioVolumeAutomationFromTimeline>[0];
+    return { calls, page };
   }
 
-  it("reads volume changes in many browser calls, with progress, and keeps what the page does between them out", async () => {
-    const audio = new TestAudioElement();
-    const { page, seeks } = open((time) => time >= 30 && (audio.volume = 0.2), {
-      getElementById: () => audio,
-    });
+  it("reads volume changes in short browser calls, also when the film turns slow half way", async () => {
+    const audio = new TestAudioElement("music");
+    const { page, calls } = open(
+      (time) => (time < 30 ? 0.01 : 25),
+      (time) => (audio.volume = time >= 30 ? 0.2 : 0.5),
+      { getElementById: () => audio },
+    );
     const walked: number[] = [];
 
     const [automation] = await discoverAudioVolumeAutomationFromTimeline(
-      page(() => (audio.volume = 0.9)),
+      page(),
       ["music"],
       60,
-      10,
+      30,
       (done, total) => walked.push(done / total),
     );
 
     expect(automation?.keyframes.map(({ volume }) => volume)).toEqual([0.5, 0.5, 0.2, 0.2]);
-    expect(seeks.filter((count) => count > 0).length).toBeGreaterThan(3);
-    expect(Math.max(...seeks)).toBeLessThan(601);
+    expect(Math.max(...calls)).toBeLessThan(1_100);
     expect(walked).toEqual([...walked].sort((a, b) => a - b));
+    expect(walked.length).toBeGreaterThan(20);
     expect(walked.at(-1)).toBe(1);
   });
 
-  it("finds when a video is on screen in many browser calls", async () => {
-    const scene = { opacity: "0" };
-    const video = { id: "v", closest: () => scene };
-    const { page, seeks } = open((time) => (scene.opacity = time >= 12 && time < 40 ? "1" : "0"), {
-      querySelectorAll: () => [video],
+  it("keeps out of the volumes what the page does between two calls", async () => {
+    const read = async (betweenCalls?: Parameters<ReturnType<typeof open>["page"]>[0]) => {
+      const clips = new Map(["a", "b"].map((id) => [id, new TestAudioElement(id)]));
+      for (const clip of clips.values()) clip.volume = 0.2;
+      // One picture a call, so there is a gap between every two, also between the clips.
+      const { page } = open(
+        () => 1_000,
+        // The film's own changes end at 10 s, so nothing after that would set a volume right again.
+        (time) => time <= 10 && clips.forEach((clip) => (clip.volume = 0.2 + time / 100)),
+        { getElementById: (id: string) => clips.get(id) },
+      );
+      clips.get("b")!.dataset.duration = "30";
+      return discoverAudioVolumeAutomationFromTimeline(page(betweenCalls), ["a", "b"], 60, 1);
+    };
+
+    const undisturbed = await read();
+    const disturbed = await read((timeline) => {
+      timeline.totalTime(0);
+      const clip = document.getElementById("a") as HTMLAudioElement;
+      clip.volume = 0.9;
     });
 
-    const [found] = await discoverVideoVisibilityFromTimeline(page(), 60);
+    expect(undisturbed.map(({ id }) => id)).toEqual(["a", "b"]);
+    expect(disturbed).toEqual(undisturbed);
+  });
+
+  it("finds when a video is on screen in short browser calls, with progress", async () => {
+    const scene = { opacity: "0" };
+    const video = { id: "v", closest: () => scene };
+    const { page, calls } = open(
+      () => 25,
+      (time) => (scene.opacity = time >= 12 && time < 40 ? "1" : "0"),
+      { querySelectorAll: () => [video] },
+    );
+    const walked: number[] = [];
+
+    const [found] = await discoverVideoVisibilityFromTimeline(page(), 60, (done, total) =>
+      walked.push(done / total),
+    );
 
     expect(found?.visibleStart).toBeCloseTo(12, 1);
     expect(found?.visibleEnd).toBeCloseTo(40, 1);
-    expect(seeks.filter((count) => count > 0).length).toBeGreaterThan(3);
+    expect(Math.max(...calls)).toBeLessThan(1_500);
+    expect(walked.length).toBeGreaterThan(10);
+    expect(walked.at(-1)).toBe(1);
   });
 });
 

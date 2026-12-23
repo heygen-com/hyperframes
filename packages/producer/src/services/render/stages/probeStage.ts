@@ -88,7 +88,7 @@ import {
   BROWSER_MEDIA_EPSILON,
   noteCaptureActivity,
   projectBrowserEndToCompositionTimeline,
-  reportVolumeWalkProgress,
+  reportFilmWalkProgress,
   resolveBrowserMediaEnd,
   writeCompiledArtifacts,
   type CompositionMetadata,
@@ -1033,7 +1033,7 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
             fpsToNumber(job.config.fps),
             (done, total) => {
               assertNotAborted();
-              reportVolumeWalkProgress(job, done, total, input.onProgress);
+              reportFilmWalkProgress(job, "volume", done, total, input.onProgress);
             },
           ),
         );
@@ -1058,7 +1058,10 @@ export async function runProbeStage(input: ProbeStageInput): Promise<ProbeStageR
           videoCount: composition.videos.length,
         });
         const visibilityWindows = await probeStep("finding when each video is on screen", () =>
-          discoverVideoVisibilityFromTimeline(session.page, composition.duration),
+          discoverVideoVisibilityFromTimeline(session.page, composition.duration, (done, total) => {
+            assertNotAborted();
+            reportFilmWalkProgress(job, "videos", done, total, input.onProgress);
+          }),
         );
         assertNotAborted();
 

@@ -3350,28 +3350,22 @@ export async function discoverMediaFromBrowser(page: Page): Promise<BrowserMedia
 }
 
 type FilmWalkTurn = { walked: number; results?: unknown };
-type FilmWalkWindow = { __hfFilmWalk?: (seeks: number) => FilmWalkTurn };
+type FilmWalkWindow = { __hfFilmWalk?: (turnMs: number) => FilmWalkTurn };
 
 const FILM_WALK_TURN_MS = 1_000;
 
 /**
- * Runs the page's `__hfFilmWalk` to its results. One browser call may only last `protocolTimeout`,
+ * Runs the page's `__hfFilmWalk` to its results. A browser call that lasts too long ends the render,
  * and a walk seeks the whole film, so it takes many calls of about a second.
  */
-async function walkFilmInTurns<T>(
-  page: Page,
-  onWalked: (walked: number) => void = () => {},
-): Promise<T> {
-  for (let seeks = 10; ; ) {
-    const startedAt = performance.now();
+async function walkFilmInTurns<T>(page: Page, onWalked: (walked: number) => void): Promise<T> {
+  for (;;) {
     const turn = await page.evaluate(
-      (count) => (window as unknown as FilmWalkWindow).__hfFilmWalk!(count),
-      seeks,
+      (turnMs) => (window as unknown as FilmWalkWindow).__hfFilmWalk!(turnMs),
+      FILM_WALK_TURN_MS,
     );
     onWalked(turn.walked);
     if (turn.results) return turn.results as T;
-    const tookMs = Math.max(1, performance.now() - startedAt);
-    seeks = Math.max(1, Math.min(seeks * 4, Math.round((seeks * FILM_WALK_TURN_MS) / tookMs)));
   }
 }
 
@@ -3464,6 +3458,7 @@ export async function discoverAudioVolumeAutomationFromTimeline(
         | {
             totalTime?: (t: number, suppressEvents?: boolean) => unknown;
             seek?: (t: number, suppressEvents?: boolean) => unknown;
+            time?: () => number;
           }
         | undefined;
       if (!tl) return false;
@@ -3531,8 +3526,8 @@ export async function discoverAudioVolumeAutomationFromTimeline(
       };
 
       let walked = 0;
+      let timelineRestsAt = Number.NaN;
       const walkEveryClip = function* () {
-        let timelineRestsAt = Number.NaN;
         for (let first = 0; first < sampled.length; ) {
           const lead = sampled[first]!;
           const { sampleStart, sampleEnd } = lead;
@@ -3585,18 +3580,22 @@ export async function discoverAudioVolumeAutomationFromTimeline(
 
       const everyProbedElement = [...new Set(sampled.map((clip) => clip.el))];
       const walk = walkEveryClip();
-      let leftAt: number[] | undefined;
-      (window as unknown as FilmWalkWindow).__hfFilmWalk = (seeks) => {
+      let leftAt: { volumes: number[]; time: number | undefined } | undefined;
+      (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
+        // The render holds the page's clocks still; an event's own time stamp runs on.
+        const startedAt = new Event("turn").timeStamp;
         let ended = false;
         try {
           if (!leftAt) for (const el of everyProbedElement) restoreVolumes.push(unclampVolume(el));
-          // The page runs between two turns; whatever it did to a volume is not the timeline's.
-          leftAt?.forEach((volume, n) => {
+          // The page runs between two turns; whatever it moved or set then is not the walk's.
+          if (leftAt && tl.time?.() !== leftAt.time) seekTl(timelineRestsAt);
+          leftAt?.volumes.forEach((volume, n) => {
             const el = everyProbedElement[n]!;
             if (el.volume !== volume) el.volume = volume;
           });
-          for (let n = 0; n < seeks && !ended; n++) ended = walk.next().done === true;
-          leftAt = everyProbedElement.map((el) => el.volume);
+          do ended = walk.next().done === true;
+          while (!ended && new Event("turn").timeStamp - startedAt < turnMs);
+          leftAt = { volumes: everyProbedElement.map((el) => el.volume), time: tl.time?.() };
           if (ended) seekTl(0);
         } catch (error) {
           try {
@@ -3634,126 +3633,136 @@ export interface VideoVisibilityWindow {
 export async function discoverVideoVisibilityFromTimeline(
   page: Page,
   compositionDuration: number,
+  onProgress: (done: number, total: number) => void = () => {},
 ): Promise<VideoVisibilityWindow[]> {
   if (compositionDuration <= 0) return [];
 
-  const ready = await page.evaluate((duration: number) => {
-    const results: { videoId: string; visibleStart: number; visibleEnd: number }[] = [];
-    const videos = document.querySelectorAll("video[data-hf-auto-start]");
-    if (videos.length === 0) return false;
+  const step = 0.1;
+  const ready = await page.evaluate(
+    ({ duration, SAMPLE_STEP }) => {
+      const results: { videoId: string; visibleStart: number; visibleEnd: number }[] = [];
+      const videos = document.querySelectorAll("video[data-hf-auto-start]");
+      if (videos.length === 0) return false;
 
-    const timelines = (window as unknown as { __timelines?: Record<string, unknown> }).__timelines;
-    if (!timelines) return false;
+      const timelines = (window as unknown as { __timelines?: Record<string, unknown> })
+        .__timelines;
+      if (!timelines) return false;
 
-    const rootEl = document.querySelector("[data-composition-id]");
-    const compId = rootEl?.getAttribute("data-composition-id");
-    if (!compId) return false;
+      const rootEl = document.querySelector("[data-composition-id]");
+      const compId = rootEl?.getAttribute("data-composition-id");
+      if (!compId) return false;
 
-    const tl = timelines[compId] as
-      | {
-          totalTime?: (t: number, suppressEvents?: boolean) => unknown;
-          seek?: (t: number, suppressEvents?: boolean) => unknown;
-        }
-      | undefined;
-    if (!tl) return false;
-
-    const seekTl = (t: number) => {
-      if (typeof tl.totalTime === "function") {
-        tl.totalTime(t, true);
-      } else if (typeof tl.seek === "function") {
-        tl.seek(t, true);
-      }
-    };
-
-    const SAMPLE_STEP = 0.1;
-    const BINARY_PRECISION = 1 / 60;
-
-    // Seek once per timestep and sample every video — seeking dominates and is
-    // independent of which element we read.
-    const entries: {
-      id: string;
-      sceneEl: Element;
-      firstVisible: number | null;
-      lastVisible: number | null;
-    }[] = [];
-    for (const videoEl of videos) {
-      const id = videoEl.getAttribute?.("data-hf-render-id") || videoEl.id;
-      if (!id) continue;
-      entries.push({
-        id,
-        sceneEl: videoEl.closest(".scene") || videoEl,
-        firstVisible: null,
-        lastVisible: null,
-      });
-    }
-    if (entries.length === 0) return false;
-
-    const walkFilm = function* () {
-      for (let t = 0; t <= duration; t += SAMPLE_STEP) {
-        seekTl(t);
-        for (const entry of entries) {
-          const opacity = parseFloat(window.getComputedStyle(entry.sceneEl).opacity);
-          if (opacity > 0) {
-            if (entry.firstVisible === null) entry.firstVisible = t;
-            entry.lastVisible = t;
+      const tl = timelines[compId] as
+        | {
+            totalTime?: (t: number, suppressEvents?: boolean) => unknown;
+            seek?: (t: number, suppressEvents?: boolean) => unknown;
           }
+        | undefined;
+      if (!tl) return false;
+
+      const seekTl = (t: number) => {
+        if (typeof tl.totalTime === "function") {
+          tl.totalTime(t, true);
+        } else if (typeof tl.seek === "function") {
+          tl.seek(t, true);
         }
-        yield;
-      }
+      };
 
-      // Per-video boundary refinement (cheap: O(log(step)) seeks each).
-      for (const entry of entries) {
-        const { id, sceneEl, firstVisible, lastVisible } = entry;
-        if (firstVisible === null || lastVisible === null) continue;
+      const BINARY_PRECISION = 1 / 60;
 
-        // Binary search left boundary
-        let lo = Math.max(0, firstVisible - SAMPLE_STEP);
-        let hi = firstVisible;
-        while (hi - lo > BINARY_PRECISION) {
-          const mid = (lo + hi) / 2;
-          seekTl(mid);
-          const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
-          if (opacity > 0) hi = mid;
-          else lo = mid;
-        }
-        const exactStart = hi;
-
-        // Binary search right boundary
-        lo = lastVisible;
-        hi = Math.min(duration, lastVisible + SAMPLE_STEP);
-        while (hi - lo > BINARY_PRECISION) {
-          const mid = (lo + hi) / 2;
-          seekTl(mid);
-          const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
-          if (opacity > 0) lo = mid;
-          else hi = mid;
-        }
-        const exactEnd = lo;
-
-        results.push({
-          videoId: id,
-          visibleStart: Math.max(0, exactStart),
-          visibleEnd: Math.min(duration, exactEnd),
+      // Seek once per timestep and sample every video — seeking dominates and is
+      // independent of which element we read.
+      const entries: {
+        id: string;
+        sceneEl: Element;
+        firstVisible: number | null;
+        lastVisible: number | null;
+      }[] = [];
+      for (const videoEl of videos) {
+        const id = videoEl.getAttribute?.("data-hf-render-id") || videoEl.id;
+        if (!id) continue;
+        entries.push({
+          id,
+          sceneEl: videoEl.closest(".scene") || videoEl,
+          firstVisible: null,
+          lastVisible: null,
         });
       }
-      seekTl(0);
-    };
+      if (entries.length === 0) return false;
 
-    const walk = walkFilm();
-    let walked = 0;
-    (window as unknown as FilmWalkWindow).__hfFilmWalk = (seeks) => {
-      for (let n = 0; n < seeks; n++) {
-        if (walk.next().done) {
-          delete (window as unknown as FilmWalkWindow).__hfFilmWalk;
-          return { walked, results };
+      const walkFilm = function* () {
+        for (let t = 0; t <= duration; t += SAMPLE_STEP) {
+          seekTl(t);
+          for (const entry of entries) {
+            const opacity = parseFloat(window.getComputedStyle(entry.sceneEl).opacity);
+            if (opacity > 0) {
+              if (entry.firstVisible === null) entry.firstVisible = t;
+              entry.lastVisible = t;
+            }
+          }
+          yield;
         }
-        walked += 1;
-      }
-      return { walked };
-    };
-    return true;
-  }, compositionDuration);
-  return ready ? walkFilmInTurns(page) : [];
+
+        // Per-video boundary refinement (cheap: O(log(step)) seeks each).
+        for (const entry of entries) {
+          const { id, sceneEl, firstVisible, lastVisible } = entry;
+          if (firstVisible === null || lastVisible === null) continue;
+
+          // Binary search left boundary
+          let lo = Math.max(0, firstVisible - SAMPLE_STEP);
+          let hi = firstVisible;
+          while (hi - lo > BINARY_PRECISION) {
+            const mid = (lo + hi) / 2;
+            seekTl(mid);
+            const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
+            if (opacity > 0) hi = mid;
+            else lo = mid;
+          }
+          const exactStart = hi;
+
+          // Binary search right boundary
+          lo = lastVisible;
+          hi = Math.min(duration, lastVisible + SAMPLE_STEP);
+          while (hi - lo > BINARY_PRECISION) {
+            const mid = (lo + hi) / 2;
+            seekTl(mid);
+            const opacity = parseFloat(window.getComputedStyle(sceneEl).opacity);
+            if (opacity > 0) lo = mid;
+            else hi = mid;
+          }
+          const exactEnd = lo;
+
+          results.push({
+            videoId: id,
+            visibleStart: Math.max(0, exactStart),
+            visibleEnd: Math.min(duration, exactEnd),
+          });
+          yield;
+        }
+        seekTl(0);
+      };
+
+      const walk = walkFilm();
+      let walked = 0;
+      (window as unknown as FilmWalkWindow).__hfFilmWalk = (turnMs) => {
+        const startedAt = new Event("turn").timeStamp;
+        do {
+          if (walk.next().done) {
+            delete (window as unknown as FilmWalkWindow).__hfFilmWalk;
+            return { walked, results };
+          }
+          walked += 1;
+        } while (new Event("turn").timeStamp - startedAt < turnMs);
+        return { walked };
+      };
+      return true;
+    },
+    { duration: compositionDuration, SAMPLE_STEP: step },
+  );
+  if (!ready) return [];
+  return walkFilmInTurns(page, (walked) =>
+    onProgress(Math.min(walked * step, compositionDuration), compositionDuration),
+  );
 }
 
 /**
