@@ -1383,6 +1383,7 @@ async function captureSnapshotsFrom(
     opts.record === false
       ? undefined
       : await captureArtifactRevision(projectDir).catch(warnSnapshotsNotRecorded);
+  const historyReadAt = performance.now();
   const invocation = randomUUID();
   const artifacts: Array<{
     id: string;
@@ -1433,12 +1434,15 @@ async function captureSnapshotsFrom(
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
+    const bundledAt = performance.now();
+    let browserReadyAt: number | undefined;
     const openPage = (transitions: "as-render" | "as-preview") =>
       openSettledCompositionPage(html, pageUrl, {
         renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
         renderReadyWarningSuffix: "snapshots may be inaccurate",
         browserGpuMode: opts.browserGpuMode,
         prelaunched,
+        onBrowserReady: () => (browserReadyAt ??= performance.now()),
         beforeNavigate: async (target) => {
           if (transitions === "as-render") await drawTransitionsAsRender(target);
           if (heldVideoIds.length > 0)
@@ -1752,7 +1756,16 @@ async function captureSnapshotsFrom(
         video: videoMs,
         capture: Math.max(0, loopMs - seekMs - videoMs),
       };
+      const loadedFrom = browserReadyAt ?? loopStartedAt;
       trackSnapshotRun({
+        stageMs,
+        openMs: {
+          history: historyReadAt - startedAt,
+          bundle: bundledAt - historyReadAt,
+          browser: loadedFrom - bundledAt,
+          load: loopStartedAt - loadedFrom,
+        },
+        warm: prelaunched !== undefined,
         frames: positions.length,
         videoFrames: videoFrames.stats.frames,
         decodePasses: videoFrames.stats.passes,

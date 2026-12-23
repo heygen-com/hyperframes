@@ -3141,7 +3141,9 @@ example) shows the notice every time and so never sends.
 Telemetry collects command names, render performance, render checkpoint and
 error names, aggregate browser diagnostic counts, browser initialization
 duration and tween count, aggregate video-extraction workload counts (extracted
-frames, VFR preflights), aggregate counts of what a motion-blur render's composition holds
+frames, VFR preflights), the milliseconds each step of a `snapshot` took (`open_ms`, `seek_ms`, `video_ms`,
+`capture_ms`, and `open_ms` split into `open_history_ms`, `open_bundle_ms`, `open_browser_ms` and `open_load_ms`) and
+whether a browser was already waiting (`warm`), aggregate counts of what a motion-blur render's composition holds
 (movers, videos, iframes, canvases, custom elements, and similar), example choices, the names of registry items `add` or
 Studio installs and which of the two installed them, the names of the HyperFrames skills installed (and which are out of
 date) as of the last background skills check, which skill ran `reverse start` or `templates pull` (with the

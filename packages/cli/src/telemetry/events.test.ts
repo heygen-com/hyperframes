@@ -40,6 +40,7 @@ const {
   trackCommand,
   trackCommandResult,
   trackCheckReport,
+  trackSnapshotRun,
   trackRenderComplete,
   trackRenderError,
   trackRenderObservation,
@@ -151,6 +152,26 @@ describe("command telemetry events", () => {
 
     const properties = trackEvent.mock.lastCall?.[1];
     expect(properties).not.toHaveProperty("run_id");
+  });
+});
+
+describe("trackSnapshotRun", () => {
+  it("sends each step's whole milliseconds, open split into its parts, and nothing else new", () => {
+    trackEvent.mockClear();
+    trackSnapshotRun({
+      ...{ frames: 5, videoFrames: 5, decodePasses: 2, sharedFrames: 4, longestDecodeSeconds: 1 },
+      slowStage: "video",
+      stageMs: { open: 1000.4, seek: 30.2, video: 2600.6, capture: 650 },
+      openMs: { history: 41.6, bundle: 210, browser: 470.3, load: 278.5 },
+      warm: true,
+    });
+    expect(trackEvent).toHaveBeenCalledExactlyOnceWith("cli_snapshot_run", {
+      ...{ frames: 5, video_frames: 5, decode_passes: 2, shared_frames: 4 },
+      ...{ keyframe_distance: "to_2s", slow_stage: "video" },
+      ...{ open_ms: 1000, seek_ms: 30, video_ms: 2601, capture_ms: 650 },
+      ...{ open_history_ms: 42, open_bundle_ms: 210, open_browser_ms: 470, open_load_ms: 279 },
+      warm: true,
+    });
   });
 });
 
