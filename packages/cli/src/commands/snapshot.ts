@@ -78,6 +78,11 @@ import {
   type ZoomTarget,
 } from "../capture/captureCompositionFrame.js";
 import {
+  drawTransitionsAsRender,
+  seekTransitions,
+  transitionsNeedPreview,
+} from "../capture/renderTransitions.js";
+import {
   firstFrameColourArgs,
   exportClipWindow,
   hdrToSdrToneMapFilter,
@@ -402,9 +407,11 @@ export async function recaptureSnapshotComposite(page: SnapshotCompositePage): P
     const runtimeWindow = window as Window & {
       __hf_page_composite_prepare?: () => Promise<boolean>;
       __hf_page_composite_resolve?: () => boolean;
+      __hfTransitionDue?: boolean;
     };
     if (typeof runtimeWindow.__hf_page_composite_resolve !== "function") return false;
-    await runtimeWindow.__hf_page_composite_prepare?.();
+    if (runtimeWindow.__hfTransitionDue !== false)
+      await runtimeWindow.__hf_page_composite_prepare?.();
     return true;
   });
   if (hasPageComposite) {
@@ -1417,31 +1424,36 @@ async function captureSnapshotsFrom(
       console.warn(`   ${c.warn("⚠")} ${terminalText(swallowed)}`);
     }
     server = await serveCapturePage(serveDir, html, opts.autoProxy);
+    const pageUrl = server.url;
     const fps = compositionFps(html);
     const heldVideoIds = localVideoRenderIds(html);
     const heldProbes = new Map<string, Promise<HeldVideoProbe>>();
     const heldHints = await heldVideoHints(serveDir, localVideos(html), heldProbes);
     const prelaunched = adoptedBrowser;
     adoptedBrowser = undefined;
-    const {
-      browser: chromeBrowser,
-      page,
-      renderReadyTimedOut,
-    } = await openSettledCompositionPage(html, server.url, {
-      renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
-      renderReadyWarningSuffix: "snapshots may be inaccurate",
-      browserGpuMode: opts.browserGpuMode,
-      prelaunched,
-      beforeNavigate: async (target) => {
-        if (heldVideoIds.length > 0)
-          await target.evaluateOnNewDocument(
-            holdRenderFrameVideos,
-            heldVideoIds,
-            MEDIA_RENDER_ID_ATTR,
-          );
-      },
-      onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
-    });
+    const openPage = (transitions: "as-render" | "as-preview") =>
+      openSettledCompositionPage(html, pageUrl, {
+        renderReadyTimeoutMs: opts.timeout ?? RENDER_READY_TIMEOUT_MS,
+        renderReadyWarningSuffix: "snapshots may be inaccurate",
+        browserGpuMode: opts.browserGpuMode,
+        prelaunched,
+        beforeNavigate: async (target) => {
+          if (transitions === "as-render") await drawTransitionsAsRender(target);
+          if (heldVideoIds.length > 0)
+            await target.evaluateOnNewDocument(
+              holdRenderFrameVideos,
+              heldVideoIds,
+              MEDIA_RENDER_ID_ATTR,
+            );
+        },
+        onLoaded: (target) => applyVideoMetadataHints(target, heldHints),
+      });
+    let opened = await openPage("as-render");
+    if (!opened.renderReadyTimedOut && (await transitionsNeedPreview(opened.page))) {
+      await opened.browser.close();
+      opened = await openPage("as-preview");
+    }
+    const { browser: chromeBrowser, page, renderReadyTimedOut } = opened;
 
     try {
       if (renderReadyTimedOut)
@@ -1611,6 +1623,7 @@ async function captureSnapshotsFrom(
         await atStep(`seeking to ${time}s, frame ${i + 1} of ${positions.length}`, () =>
           seekCompositionTimelineOnly(page, time, seekOptions),
         );
+        await seekTransitions(page, time);
         seekMs += performance.now() - seekStartedAt;
 
         if (cameraExpr) await page.evaluate(cameraExpr);
