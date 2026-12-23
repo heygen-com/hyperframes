@@ -162,8 +162,7 @@ function inJpeg(look: Look) {
   inFilm(look, start);
 }
 
-/** How far before the end of the file a motion photo's film starts, as Google's format writes it, old and new; 0 when
- *  it names a film and does not say where. Split, not matched as a whole, so a broken note stays quick to read. */
+/** How far before the end of the file a motion photo's film starts; 0 when its note does not say. */
 function filmLength(xmp: string): number | undefined {
   const item = xmp
     .split("<rdf:li")
@@ -175,8 +174,7 @@ function filmLength(xmp: string): number | undefined {
   return item || /(?:MotionPhoto|MicroVideo)\s*(?:=\s*["']|>)\s*1/.test(xmp) ? 0 : undefined;
 }
 
-/** Older Samsung phones name the film only in their own list at the very end: how far before the list each part
- *  starts, and at that spot its name. */
+/** Older Samsung phones list the film at the very end: how far before the list it starts, behind its name. */
 function samsungFilm(look: Look): number | undefined {
   if (look.size < 20) return;
   const tail = look.load(look.size - 8, look.size);
@@ -244,7 +242,6 @@ function inHeic(look: Look) {
     if (indexed && box.kind === "moof") return;
     if (count >= MAX_TOP_BOXES) throw new Unreadable();
     if (box.kind === "meta") inHeicIndex(look, box);
-    // A motion photo's film.
     if (box.kind === "mpvd") inFilm(look, box.body);
     // A sequence of pictures is a film as well.
     if (SEQUENCE_BOXES.has(box.kind))
