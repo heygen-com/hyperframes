@@ -2636,14 +2636,14 @@ export const gsapRules: LintRule<LintContext>[] = [
   // gsap_group_selector_keyframes
   ({ scripts }) => {
     const findings: HyperframeLintFinding[] = [];
-    const pattern = /\.(?:to|from|fromTo)\(\s*["']([^"']+)["']\s*,\s*\{[^}]*keyframes/g;
+    const pattern =
+      /\.(?:to|from|fromTo)\(\s*["']([^"'][^"',]*,[^"']+)["']\s*,\s*\{[^}]*keyframes/g;
     for (const { match, snippet } of scanScriptsForRegexMatches(scripts, pattern, {
       stripComments: true,
       contextBefore: 20,
       contextAfter: 40,
     })) {
       const selector = match[1]!;
-      if (!selector.slice(1, -1).includes(",")) continue;
       const count = selector.split(",").length;
       findings.push({
         code: "gsap_group_selector_keyframes",
