@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { HYPERFRAMES_BROWSER_MARKER_ARG } from "@hyperframes/core/browser-marker";
 import { runRenderSetupWorker } from "./cancellableProcess.js";
 import { terminateProcessTree, windowsProcessTreeKillArgs } from "./processTree.js";
-import { startingParentAlive } from "./startingParent.js";
+import { startingParent, startingParentAlive } from "./startingParent.js";
 import { processReadArgs } from "./windowsProcesses.js";
 
 export { windowsProcessTreeKillArgs };
@@ -106,7 +106,7 @@ function recordsToAncestors(pid: number, records: readonly ProcessRecord[]): Pro
 export function processAncestorSnapshot(pid: number): ProcessAncestor[] {
   if (!Number.isInteger(pid) || pid <= 0 || process.platform === "linux") return [];
   if (process.platform === "win32")
-    return startingParentAlive() ? [{ pid: process.ppid, identity: "" }] : [];
+    return startingParentAlive() ? [{ pid: startingParent, identity: "" }] : [];
   try {
     const output = execFileSync("ps", ["-axo", "pid=,ppid=,lstart="], {
       encoding: "utf8",

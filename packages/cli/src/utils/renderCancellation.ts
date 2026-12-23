@@ -6,7 +6,7 @@ import {
   type ProcessAncestor,
 } from "./orphanCleanup.js";
 import { processIsAlive } from "./processTree.js";
-import { startingParentAlive } from "./startingParent.js";
+import { startingParent, startingParentAlive } from "./startingParent.js";
 
 type RenderCancellationSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 
@@ -84,10 +84,8 @@ function captureAncestors(
   return ancestors;
 }
 
-function watchedIsAlive(options: RenderCancellationScopeOptions, platform: NodeJS.Platform) {
-  const watchesOwnParent = platform === "win32" && !options.ancestorSnapshot && !options.parentPid;
-  return watchesOwnParent ? startingParentAlive : processIsAlive;
-}
+const isAliveOnWindows = (pid: number): boolean =>
+  pid === startingParent ? startingParentAlive() : processIsAlive(pid);
 
 function captureRenderAncestors(
   options: RenderCancellationScopeOptions,
@@ -134,7 +132,7 @@ export function createRenderCancellationScope(
   setHostHandlesSigint(true);
   const lookupIdentity = options.identity ?? processIdentity;
   const platform = options.platform ?? process.platform;
-  const isAlive = options.isAlive ?? watchedIsAlive(options, platform);
+  const isAlive = options.isAlive ?? (platform === "win32" ? isAliveOnWindows : processIsAlive);
   const pid = options.pid ?? process.pid;
   const ancestors = captureRenderAncestors(options, platform, pid, lookupIdentity, isAlive);
   const checkAncestorLiveness = (): boolean => {
