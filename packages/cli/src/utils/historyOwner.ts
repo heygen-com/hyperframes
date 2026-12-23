@@ -19,6 +19,7 @@ import {
   recordedHistoryDir,
 } from "@hyperframes/studio-server/history";
 
+import { afterAnswer } from "./afterAnswer.js";
 import { historyWriteFailure } from "./historyWriteFailure.js";
 import { resolveProject } from "./project.js";
 import {
@@ -63,7 +64,9 @@ export interface Owner {
   ): Promise<{ id: string; startedAt: number }>;
   end(id: string): Promise<HistoryEntry | null>;
   window(label: string): Promise<() => Promise<void>>;
-  checkpoint(): Promise<void>;
+  /** Files too large to wait for that are still to be read. */
+  checkpoint(): Promise<string[]>;
+  readLeft(atMostMs: number): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -321,7 +324,12 @@ function previewOwner(route: (path: string) => string): Owner {
       const { windowId } = await json("/window", { who: CLI_WRITER, label });
       return async () => void (await json(`/window/${encodeURIComponent(windowId)}/close`, {}));
     },
-    checkpoint: async () => void (await json("/checkpoint", {}, AbortSignal.timeout(5_000))),
+    checkpoint: async () => {
+      await json("/checkpoint", {}, AbortSignal.timeout(5_000));
+      return [];
+    },
+    // The preview reads them itself.
+    readLeft: async () => {},
     close: async () => {},
   };
 }
@@ -334,12 +342,42 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
+const READ_LEFT_AT_MOST_MS = 3_000;
+
+const readLeftFiles = (projectDir: string) =>
+  withOwner(projectDir, (owner) => owner.readLeft(READ_LEFT_AT_MOST_MS), { ownerWaitMs: 0 });
+
+const SAY_PROGRESS_EVERY_MS = 3_000;
+
+/** An undo or a restore may have to read whole large files first: it says how far it is. */
+function readingProgress() {
+  let bytes = 0;
+  return {
+    onBytes: (soFar: number) => void (bytes = soFar),
+    async during<T>(work: () => Promise<T>): Promise<T> {
+      const before = bytes;
+      const timer = setInterval(() => {
+        const read = ((bytes - before) / 1e9).toFixed(1);
+        console.error(`[hyperframes] reading the project's large files first, ${read} GB so far`);
+      }, SAY_PROGRESS_EVERY_MS);
+      try {
+        return await work();
+      } finally {
+        clearInterval(timer);
+      }
+    },
+  };
+}
+
 async function directOwner(
   projectDir: string,
   ownerWaitMs = historyDeps.ownerWaitMs,
 ): Promise<{ owner: Owner; turn: Turn | null }> {
   let turn: Turn | null = null;
+  const progress = readingProgress();
   const history = await openProjectHistory({
+    leavesLargeReads: true,
+    onHashProgress: progress.onBytes,
     projectDir,
     historyRoot: historyDeps.historyRoot,
     now: () => historyDeps.now(),
@@ -371,12 +409,14 @@ async function directOwner(
       peek: async (point) => history.peek(point),
       blob: (hash) => history.readBlob(hash),
       undo: async (id, who, mode) => {
-        const undone = await history.undo(id, { who, ...(mode && { mode }) });
+        const undone = await progress.during(() =>
+          history.undo(id, { who, ...(mode && { mode }) }),
+        );
         if (undone.ok) await relistWrites(projectDir, undone.entry);
         return undone;
       },
       restore: async (point, who) => {
-        const restored = await history.restore(point, who);
+        const restored = await progress.during(() => history.restore(point, who));
         await relistWrites(projectDir, restored);
         return restored;
       },
@@ -388,8 +428,16 @@ async function directOwner(
         const open = await history.beginWindow(CLI_WRITER, label);
         return async () => void (await open.close());
       },
-      checkpoint: () => history.checkpoint(),
-      close: () => history.close(),
+      checkpoint: async () => {
+        await history.checkpoint();
+        return history.leftUnread().paths;
+      },
+      readLeft: (atMostMs) => history.readLeft(atMostMs),
+      close: () => {
+        if (history.leftUnread().worthATurn)
+          afterAnswer(projectDir, () => readLeftFiles(projectDir));
+        return history.close();
+      },
     },
   };
 }

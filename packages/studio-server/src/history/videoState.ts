@@ -371,47 +371,66 @@ function dropArtifactsOfGoneRevisions(state: VideoState): void {
   }
 }
 
-async function filesHistoryRead(
-  projectDir: string,
-  historyRoot: string | undefined,
-): Promise<Map<string, Tracked>> {
-  if (!historyRoot) return new Map();
+async function historyRecord<T>(home: string | null, name: string, missing: T): Promise<T> {
+  if (!home) return missing;
   try {
-    const home = await recordedHistoryDir(projectDir, historyRoot);
-    if (!home) return new Map();
-    return new Map(Object.entries(JSON.parse(await readFile(join(home, "stat.json"), "utf8"))));
+    return JSON.parse(await readFile(join(home, name), "utf8")) as T;
   } catch {
-    return new Map();
+    return missing;
   }
+}
+
+/** What the project's history has read, and the files whose first read it still owes. */
+async function filesHistoryRead(projectDir: string, historyRoot: string | undefined) {
+  const home = historyRoot
+    ? await recordedHistoryDir(projectDir, historyRoot).catch(() => null)
+    : null;
+  const read = await historyRecord<Record<string, Tracked>>(home, "stat.json", {});
+  const owed = await historyRecord<string[]>(home, "adopting.json", []);
+  return { read: new Map(Object.entries(read)), owed: new Set(owed) };
 }
 
 const READ_IN_FULL_UP_TO_BYTES = 2 * 1024 ** 2;
 
-async function fileHashes(dir: string, historyRoot?: string): Promise<Record<string, string>> {
+/** Path to hash; a file in `left`, or a large one history still owes its first read, goes by its stat instead. */
+async function fileHashes(
+  dir: string,
+  historyRoot: string | undefined,
+  left: ReadonlySet<string>,
+): Promise<{ files: Record<string, string>; unread: string[] }> {
   const files: Record<string, string> = {};
-  const read = await filesHistoryRead(dir, historyRoot);
+  const unread: string[] = [];
+  const { read, owed } = await filesHistoryRead(dir, historyRoot);
   for (const file of (await listProjectFilesAsync(dir)).sort((a, b) =>
     a.path.localeCompare(b.path),
   )) {
-    const known = file.size > READ_IN_FULL_UP_TO_BYTES ? read.get(file.path) : undefined;
-    const now = statOf(file);
-    const isUnchanged = known?.stat === now || known?.read === now;
-    files[file.path] = isUnchanged ? known!.hash : await hashFile(join(dir, file.path));
+    const isLarge = file.size > READ_IN_FULL_UP_TO_BYTES;
+    const known = isLarge ? hashAsRead(read.get(file.path), statOf(file)) : undefined;
+    if (left.has(file.path) || (isLarge && !known && owed.has(file.path))) {
+      files[file.path] = `unread:${statOf(file)}`;
+      unread.push(file.path);
+    } else files[file.path] = known ?? (await hashFile(join(dir, file.path)));
   }
-  return files;
+  return { files, unread };
 }
+
+const hashAsRead = (known: Tracked | undefined, now: string) =>
+  known?.stat === now || known?.read === now ? known.hash : undefined;
 
 export interface ArtifactCapture {
   revision: string | null;
   fingerprint: string;
+  /** Files that went by their stat, so the look after the run compares like with like. */
+  unread?: readonly string[];
   historyRoot?: string;
 }
 
 export async function beginArtifactCapture(
   projectDir: string,
   historyRoot?: string,
+  left: readonly string[] = [],
 ): Promise<ArtifactCapture> {
-  const files = await fileHashes(projectDir, historyRoot);
+  const { files, unread } = await fileHashes(projectDir, historyRoot, new Set(left));
   const state = await readState(projectDir);
   const matches =
     state.historyId !== null &&
@@ -424,6 +443,7 @@ export async function beginArtifactCapture(
   return {
     revision: matches ? state.currentRevision : null,
     fingerprint: createHash("sha256").update(JSON.stringify(files)).digest("hex"),
+    ...(unread.length && { unread }),
     ...(historyRoot && { historyRoot }),
   };
 }
@@ -453,7 +473,7 @@ export async function recordArtifacts(
         .digest("hex"),
     );
   }
-  const after = await beginArtifactCapture(projectDir, capture.historyRoot);
+  const after = await beginArtifactCapture(projectDir, capture.historyRoot, capture.unread);
   const unchanged = after.fingerprint === capture.fingerprint;
   let cleanup: SnapshotRun[] = [];
   await updateState(projectDir, (state) => {
@@ -571,7 +591,9 @@ export async function recordRenderSuccess(
     (outputFile.isFile() && outputFile.size === 0)
   )
     throw new Error("Render output is missing or empty.");
-  const after = capture ? await beginArtifactCapture(projectDir, capture.historyRoot) : null;
+  const after = capture
+    ? await beginArtifactCapture(projectDir, capture.historyRoot, capture.unread)
+    : null;
   const record: RenderRecord = {
     id: randomUUID(),
     completedAt: Date.now(),

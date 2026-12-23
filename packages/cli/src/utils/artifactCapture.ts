@@ -18,10 +18,12 @@ export async function captureArtifactRevision(projectDir: string) {
     SAY_SO_AFTER_MS,
   );
   try {
-    await withOwner(projectDir, (owner) => owner.checkpoint(), SKIP_BUSY_HISTORY).catch(
-      unlessAnotherProcessKeepsTheHistory,
-    );
-    return await beginArtifactCapture(projectDir, historyDeps.historyRoot);
+    const left = await withOwner(
+      projectDir,
+      (owner) => owner.checkpoint(),
+      SKIP_BUSY_HISTORY,
+    ).catch(unlessAnotherProcessKeepsTheHistory);
+    return await beginArtifactCapture(projectDir, historyDeps.historyRoot, left ?? []);
   } finally {
     clearTimeout(notice);
   }

@@ -6,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   rmSync,
+  truncateSync,
   writeFileSync,
 } from "node:fs";
 import type { AddressInfo } from "node:net";
@@ -22,6 +23,7 @@ import { afterEach, expect, it } from "vitest";
 import { runCommand } from "citty";
 import { Hono } from "hono";
 import { recordArtifact, type VideoState } from "@hyperframes/studio-server/history";
+import { runAfterAnswer } from "./afterAnswer.js";
 import { captureArtifactRevision } from "./artifactCapture.js";
 import { historyDeps, withOwner, writeTurn } from "./historyOwner.js";
 import { consumeCommandResult } from "./commandResult.js";
@@ -77,6 +79,18 @@ it("records edit-then-check before the next agent step, preserving the actor", a
   await captureArtifactRevision(f.dir);
   expect(f.state().currentRevision).toBe(revision);
   expect(Object.keys(f.state().checks.revisions)).toHaveLength(2);
+});
+it("answers before a large file beside the film is read, then reads it for the next command", async () => {
+  const f = await fixture();
+  const large = join(f.dir, "unused.mp4");
+  writeFileSync(large, "");
+  truncateSync(large, 300 * 1024 ** 2);
+  const first = await captureArtifactRevision(f.dir);
+  expect(first).toMatchObject({ revision: null, unread: ["unused.mp4"] });
+  await runAfterAnswer();
+  const second = await captureArtifactRevision(f.dir);
+  expect(second.unread).toBeUndefined();
+  expect(second.revision).toBe(f.state().currentRevision);
 });
 it("does not assign results when inputs change during capture", async () => {
   const f = await fixture();

@@ -117,6 +117,7 @@ import {
   registerRootExitRequester,
   type CommandResult,
 } from "./utils/commandResult.js";
+import { runAfterAnswer } from "./utils/afterAnswer.js";
 import { registerRunningCli } from "./utils/runningCli.js";
 import {
   jsonFlagBeforeSeparator,
@@ -414,6 +415,8 @@ async function finalizeCli(result: CommandResult): Promise<void> {
   // No network wait: the exit handler's flushSync() delivers what is still queued.
   if (result.kind !== "usage_error") printNotices();
   process.exitCode = exitCode;
+  await outputWritten();
+  await runAfterAnswer();
 }
 
 function printNotices(): void {
