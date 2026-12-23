@@ -83,18 +83,34 @@ async function readChecked(path: string, hash: string): Promise<Buffer> {
 
 export const readBlob = (dir: string, hash: string) => readChecked(blobPath(dir, hash), hash);
 
-export async function hashFile(
-  path: string,
-  onBytes?: (count: number) => void,
-  mayGoOn?: () => Promise<void>,
-): Promise<string> {
+export async function hashFile(path: string, onBytes?: (count: number) => void): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) {
     hash.update(chunk);
     onBytes?.(chunk.byteLength);
-    await mayGoOn?.();
   }
   return hash.digest("hex");
+}
+
+const STRETCH_BYTES = 8 * 1024 ** 2;
+
+export async function hashInStretches(
+  path: string,
+  restWithFileClosed: () => Promise<void>,
+): Promise<string | null> {
+  const first = await stat(path);
+  const isSame = async () => {
+    const now = await stat(path);
+    return now.ino === first.ino && unchanged(first, now);
+  };
+  const hash = createHash("sha256");
+  for (let start = 0; start < first.size; start += STRETCH_BYTES) {
+    await restWithFileClosed();
+    if (!(await isSame())) return null;
+    const stretch = createReadStream(path, { start, end: start + STRETCH_BYTES - 1 });
+    for await (const chunk of stretch) hash.update(chunk);
+  }
+  return (await isSame()) ? hash.digest("hex") : null;
 }
 
 async function hashUnlessMoved(

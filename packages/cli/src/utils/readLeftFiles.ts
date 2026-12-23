@@ -3,7 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   HistoryBusyError,
   filesLeftAt,
-  hashFile,
+  hashInStretches,
   liveHolder,
   recordedHistoryDir,
   takeHistoryOwnership,
@@ -41,7 +41,7 @@ async function readEach(projectDir: string, home: string, mayGoOn: () => Promise
     (await recordedHistoryDir(projectDir, historyDeps.historyRoot)) === home;
   for (const { path, stat } of await filesLeftAt(home)) {
     if (!(await mayFile())) return;
-    const hash = await hashFile(join(projectDir, path), undefined, mayGoOn).catch(() => null);
+    const hash = await hashInStretches(join(projectDir, path), mayGoOn).catch(() => null);
     if (hash === null) continue;
     await mayGoOn();
     if (!(await mayFile())) return;
