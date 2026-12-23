@@ -453,7 +453,8 @@ describe("resolveProxy on a source that changes", () => {
 
   it.each([
     ["stays there", false],
-    ["leaves again", true],
+    // Windows tells it only by the change time, which other programs move too.
+    ...(process.platform === "win32" ? [] : [["leaves again", true] as const]),
   ])(
     "publishes nothing when another file takes the converter's input's name and %s",
     async (_, back) => {

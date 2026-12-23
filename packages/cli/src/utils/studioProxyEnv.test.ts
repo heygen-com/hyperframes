@@ -28,6 +28,7 @@ describe("studioProxyEnv", () => {
       HYPERFRAMES_PREVIEW_PROJECT_DIR: "/tmp/video",
       HYPERFRAMES_PREVIEW_PROJECT_NAME: "video",
       HYPERFRAMES_PREVIEW_BROWSER_GPU_MODE: "software",
+      HYPERFRAMES_PREVIEW_WRAPPER_PID: String(process.pid),
     });
   });
 });

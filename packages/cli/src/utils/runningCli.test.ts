@@ -96,10 +96,16 @@ it("says when this process cannot be put on record, and never throws", () => {
 });
 
 it("says when a running CLI started, and nothing for a file a dead one left", () => {
+  dir = mkdtempSync(join(tmpdir(), "hf-running-"));
+  const before = process.listeners("exit");
   const running = join(dir, "running");
   registerRunningCli(running);
   expect(runningCliStart(process.pid, running)).toBe(`started ${performance.timeOrigin}`);
   const missedItsBeats = new Date(Date.now() - 91_000);
   utimesSync(join(running, String(process.pid)), missedItsBeats, missedItsBeats);
   expect(runningCliStart(process.pid, running)).toBeNull();
+  for (const listener of process.listeners("exit").filter((l) => !before.includes(l))) {
+    listener(0);
+    process.off("exit", listener);
+  }
 });

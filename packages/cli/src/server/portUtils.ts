@@ -240,7 +240,7 @@ async function windowsListenerPid(port: number): Promise<string | null> {
       if (columns.length < 5 || !noForeignAddress) continue;
       const local = columns[1] ?? "";
       if (local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
-      const pid = columns[4] ?? "";
+      const pid = columns.at(-1) ?? "";
       return /^\d+$/.test(pid) && pid !== "0" ? pid : null;
     }
     return null;
