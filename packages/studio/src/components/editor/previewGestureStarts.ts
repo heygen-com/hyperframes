@@ -279,17 +279,14 @@ export function createPreviewGestureStarts(
         pollNow();
       });
     };
-    let gaveUp = false;
     const waitedTooLong = () => {
-      const overdue = performance.now() - since > PRESS_WAIT_MAX_MS;
-      // A change that never ends would hold every press. Given up once: what is sent later is a new change.
-      if (overdue && !gaveUp) giveUpOnPreviewChange();
-      gaveUp ||= overdue;
-      return overdue;
+      if (performance.now() - since <= PRESS_WAIT_MAX_MS) return false;
+      // A change that never ends would hold every press; one sent since, by a press before this or an undo, still does.
+      giveUpOnPreviewChange(PRESS_WAIT_MAX_MS);
+      return !isPreviewChanging();
     };
     const channelStep = (): "wait" | "lost" | "run" | "unanswered" => {
-      const overdue = waitedTooLong();
-      if (isPreviewChanging() && !overdue) return "wait";
+      if (!waitedTooLong() && isPreviewChanging()) return "wait";
       askShownFrame();
       if (overChannel === undefined) return "wait";
       if (overChannel === UNANSWERED) return "unanswered";

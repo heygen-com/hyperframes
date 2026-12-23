@@ -707,21 +707,29 @@ describe("a press held across a preview change on an opaque frame", () => {
     expect(opts.overlayRectRef.current).toEqual(drawn);
   });
 
-  it("gives up on the change once, however long the frame then takes to answer", async () => {
+  it("holds a second press on what the first one changed, though both waited too long", async () => {
     const turned = makeSelection("turned", document.getElementById("turned")!);
-    vi.mocked(giveUpOnPreviewChange).mockClear();
-    const { opts } = await pressDuringChange(turned, {
-      iframe: silentFrame(),
-      whileWaiting: () => {
-        const later = performance.now() + PRESS_WAIT_MAX_MS + 1;
-        const clock = vi.spyOn(performance, "now").mockReturnValue(later);
-        onTestFinished(() => clock.mockRestore());
-      },
+    press.changing = true;
+    press.start.mockClear();
+    const { starts, down } = pressOn(turned, {
+      iframe: opaqueFrame(),
+      overlayRect: null,
+      box: null,
     });
-    await vi.waitFor(() => expect(opts.onBlockedMoveRef.current).toHaveBeenCalledOnce(), {
-      timeout: 3000,
-    });
-    expect(giveUpOnPreviewChange).toHaveBeenCalledOnce();
+    const pointer = down as unknown as React.PointerEvent<HTMLElement>;
+    starts.startGesture("drag", pointer);
+    starts.startGesture("drag", pointer);
+    const later = performance.now() + PRESS_WAIT_MAX_MS + 1;
+    const clock = vi.spyOn(performance, "now").mockReturnValue(later);
+    onTestFinished(() => clock.mockRestore());
+    // The stuck change is given up; the first press then sends a change of its own, too new to give up on.
+    vi.mocked(giveUpOnPreviewChange).mockImplementationOnce(() => void (press.changing = false));
+    press.start.mockImplementationOnce(() => (press.changing = true));
+    await vi.waitFor(() => expect(press.start).toHaveBeenCalledOnce());
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(press.start).toHaveBeenCalledOnce();
+    press.changing = false;
+    await vi.waitFor(() => expect(press.start).toHaveBeenCalledTimes(2));
   });
 
   // fails without the fix: the second press measured its box from the first drag; refused, it went back 30 px off.
