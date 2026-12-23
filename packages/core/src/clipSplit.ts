@@ -394,6 +394,9 @@ const animates = (rule: postcss.Rule) =>
       !/^(?:none|initial)$/i.test(node.value),
   );
 
+const onlyInReducedMotion = ({ parent }: postcss.Rule) =>
+  parent?.type === "atrule" && (parent as postcss.AtRule).params.includes("prefers-reduced-motion");
+
 /** Whether the rule both animates and says when, so that its copy can play on. */
 function timesItsAnimation(rule: postcss.Rule): boolean {
   if (!animates(rule)) return false;
@@ -501,10 +504,13 @@ function copyRules(
     const copied: CopiedRule[] = [];
     root?.walkRules((rule) => {
       const naming = rule.selectors.filter(namesClip);
-      if (rule.selectors.length > 0 && rule.selectors.every(namesCopy)) stale.push(rule);
-      else if (naming.length > 0) copied.push({ rule, selectors: naming.map(rename) });
+      if (rule.selectors.length > 0 && rule.selectors.every(namesCopy)) {
+        stale.push(rule);
+        return;
+      }
+      if (naming.length > 0) copied.push({ rule, selectors: naming.map(rename) });
       if (animates(rule)) animating.push({ rule, selectors: rule.selectors.map(rename) });
-      if (declares(rule, "animation-delay"))
+      if (declares(rule, "animation-delay") && !onlyInReducedMotion(rule))
         staying.push(...rule.selectors.filter((sel) => !namesClip(sel)));
     });
     return root && stale.length + copied.length > 0

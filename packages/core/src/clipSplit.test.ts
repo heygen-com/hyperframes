@@ -280,6 +280,22 @@ describe("splitting a clip that CSS animates", () => {
     expect(cut(animated.replace(css, ""), html.replace(part, "")).text).toContain("-1.5s");
   });
 
+  it("plays on in a second split too, after the first one's right half was deleted", () => {
+    const clip = `<div id="clip" data-hf-id="hf-a" data-start="2" data-duration="3"></div>`;
+    split(stage(`<style>${KEYS} #clip { animation: k 3s both; }</style>${clip}`), "hf-a", 4);
+    doc.querySelector("#clip-split")!.remove();
+    doc.querySelector("#clip")!.setAttribute("data-duration", "3");
+    const { text } = (split(doc.documentElement.outerHTML, "hf-a", 3.5), rightHalf("#clip-split"));
+    expect(text).toContain("#clip-split { animation: k 3s both; animation-delay: -1.5s; }");
+  });
+
+  it("plays on though a reduced-motion rule resets every delay", () => {
+    const reset = `@media (prefers-reduced-motion: reduce) { * { animation-delay: -1ms !important; } }`;
+    expect(cut(`#clip { animation: k 3s both; } ${reset}`).text).toContain(
+      "animation-delay: -1.5s",
+    );
+  });
+
   it("moves that delay when every part it styles plays on", () => {
     expect(cut(STAGGER, beside("")).text).toContain("animation-delay: -1.3s");
   });
