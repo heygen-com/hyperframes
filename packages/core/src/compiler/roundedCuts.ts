@@ -76,10 +76,17 @@ const endOf = ({ start, duration }: Timed) => start + duration;
 
 const isNotInPageYet = ({ span }: Timed) => read(span, "data-composition-src") !== null;
 
+const layerOf = ({ span }: Timed) =>
+  Number(/(?:^|;)\s*z-index\s*:\s*(-?\d+)/i.exec(read(span, "style") ?? "")?.[1] ?? 0);
+
 function isOverVideo(clip: Timed, until: number, clips: readonly Timed[]): boolean {
+  const paintOrder = (other: Timed) =>
+    layerOf(other) - layerOf(clip) || other.span.start - clip.span.start;
   const playsThrough = (other: Timed) =>
     other.start < endOf(clip) + SAME_TIME_SECONDS && endOf(other) > until - SAME_TIME_SECONDS;
-  return clips.some((other) => other.span.name === "video" && playsThrough(other));
+  return clips.some(
+    (other) => other.span.name === "video" && paintOrder(other) < 0 && playsThrough(other),
+  );
 }
 
 interface Edit {

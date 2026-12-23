@@ -141,6 +141,20 @@ describe("a cut saved a millisecond apart", () => {
     expect(upAt(held, 86)).toEqual(["a"]);
   });
 
+  it.each([
+    ["after it in the page", (inner: string, speaker: string) => inner + speaker],
+    [
+      "before it, with a higher z-index",
+      (inner: string, speaker: string) =>
+        speaker.replace("<video", '<video style="top: 0; z-index: 5"') + inner,
+    ],
+  ])("holds a scene under a small video that plays on top: %s", (_, order) => {
+    const first = scene("inner", 2.866, timed("p", "a", 0, 2.866));
+    const page = order(first, video("speaker", 0, 6)) + video("b", 2.867, 2.8);
+    const held = closeRoundedCuts(scene("main", 6, page));
+    expect(["inner", "a"].map((id) => windowOf(held, id).end)).toEqual([2.867, 2.867]);
+  });
+
   it("holds it across two roundings in a row, to its scene and on to the next one", () => {
     const inner = scene("inner", 2.86, video("a", 0, 2.85));
     const held = closeRoundedCuts(scene("main", 6, inner + video("b", 2.87, 2.8)));
@@ -188,6 +202,12 @@ describe("a page that keeps its times, byte for byte", () => {
       video("base", 0, 6) +
         scene("x", 1.6, video("a", 0, 1.6)) +
         scene("y", 1, "").replace('start="0', 'start="1.61'),
+    ],
+    [
+      "a scene over a video that comes later in the page with a lower z-index",
+      scene("x", 1.6, "").replace("<div", '<div style="z-index:2"') +
+        video("base", 0, 6).replace("<video", '<video style="z-index:1"') +
+        video("b", 1.61, 1),
     ],
     [
       "the same in a timed wrapper",
