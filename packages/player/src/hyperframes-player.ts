@@ -180,6 +180,7 @@ class HyperframesPlayer extends HTMLElement {
   private _assetsReady = false;
   private _painted = false;
   private _pendingPlay = false;
+  private _soughtPastStart = false;
   private _assetsGeneration = 0;
   private _assetsLoadingShowTimer: ReturnType<typeof setTimeout> | null = null;
   private _bufferingShowTimer: ReturnType<typeof setTimeout> | null = null;
@@ -502,22 +503,35 @@ class HyperframesPlayer extends HTMLElement {
     this._play(true);
   }
 
+  private _playStart(range: PlayRange | null): number {
+    if (range) {
+      const outside = isOutsidePlayRange(
+        this._currentTime,
+        range,
+        this._duration,
+        this._runtimeFps,
+      );
+      return outside ? range.start : this._currentTime;
+    }
+    return this._duration > 0 && this._currentTime >= this._duration ? 0 : this._currentTime;
+  }
+
   // fallow-ignore-next-line complexity
   private _play(announce: boolean) {
-    if (this._ready && !this._assetsReady) {
+    const range = this._ready ? this._playRange() : null;
+    const from = this._playStart(range);
+    // The wait covers only the first frame's assets; at a later second the runtime waits for its clips.
+    if (this._ready && !this._assetsReady && !(this._soughtPastStart && from > 0)) {
       this._pendingPlay = true;
       return;
     }
     this._pendingPlay = false;
     this.posterEl?.remove();
     this.posterEl = null;
-    const range = this._ready ? this._playRange() : null;
-    if (range) {
-      if (isOutsidePlayRange(this._currentTime, range, this._duration, this._runtimeFps)) {
-        this.seek(range.start);
-        this._enteringRange = true;
-      }
-    } else if (this._duration > 0 && this._currentTime >= this._duration) this.seek(0);
+    if (from !== this._currentTime) {
+      this.seek(from);
+      if (range) this._enteringRange = true;
+    }
     // Must be set before _startParentTickClock so the RAF loop's `_paused`
     // check doesn't immediately self-terminate on the first callback.
     this._paused = false;
@@ -585,7 +599,8 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   seek(timeInSeconds: number, options?: { keepPlaying?: boolean }) {
-    const playOn = options?.keepPlaying === true && (!this._paused || this._pendingPlay);
+    const queued = this._pendingPlay;
+    const playOn = options?.keepPlaying === true && (!this._paused || queued);
     // A plain seek() lands paused, so a play still queued from the
     // asset-buffering window is cancelled here too — same reason as pause()
     // above. keepPlaying plays on from the new time, as <video>'s currentTime does.
@@ -595,6 +610,7 @@ class HyperframesPlayer extends HTMLElement {
     this._directTimelineClock.stop();
     this._stopParentTickClock();
     this._currentTime = timeInSeconds;
+    this._soughtPastStart = timeInSeconds > 0;
     if (this._media.audioOwner === "parent") {
       if (this._scrubbing) {
         // Audible scrub: play the proxy audio at the playhead so the viewer hears
@@ -614,7 +630,7 @@ class HyperframesPlayer extends HTMLElement {
     if (!playOn) this._holdLocalPause();
     this.controlsApi?.updatePlaying(false);
     this.controlsApi?.updateTime(this._currentTime, this._duration);
-    if (playOn) this._play(false);
+    if (playOn) this._play(queued);
   }
 
   setColorGrading(target: ColorGradingTarget, grading: unknown) {
@@ -1847,6 +1863,7 @@ class HyperframesPlayer extends HTMLElement {
   }
 
   private _dispatchReady(): void {
+    this._soughtPastStart = false;
     this._readyDocument = this._getSameOriginIframeDocument();
     this.probe.endNavigation();
     const detail = {

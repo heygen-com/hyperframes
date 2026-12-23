@@ -4523,6 +4523,7 @@ describe("HyperframesPlayer asset-ready gate", () => {
     _ready: boolean;
     _pendingPlay: boolean;
     _paused: boolean;
+    _duration: number;
     assetsReady: boolean;
     painted: boolean;
     _waitForAssetsReady(doc: Document | null): void;
@@ -5251,6 +5252,67 @@ describe("HyperframesPlayer asset-ready gate", () => {
     expect(player._paused).toBe(false);
     expect(playSpy).toHaveBeenCalledTimes(1);
 
+    player.remove();
+  });
+
+  async function stalledPlayer() {
+    const player = await createConnectedPlayer();
+    const { doc } = createStalledVideoDoc();
+    stubIframeContentDocument(player.iframe, doc);
+    player._waitForAssetsReady(doc);
+    const played = vi.fn();
+    player.addEventListener("play", played);
+    return { player, played };
+  }
+
+  it("plays from a later second without waiting for the clip on the first frame", async () => {
+    const { player, played } = await stalledPlayer();
+
+    player.seek(1);
+    player.play();
+
+    expect(player.assetsReady).toBe(false);
+    expect(player._pendingPlay).toBe(false);
+    expect(player._paused).toBe(false);
+    expect(played).toHaveBeenCalledTimes(1);
+    player.remove();
+  });
+
+  it("starts a queued play, and says so, once a seek takes it past the first frame", async () => {
+    const { player, played } = await stalledPlayer();
+
+    player.play();
+    expect(played).not.toHaveBeenCalled();
+    player.seek(1, { keepPlaying: true });
+
+    expect(player._paused).toBe(false);
+    expect(played).toHaveBeenCalledTimes(1);
+    player.remove();
+  });
+
+  it("waits for the first frame of a new film, wherever the film before it stood", async () => {
+    const { player, played } = await stalledPlayer();
+    player.seek(1);
+
+    player.setAttribute("srcdoc", "<p>another composition</p>");
+    player._onIframeLoad();
+    post(player, { type: "timeline", durationInFrames: 60 });
+    player.play();
+
+    expect(player._pendingPlay).toBe(true);
+    expect(played).not.toHaveBeenCalled();
+    player.remove();
+  });
+
+  it("still waits for the first frame when play starts the film over from its end", async () => {
+    const { player, played } = await stalledPlayer();
+
+    player._duration = 2;
+    player.seek(2);
+    player.play();
+
+    expect(player._pendingPlay).toBe(true);
+    expect(played).not.toHaveBeenCalled();
     player.remove();
   });
 
