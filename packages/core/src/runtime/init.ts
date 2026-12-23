@@ -542,6 +542,11 @@ export function installFlatGsapTransforms(): void {
   const flatten = (g: Window["gsap"]) => {
     g?.config?.({ force3D: false });
     g?.defaults?.({ lazy: false });
+    // Tweens made before the runtime loaded.
+    for (const tween of g?.globalTimeline?.getChildren?.(true, true, false) ?? []) {
+      const { vars } = tween as { vars?: { lazy?: boolean } };
+      if (vars) vars.lazy ??= false;
+    }
     if (g && typeof document !== "undefined") flattenCachedGsapElements(document);
     stampAuthoredOrder(g);
   };

@@ -227,31 +227,48 @@ describe("a render that captures frames out of order", () => {
       tl.to(box, { x: "+=40", duration: 0.3 }, 0.3).to(box, { x: "+=40", duration: 0.3 }, 1.2),
   };
 
+  const build = (film: Film, g = gsap) => {
+    const box = document.createElement("div");
+    const timeline = g.timeline({ paused: true });
+    film(timeline, box);
+    return { box, timeline, g };
+  };
+  /** The frames a worker draws that starts at `first`. */
+  const captureFrom = (first: number, { box, timeline, g }: ReturnType<typeof build>) => {
+    const seek = (frame: number) => {
+      seekGsapTimeline(timeline as never, frame / FPS, true, undefined, FPS);
+      return Number(Number(g.getProperty(box, "x")).toFixed(4));
+    };
+    // As the runtime binds a page's timeline before the first seek.
+    // A page GSAP has not ticked on yet, where it puts off its writes.
+    g.ticker.frame++;
+    timeline.progress(0.0001, true).totalTime(0, false);
+    seek(0);
+    return range(first, FRAMES).map(seek);
+  };
+  const wrongStarts = (pages: ReturnType<typeof build>[]) => {
+    const wanted = captureFrom(0, pages[0]!);
+    return range(1, FRAMES).filter(
+      (first) => captureFrom(first, pages[first]!).join() !== wanted.slice(first).join(),
+    );
+  };
+
   it.each(Object.entries(FILMS))(
     "gives every frame the same value wherever a worker starts: %s",
     (_, film) => {
-      const captureFrom = (first: number) => {
-        const box = document.createElement("div");
-        const timeline = gsap.timeline({ paused: true });
-        film(timeline, box);
-        const seek = (frame: number) => {
-          seekGsapTimeline(timeline as never, frame / FPS, true, undefined, FPS);
-          return Number(Number(gsap.getProperty(box, "x")).toFixed(4));
-        };
-        // As the runtime binds a page's timeline before the first seek.
-        // A page GSAP has not ticked on yet, where it puts off its writes.
-        gsap.ticker.frame++;
-        timeline.progress(0.0001, true).totalTime(0, false);
-        seek(0);
-        return range(first, FRAMES).map(seek);
-      };
-      const wanted = captureFrom(0);
-      const wrong = range(1, FRAMES).filter(
-        (first) => captureFrom(first).join() !== wanted.slice(first).join(),
-      );
-      expect(wrong).toEqual([]);
+      expect(wrongStarts(range(0, FRAMES).map(() => build(film)))).toEqual([]);
     },
   );
+
+  it("does so for a timeline made before the runtime loaded", async () => {
+    vi.resetModules();
+    const own = (await import("gsap")).default;
+    const pages = range(0, FRAMES).map(() => build(FILMS["an entrance and a later one"]!, own));
+    window.gsap = own as never;
+    installFlatGsapTransforms();
+    window.gsap = gsap as never;
+    expect(wrongStarts(pages)).toEqual([]);
+  });
 
   it("gives every frame the same value when 8 workers each capture every 8th frame", () => {
     for (let worker = 0; worker < 8; worker++) {
