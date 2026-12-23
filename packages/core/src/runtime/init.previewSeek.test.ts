@@ -12,6 +12,7 @@ import {
   PLAYER_FRAME_ATTR,
 } from "../studioPreviewMark";
 import { hasDecodedVideoFrame } from "./pausedVideoFrames";
+import { heldForCopy, recordOpenedAtInPoint } from "./proxySrc";
 import type {
   PausedVideoFrame,
   PausedVideoFrameProvider,
@@ -1246,6 +1247,19 @@ it.each([
   await returned;
   expect(main.time?.()).toBe(0);
   expect(document.documentElement.hasAttribute(PREVIEW_SEEK_HOLD_ATTR)).toBe(false);
+});
+
+it("lands a jump at once on a clip still held for its copy, which only the copy can end", () => {
+  const { main, next } = safariPlayerFilm(true);
+  for (const { video } of next) {
+    const src = video.getAttribute("src")!;
+    heldForCopy.set(video, undefined);
+    recordOpenedAtInPoint(video, src, null);
+    video.removeAttribute("src");
+    Object.defineProperty(video, "videoWidth", { value: 0 });
+  }
+  void window.__player!.seek(6);
+  expect(main.time?.()).toBe(6);
 });
 
 it("holds a returning picture when Play immediately follows seek", async () => {

@@ -241,8 +241,11 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
+/** Held only until due: a clip held for its copy gets no src when it is due. */
+export const comesBackWhenDue = (el: Element) => isHeldUntilDue(el) && !heldForCopy.has(el);
+
 export function giveBackWhenDue(el: HTMLMediaElement): void {
-  if (!isHeldUntilDue(el) || heldForCopy.has(el)) return;
+  if (!comesBackWhenDue(el)) return;
   const authored = authoredSrcOf(el)!;
   const start = readMediaStart(el);
   const written = start > 0 ? `${authored}#t=${start}` : authored;
