@@ -222,8 +222,7 @@ function openAtInPoint(el: HTMLMediaElement): void {
   el.setAttribute("src", written);
 }
 
-// WebKit opens the file for any clip that has a src, whatever its preload: one let go with its src would load again.
-// Giving it back drops a swapped-in copy and the mark Studio puts on a changed file, so those keep their src.
+// WebKit opens the file for any clip that has a src, whatever its preload.
 const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   isWebKit() &&
   inPlayerFrame(document) &&
@@ -233,7 +232,6 @@ const loadsAgainOnRelease = (el: HTMLMediaElement, src: string | null) =>
   !el.loop &&
   !swappedElements.has(el);
 
-// A later clip of a long file has no src for the same reason.
 function holdUntilDue(el: HTMLMediaElement): void {
   const authored = unproxiedSrc(el);
   if (authored === null) return;
@@ -241,7 +239,6 @@ function holdUntilDue(el: HTMLMediaElement): void {
   stopMediaDownload(el);
 }
 
-/** Held only until due: a clip held for its copy gets no src when it is due. */
 export const comesBackWhenDue = (el: Element) => isHeldUntilDue(el) && !heldForCopy.has(el);
 
 export function giveBackWhenDue(el: HTMLMediaElement): void {
