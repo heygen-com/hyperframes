@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initSandboxRuntimeModular } from "./init";
 import { deferMediaUntilDue } from "./preloadMedia";
-import { unproxiedSrc } from "./proxySrc";
+import { swappedElements, unproxiedSrc } from "./proxySrc";
 import { createMockTimeline, resetRuntimeFixtureDom } from "./runtimeSeekFixture.test-helpers";
 
 const IPHONE =
@@ -144,6 +144,13 @@ describe("a passed clip of a short file in the player", () => {
     window.__player?.seek(41);
     window.__player?.seek(1);
     expect(src("v0")).toBe("/m/take-0.mp4#t=1");
+  });
+
+  it("keeps the copy it plays instead of its own file", () => {
+    open({ loaded: 2 });
+    swappedElements.set(document.getElementById("v0")!, "/m/large.mov");
+    window.__player?.seek(41);
+    expect(src("v0")).toBe("/m/take-0.mp4");
   });
 
   it.each([
