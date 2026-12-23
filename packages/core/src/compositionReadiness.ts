@@ -144,10 +144,23 @@ export function scanPendingCompositionAssets(
   return { pendingMedia, pendingImages, fontsLoading };
 }
 
+/** Resolves once the film stands past its first frame, whose clips and images are then not the ones on screen. */
+function firstFrameLeft(doc: Document, signal: AbortSignal): Promise<void> {
+  const win = doc.defaultView as (Window & { __player?: { getTime?(): number } }) | null;
+  return new Promise((resolve) => {
+    const poll = () => {
+      if (signal.aborted || (win?.__player?.getTime?.() ?? 0) > 0) resolve();
+      else setTimeout(poll, RENDER_READY_POLL_MS);
+    };
+    poll();
+  });
+}
+
 function collectPendingCompositionAssets(
   doc: Document,
   { pendingMedia, pendingImages, fontsLoading }: PendingCompositionAssets,
   signal: AbortSignal,
+  scope: CompositionReadinessScope,
 ): Promise<void> {
   const mediaReady = pendingMedia.map(
     (el) =>
@@ -175,7 +188,12 @@ function collectPendingCompositionAssets(
     img.decode ? img.decode().catch(() => {}) : Promise.resolve(),
   );
   const fontsReady = fontsLoading && doc.fonts ? doc.fonts.ready.then(() => {}) : Promise.resolve();
-  return Promise.all([...mediaReady, ...imagesReady, fontsReady]).then(() => {});
+  const shown = Promise.all([...mediaReady, ...imagesReady]);
+  const shownOrLeft =
+    scope === FIRST_FRAME_READINESS_SCOPE
+      ? Promise.race([shown, firstFrameLeft(doc, signal)])
+      : shown;
+  return Promise.all([shownOrLeft, fontsReady]).then(() => {});
 }
 
 /** Declared-media readiness input: waits on the composition's own video,
@@ -189,7 +207,7 @@ export function mediaReadinessInput(
   if (scan.pendingMedia.length === 0 && scan.pendingImages.length === 0 && !scan.fontsLoading) {
     return null;
   }
-  return collectPendingCompositionAssets(doc, scan, signal);
+  return collectPendingCompositionAssets(doc, scan, signal, scope);
 }
 
 const RENDER_READY_POLL_MS = 50;

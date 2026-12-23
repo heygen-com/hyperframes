@@ -157,6 +157,41 @@ describe("mediaReadinessInput", () => {
     await expect(pending).resolves.toBeUndefined();
   });
 
+  describe("a film sent past its first frame while that frame's clip still loads", () => {
+    const stalled = `<video data-start="0" data-duration="2"></video>`;
+    async function settled(time: number, scope: "all" | "first-frame", win: object = {}) {
+      const doc = docWith(stalled);
+      const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time }, ...win };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      Object.defineProperty(doc.querySelector("video"), "readyState", { value: 0 });
+      const abort = new AbortController();
+      const done = vi.fn();
+      const inputs = [
+        mediaReadinessInput(doc, abort.signal, { scope }),
+        computeReadinessInput(doc, abort.signal),
+      ];
+      void Promise.all(inputs).then(done);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      const calls = done.mock.calls.length;
+      abort.abort();
+      return calls > 0;
+    }
+
+    it("no longer waits for that clip", async () => {
+      expect(await settled(6, "first-frame")).toBe(true);
+    });
+
+    it("still waits for it at the start, and in a full scan", async () => {
+      expect(await settled(0, "first-frame")).toBe(false);
+      expect(await settled(6, "all")).toBe(false);
+    });
+
+    it("still waits for scenes the runtime has not built yet", async () => {
+      expect(await settled(6, "first-frame", { __hf: {}, __renderReady: false })).toBe(false);
+      expect(await settled(6, "first-frame", { __hf: {}, __renderReady: true })).toBe(true);
+    });
+  });
+
   it("waits for later media in the default full scan", async () => {
     const doc = docWith(
       '<img id="first" data-start="0" data-duration="5" src="first.png">' +
