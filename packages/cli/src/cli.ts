@@ -415,8 +415,6 @@ async function finalizeCli(result: CommandResult): Promise<void> {
   // No network wait: the exit handler's flushSync() delivers what is still queued.
   if (result.kind !== "usage_error") printNotices();
   process.exitCode = exitCode;
-  await outputWritten();
-  await runAfterAnswer();
 }
 
 function printNotices(): void {
@@ -435,6 +433,7 @@ registerRootExitRequester((exitCode) => {
     presented: true,
   }).finally(async () => {
     await outputWritten();
+    await runAfterAnswer();
     endProcess(exitCode, {
       exit: (code) => process.exit(code),
       setExitCode: (code) => {
@@ -738,6 +737,8 @@ async function executeCli(): Promise<void> {
       writeJsonFailure(jsonErrorBody(failure, result, jsonOutput.stderrText()));
     }
     await finalizeCli(result);
+    await outputWritten();
+    await runAfterAnswer();
   }
 }
 

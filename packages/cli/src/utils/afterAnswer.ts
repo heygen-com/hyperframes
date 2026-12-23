@@ -1,13 +1,13 @@
 const tasks = new Map<string, () => Promise<void>>();
+let running: Promise<unknown> | undefined;
 
 /** Runs `task` once the command's output is out; one per `key`. */
 export function afterAnswer(key: string, task: () => Promise<void>): void {
   tasks.set(key, task);
 }
 
-/** A failure here never changes a command that has already answered. */
+/** One run for every way a command ends, so none cuts another's short; a failure never changes the answer. */
 export async function runAfterAnswer(): Promise<void> {
-  const due = [...tasks.values()];
-  tasks.clear();
-  await Promise.allSettled(due.map((task) => task()));
+  running ??= Promise.allSettled([...tasks.values()].map((task) => task()));
+  await running;
 }
