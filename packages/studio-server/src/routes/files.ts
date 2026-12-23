@@ -26,7 +26,7 @@ import { isAudioFile } from "../helpers/mime.js";
 import { clipRetimesByScript, scriptQueryRoot } from "../helpers/clipScripts.js";
 import { lengthIsTimeline } from "../helpers/compositionInputs.js";
 import { createFileAtomically, replaceFileAtomically } from "@hyperframes/core/atomic-file";
-import { catchHeldRename, retryWindowsHold } from "@hyperframes/core/rename-retry";
+import { catchHeldRename, isWindowsHold, retryWindowsHold } from "@hyperframes/core/rename-retry";
 import { generateWaveformCache } from "../helpers/waveform.js";
 import { validateUploadedMediaBuffer } from "../helpers/mediaValidation.js";
 import {
@@ -820,8 +820,14 @@ async function updateReferences(
   for (const ms of [0, ...HELD_EDIT_WAITS]) {
     if (ms > 0) await new Promise((resolve) => setTimeout(resolve, ms));
     const held: string[] = [];
-    for (const file of pending)
-      if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
+    for (const file of pending) {
+      try {
+        if ((await catchHeldRename(async () => update(file))) !== null) held.push(file);
+      } catch (error) {
+        if (!isWindowsHold(error)) throw error;
+        held.push(file);
+      }
+    }
     pending = held;
     if (held.length === 0) break;
   }
@@ -2613,7 +2619,7 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
     if (refusedWrite) c.res = refusedWrite;
   });
 
-  const heldEdits = new Map<string, Promise<Response | null>>();
+  const heldEdits = new Map<string, Promise<unknown>>();
   api.use("/projects/:id/*", async (c, next) => {
     if (!isEdit(c.req.raw)) return next();
     const project = c.req.param("id") ?? "";
@@ -3553,6 +3559,15 @@ export function registerFileRoutes(api: Hono, adapter: StudioApiAdapter): void {
   });
 
   // ── Rename / Move ──
+
+  api.patch("/projects/:id/files/*", async (c, next) => {
+    const project = c.req.param("id");
+    while (heldEdits.has(project)) await heldEdits.get(project);
+    const moving = next();
+    const settled = moving.catch(() => {});
+    heldEdits.set(project, settled);
+    await moving.finally(() => heldEdits.delete(project));
+  });
 
   api.patch("/projects/:id/files/*", async (c) => {
     const res = await resolveProjectFile(c, adapter, { mustExist: true, write: "file-or-folder" });

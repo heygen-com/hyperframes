@@ -4,7 +4,11 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
-  return { ...actual, renameSync: vi.fn(actual.renameSync) };
+  return {
+    ...actual,
+    renameSync: vi.fn(actual.renameSync),
+    readFileSync: vi.fn(actual.readFileSync),
+  };
 });
 
 import * as fs from "node:fs";
@@ -225,7 +229,7 @@ describe.runIf(process.platform === "win32")("a file another program holds open 
 function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
   const platform = process.platform;
   const realRenameSync = vi.mocked(fs.renameSync).getMockImplementation()!;
-  const releaseAt = Date.now() + ms;
+  let releaseAt = Date.now() + ms;
   Object.defineProperty(process, "platform", { value: "win32", configurable: true });
   vi.mocked(fs.renameSync).mockImplementation((from, to) => {
     if (to === file && Date.now() < releaseAt) {
@@ -237,6 +241,7 @@ function holdFor(file: string, ms: number, code: "EBUSY" | "EPERM" = "EBUSY") {
     Object.defineProperty(process, "platform", { value: platform, configurable: true });
     vi.mocked(fs.renameSync).mockImplementation(realRenameSync);
   });
+  return () => (releaseAt = 0);
 }
 
 /** The most rename attempts onto `file` in one event-loop turn while `work` ran. A retry that blocks the process makes
@@ -394,13 +399,19 @@ describe("a move while Windows holds a file that names the moved one", () => {
     writeFileSync(file, page);
     writeFileSync(join(project, "sub", "a.png"), "a");
     writeFileSync(join(project, "z.html"), page);
-    const move = () =>
-      app.request("http://localhost/projects/demo/files/sub/a.png", {
+    const move = (from = "sub/a.png", to = "sub/b.png") =>
+      app.request(`http://localhost/projects/demo/files/${from}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ newPath: "sub/b.png" }),
+        body: JSON.stringify({ newPath: to }),
       });
-    return { project, file, move };
+    /** Once the first move has met the hold. */
+    const refused = () =>
+      vi.waitFor(() =>
+        expect(vi.mocked(fs.renameSync).mock.calls.some(([, to]) => to === file)).toBe(true),
+      );
+    vi.mocked(fs.renameSync).mockClear();
+    return { project, file, move, refused };
   };
 
   // The holder can be this process, reading the file for the history: asleep, it could never let go.
@@ -419,13 +430,50 @@ describe("a move while Windows holds a file that names the moved one", () => {
   }, 10_000);
 
   it("keeps an edit made to the held file during the wait", async () => {
-    const { file, move } = setUp();
-    holdFor(file, 500);
+    const { file, move, refused } = setUp();
+    const release = holdFor(file, 60_000);
     const moving = move();
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await refused();
     writeFileSync(file, `${page}<p>new</p>`);
+    release();
     expect((await moving).status).toBe(200);
     expect(readFileSync(file, "utf8")).toBe('<img src="sub/b.png"><p>new</p>');
+  }, 10_000);
+
+  it.each([
+    ["on to a third name", "sub/c.png"],
+    ["back again", "sub/a.png"],
+  ])(
+    "lets a second move, %s, wait for the first",
+    async (_, last) => {
+      const { file, move, refused } = setUp();
+      const release = holdFor(file, 60_000);
+      const first = move();
+      await refused();
+      const second = move("sub/b.png", last);
+      await new Promise((resolve) => setImmediate(resolve));
+      release();
+      expect([(await first).status, (await second).status]).toEqual([200, 200]);
+      expect(readFileSync(file, "utf8")).toBe(`<img src="${last}">`);
+    },
+    10_000,
+  );
+
+  it("waits for a file it may not even read for a moment", async () => {
+    const { project, file, move } = setUp();
+    const release = holdFor(file, 60_000);
+    const read = vi.mocked(fs.readFileSync).getMockImplementation()!;
+    let refusals = 3;
+    vi.mocked(fs.readFileSync).mockImplementation(((path: string, options: "utf8") => {
+      if (path === file && refusals-- > 0)
+        throw Object.assign(new Error("EBUSY: the file is held"), { code: "EBUSY" });
+      return read(path, options);
+    }) as typeof fs.readFileSync);
+    cleanups.push(() => void vi.mocked(fs.readFileSync).mockImplementation(read));
+    release();
+    expect(await (await move()).json()).toMatchObject({ updatedReferences: 2 });
+    for (const path of [file, join(project, "z.html")])
+      expect(readFileSync(path, "utf8")).toBe('<img src="sub/b.png">');
   }, 10_000);
 
   it("names a file held to the end as unchanged, and updates the others", async () => {
