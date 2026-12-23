@@ -535,12 +535,13 @@ function flattenCachedGsapElements(root: ParentNode): void {
   }
 }
 
-// Mid-tween, GSAP's default force3D writes translate3d, and Chrome snaps a crop edge on it to whole pixels.
-// Runs at script evaluation, as GSAP's bundle assigns window.gsap and before a composition's set() or from() parses
-// an element: force3D off, and tweens numbered by write order. Chains to an accessor already there (the early stub).
+// Mid-tween, GSAP's default force3D writes translate3d, and Chrome snaps a crop edge on it to whole pixels. A write put
+// off (lazy) puts a later from()'s start value on screen early. Runs as GSAP's bundle assigns window.gsap, before a
+// composition's set() or from() parses an element. Chains to an accessor already there (the early stub).
 export function installFlatGsapTransforms(): void {
   const flatten = (g: Window["gsap"]) => {
     g?.config?.({ force3D: false });
+    g?.defaults?.({ lazy: false });
     if (g && typeof document !== "undefined") flattenCachedGsapElements(document);
     stampAuthoredOrder(g);
   };
