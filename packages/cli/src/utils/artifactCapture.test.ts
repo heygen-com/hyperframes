@@ -101,6 +101,22 @@ it("answers before a large file beside the film is read, then reads it for the n
   expect(second.unread).toBeUndefined();
   expect(second.revision).toBe(f.state().currentRevision);
 });
+it("gives a file too large for one turn more time each command, until its checks get a version", async () => {
+  const f = await fixture();
+  await writeTurn(f.dir, null);
+  writeFileSync(join(f.dir, "unused.mp4"), "");
+  truncateSync(join(f.dir, "unused.mp4"), 1024 ** 3);
+  historyDeps.readLeftAtMostMs = 40;
+  let commands = 0;
+  let revision: string | null = null;
+  while (!revision && commands < 12) {
+    commands += 1;
+    ({ revision } = await captureArtifactRevision(f.dir));
+    await runAfterAnswer();
+  }
+  expect(revision).toBe(f.state().currentRevision);
+  expect(commands).toBeGreaterThan(2);
+}, 60_000);
 it("leaves an agent's turn whole: no reading after the answer while one is open", async () => {
   const f = await fixture();
   await writeTurn(f.dir, null);

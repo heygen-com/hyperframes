@@ -15,7 +15,13 @@ import {
   type ListedProjectFile,
 } from "../helpers/projectSignature.js";
 import { hashFile, openBlobStore, readBlob, SETTLE_MS, type BlobStore } from "./blobStore.js";
-import { tooLargeToWaitFor, type LeftFile } from "./leftReads.js";
+import {
+  comparedWithNote,
+  noteOf,
+  tooLargeToWaitFor,
+  type LeftFile,
+  type LeftNote,
+} from "./leftReads.js";
 import { isUncopied, uncopiedOnlyHashes } from "./uncopied.js";
 import { isRelativeProjectPath } from "./containedPath.js";
 import { pruneGoneProjectHistoriesDaily } from "./pruneHistories.js";
@@ -219,7 +225,7 @@ interface Group {
   parts?: Set<string>;
   wentAheadOf?: Set<string>;
   /** Stats of files left unread as the window began: one that still stands was never written by it. */
-  leftAt?: Map<string, string>;
+  leftAt?: Map<string, LeftNote>;
 }
 
 const NAMED_SWEEP_MAX = 512;
@@ -586,11 +592,12 @@ class Engine {
   closing: Promise<void> | undefined;
   leftReads = new Map<string, string>();
   readingLeft: string | undefined;
-  /** Each left file's stat: as it was first left while the start itself is unread, else as the last open found it. */
-  notedLeft: Record<string, string> = {};
+  notedLeft: Record<string, LeftNote> = {};
+  /** Noted files not proven to be replaced since. */
+  notReplaced = new Set<string>();
   handedReads = new Map<string, { stat: string; hash: string }>();
   beginLeft = new Map<string, () => void>();
-  outgrown: Record<string, string> = {};
+  outgrown: Record<string, { stat: string; turns: number }> = {};
 
   readonly records = (path: string) => isHistoryPath(path, this.options.ignores);
   readonly historyFiles = () => historyFiles(this.dir, this.options.ignores);
@@ -963,21 +970,27 @@ class Engine {
     const mayWait = (file: ListedFile) =>
       !this.standsAsRead(file, statOf(file)) &&
       (this.windows.length
-        ? this.notedLeft[file.path] === statOf(file)
+        ? this.notReplaced.has(file.path)
         : this.tracked.has(file.path) || owed.has(file.path) || isNew(file));
     const left = tooLargeToWaitFor(files.filter(mayWait), this.windows.length ? 0 : atMostBytes);
     if (!left.length || !(await this.driveTimes.datesPromptly())) return;
     for (const file of left) this.leftReads.set(file.path, statOf(file));
-    const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
-    this.notedLeft = Object.fromEntries(
-      files.flatMap((file) => {
-        const { path } = file;
-        if (isStartUnread(path)) return [[path, this.notedLeft[path] ?? statOf(file)]];
-        return this.leftReads.has(path) ? [[path, statOf(file)]] : [];
-      }),
-    );
-    this.saveJson("left.json", this.notedLeft);
+    await this.noteLeft(files, owed);
     this.outgrown = await this.readJson("outgrown.json", {});
+  }
+
+  async noteLeft(files: readonly ListedFile[], owed: ReadonlySet<string>): Promise<void> {
+    const isStartUnread = (path: string) => owed.has(path) && !this.tracked.has(path);
+    const notes: Record<string, LeftNote> = {};
+    for (const file of files) {
+      const { path } = file;
+      if (!isStartUnread(path) && !this.leftReads.has(path)) continue;
+      const known = this.notedLeft[path];
+      const now = statOf(file);
+      notes[path] = known?.stat === now ? known : await noteOf(join(this.dir, path), now);
+    }
+    this.notedLeft = notes;
+    this.saveJson("left.json", this.notedLeft);
   }
 
   statsOfGone(files: readonly ListedFile[]): string[] {
@@ -1002,9 +1015,13 @@ class Engine {
     wentAhead: WentAhead,
   ): Promise<WentAhead> {
     this.notedLeft = await this.readJson("left.json", {});
-    const now = new Map(files.map((file) => [file.path, statOf(file)]));
+    const stands = new Set<string>();
+    for (const { path, ...file } of files) {
+      const found = await this.comparedWithLeft(path, statOf(file));
+      if (found === "same") stands.add(path);
+      if (found === "same" || found === "unsure") this.notReplaced.add(path);
+    }
     const noted = [...owed].filter((path) => this.notedLeft[path] !== undefined);
-    const stands = new Set(noted.filter((path) => now.get(path) === this.notedLeft[path]));
     const isAhead = (path: string) =>
       this.log.entries.some((entry) => entry.wentAheadOf?.includes(path));
     const cleared = new Set(wentAhead.pending.filter((path) => stands.has(path) && !isAhead(path)));
@@ -1032,6 +1049,19 @@ class Engine {
     return this.leftReads.get(file.path) === statOf(file) && this.readingLeft !== file.path;
   }
 
+  async comparedWithLeft(path: string, stat: string, note = this.notedLeft[path]) {
+    return note && (await comparedWithNote(join(this.dir, path), stat, note));
+  }
+
+  async followTouched(files: readonly ListedFile[]): Promise<void> {
+    for (const file of files) {
+      const left = this.leftReads.get(file.path);
+      if (left === undefined || left === statOf(file)) continue;
+      const found = await this.comparedWithLeft(file.path, statOf(file));
+      if (found === "unsure") this.leftReads.set(file.path, statOf(file));
+    }
+  }
+
   async movedSinceLeft(path: string): Promise<boolean> {
     const asLeft = this.leftReads.get(path);
     if (asLeft === undefined) return false;
@@ -1054,7 +1084,10 @@ class Engine {
   async takeRead(path: string, stat: string, hash: string | null): Promise<void> {
     if (this.leftReads.get(path) !== stat) return;
     if (hash === null) {
-      this.outgrown = { ...this.outgrown, [path]: stat };
+      this.outgrown = {
+        ...this.outgrown,
+        [path]: { stat, turns: this.turnsSpent(path, stat) + 1 },
+      };
       return this.saveJson("outgrown.json", this.outgrown);
     }
     const proven = await this.driveTimes.provenStat(join(this.dir, path));
@@ -1063,13 +1096,19 @@ class Engine {
     await this.readOneLeft(path);
   }
 
-  async leftStats(): Promise<Map<string, string>> {
-    const stats = new Map<string, string>();
+  turnsSpent(path: string, stat: string): number {
+    const spent = this.outgrown[path];
+    return spent?.stat === stat ? spent.turns : 0;
+  }
+
+  async leftNotes(): Promise<Map<string, LeftNote>> {
+    const notes = new Map<string, LeftNote>();
     for (const path of this.leftReads.keys()) {
       const proven = await this.driveTimes.provenStat(join(this.dir, path));
-      if (proven) stats.set(path, proven.stat);
+      const note = this.notedLeft[path];
+      if (proven && note) notes.set(path, { ...note, stat: proven.stat });
     }
-    return stats;
+    return notes;
   }
 
   async takeInLeft(path: string): Promise<void> {
@@ -1085,7 +1124,9 @@ class Engine {
   async untouchedBy(group: Group): Promise<string[]> {
     const untouched: string[] = [];
     for (const [path, was] of group.leftAt ?? []) {
-      if (await this.standsAt(join(this.dir, path), was)) untouched.push(path);
+      const now = await stat(join(this.dir, path)).catch(() => undefined);
+      const found = now && (await this.comparedWithLeft(path, statOf(now), was));
+      if (found === "same" || found === "unsure") untouched.push(path);
     }
     return untouched;
   }
@@ -1449,6 +1490,7 @@ class Engine {
     whileWriting: WhileWriting,
   ): Promise<boolean> {
     const seen = listed.filter((file) => !this.adopting.has(file.path));
+    await this.followTouched(seen);
     const at = Math.min(sweptAt, foundBy);
     const heard = new Map(this.overwritten);
     const present = new Set(seen.map((file) => file.path));
@@ -2441,7 +2483,7 @@ class Engine {
         );
         const group = this.windows.find((open) => open.id === window.id);
         this.markWentAhead([...this.adopting.keys()], group);
-        if (group && this.leftReads.size) group.leftAt = await this.leftStats();
+        if (group && this.leftReads.size) group.leftAt = await this.leftNotes();
         return window;
       },
       unsavedBlobBytes: () => this.unsavedBlobBytes(),
@@ -2550,7 +2592,7 @@ class Engine {
         [...this.leftReads].map(([path, stat]) => ({
           path,
           stat,
-          isOutgrown: this.outgrown[path] === stat,
+          turnsSpent: this.turnsSpent(path, stat),
         })),
       readLeft: () => this.readLeft(),
       takeRead: (path, stat, hash) => this.takeRead(path, stat, hash),

@@ -344,12 +344,16 @@ async function relistWrites(projectDir: string, entry: HistoryEntry | null): Pro
   );
 }
 
+const MAX_DOUBLINGS = 6;
 const FILES_HASHES_ONLY = { ownerWaitMs: 0, readsAtMostBytes: 0 };
 
 /** Reads without holding the history, so the next command can have it, and files each hash as it is done. */
 async function readLeftFiles(projectDir: string, left: readonly LeftFile[]): Promise<void> {
-  const stop = AbortSignal.timeout(historyDeps.readLeftAtMostMs);
-  for (const [turn, { path, stat }] of left.entries()) {
+  const byTurnsSpent = [...left].sort((a, b) => a.turnsSpent - b.turnsSpent);
+  // A file too large for a turn comes last, with twice the time of its last one, so it is read some day.
+  const doublings = Math.min(byTurnsSpent[0]!.turnsSpent, MAX_DOUBLINGS);
+  const stop = AbortSignal.timeout(historyDeps.readLeftAtMostMs * 2 ** doublings);
+  for (const [turn, { path, stat }] of byTurnsSpent.entries()) {
     const hash = await hashFile(join(projectDir, path), undefined, stop).catch(() => null);
     const hadTheWholeTurn = turn === 0 && stop.aborted;
     // An open now would cut an agent's turn in two.
@@ -447,7 +451,7 @@ async function directOwner(
       },
       takeRead: (path, stat, hash) => history.takeRead(path, stat, hash),
       close: () => {
-        const left = history.leftUnread().filter((file) => !file.isOutgrown);
+        const left = history.leftUnread();
         if (left.length) afterAnswer(projectDir, () => readLeftFiles(projectDir, left));
         return history.close();
       },

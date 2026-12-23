@@ -1,6 +1,11 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
+  closeSync,
+  copyFileSync,
   cpSync,
+  openSync,
+  writeSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -232,6 +237,106 @@ it("undoing an agent's turn leaves the large files a person added or replaced be
   expect(after.list().at(-1)).toMatchObject({ who: { kind: "outside" } });
 });
 
+const touches: Record<string, (path: string) => void> = {
+  touch: (path) => utimesSync(path, new Date(), new Date()),
+  chmod: (path) => chmodSync(path, 0o600),
+  "an older date": (path) => utimesSync(path, new Date(2020, 1, 1), new Date(2020, 1, 1)),
+  "a move away and back": (path) => {
+    renameSync(path, `${path}.away`);
+    renameSync(`${path}.away`, path);
+  },
+  "a copy of the same content put over it": (path) => {
+    copyFileSync(path, `${path}.copy`);
+    renameSync(`${path}.copy`, path);
+  },
+  "one byte changed between the samples": (path) => {
+    const file = openSync(path, "r+");
+    writeSync(file, "x", 100_000);
+    closeSync(file);
+  },
+};
+const isOutside = { who: { kind: "outside" } };
+const filesOf = (entry: { files: { path: string }[] }) => entry.files.map((file) => file.path);
+
+for (const [name, touch] of Object.entries(touches))
+  for (const readBefore of [false, true])
+    it(`${name} on a waiting video${readBefore ? " a person had replaced" : ""}: not the turn's, never called the original`, async () => {
+      const film = await filmWith({ "take.mp4": LARGE });
+      const video = join(film.projectDir, "take.mp4");
+      const first = await open(film.projectDir, film.historyRoot, counted());
+      if (readBefore) await first.readLeft();
+      await first.close();
+      if (readBefore) {
+        place(film.projectDir, "take.mp4", LARGE + 1);
+        await untilDriveIsPast(film.projectDir, "take.mp4");
+        await (await open(film.projectDir, film.historyRoot, counted())).close();
+      }
+      const startedAt = Date.now();
+      touch(video);
+      film.write("index.html", "B");
+      await untilDriveIsPast(film.projectDir, "index.html");
+      const standing = sha256Of(video);
+
+      const reads = inTurn(startedAt);
+      const after = await open(film.projectDir, film.historyRoot, reads);
+      expect(after.list().map(filesOf)).toEqual([["index.html"]]);
+      expect(await after.undo("turn", { who: agent })).toMatchObject({ ok: true });
+      expect(film.read("index.html")).toBe("A");
+      expect(reads.bytes(), "nobody waited for the video").toBeLessThan(SMALL);
+      await after.close();
+
+      const later = await open(film.projectDir, film.historyRoot, counted());
+      await later.readLeft();
+      expect(later.list().at(-1)).toMatchObject(isOutside);
+      expect(filesOf(later.list().at(-1)!)).toEqual(["take.mp4"]);
+      expect(latest(later)["take.mp4"]).toBe(standing);
+      await expect(later.restore(START, you)).rejects.toThrow("take.mp4 is not kept");
+      expect(sha256Of(video)).toBe(standing);
+    });
+
+it("a touch while a command writes leaves the command's undo whole", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const history = await open(film.projectDir, film.historyRoot, counted());
+  const edit = await change(history, agent, "Grade", () => {
+    film.write("index.html", "B");
+    chmodSync(join(film.projectDir, "take.mp4"), 0o600);
+  });
+  expect(filesOf(edit)).toEqual(["index.html"]);
+  expect(await history.undo(edit.id, { who: you })).toMatchObject({ ok: true });
+  await history.readLeft();
+  await expect(history.restore(START, you)).rejects.toThrow("take.mp4 is not kept");
+});
+
+it("a touch while a command writes files no video a person had replaced under the command", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  const first = await open(film.projectDir, film.historyRoot, counted());
+  await first.readLeft();
+  await first.close();
+  place(film.projectDir, "take.mp4", LARGE + 1);
+  await untilDriveIsPast(film.projectDir, "take.mp4");
+  const reads = counted();
+  const history = await open(film.projectDir, film.historyRoot, reads);
+  const edit = await change(history, agent, "Grade", () => {
+    film.write("index.html", "B");
+    chmodSync(join(film.projectDir, "take.mp4"), 0o600);
+  });
+  expect(filesOf(edit)).toEqual(["index.html"]);
+  expect(reads.bytes()).toBeLessThan(SMALL);
+  await history.readLeft();
+  expect(history.list().at(-1)).toMatchObject(isOutside);
+});
+
+it("a same-size video with other content is the turn's own replacement", async () => {
+  const film = await filmWith({ "take.mp4": LARGE });
+  await (await open(film.projectDir, film.historyRoot, counted())).close();
+  const startedAt = Date.now();
+  writeFileSync(join(film.projectDir, "take.mp4"), Buffer.alloc(LARGE, 7));
+  await untilDriveIsPast(film.projectDir, "take.mp4");
+  const after = await open(film.projectDir, film.historyRoot, inTurn(startedAt));
+  expect(after.list().map(filesOf)).toEqual([["take.mp4"]]);
+  await expect(after.undo("turn", { who: agent })).rejects.toThrow("take.mp4 is not kept");
+});
+
 it("a command killed during its edit leaves no false change to a large file beside it", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
   const history = await open(film.projectDir, film.historyRoot, counted());
@@ -268,15 +373,15 @@ it("reads a file that stood still for a while only once in the app too", async (
   expect(reads.bytes()).toBeLessThan(2 * SMALL);
 });
 
-it("does not offer the next command a file one whole turn could not finish", async () => {
+it("counts the whole turns that were too short for a file, for the next command", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
   const first = await open(film.projectDir, film.historyRoot, counted());
   const [take] = first.leftUnread();
-  expect(take!.isOutgrown).toBe(false);
+  expect(take!.turnsSpent).toBe(0);
   await first.takeRead(take!.path, take!.stat, null);
   await first.close();
   const second = await open(film.projectDir, film.historyRoot, counted());
-  expect(second.leftUnread()).toEqual([{ ...take, isOutgrown: true }]);
+  expect(second.leftUnread()).toEqual([{ ...take, turnsSpent: 1 }]);
 });
 
 it("notices a large file replaced by one of the same size and modification time", async () => {
