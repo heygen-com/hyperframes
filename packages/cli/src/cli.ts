@@ -738,7 +738,6 @@ async function executeCli(): Promise<void> {
       writeJsonFailure(jsonErrorBody(failure, result, jsonOutput.stderrText()));
     }
     await finalizeCli(result);
-    await outputWritten();
     await runAfterAnswer();
   }
 }

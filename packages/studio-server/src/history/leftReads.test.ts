@@ -241,9 +241,9 @@ it("a command killed during its edit leaves no false change to a large file besi
   await history.close();
   rmSync(film.historyRoot, { recursive: true });
   renameSync(killedAt, film.historyRoot);
-  for (const home of readdirSync(film.historyRoot))
-    for (const name of readdirSync(join(film.historyRoot, home)))
-      if (name.startsWith("owner")) rmSync(join(film.historyRoot, home, name), { recursive: true });
+  const home = dirname(statCacheOf(film.historyRoot));
+  for (const name of readdirSync(home))
+    if (name.startsWith("owner")) rmSync(join(home, name), { recursive: true });
 
   film.write("index.html", "B");
   const next = await open(film.projectDir, film.historyRoot, counted());
