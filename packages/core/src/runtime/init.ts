@@ -5985,7 +5985,7 @@ export function initSandboxRuntimeModular(): void {
   };
   // Engine and CLI capture wait here once the page is final (the engine's injected video frames
   // land after renderSeek), so a blurred engine frame is captured now, not at the seek.
-  const waitForFinalFrame: typeof waitForSeekCompletion = (options) => {
+  const waitForFinalFrame: NonNullable<Window["__hfWaitForSeekCompletion"]> = (options) => {
     colorGrading.flushDeferredVideos();
     if (deferredGpuSeekTime !== null) {
       const t = deferredGpuSeekTime;
@@ -5995,7 +5995,10 @@ export function initSandboxRuntimeModular(): void {
       forceDispatchSeekEvent(t);
     }
     releaseCaptureMotionBlurFrame();
-    return waitForSeekCompletion(options);
+    return waitForSeekCompletion(
+      options,
+      options?.offScreenCopies === false ? needsCopy : undefined,
+    );
   };
   window.__hfWaitForSeekCompletion = waitForFinalFrame;
   runtimeCleanupCallbacks.push(() => {

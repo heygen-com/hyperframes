@@ -5,6 +5,7 @@ import {
   EditingPortError,
   MAX_FONT_FACES,
   MAX_QUERY_MATCHES,
+  OFF_SCREEN_COPIES,
   type EditingParams,
   type EditingPortClient,
   type EditingRequestKind,
@@ -391,8 +392,26 @@ export async function previewRequest<K extends EditingRequestKind>(
   return answer === PREVIEW_REJECTED || answer === PREVIEW_STALE ? null : answer;
 }
 
-export async function previewSeekPainted(iframe: HTMLIFrameElement, timeoutMs?: number) {
-  await previewRequest(iframe, "wait-for-seek", {}, timeoutMs);
+export async function previewSeekPainted(
+  iframe: HTMLIFrameElement,
+  timeoutMs?: number,
+  offScreenCopies = true,
+) {
+  const leavesThemOut =
+    !offScreenCopies && (await frameAccepts(iframe).asked).has(OFF_SCREEN_COPIES);
+  const params = leavesThemOut ? { offScreenCopies: false as const } : {};
+  await previewRequest(iframe, "wait-for-seek", params, timeoutMs);
+}
+
+export function restoreSeekPainted(
+  iframe: HTMLIFrameElement | null,
+  timeoutMs: number,
+  offScreenCopies = false,
+): Promise<void> | undefined {
+  if (!iframe) return undefined;
+  if (previewFrameOpaque(iframe)) return previewSeekPainted(iframe, timeoutMs, offScreenCopies);
+  const win = iframe.contentWindow as IframeWindow | null;
+  return win?.__hfWaitForSeekCompletion?.({ offScreenCopies }).catch(() => {});
 }
 
 /** The reply is frame data, so its shape is checked. */
