@@ -28,6 +28,7 @@ const PICTURE_BRANDS = new Set([
   "avis",
 ]);
 const FILM_STARTS = new Set(["ftyp", "moov", "mdat"]);
+const INDEX_BOXES = new Set(["moov", "udta", "meta"]);
 const WORD_STARTS = new Set(["wide", "free", "skip"]);
 const TYPE_BYTES: Record<number, number> = {
   1: 1,
@@ -48,6 +49,8 @@ const EXIF_TABLE = 0x8769;
 const FREE = Uint8Array.from("free", (letter) => letter.charCodeAt(0));
 const PNG_START = "\x89PNG\r\n\x1a\n";
 const EXIF_MARK = "Exif\0\0";
+const XMP_MARK = "http://ns.adobe.com/xap/1.0/\0";
+const SAMSUNG_FILM = "MotionPhoto_Data";
 const HEADERS = ["II*\0", "MM\0*"];
 
 class Unreadable extends Error {}
@@ -149,21 +152,59 @@ function startsFilm(start: string): boolean {
   return FILM_STARTS.has(kind) || (WORD_STARTS.has(kind) && start.startsWith("\0"));
 }
 
-/** Every note stands in a segment before the picture itself. */
+/** Every note stands in a segment before the picture itself; a motion photo's film stands behind it. */
 // fallow-ignore-next-line complexity
 function inJpeg(look: Look) {
+  let film: number | undefined;
   for (let at = 2; at + 4 <= look.size; ) {
-    const head = look.load(at, Math.min(at + 10, look.size));
+    const head = look.load(at, Math.min(at + 4 + XMP_MARK.length, look.size));
     // Readers skip fill bytes, and stray ones, up to the next segment.
     if (head[0] !== 0xff || head[1] === 0xff || head[1] === 0) {
       at += 1;
       continue;
     }
-    if (head[1] === 0xda || head[1] === 0xd9) return;
+    if (head[1] === 0xda || head[1] === 0xd9) break;
     const end = at + 2 + viewOf(head).getUint16(2);
     if (end > look.size) throw new Unreadable();
     if (head[1] === 0xe1 && textAt(head, 4, 6) === EXIF_MARK) inExif(look, at + 4, end);
+    if (head[1] === 0xe1 && textAt(head, 4, XMP_MARK.length) === XMP_MARK)
+      film ??= filmLength(new TextDecoder("latin1").decode(look.load(at + 4, end)));
     at = end;
+  }
+  const start = film ? look.size - film : samsungFilm(look);
+  if (start === undefined && film === undefined) return;
+  if (!start || textAt(look.load(start, start + 8), 4, 4) !== "ftyp") throw new Unreadable();
+  inFilm(look, start);
+}
+
+/** How far before the end of the file a motion photo's film starts, as Google's format writes it, old and new; 0 when
+ *  it names a film and does not say where. Split, not matched as a whole, so a broken note stays quick to read. */
+function filmLength(xmp: string): number | undefined {
+  const item = xmp
+    .split("<rdf:li")
+    .find((part) => /Semantic\s*(?:=\s*["']|>)\s*MotionPhoto\b/.test(part));
+  const length =
+    /:Length\s*(?:=\s*["']|>)\s*(\d+)/.exec(item ?? "") ??
+    /MicroVideoOffset\s*(?:=\s*["']|>)\s*(\d+)/.exec(xmp);
+  if (length) return Number(length[1]);
+  return item || /(?:MotionPhoto|MicroVideo)\s*(?:=\s*["']|>)\s*1/.test(xmp) ? 0 : undefined;
+}
+
+/** Older Samsung phones name the film only in their own list at the very end: how far before the list each part
+ *  starts, and at that spot its name. */
+function samsungFilm(look: Look): number | undefined {
+  if (look.size < 20) return;
+  const tail = look.load(look.size - 8, look.size);
+  if (textAt(tail, 4, 4) !== "SEFT") return;
+  const list = look.size - 8 - viewOf(tail).getUint32(0, true);
+  const directory = look.load(list, look.size - 8);
+  if (textAt(directory, 0, 4) !== "SEFH") throw new Unreadable();
+  const entries = viewOf(directory);
+  for (let at = 12; at + 12 <= entries.byteLength; at += 12) {
+    const part = list - entries.getUint32(at + 4, true);
+    const name = part + 8;
+    const head = look.load(part, name + SAMSUNG_FILM.length);
+    if (textAt(head, 8, SAMSUNG_FILM.length) === SAMSUNG_FILM) return name + SAMSUNG_FILM.length;
   }
 }
 
@@ -208,36 +249,33 @@ function inWebp(look: Look) {
   }
 }
 
-/** The index names the items by kind (`iinf`) and says where each lies (`iloc`). */
-// fallow-ignore-next-line complexity
 function inHeic(look: Look) {
   for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
     const box = topBox(look, at);
     if (count >= MAX_TOP_BOXES) throw new Unreadable();
-    if (box.kind === "meta") {
-      const data = look.load(box.start, box.end);
-      const inside = [...boxesOf(look, data, box.start, box.body + 4, box.end)];
-      const names = inside.find((child) => child.kind === "iinf");
-      const places = inside.find((child) => child.kind === "iloc");
-      const items = names ? exifItems(look, data, box.start, names) : new Set<number>();
-      if (!items.size) return;
-      if (!places) throw new Unreadable();
-      const own = inside.find((child) => child.kind === "idat");
-      for (const [start, end] of itemPlaces(
-        look,
-        viewOf(data),
-        places.body - box.start,
-        items,
-        own?.body,
-      )) {
-        const front = look.load(start, start + 4);
-        // The note starts with how far its header stands behind, which some writers leave out.
-        const plain = ["Exif", ...HEADERS].includes(textAt(front, 0, 4));
-        inExif(look, plain ? start : start + 4 + viewOf(front).getUint32(0), end);
-      }
-      return;
-    }
+    if (box.kind === "meta") inHeicIndex(look, box);
+    // A motion photo's film.
+    if (box.kind === "mpvd") inFilm(look, box.body);
     at = box.end;
+  }
+}
+
+/** The index names the items by kind (`iinf`) and says where each lies (`iloc`). */
+function inHeicIndex(look: Look, box: Box) {
+  const data = look.load(box.start, box.end);
+  const inside = [...boxesOf(look, data, box.start, box.body + 4, box.end)];
+  const names = inside.find((child) => child.kind === "iinf");
+  const places = inside.find((child) => child.kind === "iloc");
+  const items = names ? exifItems(look, data, box.start, names) : new Set<number>();
+  if (!items.size) return;
+  if (!places) throw new Unreadable();
+  const own = inside.find((child) => child.kind === "idat");
+  const spots = itemPlaces(look, viewOf(data), places.body - box.start, items, own?.body);
+  for (const [start, end] of spots) {
+    const front = look.load(start, start + 4);
+    // The note starts with how far its header stands behind, which some writers leave out.
+    const plain = ["Exif", ...HEADERS].includes(textAt(front, 0, 4));
+    inExif(look, plain ? start : start + 4 + viewOf(front).getUint32(0), end);
   }
 }
 
@@ -371,16 +409,17 @@ function boxAt(data: Uint8Array, at: number, base: number, end: number): Box {
 const topBox = (look: Look, at: number) =>
   boxAt(look.load(at, Math.min(at + 16, look.size)), 0, at, look.size);
 
-/** Only the index is read, never the picture or sound. */
-function inFilm(look: Look) {
+/** Only the index is read, never the picture or sound. `from`: where it starts behind a photo. */
+function inFilm(look: Look, from = 0) {
   let indexed = false;
-  for (let at = 0, count = 0; at + 8 <= look.size; count += 1) {
+  for (let at = from, count = 0; at + 8 <= look.size; count += 1) {
     const box = topBox(look, at);
     if (indexed && box.kind === "moof") return;
     if (count >= MAX_TOP_BOXES) throw new Unreadable();
-    if (box.kind === "moov" || box.kind === "udta" || box.kind === "meta")
-      inList(look, look.load(box.start, box.end), box.start, box, 0);
+    if (INDEX_BOXES.has(box.kind)) inList(look, look.load(box.start, box.end), box.start, box, 0);
     indexed ||= box.kind === "moov";
+    // What follows the film in a photo is the phone's own list, not boxes.
+    if (indexed && from) return;
     at = box.end;
   }
 }

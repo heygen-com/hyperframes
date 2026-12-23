@@ -167,6 +167,54 @@ describe("withoutLocation", () => {
   });
 });
 
+describe("a motion photo", () => {
+  const film = (gone = false) => mov(gone);
+  const { length } = film();
+  const xmp = (note: string) => {
+    const body = join("http://ns.adobe.com/xap/1.0/\0", note);
+    return join("\xff\xe1", u16(body.length + 2), body);
+  };
+  const item = (at: number) =>
+    `<rdf:li><Container:Item Item:Semantic="Primary" Item:Length="0"/></rdf:li><rdf:li><Container:Item Item:Mime="video/mp4" Item:Semantic="MotionPhoto" Item:Length="${at}"/></rdf:li>`;
+  const photo = (note: string, gone = false) => {
+    const file = jpeg(exif(gone));
+    return join(file.subarray(0, 2), xmp(note), file.subarray(2), "\xff\xd9");
+  };
+  const withFilm = (note: string) => (gone: boolean) => join(photo(note, gone), film(gone));
+  const samsung = (gone: boolean) => {
+    const part = join(u32(0), u32(16, true), "MotionPhoto_Data", film(gone));
+    const list = join("SEFH", u32(106, true), u32(1, true), u32(0), u32(part.length, true));
+    return join(photo("", gone), part, list, u32(part.length, true), u32(24, true), "SEFT");
+  };
+
+  it.each<[string, (gone: boolean) => Buffer]>([
+    ["Pixel", withFilm(item(length))],
+    ["older Pixel", withFilm(`<x GCamera:MicroVideoOffset="${length}"/>`)],
+    [
+      "single quotes and spaces",
+      withFilm(item(length).replaceAll("=", " = ").replaceAll('"', "'")),
+    ],
+    ["older Samsung", samsung],
+    ["HEIC", (gone) => join(heic(exif(gone)), box("mpvd", film(gone)))],
+  ])("loses both locations and keeps every other byte: %s", (_, file) => {
+    expect(withoutLocation(file(false))).toEqual({ bytes: file(true), unread: false });
+  });
+
+  it("is counted when its film is not where the note says, or the note does not say where", () => {
+    for (const note of [item(length - 1), item(9e9), 'GCamera:MotionPhoto="1"']) {
+      expect(withoutLocation(withFilm(note)(false)).unread).toBe(true);
+    }
+    const damaged = samsung(false);
+    damaged.writeUInt32LE(5, damaged.length - 8);
+    expect(withoutLocation(damaged).unread).toBe(true);
+  });
+
+  it("reads a note made of unclosed tags quickly", () => {
+    const note = '<a Semantic="MotionPhoto"'.repeat(2600);
+    expect(withoutLocation(photo(note)).unread).toBe(true);
+  });
+});
+
 describe("a published archive", () => {
   it("leaves the location out, and the files on disk and a cloud render keep it", () => {
     const dir = mkdtempSync(joinPath(tmpdir(), "hf-media-location-"));
