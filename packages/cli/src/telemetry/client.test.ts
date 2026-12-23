@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   existsSync,
   mkdirSync,
@@ -21,7 +21,9 @@ vi.stubEnv("DO_NOT_TRACK", "");
 
 // Pin config so the queue never touches disk and telemetry is enabled.
 const configRead = vi.hoisted(() => ({ failOnce: false }));
-const settings = join(tmpdir(), `hf-settings-${process.pid}.json`);
+const home = mkdtempSync(join(tmpdir(), "hf-kept-events-"));
+afterAll(() => rmSync(home, { recursive: true, force: true }));
+const settings = join(home, "config.json");
 const proxy = vi.hoisted(() => ({ set: false }));
 vi.mock("@hyperframes/core/env-proxy", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@hyperframes/core/env-proxy")>()),
@@ -326,7 +328,6 @@ describe("telemetry queue delivery", () => {
   });
 
   describe("on Windows", () => {
-    const home = mkdtempSync(join(tmpdir(), "hf-kept-events-"));
     const kept = join(home, "unsent-events");
     beforeEach(() => {
       vi.stubEnv("HYPERFRAMES_CONFIG_DIR", home);
@@ -338,7 +339,6 @@ describe("telemetry queue delivery", () => {
     });
     afterEach(() => {
       vi.stubEnv("HYPERFRAMES_CONFIG_DIR", undefined);
-      rmSync(settings, { force: true });
       rmSync(kept, { recursive: true, force: true });
     });
 
