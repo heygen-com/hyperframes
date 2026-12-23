@@ -53,6 +53,9 @@ interface DockLayoutState extends DockSnapshot {
   resetLayout: () => void;
 }
 
+const rightShown = (visible: ReadonlySet<PanelId>) =>
+  panelsInZone("right").some((id) => visible.has(id));
+
 export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   controller: null,
   panels: PANEL_IDS,
@@ -74,7 +77,8 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
       }
       const { activePanel } = snapshot;
       if (activePanel) lastActive[PANEL_DEFINITIONS[activePanel].zone] = activePanel;
-      return { ...snapshot, lastActive };
+      const personHidRight = state.personHidRight && !rightShown(snapshot.visiblePanels);
+      return { ...snapshot, lastActive, personHidRight };
     }),
   takePendingActivation: () => {
     const { pendingActivation } = get();
@@ -106,7 +110,7 @@ export const useDockLayoutStore = create<DockLayoutState>((set, get) => ({
   hideRightForCaptions: () => {
     const { panels, openPanels, visiblePanels, setZoneVisible } = get();
     if (panels.includes("design") && !openPanels.has("design")) return;
-    if (!panelsInZone("right").some((id) => visiblePanels.has(id))) return;
+    if (!rightShown(visiblePanels)) return;
     set({ captionsHidRight: true });
     setZoneVisible("right", false);
   },
@@ -128,8 +132,7 @@ type RightSide = Pick<
 
 export function clickOpensDesign(dock: RightSide): boolean {
   if (!dock.panels.includes("design")) return true;
-  const rightShown = panelsInZone("right").some((id) => dock.visiblePanels.has(id));
-  return dock.openPanels.has("design") && (rightShown || !dock.personHidRight);
+  return dock.openPanels.has("design") && (rightShown(dock.visiblePanels) || !dock.personHidRight);
 }
 
 /** The panel of `zone` the user is looking at: the last one focused if still showing, else any showing. */

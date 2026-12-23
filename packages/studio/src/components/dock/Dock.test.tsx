@@ -410,15 +410,6 @@ describe("the panels left open", () => {
     expect(sees("design")).toBe(false);
   });
 
-  it("stay without the right side the person hid when a click showed it for a while", () => {
-    mount("p1");
-    pressInspector(true);
-    act(() => store().activatePanel("design"));
-    leave();
-    mount("p2");
-    expect(sees("design")).toBe(false);
-  });
-
   it("still open the dock on a page that may not use cookies", () => {
     const refuse = () => {
       throw new DOMException("no cookies here", "SecurityError");
@@ -466,8 +457,8 @@ describe("the right side while captions are edited", () => {
   const captionsReturn = () => step(() => store().returnRightFromCaptions());
   const pressInspector = (hide: boolean) =>
     step(() => {
-      store().leaveRightHidden(hide);
       store().setZoneVisible("right", !hide);
+      store().leaveRightHidden(hide);
     });
 
   it("comes back after Export had shown a side the person hid", async () => {
@@ -489,6 +480,17 @@ describe("the right side while captions are edited", () => {
     expect(["layers", "renders", "variables", "motionBlur"].some((id) => sees(id as PanelId))).toBe(
       true,
     );
+  });
+
+  it("is no longer remembered as hidden once anything showed it again", async () => {
+    mount("p1");
+    await pressInspector(true);
+    expect(store().personHidRight).toBe(true);
+    await step(() => store().activatePanel("renders"));
+    leave();
+    mount("p2");
+    expect(store().personHidRight).toBe(false);
+    expect(sees("renders")).toBe(true);
   });
 
   it("stays hidden once the person hid it with Inspector", async () => {
