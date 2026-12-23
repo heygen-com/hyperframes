@@ -164,8 +164,10 @@ describe("mediaReadinessInput", () => {
       scope: "all" | "first-frame",
       win: object = {},
       body = stalled,
+      fonts?: object,
     ) {
       const doc = docWith(body);
+      Object.defineProperty(doc, "fonts", { value: fonts });
       const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => time }, ...win };
       Object.defineProperty(doc, "defaultView", { value: defaultView });
       for (const el of doc.querySelectorAll("video"))
@@ -205,6 +207,53 @@ describe("mediaReadinessInput", () => {
       expect(await settled(6, "first-frame", {}, unhurried)).toBe(false);
       const gone = `<img data-start="0" data-duration="2" src="title.png">`;
       expect(await settled(6, "first-frame", {}, gone)).toBe(true);
+    });
+
+    it("lets a clip go once its file says that it ended before", async () => {
+      const doc = docWith(`<video data-start="0"></video>`);
+      const video = doc.querySelector("video")!;
+      let duration = Number.NaN;
+      Object.defineProperty(video, "readyState", { value: 0 });
+      Object.defineProperty(video, "duration", { get: () => duration });
+      const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => 6 } };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      const done = vi.fn();
+      const abort = new AbortController();
+      void mediaReadinessInput(doc, abort.signal, { scope: "first-frame" })!.then(done);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(done).not.toHaveBeenCalled();
+
+      duration = 2;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(done).toHaveBeenCalled();
+      abort.abort();
+    });
+
+    it("waits for a picture on screen after the clip beside it has loaded", async () => {
+      const doc = docWith(
+        `<video data-start="0" data-duration="9"></video><img data-start="0" data-duration="9">`,
+      );
+      const video = doc.querySelector("video")!;
+      const image = doc.querySelector("img")!;
+      Object.defineProperty(video, "readyState", { value: 0 });
+      Object.defineProperty(image, "complete", { value: false });
+      image.decode = () => new Promise(() => {});
+      const defaultView = { Element, HTMLMediaElement, __player: { getTime: () => 6 } };
+      Object.defineProperty(doc, "defaultView", { value: defaultView });
+      const done = vi.fn();
+      const abort = new AbortController();
+      void mediaReadinessInput(doc, abort.signal, { scope: "first-frame" })!.then(done);
+      video.dispatchEvent(new Event("error"));
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      expect(done).not.toHaveBeenCalled();
+      abort.abort();
+    });
+
+    it("still waits for the page's fonts", async () => {
+      const loading = { status: "loading", ready: new Promise(() => {}) };
+      expect(await settled(6, "first-frame", {}, stalled, loading)).toBe(false);
+      const loaded = { status: "loading", ready: Promise.resolve() };
+      expect(await settled(6, "first-frame", {}, stalled, loaded)).toBe(true);
     });
 
     it("still waits for scenes the runtime has not built yet", async () => {

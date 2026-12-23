@@ -149,16 +149,19 @@ export function scanPendingCompositionAssets(
 /** Resolves once the film stands at a later second that does not show `element`. */
 function offScreen(doc: Document, element: Element, signal: AbortSignal): Promise<void> {
   const win = doc.defaultView as ReadinessWindow | null;
-  const registry = win?.__timelines ?? {};
-  const resolver = createRuntimeStartTimeResolver({
-    documentRef: doc,
-    timelineRegistry: registry,
-    includeAuthoredTimingAttrs: true,
-  });
+  const shows = (time: number) => {
+    const timelineRegistry = win?.__timelines ?? {};
+    const resolver = createRuntimeStartTimeResolver({
+      documentRef: doc,
+      timelineRegistry,
+      includeAuthoredTimingAttrs: true,
+    });
+    return isActiveAt(time, element, resolver, timelineRegistry);
+  };
   return new Promise((resolve) => {
     const poll = () => {
       const time = win?.__player?.getTime?.() ?? 0;
-      if (signal.aborted || (time > 0 && !isActiveAt(time, element, resolver, registry))) resolve();
+      if (signal.aborted || (time > 0 && !shows(time))) resolve();
       else setTimeout(poll, RENDER_READY_POLL_MS);
     };
     poll();
