@@ -90,38 +90,50 @@ node skills/media-use/audio/scripts/heygen-tts.mjs ./vo-spoken.txt \
 ```
 
 Requires `heygen` CLI ≥0.3.0 authenticated (`heygen auth login --oauth`).
-Then align spoken timestamps back to display tokens:
+**Check word timings before alignment.** Open the file written by `--words`. Its root must
+be a nonempty array of spoken words with `text` and numeric `start` and `end`
+times in seconds. HeyGen also includes an `id`. A valid file looks like this:
 
-```bash
-node <SKILL_DIR>/scripts/align-captions.mjs \
-  --tokens script-tokens.json --words vo-words.json --out captions.json
+```json
+[{ "id": "w0", "text": "This", "start": 0, "end": 0.3 }]
 ```
 
-`captions.json` is the caption-rail input (display spelling, spoken timing).
-The aligner prints `MISMATCH` warnings — resolve every one before building
-(usually a lexicon spelling the TTS renders as multiple words). **The audio
-is the clock**: all beat times come from `vo-words.json`; a VO regen re-opens
-every seam.
-
-**Word-timings are a hard gate.** Before moving on to step 5, verify
-`vo-words.json` is non-empty and has a `words: [...]` array with `start`/`end`
-per word. If it's empty (0 bytes) or missing the array — a known failure mode
-when the TTS provider returns audio but no timestamp payload — DO NOT proceed
-without them. Fallback: forced-align the produced audio against the display
-script using local whisper:
+If the timings are valid, skip straight to alignment. If you have audio but
+missing or invalid timings, run Whisper locally. Flatten its
+`segments[].words[]` into the same array and rename `word` to `text`:
 
 ```bash
 uvx --from openai-whisper whisper voiceover.mp3 \
   --model base.en --language en --word_timestamps True \
-  --output_format json --output_dir .
-# then run align-captions.mjs with --words voiceover.json (same shape)
+  --output_format json --output_dir . &&
+
+node --input-type=module <<'JS'
+import { readFileSync, writeFileSync } from "node:fs";
+const { segments } = JSON.parse(readFileSync("voiceover.json", "utf8"));
+const words = segments.flatMap(segment => segment.words).map(({ word, start, end }) => ({
+  text: word.trim(), start, end
+}));
+if (!words.length || words.some(w => !w.text || !Number.isFinite(w.start) || !Number.isFinite(w.end))) {
+  throw new Error("Whisper returned missing or invalid word timings");
+}
+writeFileSync("vo-words.json", JSON.stringify(words));
+JS
 ```
 
-Whisper mishears TTS renderings ("gee-sap" → "gsap", "heyjen" → "hey Jen",
-etc.) — captions still use the DISPLAY spelling from `script-tokens.json`;
-whisper only supplies the timestamps. `align-captions.mjs` handles the join.
-This fallback is the difference between a captioned build and a silently
-uncaptioned one.
+Stop if either command fails. Once the timing file passes the check, align
+the spoken timestamps to the display spelling in `script-tokens.json`:
+
+```bash
+node .claude/skills/changelog-video/scripts/align-captions.mjs \
+  --tokens script-tokens.json --words vo-words.json --out captions.json
+```
+
+Resolve every `MISMATCH` before building. Whisper can mishear names, and
+TTS can split a lexicon entry into several words. Check the spoken tokens
+against the recording and correct transcription errors before realigning.
+**The audio is the clock**:
+all beats use the word timings. Regenerating the voiceover means
+checking every seam again.
 
 ### 5 · Build
 
@@ -134,10 +146,11 @@ internal beats on VO words → seam-gate verify.
 **Captions are non-optional.** The master-skeleton ships a caption-rail IIFE
 that reads a `LINES` array — leaving that array empty is a shipped bug, not a
 style choice. Populate it from `captions.json` before proceeding to step 6:
+copy only the `lines` array into `LINES`. Leave out the enclosing object.
 
 ```javascript
 // paste in place of "const LINES = /* … */ []" in the caption-rail IIFE:
-const LINES = /* contents of captions.json */ [
+const LINES = /* captions.json lines */ [
   { id: 0, end: 2.74, w: [["This", 0.0], ["week,", 0.30], …] },
   …
 ];
@@ -151,8 +164,9 @@ scaffold.
 
 1. `node packages/cli/bin/hyperframes.mjs check --caption-zone "x0=0;y0=.90;x1=1;y1=1;severity=error;seek=.02,.06,.10,.14,.18,.22,.26,.30,.34,.38,.42,.46,.50,.54,.58,.62,.66,.70,.74,.78,.82,.86,.90,.94,.98"` (or the installed
    `hyperframes` CLI from the repo-local `skills/hyperframes-cli/` skill) —
-   0 errors (contrast: dim text ≥ .66 alpha; scene content stays above the
-   caption rail). Do NOT reach for
+   0 errors. Keep dim text at ≥ .66 alpha. At every sampled frame, the bottom
+   edge of each scene text box must be at y ≤ 972 px across the full width
+   of the 1080 px canvas. Imagery can extend behind the captions. Do NOT reach for
    `npx hyperframes@latest`; the tracked repo-local CLI is the source of
    truth for the composition contract this skill produces against.
 2. `seam-gate.mjs verify` — 0 fail.
@@ -195,5 +209,5 @@ projects/active/weekly-changelog-<range>/
 | Starting from a prior video's index.html              | Step 0 — copy `examples/master-skeleton.html` from this skill into `project/index.html`, always                                                                                                  |
 | Hand-crafted `@font-face` / WebGL shader / custom BGM | Step 0 — copy this skill's `assets/` verbatim; the skill's assets ARE the brand                                                                                                                  |
 | Delivered without CloudFront invalidation             | Run `aws cloudfront create-invalidation` on distribution `E2BSLVSZ7FG3U0` for the exact path after any S3 replace — CDN caches the old file otherwise                                            |
-| Shipping with the `LINES` array empty in the scaffold | Step 4 must produce a populated `captions.json`; step 5 must paste it into the IIFE; step 6 gate 5 must confirm captions on rendered frames. An empty `LINES` = uncaptioned ship = re-do the run |
-| No `vo-words.json` → skip captions and ship anyway    | Fall back to whisper forced alignment on the produced audio; captions are non-optional                                                                                                           |
+| Shipping with the `LINES` array empty in the scaffold | Step 4 must produce timed captions. In step 5, paste only the `lines` array into the caption rail. In step 6, gate 5, confirm captions appear on rendered frames for each scene before delivery. |
+| Missing timings → skip captions and ship anyway       | Convert Whisper word timings as shown in step 4; captions are non-optional                                                                                                                       |

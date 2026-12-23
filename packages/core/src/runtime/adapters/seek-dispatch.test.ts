@@ -16,6 +16,28 @@ describe("seek-dispatch", () => {
     resetSeekDispatchState();
   });
 
+  it("waits for the copies a caller needs and leaves the others", async () => {
+    const [shown, offScreen] = [document.createElement("video"), document.createElement("video")];
+    let shownLoads = () => {};
+    registerSeekCompletion(new Promise<void>((done) => (shownLoads = done)), "video-frame", shown);
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", offScreen);
+    const waited = vi.fn();
+    const wait = waitForSeekCompletion(undefined, (video) => video === shown).then(waited);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(waited).not.toHaveBeenCalled();
+    shownLoads();
+    await wait;
+    expect(waited).toHaveBeenCalledOnce();
+    await expect(waitForSeekCompletion({ timeoutMs: 0 })).rejects.toThrow("video-frame");
+  });
+
+  it("waits until a copy is served only for a caller that leaves off-screen copies out", async () => {
+    registerSeekCompletion(new Promise<void>(() => {}), "video-frame", undefined, true);
+    await waitForSeekCompletion({ timeoutMs: 0 });
+    const reload = waitForSeekCompletion({ timeoutMs: 0, offScreenCopies: false });
+    await expect(reload).rejects.toThrow("video-frame");
+  });
+
   it("dispatchSeekEvent fires an hf-seek event with the time", () => {
     const handler = vi.fn();
     window.addEventListener("hf-seek", handler);

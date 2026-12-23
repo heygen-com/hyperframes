@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { projectAxes, projectCubeFaces, wrapDeg } from "./transform3dProjection";
+import { useDelayedStudioEdit } from "../../hooks/useDelayedStudioEdit";
 
 export interface CubePose {
   rotationX: number;
@@ -77,11 +78,11 @@ export function Transform3DCube({
   const lens = perspective > 0 ? perspective : defaultPerspective;
   const depthRef = useRef({ z, onDepthDraft, onDepthCommit, lens });
   depthRef.current = { z, onDepthDraft, onDepthCommit, lens };
+  const delayedDepth = useDelayedStudioEdit("drop");
   useEffect(() => {
     const el = svgRef.current;
     if (!el) return;
     let pending: number | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
     const onWheel = (e: WheelEvent) => {
       const { onDepthCommit: commit, onDepthDraft: draft } = depthRef.current;
       if (!commit) return;
@@ -98,19 +99,16 @@ export function Transform3DCube({
       pending = next;
       draft?.(pending);
       setDepthDraft(pending); // live-scale the cube while scrolling
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        if (pending != null) commit(pending);
+      delayedDepth.schedule(() => {
+        const depth = pending;
         pending = null;
         setDepthDraft(null); // fall back to the committed z prop
+        return depth != null ? commit(depth) : undefined;
       }, 160);
     };
     el.addEventListener("wheel", onWheel, { passive: false });
-    return () => {
-      el.removeEventListener("wheel", onWheel);
-      if (timer) clearTimeout(timer);
-    };
-  }, []);
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [delayedDepth]);
 
   // Depth feedback: the cube scales like the element would — translateZ(z) under
   // a perspective lens P appears scaled by P/(P-z). Closer (z>0) reads bigger,

@@ -34,6 +34,7 @@ import { DISTRIBUTED_FPS, type DistributedFps, isDistributedFps } from "@hyperfr
 import { isMissingPackageError, missingPackageMessage } from "../utils/missingPackage.js";
 import { hyperframesConfigDir, seededConfigFile } from "../utils/configDir.js";
 import { projectCopyHint } from "../utils/projectCopyHint.js";
+import { wordArg } from "../utils/shellArg.js";
 
 export const examples: Example[] = [
   ["Deploy the Cloud Run render stack", "hyperframes cloudrun deploy --project my-gcp-project"],
@@ -590,7 +591,7 @@ async function runRender(args: Record<string, unknown>): Promise<void> {
       console.log(`${c.accent("✓ render started")} renderId=${terminalText(handle.renderId)}`);
       console.log(`  output → ${terminalText(handle.outputGcsUri)}`);
       console.log(
-        `  progress: ${c.accent(`hyperframes cloudrun progress ${terminalText(handle.executionName)}`)}`,
+        `  progress: ${c.accent(`hyperframes cloudrun progress ${wordArg(handle.executionName, "<execution name>")}`)}`,
       );
     }
     return;

@@ -298,3 +298,26 @@ it("names each step and repeats it every 30 s on stderr while a step runs long",
     await deadline.close();
   }
 });
+
+it("reports the active sample and analysis operation without extending the idle window", async () => {
+  vi.useFakeTimers();
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  const deadline = new CheckDeadline(65_000);
+  try {
+    deadline.start();
+    deadline.enter("overlap", "craft frame at 3s");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(spy).toHaveBeenLastCalledWith(expect.stringContaining("craft frame at 3s"));
+    deadline.enter("samples", "layout sample at 4.5s");
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(spy).toHaveBeenLastCalledWith(expect.stringContaining("layout sample at 4.5s"));
+    deadline.enter("analysis", "seekGeometry at 4.25s");
+    const outcome = deadline.run(() => rejectOnAbort(deadline.signal)).catch((error) => error);
+    await vi.advanceTimersByTimeAsync(65_001);
+    expect(spy).toHaveBeenLastCalledWith(expect.stringContaining("seekGeometry at 4.25s"));
+    expect(await outcome).toBeInstanceOf(CheckDeadlineError);
+  } finally {
+    spy.mockRestore();
+    await deadline.close();
+  }
+});

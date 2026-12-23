@@ -13,6 +13,7 @@ import {
   closeFileServerSafely,
   createFileServer,
   type FileServerHandle,
+  type FileServerOptions,
   VIRTUAL_TIME_SHIM,
 } from "../fileServer.js";
 import type { ProducerLogger } from "../../logger.js";
@@ -28,6 +29,7 @@ interface PlanReferenceInput {
   html: string;
   log: ProducerLogger;
   signal?: AbortSignal;
+  onMissingFile?: FileServerOptions["onMissingFile"];
   alsoRead?: (page: CaptureSession["page"]) => Promise<void>;
 }
 
@@ -46,6 +48,7 @@ export async function readPlanReferenceBackground(
       preHeadScripts: [VIRTUAL_TIME_SHIM],
       fps: input.options.fps,
       captureOverrides: input.cfg.captureOverrides,
+      onMissingFile: input.onMissingFile,
     });
     const videoHold = input.signal
       ? await probeVideoHold(

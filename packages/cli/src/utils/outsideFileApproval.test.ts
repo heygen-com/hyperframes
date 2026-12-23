@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedOutsideFiles, stageWithOutsideFileApproval } from "./outsideFileApproval.js";
+import { isOwnProject } from "./ownProjects.js";
 import { stagePublishFiles } from "./publishProject.js";
 
 let root: string;
@@ -84,6 +85,16 @@ describe("uploading files from outside the project", () => {
     );
     expect(again).not.toHaveBeenCalled();
     expect(extKeys(next.staged)).toEqual(["_ext/shared/logo.png"]);
+  });
+
+  it("does not make the project the person's own by approving its outside files", async () => {
+    await stageWithOutsideFileApproval(
+      project,
+      { includeAll: false, ask: async () => true },
+      stage,
+    );
+    expect(approvedOutsideFiles(project)).toEqual(new Set(["../shared/logo.png"]));
+    expect(isOwnProject(project)).toBe(false);
   });
 
   it("asks again about a file approved for another project", async () => {

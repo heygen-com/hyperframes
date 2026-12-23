@@ -30,7 +30,8 @@ describe("studio client shouldTrack", () => {
     setDev(false);
     setNoTelemetry(undefined);
     localStorage.clear();
-    delete window.__HF_CLI_TELEMETRY_DISABLED;
+    window.__HF_CLI_TELEMETRY_DISABLED = false;
+    window.__HF_CLI_TELEMETRY_CONSENT = true;
     vi.unstubAllGlobals();
   });
 
@@ -101,6 +102,7 @@ it("suppresses actual render events in a CLI-opted-out Studio while the enabled 
   vi.stubGlobal("fetch", send);
   try {
     const { trackEvent } = await import("./client");
+    window.__HF_CLI_TELEMETRY_CONSENT = true;
     window.__HF_CLI_TELEMETRY_DISABLED = true;
     trackEvent("render_complete", { duration: 1 });
     await vi.advanceTimersByTimeAsync(1100);
@@ -110,8 +112,38 @@ it("suppresses actual render events in a CLI-opted-out Studio while the enabled 
     await vi.advanceTimersByTimeAsync(1100);
     expect(send).toHaveBeenCalledOnce();
   } finally {
-    delete window.__HF_CLI_TELEMETRY_DISABLED;
+    window.__HF_CLI_TELEMETRY_DISABLED = false;
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }
 });
+
+it.each(["timer", "pagehide"] as const)(
+  "drops queued events when sending is turned off before the %s flush",
+  async (path) => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    setDev(false);
+    setNoTelemetry(undefined);
+    localStorage.clear();
+    const send = vi.fn().mockResolvedValue(new Response());
+    vi.stubGlobal("fetch", send);
+    try {
+      const { trackEvent } = await import("./client");
+      window.__HF_CLI_TELEMETRY_CONSENT = true;
+      window.__HF_CLI_TELEMETRY_DISABLED = false;
+      trackEvent("render_complete", { duration: 1 });
+      window.__HF_CLI_TELEMETRY_DISABLED = true;
+      if (path === "pagehide") window.dispatchEvent(new Event("pagehide"));
+      else await vi.advanceTimersByTimeAsync(1100);
+      window.__HF_CLI_TELEMETRY_DISABLED = false;
+      window.dispatchEvent(new Event("pagehide"));
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      window.__HF_CLI_TELEMETRY_DISABLED = false;
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  },
+);

@@ -1,5 +1,6 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { clipPeakRuns, type ClipSourceWindow, type PeakMap } from "./clipPeakRuns";
+import { useMediaRevision } from "../lib/mediaRevision";
 import { loadPeakMap } from "./clipPeakMap";
 import { ClipPeakDescriptionContext } from "./ClipPeakTooltip";
 
@@ -7,7 +8,7 @@ const dbText = (db: number) => `${db < 0 ? "−" : "+"}${Math.abs(db).toFixed(1)
 
 /** A clip's waveform with red marks where it, at its own volume, reaches the export ceiling. */
 export function ClipPeakMarks({
-  peaksUrl,
+  peaksUrl: peaksFile,
   sourceWindow,
   gain,
   children,
@@ -17,6 +18,7 @@ export function ClipPeakMarks({
   gain: number;
   children?: ReactNode;
 }) {
+  const peaksUrl = useMediaRevision(peaksFile);
   const [map, setMap] = useState<PeakMap | null>(null);
   useEffect(() => {
     if (!peaksUrl) return;

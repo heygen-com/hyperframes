@@ -131,7 +131,7 @@ describe("installEditingAgent", () => {
     window.__clipManifest = manifest as unknown as Window["__clipManifest"];
     window.__player = {} as Window["__player"];
     window.__hfStartupError = "boom";
-    window.__hfWaitForSeekCompletion = () => Promise.resolve();
+    window.__hfWaitForSeekCompletion = vi.fn(() => Promise.resolve());
     window.__hf = { setLoopStart };
     const leaf = { id: "b", parentId: "a", children: [], element: document.body };
     window.__clipTree = {
@@ -202,7 +202,7 @@ describe("installEditingAgent", () => {
           "stage-measure",
           "stage-act",
         ],
-        accepts: ["draft-chrome"],
+        accepts: ["draft-chrome", "off-screen-copies"],
       },
     });
     expect((await ask(port, { v: 1, id: 2, kind: "runtime-snapshot", params: {} })).result).toEqual(
@@ -216,6 +216,9 @@ describe("installEditingAgent", () => {
     expect((await ask(port, { v: 1, id: 3, kind: "wait-for-seek" })).result).toEqual({
       waited: true,
     });
+    const reload = { offScreenCopies: false };
+    await ask(port, { v: 1, id: 31, kind: "wait-for-seek", params: reload });
+    expect(vi.mocked(window.__hfWaitForSeekCompletion!).mock.calls).toEqual([[{}], [reload]]);
     const loop = await ask(port, { v: 1, id: 4, kind: "set-loop-start", params: { seconds: 2 } });
     expect(loop.result).toEqual({ applied: true });
     expect(setLoopStart).toHaveBeenCalledWith(2);

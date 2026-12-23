@@ -36,6 +36,19 @@ describe("peak accumulation", () => {
     expect(finishPeaks(acc)).toEqual([0.3, 0.05]);
   });
 
+  it("keeps an earlier peak when a chunk finishes one bin and starts the next", () => {
+    const acc = createPeakAccumulator(2, 1, 2);
+    accumulatePeaks(acc, stereo([[0, -0.9]]));
+    accumulatePeaks(
+      acc,
+      stereo([
+        [0.1, 0],
+        [0, -0.4],
+      ]),
+    );
+    expect(finishPeaks(acc)).toEqual([0.9, 0.4]);
+  });
+
   it("carries a frame split across chunks", () => {
     const acc = createPeakAccumulator(2, 1, 2);
     const whole = stereo([

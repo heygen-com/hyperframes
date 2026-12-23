@@ -11,11 +11,16 @@ export const SHARED_CHROME_WS_ENV = "HF_STUDIO_SHARED_CHROME_WS";
 let cachedGsapSource: string | undefined;
 let cachedRuntimeSource: string | undefined;
 
+function windowPageOpener(browser: Browser): Browser["newPage"] {
+  const open = browser.newPage.bind(browser);
+  return (options) => open(options?.type ? options : { ...options, type: "window" });
+}
+
 function wrapSharedBrowser(connected: Browser): Browser {
+  const openPage = windowPageOpener(connected);
   const opened = new Set<Page>();
   const newPage: Browser["newPage"] = async (options) => {
-    // Plain newPage() on full headless Chrome opens a tab in the active window, hiding another worker's page.
-    const page = await connected.newPage(options?.type ? options : { ...options, type: "window" });
+    const page = await openPage(options);
     opened.add(page);
     page.once("close", () => opened.delete(page));
     return page;
@@ -75,6 +80,7 @@ async function launchDedicatedChrome(runLaunch: typeof puppeteer.launch): Promis
       console.info(
         `[studio-test-chrome] launch ${attempt}/${LAUNCH_ATTEMPTS} ready after ${Date.now() - startedAt} ms`,
       );
+      browser.newPage = windowPageOpener(browser);
       return browser;
     } catch (error) {
       const elapsed = Date.now() - startedAt;
