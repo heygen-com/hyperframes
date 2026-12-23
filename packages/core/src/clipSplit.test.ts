@@ -169,6 +169,93 @@ window.__timelines = { stage: tl };</script>`),
   });
 });
 
+describe("splitting a clip that CSS animates", () => {
+  const KEYS = "@keyframes k { from { translate: 0px 0px; } to { translate: 90px 0px; } }";
+  const CLIP = `<div data-hf-id="hf-a" data-start="2" data-duration="3">A</div>`;
+
+  /** The style after a cut 1.5 s into `clip`, and the declarations of the right half's own rule. */
+  function cut(css: string, clip = CLIP) {
+    split(stage(`<style>${KEYS} ${css}</style>${clip}`), "hf-a", 3.5);
+    return rightHalf("#clip-split");
+  }
+  function rightHalf(selector: string) {
+    const text = doc.querySelector("style")!.textContent!.replace(/\s+/g, " ");
+    const id = doc.querySelector(selector)!.getAttribute("data-hf-id")!;
+    const body = text.split(`[data-hf-id="${id}"]`)[1]?.split("{")[1]?.split("}")[0] ?? "";
+    const declared = body.split(";").map((declaration) => declaration.trim());
+    return { text, id, declared: declared.filter(Boolean) };
+  }
+
+  it("gives the right half a rule written with the clip's data-hf-id, playing on from the cut", () => {
+    const css = `[data-hf-id="hf-a"] { animation: k 3s linear both; }`;
+    const { text, declared } = cut(css);
+    expect(declared).toEqual(["animation: k 3s linear both", "animation-delay: -1.5s"]);
+    expect(text).toContain(css);
+  });
+
+  it.each([
+    ["a delay in the shorthand", "animation: k 3s linear 500ms both", "-1s"],
+    ["two animations", "animation: own 1s ease 2s, k 3s both", "0.5s, -1.5s"],
+    ["a delay of its own", "animation: k 3s both; animation-delay: 2s", "0.5s"],
+    ["longhands without a delay", "animation-duration: 3s; animation-name: k", "-1.5s"],
+    ["easing with commas", "animation: k 3s cubic-bezier(0.1, 0.2, 0.3, 1) both", "-1.5s"],
+    ["!important", "animation: k 3s both !important", "-1.5s !important"],
+    [
+      "a computed delay",
+      "animation: k 3s both; animation-delay: var(--d)",
+      "calc(var(--d) - 1.5s)",
+    ],
+  ])("plays on from the cut with %s", (_, declared, delay) => {
+    const right = cut(`[data-hf-id="hf-a"] { ${declared}; }`);
+    expect(right.declared.at(-1)).toBe(`animation-delay: ${delay}`);
+  });
+
+  it("plays on from the cut in a rule written with the clip's id", () => {
+    split(
+      stage(`<style>#a { animation: k 3s both; }</style>
+<div id="a" data-hf-id="hf-a" data-start="2" data-duration="3">A</div>`),
+      "hf-a",
+      3.5,
+    );
+    const css = doc.querySelector("style")!.textContent!;
+    expect(css).toMatch(/#a-split \{[^}]*animation-delay: -1\.5s/);
+  });
+
+  it("leaves the clock of an animated part that has its own start", () => {
+    const { declared } = cut(
+      `[data-hf-id="hf-a"] .in { animation: k 1s both; }`,
+      `<div data-hf-id="hf-a" data-start="2" data-duration="3"><i class="in" data-start="4" data-duration="1"></i></div>`,
+    );
+    expect(declared).toEqual(["animation: k 1s both"]);
+  });
+
+  it("adds no delay to a rule without an animation", () => {
+    expect(cut(`[data-hf-id="hf-a"] { opacity: 0.5; }`).declared).toEqual(["opacity: 0.5"]);
+  });
+
+  it("leaves a rule that only excludes the clip's data-hf-id alone", () => {
+    const { text, id } = cut(`.x:not([data-hf-id="hf-a"]) { color: red; }`);
+    expect(text).not.toContain(id);
+  });
+
+  it("drops a rule an earlier piece left for the new data-hf-id", () => {
+    const css = `[data-hf-id="hf-a"] { color: red; }`;
+    const { id } = cut(css);
+    const again = cut(`[data-hf-id="${id}"] { color: blue; } ${css}`);
+    expect(again.id).toBe(id);
+    expect(again.text).not.toContain("color: blue");
+    expect(again.declared).toEqual(["color: red"]);
+  });
+
+  it("keeps a second cut on the same clock", () => {
+    cut(`[data-hf-id="hf-a"] { animation: k 3s both; }`);
+    const plan = planSplit(doc.querySelector("#clip-split")!, 4.5);
+    if ("refusal" in plan) throw new Error(plan.refusal);
+    applySplit(doc, plan);
+    expect(rightHalf("#clip-split-split").declared.at(-1)).toBe("animation-delay: -2.5s");
+  });
+});
+
 describe("splitting a clip with automation", () => {
   const ramp = speedPresetLane("bullet", 10);
   const volume = {
