@@ -1,4 +1,4 @@
-import { keptChild } from "@hyperframes/core/rich-text-sanitize";
+import { childNames, keptChild } from "@hyperframes/core/rich-text-sanitize";
 import { around } from "./unlistedChildren";
 import { isClipHiddenByRuntime, PREVIEW_ONLY_ATTRS } from "@hyperframes/core/studio-preview-mark";
 import { existsInSourceFile } from "./probeSourceElement";
@@ -72,7 +72,7 @@ function buildTextField(
   index: number,
   total: number,
   source: "self" | "child",
-  sourceChildIndex?: number,
+  name?: string,
 ): DomEditTextField {
   const tagName = el.tagName.toLowerCase();
   const key = el.getAttribute("data-hf-text-key") ?? `${source}:${index}:${tagName}`;
@@ -90,9 +90,10 @@ function buildTextField(
     inlineStyles: wholeInlineStyle(el),
     computedStyles: getCuratedComputedStyles(el),
     source,
-    ...(sourceChildIndex == null
-      ? {}
-      : { sourceChildIndex, untouched: keptChild(el) ?? undefined }),
+    ...(source === "child" && {
+      sourceChildIndex: sameTagChildIndex(el),
+      untouched: keptChild(name) ?? undefined,
+    }),
   };
 }
 
@@ -101,6 +102,7 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
   const childElements = Array.from(el.children).filter(isHtmlElement).filter(isEditableTextLeaf);
 
   if (childElements.length > 0) {
+    const names = childNames(el);
     const hasMixedContent = Array.from(el.childNodes).some(
       (node) => node.nodeType === 3 && node.textContent?.trim(),
     );
@@ -121,19 +123,13 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
             inlineStyles: {},
             computedStyles: {},
             source: "text-node",
-            ...around(node),
+            ...around(node, names),
           });
           childIdx++;
         } else if (isHtmlElement(node) && isEditableTextLeaf(node)) {
           fields.push({
-            ...buildTextField(
-              node,
-              childIdx,
-              childElements.length,
-              "child",
-              sameTagChildIndex(node),
-            ),
-            ...around(node),
+            ...buildTextField(node, childIdx, childElements.length, "child", names.get(node)),
+            ...around(node, names),
           });
           childIdx++;
         }
@@ -142,8 +138,8 @@ export function collectDomEditTextFields(el: HTMLElement): DomEditTextField[] {
     }
 
     return childElements.map((child, index) => ({
-      ...buildTextField(child, index, childElements.length, "child", sameTagChildIndex(child)),
-      ...around(child),
+      ...buildTextField(child, index, childElements.length, "child", names.get(child)),
+      ...around(child, names),
     }));
   }
 
@@ -195,7 +191,7 @@ export function buildTextFieldChildLocator(
   if (field.sourceChildIndex == null) return null;
 
   const hfId = field.attributes.find(({ name }) => name === "data-hf-id")?.value;
-  if (hfId && /^[\w-]+$/.test(hfId))
+  if (hfId && field.untouched === keptChild(hfId))
     return { childSelector: `:scope > [data-hf-id="${hfId}"]`, childIndex: 0 };
 
   return {

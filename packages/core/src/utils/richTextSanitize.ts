@@ -58,7 +58,7 @@ const FORMATTING_STYLE_PROPS = new Set([
  * before the edit: an event handler or an id that shadows a composition's own
  * is not formatting.
  */
-/** On an empty span: the child of the text before the edit that stays here, by its number or its place. */
+/** On an empty span: the child of the text before the edit that stays here, by its name. */
 const KEEP = "data-hf-keep";
 const FORMATTING_ATTRS = new Set(["data-hf-text-key", "data-hf-id", KEEP]);
 
@@ -198,39 +198,46 @@ function unwrap(element: Element): void {
   parent.removeChild(element);
 }
 
-/** The text's own children by the name an edit calls them; a runtime's own elements have none. */
-function namedChildren(element: Element): Map<string, ChildNode> {
-  const named = new Map<string, ChildNode>();
-  const twice = new Set<string>();
-  const counts = new Map<string, number>();
-  for (const child of Array.from(element.childNodes)) {
-    const name = nameAmong(child, counts);
-    if (name === null) continue;
-    if (named.has(name)) twice.add(name);
-    named.set(name, child);
-  }
-  for (const name of twice) named.delete(name);
-  return named;
-}
+/** What a text can hold unseen. A preview may lack some of it, so the file keeps its own. */
+const UNSEEN_TAGS = new Set(["SCRIPT", "STYLE", "TEMPLATE", "NOSCRIPT", "META", "LINK", "BASE"]);
+const UNSEEN = "unseen:";
+const isUnseen = (child: ChildNode) =>
+  child.nodeType === COMMENT_NODE || (isElementNode(child) && UNSEEN_TAGS.has(tagOf(child)));
 
-function nameAmong(child: ChildNode, counts: Map<string, number>): string | null {
-  const tag = isElementNode(child) ? tagOf(child) : "";
-  const id = isElementNode(child) && child.getAttribute("data-hf-id");
+const hfIdOf = (child: ChildNode) =>
+  isElementNode(child) ? child.getAttribute("data-hf-id") : null;
+
+function baseNameOf(child: ChildNode): string | null {
+  const id = hfIdOf(child);
   if (id) return id;
-  if (child.nodeType !== COMMENT_NODE && !OPAQUE_TAGS.has(tag)) return null;
-  const count = counts.get(tag) ?? 0;
-  counts.set(tag, count + 1);
-  return `${tag || "comment"}-${count}`;
+  if (!isUnseen(child)) return null;
+  const text = isElementNode(child) ? child.outerHTML : (child.nodeValue ?? "");
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = (Math.imul(hash, 31) + text.charCodeAt(i)) >>> 0;
+  return `${UNSEEN}${hash}`;
 }
 
-/** Markup that keeps this child of a text in place through an edit, or null for one the file does not know. */
-export function keptChild(child: ChildNode): string | null {
-  const parent = child.parentElement;
-  if (!parent) return null;
-  for (const [name, node] of namedChildren(parent))
-    if (node === child && SAFE_ATTR_VALUE.test(name)) return `<span ${KEEP}="${name}"></span>`;
-  return null;
+/** The text's children by the name an edit calls them. A script's own elements have none. */
+export function childNames(element: Element): Map<ChildNode, string> {
+  const alike = new Map<string, ChildNode[]>();
+  for (const child of Array.from(element.childNodes)) {
+    const name = baseNameOf(child);
+    if (name) alike.set(name, [...(alike.get(name) ?? []), child]);
+  }
+  const names = new Map<ChildNode, string>();
+  for (const [name, group] of alike)
+    group.forEach((child, at) =>
+      names.set(child, group.length === 1 ? name : `${name}:${at}:${group.length}`),
+    );
+  return names;
 }
+
+/** Markup that keeps a named child of a text in place through an edit. */
+export const keptChild = (name: string | undefined): string | null =>
+  name && SAFE_ATTR_VALUE.test(name) ? `<span ${KEEP}="${name}"></span>` : null;
+
+/** Whether markup leaves children to the element it is written into. */
+export const namesChildren = (markup: string) => markup.includes(`<span ${KEEP}="`);
 
 /** Write an edited text into its element; false, changing nothing, when it names a child the text lacks. */
 export function replaceRichText(element: Element, markup: string): boolean {
@@ -244,15 +251,48 @@ export function replaceRichText(element: Element, markup: string): boolean {
 
 /** Sets the markup; the answer puts each child it names back in its place. Null when one is missing. */
 export function setMarkupAround(element: Element, markup: string): (() => void) | null {
-  const children = namedChildren(element);
+  const own = Array.from(element.childNodes);
+  const byName = new Map(Array.from(childNames(element), ([child, name]) => [name, child]));
   const edited = element.cloneNode(false) as Element;
   edited.innerHTML = markup;
   const spans = Array.from(edited.querySelectorAll(`[${KEEP}]`));
   const names = spans.map((span) => span.getAttribute(KEEP)!);
-  const known = names.every((name, at) => children.has(name) && spans[at]!.parentNode === edited);
-  if (!known || new Set(names).size < names.length) return null;
-  element.replaceChildren(...Array.from(edited.childNodes));
-  return () => spans.forEach((span, at) => element.replaceChild(children.get(names[at]!)!, span));
+  if (new Set(names).size < names.length) return null;
+  if (spans.some((span) => span.parentNode !== edited)) return null;
+  if (names.some((name) => !byName.has(name) && !name.startsWith(UNSEEN))) return null;
+  element.replaceChildren(...Array.from(edited.childNodes).filter((child) => !isUnseen(child)));
+  return () => {
+    spans.forEach((span, at) => {
+      const child = byName.get(names[at]!);
+      if (child) element.replaceChild(child, span);
+      else span.remove();
+    });
+    putUnseenBack(element, own);
+  };
+}
+
+/** Puts what the edit did not name, and a preview could not show, beside the nearest neighbour that is left. */
+function putUnseenBack(element: Element, own: ChildNode[]): void {
+  const now = Array.from(element.childNodes);
+  const byId = new Map(now.map((child) => [hfIdOf(child), child]));
+  const byText = new Map(now.map((child) => [child.nodeValue, child]));
+  const left = (child: ChildNode | undefined) => {
+    if (child?.parentNode === element) return child;
+    const id = child && hfIdOf(child);
+    return id ? byId.get(id) : child?.nodeType === TEXT_NODE && byText.get(child.nodeValue);
+  };
+  own.forEach((child, at) => {
+    if (!isUnseen(child) || child.parentNode === element) return;
+    if (at === 0) return element.prepend(child);
+    if (at === own.length - 1) return element.append(child);
+    for (let away = 1; away < own.length; away++) {
+      const next = left(own[at + away]);
+      if (next) return void element.insertBefore(child, next);
+      const previous = left(own[at - away]);
+      if (previous) return void element.insertBefore(child, previous.nextSibling);
+    }
+    element.append(child);
+  });
 }
 
 function filmTextIn(before: Element, edited: Element): FilmText {

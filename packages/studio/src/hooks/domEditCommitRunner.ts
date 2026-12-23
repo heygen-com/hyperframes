@@ -58,7 +58,7 @@ export type TextWriteClaim = DomEditCommitVersionGuard & {
   /** The persistence guard: a false answer also marks this write as skipped. */
   shouldSave: () => boolean;
   /** Records `markup` as what the file holds, unless the write was skipped or the preview changed since the claim. */
-  landed: (markup: string | undefined) => void;
+  landed: (markup: string) => void;
   /** What the file holds for the key, as far as this pipeline saw it reach the file since the preview last changed. */
   saved: () => string | undefined;
   /** Whether an earlier save on the key could have drawn after this save's caller read the element. */
@@ -104,12 +104,11 @@ export function claimTextWrite(
     write: <T>(run: () => Promise<T>) => before.then(run),
     turn: () => before,
     shouldSave: () => isLatest() || !(skipped = true),
-    landed: (markup: string | undefined) => {
+    landed: (markup: string) => {
       const last = order.landed.get(key);
       if (skipped || previewChangesOutsideTextSaves() !== changes) return;
       if (!composes && last?.changes === changes && last.number > number) return;
-      if (markup === undefined) order.landed.delete(key);
-      else order.landed.set(key, { number, markup, changes });
+      order.landed.set(key, { number, markup, changes });
     },
     saved: () => savedTextIn(order, key),
     followed: () => followed || savedTextIn(order, key) !== undefined,

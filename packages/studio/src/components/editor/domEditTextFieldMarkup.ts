@@ -26,11 +26,10 @@ export function serializeDomEditTextFields(
 }
 
 export const serializeTextChange = (fields: DomEditTextField[], original: DomEditTextField[]) =>
-  serializeDomEditTextFields(
-    fields,
-    original,
-    (field) => (original.includes(field) && field.untouched) || serializeTextField(field),
-  );
+  serializeDomEditTextFields(fields, original, (field) => {
+    if (!original.includes(field)) return serializeTextField(field);
+    return field.untouched ?? (field.value ? serializeTextField(field) : "");
+  });
 
 function originsOf(fields: DomEditTextField[], original: DomEditTextField[]) {
   const free = original.filter((field) => !fields.includes(field));

@@ -1,3 +1,4 @@
+import { namesChildren } from "@hyperframes/core/rich-text-sanitize";
 import { trackPreviewFeatureUsed } from "../utils/previewFeatureUsage";
 import { inCapturedStudioEdit } from "../utils/studioPendingEdits";
 import { useCallback, useRef } from "react";
@@ -288,7 +289,7 @@ export function useDomEditTextCommits({
       // Back to what reached the file, only over this save's own draft; with nothing saved yet, the file drawn again.
       const putBack = () => {
         const back = landedTextFor(element);
-        if (back === undefined) return drawFileAgain(reloadPreview);
+        if (back === undefined || namesChildren(back)) return drawFileAgain(reloadPreview);
         if (sealed)
           void editPreviewElement(sealed.iframe, sealed.handle, { html: back, expect: html });
         else if (element.isConnected && element.innerHTML === html) element.innerHTML = back;

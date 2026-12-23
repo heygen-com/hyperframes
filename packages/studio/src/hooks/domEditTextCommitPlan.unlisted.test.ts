@@ -68,6 +68,8 @@ function commit(line: string, change: Change, live: (element: HTMLElement) => vo
   replaceRichText(element, plan.change);
   const saved = patchElementInHtml(numbered, { id: "t" }, plan.operations);
   return {
+    html: lineIn(saved.html),
+    matched: saved.matched,
     file: lineIn(saved.html),
     words: element.textContent,
     sealed: plan.nextContent,
@@ -135,7 +137,7 @@ describe("what the design panel does not list stays as it is", () => {
       fields.find((field) => field.value === value)!.key;
     const loose: Change = (fields) =>
       buildNextDomTextFields(fields, "New ", textOf(fields, "Hello "));
-    expect(words(commit(line, loose, cursor).file)).toBe("New big blue world");
+    expect(commit(line, loose, cursor).file).toBe(line.replace("Hello ", "New "));
     const word: Change = (fields) =>
       buildNextDomTextFields(fields, "green", textOf(fields, "blue"));
     expect(commit(line, word, cursor).file).toBe(line.replace(">blue<", ">green<"));
@@ -146,6 +148,67 @@ describe("what the design panel does not list stays as it is", () => {
     const line = `Hello <em>big</em>${layer("blue")}<b>and</b>${layer("red")} end`;
     const { file } = commit(line, CHANGES["the loose text"]![0]);
     expect(file).toBe(line.replace("Hello ", "New "));
+  });
+
+  const change =
+    (from: string, to: string): Change =>
+    (fields) =>
+      buildNextDomTextFields(fields, to, fields.find((field) => field.value === from)!.key);
+
+  it("changes the word that was meant when two carry the same number", () => {
+    const twin = (text: string) => `<span data-hf-id="hf-a">${text}</span>`;
+    for (const beside of ["", "Hello "]) {
+      const { html } = commit(`${beside}${twin("one")}${twin("two")}`, change("two", "NEW"));
+      expect(words(html)).toBe(`${beside}oneNEW`);
+    }
+  });
+
+  it("keeps two breaks with the same number, and refuses when the preview lacks one", () => {
+    const line = `Hello <br data-hf-id="hf-a">x<br data-hf-id="hf-a"> ${LISTED}`;
+    expect(commit(line, change("Hello ", "New ")).file).toBe(
+      line.replace("Hello", "New").replace(/ data-hf-id="[^"]*"/g, ""),
+    );
+    const lacksOne = commit(line, change("Hello ", "New "), (element) =>
+      element.querySelector("br")!.remove(),
+    );
+    expect(lacksOne.matched).toBe(false);
+  });
+
+  it.each(["<svg><path></path></svg>", "<style>i{}</style>", "<!--made-->", "<iframe></iframe>"])(
+    "still saves when a script put %s into the line",
+    (made) => {
+      const line = `Hello <em>big</em> ${LISTED} world`;
+      const { file } = commit(line, change("Hello ", "New "), (element) =>
+        element.insertAdjacentHTML("afterbegin", made),
+      );
+      expect(file).toBe(line.replace("Hello ", "New "));
+    },
+  );
+
+  it.each(["<!-- note -->", "<style>i{}</style>", "<script>let a = 1;</script>"])(
+    "keeps %s in the file when the preview does not have it",
+    (unseen) => {
+      const line = `Hello ${unseen}${LISTED} world${unseen}`;
+      const { file } = commit(line, change("Hello ", "New "), (element) => {
+        for (const node of Array.from(element.childNodes))
+          if (node.nodeType === 8 || /^(STYLE|SCRIPT)$/.test(node.nodeName)) node.remove();
+      });
+      expect(file).toBe(line.replace("Hello ", "New "));
+    },
+  );
+
+  it("keeps the other comment when the preview lost one", () => {
+    const { file } = commit(
+      `<!--one-->Hello <!--two-->${LISTED}`,
+      change("Hello ", "New "),
+      (element) => element.firstChild!.remove(),
+    );
+    expect(file).toBe(`<!--one-->New <!--two-->${LISTED}`);
+  });
+
+  it("writes a word a script made into no other word", () => {
+    const { file } = commit("Hello <span>blue</span>", change("Hello", "New"), splitIntoWords);
+    expect(words(file)).toBe("New blue");
   });
 
   it("shows a changed line with the look the file keeps", () => {

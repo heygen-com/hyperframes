@@ -101,8 +101,7 @@ export function textWriteSteps(input: {
           ),
     onFinally: isLatest.release,
   };
-  const shownIfKnown = () => (sealedEdit && partlyRead ? undefined : drawn);
-  return { steps, sealedEdit: () => sealedEdit, drawn: shownIfKnown };
+  return { steps, sealedEdit: () => sealedEdit, drawn: () => drawn };
 }
 
 // After the drain, so other open or saving edits reach the file before the preview is drawn from it.
