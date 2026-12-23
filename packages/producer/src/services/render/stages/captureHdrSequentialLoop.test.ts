@@ -1,7 +1,7 @@
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { compositeHdrFrame } from "../../hdrCompositor.js";
 import { captureSceneIntoBuffer, seekInjectAndQueryStacking } from "./captureHdrFrameShared.js";
 import {
@@ -18,6 +18,10 @@ vi.mock("../../hdrCompositor.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../hdrCompositor.js")>()),
   compositeHdrFrame: vi.fn(async () => {}),
 }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
 
 function windowInput(written: number[]): SequentialLoopInput {
   return {
