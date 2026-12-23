@@ -134,10 +134,15 @@ function wholeFileBuffered(media: HTMLMediaElement): boolean {
   );
 }
 
-export function releaseMedia(media: HTMLMediaElement, whenBuffered = false): void {
+export function releaseMedia(
+  media: HTMLMediaElement,
+  whenBuffered = false,
+  mayStayWithoutFile = true,
+): void {
   if (media.querySelector("source") || (!whenBuffered && wholeFileBuffered(media))) return;
   const src = media.getAttribute("src");
-  if (holdsWhenIdle(media) || loadsAgainOnRelease(media, src)) return holdUntilDue(media);
+  if (mayStayWithoutFile && (holdsWhenIdle(media) || loadsAgainOnRelease(media, src)))
+    return holdUntilDue(media);
   if (src === null || servedToStudio(document)) {
     stopMediaDownload(media);
     if (src !== null) media.setAttribute("src", src);
