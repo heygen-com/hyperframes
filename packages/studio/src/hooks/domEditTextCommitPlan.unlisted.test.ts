@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { setMarkupAround } from "@hyperframes/core/rich-text-sanitize";
+import { replaceRichText } from "@hyperframes/core/rich-text-sanitize";
 import { patchElementInHtml } from "@hyperframes/studio-server/source-mutation";
 import { describe, expect, it } from "vitest";
 import {
@@ -65,11 +65,12 @@ function commit(line: string, change: Change, live: (element: HTMLElement) => vo
   const fields = collectDomEditTextFields(element);
   const next = change(fields);
   const plan = planDomTextCommit(fields, next, next[0]?.value ?? "");
-  setMarkupAround(element, plan.nextContent)?.();
+  replaceRichText(element, plan.change);
   const saved = patchElementInHtml(numbered, { id: "t" }, plan.operations);
   return {
     file: lineIn(saved.html),
     words: element.textContent,
+    preview: lineIn(`<h2>${element.innerHTML}</h2>`),
     children: element.children.length,
   };
 }
@@ -144,6 +145,14 @@ describe("what the design panel does not list stays as it is", () => {
     const line = `Hello <em>big</em>${layer("blue")}<b>and</b>${layer("red")} end`;
     const { file } = commit(line, CHANGES["the loose text"]![0]);
     expect(file).toBe(line.replace("Hello ", "New "));
+  });
+
+  it("shows a changed line with the look the file keeps", () => {
+    const glow = '<span class="hl" style="text-shadow: 0 0 2px red; color: red">blue</span>';
+    for (const change of [CHANGES["the loose text"]![0], CHANGES["the listed word"]![0]]) {
+      const { preview } = commit(`Hello ${glow} world`, change);
+      expect(preview).toContain("text-shadow: 0 0 2px red");
+    }
   });
 
   it("removes the only listed word without writing the rest twice", () => {

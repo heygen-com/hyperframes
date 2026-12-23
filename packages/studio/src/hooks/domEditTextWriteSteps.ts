@@ -1,4 +1,4 @@
-import { setMarkupAround } from "@hyperframes/core/rich-text-sanitize";
+import { replaceRichText } from "@hyperframes/core/rich-text-sanitize";
 import { keepsUnlisted } from "../components/editor/domEditTextFieldMarkup";
 import {
   findElementForSelection,
@@ -74,7 +74,7 @@ export function textWriteSteps(input: {
         sealedEdit = editSealedSelection(iframe, selection, { html: drawn });
         return;
       }
-      if (serialized) setMarkupAround(editedElement, textCommit.nextContent)?.();
+      if (serialized) replaceRichText(editedElement, textCommit.change);
       else editedElement.textContent = text;
       drawn = editedElement.innerHTML;
     },
