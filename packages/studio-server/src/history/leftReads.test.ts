@@ -85,14 +85,30 @@ it("a command's edit is recorded and undone without reading a large file beside 
   expect(reads.bytes()).toBeLessThan(SMALL);
 });
 
-it("still refuses to undo a command that wrote over a large file nobody had read", async () => {
+it("undoes an edit beside a large file dated in the future", async () => {
   const film = await filmWith({ "take.mp4": LARGE });
-  const history = await open(film.projectDir, film.historyRoot, counted());
+  const nextYear = new Date(Date.now() + 365 * 24 * 3_600_000);
+  utimesSync(join(film.projectDir, "take.mp4"), nextYear, nextYear);
+  const reads = counted();
+  const history = await open(film.projectDir, film.historyRoot, reads);
+  const edit = await change(history, agent, "Grade", () => film.write("index.html", "B"));
+  expect(await history.undo(edit.id, { who: you })).toMatchObject({ ok: true });
+  expect(film.read("index.html")).toBe("A");
+  expect(reads.bytes()).toBeLessThan(SMALL);
+});
+
+it("still refuses to undo a command that wrote over a large file nobody had read, at once", async () => {
+  const film = await filmWith({ "take.mp4": LARGE, "other.mp4": LARGE });
+  const reads = counted();
+  const history = await open(film.projectDir, film.historyRoot, reads);
   const edit = await change(history, agent, "Replace", () => {
     film.write("index.html", "B");
     film.write("take.mp4", "other");
   });
-  await expect(history.undo(edit.id, { who: you })).rejects.toThrow("take.mp4");
+  await expect(history.undo(edit.id, { who: you })).rejects.toThrow(
+    "An earlier version of take.mp4 is not kept",
+  );
+  expect(reads.bytes()).toBeLessThan(SMALL);
   expect(film.read("index.html")).toBe("B");
 });
 

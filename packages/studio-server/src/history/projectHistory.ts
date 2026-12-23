@@ -2175,7 +2175,9 @@ class Engine {
 
   refuseUnseen(entry: HistoryEntry): void {
     const unseen = entry.wentAheadOf ?? [];
-    if (unseen.some((path) => this.adopting.has(path))) throw startingCopySaving();
+    // A left file's first read cannot bring back what the step wrote over.
+    const isSaving = (path: string) => this.adopting.has(path) && !this.leftReads.has(path);
+    if (unseen.some(isSaving)) throw startingCopySaving();
     if (unseen.length)
       throw notKept(
         `An earlier version of ${unseen[0]} is not kept, so this cannot be brought back.`,
@@ -2183,7 +2185,9 @@ class Engine {
   }
 
   writesLeft(id: string): boolean {
-    return this.stepsOf(this.entry(id)).some(({ path }) => this.leftReads.has(path));
+    const entry = this.entry(id);
+    if (entry.wentAheadOf?.length) return false;
+    return this.stepsOf(entry).some(({ path }) => this.leftReads.has(path));
   }
 
   async undoNow(id: string, who: HistoryWho, mode?: UndoMode): Promise<HistoryResult> {

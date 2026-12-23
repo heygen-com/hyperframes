@@ -2,7 +2,7 @@ import type { Stats } from "node:fs";
 import { dirname, join } from "node:path";
 import { mkdir, open, rm, stat, type FileHandle } from "node:fs/promises";
 import { pinProjectRecord } from "../helpers/safePath.js";
-import { RACY_MS, fileTimeOf, statOf } from "./trackedFiles.js";
+import { RACY_MS, statOf } from "./trackedFiles.js";
 
 const CLOCK_PATH = ".hyperframes/history-clock";
 const PROBE_PATH = ".hyperframes/history-clock-probe";
@@ -98,7 +98,8 @@ export class DriveTimes {
       const stamped = await stamp;
       if (!stamped || stamped[0].dev !== stamped[1].dev) return undefined;
       const [drive, file] = stamped;
-      const age = fileTimeOf(drive) - fileTimeOf(file);
+      // The change time alone: a modification time can be anything, a camera's wrong clock included.
+      const age = drive.ctimeMs - file.ctimeMs;
       short = MARGIN_MS - age;
       if (short <= 0) return { stat: statOf(file), settled: age >= RACY_MS };
     }
