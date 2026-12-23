@@ -242,6 +242,20 @@ describe("teleport in the gate", () => {
   });
 });
 
+it("lists for the base build's runs only the cases the base branch passes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "edit-accuracy-flipped-"));
+  const [base, results] = [join(dir, "base.json"), join(dir, "results.json")];
+  writeFileSync(base, JSON.stringify(baseline({ a: good, known: { ...good, drop: 9 } })));
+  writeFileSync(results, JSON.stringify({ cases: [run("a", 3), run("known", 3), run("new", 3)] }));
+  const listed = (...flags) => {
+    const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
+    const args = [script, "flipped", ...flags, base, results];
+    return spawnSync(process.execPath, args, { encoding: "utf8" }).stdout.trim().split("\n");
+  };
+  expect(listed()).toEqual(["a", "known", "new"]);
+  expect(listed("--passing-on-base")).toEqual(["a"]);
+});
+
 describe("gate command, as CI runs it", () => {
   const script = fileURLToPath(new URL("./ratchet.mjs", import.meta.url));
   /** Runs `gate --shards <shards>` over the given shard results; returns its exit code, comment and verdict. */
