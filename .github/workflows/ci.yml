@@ -1701,7 +1701,7 @@ jobs:
         run: |
           bash scripts/ci/base-file.sh packages/studio/tests/e2e/edit-accuracy/baseline.json /tmp/base-edit-accuracy.json
           [ -f /tmp/base-edit-accuracy.json ] || echo '{"cases":{}}' > /tmp/base-edit-accuracy.json
-      - name: Run this shard, then re-run twice each case whose verdict differs from the base branch
+      - name: Run this shard, then re-run twice each case that does not pass both here and on the base branch
         run: bash scripts/ci/edit-accuracy-shard.sh "${{ matrix.shard }}/${EDIT_ACCURACY_SHARDS}"
         env:
           EDIT_ACCURACY_BASE_CLI: ${{ github.workspace }}/packages/cli/dist-base/cli.js

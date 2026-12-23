@@ -31,9 +31,9 @@ export const accurate = (e) =>
   !e.leftSelected &&
   GATED_PX.every((m) => !(e[m] > LIMIT_PX));
 
-/** Cases whose verdict here differs from the base branch, either way: each is re-run twice before the gate. */
+/** Every case but those that pass both here and on the base branch: each is re-run twice before the gate. */
 export const flipped = (base, results) =>
-  results.filter((r) => accurate(base.cases[r.id]) !== accurate(entry(r))).map((r) => r.id);
+  results.filter((r) => !accurate(base.cases[r.id]) || !accurate(entry(r))).map((r) => r.id);
 
 const summary = (e) =>
   e.error

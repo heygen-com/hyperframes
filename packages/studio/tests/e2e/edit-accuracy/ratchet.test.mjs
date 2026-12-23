@@ -124,9 +124,10 @@ describe("gate", () => {
     expect(g.regressed).toEqual(["b"]);
   });
 
-  it("re-runs every case whose verdict differs from the base branch, in either direction", () => {
-    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 } });
-    expect(flipped(mixed, [run("a", 3), run("b"), run("c", 3), run("d")])).toEqual(["a", "d"]);
+  it("re-runs every case but those that pass both here and on the base branch", () => {
+    const mixed = baseline({ a: good, b: good, d: { ...good, drop: 9 }, e: { ...good, drop: 9 } });
+    const results = [run("a", 3), run("b"), run("notInBase", 3), run("d"), run("e", 3)];
+    expect(flipped(mixed, results)).toEqual(["a", "notInBase", "d", "e"]);
   });
 
   it("banks a newly passing case only when it passes 2 of 3 runs, and lists a lucky pass as unstable", () => {
