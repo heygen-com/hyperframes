@@ -3599,7 +3599,11 @@ export function initSandboxRuntimeModular(): void {
   const moveMediaWindow = (time: number, clips: RuntimeMediaClip[]) =>
     withTimingResolver(() => {
       const visibleAt = timedVisibilityAt();
-      for (const el of metadataBoundMedia) armedFrom.delete(el);
+      for (const el of metadataBoundMedia) {
+        armedFrom.delete(el);
+        // A sound under the clip loads beside it, not after its picture.
+        if (visibleForLoad(el, time, visibleAt)) giveBackWhenDue(el);
+      }
       for (const el of metadataBoundMedia) {
         if (mediaNearPlayhead.get(el) !== true || clips.some((clip) => clip.el === el)) continue;
         if (
