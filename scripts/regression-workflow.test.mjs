@@ -93,6 +93,7 @@ async function runLoadStep(handler, extraEnv = {}) {
             ARTIFACT_ID: "4242",
             ARTIFACT_DIGEST: `sha256:${VALID_DIGEST}`,
             STALL_SECONDS: "1",
+            ATTEMPT_SECONDS: "3",
             DOCKER_LOADED_FILE: loadedFile,
             ...extraEnv,
           },
@@ -141,7 +142,9 @@ test("build-image passes artifact id and digest straight to shards with a bounde
   );
   assert.equal(loadStep.env?.ARTIFACT_ID, "${{ needs.build-image.outputs.artifact-id }}");
   assert.equal(loadStep.env?.ARTIFACT_DIGEST, "${{ needs.build-image.outputs.artifact-digest }}");
-  assert.equal(loadStep["timeout-minutes"], 10);
+  // All three attempts of 300 s have to fit.
+  assert.ok(loadStep["timeout-minutes"] >= 16);
+  assert.match(loadStep.run, /ATTEMPT_SECONDS:-300/);
   assert.doesNotMatch(loadStep.run, /\bgh api\b/);
 });
 
@@ -167,6 +170,35 @@ test(
     });
 
     assert.equal(res.code, 0, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(res.loaded, "fake-docker-tar-image-payload");
+  },
+);
+
+test(
+  "a download that trickles above the stall limit is stopped and loaded again from a fresh link",
+  { skip: runtimeSkip },
+  async () => {
+    let links = 0;
+    const res = await runLoadStep((req, reply) => {
+      if (req.url === "/repos/heygen-com/hyperframes/actions/artifacts/4242/zip") {
+        links += 1;
+        reply.writeHead(302, { Location: `http://${req.headers.host}/blob${links}` });
+        reply.end();
+        return;
+      }
+      reply.writeHead(200);
+      if (req.url !== "/blob1") {
+        reply.end(VALID_BODY);
+        return;
+      }
+      reply.write("ZSTD:");
+      const trickle = setInterval(() => reply.write("x".repeat(4096)), 200);
+      reply.on("close", () => clearInterval(trickle));
+    });
+
+    assert.equal(res.code, 0, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+    assert.equal(links, 2);
+    assert.match(res.stdout, /::warning::.*attempt 1 of 3/);
     assert.equal(res.loaded, "fake-docker-tar-image-payload");
   },
 );
