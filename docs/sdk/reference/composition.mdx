@@ -118,7 +118,7 @@ comp.setVariableValue("heroImage", { url: "/assets/hero.jpg", fit: "cover" });
 ```
 
 <Note>
-  `setVariableValue` only updates a variable's current value — it refuses to create an undeclared variable. Use `declareVariable` to create one.
+  `setVariableValue` never adds a declaration. For an undeclared `id` it only sets the `--{id}` CSS custom property on the root, and `can()` refuses an `id` that CSS cannot use as a name, such as one with a space, colon or semicolon. Use `declareVariable` to create a variable.
 </Note>
 
 ### `getVariableValue`
